@@ -238,6 +238,22 @@ auto require_field(bool present, const std::string& where,
             {{"path", where}});
 }
 
+auto apply_card_defaults(json::Members& fields, const json::Members& defaults,
+                         const std::string& path) -> void {
+  for (const auto& [name, value] : defaults) {
+    auto [entry, inserted] = fields.try_emplace(name, value);
+    if (inserted) continue;
+    const auto field = path + "." + name;
+    if (entry->second == "null")
+      throw json::DecodeFailure(field, "a non-null value", "found null");
+    if (value.starts_with('{')) {
+      auto object = json::Object(entry->second, field);
+      apply_card_defaults(object, json::Object(value), field);
+      entry->second = json::Encode(object);
+    }
+  }
+}
+
 auto check_name(std::string_view name, const std::string& where) -> void {
   if (!valid_name(name))
     invalid(where + ": " + json::Quote(name) +
@@ -410,22 +426,41 @@ auto parse_card_json(const std::string& id, const std::string& text,
   const bool executable = type == "code";
   const bool inputs = executable || type == "merge";
   const bool runs = inputs || type == "collect";
-  std::set<std::string_view> required{"type", "symbol"};
-  if (inputs) required.insert("inputs");
-  if (runs) {
-    required.insert("maxRuns");
-    required.insert("recordIO");
-  }
-  if (executable)
-    required.insert({"reuseWorker", "timeoutSeconds", "buildTimeoutSeconds",
-                     "recordLogs", "sandbox", "grants", "systems"});
-  for (const auto field : required)
-    require_field(json::Get(fields, field) != "null", rel, field);
-  for (const auto& [field, _] : fields)
-    if (!required.contains(field) &&
+  static const json::Members kCommonDefaults{{"symbol", R"("none")"}};
+  static const json::Members kRunDefaults{{"maxRuns", "1"},
+                                          {"recordIO", R"("project")"}};
+  static const json::Members kCodeDefaults{
+      {"inputs", "[]"},
+      {"reuseWorker", "false"},
+      {"timeoutSeconds", "0"},
+      {"buildTimeoutSeconds", "0"},
+      {"recordLogs", R"("project")"},
+      {"sandbox",
+       R"({"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0,"memoryMiB":0}})"},
+      {"grants", R"({"network":false,"gui":false})"},
+      {"systems", R"(["aarch64-linux","x86_64-linux","aarch64-darwin"])"},
+  };
+  require_field(json::Get(fields, "type") != "null", rel, "type");
+  if (type == "merge")
+    require_field(json::Get(fields, "inputs") != "null", rel, "inputs");
+  for (const auto& [field, _] : fields) {
+    if (field != "type" && !kCommonDefaults.contains(field) &&
+        !(runs && kRunDefaults.contains(field)) &&
+        !(type == "merge" && field == "inputs") &&
+        !(executable && kCodeDefaults.contains(field)) &&
         !(executable && (field == "secrets" || field == "pushOutputs")))
       invalid(rel + ": " + field + " is not allowed on type " + type,
               {{"path", rel}});
+  }
+  // Fill the canonical document once so runtime settings and clients read the
+  // same values, including when a Card was opened from a short file on disk.
+  try {
+    apply_card_defaults(fields, kCommonDefaults, rel);
+    if (runs) apply_card_defaults(fields, kRunDefaults, rel);
+    if (executable) apply_card_defaults(fields, kCodeDefaults, rel);
+  } catch (const json::DecodeFailure& error) {
+    invalid(error.what(), {{"path", rel}});
+  }
 
   const auto check_record = [&](const char* name) {
     const auto setting = json::Text(fields, name);
@@ -451,7 +486,7 @@ auto parse_card_json(const std::string& id, const std::string& text,
     if (fields.contains("pushOutputs")) check_record("pushOutputs");
   }
 
-  auto doc = parsed(Schema::Card, rel, text);
+  auto doc = parsed(Schema::Card, rel, json::Encode(fields));
   const auto& card = document_text::root<D::Card>(doc.buffer);
   if (type != D::EnumNameCardType(*card.type()))
     invalid(rel + ": type must be a Card type name");
@@ -470,23 +505,13 @@ auto parse_card_json(const std::string& id, const std::string& text,
   }
   if (executable) {
     const auto& sandbox = *card.sandbox();
-    require_field(sandbox.filesystem().has_value(), rel, "sandbox.filesystem");
-    require_field(sandbox.pid().has_value(), rel, "sandbox.pid");
-    require_field(sandbox.ipc().has_value(), rel, "sandbox.ipc");
-    require_field(sandbox.identity().has_value(), rel, "sandbox.identity");
-    require_field(sandbox.limits(), rel, "sandbox.limits");
     const auto& limits = *sandbox.limits();
-    require_field(limits.cpu().has_value(), rel, "sandbox.limits.cpu");
-    require_field(limits.memoryMiB().has_value(), rel,
-                  "sandbox.limits.memoryMiB");
     if (!std::isfinite(*limits.cpu()) || *limits.cpu() < 0 ||
         *limits.cpu() > 256)
       invalid(rel + ": sandbox.limits.cpu must be finite and in [0, 256]");
     if (*limits.memoryMiB() > 1048576)
       invalid(rel + ": sandbox.limits.memoryMiB must be in [0, 1048576]");
     const auto& grants = *card.grants();
-    require_field(grants.network().has_value(), rel, "grants.network");
-    require_field(grants.gui().has_value(), rel, "grants.gui");
     if (const auto* paths = grants.hostPaths()) {
       std::set<std::string> variables;
       for (const auto* folder : *paths) {

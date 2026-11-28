@@ -14,6 +14,7 @@ import flatbuffers
 from harness.definition_evaluation import (
     EMPTY_OUTPUTS, completed_definition, edit_json, reload_project, synthetic_run, synthetic_sources,
 )
+from harness.document import card_readme
 from harness.host import Host
 from harness.nix_path import test_lock_entries as fixture_locks, write_lock
 from harness.real_cards import nix_string
@@ -51,6 +52,24 @@ def first_table(value):
 
 def definition(**extra):
     return {"type": "code", "sandbox": {"filesystem": False}, "reuseWorker": True, **extra}
+
+
+def test_minimal_card_saves_and_runs_with_default_settings(core_factory):
+    client = core_factory().connect()
+    before = client.call("ProjectInspectRequest")
+    project = json.loads(text(before.projectJson))
+    project["canvas"]["cards"].append({"id": "work"})
+    files = sources(expression('"minimal Card ran"'))
+    files["_outputs.fbs"] = EMPTY_OUTPUTS
+    saved = client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
+                        changes=[change("SetProject", json=json.dumps(project)),
+                                 change("PutDefinition", id="work", cardJson='{"type":"code"}',
+                                        readme=card_readme("Work")),
+                                 *(change("PutSource", path=f"definitions/work/{name}",
+                                          bytes=content.encode()) for name, content in files.items())])
+    assert saved.rev == before.rev + 1
+    output, _, _ = completed_definition(client)
+    assert "minimal Card ran" in output
 
 
 @pytest.mark.parametrize("probe_body,score,diagnostic", [

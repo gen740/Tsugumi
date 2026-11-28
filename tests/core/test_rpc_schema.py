@@ -76,12 +76,10 @@ def test_card_settings_round_trip(client):
         "maxRuns": 3,
         "timeoutSeconds": 120, "buildTimeoutSeconds": 240,
         "recordIO": "on",
-        "sandbox": {"pid": False, "ipc": True, "identity": False, "filesystem": True,
-                    "limits": {"cpu": 0.5}},
-        "grants": {"network": False, "gui": False, "hostPaths": []},
+        "sandbox": {"pid": False, "identity": False, "limits": {"cpu": 0.5}},
+        "grants": {"hostPaths": []},
         "reuseWorker": False,
     }
-    settings = card_document(settings)
     before = client.call("ProjectInspectRequest")
     project = json.loads(text(before.projectJson))
     project["canvas"]["cards"].append({"id": "work"})
@@ -92,4 +90,12 @@ def test_card_settings_round_trip(client):
     assert saved.rev == before.rev + 1
     after = client.call("ProjectInspectRequest")
     definition = next(item for item in after.definitions if text(item.id) == "work")
-    assert json.loads(text(definition.cardJson)) == settings
+    parsed = json.loads(text(definition.cardJson))
+    assert parsed == {
+        **settings,
+        "symbol": "none", "recordLogs": "project",
+        "systems": ["aarch64-linux", "x86_64-linux", "aarch64-darwin"],
+        "sandbox": {**settings["sandbox"], "filesystem": True, "ipc": True,
+                    "limits": {"cpu": 0.5, "memoryMiB": 0}},
+        "grants": {"network": False, "gui": False, "hostPaths": []},
+    }

@@ -3,11 +3,10 @@
 // Saved as FlatBuffers JSON text and read with the FlatBuffers parser (see
 // project_document.fbs). Keys keep the document's camelCase spelling.
 //
-// There are no built-in defaults. Each Card type has its own set of fields
-// (docs/Reference.md, "_card.json"): every field of that set without
-// "Optional" in its comment must be written, and a field outside the set is a
-// load error. Scalars are declared `= null` so that the core can tell a
-// missing value from a written one. Whoever creates a Card writes every value.
+// The document parser fills type-specific defaults before reading this schema.
+// `type` is required in JSON, and a Merge also needs nonempty `inputs`.
+// Other Card fields in the following set may be omitted in JSON. A field
+// outside the set is a load error. See docs/Reference.md for the defaults.
 //
 //   code:         type symbol inputs maxRuns reuseWorker timeoutSeconds
 //                 buildTimeoutSeconds recordLogs recordIO sandbox grants
@@ -75,7 +74,7 @@ table Card {
   type:CardType = null;
   /// The Card's icon (a symbol name the UIs draw), or "none" for the UI's own
   /// icon for the Card's kind.
-  symbol:string (required);
+  symbol:string;
   inputs:[Input];
   maxRuns:ulong = null;
   /// 0 means no limit.

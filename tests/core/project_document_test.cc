@@ -97,10 +97,15 @@ TEST(ProjectDocument, EnforcesRequiredAndEffectiveFieldsForEveryCardType) {
   for (const std::string kind :
        {"code", "merge", "collect", "draft", "trigger", "subgraph"}) {
     SCOPED_TRACE(kind);
-    auto fields = json::Object(test::card_json(
-        kind == "merge" ? R"({"type":"merge","inputs":[{"name":"in"}]})"
-                        : "{\"type\":" + json::Quote(kind) + "}"));
-    ASSERT_NO_THROW(parse_card_json("card", json::Encode(fields)));
+    json::Members fields{{"type", json::Quote(kind)}};
+    if (kind == "merge") fields["inputs"] = R"([{"name":"in"}])";
+    const auto defaults =
+        json::Object(parse_card_json("card", json::Encode(fields)).text);
+    EXPECT_EQ(json::Text(defaults, "symbol"), "none");
+    if (kind == "code" || kind == "merge" || kind == "collect") {
+      EXPECT_EQ(defaults.at("maxRuns"), "1");
+      EXPECT_EQ(json::Text(defaults, "recordIO"), "project");
+    }
     for (const auto& [field, _] : fields) {
       auto without = fields;
       without.erase(field);
@@ -108,7 +113,7 @@ TEST(ProjectDocument, EnforcesRequiredAndEffectiveFieldsForEveryCardType) {
               "definitions/card/_card.json");
     }
     const std::string forbidden =
-        fields.contains("maxRuns") ? "boundary" : "maxRuns";
+        defaults.contains("maxRuns") ? "boundary" : "maxRuns";
     fields[forbidden] = "null";
     Invalid([&] { parse_card_json("card", json::Encode(fields)); },
             forbidden + " is not allowed on type " + kind);
@@ -139,16 +144,14 @@ TEST(ProjectDocument, RejectsInvalidValuesAndNames) {
           CardCase{R"({"type":"code","secrets":["Secret"]})", "secrets"},
           CardCase{R"({"type":"code","secrets":["secret","secret"]})",
                    "duplicate"},
-          CardCase{R"({"type":"code","sandbox":{"filesystem":true}})",
-                   "sandbox.pid"},
+          CardCase{R"({"type":"code","sandbox":{"pid":null}})", "sandbox.pid"},
           CardCase{
               R"({"type":"code","sandbox":{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":257,"memoryMiB":0}}})",
               "sandbox.limits.cpu"},
           CardCase{
               R"({"type":"code","sandbox":{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0,"memoryMiB":1048577}}})",
               "sandbox.limits.memoryMiB"},
-          CardCase{R"({"type":"code","grants":{"network":false}})",
-                   "grants.gui"},
+          CardCase{R"({"type":"code","grants":{"gui":null}})", "grants.gui"},
           CardCase{
               R"({"type":"code","grants":{"network":false,"gui":false,"hostPaths":[{"name":"data"}]}})",
               "grants.hostPaths.write"},
@@ -269,7 +272,8 @@ TEST_F(ProjectStructure, ResolvesRecordSettingsAgainstTheCardProject) {
   Put("tsugumi.json",
       test::project_json(
           R"({"recordLogs":false,"recordIO":true,"canvas":{"cards":[{"id":"inherit"},{"id":"override"}],"connections":[]}})"));
-  Define("", "inherit", R"({"type":"code"})");
+  test::write_card(root / "definitions/inherit/_card.json",
+                   R"({"type":"code"})");
   Define(
       "", "override",
       R"({"type":"code","recordLogs":"on","recordIO":"off","timeoutSeconds":13,"buildTimeoutSeconds":17})");
@@ -281,7 +285,19 @@ TEST_F(ProjectStructure, ResolvesRecordSettingsAgainstTheCardProject) {
   EXPECT_TRUE(a.record_io);
   EXPECT_FALSE(a.timeout_seconds);
   EXPECT_FALSE(a.build_timeout_seconds);
+  EXPECT_EQ(a.max_runs, 1);
+  EXPECT_FALSE(a.reuse_worker);
+  EXPECT_TRUE(a.sandbox.filesystem);
+  EXPECT_TRUE(a.sandbox.pid);
+  EXPECT_TRUE(a.sandbox.ipc);
+  EXPECT_TRUE(a.sandbox.identity);
   EXPECT_FALSE(a.sandbox.limits.limited());
+  EXPECT_FALSE(a.grants.network);
+  EXPECT_FALSE(a.grants.gui);
+  EXPECT_TRUE(a.grants.host_paths.empty());
+  EXPECT_TRUE(a.secrets.empty());
+  EXPECT_EQ(a.systems, (std::vector<std::string>{
+                           "aarch64-linux", "x86_64-linux", "aarch64-darwin"}));
   const auto& b = graph->find({"override"})->settings;
   EXPECT_TRUE(b.record_logs);
   EXPECT_FALSE(b.record_io);

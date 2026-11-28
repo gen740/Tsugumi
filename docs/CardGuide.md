@@ -100,8 +100,7 @@ The lock below is an example of the pins for these declarations. Use an explicit
 
 ```json
 {
-  "type": "trigger",
-  "symbol": "play.circle"
+  "type": "trigger"
 }
 ```
 
@@ -121,39 +120,15 @@ description: Start a run.
 ```json
 {
   "type": "code",
-  "symbol": "chevron.left.forwardslash.chevron.right",
   "inputs": [
     {
       "name": "start"
     }
-  ],
-  "maxRuns": 1,
-  "reuseWorker": false,
-  "timeoutSeconds": 0,
-  "buildTimeoutSeconds": 0,
-  "recordLogs": "project",
-  "recordIO": "project",
-  "sandbox": {
-    "filesystem": true,
-    "pid": true,
-    "ipc": true,
-    "identity": true,
-    "limits": {
-      "cpu": 0,
-      "memoryMiB": 0
-    }
-  },
-  "grants": {
-    "network": false,
-    "gui": false
-  },
-  "systems": [
-    "aarch64-linux",
-    "x86_64-linux",
-    "aarch64-darwin"
   ]
 }
 ```
+
+See the [Card settings reference](Reference.md#_cardjson) for the fields you can override and their defaults.
 
 `definitions/convert/_outputs.fbs`
 

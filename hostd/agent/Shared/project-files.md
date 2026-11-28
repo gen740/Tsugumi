@@ -4,20 +4,19 @@ Read with `demo_read reference/project-files.md`. Card examples and Draft implem
 
 ## _card.json
 
-Write each _card.json with type and symbol ("none" shows the UI's own icon for the kind; write "none" unless the
-person chose an icon).
+Every _card.json requires type. Merge also requires inputs (at least one {"name": "..."}). Other allowed fields are optional.
 
-- Code also requires inputs (initially []), maxRuns (1), reuseWorker (false), timeoutSeconds (0),
-  buildTimeoutSeconds (0), recordLogs ("project"), recordIO ("on" in a Code Card you create or copy), sandbox (filesystem, pid, ipc and identity true,
-  limits with cpu and memoryMiB both 0), grants (network and gui both false), systems (the Nix systems the Card works
-  on, at least one; initially the host's native Linux system). A worker whose native system is listed builds and
-  runs the Card natively; any other worker runs the first entry emulated.
-- grants.hostPaths and secrets are optional. Each host path grant supplies name and write. Declare each name with its
-  description in the containing tsugumi.json's optional hostPaths array. Hostd stores the user's folder binding per
-  machine. If a run reports an unbound host path, ask the user to choose its folder in Project Settings > Host Paths.
-- Merge also requires inputs (at least one, typically a and b), maxRuns (1) and recordIO ("project").
-- Collect also requires maxRuns (1) and recordIO ("project").
-- Draft, Trigger and Subgraph contain only type and symbol.
+- All Cards: symbol defaults to "none" (the UI's icon for the kind).
+- Code, Merge and Collect: maxRuns defaults to 1 and recordIO to "project". Set recordIO to "on" in Code Cards you create or copy.
+- Code: inputs and secrets default to [], reuseWorker to false, timeoutSeconds and buildTimeoutSeconds to 0, and
+  recordLogs and pushOutputs to "project". Omitted sandbox settings default to filesystem, pid, ipc and identity
+  all true and limits.cpu and limits.memoryMiB both 0. Omitted grants default to network and gui false and hostPaths [].
+  systems defaults to ["aarch64-linux", "x86_64-linux", "aarch64-darwin"]. A worker uses its native system if listed,
+  otherwise the first entry through emulation.
+- Each grants.hostPaths entry supplies name and write. Declare each name with its description in the containing
+  tsugumi.json's hostPaths. For an unbound path, ask the user to choose its folder in Project Settings > Host Paths.
+- Each secrets entry names a credential the person sets in Settings > Card secrets. The Card reads it as an
+  environment variable of that name.
 
 Zero timeouts or sandbox limits mean unlimited. Record settings and the optional Code setting pushOutputs inherit the
 project with "project" and override with "on" or "off". pushOutputs controls publishing built Nix outputs. A Code Card may declare a probe derivation from

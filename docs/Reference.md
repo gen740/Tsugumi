@@ -32,29 +32,27 @@ Card ids, input and output port names, boundary port names and child project dir
 
 Each `definitions/<card id>/_card.json` uses the fields for its type. **R** means required, **O** means optional, and **—** means the field is forbidden.
 
-| Field | Code | Merge | Collect | Draft | Trigger | Subgraph |
-| --- | --- | --- | --- | --- | --- | --- |
-| `type` | R | R | R | R | R | R |
-| `symbol` | R | R | R | R | R | R |
-| `inputs` | R | R (at least one) | — | — | — | — |
-| `maxRuns` | R | R | R | — | — | — |
-| `reuseWorker` | R | — | — | — | — | — |
-| `timeoutSeconds` | R | — | — | — | — | — |
-| `buildTimeoutSeconds` | R | — | — | — | — | — |
-| `recordLogs` | R | — | — | — | — | — |
-| `recordIO` | R | R | R | — | — | — |
-| `pushOutputs` | O | — | — | — | — | — |
-| `sandbox` and `sandbox.limits` | R | — | — | — | — | — |
-| `grants.network` and `grants.gui` | R | — | — | — | — | — |
-| `grants.hostPaths` | O | — | — | — | — | — |
-| `systems` | R | — | — | — | — | — |
-| `secrets` | O | — | — | — | — | — |
+| Field | Code | Merge | Collect | Draft | Trigger | Subgraph | Default |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `type` | R | R | R | R | R | R | |
+| `symbol` | O | O | O | O | O | O | `"none"` |
+| `inputs` | O | R (at least one) | — | — | — | — | `[]` for Code |
+| `maxRuns` | O | O | O | — | — | — | `1` |
+| `reuseWorker` | O | — | — | — | — | — | `false` |
+| `timeoutSeconds`, `buildTimeoutSeconds` | O | — | — | — | — | — | `0` (unlimited) |
+| `recordLogs` | O | — | — | — | — | — | `"project"` |
+| `recordIO` | O | O | O | — | — | — | `"project"` |
+| `pushOutputs` | O | — | — | — | — | — | `"project"` |
+| `sandbox` | O | — | — | — | — | — | All four restrictions enabled, both limits `0` |
+| `grants` | O | — | — | — | — | — | `network` and `gui` are `false`, `hostPaths` is empty |
+| `systems` | O | — | — | — | — | — | `["aarch64-linux", "x86_64-linux", "aarch64-darwin"]` |
+| `secrets` | O | — | — | — | — | — | `[]` |
 
 - `type` is the lowercase kind name. `symbol` is the icon's symbol name, or `"none"` for the UI's own icon for the kind. Tsugumi writes `"none"` when it creates a Card. `inputs` is an array of objects with a `name` field. `maxRuns` bounds activations per run. `reuseWorker` lets the worker keep state across invocations and runs.
 - `timeoutSeconds` limits a Card call and `buildTimeoutSeconds` limits the build. A positive value is in seconds. Zero means no limit.
 - `recordLogs` and `recordIO` use `"project"` to inherit the owning project's value, `"on"` to enable recording, or `"off"` to disable it.
-- `pushOutputs` uses `"project"` to inherit the owning project's value, `"on"` to publish build outputs, or `"off"` to stop future uploads. Its default is `"project"`. Already published paths stay in the cache.
-- `sandbox` contains the four booleans `filesystem`, `pid`, `ipc` and `identity`. Its `limits` object declares `cpu` in cores (0 through 256, fractional values allowed) and `memoryMiB` in MiB (0 through 1048576). Zero means no limit for either resource.
+- `pushOutputs` uses `"project"` to inherit the owning project's value, `"on"` to publish build outputs, or `"off"` to stop future uploads. Already published paths stay in the cache.
+- Omitted members of `sandbox`, `sandbox.limits` and `grants` use the same defaults as when the entire object is omitted. The sandbox's four booleans are `filesystem`, `pid`, `ipc` and `identity`. Its `limits` object declares `cpu` in cores (0 through 256, fractional values allowed) and `memoryMiB` in MiB (0 through 1048576). Zero means no limit for either resource.
 - `grants` contains the booleans `network` and `gui`. An optional `hostPaths` array lists grants. Each entry requires a `name` declared in the containing project and a boolean `write`. Use `false` for read-only access. The optional project `hostPaths` array contains `name` and `description`; host settings store the folder binding.
 - `systems` lists the Nix systems the Card works on, at least one and without duplicates: `"aarch64-linux"`, `"x86_64-linux"`, `"aarch64-darwin"` or `"x86_64-darwin"`. A worker whose native system is in the list builds and runs the Card natively. Any other worker builds and runs the first entry, which needs a matching emulator. Which worker runs the Card does not depend on this list.
 - `secrets` lists the names of credentials provided to the process by hostd as environment variables. The project stores the names only.

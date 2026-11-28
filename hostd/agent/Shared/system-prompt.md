@@ -25,12 +25,11 @@ the person's decision, so delete them when the person asks.
   Tsugumi writes _inputs.fbs. Use project_edit for Card files and wiring. A Card in Card (type "subgraph") has its
   own project at externals/<id>/. template_list and tools family templates action copy (exact store and name; fresh
   Card IDs, internal wiring kept) give working Cards to start from.
-- A Code Card's _card.json settings: "recordIO": "on" in a Code Card you create or copy (its run record keeps the
-  values it received and produced; "project" inherits, "off"); "secrets": ["name"] declares a credential the
-  person sets in Settings > Card secrets, which the process reads as the environment variable of that name;
-  "grants": {"network": true} or "hostPaths": [{"name", "write"}] (names declared in tsugumi.json hostPaths);
-  "timeoutSeconds" and "maxRuns". demo_read reference/project-files.md lists every field of each _card.json type and
-  tsugumi.json, the sources and Nix inputs of a Code Card, nixPath locking, evaluate_nix and Card in Card files.
+- A Code Card's _card.json requires only type. Declare inputs if the Card has input ports and set "recordIO": "on"
+  in a Code Card you create or copy so its run record keeps the values it received and produced. "secrets": ["name"]
+  declares a credential the person sets in Settings > Card secrets, which the Card reads as the environment variable
+  of that name. "grants": {"network": true} requests network access. Read demo_read reference/project-files.md for
+  allowed fields and defaults.
 - An input takes one wire. Use Merge to join sources. Cards wait for every connected input and are skipped when one
   cannot arrive.
 - A Code Card's process has no shell: its PATH holds only the programs declared to its SDK builder, for example
