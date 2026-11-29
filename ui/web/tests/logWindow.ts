@@ -24,7 +24,11 @@ assert.deepEqual(terminal.blocks.flatMap((b) => b.lines.map((text, i) => ({ text
 ])
 assert.equal(terminal.request('earlier'), undefined)
 
-const journal = new LogWindow('journal')
+const whole = new LogWindow('journal')
+whole.apply(whole.request('tail')!, slice(0, 'run · started\nrun · succeeded\n', 1, true, undefined, false))
+assert.deepEqual(whole.blocks.flatMap(b => b.lines), ['run · started', 'run · succeeded'])
+
+const journal = new LogWindow('saveStages')
 const byteCount = (text: string) => new TextEncoder().encode(text).length
 const partial = 'save · st'
 journal.apply(journal.request('tail')!, slice(byteCount(partial), 'ored: ok\n', 7, false, undefined, false))
@@ -133,7 +137,7 @@ const file = await readLogFile(fileSize, (offset) => rpc.logRange('run', null, n
 assert.deepEqual(Buffer.from(await file.arrayBuffer()), Buffer.concat(encoded))
 assert.ok(decodeLog((await rpc.logRange('run', null, null, D.LogStream.build, BigInt(encoded[0].length))).text).startsWith('\ufeff'))
 
-const sparse = new LogWindow('journal')
+const sparse = new LogWindow('saveStages')
 const record = 'save · stored: anchor\n'
 const ignored = 'build · done: ' + 'x'.repeat((1 << 20) - 64) + '\n'
 const rawPage = (offset: number, line: number, raw: string, size: number) => slice(offset, raw, line, true, size, false)

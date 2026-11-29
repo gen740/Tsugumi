@@ -30,10 +30,10 @@ private func logPage(_ text: String, at offset: UInt64 = 0, line: UInt64, starts
 }
 
 @Test func incompleteJournalRecordsAppearAtTheirAbsoluteLineAfterJoining() throws {
-  let a = logPage("save · st", line: 7, form: .journal)
+  let a = logPage("save · st", line: 7, form: .saveStages)
   let b = logPage("ored: ok\nexecute · done: finished\n",
-                  at: a.end, line: 7, starts: false, form: .journal)
-  var window = LogWindow(form: .journal)
+                  at: a.end, line: 7, starts: false, form: .saveStages)
+  var window = LogWindow(form: .saveStages)
   window.apply(try #require(window.request(.tail)), b)
   #expect(window.blocks.isEmpty)
   window.apply(try #require(window.request(.earlier)), a)
@@ -86,15 +86,15 @@ private func logPage(_ text: String, at offset: UInt64 = 0, line: UInt64, starts
   let shown = "save · done: anchor\n"
   let filtered = "build · done: " + String(repeating: "a", count: (1 << 20) - 80) + "\n"
   let size = UInt64(4 << 20)
-  var window = LogWindow(form: .journal)
-  let tail = logPage(shown, at: size - UInt64(shown.utf8.count), line: 4, form: .journal)
+  var window = LogWindow(form: .saveStages)
+  let tail = logPage(shown, at: size - UInt64(shown.utf8.count), line: 4, form: .saveStages)
   window.apply(try #require(window.request(.tail)), tail)
   window.follow(false)
   let row = LogRowID(line: 4)
   window.visible = row...row
   for line in stride(from: 3, through: 1, by: -1) {
     let page = logPage(filtered, at: window.start - UInt64(filtered.utf8.count),
-                       line: UInt64(line), size: size, form: .journal)
+                       line: UInt64(line), size: size, form: .saveStages)
     window.apply(try #require(window.request(.earlier)), page)
   }
   #expect(window.end < tail.offset)
@@ -169,13 +169,13 @@ private func logPage(_ text: String, at offset: UInt64 = 0, line: UInt64, starts
   scroll.frame = NSRect(x: 0, y: 0, width: 240, height: 130)
   scroll.tile()
   let text = try #require(scroll.documentView as? NSTextView)
-  let reader = LogStreamReader(form: .journal)
+  let reader = LogStreamReader(form: .saveStages)
   let coordinator = LogScrollView.Coordinator()
   coordinator.scroll = scroll
   coordinator.fontSize = 12
   coordinator.attach(reader)
   let records = (1...100).map { "save · done: record \($0)\n" }.joined()
-  let base = logPage(records, line: 1, form: .journal)
+  let base = logPage(records, line: 1, form: .saveStages)
   reader.apply(.init(kind: .tail, read: try #require(reader.window.request(.tail)), result: .success(base)))
   text.layoutManager?.ensureLayout(for: try #require(text.textContainer))
   let origin = scroll.contentView.bounds.minY
@@ -183,7 +183,7 @@ private func logPage(_ text: String, at offset: UInt64 = 0, line: UInt64, starts
 
   reader.follow(false)
   scroll.contentView.scroll(to: .zero)
-  let filtered = logPage("build · done: finished\n", at: base.end, line: 101, form: .journal)
+  let filtered = logPage("build · done: finished\n", at: base.end, line: 101, form: .saveStages)
   reader.apply(.init(kind: .status, read: try #require(reader.window.request(.status)), result: .success(filtered)))
   #expect(reader.waiting)
   let before = text.string

@@ -22,7 +22,7 @@ struct StageLogView: View {
   /// The reader's own fold choices (true: closed), kept while the view is open.
   @State private var folded: [String: Bool] = [:]
   @State private var readers = ["build": LogStreamReader(), "execute": LogStreamReader(),
-                                "save": LogStreamReader(form: .journal)]
+                                "save": LogStreamReader(form: .saveStages)]
   @State private var exporting = false
   @State private var exportError: String?
   /// An open section has been loading for a moment.
@@ -142,7 +142,7 @@ struct StageLogView: View {
     }
     .onChange(of: shownSources, initial: true) { _, sources in
       for g in groups {
-        readers[g.id]?.show(sources[g.id] ?? nil, form: g.stream == .journal ? .journal : .terminal, session: session)
+        readers[g.id]?.show(sources[g.id] ?? nil, form: g.stream == .journal ? .saveStages : .terminal, session: session)
       }
     }
     .onChange(of: session.connected) { readers.values.forEach { $0.update() } }

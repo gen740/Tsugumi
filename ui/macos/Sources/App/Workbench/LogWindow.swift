@@ -4,6 +4,7 @@ import TsugumiRPC
 enum LogForm: Hashable, Sendable {
   case terminal
   case journal
+  case saveStages
 }
 
 struct LogRowID: Hashable, Comparable, Sendable {
@@ -196,14 +197,8 @@ struct LogPage: Sendable {
   }
 
   static func render(_ raw: String, number: UInt64, form: LogForm) -> String? {
-    let text: String
-    switch form {
-    case .terminal:
-      text = strippingTerminalControls(raw)
-    case .journal:
-      guard raw.hasPrefix("validate · ") || raw.hasPrefix("save · ") else { return nil }
-      text = strippingTerminalControls(raw)
-    }
+    if form == .saveStages && !raw.hasPrefix("validate · ") && !raw.hasPrefix("save · ") { return nil }
+    let text = strippingTerminalControls(raw)
     return "\(number)\t\(text)"
   }
 }

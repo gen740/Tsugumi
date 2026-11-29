@@ -315,7 +315,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
   const logs: Record<GroupId, ReturnType<typeof useLogStream>> = {
     build: useLogStream(session, shown('build'), 'terminal'),
     execute: useLogStream(session, shown('execute'), 'terminal'),
-    save: useLogStream(session, shown('save'), 'journal'),
+    save: useLogStream(session, shown('save'), 'saveStages'),
   }
 
   // State changes (a stage starts or ends) read the record again; new output
