@@ -26,6 +26,7 @@
   coreutils,
   findutils,
   gnugrep,
+  ripgrep,
   gnused,
   gawk,
   gnutar,
@@ -42,6 +43,7 @@ let
     coreutils
     findutils
     gnugrep
+    ripgrep
     gnused
     gawk
     gnutar
