@@ -60,6 +60,7 @@ struct Server::State : RequestSink {
   };
   struct Credit {
     std::string subscription;
+    bool closing = false;
     size_t used = 0;
     std::map<uint64_t, size_t> messages;
     size_t queued = 0;
@@ -206,19 +207,22 @@ auto Server::close_view(ConnId conn, const std::string& session, bool deliver)
   if (found == state_->credits.end()) return;
   auto& credit = found->second;
   if (deliver) {
-    for (auto* queue : {&credit.pending, &credit.ingress})
+    if (credit.closing) return;
+    credit.closing = true;
+    for (auto* queue : {&credit.pending, &credit.ingress}) {
       for (auto& item : *queue) {
-        if (auto complete = std::exchange(item.complete, {})) complete();
-        state_->transport.ordered(
-            conn, [this, conn, subscription = credit.subscription,
-                   note = display_note(session, std::move(item.bytes),
-                                       flatbuffers::nullopt)] {
-              const auto sub = state_->subscriptions.find(conn);
-              if (sub != state_->subscriptions.end() &&
-                  sub->second->id == subscription)
-                state_->send(conn, sub->second, note);
-            });
+        if (item.complete) item.complete();
+        view_note(conn, credit.subscription,
+                  display_note(session, std::move(item.bytes), flatbuffers::nullopt));
       }
+      queue->clear();
+    }
+    // Earlier sends still consult their credit on the transport lane.
+    state_->transport.ordered(conn, [this, key = found->first] {
+      std::lock_guard lock(state_->relay_mutex);
+      state_->credits.erase(key);
+    });
+    return;
   }
   State::discard(credit);
   state_->credits.erase(found);
@@ -233,7 +237,8 @@ auto Server::display(ConnId conn, const std::string& session, std::string bytes,
                      std::function<void()> complete) -> void {
   std::lock_guard lock(state_->relay_mutex);
   const auto found = state_->credits.find({conn, session});
-  if (found == state_->credits.end() || bytes.size() > TSUGUMI_MESSAGE_MAX) {
+  if (found == state_->credits.end() || found->second.closing ||
+      bytes.size() > TSUGUMI_MESSAGE_MAX) {
     if (complete) complete();
     return;
   }

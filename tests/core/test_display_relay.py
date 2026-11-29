@@ -761,7 +761,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         return 3;
     tsugumi_view_event event;
     if (effects->recv(host, &event, 15000) || event.kind != 0 ||
-        event.data.size != 1 || event.data.data[0] != '!')
+        event.data.size != 1 || event.data.data[0] != '!' ||
+        effects->send(host, &session, (const uint8_t *)"final", 5))
         return 4;
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
@@ -807,6 +808,10 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
                    for n in [*mac.notifications.copy(), *late.notifications.copy()])
     send(late, session, payload=b"!")
     for ui in (mac, late):
+        first = ui.wait_notification(lambda note: note.valueType in (NotificationPayload.DisplayUpdated,
+                                                                    NotificationPayload.ViewClosed), timeout=15)
+        assert first.valueType == NotificationPayload.DisplayUpdated
+        assert bytes(first.value.display.bytes) == b"final"
         ui.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
                              and text(note.value.session) == session, timeout=15)
     assert wait_run(mac, run_id).state == RunState.succeeded
