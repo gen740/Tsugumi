@@ -448,17 +448,37 @@ def job_spec(peer, job, derivation, output, *, deadline_ms=None, outputs=(), inp
     ))
 
 
-def slow_plan(peer, *builds):
-    """Publishes a plan derivation whose build waits on slow derivations.
+# Nix bind-mounts only this test directory into the private build sandbox.
+BUILD_GATE = """
+    test -d /tsugumi-test-gate || exit 1
+    deadline=$((SECONDS + 300))
+    while ! test -e /tsugumi-test-gate/release; do
+        if (( SECONDS >= deadline )); then echo "build gate timed out" >&2; exit 1; fi
+        sleep 0.1
+    done
+"""
 
-    Each `(tag, seconds)` derivation logs that it started and records when it
-    ran in its output. The plan is not a Card plan, so its job ends with a
-    worker failure once the store has realised it.
-    """
-    slow = " ".join(f'${{slow "{tag}" "{seconds}"}}' for tag, seconds in builds)
-    plan = "-".join(tag for tag, _ in builds)
+
+@pytest.fixture
+def gated_worker(tmp_path):
+    binary = os.environ.get("TSUGUMI_REMOTE_TEST_DAEMON")
+    if not binary:
+        pytest.skip("set TSUGUMI_REMOTE_TEST_DAEMON to the packaged tsugumi-workerd")
+    gate = tmp_path / "build-gate"
+    gate.mkdir()
+    config = os.environ.get("NIX_CONFIG", "") + f"\nextra-sandbox-paths = /tsugumi-test-gate={gate}"
+    peer = Worker(tmp_path, binary, env={**os.environ, "NIX_CONFIG": config}, max_jobs=2)
+    try:
+        yield peer, gate / "release"
+    finally:
+        (gate / "release").touch()
+        peer.close()
+
+
+def slow_plan(peer, tag, wait=":"):
+    """Publish a plan depending on a derivation that records its build interval."""
     expression = """
-      { system }:
+      { system, tag, wait }:
       let
         pkgs = import (builtins.getFlake (toString ./.)).inputs.nixpkgs { inherit system; };
         shell = name: script: derivation {
@@ -467,16 +487,16 @@ def slow_plan(peer, *builds):
           PATH = "${pkgs.coreutils}/bin";
           args = [ "-c" script ];
         };
-        slow = tag: seconds: shell "slow-${tag}" ''
+        slow = shell "slow-${tag}" ''
           echo "slow builder ${tag} started"
           mkdir "$out"
           date +%s.%N > "$out/start"
-          sleep ${seconds}
+          ${wait}
           date +%s.%N > "$out/end"
         '';
-      in shell "slow-plan-""" + plan + """" "echo """ + slow + """ > $out"
+      in shell "slow-plan-${tag}" "echo ${slow} > $out"
     """
-    return publish_derivation(peer, expression)
+    return publish_derivation(peer, expression, tag=tag, wait=wait)
 
 
 def submit_plan(peer, job, plan):
@@ -502,55 +522,49 @@ def slow_output(peer, environment, tag):
     return output, float((output / "start").read_text()), float((output / "end").read_text())
 
 
-def test_independent_builds_overlap_and_release_does_not_disturb_them(tmp_path):
-    binary = os.environ.get("TSUGUMI_REMOTE_TEST_DAEMON")
-    if not binary:
-        pytest.skip("set TSUGUMI_REMOTE_TEST_DAEMON to the packaged tsugumi-workerd")
-    peer = Worker(tmp_path, binary, max_jobs=2)
-    try:
-        long_job, short_job = "1" * 64, "3" * 64
-        submit_plan(peer, long_job, slow_plan(peer, ("long", 30)))
-        short = submit_plan(peer, short_job, slow_plan(peer, ("short", 2)))
-        _, short_environment = realised(peer, short_job)
-        _, short_start, short_end = slow_output(peer, short_environment, "short")
-        # Releasing a finished job removes its scratch while the other job is
-        # still building in the shared store.
-        released = peer.call(R.RequestBody.ReleaseRequest, R.ReleaseRequestT(fingerprint=short),
-                             job=short_job)
-        assert released.bodyType == R.ReplyBody.Ack, vars(released.body)
-        assert not (peer.journal(short_job).parent / "work").exists()
-        running = peer.call(R.RequestBody.StatusRequest, R.StatusRequestT(), job=long_job).body
-        assert running.state == R.JobState.Running
-        logs, long_environment = realised(peer, long_job)
-        assert "slow builder long started" in logs
-        _, long_start, long_end = slow_output(peer, long_environment, "long")
-        assert long_start < short_end and short_start < long_end, "the builds did not overlap"
-        assert short_end < long_end
-    finally:
-        peer.close()
+def test_independent_builds_overlap_and_release_does_not_disturb_them(gated_worker):
+    peer, release = gated_worker
+    long_job, short_job = "1" * 64, "3" * 64
+    long_plan = slow_plan(peer, "long", BUILD_GATE)
+    short_plan = slow_plan(peer, "short")
+    submit_plan(peer, long_job, long_plan)
+    wait_build_log(peer, long_job, "slow builder long started")
+    short = submit_plan(peer, short_job, short_plan)
+    _, short_environment = realised(peer, short_job)
+    _, short_start, short_end = slow_output(peer, short_environment, "short")
+    # Releasing a finished job removes its scratch while the other job is
+    # still building in the shared store.
+    released = peer.call(R.RequestBody.ReleaseRequest, R.ReleaseRequestT(fingerprint=short),
+                         job=short_job)
+    assert released.bodyType == R.ReplyBody.Ack, vars(released.body)
+    assert not (peer.journal(short_job).parent / "work").exists()
+    running = peer.call(R.RequestBody.StatusRequest, R.StatusRequestT(), job=long_job).body
+    assert running.state == R.JobState.Running
+    release.touch()
+    logs, long_environment = realised(peer, long_job)
+    assert "slow builder long started" in logs
+    _, long_start, long_end = slow_output(peer, long_environment, "long")
+    assert long_start < short_end and short_start < long_end, "the builds did not overlap"
+    assert short_end < long_end
 
 
-def test_jobs_sharing_a_slow_derivation_build_it_once(tmp_path):
-    binary = os.environ.get("TSUGUMI_REMOTE_TEST_DAEMON")
-    if not binary:
-        pytest.skip("set TSUGUMI_REMOTE_TEST_DAEMON to the packaged tsugumi-workerd")
-    peer = Worker(tmp_path, binary, max_jobs=2)
-    try:
-        first, second = "1" * 64, "3" * 64
-        plan = slow_plan(peer, ("shared", 10))
-        submit_plan(peer, first, plan)
-        submit_plan(peer, second, plan)
-        # Both supervisors are realising while the builder sleeps.
-        for job in (first, second):
-            peer.wait_state(job, R.JobState.Running)
-        results = [realised(peer, job) for job in (first, second)]
-        builders = [logs.count("slow builder shared started") for logs, _ in results]
-        assert sorted(builders) == [0, 1], builders
-        assert [environment.built for _, environment in results].count(True) == 1
-        outputs = {slow_output(peer, environment, "shared") for _, environment in results}
-        assert len(outputs) == 1
-    finally:
-        peer.close()
+def test_jobs_sharing_a_slow_derivation_build_it_once(gated_worker):
+    peer, release = gated_worker
+    first, second = "1" * 64, "3" * 64
+    plan = slow_plan(peer, "shared", BUILD_GATE)
+    submit_plan(peer, first, plan)
+    wait_build_log(peer, first, "slow builder shared started")
+    submit_plan(peer, second, plan)
+    # Preparing is published once the second supervisor acquires the store lock.
+    wait_status(peer, second, lambda s: s.state == R.JobState.Running and
+                s.activity in (R.JobActivity.Preparing, R.JobActivity.Substituting, R.JobActivity.Building))
+    release.touch()
+    results = [realised(peer, job) for job in (first, second)]
+    builders = [logs.count("slow builder shared started") for logs, _ in results]
+    assert sorted(builders) == [0, 1], builders
+    assert [environment.built for _, environment in results].count(True) == 1
+    outputs = {slow_output(peer, environment, "shared") for _, environment in results}
+    assert len(outputs) == 1
 
 
 def test_host_min_free_never_collects_the_private_store(tmp_path):
@@ -567,12 +581,12 @@ def test_host_min_free_never_collects_the_private_store(tmp_path):
         **os.environ, "NIX_CONFIG": (config + "\n" if config else "") + settings})
     try:
         first, second = "1" * 64, "3" * 64
-        submit_plan(peer, first, slow_plan(peer, ("kept", 0)))
+        submit_plan(peer, first, slow_plan(peer, "kept"))
         _, environment = realised(peer, first)
         kept, _, _ = slow_output(peer, environment, "kept")
         # The second build runs Nix's build loop, where min-free would start
         # a collection of every unrooted path, including the first output.
-        submit_plan(peer, second, slow_plan(peer, ("later", 3)))
+        submit_plan(peer, second, slow_plan(peer, "later", "sleep 3"))
         realised(peer, second)
         assert (kept / "end").exists()
     finally:
@@ -915,12 +929,7 @@ def complete_log_entries(buffer):
     return entries
 
 
-def test_worker_nix_build_log_reaches_the_job_log_while_it_builds(worker):
-    job = "e" * 64
-    spec = card_spec(worker, job, 'std::puts("built");',
-                     build_script="echo remote-build-marker; sleep 20")
-    reply = worker.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=job)
-    assert reply.bodyType == R.ReplyBody.JobStatus, vars(reply.body)
+def wait_build_log(worker, job, marker):
     received = b""
     deadline = time.monotonic() + 300
     while True:
@@ -928,10 +937,20 @@ def test_worker_nix_build_log_reaches_the_job_log_while_it_builds(worker):
         status = job_status(worker, job, logOffset=len(received), logLimit=1 << 18)
         received += bytes(status.logBytes or b"")
         entries = complete_log_entries(received)
-        if any(stream == LogStream.build and "remote-build-marker" in text for stream, text in entries):
-            break
+        if any(stream == LogStream.build and marker in text for stream, text in entries):
+            return status
         assert status.state in (R.JobState.Queued, R.JobState.Running), vars(status)
         time.sleep(0.1)
+
+
+def test_worker_nix_build_log_reaches_the_job_log_while_it_builds(gated_worker):
+    worker, release = gated_worker
+    job = "e" * 64
+    spec = card_spec(worker, job, 'std::puts("built");',
+                     build_script="echo remote-build-marker; " + BUILD_GATE)
+    reply = worker.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=job)
+    assert reply.bodyType == R.ReplyBody.JobStatus, vars(reply.body)
+    status = wait_build_log(worker, job, "remote-build-marker")
     # The marker arrived while the derivation was still building. Other builds
     # (the worker's own package) may overlap it and name the activity.
     assert status.state == R.JobState.Running
@@ -939,6 +958,7 @@ def test_worker_nix_build_log_reaches_the_job_log_while_it_builds(worker):
     building = [R.string(name) for name in status.building]
     assert any("native-card" in name for name in building), building
     assert R.string(status.activityDetail) in building, vars(status)
+    release.touch()
     worker.wait_state(job, R.JobState.Succeeded)
 
 
@@ -2094,8 +2114,8 @@ def test_saved_concurrency_applies_to_the_next_jobs(tmp_path):
 
         concurrency(1)
         first, second = "1" * 64, "3" * 64
-        submit_plan(peer, first, slow_plan(peer, ("one-first", 4)))
-        submit_plan(peer, second, slow_plan(peer, ("one-second", 1)))
+        submit_plan(peer, first, slow_plan(peer, "one-first", "sleep 4"))
+        submit_plan(peer, second, slow_plan(peer, "one-second", "sleep 1"))
         _, environment = realised(peer, second)
         _, second_start, _ = slow_output(peer, environment, "one-second")
         _, environment = realised(peer, first)
@@ -2104,8 +2124,8 @@ def test_saved_concurrency_applies_to_the_next_jobs(tmp_path):
 
         concurrency(2)
         long_job, short_job = "5" * 64, "7" * 64
-        submit_plan(peer, long_job, slow_plan(peer, ("two-long", 15)))
-        submit_plan(peer, short_job, slow_plan(peer, ("two-short", 2)))
+        submit_plan(peer, long_job, slow_plan(peer, "two-long", "sleep 15"))
+        submit_plan(peer, short_job, slow_plan(peer, "two-short", "sleep 2"))
         _, environment = realised(peer, short_job)
         _, short_start, short_end = slow_output(peer, environment, "two-short")
         _, environment = realised(peer, long_job)
@@ -2117,7 +2137,7 @@ def test_saved_concurrency_applies_to_the_next_jobs(tmp_path):
 
 def test_worker_pull_cache_serves_substitution(worker):
     tag = "cached-" + uuid4().hex[:12]
-    derivation, output = slow_plan(worker, (tag, 0))
+    derivation, output = slow_plan(worker, tag)
     # The host's pull cache holds only the derivation. The output is in a
     # cache that only the worker's own settings name.
     subprocess.run(["nix", "build", "--no-link", f"{derivation}^out"], check=True)
