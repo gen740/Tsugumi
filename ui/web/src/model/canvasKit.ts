@@ -786,7 +786,9 @@ export class WireRouter {
       const vlo = horizontal ? o.y : o.x, vhi = vlo + (horizontal ? o.height : o.width)
       if (u0 < hi && u1 > lo && v > vlo && v < vhi) return Infinity
       const c = WIRE.clearance
-      cost += WIRE.near * Math.max(0, Math.min(u1, hi + c) - Math.max(u0, lo - c))
+      // Closer costs more: along a Card's edge a wire pays the most.
+      const gap = Math.max(0, vlo - v, v - vhi)
+      cost += WIRE.near * (c - gap) * Math.max(0, Math.min(u1, hi + c) - Math.max(u0, lo - c))
     }
     for (const w of near.wires) {
       const lo = horizontal ? w.box.x : w.box.y, hi = lo + (horizontal ? w.box.width : w.box.height)

@@ -91,6 +91,23 @@ TEST(Layout, RouterMatchesPresentationPaths) {
 
 // A junction sits in the free lane below the output, across the flow at the
 // median of its inputs, and clear of the Cards.
+// A Card 20 to the left above another puts its clearance line on the lower
+// Card's edge (Cards on a 20 grid are 240 wide). A wire looping back from the
+// lower Card to the upper one keeps the full clearance beside the lower Card
+// instead of running along that edge.
+TEST(Layout, LoopKeepsClearOfTheCardBesideIt) {
+  const Rect upper{0, 0, 240, 76}, lower{20, 200, 240, 76};
+  const auto paths = route_wires({upper, lower}, {{{200, 276}, {180, 0}}});
+  ASSERT_EQ(paths.size(), 1u);
+  for (size_t k = 1; k < paths[0].size(); ++k) {
+    const auto p = paths[0][k - 1], q = paths[0][k];
+    if (p.x != q.x || std::max(p.y, q.y) <= lower.y ||
+        std::min(p.y, q.y) >= lower.y + lower.height)
+      continue;
+    EXPECT_GE(p.x, lower.x + lower.width + 20 - 1e-6) << "at x " << p.x;
+  }
+}
+
 TEST(Layout, JunctionGoesToTheLaneAtTheMedianOfItsInputs) {
   Scene scene;
   auto card = [&](const std::string& id, double x, double y, double height) {

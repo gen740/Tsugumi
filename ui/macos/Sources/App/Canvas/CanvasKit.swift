@@ -2061,7 +2061,9 @@ struct WireRouter {
       let vlo = horizontal ? o.minY : o.minX, vhi = vlo + (horizontal ? o.height : o.width)
       if u0 < hi && u1 > lo && v > vlo && v < vhi { return .infinity }
       let c = WireCost.clearance
-      cost += WireCost.near * max(0, min(u1, hi + c) - max(u0, lo - c))
+      // Closer costs more: along a Card's edge a wire pays the most.
+      let gap = max(0, vlo - v, v - vhi)
+      cost += WireCost.near * (c - gap) * max(0, min(u1, hi + c) - max(u0, lo - c))
     }
     for w in near.wires {
       let lo = horizontal ? w.box.minX : w.box.minY, hi = lo + (horizontal ? w.box.width : w.box.height)

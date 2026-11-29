@@ -29,4 +29,17 @@ for (const [index, point] of blocked.slice(1).entries()) {
     assert.ok(y <= wall.y || y >= wall.y + wall.height, 'a forward wire detours around a Card')
   }
 }
+// A Card 20 to the left above another puts its clearance line on the lower
+// Card's edge (Cards on a 20 grid are 240 wide). The loop keeps the full
+// clearance beside the lower Card instead of running along that edge.
+{
+  const top = { x: 0, y: 0, width: 240, height: 76 }
+  const bottom = { x: 20, y: 200, width: 240, height: 76 }
+  const loop = new WireRouter([top, bottom]).route({ x: 200, y: 276 }, { x: 180, y: 0 }).pts
+  for (const [index, q] of loop.slice(1).entries()) {
+    const p = loop[index]
+    if (p.x !== q.x || Math.max(p.y, q.y) <= bottom.y || Math.min(p.y, q.y) >= bottom.y + bottom.height) continue
+    assert.ok(p.x >= bottom.x + bottom.width + 20 - 1e-6, `a loop keeps clear of the Card beside it (x ${p.x})`)
+  }
+}
 console.log('short wires: passed')

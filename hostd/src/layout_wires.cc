@@ -230,8 +230,11 @@ class Router {
       const double vlo = horizontal ? o.y : o.x,
                    vhi = vlo + (horizontal ? o.height : o.width);
       if (u0 < hi && u1 > lo && v > vlo && v < vhi) return kInfinity;
-      cost += kNear * std::max(0.0, std::min(u1, hi + kClearance) -
-                                        std::max(u0, lo - kClearance));
+      // Closer costs more: along a Card's edge a wire pays the most.
+      const double gap = std::max({0.0, vlo - v, v - vhi});
+      cost += kNear * (kClearance - gap) *
+              std::max(0.0, std::min(u1, hi + kClearance) -
+                                std::max(u0, lo - kClearance));
     }
     for (auto w : near.wires) {
       const double lo = horizontal ? w->box.x : w->box.y,
