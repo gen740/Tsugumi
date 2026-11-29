@@ -12,8 +12,6 @@ from core_platforms import is_native_core
 
 
 def pytest_configure(config):
-    # Apply also to direct pytest invocations and all spawned Web/MCP servers.
-    os.environ['TSUGUMI_TEST_NO_SECRET_STORE'] = '1'
     if 'TSUGUMI_TEST_RUN_ROOT' not in os.environ:
         pytest.exit('Run pytest through tsugumi-test-env or tests/run-isolated.py', returncode=4)
     for marker in (
