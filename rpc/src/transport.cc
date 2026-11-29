@@ -310,7 +310,10 @@ void TransportServer::enqueue_raw(Conn& c, std::string bytes, bool is_reply,
                                   bool trace) {
   if (c.closing) return;
   if (is_reply) {
-    auto request = c.inflight.extract(opts_.codec.completed(bytes));
+    const auto id = opts_.codec.completed(bytes);
+    if (id && bytes.size() > opts_.limits.max_frame_bytes && opts_.codec.failure)
+      bytes = opts_.codec.failure(id, AdmissionFailure::ReplyTooLarge);
+    auto request = c.inflight.extract(id);
     if (!request.empty()) {
       trace = request.mapped().trace;
       c.reserved_bytes -= request.mapped().reply_budget;

@@ -134,7 +134,7 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
     throw std::runtime_error("Unknown Agent operation: " + name);
   }
   const auto project = Current();
-  if (!project) return {"No Tsugumi project is open: call tsugumi_open with its folder first.", true, {}};
+  if (!project) throw RpcFailure("not_found", "No Tsugumi project is open: call tsugumi_open with its folder first.", "");
   const auto connection = Agent();
   auto& agent = *connection;
   const auto conversation = "external-" + project->project_id;

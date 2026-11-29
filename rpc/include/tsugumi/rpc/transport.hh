@@ -44,7 +44,10 @@ struct FrameInfo {
   bool control = false;
   size_t reply_budget = 0;  // Estimated bytes for bulk requests.
 };
-enum class AdmissionFailure { AlreadyHello, Unauthenticated, Busy };
+// Failure replies the transport writes itself. ReplyTooLarge replaces a reply
+// over max_frame_bytes, so that a peer never has to reject a frame and lose
+// the connection over one request.
+enum class AdmissionFailure { AlreadyHello, Unauthenticated, Busy, ReplyTooLarge };
 struct FrameCodec {
   std::function<std::optional<FrameInfo>(std::string_view, uint32_t)> inspect;
   std::function<uint64_t(std::string_view)> completed;

@@ -47,10 +47,13 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
     const auto* kind =
         reason == AdmissionFailure::AlreadyHello      ? "invalid_request"
         : reason == AdmissionFailure::Unauthenticated ? "unauthenticated"
+        : reason == AdmissionFailure::ReplyTooLarge   ? "resource_limit"
                                                       : "busy";
     const auto* message =
         reason == AdmissionFailure::AlreadyHello      ? "Hello was already sent"
         : reason == AdmissionFailure::Unauthenticated ? "Hello must succeed first"
+        : reason == AdmissionFailure::ReplyTooLarge
+            ? "the reply exceeds the connection's frame limit; ask for less"
             : "too many requests in flight on this connection";
     flatbuffers::FlatBufferBuilder b;
     auto f = Tsugumi::Service::CreateFailure(b, b.CreateString(kind),
