@@ -55,7 +55,7 @@ No fields.
 | [`CardId`](#cardid) | CardIdResult | Reserve a permanent unique Card id from stem; repeated calls reserve fresh ids. |
 | [`ProjectSave`](#projectsave) | SaveResult | Apply document changes atomically at base_rev. |
 | [`ProjectReload`](#projectreload) | SaveResult | Import external edits into the accepted document at base_rev. |
-| [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | targets = [] means everything; mode = executable. |
+| [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | Check the latest revision; targets = [] means everything; mode = executable. |
 | [`ProjectShell`](#projectshell) | ProjectShellResult | Run a command in a staged Card source workspace; successful source edits save atomically. Attached folders are at attached/<SHA-256(path)[0:16]>; scratch/ persists. timeout_ms defaults to 10000 (1..30000). Returns exit status, bounded stdout/stderr and full-output paths. |
 | [`ProjectCacheClear`](#projectcacheclear) | ProjectCacheClearResult | Clear this project's build cache. |
 | [`ProjectCacheUsage`](#projectcacheusage) | ProjectCacheUsageResult | Measure build cache usage. |
@@ -154,7 +154,7 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`ProjectFileList`](#projectfilelist) | SourcePage | depth = 0 (0..8), include_directories = false, limit = 100. |
+| [`ProjectFileList`](#projectfilelist) | SourcePage | List project files; depth = 0 (0..8), include_directories = false, limit = 100. |
 | [`ProjectFileStat`](#projectfilestat) | SourceInfo |  |
 | [`ProjectFileRead`](#projectfileread) | FileContent | Read a file page; offset defaults to 0, limit_bytes to 262144 (max 1 MiB). |
 
@@ -292,8 +292,8 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`RunHistory`](#runhistory) | RunPage, newest accepted first |  |
-| [`RunInvocations`](#runinvocations) | InvocationPage, ascending invocation number |  |
+| [`RunHistory`](#runhistory) | RunPage | The project's runs, newest accepted first. |
+| [`RunInvocations`](#runinvocations) | InvocationPage | A Card's invocations in a run, ascending by number. |
 | [`RunLatestInvocations`](#runlatestinvocations) | InvocationPage | Read each Card's latest invocation in a run. |
 | [`RunRecord`](#runrecord) | RecordResult | Read a Card's invocation record; choose invocation or follow_latest=true. |
 | [`RunValueRead`](#runvalueread) | FileContent | Read a recorded port value page; offset defaults to 0. |
@@ -622,8 +622,9 @@ Separate listener: `TSA1`, WebSocket subprotocol `tsugumi.agent.v1`; authenticat
 | `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string` |
 | `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool` |
 | `ConversationRunWakeRequest` | `conversation_id: string` (required), `run_wake: bool` |
+| `CloseRequest` | `path: string` (required) |
 
-Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`.
+Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`.
 
 ### Host service
 

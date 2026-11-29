@@ -66,11 +66,11 @@
     "tsugumi-demos": {
       "flake": false,
       "locked": {
-        "lastModified": 1795893855,
-        "narHash": "sha256-hb04cMFt9NCxy33L78hY6BoML52gtGpcKNxEztbVH1Q=",
+        "lastModified": 1795910669,
+        "narHash": "sha256-srxesheJOqbYTavGuTnRWgm+uzb3kuXk4E5GM0T82dM=",
         "owner": "gen740",
         "repo": "tsugumi-demos",
-        "rev": "a8e19f1860aed7b61bbed3c5faa370076e670f24",
+        "rev": "0b89058186b21263d5b2a5c61b90fa777a64d337",
         "type": "github"
       },
       "original": {
@@ -89,11 +89,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795880614,
-        "narHash": "sha256-9a9854JzXeHK8HPN9v9NxFOGA3OAZOcIDF3P01gIol0=",
+        "lastModified": 1795911235,
+        "narHash": "sha256-IkE+twE+3KeeVMswueEpWmB88zlPFLbGMnBcUMqBAEY=",
         "owner": "gen740",
         "repo": "tsugumi-kit",
-        "rev": "e2407fe0c1381dd980326e2327d6edbf7ee624ea",
+        "rev": "59996f9b59270c4847643c6f872b511d00a4a6b2",
         "type": "github"
       },
       "original": {

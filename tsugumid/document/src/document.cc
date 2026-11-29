@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <set>
+#include <string_view>
 
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/document/readme.hh"
@@ -573,8 +574,20 @@ void check_readme(const std::string& rel, const std::string& text) {
 }
 
 void check_layout(const std::string& rel, const std::string& bytes) {
-  if (!bytes.empty() &&
-      !document_text::verify(Schema::Layout, bytes))
+  if (bytes.empty()) return;
+  // The file identifier is the layout format (protocol/layout_document.fbs).
+  const std::string_view expected = Tsugumi::Layout::LayoutIdentifier();
+  if (bytes.size() >= 8 &&
+      std::string_view(bytes).substr(4, expected.size()) != expected) {
+    std::string found = bytes.substr(4, expected.size());
+    for (auto& c : found)
+      if (c < 0x21 || c > 0x7e) c = '?';
+    invalid(rel + " has layout format " + found + "; this Tsugumi reads " +
+                "layout format " + std::string(expected) +
+                "; there is no migration before v1.0",
+            {{"path", rel}});
+  }
+  if (!document_text::verify(Schema::Layout, bytes))
     invalid(rel + ": not a layout FlatBuffer", {{"path", rel}});
 }
 

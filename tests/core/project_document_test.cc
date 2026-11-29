@@ -93,6 +93,29 @@ TEST(ProjectDocument, RequiresEveryProjectFieldAndChecksItsFormat) {
                 "; there is no migration before v1.0");
 }
 
+TEST(ProjectDocument, RefusesALayoutOfAnotherFormat) {
+  Tsugumi::Layout::LayoutT layout;
+  auto card = std::make_unique<Tsugumi::Layout::CardPlaceT>();
+  card->key = "a";
+  card->x = 1;
+  card->y = 2;
+  layout.cards.push_back(std::move(card));
+  auto bytes = document_text::pack<Tsugumi::Layout::Layout>(layout);
+  EXPECT_EQ(bytes.substr(4, 4), "TGL2");
+  check_layout("layout.bin", bytes);
+  // A layout.bin from before format 2 (with the flow field) is refused
+  // before its fields are read.
+  bytes.replace(4, 4, "TSGL");
+  for (const std::string path : {"layout.bin", "externals/child/layout.bin"})
+    Invalid([&] { check_layout(path, bytes); },
+            path + " has layout format TSGL; this Tsugumi reads layout " +
+                "format TGL2; there is no migration before v1.0");
+  Invalid([&] { check_layout("layout.bin", "not a buffer"); },
+          "layout format");
+  Invalid([&] { check_layout("layout.bin", "abc"); },
+          "layout.bin: not a layout FlatBuffer");
+}
+
 TEST(ProjectDocument, EnforcesRequiredAndEffectiveFieldsForEveryCardType) {
   for (const std::string kind :
        {"code", "merge", "collect", "draft", "trigger", "subgraph"}) {

@@ -2,13 +2,16 @@
 //
 // A FlatBuffers binary the UIs own: machine-written presentation that never
 // affects execution. The core verifies the buffer and versions it, without
-// interpreting it. A note's text is Markdown in notes/<id>.md; the layout
+// interpreting it. The file identifier names the layout format: "TGL" and the
+// format number. A change that moves field ids takes the next number, and a
+// layout.bin with another identifier is refused, never read (docs/design/
+// Architecture.md#documents-and-saving). A note's text is Markdown in notes/<id>.md; the layout
 // keeps its place.
 // Field names match the JSON view hostd edits.
 
 namespace Tsugumi.Layout;
 
-file_identifier "TSGL";
+file_identifier "TGL2";
 file_extension "bin";
 
 table Position {
@@ -80,9 +83,6 @@ table CardGroup {
 }
 
 table Layout {
-  /// Was the direction the Cards ran in; the canvas always runs top to
-  /// bottom now. Kept only so the later fields keep their ids.
-  flow:string (deprecated);
   cards:[CardPlace];
   /// The boundary bars of the Card in Card scopes, by scope.
   boundaries:[BoundaryPlace];
