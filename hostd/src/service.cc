@@ -616,18 +616,15 @@ struct Service::State {
   auto Event(const std::string& id, const std::string& input) -> void {
     const auto raw = Scrub(input);
     std::lock_guard lock(mutex);
-    const auto event = json::Object(raw);
-    const auto kind = json::Text(event, "kind");
+    const auto event = wire::Event(raw);
     if (turns->running.contains(id))
-      turns->ThoughtsFor(id)->Note(
-          kind == "helper"
-              ? json::Text(json::Object(json::Get(event, "event")), "kind")
-              : kind);
-    conversations->RecordEvent(id, raw);
+      turns->ThoughtsFor(id)->Note(event.kind == "helper" && event.event
+                                       ? event.event->kind : event.kind);
+    conversations->RecordEvent(id, event);
     H::ConversationChangedT notification;
     notification.conversation_id = id;
-    if (kind == "decisionAnswered")
-      notification.answered_decision = json::Text(event, "id");
+    if (event.kind == "decisionAnswered")
+      notification.answered_decision = event.id;
     events->Publish(wire::HostEvent(std::move(notification)));
   }
 

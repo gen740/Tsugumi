@@ -71,7 +71,7 @@ struct ConversationStore {
   auto Delete(const std::string& id) -> void;
   auto Events(const Tsugumi::Agent::EventsRequest& request, bool human)
       -> Tsugumi::Agent::EventsPageT;
-  auto RecordEvent(const std::string& id, const std::string& raw) -> void;
+  auto RecordEvent(const std::string& id, const Tsugumi::Agent::EventT& event) -> void;
 
   struct PresentationState {
     std::vector<std::unique_ptr<Tsugumi::Agent::ChatRowT>> rows;

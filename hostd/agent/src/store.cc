@@ -12,6 +12,7 @@
 #include "host/failure.hh"
 #include "host/identifiers.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 
@@ -46,7 +47,7 @@ auto CreateConversationTables(sql::Db& db) -> void {
       "CREATE TABLE IF NOT EXISTS usage(conversation TEXT PRIMARY KEY, json "
       "TEXT NOT NULL);"
       "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY "
-      "AUTOINCREMENT, conversation TEXT NOT NULL, json TEXT NOT NULL);"
+      "AUTOINCREMENT, conversation TEXT NOT NULL, kind TEXT NOT NULL, event BLOB NOT NULL);"
       "CREATE INDEX IF NOT EXISTS events_conversation ON "
       "events(conversation,seq);"
       "CREATE TABLE IF NOT EXISTS conversation_turns(conversation TEXT NOT "
@@ -355,24 +356,23 @@ auto ConversationStore::BuildConversation(const Conversation& c,
   std::string streaming;
   std::map<std::pair<std::string, uint32_t>, std::string> helper_streams;
   auto events = ConversationDatabase(c.id).prepare(
-      "SELECT json FROM events WHERE conversation=? AND seq>coalesce("
+      "SELECT event FROM events WHERE conversation=? AND seq>coalesce("
       "(SELECT max(seq) FROM events WHERE conversation=? AND "
-      "json_extract(json,'$.kind') IN ('checkpoint','finished')),0) ORDER BY "
+      "kind IN ('checkpoint','finished')),0) ORDER BY "
       "seq");
   events.bind(1, c.id).bind(2, c.id);
   while (events.step()) {
-    auto event = json::Object(events.text(0));
+    const auto stored = flat::decode<A::Event>(events.blob(0)).value();
+    const auto* event = &stored;
     auto* tail = &streaming;
-    if (json::Text(event, "kind") == "helper") {
-      tail = &helper_streams[{json::Text(event, "id"),
-                              json::UInt(json::Get(event, "index"))}];
-      event = json::Object(json::Get(event, "event", "{}"));
+    if (event->kind == "helper" && event->event) {
+      tail = &helper_streams[{event->id, event->index}];
+      event = event->event.get();
     }
-    const auto kind = json::Text(event, "kind");
-    if (kind == "text")
-      *tail += json::Text(event, "text");
-    else if (kind == "checkpoint" || kind == "discardText" ||
-             kind == "finished")
+    if (event->kind == "text")
+      *tail += event->text;
+    else if (event->kind == "checkpoint" || event->kind == "discardText" ||
+             event->kind == "finished")
       tail->clear();
   }
   std::vector<std::string> helpers;
@@ -616,7 +616,7 @@ auto ConversationStore::Events(const A::EventsRequest& request, bool human)
   const auto id = p->conversation_id()->str();
   OwnConversation(id, human);
   auto q = ConversationDatabase(id).prepare(
-      "SELECT seq,json FROM events WHERE conversation=? "
+      "SELECT seq,event FROM events WHERE conversation=? "
       "AND seq>? ORDER BY seq LIMIT ?");
   q.bind(1, id)
       .bind(2, p->after_seq())
@@ -628,7 +628,7 @@ auto ConversationStore::Events(const A::EventsRequest& request, bool human)
     result.next_seq = q.u64(0);
     auto event = std::make_unique<A::SequencedEventT>();
     event->seq = result.next_seq;
-    event->event = std::make_unique<A::EventT>(wire::Event(q.text(1)));
+    event->event = std::make_unique<A::EventT>(flat::decode<A::Event>(q.blob(1)).value());
     result.events.push_back(std::move(event));
   }
   if (result.events.empty()) return result;
@@ -673,11 +673,11 @@ auto ConversationStore::Events(const A::EventsRequest& request, bool human)
 }
 
 auto ConversationStore::RecordEvent(const std::string& id,
-                                    const std::string& raw) -> void {
+                                    const A::EventT& event) -> void {
   auto& database = id.empty() ? db : ConversationDatabase(id);
   auto q =
-      database.prepare("INSERT INTO events(conversation,json) VALUES(?,?)");
-  q.bind(1, id).bind(2, raw).run();
+      database.prepare("INSERT INTO events(conversation,kind,event) VALUES(?,?,?)");
+  q.bind(1, id).bind(2, event.kind).bind_blob(3, flat::encode<A::Event>(event)).run();
   const auto found = presentation.find(id);
   if (found == presentation.end()) return;
   auto& state = found->second;
@@ -686,10 +686,9 @@ auto ConversationStore::RecordEvent(const std::string& id,
   state.snapshot_changes.clear();
   if (std::exchange(state.snapshot_resize, false)) state.resized_at = state.seq;
   if (state.dirty) return;
-  const auto event = json::Object(raw);
-  const auto kind = json::Text(event, "kind");
+  const auto& kind = event.kind;
   if (kind == "text") {
-    const auto text = json::Text(event, "text");
+    const auto& text = event.text;
     if (text.empty()) return;
     if (state.streaming_row) {
       state.rows[*state.streaming_row]->text += text;
