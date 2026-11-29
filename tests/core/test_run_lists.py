@@ -512,7 +512,7 @@ def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, p
     graph = Project(project).card("start", {"type": "trigger"})
     producer(graph, "seed", [10, 20])
     graph.card("merge", {"type": "merge", "maxRuns": 2, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "maxRuns": 3, "inputs": [{"name": "in"}]},
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "maxRuns": 3, "inputs": [{"name": "in"}]},
                outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path, [1])))
     graph.connect("seed", "out", "merge", "seed").connect("merge", "out", "work", "in")
     graph.connect("work", "out", "merge", "feedback").save(client)
