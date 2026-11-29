@@ -239,7 +239,8 @@ auto Tools::FileOperation(const std::string& conversation,
       host::AgentExclude(root, json::Text(base.snapshot, "project_json"))
           .CheckSave(plan, base);
       if (args.contains("approved_permissions"))
-        plan["approved_permissions"] = args.at("approved_permissions");
+        for (const auto& p : json::Array(args.at("approved_permissions")))
+          plan.approved_permissions.push_back(json::String(p));
       if (boundary && boundary->scoped())
         boundary->CheckCurrentSave(
             plan,
@@ -594,7 +595,8 @@ auto Tools::FileOperation(const std::string& conversation,
           {"changes", json::Encode(removals)},
           {"transfers", json::Encode(transfers)}};
   if (stop.stop_requested()) throw Cancelled();
-  auto saved = json::Object(SaveProject(project, args, stop));
+  auto saved =
+      json::Object(SaveProject(project, host::ReadSavePlan(args), stop));
   if (json::Text(saved, "reply") == "Failure") {
     if (scratch_copy) {
       auto failure = json::Object(json::Get(saved, "value", "{}"));

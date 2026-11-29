@@ -659,8 +659,15 @@ table LayoutValidated { json:string (required); }
 /// Exact text of the human-editable _card.json for one canvas Card.
 table LayoutDefinition { id:string (required); document:string (required); }
 /// Pure display derivation for one workflow. Same document yields the same places on every client.
-/// The returned layout view is presentation only; opening never saves it.
-table LayoutCompleteRequest { project_json:string (required); layout:string (required); definitions:[LayoutDefinition] (required); }
+/// Only the missing coordinates are returned. Opening never saves them.
+table LayoutCompleteRequest {
+  project_json:string (required);
+  positions:[CardPosition];
+  notes:[LayoutBox];
+  definitions:[LayoutDefinition] (required);
+}
+table CardPosition { id:string (required); x:double = null; y:double = null; }
+table LayoutCompleted { positions:[CardPosition]; }
 /// -> VersionCanvas. Draw the raw definition data and layout.bin returned by
 /// the project's VersionCanvasRequest; no document is changed.
 table VersionCanvasRequest {
@@ -755,7 +762,7 @@ union ReplyPayload {
   RunCategoryDeleteResult:Tsugumi.RPC.RunCategoryDeleteResult,
   TemplateList,
   ViewWindows, ViewActionResult,
-  CachePushTarget,
+  CachePushTarget, LayoutCompleted
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply, Event }

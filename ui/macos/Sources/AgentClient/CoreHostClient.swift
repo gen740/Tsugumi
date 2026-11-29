@@ -471,15 +471,41 @@ public actor CoreHostClient {
 
   public func completeLayout(project: String, layout: String, definitions: [String: String]) async throws -> String {
     let request = Tsugumi_Host_LayoutCompleteRequestT()
-    request.projectJson = project; request.layout = layout
+    var view = try JSONValue.parse(layout)
+    var cards = view["cards"] ?? .object([])
+    request.projectJson = project
+    request.positions = (cards.object ?? []).map { id, entry in
+      let p = Tsugumi_Host_CardPositionT()
+      p.id = id
+      p.x = entry["x"]?.double
+      p.y = entry["y"]?.double
+      return p
+    }
+    request.notes = (view["notes"]?.array ?? []).map { entry in
+      let note = Tsugumi_Host_LayoutBoxT()
+      note.id = entry["id"]?.string ?? ""
+      note.x = entry["x"]?.double ?? 0
+      note.y = entry["y"]?.double ?? 0
+      note.width = entry["width"]?.double ?? 240
+      note.height = entry["height"]?.double ?? 160
+      return note
+    }
     request.definitions = definitions.map { id, document in
       let definition = Tsugumi_Host_LayoutDefinitionT()
       definition.id = id
       definition.document = document
       return definition
     }
-    let result: Tsugumi_Host_LayoutValidatedT = try await hostCall(.layoutcompleterequest, request)
-    return result.json
+    let result: Tsugumi_Host_LayoutCompletedT = try await hostCall(.layoutcompleterequest, request)
+    guard !result.positions.isEmpty else { return layout }
+    for case let p? in result.positions {
+      var entry = cards[p.id] ?? .object([])
+      if let x = p.x { entry["x"] = .real(x) }
+      if let y = p.y { entry["y"] = .real(y) }
+      cards[p.id] = entry
+    }
+    view["cards"] = cards
+    return view.serialized()
   }
 
   public func operateProject(_ request: Tsugumi_Host_ProjectOperateRequestT) async throws -> Tsugumi_RPC_SaveResultT {

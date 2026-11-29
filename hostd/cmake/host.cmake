@@ -26,6 +26,7 @@ add_library(tsugumi_host_core STATIC
   ${_tsugumi_host_versions_sources}
   ${PROJECT_SOURCE_DIR}/hostd/src/comments.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/save.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/save_plan.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/file_miss.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/project_edit.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/project_operations.cc

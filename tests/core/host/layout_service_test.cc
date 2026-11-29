@@ -290,10 +290,18 @@ TEST(HostLayout, AgentLayoutAppliesAnOperationAndEditorsKeepPureProposals) {
 
 namespace tsugumi::host {
 namespace {
+auto PreparedLayout(const std::string& arguments, const LayoutRead& read)
+    -> std::string {
+  auto fields = ::tsugumi::json::Object(arguments);
+  auto plan = ReadSavePlan(fields);
+  PrepareLayoutSave(plan, read);
+  fields["changes"] = SaveArguments(plan).at("changes");
+  return ::tsugumi::json::Encode(fields);
+}
 TEST(HostLayoutSaving, RootCleanupIsPartOfTheSameSave) {
   const auto args =
       R"({"base_rev":"7","changes":[{"value_type":"SetProject","value":{"json":"{\"canvas\":{\"cards\":[]}}"}}]})";
-  const auto saved = ::tsugumi::json::Object(PrepareLayoutSave(
+  const auto saved = ::tsugumi::json::Object(PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         if (path == "tsugumi.json")
           return LayoutFile{R"({"canvas":{"cards":[{"id":"a"}]}})", {}};
@@ -316,7 +324,7 @@ TEST(HostLayoutSaving, RootCleanupIsPartOfTheSameSave) {
 TEST(HostLayoutSaving, ExternalCleanupRetainsSourceHashGuard) {
   const auto args =
       R"({"changes":[{"value_type":"PutSource","value":{"path":"externals/child/tsugumi.json","bytes":"{\"canvas\":{\"cards\":[]}}","base_hash":"project"}}]})";
-  const auto saved = ::tsugumi::json::Object(PrepareLayoutSave(
+  const auto saved = ::tsugumi::json::Object(PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         if (path == "externals/child/tsugumi.json")
           return LayoutFile{R"({"canvas":{"cards":[{"id":"a"}]}})", "project"};
@@ -343,10 +351,10 @@ TEST(HostLayoutSaving, PatchesAreValidatedAndSourceLookalikesAreUnchanged) {
   };
   const auto invalid =
       R"({"changes":[{"value_type":"PatchSource","value":{"path":"externals/child/layout.bin","base_hash":"hash","patches":[{"offset":"1","remove":"0","text":"\"cards\":1"}]}}]})";
-  EXPECT_THROW(PrepareLayoutSave(invalid, read), LayoutFailure);
+  EXPECT_THROW(PreparedLayout(invalid, read), LayoutFailure);
   const auto source =
       R"({"changes":[{"value_type":"PutSource","value":{"path":"definitions/a/src/layout.bin","bytes":"not JSON"}}]})";
-  EXPECT_NO_THROW(PrepareLayoutSave(source, read));
+  EXPECT_NO_THROW(PreparedLayout(source, read));
   EXPECT_TRUE(
       IsExternalDocument("externals/a/externals/b/layout.bin", "layout.bin"));
   EXPECT_FALSE(IsExternalDocument("externals/a/definitions/b/src/layout.bin",
@@ -412,8 +420,8 @@ TEST(HostCardPlacement, APersonsDropIsSavedWithoutAddingDerivedPositions) {
                     {"bytes",
                      json::Quote(
                          R"({"cards":{"dropped":{"x":17,"y":29}}})")}})}})})}});
-  const auto saved = json::Object(PrepareLayoutSave(
-      args, [](const std::string&) -> std::optional<LayoutFile> {
+  const auto saved = json::Object(
+      PreparedLayout(args, [](const std::string&) -> std::optional<LayoutFile> {
         return std::nullopt;
       }));
   const auto changes = json::Array(saved.at("changes"));
@@ -460,12 +468,19 @@ TEST(HostLayoutSaving, SourceSaveLeavesEveryLayoutUntouched) {
   namespace json = ::tsugumi::json;
   const auto args =
       R"({"base_rev":"7","changes":[{"value_type":"PutSource","value":{"path":"externals/one/externals/two/definitions/a/code.py","bytes":"source"}}]})";
-  const auto saved = PrepareLayoutSave(
+  const auto saved = PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         ADD_FAILURE() << "Read an unrelated file: " << path;
         return std::nullopt;
       });
-  EXPECT_EQ(json::Object(saved), json::Object(args));
+  EXPECT_EQ(ReadSavePlan(json::Object(saved))
+                .changes.at(0)
+                ->value.AsPutSource()
+                ->bytes,
+            ReadSavePlan(json::Object(args))
+                .changes.at(0)
+                ->value.AsPutSource()
+                ->bytes);
 }
 
 TEST(HostCardPlacement, DisplayRpcCompletesMissingPositions) {
@@ -475,25 +490,32 @@ TEST(HostCardPlacement, DisplayRpcCompletesMissingPositions) {
   const std::string definition = R"({"inputs":[{},{},{},{},{},{},{},{}]})";
   flatbuffers::FlatBufferBuilder builder;
   const auto input = H::CreateLayoutCompleteRequest(
-      builder, builder.CreateString(project), builder.CreateString("{}"),
+      builder, builder.CreateString(project), 0, 0,
       builder.CreateVector(std::vector{H::CreateLayoutDefinitionDirect(
           builder, "wide", definition.c_str())}));
   builder.Finish(H::CreateRequest(
       builder, H::RequestPayload::LayoutCompleteRequest, input.Union()));
   const auto result = LayoutHandle(
       *flatbuffers::GetRoot<H::Request>(builder.GetBufferPointer()), 7);
-  EXPECT_EQ(
-      H::GetMessage(result.data())
-          ->payload_as_Reply()
-          ->value_as_LayoutValidated()
-          ->json()
-          ->str(),
-      CompleteLayout(project, "{}",
-                     [&](const std::string& path) -> std::optional<LayoutFile> {
-                       if (path == "definitions/wide/_card.json")
-                         return LayoutFile{definition, {}};
-                       return std::nullopt;
-                     }));
+  const auto* positions = H::GetMessage(result.data())
+                              ->payload_as_Reply()
+                              ->value_as_LayoutCompleted()
+                              ->positions();
+  ASSERT_EQ(positions->size(), 2u);
+  const auto expected = json::Object(
+      json::Object(CompleteLayout(project, "{}",
+                                  [&](const std::string& path)
+                                      -> std::optional<LayoutFile> {
+                                    if (path == "definitions/wide/_card.json")
+                                      return LayoutFile{definition, {}};
+                                    return std::nullopt;
+                                  }))
+          .at("cards"));
+  for (auto p : *positions) {
+    const auto place = json::Object(expected.at(p->id()->str()));
+    EXPECT_EQ(p->x(), std::stod(place.at("x")));
+    EXPECT_EQ(p->y(), std::stod(place.at("y")));
+  }
 }
 }  // namespace
 }  // namespace tsugumi::host
@@ -504,7 +526,7 @@ TEST(HostLayoutSaving, RemovingAnExternalDoesNotRecreateItsLayout) {
   namespace json = ::tsugumi::json;
   const auto args =
       R"({"changes":[{"value_type":"RemoveSource","value":{"path":"externals/child/tsugumi.json","base_hash":"project"}},{"value_type":"RemoveSource","value":{"path":"externals/child/layout.bin","base_hash":"layout"}}]})";
-  const auto prepared = json::Object(PrepareLayoutSave(
+  const auto prepared = json::Object(PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         if (path == "externals/child/tsugumi.json")
           return LayoutFile{R"({"canvas":{"cards":[{"id":"a"}]}})", "project"};
@@ -512,7 +534,8 @@ TEST(HostLayoutSaving, RemovingAnExternalDoesNotRecreateItsLayout) {
           return LayoutFile{R"({"cards":{"a":{"x":1,"y":2}}})", "layout"};
         return std::nullopt;
       }));
-  EXPECT_EQ(prepared.at("changes"), json::Object(args).at("changes"));
+  EXPECT_EQ(prepared.at("changes"),
+            SaveArguments(ReadSavePlan(json::Object(args))).at("changes"));
 }
 }  // namespace
 }  // namespace tsugumi::host

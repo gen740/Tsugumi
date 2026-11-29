@@ -534,20 +534,15 @@ auto HelperScope::Graph(const std::string& text,
       [&](const auto& id) { return reads_.contains(prefix + id); }));
 }
 
-auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
-    -> json::Members {
-  if (!scoped_) return args;
-  if (!widened_) return Reading(read).ExpandSave(std::move(args), read);
-  auto changes = json::Array(json::Get(args, "changes", "[]"));
-  for (auto& raw : changes) {
-    auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto path =
-        type == "SetProject" ? "tsugumi.json" : json::Text(value, "path");
-    if (type != "SetProject" &&
-        !(type == "PutSource" && path.ends_with("/tsugumi.json")))
-      continue;
+auto HelperScope::ExpandSave(host::SavePlan plan, const Reader& read) const
+    -> host::SavePlan {
+  if (!scoped_) return plan;
+  if (!widened_) return Reading(read).ExpandSave(std::move(plan), read);
+  for (auto& change : plan.changes) {
+    auto* project = change->value.AsSetProject();
+    auto* put = change->value.AsPutSource();
+    if (!project && !(put && put->path.ends_with("/tsugumi.json"))) continue;
+    const auto path = project ? "tsugumi.json" : put->path;
     std::string logical;
     if (path != "tsugumi.json") {
       bool found = false;
@@ -567,8 +562,9 @@ auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
     auto visible = *this;
     visible.reads_.insert(writes_.begin(), writes_.end());
     auto before = json::Object(visible.Graph(original, logical));
-    const auto bytes = type == "SetProject" ? json::Text(value, "json")
-                                            : json::Text(value, "bytes");
+    const auto bytes = project
+                           ? project->json
+                           : std::string(put->bytes.begin(), put->bytes.end());
     auto after = json::Object(bytes);
     const auto bg = json::Object(json::Get(before, "canvas", "{}"));
     const auto ag = json::Object(json::Get(after, "canvas", "{}"));
@@ -695,66 +691,94 @@ auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
     graph["cards"] = json::Encode(cards);
     graph["connections"] = json::Encode(wires);
     full["canvas"] = json::Encode(graph);
-    value[type == "SetProject" ? "json" : "bytes"] =
-        json::Quote(json::Encode(full));
-    change["value"] = json::Encode(value);
-    raw = json::Encode(change);
+    const auto text = json::Encode(full);
+    if (project)
+      project->json = text;
+    else
+      put->bytes.assign(text.begin(), text.end());
   }
-  args["changes"] = json::Encode(changes);
-  return args;
+  return plan;
 }
 
-auto HelperScope::CheckCurrentSave(const json::Members& args,
+auto HelperScope::CheckCurrentSave(const host::SavePlan& plan,
                                    const Reader& read) const -> void {
   if (!scoped_) return;
-  if (!widened_) return Reading(read).CheckCurrentSave(args, read);
+  if (!widened_) return Reading(read).CheckCurrentSave(plan, read);
   auto visible = *this;
   visible.reads_.insert(writes_.begin(), writes_.end());
-  auto projected = args;
-  std::vector<std::string> changes;
+  auto projected = plan;
   std::map<std::string, std::string> complete;
-  for (const auto& raw : json::Array(json::Get(args, "changes", "[]"))) {
-    auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto path =
-        type == "SetProject" ? "tsugumi.json" : json::Text(value, "path");
-    if (type == "SetLayout" ||
-        (type == "PutSource" &&
-         (Document::is_note_file(path) ||
-          (path.ends_with("/layout.bin") &&
-           Document::is_external_document_file(path)))))
-      continue;
-    if (type == "SetProject" ||
-        (type == "PutSource" && path.ends_with("/tsugumi.json"))) {
-      const auto key = type == "SetProject" ? "json" : "bytes";
-      const auto text = json::Text(value, key);
-      complete[path] = text;
-      value[key] =
-          json::Quote(visible.Graph(text, visible.ProjectPrefix(path, read)));
-      change["value"] = json::Encode(value);
-      changes.push_back(json::Encode(change));
-    } else
-      changes.push_back(raw);
+  std::erase_if(projected.changes, [&](auto& change) {
+    const auto& value = change->value;
+    auto* put = value.AsPutSource();
+    return value.AsSetLayout() ||
+           (put && (Document::is_note_file(put->path) ||
+                    (put->path.ends_with("/layout.bin") &&
+                     Document::is_external_document_file(put->path))));
+  });
+  for (auto& change : projected.changes) {
+    auto* project = change->value.AsSetProject();
+    auto* put = change->value.AsPutSource();
+    if (!project && !(put && put->path.ends_with("/tsugumi.json"))) continue;
+    const auto path = project ? "tsugumi.json" : put->path;
+    auto& original = complete[path];
+    original = project ? project->json
+                       : std::string(put->bytes.begin(), put->bytes.end());
+    auto text = visible.Graph(original, visible.ProjectPrefix(path, read));
+    if (project)
+      project->json = std::move(text);
+    else
+      put->bytes.assign(text.begin(), text.end());
   }
-  projected["changes"] = json::Encode(changes);
   const auto expanded = ExpandSave(projected, read);
-  for (const auto& raw : json::Array(json::Get(expanded, "changes", "[]"))) {
-    const auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    const auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto path =
-        type == "SetProject" ? "tsugumi.json" : json::Text(value, "path");
-    if (complete.contains(path)) {
-      const auto field = Difference(
-          complete.at(path),
-          json::Text(value, type == "SetProject" ? "json" : "bytes"));
-      if (!field.empty())
-        Deny("project field " + path + field +
-             " is outside the assigned Cards");
-    }
+  for (const auto& change : expanded.changes) {
+    const auto* project = change->value.AsSetProject();
+    const auto* put = change->value.AsPutSource();
+    if (!project && !(put && complete.contains(put->path))) continue;
+    const auto path = project ? "tsugumi.json" : put->path;
+    const auto text = project
+                          ? project->json
+                          : std::string(put->bytes.begin(), put->bytes.end());
+    const auto field = Difference(complete.at(path), text);
+    if (!field.empty())
+      Deny("project field " + path + field + " is outside the assigned Cards");
   }
-  Check("project_save", projected, read);
+  CheckSave(projected, read);
+}
+
+auto HelperScope::CheckSave(const host::SavePlan& plan,
+                            const Reader& read) const -> void {
+  (void)ExpandSave(plan, read);
+  for (const auto& change : plan.changes) {
+    const auto& v = change->value;
+    if (v.AsSetProject()) continue;
+    if (v.AsPutDefinition() || v.AsRemoveDefinition()) {
+      const auto def = v.AsPutDefinition();
+      const auto& id = def ? def->id : v.AsRemoveDefinition()->id;
+      Require(id, true);
+      if (IsSubgraph(read(Root(id, read) + "/_card.json")))
+        Deny("replacing a container definition");
+      if (def && IsSubgraph(def->card_json)) Deny("changing a container link");
+    } else if (v.AsPutSource() || v.AsPatchSource() || v.AsRemoveSource()) {
+      const auto put = v.AsPutSource();
+      const auto patch = v.AsPatchSource();
+      const auto& path = put     ? put->path
+                         : patch ? patch->path
+                                 : v.AsRemoveSource()->path;
+      if (put && path.ends_with("/tsugumi.json")) continue;
+      File(path, true, read);
+      if ((put || patch) && path.ends_with("/_card.json") &&
+          comments::is_comments(path.substr(0, path.size() - 10) +
+                                "_comments.json")) {
+        const host::SourcePatches patches;
+        const auto card =
+            put ? std::string(put->bytes.begin(), put->bytes.end())
+                : patches.Project(read(path), *patch);
+        if (IsSubgraph(card)) Deny("changing a container link");
+      }
+    } else
+      Deny("project-wide save (the parent handles canvas and layout changes)");
+  }
 }
 
 auto HelperScope::Check(const std::string& tool, const json::Members& args,
@@ -786,41 +810,7 @@ auto HelperScope::Check(const std::string& tool, const json::Members& args,
     return;
   }
   if (tool == "project_save") {
-    (void)ExpandSave(args, read);
-    for (const auto& raw : json::Array(json::Get(args, "changes", "[]"))) {
-      const auto change = json::Object(raw);
-      const auto type = json::Text(change, "value_type");
-      const auto value = json::Object(json::Get(change, "value", "{}"));
-      if (type == "SetProject") {
-        continue;
-      } else if (type == "PutDefinition" || type == "RemoveDefinition") {
-        const auto id = json::Text(value, "id");
-        Require(id, true);
-        const auto old_card = read(Root(id, read) + "/_card.json");
-        if (IsSubgraph(old_card)) Deny("replacing a container definition");
-        if (IsSubgraph(json::Text(value, "card_json")))
-          Deny("changing a container link");
-      } else if (type == "PutSource" || type == "PatchSource" ||
-                 type == "RemoveSource") {
-        const auto path = json::Text(value, "path");
-        if (type == "PutSource" && path.ends_with("/tsugumi.json")) continue;
-        File(path, true, read);
-        if (type != "RemoveSource" && path.ends_with("/_card.json") &&
-            comments::is_comments(path.substr(0, path.size() - 10) +
-                                  "_comments.json")) {
-          const host::SourcePatches patches;
-          const auto card =
-              type == "PutSource"
-                  ? host::DecodeSourceBytes(json::Get(value, "bytes"))
-                  : patches.Project(read(path),
-                                    json::Array(json::Get(value, "patches")));
-          if (IsSubgraph(card)) Deny("changing a container link");
-        }
-      } else {
-        Deny(
-            "project-wide save (the parent handles canvas and layout changes)");
-      }
-    }
+    CheckSave(host::ReadSavePlan(args), read);
     return;
   }
   if (tool == "project_validate") {

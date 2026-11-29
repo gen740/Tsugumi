@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "host/project_operations.hh"
+#include "../host/operation_fixture.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
@@ -182,7 +182,7 @@ auto Execute(std::string_view raw) -> std::string {
     throw std::runtime_error("invalid operation buffer");
   const auto operation = std::unique_ptr<H::ProjectOperateRequestT>(
       flatbuffers::GetRoot<H::ProjectOperateRequest>(bytes.data())->UnPack());
-  const auto result = tsugumi::host::ProjectOperations().Execute(
+  const auto result = tsugumi::host::ExecuteTestOperation(
       *operation, {"ui", {}, {}, {}},
       [&](const auto& method, const auto& args) {
         return project.Call(method, args);

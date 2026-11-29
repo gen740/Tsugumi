@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "host/save.hh"
+#include "host/save_plan.hh"
 
 namespace tsugumi::host {
 // Agent policy belongs to the host. Paths always refer to original content,
@@ -25,7 +26,7 @@ class AgentExclude {
   auto CheckArtifact(const ::tsugumi::json::Members& artifact,
                      std::string_view member = {}) const -> void;
   auto CheckContent(const std::string& raw) const -> void;
-  auto CheckSave(const ::tsugumi::json::Members& plan, const SaveBase& base,
+  auto CheckSave(const SavePlan& plan, const SaveBase& base,
                  const SourcePatches& patches = {},
                  bool allow_template_writes = false) const -> void;
   auto Filter(const std::string& raw, const std::string& prefix = "",

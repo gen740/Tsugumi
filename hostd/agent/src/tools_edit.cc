@@ -240,7 +240,7 @@ auto Tools::EditProjectTool(const std::string& conversation,
         return host::ReadTemplateSource(
             input, stop, [&](const auto& path) { excluded.Check(path); });
       };
-    context.authorize = [&](json::Members& plan, const host::SaveBase& base) {
+    context.authorize = [&](host::SavePlan& plan, const host::SaveBase& base) {
       {
         std::lock_guard lock(mutex);
         if (boundary) RequireHelperPermission(*boundary);
@@ -249,7 +249,8 @@ auto Tools::EditProjectTool(const std::string& conversation,
       if (read) boundary->CheckCurrentSave(plan, read);
       policy->CheckSave(plan, base, {}, adding);
       if (args.contains("approved_permissions"))
-        plan["approved_permissions"] = args.at("approved_permissions");
+        for (const auto& p : json::Array(args.at("approved_permissions")))
+          plan.approved_permissions.push_back(json::String(p));
     };
     return OperateProject(request, context, stop).json;
   } catch (const json::DecodeFailure& error) {

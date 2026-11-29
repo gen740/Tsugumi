@@ -1,5 +1,3 @@
-#include "host/project_operations.hh"
-
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -8,6 +6,7 @@
 
 #include "../agent/document_fixture.hh"
 #include "../agent_fixture_server.hh"
+#include "../host/operation_fixture.hh"
 #include "host/agent_exclude.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"
@@ -29,7 +28,7 @@ TEST(ProjectOperations, CoreRejectsInvalidOperationIdentity) {
   request.project_id = "p";
   int calls = 0;
   EXPECT_THROW(
-      ProjectOperations().Execute(
+      ExecuteTestOperation(
           request, {},
           [&](const auto& method, const auto& args) -> OperationReply {
             ++calls;
@@ -109,14 +108,13 @@ TEST(ProjectOperations, RevisionConflictReturnsBeforeAnotherSave) {
                                    {"value", json::Encode(value)}}),
         {}};
   };
-  ProjectOperations operations;
-  const auto rejected = operations.Execute(request, {"ui", {}, {}, {}}, call);
+  const auto rejected = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   const auto reply = json::Object(rejected.json);
   EXPECT_EQ(json::Text(reply, "reply"), "Failure");
   EXPECT_EQ(json::Text(json::Object(reply.at("value")), "kind"),
             "revision_conflict");
   ASSERT_EQ(saves, 1);
-  const auto result = operations.Execute(request, {"ui", {}, {}, {}}, call);
+  const auto result = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   EXPECT_EQ(json::Text(json::Object(result.json), "reply"), "SaveResult");
   EXPECT_EQ(saves, 2);
 }
@@ -136,13 +134,14 @@ TEST(ProjectOperationUndo, UnrelatedWriterChangesSurviveAndConflictsBlockUndo) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return std::nullopt;
   };
-  auto inverse = ReverseProjectChanges(forward, before, read);
+  auto inverse = ReverseProjectChanges(ReadSavePlan(forward), before, read);
   ASSERT_EQ(inverse.edits.size(), 1);
   SaveBase current = before;
   current.files["tsugumi.json"] =
       R"({"name":"new","canvas":{"cards":[],"connections":[]},"agentExcludedPaths":["private"]})";
   const auto plan = PrepareProjectEdits(inverse, current, read);
-  const auto change = json::Object(json::Array(plan.at("changes")).front());
+  const auto change =
+      json::Object(json::Array(SaveArguments(plan).at("changes")).front());
   const auto restored =
       json::Object(json::Text(json::Object(change.at("value")), "json"));
   EXPECT_EQ(json::Text(restored, "name"), "old");
@@ -178,12 +177,14 @@ TEST(ProjectOperationUndo, RenameDoesNotResurrectAnotherWritersDeletedGroup) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return std::nullopt;
   };
-  const auto inverse = ReverseProjectChanges(forward, before, read);
+  const auto inverse =
+      ReverseProjectChanges(ReadSavePlan(forward), before, read);
   SaveBase current = before;
   current.files["layout.bin"] = R"({"groups":[{"id":"g","name":"new"}]})";
   const auto plan = PrepareProjectEdits(inverse, current, read);
-  EXPECT_EQ(json::Array(plan.at("changes")).size(), 1);
-  const auto change = json::Object(json::Array(plan.at("changes")).front());
+  EXPECT_EQ(json::Array(SaveArguments(plan).at("changes")).size(), 1);
+  const auto change =
+      json::Object(json::Array(SaveArguments(plan).at("changes")).front());
   const auto layout =
       json::Object(LayoutView(DecodeSourceBytes(json::Object(change.at("value")).at("layout"))));
   const auto groups = json::Array(layout.at("groups"));
@@ -202,13 +203,14 @@ TEST(ProjectOperationUndo, MoveUndoPreservesThePreviouslyAcceptedPortOrder) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return std::nullopt;
   };
-  const auto inverse = ReverseProjectChanges(move, before, read);
+  const auto inverse = ReverseProjectChanges(ReadSavePlan(move), before, read);
   SaveBase current = before;
   current.files["layout.bin"] =
       R"({"cards":{"a":{"x":30,"y":20,"inputOrder":["first","second"]}},"notes":[{"id":"other"}]})";
   const auto plan = PrepareProjectEdits(inverse, current, read);
   const auto value = json::Object(
-      json::Object(json::Array(plan.at("changes")).front()).at("value"));
+      json::Object(json::Array(SaveArguments(plan).at("changes")).front())
+          .at("value"));
   const auto raw = LayoutView(DecodeSourceBytes(value.at("layout")));
   const auto place = json::Object(json::Object(json::Object(raw).at("cards")).at("a"));
   EXPECT_EQ(json::Array(place.at("inputOrder")), json::Array(R"(["second","first"])"));
@@ -273,9 +275,8 @@ TEST(ProjectOperations,
                                        {"value", json::Encode(value)}}),
             {}};
   };
-  ProjectOperations executor;
-  const auto first = executor.Execute(request, {"ui", {}, {}, {}}, call);
-  const auto repeat = executor.Execute(request, {"ui", {}, {}, {}}, call);
+  const auto first = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
+  const auto repeat = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   EXPECT_EQ(first.json, repeat.json);
   EXPECT_EQ(reads, 1);
   EXPECT_EQ(applications, 1);
@@ -487,10 +488,10 @@ class TransformationProject {
     request.project_id = "p";
     request.op_id = crypto::uuid4();
     request.body = std::move(body);
-    return ProjectOperations().Execute(
-        request, context, [&](const auto& method, const auto& args) {
-          return Call(method, args);
-        });
+    return ExecuteTestOperation(request, context,
+                                [&](const auto& method, const auto& args) {
+                                  return Call(method, args);
+                                });
   }
   auto Apply(H::ProjectOperationBodyUnion body) -> H::ProjectEditsT {
     const auto reply = Execute(std::move(body));

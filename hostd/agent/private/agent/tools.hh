@@ -64,7 +64,7 @@ struct Tools {
         Providers& providers, host::Settings& settings,
         host::DemoReferences& demos, Turns& turns, std::stop_source& shutdown,
         host::Decisions& decisions, Dependencies dependencies);
-  auto SaveProject(const std::string& project, json::Members args,
+  auto SaveProject(const std::string& project, host::SavePlan plan,
                    std::stop_token stop,
                    const std::function<void(const host::SaveBase&)>& check = {})
       -> std::string;
@@ -114,7 +114,8 @@ struct Tools {
                        std::stop_token stop = {}) -> Tsugumi::Host::InputTypesT;
   auto RawProjectCall(const std::string& project, const std::string& name,
                       const std::string& arguments, std::stop_token stop = {},
-                      std::string* raw = nullptr) -> std::string;
+                      std::string* raw = nullptr,
+                      const host::SavePlan* save = nullptr) -> std::string;
   auto ApproveOperation(const std::string& project,
                         const std::string& conversation, const ToolCall& call,
                         const std::string& digest, bool wait,

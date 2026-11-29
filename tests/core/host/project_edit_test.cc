@@ -3,8 +3,8 @@
 #include <gtest/gtest.h>
 
 #include "../agent/document_fixture.hh"
+#include "../host/operation_fixture.hh"
 #include "host/failure.hh"
-#include "host/project_operations.hh"
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/util/crypto.hh"
 
@@ -122,11 +122,10 @@ struct FakeNixPathCore {
   auto Execute(const H::ProjectOperateRequestT& operation) -> OperationReply {
     save.clear();
     calls.clear();
-    return ProjectOperations().Execute(
-        operation, {"ui", {}, {}, {}},
-        [this](const auto& method, const auto& args) {
-          return Call(method, args);
-        });
+    return ExecuteTestOperation(operation, {"ui", {}, {}, {}},
+                                [this](const auto& method, const auto& args) {
+                                  return Call(method, args);
+                                });
   }
 
   auto ReadChange(const std::string& kind) const -> json::Members {
@@ -345,8 +344,8 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return {};
   };
-  const auto changes =
-      json::Array(PrepareProjectEdits(edits, base, read).at("changes"));
+  const auto changes = json::Array(
+      SaveArguments(PrepareProjectEdits(edits, base, read)).at("changes"));
   ASSERT_EQ(changes.size(), 2u);
   const auto change = json::Object(changes.front());
   EXPECT_EQ(json::Text(change, "value_type"), "SetProject");
@@ -427,8 +426,7 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
                                    {"value", json::Encode(value)}}),
         {}};
   };
-  const auto saved =
-      ProjectOperations().Execute(request, {"ui", {}, {}, {}}, call);
+  const auto saved = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   EXPECT_EQ(json::Text(json::Object(saved.json), "reply"), "SaveResult");
   EXPECT_EQ(saves, 1);
 
@@ -437,15 +435,14 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
   request.body.Set(edits);
   // UI conflicts are typed replies; Agent conflicts still throw. Neither
   // origin may send a partially applied wire edit to core.
-  const auto conflict =
-      ProjectOperations().Execute(request, {"ui", {}, {}, {}}, call);
+  const auto conflict = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   const auto envelope = json::Object(conflict.json);
   ASSERT_EQ(json::Text(envelope, "reply"), "Failure");
   const auto value = json::Object(envelope.at("value"));
   EXPECT_EQ(json::Text(value, "kind"), "value_conflict");
   EXPECT_EQ(saves, 1);
   try {
-    ProjectOperations().Execute(request, {"agent", {}, {}, {}}, call);
+    ExecuteTestOperation(request, {"agent", {}, {}, {}}, call);
     FAIL() << "stale second end must refuse the entire plan";
   } catch (const Failure& failure) {
     EXPECT_EQ(failure.code, "value_conflict");
@@ -493,7 +490,7 @@ TEST(ProjectEdit, BindsOnlyAnUnambiguousUnmentionedInputOnDraftImplementation) {
         edits, base,
         [](const auto&) -> std::optional<std::string> { return {}; });
     bool bound = false;
-    for (const auto& raw : json::Array(plan.at("changes"))) {
+    for (const auto& raw : json::Array(SaveArguments(plan).at("changes"))) {
       const auto change = json::Object(raw);
       const auto value = json::Object(change.at("value"));
       if (json::Text(change, "value_type") == "SetProject" ||
@@ -627,7 +624,7 @@ TEST(ProjectEdit, SourceReplacementRequiresTheExactMatchCountAndIsOnePlan) {
   EXPECT_THROW(PrepareProjectEdits(edits, base, read), Failure);
   edits.edits.front()->value.AsProjectTextEdit()->expected_matches = 2;
   auto plan = PrepareProjectEdits(edits, base, read);
-  auto changes = json::Array(plan.at("changes"));
+  auto changes = json::Array(SaveArguments(plan).at("changes"));
   ASSERT_EQ(changes.size(), 1u);
   auto value = json::Object(json::Get(json::Object(changes.front()), "value"));
   EXPECT_EQ(json::Text(value, "base_hash"), crypto::sha256_hex("old old"));
@@ -651,7 +648,9 @@ TEST(ProjectEdit, FileMoveGuardsBothEndsAndPreservesBinaryBytes) {
     return path == move.file_path ? std::optional(bytes) : std::nullopt;
   };
   EXPECT_EQ(
-      json::Array(PrepareProjectEdits(edits, base, read).at("changes")).size(),
+      json::Array(
+          SaveArguments(PrepareProjectEdits(edits, base, read)).at("changes"))
+          .size(),
       2u);
   EXPECT_THROW(
       PrepareProjectEdits(edits, base,
@@ -684,8 +683,9 @@ TEST(ProjectEdit, AuthorizesEveryReadBeforeMaterializingIt) {
 TEST(ProjectEdit, FirstCommentUndoAndRedoAddressItsId) {
   const std::string path = "definitions/a/_comments.json";
   const std::string first = R"({"comments":[{"id":"c","text":"first"}]})";
-  const auto saved_comments = [](const json::Members& plan) {
-    const auto change = json::Object(json::Array(plan.at("changes")).at(0));
+  const auto saved_comments = [](const SavePlan& plan) {
+    const auto change =
+        json::Object(json::Array(SaveArguments(plan).at("changes")).at(0));
     const auto value = json::Object(change.at("value"));
     return json::Text(value, "comments_json");
   };
@@ -761,7 +761,7 @@ TEST(ProjectEdit, LastCommentDeletesMetadataWithAFileGuard) {
     return {};
   };
   const auto plan = PrepareProjectEdits(edits, base, read);
-  const auto changes = json::Array(plan.at("changes"));
+  const auto changes = json::Array(SaveArguments(plan).at("changes"));
   ASSERT_EQ(changes.size(), 1u);
   const auto definition =
       json::Object(json::Get(json::Object(changes[0]), "value"));
@@ -807,7 +807,7 @@ TEST(ProjectEdit, HostConflictsUseTheTypedOperationOutcome) {
           {}};
     };
     const auto conflict =
-        ProjectOperations().Execute(request, {"ui", {}, {}, {}}, call);
+        ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
     flatbuffers::Verifier verifier(
         reinterpret_cast<const uint8_t*>(conflict.wire.data()),
         conflict.wire.size());
@@ -817,9 +817,8 @@ TEST(ProjectEdit, HostConflictsUseTheTypedOperationOutcome) {
                               ->value_as_Failure();
     ASSERT_NE(failure, nullptr);
     EXPECT_EQ(failure->kind(), kind);
-    EXPECT_THROW(
-        ProjectOperations().Execute(request, {"agent", {}, {}, {}}, call),
-        Failure);
+    EXPECT_THROW(ExecuteTestOperation(request, {"agent", {}, {}, {}}, call),
+                 Failure);
   }
 }
 

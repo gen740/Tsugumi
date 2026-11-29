@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::host {
@@ -13,13 +14,11 @@ namespace tsugumi::host {
 class SourcePatches {
  public:
   auto Project(std::string_view source,
-               const std::vector<std::string>& patches) const
+               const Tsugumi::RPC::PatchSourceT& patch) const
       -> const std::string&;
 
  private:
-  mutable std::map<std::pair<std::string, std::vector<std::string>>,
-                   std::string>
-      projected_;
+  mutable std::map<std::pair<std::string, std::string>, std::string> projected_;
 };
 
 auto DecodeSourceBytes(const std::string& raw) -> std::string;

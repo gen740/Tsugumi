@@ -1,11 +1,11 @@
 #pragma once
-
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 
+#include "host/save_plan.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/util/json_object.hh"
 
@@ -39,10 +39,11 @@ class HelperScope {
   // Check an executor's full current-state plan without rewriting its bytes.
   // Layout entries here have already been computed exclusively by the host;
   // model-authored layout reads/edits must be authorized separately.
-  auto CheckCurrentSave(const json::Members& args, const Reader& read) const
+  auto CheckCurrentSave(const host::SavePlan& plan, const Reader& read) const
       -> void;
-  auto ExpandSave(json::Members args, const Reader& read) const
-      -> json::Members;
+  auto ExpandSave(host::SavePlan plan, const Reader& read) const
+      -> host::SavePlan;
+  auto CheckSave(const host::SavePlan& plan, const Reader& read) const -> void;
   auto ProjectPrefix(const std::string& path, const Reader& read) const
       -> std::string;
   auto FailureResult(const std::string& result, const Reader& read) const

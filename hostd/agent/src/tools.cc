@@ -140,7 +140,11 @@ auto Tools::PrepareLayoutSave(const std::string& project,
     return host::LayoutFile{file->second, crypto::sha256_hex(file->second)};
   };
   try {
-    return host::PrepareLayoutSave(args, read);
+    auto plan = host::ReadSavePlan({{"changes", fields.at("changes")}});
+    host::PrepareLayoutSave(plan, read);
+    auto request = fields;
+    request["changes"] = host::SaveArguments(plan).at("changes");
+    return json::Encode(request);
   } catch (const StaleRevision&) {
     return args;
   }  // Let the core issue its normal CAS receipt.
@@ -185,14 +189,20 @@ auto Tools::OperateProject(const H::ProjectOperateRequestT& operation,
     if (context.origin == "agent") Exclusions(project, stop).Check(folder);
     return folder;
   };
-  return operations.Execute(operation, resolved_context,
-                            [&](const auto& method, const auto& arguments) {
-                              host::OperationReply reply;
-                              reply.json = RawProjectCall(
-                                  project, method, json::Encode(arguments),
-                                  stop, &reply.wire);
-                              return reply;
-                            });
+  return operations.Execute(
+      operation, resolved_context,
+      [&](const auto& method, const auto& arguments) {
+        host::OperationReply reply;
+        reply.json = RawProjectCall(project, method, json::Encode(arguments),
+                                    stop, &reply.wire);
+        return reply;
+      },
+      [&](const host::SavePlan& plan) {
+        host::OperationReply reply;
+        reply.json = RawProjectCall(project, "project_save", {}, stop,
+                                    &reply.wire, &plan);
+        return reply;
+      });
 }
 
 auto Tools::ListTemplates(const std::string& project, bool agent,
@@ -243,7 +253,7 @@ auto Tools::AddHostTemplate(const H::TemplateAddT& request,
   host::AddHostTemplate(dependencies.host_templates, request.name, contents);
 }
 
-auto Tools::SaveProject(const std::string& project, json::Members original,
+auto Tools::SaveProject(const std::string& project, host::SavePlan plan,
                         std::stop_token stop,
                         const std::function<void(const host::SaveBase&)>& check)
     -> std::string {
@@ -252,22 +262,21 @@ auto Tools::SaveProject(const std::string& project, json::Members original,
     // A whole-document save keeps its original revision and input. Never merge
     // or issue another operation id when another writer has moved the document.
     const auto latest = host::CaptureSaveBase(InspectProject(project, stop));
-    if (json::String(json::Get(original, "base_rev"),
-                     json::Get(original, "base_rev")) !=
-        json::Text(latest.snapshot, "rev"))
+    if (!plan.base_rev ||
+        std::to_string(*plan.base_rev) != json::Text(latest.snapshot, "rev"))
       return LayoutToolFailure("revision_conflict",
                                "The project changed; read the project again "
                                "and re-apply your input.");
-    for (const auto& raw : json::Array(json::Get(original, "changes", "[]")))
-      if (json::Text(json::Object(raw), "value_type") == "SetProjectLock")
+    for (const auto& change : plan.changes)
+      if (change->value.AsSetProjectLock())
         return LayoutToolFailure(
             "permission_denied",
             "Use nix_path_lock_update to change tsugumi.lock");
     const auto policy = ExclusionsFor(project, latest);
     const host::SourcePatches patches;
-    policy.CheckSave(original, latest, patches);
+    policy.CheckSave(plan, latest, patches);
     if (check) check(latest);
-    original.erase("save_intent");
+    plan.save_intent.clear();
     const host::SavePreparation preparation{
         .stamp_agent = true,
         .reserve_comment =
@@ -280,20 +289,26 @@ auto Tools::SaveProject(const std::string& project, json::Members original,
         .finish =
             [&](auto& prepared) {
               policy.CheckSave(prepared, latest, patches);
-              host::RestrictAgentRequest("project_save", prepared);
+              prepared.check_permissions = true;
             }};
     auto submitted = host::SubmitProjectSave(
-        std::move(original), latest, patches,
+        std::move(plan), latest, patches,
         [&](const auto& method, const auto& arguments) {
           return host::OperationReply{
               RawProjectCall(project, method, json::Encode(arguments), stop),
+              {}};
+        },
+        [&](const host::SavePlan& prepared) {
+          return host::OperationReply{
+              RawProjectCall(project, "project_save", {}, stop, nullptr,
+                             &prepared),
               {}};
         },
         preparation);
     auto result = json::Object(submitted.reply.json);
     if (json::Text(result, "reply") == "SaveResult") {
       auto value = json::Object(json::Get(result, "value"));
-      value["comments"] = submitted.comments;
+      value["comments"] = comments::record_json(submitted.comments);
       result["value"] = json::Encode(value);
     } else if (json::Text(json::Object(json::Get(result, "value", "{}")),
                           "kind") == "revision_conflict") {
@@ -712,7 +727,7 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
     if (args.contains("transfers") &&
         !json::Array(args.at("transfers")).empty())
       throw Failure("permission_denied", "Use project_copy for file transfers");
-    return SaveProject(project, std::move(args), stop);
+    return SaveProject(project, host::ReadSavePlan(args), stop);
   }
   if (name == "project_file_format") {
     H::FileFormatRequestT request;
@@ -810,7 +825,8 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
 
 auto Tools::RawProjectCall(const std::string& project, const std::string& name,
                            const std::string& arguments, std::stop_token stop,
-                           std::string* raw) -> std::string {
+                           std::string* raw, const host::SavePlan* save)
+    -> std::string {
   auto prepared = arguments;
   uint64_t wait_seconds = 0;
   if (name == "run" || name == "run_status") {
@@ -924,7 +940,8 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
     }
   }
   // Validate before submission. A nonzero ID reserves the scalar in the frame.
-  auto frame = EncodeProjectRequest(name, prepared, 1);
+  auto frame = save ? host::SaveMessage(*save, 1)
+                    : EncodeProjectRequest(name, prepared, 1);
   std::promise<client::Result> response;
   auto future = response.get_future();
   const auto submitted = connection.Call(
@@ -1571,9 +1588,10 @@ auto Tools::ExecuteTool(const std::string& conversation,
     try {
       const auto before =
           HelperReader(conversation, stop, json::Get(args, "base_rev"));
-      const auto expanded = boundary->ExpandSave(args, before);
+      auto expanded = boundary->ExpandSave(host::ReadSavePlan(args), before);
       return SaveProject(
-          project, expanded, stop, [&](const host::SaveBase& latest) {
+          project, std::move(expanded), stop,
+          [&](const host::SaveBase& latest) {
             boundary->CheckBindings(before, [&](const std::string& path) {
               const auto found = latest.files.find(path);
               return found == latest.files.end() ? std::string{}

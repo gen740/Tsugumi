@@ -277,22 +277,8 @@ auto LayoutHandles(R::RequestPayload type) -> bool {
          type == R::RequestPayload::VersionCanvasRequest;
 }
 auto LayoutHandle(const R::Request& req, uint64_t id) -> std::string {
-  if (const auto* v = req.value_as_LayoutCompleteRequest()) {
-    std::map<std::string, std::string> definitions;
-    for (const auto* definition : *v->definitions())
-      definitions.emplace(
-          "definitions/" + definition->id()->str() + "/_card.json",
-          definition->document()->str());
-    R::LayoutValidatedT result;
-    result.json = CompleteLayout(
-        v->project_json()->str(), v->layout()->str(),
-        [&](const std::string& path) -> std::optional<LayoutFile> {
-          const auto found = definitions.find(path);
-          if (found == definitions.end()) return std::nullopt;
-          return LayoutFile{found->second, {}};
-        });
-    return agent::wire::HostReply(id, std::move(result));
-  }
+  if (const auto* v = req.value_as_LayoutCompleteRequest())
+    return agent::wire::HostReply(id, CompletePositions(*v));
   if (const auto* v = req.value_as_LayoutValidateRequest()) {
     std::set<std::string> removed;
     if (v->removed_cards())

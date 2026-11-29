@@ -46,7 +46,8 @@ class AgentSavePolicy : public ::testing::Test {
   }
   auto Prepare(const std::vector<std::string>& changes) -> AgentSave {
     return PrepareAgentSave(
-        {{"base_rev", json::Quote("7")}, {"changes", json::Encode(changes)}},
+        ReadSavePlan({{"base_rev", json::Quote("7")},
+                      {"changes", json::Encode(changes)}}),
         Base(), [&](const auto&, const auto& args) -> json::Members {
           EXPECT_EQ(json::Text(args, "at_rev"), "7");
           return {{"bytes", json::Quote(files.at(json::Text(args, "path")))}};
@@ -54,7 +55,8 @@ class AgentSavePolicy : public ::testing::Test {
   }
   auto Meta(const AgentSave& saved, size_t i = 0) -> json::Members {
     const auto c = json::Object(json::Get(
-        json::Object(json::Array(saved.arguments.at("changes"))[i]), "value"));
+        json::Object(json::Array(SaveArguments(saved.plan).at("changes"))[i]),
+        "value"));
     return json::Object(json::Text(c, "comments_json"));
   }
   auto Comments(const AgentSave& saved, size_t i = 0)
@@ -90,7 +92,8 @@ TEST_F(AgentSavePolicy, DraftIntentIsKeptAndOnlyEmptyDescriptionIsFilled) {
   const auto saved = Prepare({
       Implement({{"fill_description", json::Quote("Counts words")}})});
   const auto value = json::Object(json::Get(
-      json::Object(json::Array(saved.arguments.at("changes"))[0]), "value"));
+      json::Object(json::Array(SaveArguments(saved.plan).at("changes"))[0]),
+      "value"));
   EXPECT_EQ(json::Text(value, "readme"),
             "---\ntitle: Plan\ndescription: Counts words\n---\n\nSplit and count.");
   EXPECT_FALSE(value.contains("fill_description"));
@@ -124,10 +127,10 @@ TEST_F(AgentSavePolicy, ResolutionRecordsWhoDidItAndTheChangedCardIds) {
   EXPECT_EQ(json::Text(comments[0], "state_by"), "agent");
   EXPECT_EQ(json::Array(json::Get(comments[0], "cards")),
             (std::vector<std::string>{json::Quote("plan")}));
-  const auto record = json::Object(json::Array(saved.comments).front());
-  EXPECT_EQ(json::Text(record, "card"), "plan");
-  EXPECT_EQ(json::Text(record, "change"), "resolved");
-  EXPECT_EQ(json::Text(record, "resolution"), "Log y");
+  const auto& record = saved.comments.front();
+  EXPECT_EQ(record.card, "plan");
+  EXPECT_EQ(record.change, "resolved");
+  EXPECT_EQ(record.resolution, "Log y");
 }
 TEST_F(AgentSavePolicy, MetadataOnlyResolutionNamesNoChangedCards) {
   Sink();
@@ -148,8 +151,7 @@ TEST_F(AgentSavePolicy, AddEditRemoveAndDuplicateIdsAreStamped) {
   EXPECT_EQ(json::Text(comments[2], "author"), "agent");
   EXPECT_EQ(json::Text(comments[2], "state_by"), "agent");
   std::set<std::string> changes;
-  for (const auto& raw : json::Array(saved.comments))
-    changes.insert(json::Text(json::Object(raw), "change"));
+  for (const auto& raw : saved.comments) changes.insert(raw.change);
   EXPECT_EQ(changes,
             (std::set<std::string>{"added", "edited", "resolved", "removed"}));
 }
@@ -164,19 +166,18 @@ TEST_F(AgentSavePolicy, ReopeningClearsResolutionCardsAndMovingKeepsIdentity) {
   saved = Prepare({Put(R"({"comments":[]})"),
                    Put(files.at("definitions/plan/_comments.json"),
                        ::tsugumi::test::FixtureCodeCard(), "split")});
-  EXPECT_TRUE(json::Array(saved.comments).empty());
+  EXPECT_TRUE(saved.comments.empty());
 }
 TEST_F(AgentSavePolicy,
        KeepingMetadataAndDeletingCardsPreserveTheExpectedRecord) {
   Sink();
   auto saved = Prepare({Implement()});
-  EXPECT_TRUE(json::Array(saved.comments).empty());
+  EXPECT_TRUE(saved.comments.empty());
   saved =
       Prepare({R"({"value_type":"RemoveDefinition","value":{"id":"plan"}})"});
-  auto record = json::Array(saved.comments);
+  auto record = saved.comments;
   ASSERT_EQ(record.size(), 2u);
-  for (const auto& raw : record)
-    EXPECT_EQ(json::Text(json::Object(raw), "change"), "removed");
+  for (const auto& raw : record) EXPECT_EQ(raw.change, "removed");
 }
 TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStampedAndDraftIntentChecked) {
   files.clear();
@@ -216,11 +217,11 @@ TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStampedAndDraftIntentChecked) {
                 {"text", json::Quote(",\"resolved\":true")}})})}})}});
   auto saved = Prepare({patch});
   const auto wrapper =
-      json::Object(json::Array(saved.arguments.at("changes"))[0]);
+      json::Object(json::Array(SaveArguments(saved.plan).at("changes"))[0]);
   EXPECT_EQ(json::Text(wrapper, "value_type"), "PutSource");
-  EXPECT_EQ(json::Text(json::Object(json::Array(saved.comments)[0]), "card"),
-            "outer/plan");
-  EXPECT_TRUE(json::Text(json::Object(json::Get(wrapper, "value")), "bytes")
+  EXPECT_EQ(saved.comments[0].card, "outer/plan");
+  EXPECT_TRUE(DecodeSourceBytes(
+                  json::Get(json::Object(json::Get(wrapper, "value")), "bytes"))
                   .contains("state_by"));
 }
 TEST(AgentPresentation, StemDerivationIsOwnedByTheCaller) {

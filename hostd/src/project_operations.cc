@@ -38,10 +38,7 @@ auto Bytes(const std::string& value) -> std::string {
     throw Failure("invalid_request", "invalid file bytes");
   return decoded;
 }
-auto Change(const std::string& kind, json::Members value) -> std::string {
-  return json::Encode(json::Members{{"value_type", json::Quote(kind)},
-                                    {"value", json::Encode(value)}});
-}
+
 auto Prefix(const std::string& path) -> std::string {
   if (path.empty()) return {};
   if (!fs::valid_relative_path(path) ||
@@ -119,12 +116,11 @@ auto UpdatedLock(const std::string& path, const std::string& project,
 }
 
 // Expand transformations into guarded file edits against this inspection only.
-auto Prepare(
-    const H::ProjectOperationBodyUnion& body, const SaveBase& base,
-    const EditFileRead& read,
-    const std::function<void(const std::string&)>& authorize,
-    const OperationContext& context, const OperationCall& call)
-    -> json::Members {
+auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
+             const EditFileRead& read,
+             const std::function<void(const std::string&)>& authorize,
+             const OperationContext& context, const OperationCall& call)
+    -> SavePlan {
   if (const auto* edits = body.AsProjectEdits())
     return PrepareProjectEdits(*edits, base, read, authorize);
   if (const auto* replacement = body.AsProjectReplaceDocuments()) {
@@ -160,7 +156,7 @@ auto Prepare(
       edits.edits.push_back(std::move(entry));
     }
     if (edits.edits.empty())
-      return {{"base_rev", json::Get(base.snapshot, "rev")}, {"changes", "[]"}};
+      return NewSavePlan(json::Get(base.snapshot, "rev"));
     return PrepareProjectEdits(edits, base, read, authorize);
   }
   EditFiles staged, originals;
@@ -251,12 +247,10 @@ auto Prepare(
                             same_source))
       throw Failure("source_changed", file + " changed during the edit");
     const auto replacement = json::Text(rewritten, "text");
-    std::vector<std::string> changes;
+    auto plan = NewSavePlan(at_rev);
     if (crypto::sha256_hex(replacement) != hash)
-      changes.push_back(Change("PutSource", {{"path", json::Quote(file)},
-                                             {"base_hash", json::Quote(hash)},
-                                             {"bytes", json::Quote(replacement)}}));
-    return {{"base_rev", at_rev}, {"changes", json::Encode(changes)}};
+      EditSource(plan, file, hash, replacement);
+    return plan;
   } else if (const auto* add = body.AsTemplateAdd()) {
     if (!TemplateName(add->name) || !context.read_template_source)
       throw Failure("invalid_request", "Cannot add this template");
@@ -924,71 +918,58 @@ auto Prepare(
 }
 // Preserve policy/placement changes relative to the bytes explicitly authored
 // by this operation, so even an exact whitespace replacement is retained.
-auto Authored(const json::Members& plan, SaveBase base) -> SaveBase {
-  for (const auto& raw : json::Array(json::Get(plan, "changes", "[]"))) {
-    const auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    const auto value = json::Object(json::Get(change, "value", "{}"));
-    if (type == "SetProject")
-      base.files["tsugumi.json"] = json::Text(value, "json");
-    else if (type == "PutDefinition") {
-      const auto dir = "definitions/" + json::Text(value, "id") + '/';
-      for (const auto& [key, file] : {std::pair{"card_json", "_card.json"},
-                                      {"readme", "README.md"},
-                                      {"comments_json", "_comments.json"}})
-        if (value.contains(key)) {
-          const auto text = json::Text(value, key);
-          if (text.empty())
-            base.files.erase(dir + file);
-          else
-            base.files[dir + file] = text;
-        }
-    } else if (type == "PutSource" &&
-               base.files.contains(json::Text(value, "path")))
-      base.files[json::Text(value, "path")] = Bytes(json::Get(value, "bytes"));
+auto Authored(const SavePlan& plan, SaveBase base) -> SaveBase {
+  for (const auto& change : plan.changes) {
+    const auto& value = change->value;
+    if (auto project = value.AsSetProject())
+      base.files["tsugumi.json"] = project->json;
+    else if (auto def = value.AsPutDefinition()) {
+      const auto dir = "definitions/" + def->id + '/';
+      const auto set = [&](const char* file, const std::string& text) {
+        if (text.empty())
+          base.files.erase(dir + file);
+        else
+          base.files[dir + file] = text;
+      };
+      set("_card.json", def->card_json);
+      if (def->readme) set("README.md", def->readme->text);
+      if (def->comments) set("_comments.json", def->comments->text);
+    } else if (auto put = value.AsPutSource();
+               put && base.files.contains(put->path))
+      base.files[put->path].assign(put->bytes.begin(), put->bytes.end());
   }
   return base;
 }
-// Policy and placement may return re-encoded JSON. Only their changed spans
-// belong to this operation; every other document byte remains the original.
-auto Preserve(json::Members plan, const SaveBase& base) -> json::Members {
-  auto changes = json::Array(json::Get(plan, "changes", "[]"));
-  for (auto& raw : changes) {
-    auto change = json::Object(raw);
-    auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto type = json::Text(change, "value_type");
-    auto preserve = [&](const std::string& path, const std::string& key) {
-      if (base.files.contains(path) && value.contains(key) &&
-          json::Get(value, key) != "null")
-        value[key] = json::Quote(
-            PreserveProjectBytes(base.files.at(path), json::Text(value, key)));
+
+void Preserve(SavePlan& plan, const SaveBase& base) {
+  for (auto& change : plan.changes) {
+    auto& value = change->value;
+    auto preserve = [&](const std::string& path, std::string& text) {
+      if (auto it = base.files.find(path); it != base.files.end())
+        text = PreserveProjectBytes(it->second, text);
     };
-    if (type == "SetProject")
-      preserve("tsugumi.json", "json");
-    else if (type == "PutDefinition") {
-      const auto dir = "definitions/" + json::Text(value, "id") + '/';
-      for (const auto& [key, name] : {std::pair{"card_json", "_card.json"},
-                                      {"comments_json", "_comments.json"}})
-        preserve(dir + name, key);
-    } else if (type == "PutSource" &&
-               base.files.contains(json::Text(value, "path")) &&
-               !IsExternalDocument(json::Text(value, "path"), "layout.bin")) {
-      const auto path = json::Text(value, "path");
-      value["bytes"] = json::Quote(PreserveProjectBytes(
-          base.files.at(path), Bytes(json::Get(value, "bytes"))));
+    if (auto project = value.AsSetProject())
+      preserve("tsugumi.json", project->json);
+    else if (auto def = value.AsPutDefinition()) {
+      const auto dir = "definitions/" + def->id + '/';
+      preserve(dir + "_card.json", def->card_json);
+      if (def->comments) preserve(dir + "_comments.json", def->comments->text);
+    } else if (auto put = value.AsPutSource();
+               put && base.files.contains(put->path) &&
+               !IsExternalDocument(put->path, "layout.bin")) {
+      auto text = std::string(put->bytes.begin(), put->bytes.end());
+      preserve(put->path, text);
+      put->bytes.assign(text.begin(), text.end());
     }
-    change["value"] = json::Encode(value);
-    raw = json::Encode(change);
   }
-  plan["changes"] = json::Encode(changes);
-  return plan;
 }
 }  // namespace
 
-auto SubmitProjectSave(json::Members plan, const SaveBase& base,
+auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
                        const SourcePatches& patches, const OperationCall& call,
-                       const SavePreparation& preparation) -> SubmittedSave {
-  std::string comments;
+                       const SaveCall& save, const SavePreparation& preparation)
+    -> SubmittedSave {
+  std::vector<comments::Change> comments;
   if (preparation.stamp_agent) {
     auto stamped = agent::PrepareAgentSave(
         std::move(plan), base,
@@ -996,11 +977,11 @@ auto SubmitProjectSave(json::Members plan, const SaveBase& base,
           return Value(call(method, args));
         },
         preparation.reserve_comment, patches);
-    plan = std::move(stamped.arguments);
+    plan = std::move(stamped.plan);
     comments = std::move(stamped.comments);
   }
-  plan = json::Object(PrepareLayoutSave(
-      json::Encode(plan),
+  PrepareLayoutSave(
+      plan,
       [&](const std::string& path) -> std::optional<LayoutFile> {
         const auto file = base.files.find(path);
         if (file == base.files.end()) return std::nullopt;
@@ -1012,14 +993,15 @@ auto SubmitProjectSave(json::Members plan, const SaveBase& base,
         }
         return LayoutFile{file->second, std::nullopt};
       },
-      patches));
+      patches);
   preparation.finish(plan);
-  return {call("project_save", plan), std::move(comments)};
+  return {save(plan), std::move(comments)};
 }
 
 auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
                                 const OperationContext& context,
-                                const OperationCall& call) -> OperationReply {
+                                const OperationCall& call, const SaveCall& save)
+    -> OperationReply {
   if (const auto* reload = operation.body.AsProjectReload()) {
     if (context.origin != "ui")
       throw Failure("invalid_request", "External reload is a human action");
@@ -1039,12 +1021,13 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
   const auto status =
       Value(call("operation_get", {{"op_id", json::Quote(operation.op_id)},
                                    {"save_intent", json::Quote(intent)}}));
-  if (json::Text(status, "state") == "completed")
-    return call("project_save", {{"op_id", json::Quote(operation.op_id)},
-                                 {"save_intent", json::Quote(intent)},
-                                 {"base_rev", "0"},
-                                 {"origin", json::Quote(context.origin)},
-                                 {"changes", "[]"}});
+  if (json::Text(status, "state") == "completed") {
+    auto replay = NewSavePlan("0");
+    replay.op_id = operation.op_id;
+    replay.save_intent = intent;
+    replay.origin = context.origin;
+    return save(replay);
+  }
   try {
     const auto snapshot = Value(call("project_inspect", {}));
     const auto base = CaptureSaveBase(snapshot);
@@ -1074,44 +1057,43 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
       }
       return bytes;
     };
-    auto plan = Prepare(
+    auto edits = Prepare(
         operation.body, base, read,
         [&](const auto& path) {
           if (context.authorize_file) context.authorize_file(path, base);
         },
         context, call);
-    if (json::Array(plan.at("changes")).empty())
-      plan["changes"] = json::Encode(std::vector<std::string>{
-          Change("SetProject",
-                 {{"json", json::Quote(base.files.at("tsugumi.json"))}})});
-    const auto authored = Authored(plan, base);
-    plan["op_id"] = json::Quote(operation.op_id);
-    plan["origin"] = json::Quote(context.origin);
+    if (edits.changes.empty()) {
+      Tsugumi::RPC::SetProjectT project;
+      project.json = base.files.at("tsugumi.json");
+      AddChange(edits, std::move(project));
+    }
+    const auto authored = Authored(edits, base);
+    edits.op_id = operation.op_id;
+    edits.origin = context.origin;
     const SourcePatches patches;
     const SavePreparation preparation{
         .stamp_agent =
             context.origin == "agent" && operation.body.AsProjectEdits(),
         .reserve_comment = {},
-        .finish = [&](auto& prepared) {
-          prepared = Preserve(std::move(prepared), authored);
-          if (context.authorize) context.authorize(prepared, base);
-          prepared["check_permissions"] =
-              context.origin == "agent" ? "true" : "false";
-          prepared["save_intent"] = json::Quote(intent);
+        .finish = [&](SavePlan& changes) {
+          Preserve(changes, authored);
+          if (context.authorize) context.authorize(changes, base);
+          changes.check_permissions = context.origin == "agent";
+          changes.save_intent = intent;
           if (context.origin == "ui" &&
               !operation.body.AsProjectUpdateNixPathLock()) {
             // Opaque to the core, carried in its save reply and replay.
-            const auto inverse = ReverseProjectChanges(prepared, base, read);
+            const auto inverse = ReverseProjectChanges(changes, base, read);
             flatbuffers::FlatBufferBuilder undo;
             undo.Finish(H::ProjectEdits::Pack(undo, &inverse));
-            prepared["operation_data"] = json::Encode(json::Members{
-                {"base64",
-                 json::Quote(crypto::base64(std::string(
-                     reinterpret_cast<const char*>(undo.GetBufferPointer()),
-                     undo.GetSize())))}});
+            changes.operation_data.assign(
+                undo.GetBufferPointer(),
+                undo.GetBufferPointer() + undo.GetSize());
           }
         }};
-    return SubmitProjectSave(std::move(plan), base, patches, call, preparation)
+    return SubmitProjectSave(std::move(edits), base, patches, call, save,
+                             preparation)
         .reply;
   } catch (const Failure& failure) {
     if (context.origin == "ui" && (failure.code == "value_conflict" ||

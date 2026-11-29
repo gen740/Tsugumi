@@ -147,27 +147,35 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   Refused(
       [&] {
         policy.CheckSave(
-            plan("SetProject", {{"json", j::Quote(R"({"agentExclude":[]})")}}),
+            ReadSavePlan(plan("SetProject",
+                              {{"json", j::Quote(R"({"agentExclude":[]})")}})),
             base);
       },
       "permission_denied");
   Refused([&] {
     policy.CheckSave(
-        plan("PutSource", {{"path", R"("definitions/hidden/new.txt")"}}), base);
+        ReadSavePlan(
+            plan("PutSource", {{"path", R"("definitions/hidden/new.txt")"}})),
+        base);
   });
   Refused([&] {
-    policy.CheckSave(plan("RemoveDefinition", {{"id", R"("hidden")"}}), base);
+    policy.CheckSave(
+        ReadSavePlan(plan("RemoveDefinition", {{"id", R"("hidden")"}})), base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
-      plan("PutSource", {{"path", R"("definitions/public/new.txt")"}}), base));
+      ReadSavePlan(
+          plan("PutSource", {{"path", R"("definitions/public/new.txt")"}})),
+      base));
   auto named = j::Object(project);
   named["name"] = "\"New name\"";
   EXPECT_NO_THROW(policy.CheckSave(
-      plan("SetProject", {{"json", j::Quote(j::Encode(named))}}), base));
+      ReadSavePlan(plan("SetProject", {{"json", j::Quote(j::Encode(named))}})),
+      base));
   // A projected whole-project save cannot delete the hidden Card.
   Refused([&] {
     policy.CheckSave(
-        plan("SetProject", {{"json", j::Quote(policy.ProjectText(project))}}),
+        ReadSavePlan(plan("SetProject",
+                          {{"json", j::Quote(policy.ProjectText(project))}})),
         base);
   });
   // Its host-expanded project_edit form is checked after expansion too.
@@ -200,17 +208,17 @@ TEST_F(AgentExcludeTest, DefinitionRemovalChecksExcludedDescendants) {
   SaveBase base;
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a"}}]})")),
         base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
-      j::Object(
-          R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a_other"}}]})"),
+      ReadSavePlan(j::Object(
+          R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a_other"}}]})")),
       base));
   EXPECT_NO_THROW(policy.CheckSave(
-      j::Object(
-          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"a","card_json":"{\"type\":\"code\"}"}}]})"),
+      ReadSavePlan(j::Object(
+          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"a","card_json":"{\"type\":\"code\"}"}}]})")),
       base));
 }
 TEST_F(AgentExcludeTest, WholeDocumentsCannotDropOrRenameTreesWithHiddenFiles) {
@@ -240,22 +248,25 @@ TEST_F(AgentExcludeTest, WholeDocumentsCannotDropOrRenameTreesWithHiddenFiles) {
                {"value", j::Encode(value)}})})}};
     };
     Refused([&] {
-      policy.CheckSave(save(R"({"cards":[{"id":"public"}],"connections":[]})"),
-                       base);
+      policy.CheckSave(
+          ReadSavePlan(save(R"({"cards":[{"id":"public"}],"connections":[]})")),
+          base);
     });
     Refused([&] {
       policy.CheckSave(
-          save(
-              R"({"cards":[{"id":"renamed"},{"id":"public"}],"connections":[]})"),
+          ReadSavePlan(save(
+              R"({"cards":[{"id":"renamed"},{"id":"public"}],"connections":[]})")),
           base);
     });
     EXPECT_NO_THROW(policy.CheckSave(
-        save(R"({"cards":[{"id":"a"}],"connections":[]})"), base));
+        ReadSavePlan(save(R"({"cards":[{"id":"a"}],"connections":[]})")),
+        base));
     // Subgraph conversion removes the selected Card from this graph too.
     const auto nested = MakeSubgraph(project, {"a"}, "group");
     Refused([&] {
-      policy.CheckSave(save(j::Get(j::Object(nested.project_json), "canvas")),
-                       base);
+      policy.CheckSave(
+          ReadSavePlan(save(j::Get(j::Object(nested.project_json), "canvas"))),
+          base);
     });
   }
 }
@@ -269,25 +280,25 @@ TEST_F(AgentExcludeTest,
       R"({"type":"subgraph","symbol":"link"})";
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"group"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"group"}}]})")),
         base);
   });
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}"}}]})")),
         base);
   });
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"RemoveSource","value":{"path":"definitions/group/_card.json"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"RemoveSource","value":{"path":"definitions/group/_card.json"}}]})")),
         base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
-      j::Object(
-          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"subgraph\",\"symbol\":\"link\"}"}}]})"),
+      ReadSavePlan(j::Object(
+          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"subgraph\",\"symbol\":\"link\"}"}}]})")),
       base));
 }
 TEST_F(AgentExcludeTest,
@@ -405,7 +416,7 @@ TEST_F(AgentExcludeTest, PatchSourceOnRootDocumentsChecksExcludedRules) {
                      {"offset", j::Quote("0")},
                      {"remove", j::Quote(std::to_string(project.size()))},
                      {"text", j::Quote(dropped)}})})}})}})})}};
-  Refused([&] { policy.CheckSave(plan, base); });
+  Refused([&] { policy.CheckSave(ReadSavePlan(plan), base); });
 }
 }  // namespace
 }  // namespace tsugumi::host

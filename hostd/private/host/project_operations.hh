@@ -16,23 +16,25 @@ struct OperationReply {
 };
 using OperationCall = std::function<OperationReply(
     const std::string&, const ::tsugumi::json::Members&)>;
+using SaveCall = std::function<OperationReply(const SavePlan&)>;
 struct SavePreparation {
   bool stamp_agent = false;
   comments::ReserveComment reserve_comment;
-  std::function<void(::tsugumi::json::Members&)> finish;
+  std::function<void(SavePlan&)> finish;
 };
 struct SubmittedSave {
   OperationReply reply;
-  std::string comments;
+  std::vector<comments::Change> comments;
 };
-auto SubmitProjectSave(::tsugumi::json::Members plan, const SaveBase& base,
+auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
                        const SourcePatches& patches, const OperationCall& call,
-                       const SavePreparation& preparation) -> SubmittedSave;
+                       const SaveCall& save, const SavePreparation& preparation)
+    -> SubmittedSave;
 
 struct OperationContext {
   std::string origin;
   std::function<void(const std::string&, const SaveBase&)> authorize_file;
-  std::function<void(::tsugumi::json::Members&, const SaveBase&)> authorize;
+  std::function<void(SavePlan&, const SaveBase&)> authorize;
   std::function<std::filesystem::path(const std::string&)> demo = {};
   std::filesystem::path host_templates = {};
   std::function<DocumentTemplate(const Tsugumi::Host::TemplateAddT&)>
@@ -44,7 +46,7 @@ struct OperationContext {
 class ProjectOperations {
  public:
   auto Execute(const Tsugumi::Host::ProjectOperateRequestT& operation,
-               const OperationContext& context, const OperationCall& call)
-      -> OperationReply;
+               const OperationContext& context, const OperationCall& call,
+               const SaveCall& save) -> OperationReply;
 };
 }  // namespace tsugumi::host

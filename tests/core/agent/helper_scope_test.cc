@@ -168,7 +168,7 @@ TEST(HelperScope,
            {"value",
             json::Encode(json::Members{{"json", json::Quote(before)}})}})})}};
   const auto bytes = json::Encode(plan);
-  EXPECT_NO_THROW(scope.CheckCurrentSave(plan, reader));
+  EXPECT_NO_THROW(scope.CheckCurrentSave(host::ReadSavePlan(plan), reader));
   EXPECT_EQ(json::Encode(plan), bytes);
   auto changed = before;
   changed.replace(changed.find("workflow"), 8, "changed");
@@ -177,7 +177,8 @@ TEST(HelperScope,
           {"value_type", json::Quote("SetProject")},
           {"value",
            json::Encode(json::Members{{"json", json::Quote(changed)}})}})});
-  EXPECT_THROW(scope.CheckCurrentSave(plan, reader), std::runtime_error);
+  EXPECT_THROW(scope.CheckCurrentSave(host::ReadSavePlan(plan), reader),
+               std::runtime_error);
 }
 
 TEST(HelperScope, WireEndEditsDoNotDependOnCardOrConnectionOrder) {
@@ -233,7 +234,8 @@ TEST(HelperScope, WireEndEditsDoNotDependOnCardOrConnectionOrder) {
                     json::Quote(nested ? "PutSource" : "SetProject")},
                    {"value", json::Encode(value)}})})}};
           SCOPED_TRACE(prefix + ids[writable] + (source ? ":from" : ":to"));
-          EXPECT_NO_THROW(scope.CheckCurrentSave(plan, read));
+          EXPECT_NO_THROW(
+              scope.CheckCurrentSave(host::ReadSavePlan(plan), read));
         }
       }
     }
@@ -256,7 +258,7 @@ TEST(HelperScope, FullGraphDenialNamesTheUnassignedField) {
         "{\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
         json::Quote(after) + "}}]}");
     try {
-      scope.CheckCurrentSave(plan, read);
+      scope.CheckCurrentSave(host::ReadSavePlan(plan), read);
       FAIL() << "Unassigned edit was accepted";
     } catch (const std::runtime_error& error) {
       const std::string message = error.what();
@@ -275,10 +277,11 @@ TEST(HelperScope, ChangedWiresRequireAssignedEndsAndOneWritableEnd) {
   auto scope = Scope(json::Object(
       R"({"read_cards":["writer","share","reader"],"write_cards":["writer"],"run_cards":[]})"));
   const auto check = [&](const std::string& after) {
-    scope.CheckCurrentSave(json::Object("{\"changes\":[{\"value_type\":"
+    scope.CheckCurrentSave(
+        host::ReadSavePlan(json::Object("{\"changes\":[{\"value_type\":"
                                         "\"SetProject\",\"value\":{\"json\":" +
-                                        json::Quote(after) + "}}]}"),
-                           read);
+                                        json::Quote(after) + "}}]}")),
+        read);
   };
   // JSON formatting of an untouched read-only wire is not a wire edit.
   auto formatted = before;
@@ -612,7 +615,8 @@ TEST(HelperGraphScope, AddsOnlyOwnedCardsAndKeepsTheHiddenGraph) {
   };
   EXPECT_NO_THROW(
       scope.Check("project_save", args(json::Encode(project)), read));
-  const auto expanded = scope.ExpandSave(args(json::Encode(project)), read);
+  const auto expanded = host::SaveArguments(
+      scope.ExpandSave(host::ReadSavePlan(args(json::Encode(project))), read));
   const auto value = json::Object(
       json::Get(json::Object(json::Array(expanded.at("changes"))[0]), "value"));
   const auto full = json::Object(json::Text(value, "json"));
@@ -685,10 +689,11 @@ TEST(HelperGraphScope, NestedGraphAndBoundaryRebindingKeepOtherEndpoints) {
                          {"path", json::Quote("externals/outer/tsugumi.json")},
                          {"bytes", json::Quote(json::Encode(graph))}})}})})}};
   EXPECT_NO_THROW(scope.Check("project_save", args, read));
-  const auto saved = scope.ExpandSave(args, read);
+  const auto saved =
+      host::SaveArguments(scope.ExpandSave(host::ReadSavePlan(args), read));
   const auto value = json::Object(
       json::Get(json::Object(json::Array(saved.at("changes"))[0]), "value"));
-  EXPECT_TRUE(json::Text(value, "bytes").contains("secret"));
+  EXPECT_TRUE(host::DecodeSourceBytes(value.at("bytes")).contains("secret"));
   const HelperScope::Reader changed =
       [&](const std::string& path) -> std::string {
     return path == "definitions/outer/_card.json"
