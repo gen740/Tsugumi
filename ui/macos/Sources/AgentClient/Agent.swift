@@ -258,8 +258,22 @@ public actor Agent {
           }
           cursor = pending["next_cursor"] as? Int64 ?? 0
         } while cursor != 0
+        let wakes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = await client.observeHost { [id] event in
+          switch event["type"] as? String {
+          case "ConversationChanged" where event["conversation"] as? String == id, "Disconnected":
+            wakes.continuation.yield(())
+          default: break
+          }
+        }
+        defer {
+          wakes.continuation.finish()
+          Task { await client.removeHostObserver(observer) }
+        }
+        var changes = wakes.stream.makeAsyncIterator()
+        let limit = 200
         while !Task.isCancelled {
-          let result: Tsugumi_Agent_EventsPageT = try await AgentObservation.read { try await self.reply("EventsRequest", ["conversation_id": self.id, "after_seq": self.sequence]) }
+          let result: Tsugumi_Agent_EventsPageT = try await AgentObservation.read { try await self.reply("EventsRequest", ["conversation_id": self.id, "after_seq": self.sequence, "limit": limit]) }
           try Task.checkCancellation()
           var refreshed = false
           for item in result.events.compactMap({ $0 }) {
@@ -283,13 +297,14 @@ public actor Agent {
           }
           sequence = result.nextSeq
           busy = result.busy
+          if result.events.count == limit { continue }
           if !busy {
             if !refreshed { try await AgentObservation.read { try await self.refresh() } }
             try Task.checkCancellation()
             if resumable { events(.interrupted) }
             break
           }
-          try await Task.sleep(for: .milliseconds(80))
+          guard await changes.next() != nil else { break }
         }
       } catch is CancellationError {} catch {
         if !Task.isCancelled {

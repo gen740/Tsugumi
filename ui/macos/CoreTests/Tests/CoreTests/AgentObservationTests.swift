@@ -39,7 +39,10 @@ struct AgentObservationTests {
       if polls < 3 { throw RPCError.disconnected }
       // Restart marks the turn interrupted without appending a terminal event.
       let page = Tsugumi_Agent_EventsPageT()
-      page.nextSeq = 41
+      page.nextSeq = 241
+      if polls == 3 {
+        page.events = Array(repeating: nil, count: fields["limit"] as? Int ?? 200)
+      }
       return page
     }
   }
@@ -60,7 +63,7 @@ struct AgentObservationTests {
     #expect(interrupted)
     #expect(await agent.resumable)
     #expect(await agent.hasUnfinishedWork == false)
-    #expect(await service.cursors.allSatisfy { $0 == 41 })
+    #expect(await service.cursors == [41, 41, 41, 241])
     #expect(await service.calls.allSatisfy { !["ConversationSendRequest", "ConversationActionRequest"].contains($0) })
   }
 
