@@ -560,17 +560,20 @@ auto Dashboard::handle(const HTTP::Request& request) -> HTTP::Reply {
   }
   if (path == "/api/settings") {
     auto given = Read<D::SettingsRequest>(request.body);
-    if (!given) return ErrorReply(400, "Every worker setting is required");
-    auto& values = *given->settings;
+    auto* values = given ? given->settings.get() : nullptr;
+    if (!values || !values->port.has_value() ||
+        !values->dashboard_port.has_value() || !values->max_jobs.has_value() ||
+        !values->nix_max_jobs.has_value() || !values->nix_cores.has_value())
+      return ErrorReply(400, "Every worker setting is required");
     WS::SettingsT next;
-    next.name = std::move(values.name);
-    next.listen_address = std::move(values.listen_address);
-    next.port = values.port;
-    next.dashboard_port = values.dashboard_port;
-    next.max_jobs = values.max_jobs;
-    next.nix_max_jobs = values.nix_max_jobs;
-    next.nix_cores = values.nix_cores;
-    next.pull_caches = std::move(values.pull_caches);
+    next.name = std::move(values->name);
+    next.listen_address = std::move(values->listen_address);
+    next.port = values->port.value();
+    next.dashboard_port = values->dashboard_port.value();
+    next.max_jobs = values->max_jobs.value();
+    next.nix_max_jobs = values->nix_max_jobs.value();
+    next.nix_cores = values->nix_cores.value();
+    next.pull_caches = std::move(values->pull_caches);
     settings_.save(std::move(next));
     return StateReply(state(viewer(request)));
   }

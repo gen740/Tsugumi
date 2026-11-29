@@ -71,15 +71,16 @@ table Disk {
 }
 
 /// The saved worker settings (protocol/worker_settings.fbs), every field
-/// written; also the body of a save.
+/// written; also the body of a save, which must give every field (a number
+/// left out is refused, so the scalars have no default).
 table Settings {
   name:string (required);
   listen_address:string (required);
-  port:ushort;
-  dashboard_port:ushort;
-  max_jobs:uint;
-  nix_max_jobs:uint;
-  nix_cores:uint;
+  port:ushort = null;
+  dashboard_port:ushort = null;
+  max_jobs:uint = null;
+  nix_max_jobs:uint = null;
+  nix_cores:uint = null;
   pull_caches:[Tsugumi.WorkerSettings.PullCache] (required);
 }
 
