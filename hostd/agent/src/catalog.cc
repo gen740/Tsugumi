@@ -402,9 +402,11 @@ Catalog::Catalog() {
         tool.spec.description +=
             " Recorded values are decoded from their schema as JSON (value).";
       if (tool.spec.name == "run_value_read" ||
-          tool.spec.name == "artifact_read" || tool.spec.name == "log_range")
+          tool.spec.name == "artifact_read")
         tool.spec.description +=
             " Agent pages default to 2048 bytes; continue with next_offset.";
+      if (tool.spec.name == "log_range")
+        tool.spec.description += " Agent pages default to 2048 bytes.";
       if (tool.spec.name == "run_history" ||
           tool.spec.name == "run_invocations" ||
           tool.spec.name == "artifact_list" ||
