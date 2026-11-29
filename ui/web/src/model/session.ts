@@ -780,8 +780,7 @@ export class ProjectSession extends Observable {
       this.environment = env
       this.changed()
       if (env.state !== 'ready') return
-      const c = await this.reach(env.endpoint!, env.token, env.projectId, connection.signal)
-      const opened = await c.open(this.viewId)
+      const { client: c, opened } = await this.openProject(env.endpoint!, env.token, env.projectId, connection.signal)
       if (this.closed || epoch !== this.connectionEpoch) {
         c.close()
         return
@@ -822,21 +821,27 @@ export class ProjectSession extends Observable {
     }
   }
 
-  private async reach(endpoint: string, token: string | undefined, projectId: string | undefined, signal: AbortSignal): Promise<RPCClient> {
+  private async openProject(endpoint: string, token: string | undefined, projectId: string | undefined, signal: AbortSignal) {
     let client: RPCClient | undefined
+    const cancel = () => client?.close()
     try {
-      client = new RPCClient(await this.openTransport(endpoint, signal))
+      try {
+        client = new RPCClient(await this.openTransport(endpoint, signal))
+        signal.throwIfAborted()
+        signal.addEventListener('abort', cancel, { once: true })
+        await client.connect(token, projectId || undefined)
+      } catch (e) {
+        if (e instanceof RPCError && e.code === 'disconnected') throw new Unreached(e)
+        throw e
+      }
+      const opened = await client.open(this.viewId)
       signal.throwIfAborted()
-      const provisional = client
-      const cancel = () => provisional.close()
-      signal.addEventListener('abort', cancel, { once: true })
-      try { await client.connect(token, projectId || undefined) }
-      finally { signal.removeEventListener('abort', cancel) }
-      return client
+      return { client, opened }
     } catch (e) {
       client?.close()
-      if (e instanceof RPCError && e.code === 'disconnected') throw new Unreached(e)
       throw e
+    } finally {
+      signal.removeEventListener('abort', cancel)
     }
   }
 
