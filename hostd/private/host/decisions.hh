@@ -32,7 +32,7 @@ struct Decision {
 // does needs no answer.
 struct Decisions {
   struct Dependencies {
-    std::function<void(const std::string&, const std::string&)> event;
+    std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
   };
   Decisions(StateGate& gate, sql::Db& db, ProjectRegistry& registry,
             agent::ConversationStore& conversations, bool& stopping,

@@ -86,14 +86,11 @@ auto Decisions::Request(const std::string& project,
       .bind(5, digest)
       .bind(6, preview)
       .run();
-  dependencies.event(
-      conversation,
-      json::Encode(json::Members{
-          {"kind", json::Quote("decision")},
-          {"id", json::Quote(id)},
-          {"call_id", json::Quote(call)},
-          {"asked", json::Encode(std::vector{json::Quote(
-                        std::string(kDecisionMark) + preview)})}}));
+  auto event = wire::Event("decision");
+  event.id = id;
+  event.call_id = call;
+  event.asked = {std::string(kDecisionMark) + preview};
+  dependencies.event(conversation, std::move(event));
   return {id, preview};
 }
 
@@ -147,14 +144,11 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       auto update = db.prepare("UPDATE decisions SET state=? WHERE id=?");
       update.bind(1, allow ? "allowed" : "denied").bind(2, id).run();
       changed.notify_all();
-      dependencies.event(
-          conversation,
-          json::Encode(json::Members{
-              {"kind", json::Quote("decisionAnswered")},
-              {"id", json::Quote(id)},
-              {"ok", allow ? "true" : "false"},
-              {"text", json::Quote(allow ? "Approved this request"
-                                         : "Declined; nothing changed")}}));
+      auto event = wire::Event("decisionAnswered", allow ? "Approved this request"
+                                                       : "Declined; nothing changed");
+      event.id = id;
+      event.ok = allow;
+      dependencies.event(conversation, std::move(event));
       S::AcknowledgementT result;
       result.accepted = allow;
       return wire::AgentReply(request.request_id, result);

@@ -601,11 +601,10 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               } catch (const std::exception& error) {
                 final_state = "failed";
                 try {
-                  dependencies.event(
-                      id, json::Encode(json::Members{
-                              {"kind", json::Quote("error")},
-                              {"code", json::Quote(RuntimeErrorCode(error))},
-                              {"message", json::Quote(error.what())}}));
+                  auto event = wire::Event("error");
+                  event.code = RuntimeErrorCode(error);
+                  event.message = error.what();
+                  dependencies.event(id, std::move(event));
                 } catch (...) {
                   // Event storage can fail for the same reason as the turn.
                 }
@@ -642,7 +641,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                   .bind(4, turn)
                   .run();
               tx.commit();
-              dependencies.event(id, R"({"kind":"finished"})");
+              dependencies.event(id, wire::Event("finished"));
               running.erase(id);
               if (dependencies.turn_ended) dependencies.turn_ended(id);
             } catch (...) {
@@ -651,7 +650,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               if (dependencies.turn_ended) dependencies.turn_ended(id);
               try {
                 log::error("Agent turn failed during finalization");
-                dependencies.event(id, R"({"kind":"finished"})");
+                dependencies.event(id, wire::Event("finished"));
               } catch (...) {
                 // The durable turn is still recoverable if the database is
                 // unavailable.

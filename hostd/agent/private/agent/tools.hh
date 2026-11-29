@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tsugumi/protocol/agent_generated.h"
+
 #include <functional>
 #include <map>
 #include <memory>
@@ -43,7 +45,7 @@ struct Tools {
   struct Dependencies {
     std::filesystem::path host_templates = {};
     std::function<std::string(std::string)> scrub;
-    std::function<void(const std::string&, const std::string&)> event;
+    std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
     std::function<std::string(const std::string&, const std::string&, size_t,
                               const std::string&, std::stop_token, bool)>
         run_helper;

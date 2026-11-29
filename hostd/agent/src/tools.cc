@@ -1298,12 +1298,11 @@ auto Tools::ExecuteTool(const std::string& conversation,
   if (call.name == "guide_show") {
     if (c.role != "guide" || helper)
       throw Failure("permission_denied", "Only the guide can show guidance");
-    dependencies.event(
-        conversation,
-        json::Encode(json::Members{{"kind", json::Quote("toolStarted")},
-                                   {"id", json::Quote(call.id)},
-                                   {"name", json::Quote(call.name)},
-                                   {"input", json::Quote(call.arguments)}}));
+    auto event = wire::Event("toolStarted");
+    event.id = call.id;
+    event.name = call.name;
+    event.input_json = call.arguments;
+    dependencies.event(conversation, std::move(event));
     return {"Guidance sent to connected interfaces", false, {}, {}};
   }
   if (call.name == "delegate") {
@@ -1919,7 +1918,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
   hooks.checkpoint = [this, id](const auto& messages) {
     std::lock_guard lock(mutex);
     conversations->SaveMessages(id, messages);
-    dependencies.event(id, R"({"kind":"checkpoint"})");
+    dependencies.event(id, wire::Event("checkpoint"));
   };
   hooks.execute_tool = [this, id, helper, boundary, role](const ToolCall& call,
                                                     std::stop_token stop) {
@@ -1955,16 +1954,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
     else if (e.kind == "toolFinished" || e.kind == "compacted")
       turns->RecordOperation(id, "model");
     if (e.kind == "finished") return;
-    dependencies.event(
-        id, json::Encode(json::Members{{"kind", json::Quote(e.kind)},
-                                       {"text", json::Quote(e.text)},
-                                       {"message", json::Quote(e.text)},
-                                       {"code", json::Quote(e.code)},
-                                       {"input", json::Quote(e.text)},
-                                       {"id", json::Quote(e.id)},
-                                       {"name", json::Quote(e.name)},
-                                       {"ok", e.ok ? "true" : "false"},
-                                       {"index", std::to_string(e.index)}}));
+    dependencies.event(id, wire::Event(e));
   };
   hooks.reconcile_tool =
       [this, id, role, boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
@@ -2289,14 +2279,13 @@ auto Tools::Handle(const RequestIn& request, bool human,
           // record their late events in a new conversation reusing the ID.
           if (found == file_calls.end() || found->second.stop != shell_stop)
             return;
-          dependencies.event(id, json::Encode(json::Members{
-                                     {"kind", json::Quote(kind)},
-                                     {"id", json::Quote(call.id)},
-                                     {"name", json::Quote(call.name)},
-                                     {"input", json::Quote(call.arguments)},
-                                     {"text", json::Quote(text)},
-                                     {"message", json::Quote(text)},
-                                     {"ok", ok ? "true" : "false"}}));
+          auto update = wire::Event(kind, text);
+          update.id = call.id;
+          update.name = call.name;
+          update.input_json = call.arguments;
+          update.message = text;
+          update.ok = ok;
+          dependencies.event(id, std::move(update));
         };
         event("toolStarted", call.arguments, true);
         try {

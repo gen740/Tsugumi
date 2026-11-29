@@ -9,6 +9,7 @@
 #include "agent/store.hh"
 #include "agent/text.hh"
 #include "agent/tools.hh"
+#include "agent/wire.hh"
 #include "agent/turns.hh"
 #include "host/failure.hh"
 #include "host/settings.hh"
@@ -182,16 +183,17 @@ auto Helpers::RunHelper(
     }
     config = providers->ForConversation(conversation);
   }
-  if (direct)
-    dependencies.event(conversation, json::Encode(json::Members{
-                                         {"kind", json::Quote("helperStarted")},
-                                         {"text", task}}));
-  dependencies.event(conversation, json::Encode(json::Members{
-                                       {"kind", json::Quote("helper")},
-                                       {"id", json::Quote(parent_call)},
-                                       {"name", json::Quote(name)},
-                                       {"index", std::to_string(index)},
-                                       {"event", R"({"kind":"checkpoint"})"}}));
+  if (direct) dependencies.event(conversation, wire::Event("helperStarted"));
+  const auto emit = [this, conversation, parent_call, index](
+                        Tsugumi::Agent::EventT nested, std::string name = {}) {
+    auto event = wire::Event("helper");
+    event.name = std::move(name);
+    event.id = parent_call;
+    event.index = index;
+    event.event = std::make_unique<Tsugumi::Agent::EventT>(std::move(nested));
+    dependencies.event(conversation, std::move(event));
+  };
+  emit(wire::Event("checkpoint"), name);
   auto boundary = std::make_shared<HelperScope>(spec, direct, scope);
   boundary->identity = scope;
   const auto read = tools->HelperReader(conversation, stop, {});
@@ -221,28 +223,10 @@ auto Helpers::RunHelper(
     call.id = scope + call.id;
     return reconcile(call);
   };
-  hooks.event = [this, conversation, name, parent_call,
-                 index](const RuntimeEvent& e) {
-    dependencies.event(
-        conversation,
-        json::Encode(json::Members{
-            {"kind", json::Quote("helper")},
-            {"name", json::Quote(name)},
-            {"id", json::Quote(parent_call)},
-            {"index", std::to_string(index)},
-            {"event", json::Encode(json::Members{
-                          {"kind", json::Quote(e.kind)},
-                          {"text", json::Quote(e.text)},
-                          {"message", json::Quote(e.text)},
-                          {"code", json::Quote(e.code)},
-                          {"input", json::Quote(e.text)},
-                          {"id", json::Quote(e.id)},
-                          {"name", json::Quote(e.name)},
-                          {"ok", e.ok ? "true" : "false"},
-                          {"index", std::to_string(e.index)}})}}));
+  hooks.event = [emit, name](const RuntimeEvent& event) {
+    emit(wire::Event(event), name);
   };
-  hooks.checkpoint = [this, conversation, parent_call,
-                      index](const auto& saved) {
+  hooks.checkpoint = [this, conversation, parent_call, index, emit](const auto& saved) {
     std::lock_guard lock(mutex);
     sql::Transaction tx(conversations->ConversationDatabase(conversation));
     for (const auto& message : saved)
@@ -275,12 +259,7 @@ auto Helpers::RunHelper(
         .bind(5, static_cast<int>(index))
         .run();
     tx.commit();
-    dependencies.event(
-        conversation,
-        json::Encode(json::Members{{"kind", json::Quote("helper")},
-                                   {"id", json::Quote(parent_call)},
-                                   {"index", std::to_string(index)},
-                                   {"event", R"({"kind":"checkpoint"})"}}));
+    emit(wire::Event("checkpoint"));
   };
   auto tools = this->tools->catalog.ModelSpecs(
       boundary->scoped() ? ModelRole::ScopedHelper : ModelRole::Helper,

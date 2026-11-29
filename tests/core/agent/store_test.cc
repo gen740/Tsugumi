@@ -280,7 +280,7 @@ TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
     return WithRequest(
         request, [&](const auto& event) { return store->Events(event, true); });
   };
-  store->RecordEvent(id, agent::wire::Event(R"({"kind":"text","text":"one"})"));
+  store->RecordEvent(id, agent::wire::Event("text", "one"));
   auto page = read();
   ASSERT_TRUE(page.presentation);
   EXPECT_FALSE(page.presentation->reset);
@@ -292,8 +292,8 @@ TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
   request.after_seq = page.next_seq;
   busy = true;
   EXPECT_THROW(store->Delete(id), host::Failure);
-  store->RecordEvent(id, agent::wire::Event(R"({"kind":"text","text":" two"})"));
-  store->RecordEvent(id, agent::wire::Event(R"({"kind":"text","text":" three"})"));
+  store->RecordEvent(id, agent::wire::Event("text", " two"));
+  store->RecordEvent(id, agent::wire::Event("text", " three"));
   page = read();
   ASSERT_TRUE(page.presentation);
   EXPECT_FALSE(page.presentation->reset);
@@ -306,7 +306,7 @@ TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
   EXPECT_EQ(page.presentation->rows.size(), 1u);
 
   request.after_seq = page.next_seq;
-  store->RecordEvent(id, agent::wire::Event(R"({"kind":"discardText"})"));
+  store->RecordEvent(id, agent::wire::Event("discardText"));
   page = read();
   ASSERT_TRUE(page.presentation);
   EXPECT_EQ(page.presentation->row_count, kHistoryRows);
@@ -373,8 +373,8 @@ TEST_F(ConversationStoreTest,
       {{"user", {content}, {}, {}, agent::ProviderAPI::AnthropicMessages}});
   store->SaveMessages("external", {});
   EXPECT_EQ(store->Resources("external"), std::vector<std::string>{"project"});
-  store->RecordEvent("external", agent::wire::Event(R"({"kind":"finished"})"));
-  store->RecordEvent("external", agent::wire::Event(R"({"kind":"finished"})"));
+  store->RecordEvent("external", agent::wire::Event("finished"));
+  store->RecordEvent("external", agent::wire::Event("finished"));
   A::EventsRequestT events;
   events.conversation_id = "external";
   events.limit = 0;
@@ -634,7 +634,7 @@ TEST_F(ConversationStoreTest,
       "'call','digest','preview','pending')");
   home.db.prepare("INSERT INTO providers VALUES('conversation',?)")
       .bind_blob(1, flat::encode<Tsugumi::Service::ProviderSelection>({.profile = "desktop"})).run();
-  store->RecordEvent("conversation", agent::wire::Event(R"({"kind":"finished"})"));
+  store->RecordEvent("conversation", agent::wire::Event("finished"));
   auto& project = store->ConversationDatabase("conversation");
   project.exec("INSERT INTO call_counters VALUES('conversation','scope',2)");
   project.exec(
@@ -1022,9 +1022,9 @@ TEST_F(ConversationStoreTest,
   store->SaveMessages(
       "live",
       {{"user", {question}, {}, {}, agent::ProviderAPI::AnthropicMessages}});
-  store->RecordEvent("live", agent::wire::Event(R"({"kind":"checkpoint"})"));
-  store->RecordEvent("live", agent::wire::Event(R"({"kind":"text","text":"First "})"));
-  store->RecordEvent("live", agent::wire::Event(R"({"kind":"text","text":"answer"})"));
+  store->RecordEvent("live", agent::wire::Event("checkpoint"));
+  store->RecordEvent("live", agent::wire::Event("text", "First "));
+  store->RecordEvent("live", agent::wire::Event("text", "answer"));
   auto snapshot = [&] {
     return store->ConversationData(store->GetConversation("live"));
   };
@@ -1036,8 +1036,8 @@ TEST_F(ConversationStoreTest,
       "live",
       {{"user", {question}, {}, {}, agent::ProviderAPI::AnthropicMessages},
        {"assistant", {reply}, {}, {}, agent::ProviderAPI::AnthropicMessages}});
-  store->RecordEvent("live", agent::wire::Event(R"({"kind":"checkpoint"})"));
-  store->RecordEvent("live", agent::wire::Event(R"({"kind":"finished"})"));
+  store->RecordEvent("live", agent::wire::Event("checkpoint"));
+  store->RecordEvent("live", agent::wire::Event("finished"));
   ASSERT_EQ(snapshot().rows.size(), 2u);
   EXPECT_EQ(snapshot().rows[1]->text, "First answer");
   Open();

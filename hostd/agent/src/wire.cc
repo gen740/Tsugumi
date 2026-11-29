@@ -1,6 +1,7 @@
 #include "agent/wire.hh"
 
 #include "tsugumi/util/json_object.hh"
+#include "agent/runtime.hh"
 
 namespace tsugumi::agent::wire {
 namespace A = Tsugumi::Agent;
@@ -44,23 +45,22 @@ auto AppendStreaming(std::vector<std::unique_ptr<A::ModelMessageT>>& messages,
   messages.push_back(std::move(streamed));
 }
 
-auto Event(std::string_view stored) -> A::EventT {
-  const auto o = json::Object(stored);
-  A::EventT out;
-  out.kind = json::Text(o, "kind");
-  out.code = json::Text(o, "code");
-  out.call_id = json::Text(o, "call_id");
-  out.text = json::Text(o, "text");
-  out.message = json::Text(o, "message");
-  out.input_json = json::Text(o, "input");
-  out.id = json::Text(o, "id");
-  out.name = json::Text(o, "name");
-  out.ok = json::Bool(json::Get(o, "ok", "true"));
-  out.index = json::UInt(json::Get(o, "index"));
-  for (const auto& raw : json::Array(json::Get(o, "asked", "[]")))
-    out.asked.push_back(json::String(raw));
-  if (o.contains("event"))
-    out.event = std::make_unique<A::EventT>(Event(json::Get(o, "event")));
-  return out;
+auto Event(std::string kind, std::string text) -> A::EventT {
+  A::EventT event;
+  event.kind = std::move(kind);
+  event.text = std::move(text);
+  return event;
+}
+
+auto Event(const RuntimeEvent& source) -> A::EventT {
+  auto event = Event(source.kind, source.text);
+  event.message = source.text;
+  event.input_json = source.text;
+  event.code = source.code;
+  event.id = source.id;
+  event.name = source.name;
+  event.ok = source.ok;
+  event.index = source.index;
+  return event;
 }
 }  // namespace tsugumi::agent::wire

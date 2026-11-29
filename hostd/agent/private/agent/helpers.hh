@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tsugumi/protocol/agent_generated.h"
+
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -25,7 +27,7 @@ struct Turns;
 struct Helpers {
   struct Dependencies {
     std::function<std::string(std::string)> scrub;
-    std::function<void(const std::string&, const std::string&)> event;
+    std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
   };
   Helpers(host::StateGate& gate, ConversationStore& conversations,
           Providers& providers, host::Settings& settings, Tools& tools,

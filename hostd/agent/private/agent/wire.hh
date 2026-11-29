@@ -7,6 +7,10 @@
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/json_object.hh"
 
+namespace tsugumi::agent {
+struct RuntimeEvent;
+}
+
 namespace tsugumi::agent::wire {
 
 // Storage/model JSON is decoded here into typed service replies. JSON never
@@ -15,7 +19,8 @@ auto Messages(std::string_view stored)
     -> std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>;
 auto AppendStreaming(std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>& messages,
                      const std::string& text) -> void;
-auto Event(std::string_view stored) -> Tsugumi::Agent::EventT;
+auto Event(std::string kind, std::string text = {}) -> Tsugumi::Agent::EventT;
+auto Event(const RuntimeEvent& source) -> Tsugumi::Agent::EventT;
 auto Usage(std::string_view stored) -> Tsugumi::Service::UsageT;
 
 template <class T>

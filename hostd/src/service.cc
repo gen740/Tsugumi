@@ -127,8 +127,8 @@ struct Service::State {
     decisions = std::make_unique<host::Decisions>(
         state_gate, db, registry, *conversations, stopping,
         host::Decisions::Dependencies{
-            .event = [this](const auto& id, const auto& raw) {
-              Event(id, raw);
+            .event = [this](const auto& id, A::EventT event) {
+              Event(id, std::move(event));
             }});
     turns = std::make_unique<Turns>(
         state_gate, db, *conversations, *providers, *host_settings, shutdown,
@@ -136,7 +136,7 @@ struct Service::State {
         Turns::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
+                            A::EventT event) { Event(id, std::move(event)); },
             .hooks = [this](const auto& id) { return tools->Hooks(id); },
             .specs = [this](bool guide) { return tools->Specs(guide); },
             .run_helper =
@@ -168,7 +168,7 @@ struct Service::State {
                 "templates",
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
+                            A::EventT event) { Event(id, std::move(event)); },
             .run_helper =
                 [this](const auto& id, const auto& call, size_t index,
                        const auto& task, auto stop, bool direct) {
@@ -196,7 +196,7 @@ struct Service::State {
         Helpers::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
+                            A::EventT event) { Event(id, std::move(event)); },
         });
     skills_service = std::make_unique<host::SkillsService>(db);
     models = std::make_unique<host::Models>(
@@ -576,13 +576,17 @@ struct Service::State {
       events->Publish(wire::HostEvent(std::move(stopped)));
     }
   }
-  auto Scrub(std::string raw) -> std::string {
-    std::lock_guard guard(mutex);
+  auto RedactionStrings() -> std::vector<std::string> {
     auto secrets = host_settings ? host_settings->RedactionStrings()
                                  : std::vector<std::string>{};
     auto credential_secrets = credentials.Secrets();
     for (auto& secret : credential_secrets)
       secrets.push_back(std::move(secret));
+    return secrets;
+  }
+  auto Scrub(std::string raw) -> std::string {
+    std::lock_guard guard(mutex);
+    const auto secrets = RedactionStrings();
     auto plain = [&](std::string text) {
       return host::Settings::Redact(std::move(text), secrets);
     };
@@ -613,10 +617,16 @@ struct Service::State {
     }
     return plain(std::move(raw));
   }
-  auto Event(const std::string& id, const std::string& input) -> void {
-    const auto raw = Scrub(input);
+  auto Event(const std::string& id, A::EventT event) -> void {
     std::lock_guard lock(mutex);
-    const auto event = wire::Event(raw);
+    const auto secrets = RedactionStrings();
+    for (auto* e = &event; e; e = e->event.get()) {
+      for (auto* field : {&e->text, &e->message, &e->input_json, &e->id,
+                          &e->name, &e->code, &e->call_id})
+        *field = host::Settings::Redact(std::move(*field), secrets);
+      for (auto& field : e->asked)
+        field = host::Settings::Redact(std::move(field), secrets);
+    }
     if (turns->running.contains(id))
       turns->ThoughtsFor(id)->Note(event.kind == "helper" && event.event
                                        ? event.event->kind : event.kind);
