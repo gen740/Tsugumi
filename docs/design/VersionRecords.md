@@ -51,7 +51,7 @@ state. It compares blob identities and paths without writing Git objects.
 A checkout requires a saved, idle project. The core prepares and validates a
 preview of the destination tree before replacing live project files. It
 preserves the affected roots, Git index, HEAD and branch target in checkout
-scratch. It writes a durable intent to `.tsugumi/checkout.json` before the
+scratch. It writes a durable intent to `.tsugumi/checkout.bin` before the
 first live rename and clears it after the checkout commits.
 
 On startup the core recovers a pending checkout before opening the project

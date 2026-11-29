@@ -17,6 +17,7 @@ from harness.file_events import wait_for_file
 from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn, run_and_wait, write, write_nix_project
 from harness.document import card_document, params_nix, set_param
 from tsugumi_client import RpcFailure, _request_class, change, new_id, path, text
+from Tsugumi.Version.CheckoutJournal import CheckoutJournal
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from harness.document import build_buffer, positions, write_layout
@@ -263,12 +264,12 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
                    baseRev=c.call("ProjectInspectRequest").rev,
                    opId=new_id(), origin="test", commit=target)
         assert daemon.proc.wait(timeout=5) == 97, step
-        assert (root / ".tsugumi/checkout.json").is_file(), step
+        assert (root / ".tsugumi/checkout.bin").is_file(), step
         daemon.env.pop("TSUGUMI_ENABLE_FAULTS")
         daemon.env.pop("TSUGUMI_FAULT")
         if step == 1:
-            journal = json.loads((root / ".tsugumi/checkout.json").read_text())
-            backup = root / ".tsugumi" / journal["scratch"] / "index"
+            journal = CheckoutJournal.GetRootAs((root / ".tsugumi/checkout.bin").read_bytes())
+            backup = root / ".tsugumi" / text(journal.Scratch()) / "index"
             original_index = backup.read_bytes()
             backup.unlink()
             damaged = snapshot()
@@ -279,7 +280,7 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
         daemon.restart()
         assert src_text(daemon.connect()) == "unsaved version", step
         assert snapshot() == original, step
-        assert not (root / ".tsugumi/checkout.json").exists(), step
+        assert not (root / ".tsugumi/checkout.bin").exists(), step
 
     reopened = daemon.connect()
     reopened.call("VersionCheckoutRequest",

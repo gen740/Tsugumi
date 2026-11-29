@@ -15,3 +15,22 @@ table Run {
 table Runs {
   runs:[Run];
 }
+
+/// Durable intent for recovering an interrupted version checkout.
+table CheckoutMove {
+  path:string (required);
+  original:bool;
+  target:bool;
+}
+
+table CheckoutJournal {
+  op_id:string (required);
+  scratch:string (required);
+  from:string;
+  to:string (required);
+  branch:string;
+  branch_before:string;
+  saved:string;
+  had_index:bool;
+  moves:[CheckoutMove] (required);
+}

@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <map>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -25,7 +26,6 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
 #include "version_record.hh"
@@ -783,7 +783,7 @@ std::string Versions::mark(const std::string& name,
 
 namespace {
 
-constexpr const char* kCheckoutJournal = "checkout.json";
+constexpr const char* kCheckoutJournal = "checkout.bin";
 
 auto entry_exists(const stdfs::path& path) -> bool {
   return stdfs::exists(stdfs::symlink_status(path));
@@ -862,12 +862,14 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
                       const stdfs::path& journal,
                       const std::function<bool(const std::string&)>& committed = {})
     -> stdfs::path {
-  const auto data = json::Object(fs::read_file_or_throw(journal));
-  const auto name = json::Text(data, "scratch");
+  const auto data = flat::decode<Tsugumi::Version::CheckoutJournal>(
+      fs::read_file_or_throw(journal));
+  if (!data) throw std::runtime_error("invalid checkout journal");
+  const auto name = data->scratch;
   if (!checkout_scratch_name(name))
     throw std::runtime_error("invalid checkout journal directory");
   const auto scratch = journal.parent_path() / name;
-  const auto op_id = json::Text(data, "op_id");
+  const auto op_id = data->op_id;
   if (!crypto::is_operation_id(op_id))
     throw std::runtime_error("invalid checkout operation id");
   if (committed && committed(op_id)) {
@@ -880,17 +882,15 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
     if (!stdfs::is_directory(stdfs::symlink_status(dir)))
       throw std::runtime_error("missing checkout recovery directory");
   std::optional<std::string> index_before;
-  if (data.at("had_index") == "true") {
+  if (data->had_index) {
     if (!stdfs::is_regular_file(stdfs::symlink_status(scratch / "index")))
       throw std::runtime_error("missing checkout index backup");
     index_before = fs::read_file_or_throw(scratch / "index");
-  } else if (data.at("had_index") != "false" || entry_exists(scratch / "index")) {
+  } else if (entry_exists(scratch / "index")) {
     throw std::runtime_error("invalid checkout index backup");
   }
-  const auto moves = json::Array(data.at("moves"));
-  for (auto it = moves.rbegin(); it != moves.rend(); ++it) {
-    const auto move = json::Object(*it);
-    const auto path = json::Text(move, "path");
+  for (const auto& move : data->moves | std::views::reverse) {
+    const auto& path = move->path;
     if (stdfs::path(path).has_parent_path() ||
         !Document::valid_version_path(path) ||
         path.find(char{0}) != path.npos)
@@ -904,14 +904,14 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
       if (!entry_exists(target) && entry_exists(working))
         durable_rename(working, target);
       durable_rename(original, working);
-    } else if (!json::Bool(move.at("original")) &&
-               json::Bool(move.at("target")) && !entry_exists(target) &&
+    } else if (!move->original &&
+               move->target && !entry_exists(target) &&
                entry_exists(working)) {
       durable_rename(working, target);
     }
   }
 
-  const auto branch = json::Text(data, "branch");
+  const auto branch = data->branch;
   if (!branch.empty()) {
     int valid = 0;
     check(git_reference_name_is_valid(&valid, branch.c_str()), "branch name");
@@ -919,7 +919,7 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
         branch.find(char{0}) != branch.npos)
       throw std::runtime_error("invalid checkout journal branch");
     git_oid published;
-    check(git_oid_fromstr(&published, json::Text(data, "saved").c_str()),
+    check(git_oid_fromstr(&published, data->saved.c_str()),
           "checkout saved version");
     Ref current;
     const int found =
@@ -927,7 +927,7 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
     if (found != GIT_ENOTFOUND) check(found, "read checkout branch");
     if (current && git_reference_target(current.get()) &&
         git_oid_equal(git_reference_target(current.get()), &published)) {
-      const auto previous = json::Text(data, "branch_before");
+      const auto previous = data->branch_before;
       if (previous.empty()) {
         check(git_reference_delete(current.get()), "remove checkout branch");
       } else {
@@ -1115,15 +1115,23 @@ auto Versions::checkout(
     }
   }
 
-  struct Move {
-    std::string name;
-    bool original;
-    bool target;
-  };
-  std::vector<Move> moves;
-  for (const auto& name : roots)
-    moves.push_back({name, entry_exists(root_ / name),
-                     entry_exists(preview / name)});
+  Tsugumi::Version::CheckoutJournalT intent;
+  intent.had_index = index_before.has_value();
+  intent.op_id = op_id;
+  intent.scratch = scratch.path.filename().string();
+  intent.from = before ? hex(&*before) : "";
+  intent.to = hex(&oid);
+  intent.branch = source_branch;
+  if (before && git_reference_symbolic_target(head.get()) && saved)
+    intent.branch_before = hex(&*before);
+  if (saved) intent.saved = hex(&*saved);
+  for (const auto& name : roots) {
+    auto move = std::make_unique<Tsugumi::Version::CheckoutMoveT>();
+    move->path = name;
+    move->original = entry_exists(root_ / name);
+    move->target = entry_exists(preview / name);
+    intent.moves.push_back(std::move(move));
+  }
   const auto journal = root_ / ".tsugumi" / kCheckoutJournal;
   if (entry_exists(journal))
     throw Failed(FailureKind::persistence_failed,
@@ -1131,29 +1139,6 @@ auto Versions::checkout(
   if (index_before) fs::write_atomic(scratch.path / "index", *index_before);
   fs::write_atomic(scratch.path / "HEAD", head_before);
   fs::fsync_dir(backup);
-  const auto persist = [&] {
-    std::vector<std::string> entries;
-    for (const auto& move : moves) {
-      entries.push_back(json::Encode(json::Members{
-          {"path", json::Quote(move.name)},
-          {"original", move.original ? "true" : "false"},
-          {"target", move.target ? "true" : "false"},
-      }));
-    }
-    fs::write_atomic(journal, json::Encode(json::Members{
-        {"had_index", index_before ? "true" : "false"},
-        {"op_id", json::Quote(op_id)},
-        {"scratch", json::Quote(scratch.path.filename().string())},
-        {"from", json::Quote(before ? hex(&*before) : "")},
-        {"to", json::Quote(hex(&oid))},
-        {"branch", json::Quote(source_branch)},
-        {"branch_before", json::Quote(
-            before && git_reference_symbolic_target(head.get()) && saved
-                ? hex(&*before) : "")},
-        {"saved", json::Quote(saved ? hex(&*saved) : "")},
-        {"moves", json::Encode(entries)},
-    }), 0600);
-  };
   size_t step = 0;
   const auto checkpoint = [&] {
     ++step;
@@ -1162,14 +1147,14 @@ auto Versions::checkout(
       ::_exit(97);
   };
   try {
-    persist();
-    for (auto& move : moves) {
-      if (move.original) {
-        durable_rename(root_ / move.name, backup / move.name);
+    fs::write_atomic(journal, flat::encode<Tsugumi::Version::CheckoutJournal>(intent), 0600);
+    for (const auto& move : intent.moves) {
+      if (move->original) {
+        durable_rename(root_ / move->path, backup / move->path);
         checkpoint();
       }
-      if (move.target) {
-        durable_rename(preview / move.name, root_ / move.name);
+      if (move->target) {
+        durable_rename(preview / move->path, root_ / move->path);
         checkpoint();
       }
     }
