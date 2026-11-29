@@ -47,7 +47,8 @@ auto CreateConversationTables(sql::Db& db) -> void {
       "CREATE TABLE IF NOT EXISTS usage(conversation TEXT PRIMARY KEY, json "
       "TEXT NOT NULL);"
       "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY "
-      "AUTOINCREMENT, conversation TEXT NOT NULL, kind TEXT NOT NULL, event BLOB NOT NULL);"
+      "AUTOINCREMENT, conversation TEXT NOT NULL, kind TEXT NOT NULL, event "
+      "BLOB NOT NULL);"
       "CREATE INDEX IF NOT EXISTS events_conversation ON "
       "events(conversation,seq);"
       "CREATE TABLE IF NOT EXISTS conversation_turns(conversation TEXT NOT "
@@ -331,23 +332,35 @@ auto ConversationStore::SaveMessages(const std::string& id,
 auto ConversationStore::BuildConversation(const Conversation& c,
                                           std::string& streaming_id)
     -> A::ConversationT {
-  std::vector<Message> messages;
-  std::string summary;
-  for (auto& message : ParseMessages(c.messages)) {
-    if (message.context_summary) {
-      for (const auto& block : message.content)
-        if (block.type == "text") summary += block.text;
-    } else {
-      messages.push_back(std::move(message));
-    }
+  A::ConversationT out;
+  const auto redacted = scrub(c.messages);
+  out.messages = wire::Messages(redacted);
+  const auto is_summary = [](const auto& message) {
+    return message->context_summary;
+  };
+  if (std::ranges::any_of(out.messages, is_summary)) {
+    // Summary text belongs to the stored checkpoint.
+    const auto append_summary = [&](const auto& messages) {
+      for (const auto& message : messages | std::views::filter(is_summary)) {
+        for (const auto& raw : json::Array(message->content_json)) {
+          const auto block = json::Object(raw);
+          if (json::Text(block, "type") == "text")
+            out.summary += json::Text(block, "text");
+        }
+      }
+    };
+    if (redacted == c.messages)
+      append_summary(out.messages);
+    else
+      append_summary(wire::Messages(c.messages));
+    std::erase_if(out.messages, is_summary);
   }
-  std::vector<Message> archive;
   auto archived = ConversationDatabase(c.id).prepare(
       "SELECT messages FROM archives WHERE conversation=? ORDER BY rowid");
   archived.bind(1, c.id);
   while (archived.step())
-    for (auto& message : ParseMessages(archived.text(0)))
-      if (!message.context_summary) archive.push_back(std::move(message));
+    for (auto& message : wire::Messages(archived.text(0)))
+      if (!is_summary(message)) out.archive.push_back(std::move(message));
   auto stats = ConversationDatabase(c.id).prepare(
       "SELECT json FROM usage WHERE conversation=?");
   stats.bind(1, c.id);
@@ -375,7 +388,6 @@ auto ConversationStore::BuildConversation(const Conversation& c,
              event->kind == "finished")
       tail->clear();
   }
-  A::ConversationT out;
   auto helper = ConversationDatabase(c.id).prepare(
       "SELECT parent_call,task,messages,result,state,spec,anchor,archive FROM "
       "helpers WHERE conversation=? ORDER BY rowid");
@@ -387,7 +399,8 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->messages = wire::Messages(helper.text(7));
     for (auto& message : wire::Messages(helper.text(2)))
       row->messages.push_back(std::move(message));
-    wire::AppendStreaming(row->messages, helper_streams[{row->call_id, row->task}]);
+    wire::AppendStreaming(row->messages,
+                          helper_streams[{row->call_id, row->task}]);
     row->result_json = helper.text(3);
     if (row->result_json == "null") row->result_json.clear();
     row->state = helper.text(4);
@@ -432,21 +445,20 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->name = "operation_approval";
     row->arguments_json = "{}";
     row->result_json = scrub(approvals.text(1) + "\n" + outcome);
-    row->is_error = approvals.text(2) == "denied" || approvals.text(2) == "stale" || error;
+    row->is_error =
+        approvals.text(2) == "denied" || approvals.text(2) == "stale" || error;
     row->state = approvals.text(2) == "pending" ? "pending" : "completed";
     out.tools.push_back(std::move(row));
   }
   if (!streaming.empty())
     streaming_id =
-        ":" + std::to_string(archive.size() + messages.size()) + ":0";
+        ":" + std::to_string(out.archive.size() + out.messages.size()) + ":0";
   out.id = c.id;
   out.title = c.title;
   out.updated_at = c.updated;
-  out.messages = wire::Messages(scrub(SerializeMessages(messages)));
   wire::AppendStreaming(out.messages, streaming);
-  out.archive = wire::Messages(SerializeMessages(archive));
-  out.summary = std::move(summary);
-  out.usage = std::make_unique<Tsugumi::Service::UsageT>(wire::Usage(usage_json));
+  out.usage =
+      std::make_unique<Tsugumi::Service::UsageT>(wire::Usage(usage_json));
   out.rows = Presentation(out);
   if (!is_running(c.id)) SettleStopped(out.rows);
   return out;
@@ -625,7 +637,8 @@ auto ConversationStore::Events(const A::EventsRequest& request, bool human)
     result.next_seq = q.u64(0);
     auto event = std::make_unique<A::SequencedEventT>();
     event->seq = result.next_seq;
-    event->event = std::make_unique<A::EventT>(flat::decode<A::Event>(q.blob(1)).value());
+    event->event =
+        std::make_unique<A::EventT>(flat::decode<A::Event>(q.blob(1)).value());
     result.events.push_back(std::move(event));
   }
   if (result.events.empty()) return result;
@@ -672,9 +685,12 @@ auto ConversationStore::Events(const A::EventsRequest& request, bool human)
 auto ConversationStore::RecordEvent(const std::string& id,
                                     const A::EventT& event) -> void {
   auto& database = id.empty() ? db : ConversationDatabase(id);
-  auto q =
-      database.prepare("INSERT INTO events(conversation,kind,event) VALUES(?,?,?)");
-  q.bind(1, id).bind(2, event.kind).bind_blob(3, flat::encode<A::Event>(event)).run();
+  auto q = database.prepare(
+      "INSERT INTO events(conversation,kind,event) VALUES(?,?,?)");
+  q.bind(1, id)
+      .bind(2, event.kind)
+      .bind_blob(3, flat::encode<A::Event>(event))
+      .run();
   const auto found = presentation.find(id);
   if (found == presentation.end()) return;
   auto& state = found->second;
