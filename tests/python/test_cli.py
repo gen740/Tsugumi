@@ -567,6 +567,7 @@ def test_bare_tsugumi_prints_its_usage(tmp_path):
 
 @needs_cli
 @pytest.mark.skipif(sys.platform != "darwin", reason="the Mac support folders")
+@pytest.mark.package_smoke
 def test_a_build_from_source_uses_the_dev_apps_support_folder(tmp_path):
     """Like the app built from source (AppChannel.swift), only a release shares the release app's folder."""
     env = isolated_environment(tmp_path, TSUGUMI_WEB_ROOT=str(tmp_path / "page"), TSUGUMI_HOSTD=str(tmp_path / "hostd"))
@@ -670,6 +671,7 @@ def test_a_copy_of_a_read_only_demo_can_be_edited(tmp_path):
 
 
 @needs_server
+@pytest.mark.package_smoke
 def test_a_second_run_shows_the_project_on_the_running_host(tmp_path):
     stubs = tmp_path / "stubs"
     stubs.mkdir()

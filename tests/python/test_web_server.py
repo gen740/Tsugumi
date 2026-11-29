@@ -110,6 +110,7 @@ def next_event(host, kind: str):
             return event.value
 
 
+@pytest.mark.package_smoke
 def test_only_the_page_with_the_key_gets_the_host_token(http_server):
     _, port, key = http_server
     assert request(port, "POST", "/api/host/connect", {"x-tsugumi": "1"})[0].status == 401
@@ -151,6 +152,7 @@ def test_other_host_names_and_files_outside_the_page_are_refused(http_server):
     assert home.getheader("x-frame-options") == "DENY"
 
 
+@pytest.mark.package_smoke
 def test_the_shared_wasm_client_is_served_and_allowed_by_the_page_policy(http_server):
     _, port, _ = http_server
     response, _ = request(port, "GET", "/")
