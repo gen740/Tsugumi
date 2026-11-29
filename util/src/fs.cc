@@ -490,7 +490,7 @@ Listing list_beneath(const stdfs::path& root, const stdfs::path& rel,
 }
 
 std::string sha256_tree(const stdfs::path& p,
-                        std::map<std::string, std::string>* member_hashes) {
+                        std::map<std::string, HashedFile>* members) {
   const auto listing = list_beneath(p, "");
   crypto::Sha256 hash;
   const auto entry = [&](std::string_view kind, const std::string& name,
@@ -503,11 +503,12 @@ std::string sha256_tree(const stdfs::path& p,
   for (const auto& name : listing.directories) entry("d", name);
   for (const auto& name : listing.files) {
     crypto::Sha256 file;
-    stream_beneath(p, name, UINT64_MAX,
-                   [&](std::string_view chunk) { file.update(chunk); });
+    const auto size = stream_beneath(p, name, UINT64_MAX, [&](std::string_view chunk) {
+      file.update(chunk);
+    });
     auto digest = file.finish_hex();
     entry("f", name, digest);
-    if (member_hashes) member_hashes->emplace(name, std::move(digest));
+    if (members) members->emplace(name, HashedFile{std::move(digest), size});
   }
   for (const auto& name : listing.links) entry("l", name);
   for (const auto& name : listing.special) entry("s", name);

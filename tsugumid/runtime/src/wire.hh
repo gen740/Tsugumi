@@ -46,7 +46,7 @@ std::string failure_reply(uint64_t request_id, const FailureData& f);
 // `total`, and `hash` the SHA-256 of all of it (computed once by the caller).
 std::string file_page(uint64_t request_id, const std::string& name,
                       std::string_view slice, uint64_t offset, uint64_t total,
-                      const std::string& hash);
+                      const std::string& hash, std::optional<bool> broken = {});
 // The page [offset, offset + limit) of `data` held in memory.
 std::string_view page_of(std::string_view data, uint64_t offset,
                          uint64_t limit);

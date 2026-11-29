@@ -777,7 +777,7 @@ table RunValueReadRequest {
 }
 
 /// -> ArtifactPage. List a run's artifacts (invocation requires card), or
-/// look up artifact_ids: unknown ids are left out.
+/// look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken.
 table ArtifactListRequest {
   run_id:string (id: 0);
   card:Tsugumi.Data.CardPath (id: 1);
@@ -788,12 +788,14 @@ table ArtifactListRequest {
   artifact_ids:[string] (id: 5);
 }
 
-/// -> FileContent. Read a member of a sealed artifact by its UUID.
+/// -> FileContent. Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact.
 table ArtifactReadRequest {
   artifact_id:string (id: 0, required);
   member:string (id: 1);
   offset:uint64 = null (id: 2);
   limit_bytes:uint32 = null (id: 3);
+  /// Read the current contents of a broken artifact only when the person chooses Open.
+  open_anyway:bool = false (id: 4);
 }
 
 /// -> LogSlice. Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail.
@@ -1103,6 +1105,8 @@ table FileContent {
   next_offset:uint64 = null (id: 4);
   bytes:[ubyte] (id: 5, required);
   eof:bool = null (id: 6);
+  /// Present on artifact reads. The hash describes the current member bytes.
+  broken:bool = null (id: 7);
 }
 
 table NixPathLockedSource {
@@ -1328,6 +1332,7 @@ table ArtifactInfo {
   outputs:[ArtifactOutput] (id: 9);
   invocation_count:ulong = null (id: 10);
   relative_location:string (id: 11);
+  broken:bool = null (id: 12);
 }
 
 table ArtifactPage {

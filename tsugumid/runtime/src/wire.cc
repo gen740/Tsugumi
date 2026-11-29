@@ -334,7 +334,7 @@ std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
 
 std::string file_page(uint64_t request_id, const std::string& name,
                       std::string_view slice, uint64_t offset, uint64_t total,
-                      const std::string& hash) {
+                      const std::string& hash, std::optional<bool> broken) {
   FBB b(slice.size() + 1024);
   auto nm = b.CreateString(name);
   auto h = b.CreateString(hash);
@@ -348,6 +348,7 @@ std::string file_page(uint64_t request_id, const std::string& name,
   fb.add_next_offset(offset + slice.size());
   fb.add_bytes(bytes);
   fb.add_eof(offset + slice.size() == total);
+  if (broken) fb.add_broken(*broken);
   auto off = fb.Finish();
   return reply(b, request_id, R::ReplyPayload::FileContent, off.Union());
 }

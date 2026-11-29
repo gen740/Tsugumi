@@ -82,6 +82,26 @@ TEST(AgentCatalog, MinimalRecordedReadsSupplyEveryRequiredArgument) {
   }
 }
 
+TEST(AgentCatalog, BrokenArtifactReadsExposeTheChoiceAndCurrentIntegrity) {
+  namespace R = Tsugumi::RPC;
+  const Catalog catalog;
+  const auto request = catalog.Request("artifact_read",
+      R"({"artifact_id":"id","member":"report","open_anyway":true})", 1);
+  EXPECT_TRUE(R::GetMessage(request.data())->payload_as_Request()
+                  ->value_as_ArtifactReadRequest()->open_anyway());
+  for (const bool broken : {false, true}) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto file = R::CreateFileContent(
+        b, b.CreateString("report"), b.CreateString("digest"), 0, 0, 0,
+        b.CreateVector(std::vector<uint8_t>{}), true, broken);
+    const auto reply = R::CreateReply(b, R::ReplyPayload::FileContent, file.Union());
+    R::FinishMessageBuffer(b, R::CreateMessage(b, 1, R::Payload::Reply, reply.Union()));
+    const auto result = json::Object(catalog.Reply({
+        reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()}));
+    EXPECT_EQ(json::Get(json::Object(result.at("value")), "broken"), broken ? "true" : "false");
+  }
+}
+
 TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
   const Catalog catalog;
   for (const auto* name : {"version_note", "version_comments"}) {

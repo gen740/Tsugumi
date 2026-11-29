@@ -14,6 +14,15 @@ maps UUIDs to their location, KEEP flag, size and sealed tree hash. Run History
 can show IDs found by schema reflection in recorded values. IDs hidden in
 opaque data, including Collect members and Any values, can still be opened by UUID.
 
+`ArtifactList` and `ArtifactRead` share a bounded in-memory cache of observed
+tree and member hashes and member sizes. A hit checks file and directory
+metadata. A miss hashes the current tree and checks its metadata again before
+caching it. Each listing compares the observed hash with the recorded seal and
+sets `broken` on a mismatch. A tree that cannot be inspected still has a row.
+Reads return an integrity error on a mismatch unless `open_anyway` is true.
+Artifact pages report `broken` and the digest of the current member. The
+override still requires a readable member inside the artifact.
+
 [Storage paths and deletion controls](security.md#8-where-data-is-kept-and-how-to-delete-it).
 
 ## Run scratch

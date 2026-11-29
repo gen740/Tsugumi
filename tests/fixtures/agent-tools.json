@@ -852,7 +852,7 @@
   },
   {
     "name": "artifact_list",
-    "description": "List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Agent pages default to 8; continue with the returned cursor or next_offset.",
+    "description": "List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken. Agent pages default to 8; continue with the returned cursor or next_offset.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -898,7 +898,7 @@
   },
   {
     "name": "artifact_read",
-    "description": "Read a member of a sealed artifact by its UUID. Agent pages default to 2048 bytes; continue with next_offset.",
+    "description": "Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. Agent pages default to 2048 bytes; continue with next_offset.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -914,6 +914,10 @@
         "offset": {
           "pattern": "^-?[0-9]+$",
           "type": "string"
+        },
+        "open_anyway": {
+          "description": "Read the current contents of a broken artifact only when the person chooses Open.",
+          "type": "boolean"
         }
       },
       "required": [

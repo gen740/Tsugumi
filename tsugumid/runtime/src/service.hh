@@ -23,6 +23,7 @@
 #include "server.hh"
 #include "store.hh"
 #include "tsugumi/rpc/lanes.hh"
+#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json.hh"
 #include "tsugumi/workerd/worker_proc.hh"
 #include "versions.hh"
@@ -315,8 +316,10 @@ class Service : public RequestSink {
   struct VerifiedArtifact {
     std::string tree_hash;
     std::string stamp;
-    std::map<std::string, std::string> members;
+    std::map<std::string, fs::HashedFile> members;
   };
+  auto inspect_artifact(const ArtifactKey& id, const std::filesystem::path& root)
+      -> std::shared_ptr<const VerifiedArtifact>;
   std::mutex artifact_verification_mu_;
   std::map<ArtifactKey, std::shared_ptr<const VerifiedArtifact>>
       verified_artifacts_;

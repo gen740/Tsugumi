@@ -999,9 +999,11 @@ auto artifact_location(const stdfs::path& state, const ArtifactData& artifact)
     -> stdfs::path {
   const auto root = state / "artifacts";
   constexpr std::string_view prefix = ".tsugumi/artifacts/";
+  std::error_code ec;
+  const auto status = stdfs::symlink_status(root, ec);
   if (artifact.location.starts_with(prefix) &&
       fs::valid_relative_path(artifact.location) &&
-      !stdfs::is_symlink(stdfs::symlink_status(root))) {
+      stdfs::status_known(status) && !stdfs::is_symlink(status)) {
     const auto path = root / artifact.location.substr(prefix.size());
     if (fs::resolves_inside(root, path)) return path;
   }
@@ -1237,6 +1239,30 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
   for (const auto& path : expired) remove_artifact_tree(path, false);
 }
 
+auto Service::inspect_artifact(const ArtifactKey& id, const stdfs::path& root)
+    -> std::shared_ptr<const VerifiedArtifact> try {
+  const auto stamp = artifact_stamp(root);
+  {
+    std::lock_guard lock(artifact_verification_mu_);
+    const auto found = verified_artifacts_.find(id);
+    if (found != verified_artifacts_.end() && found->second->stamp == stamp)
+      return found->second;
+  }
+  auto check = std::make_shared<VerifiedArtifact>();
+  check->stamp = stamp;
+  check->tree_hash = "tree:" + fs::sha256_tree(root, &check->members);
+  if (artifact_stamp(root) != stamp)
+    throw Failed(FailureKind::integrity_error,
+                 "the artifact content is corrupt");
+  std::lock_guard lock(artifact_verification_mu_);
+  if (verified_artifacts_.size() >= 64 && !verified_artifacts_.contains(id))
+    verified_artifacts_.erase(verified_artifacts_.begin());
+  verified_artifacts_[id] = check;
+  return check;
+} catch (const fs::Error& error) {
+  throw Failed(FailureKind::integrity_error, error.what());
+}
+
 void Service::artifact_list(RequestIn& req) {
   const auto* r = project_request(req)->value_as_ArtifactListRequest();
   const auto* ids = r->artifact_ids();
@@ -1310,18 +1336,22 @@ void Service::artifact_list(RequestIn& req) {
       outputs.push_back(R::CreateArtifactOutput(b, b.CreateString(port),
                                                 b.CreateString(path)));
     std::vector<flatbuffers::Offset<R::ArtifactMember>> members;
-    const auto path = artifact_location(store_->state_dir(), a);
-    for (const auto& name : fs::list_beneath(path, "").files) {
-      const auto size = stdfs::file_size(path / name);
-      members.push_back(R::CreateArtifactMember(
-          b, b.CreateString(name), size, b.CreateString(fs::sha256_file(path / name))));
+    bool broken = true;
+    try {
+      const auto current = inspect_artifact(a.id, artifact_location(store_->state_dir(), a));
+      broken = current->tree_hash != a.tree_hash;
+      for (const auto& [name, file] : current->members)
+        members.push_back(R::CreateArtifactMember(
+            b, b.CreateString(name), file.size, b.CreateString(file.hash)));
+    } catch (const Failed&) {
+      // Keep the record visible even when its directory cannot be inspected.
     }
     out.push_back(R::CreateArtifactInfo(
         b, b.CreateString(artifact_id_text(a.id)), b.CreateString(a.run_id),
         wire::path(b, a.card), a.invocation, a.size_bytes,
         a.tree_hash ? b.CreateString(*a.tree_hash) : 0, b.CreateVector(members),
         b.CreateString(artifact_label(a)), a.keep, b.CreateVector(outputs),
-        calls, b.CreateString(a.location)));
+        calls, b.CreateString(a.location), broken));
   }
   auto v = b.CreateVector(out);
   flatbuffers::Offset<flatbuffers::String> cur;
@@ -1362,43 +1392,23 @@ void Service::artifact_read(RequestIn& req) {
   const auto missing = [] {
     throw Failed(FailureKind::not_found, "the artifact content is missing");
   };
-  if (!stdfs::is_regular_file(stdfs::symlink_status(file))) missing();
-  if (!a->tree_hash)
-    throw Failed(FailureKind::integrity_error,
-                 "the artifact content is corrupt");
-  const auto stamp = artifact_stamp(root);
-  std::shared_ptr<const VerifiedArtifact> verified;
-  {
-    std::lock_guard lock(artifact_verification_mu_);
-    const auto found = verified_artifacts_.find(id);
-    if (found != verified_artifacts_.end() && found->second->stamp == stamp &&
-        found->second->tree_hash == *a->tree_hash)
-      verified = found->second;
-  }
-  if (!verified) {
-    auto check = std::make_shared<VerifiedArtifact>();
-    check->stamp = stamp;
-    check->tree_hash = "tree:" + fs::sha256_tree(root, &check->members);
-    if (check->tree_hash != *a->tree_hash || artifact_stamp(root) != stamp)
-      throw Failed(FailureKind::integrity_error,
-                   "the artifact content is corrupt");
-    verified = std::move(check);
-    std::lock_guard lock(artifact_verification_mu_);
-    if (verified_artifacts_.size() >= 64 && !verified_artifacts_.contains(id))
-      verified_artifacts_.erase(verified_artifacts_.begin());
-    verified_artifacts_[id] = verified;
-  }
+  const auto verified = inspect_artifact(id, root);
+  const bool broken = verified->tree_hash != a->tree_hash;
+  if (broken && !r->open_anyway())
+    throw Failed(FailureKind::integrity_error, "the artifact content is corrupt",
+                 {{"broken", "true"}});
   const auto hash = verified->members.find(member);
-  if (hash == verified->members.end()) missing();
+  if (hash == verified->members.end() ||
+      !stdfs::is_regular_file(stdfs::symlink_status(file))) missing();
   const auto page = fs::read_range_inside(root, file, offset, limit);
   if (!page) missing();
   if (offset > page->size)
     throw Failed(FailureKind::invalid_range, "offset is past the end");
-  if (artifact_stamp(root) != stamp)
+  if (artifact_stamp(root) != verified->stamp)
     throw Failed(FailureKind::integrity_error, "artifact changed during read");
   reply(req,
         wire::file_page(req.request_id, stdfs::path(member).filename().string(),
-                        page->bytes, offset, page->size, hash->second));
+                        page->bytes, offset, page->size, hash->second.hash, broken));
 }
 
 void Service::card_view_read(RequestIn& req) {

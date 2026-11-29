@@ -300,8 +300,8 @@ No fields.
 | [`RunCategoryDelete`](#runcategorydelete) | RunCategoryDeleteResult | Delete one category from a finished run. |
 | [`RunHistoryDelete`](#runhistorydelete) | RunHistoryDeleteResult | Delete finished runs and their records, values, logs and files. ended_before is a Unix-millisecond cutoff; omitted means all finished runs. |
 | [`RunDefinitionPaths`](#rundefinitionpaths) | RunDefinitionPaths | Accepted definition files for the recorded Card and its enclosing Cards, or for the whole run if card is absent. |
-| [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. |
-| [`ArtifactRead`](#artifactread) | FileContent | Read a member of a sealed artifact by its UUID. |
+| [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken. |
+| [`ArtifactRead`](#artifactread) | FileContent | Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. |
 | [`LogRange`](#logrange) | LogSlice | Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. |
 | [`RunEnvironments`](#runenvironments) | BuildEnvironmentPage | Read recorded environments in first-use order; no evaluation. |
 | [`RunEnvironmentPaths`](#runenvironmentpaths) | EnvironmentPathPage | Read a recorded runtime closure in store-path order, including its manifest. |
@@ -395,6 +395,7 @@ No fields.
 | `member` | `string` |  |  |
 | `offset` | `uint64` |  |  |
 | `limit_bytes` | `uint32` |  |  |
+| `open_anyway` | `bool` |  | Read the current contents of a broken artifact only when the person chooses Open. |
 
 ### LogRange
 
