@@ -58,3 +58,11 @@ def test_wrong_archive_stamp_fails_even_with_updated_archive_checksum(tmp_path):
     (tmp_path / "vm-manifest.json").write_text(json.dumps(value))
     with pytest.raises(ValueError):
         artifact.verify(tmp_path, "another-definition")
+
+
+def test_manifest_requires_payload_checksum(tmp_path):
+    value = fixture(tmp_path)
+    value["files"] = {}
+    (tmp_path / "vm-manifest.json").write_text(json.dumps(value))
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        artifact.verify(tmp_path, "definition")
