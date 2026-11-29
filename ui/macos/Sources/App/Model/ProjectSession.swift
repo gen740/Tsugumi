@@ -1337,13 +1337,29 @@ final class ProjectSession {
     return root.unpack()
   }
 
+  private func matchValue(_ value: JSONValue, key: String? = nil) -> Tsugumi_Host_MatchValueT {
+    let node = Tsugumi_Host_MatchValueT()
+    node.key = key
+    switch value {
+    case .null: node.kind = .null
+    case .bool(let flag): node.kind = flag ? .booleantrue : .booleanfalse
+    case .number(let number): node.kind = .number; node.text = number
+    case .string(let string): node.kind = .string; node.text = string
+    case .array(let items): node.kind = .array; node.children = items.map { matchValue($0) }
+    case .object(let members):
+      node.kind = .object
+      node.children = members.map { matchValue($0.1, key: $0.0) }
+    }
+    return node
+  }
+
   func fieldEdit(_ file: String, _ selector: [JSONValue], old: JSONValue?, new: JSONValue?) -> Tsugumi_Host_ProjectEditT {
     let field = Tsugumi_Host_ProjectFieldEditT()
     field.filePath = file
     field.selector = selector.map { step in
       let value = Tsugumi_Host_ProjectSelectorT()
       if let name = step.string { value.field = name }
-      else { value.matchJson = step.serialized() }
+      else { value.match = matchValue(step) }
       return value
     }
     field.oldValue = Tsugumi_Host_ProjectValueT()

@@ -13,6 +13,7 @@
 #include "host/failure.hh"
 #include "host/layout_file.hh"
 #include "host/layout_saving.hh"
+#include "host/project_edit.hh"
 #include "host/save.hh"
 #include "host/templates.hh"
 #include "tsugumi/document/document.hh"
@@ -1072,7 +1073,7 @@ TEST(ProjectOperationTransform, FirstNotesAndGroupsUseIndependentEntityEdits) {
     step->field = field;
     edit.selector.push_back(std::move(step));
     auto match = std::make_unique<H::ProjectSelectorT>();
-    match->match_json = json::Encode(json::Members{{"id", json::Quote(id)}});
+    match->match = ParseMatch(json::Encode(json::Members{{"id", json::Quote(id)}}));
     edit.selector.push_back(std::move(match));
     edit.old_value = std::make_unique<H::ProjectValueT>();
     edit.new_value = std::make_unique<H::ProjectValueT>();

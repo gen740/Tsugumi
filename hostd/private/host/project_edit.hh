@@ -10,6 +10,8 @@
 #include "tsugumi/protocol/host_generated.h"
 
 namespace tsugumi::host {
+// Translate the model's selector at the JSON tool boundary.
+auto ParseMatch(const std::string& text) -> std::unique_ptr<Tsugumi::Host::MatchValueT>;
 // Replaces only the selected JSON span. All untouched bytes, including numeric
 // spellings, whitespace, pins and hashes, survive unchanged.
 auto EditProjectField(const std::string& document,

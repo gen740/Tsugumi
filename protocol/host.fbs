@@ -352,9 +352,17 @@ table HostRecentForgetRequest { paths:[string]; }
 
 // Intent editing, shared by all clients. Object fields and keyed array entities
 // are selected by identity; numeric array offsets are never entity identities.
+enum MatchKind:ubyte { Null, BooleanFalse, BooleanTrue, Number, String, Array, Object }
+/// A document value used as an entity identity. Number text retains exact precision.
+table MatchValue {
+  kind:MatchKind;
+  key:string; // object member name
+  text:string; // string contents or a number literal
+  children:[MatchValue];
+}
 table ProjectSelector {
   field:string;
-  match_json:string; // nonempty object whose members identify an array entity
+  match:MatchValue; // nonempty object whose members identify an array entity
 }
 table ProjectValue { present:bool; json:string; }
 table ProjectFieldEdit {

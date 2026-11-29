@@ -96,6 +96,59 @@ auto ValidJson(const std::string& value) -> void {
   if (auto error = schema::decode(value, parsed))
     throw Failure("validation_failed", error->message);
 }
+auto ReadMatch(const std::string& text, const Span& span)
+    -> std::unique_ptr<H::MatchValueT> {
+  auto node = std::make_unique<H::MatchValueT>();
+  node->key = span.key;
+  switch (span.kind) {
+    case '{': node->kind = H::MatchKind::Object; break;
+    case '[': node->kind = H::MatchKind::Array; break;
+    case 'n': node->kind = H::MatchKind::Null; break;
+    case 't': node->kind = H::MatchKind::BooleanTrue; break;
+    case 'f': node->kind = H::MatchKind::BooleanFalse; break;
+    case '"':
+      node->kind = H::MatchKind::String;
+      node->text = json::String(text.substr(span.start, span.end - span.start));
+      break;
+    default:
+      node->kind = H::MatchKind::Number;
+      node->text = text.substr(span.start, span.end - span.start);
+  }
+  for (const auto& child : span.children)
+    node->children.push_back(ReadMatch(text, child));
+  return node;
+}
+
+auto MatchText(const H::MatchValueT& node) -> std::string;
+auto MatchMembers(const H::MatchValueT& node) -> json::Members {
+  if (node.kind != H::MatchKind::Object)
+    throw Failure("invalid_request", "selector match must be an object");
+  json::Members members;
+  for (const auto& child : node.children)
+    if (!members.emplace(child->key, MatchText(*child)).second)
+      throw Failure("invalid_request", "duplicate selector match member");
+  return members;
+}
+auto MatchText(const H::MatchValueT& node) -> std::string {
+  switch (node.kind) {
+    case H::MatchKind::Object: return json::Encode(MatchMembers(node));
+    case H::MatchKind::Array: {
+      std::vector<std::string> values;
+      for (const auto& child : node.children) values.push_back(MatchText(*child));
+      return json::Encode(values);
+    }
+    case H::MatchKind::Null: return "null";
+    case H::MatchKind::BooleanTrue: return "true";
+    case H::MatchKind::BooleanFalse: return "false";
+    case H::MatchKind::String: return json::Quote(node.text);
+    case H::MatchKind::Number:
+      if (node.text.find_first_of("-0123456789") != 0)
+        throw Failure("invalid_request", "invalid selector number");
+      ValidJson(node.text);
+      return node.text;
+  }
+  throw Failure("invalid_request", "unknown selector match kind");
+}
 auto Matches(const std::string& document, const Span& child,
              const json::Members& keys) -> bool {
   if (child.kind != '{') return false;
@@ -122,9 +175,9 @@ auto MentionedInputs(const std::string& document,
     if (!step) return {};
     const Span* next = nullptr;
     for (const auto& child : target->children)
-      if (step->match_json.empty()
+      if (!step->match
               ? child.key == step->field
-              : Matches(document, child, json::Object(step->match_json))) {
+              : Matches(document, child, MatchMembers(*step->match))) {
         next = &child;
         break;
       }
@@ -197,13 +250,18 @@ auto Change(const std::string& kind, json::Members value) -> std::string {
 }
 }  // namespace
 
+auto ParseMatch(const std::string& text) -> std::unique_ptr<H::MatchValueT> {
+  ValidJson(text);
+  return ReadMatch(text, Spans(text).Value());
+}
+
 auto EditProjectField(const std::string& document,
                       const H::ProjectFieldEditT& edit) -> std::string {
   ValidJson(document);
   std::string target_name = edit.file_path;
   for (const auto& step : edit.selector) {
-    target_name += step->match_json.empty() ? "." + step->field
-                                            : "[" + step->match_json + "]";
+    target_name += !step->match ? "." + step->field
+                                            : "[" + MatchText(*step->match) + "]";
   }
   if (edit.old_value->present) ValidJson(edit.old_value->json);
   if (edit.new_value->present) ValidJson(edit.new_value->json);
@@ -213,15 +271,13 @@ auto EditProjectField(const std::string& document,
   size_t index = 0;
   for (size_t step_index = 0; step_index < edit.selector.size(); ++step_index) {
     const auto& step = edit.selector[step_index];
-    if (step->field.empty() == step->match_json.empty())
+    if (step->field.empty() == !step->match)
       throw Failure(
           "invalid_request",
           target_name + ": selector requires exactly one field or keyed match");
     json::Members keys;
-    if (!step->match_json.empty()) {
-      keys = json::Object(step->match_json, edit.file_path + ".selector[" +
-                                                std::to_string(step_index) +
-                                                "].match");
+    if (step->match) {
+      keys = MatchMembers(*step->match);
       if (keys.empty() || target->kind != '[')
         throw Failure(
             "invalid_request",
@@ -256,14 +312,14 @@ auto EditProjectField(const std::string& document,
         auto value = edit.new_value->json;
         for (size_t i = edit.selector.size(); i > step_index + 1; --i) {
           const auto& child = edit.selector[i - 1];
-          if (child->field.empty() == child->match_json.empty())
+          if (child->field.empty() == !child->match)
             throw Failure("invalid_request",
                           target_name + ": invalid selector");
-          if (child->match_json.empty())
+          if (!child->match)
             value = json::Encode(json::Members{{child->field, value}});
           else {
             if (!Matches(value, Spans(value).Value(),
-                         json::Object(child->match_json)))
+                         MatchMembers(*child->match)))
               throw Failure(
                   "invalid_request",
                   target_name +
@@ -307,9 +363,9 @@ auto EditProjectField(const std::string& document,
   auto result = document;
   if (edit.new_value->present) {
     // Replacing a keyed entity must preserve the identity used to select it.
-    if (!edit.selector.empty() && !edit.selector.back()->match_json.empty() &&
+    if (!edit.selector.empty() && edit.selector.back()->match &&
         !Matches(edit.new_value->json, Spans(edit.new_value->json).Value(),
-                 json::Object(edit.selector.back()->match_json)))
+                 MatchMembers(*edit.selector.back()->match)))
       throw Failure(
           "invalid_request",
           target_name +
@@ -500,7 +556,11 @@ auto ReverseFields(const std::string& path,
         for (const auto& id : ids) {
           auto steps = selector;
           H::ProjectSelectorT step;
-          step.match_json = json::Encode(json::Members{{identity, id}});
+          step.match = std::make_unique<H::MatchValueT>();
+          step.match->kind = H::MatchKind::Object;
+          auto member = ParseMatch(id);
+          member->key = identity;
+          step.match->children.push_back(std::move(member));
           steps.push_back(std::move(step));
           ReverseFields(
               path, aa.contains(id) ? std::optional(aa.at(id)) : std::nullopt,

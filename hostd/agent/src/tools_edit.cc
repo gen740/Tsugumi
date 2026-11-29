@@ -2,6 +2,7 @@
 
 #include "agent/tools.hh"
 #include "host/failure.hh"
+#include "host/project_edit.hh"
 #include "host/layout_saving.hh"
 
 namespace tsugumi::agent {
@@ -26,7 +27,7 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
         const auto step = json::Object(raw_step, step_at);
         auto selector = std::make_unique<H::ProjectSelectorT>();
         selector->field = json::Text(step, "field");
-        selector->match_json = json::Get(step, "match", "");
+        if (step.contains("match")) selector->match = host::ParseMatch(step.at("match"));
         field.selector.push_back(std::move(selector));
       }
       auto value = [&](const char* key) {

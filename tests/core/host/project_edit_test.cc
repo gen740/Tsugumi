@@ -308,7 +308,7 @@ auto WirePort(const std::string& from, const std::string& to,
     return json::Encode(members);
   };
   auto match = std::make_unique<H::ProjectSelectorT>();
-  match->match_json = json::Encode(
+  match->match = ParseMatch(json::Encode(
       json::Members{{"from", end(from, from_port)}, {"to", end(to, to_port)}});
   edit.selector.push_back(std::move(match));
   for (const auto& key : {side, std::string("port")}) {
@@ -578,7 +578,7 @@ TEST(ProjectEdit, PolicyNormalizationKeepsUntouchedArrayElementsAndFields) {
 TEST(ProjectEdit, KeyedSelectorsIgnoreArrayPositionsAndRefuseAmbiguity) {
   auto edit = Field({"cards"}, "1", "2");
   auto key = std::make_unique<H::ProjectSelectorT>();
-  key->match_json = R"({"id":"b"})";
+  key->match = ParseMatch(R"({"id":"b"})");
   edit.selector.push_back(std::move(key));
   auto field = std::make_unique<H::ProjectSelectorT>();
   field->field = "value";
@@ -713,7 +713,7 @@ TEST(ProjectEdit, FirstCommentUndoAndRedoAddressItsId) {
   ASSERT_NE(remove, nullptr);
   ASSERT_EQ(remove->selector.size(), 2u);
   EXPECT_EQ(remove->selector[0]->field, "comments");
-  EXPECT_EQ(json::Text(json::Object(remove->selector[1]->match_json), "id"), "c");
+  EXPECT_EQ(remove->selector[1]->match->children.at(0)->text, "c");
   base.files[path] = first;
   const auto undone = PrepareProjectEdits(undo, base, read);
   const auto empty = saved_comments(undone);
