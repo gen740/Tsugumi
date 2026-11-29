@@ -74,6 +74,15 @@ batch(99n, 99, true, false, 'previous-run')
 assert.equal(session.executionBatch('source')?.invocationCount, 0)
 session.executionRev++
 assert.equal(new Scene(session, []).wires[0].executionList, false, 'old runtime shape does not apply to an edited workflow')
+const reconnect = session as unknown as { apply(snapshot: R.ProjectSnapshotT): void }
+const snapshot = Object.assign(new R.ProjectSnapshotT(), { run: session.runStatus, projectJson: doc })
+reconnect.apply(snapshot)
+assert.equal(session.timeline.length, 1)
+snapshot.run = Object.assign(new R.RunStatusT(), { runId: 'later' })
+reconnect.apply(snapshot)
+assert.equal(session.timeline.length, 0)
+assert.equal(session.cardStates.size, 0)
+assert.equal(session.executionBatch('source'), undefined)
 const workspace = new Workspace()
 workspace.logRunId = 'previous-run'
 workspace.showLog('source', undefined, 1n, 'run')

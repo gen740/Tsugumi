@@ -376,6 +376,11 @@ final class ProjectSession {
   }
   private(set) var runStatus: Tsugumi_RPC_RunStatusT? {
     didSet {
+      if oldValue?.runId != currentRunId {
+        runBatches = [:]
+        cardStates = [:]
+        timeline = []
+      }
       if oldValue?.runId != currentRunId || !runActive || runStatus?.state == .cancelling {
         stopError = nil
       }
@@ -921,7 +926,6 @@ final class ProjectSession {
     confirmedLayout = layout(at: "")
     refreshDerivedLayout()
     applyResolution(s.resolution.compactMap { $0 }, s.diagnostics.compactMap { $0 })
-    if currentRunId != s.run.runId { runBatches = [:] }
     runStatus = s.run
     viewRev = s.viewRev ?? 0
     if let v = ClientViewState(bytes: s.view) {
@@ -1093,10 +1097,7 @@ final class ProjectSession {
     case .runacceptedevent:
       for bird in presences { bird.running() }
       if let s = (v.value as? Tsugumi_RPC_RunAcceptedEventT)?.status, currentRunId != s.runId {
-        runBatches = [:]
         runStatus = s
-        cardStates = [:]
-        timeline = []
         sampleClock(s.acceptedAt)
       }
     case .runstatuschanged:
@@ -1468,10 +1469,7 @@ final class ProjectSession {
       let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate, maxConcurrency: parallel)
       // A fast or empty run may already have reported newer state.
       if currentRunId != accepted.run.runId {
-        runBatches = [:]
         runStatus = accepted.run
-        cardStates = [:]
-        timeline = []
       }
     } catch let failure as RPCFailure where failure.kind == .notFound && failure.args["host_path_name"] != nil {
       guard let projectId, let name = failure.args["host_path_name"] else { throw failure }

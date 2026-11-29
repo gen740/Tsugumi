@@ -495,6 +495,11 @@ export class ProjectSession extends Observable {
   set runStatus(status: R.RunStatusT | undefined) {
     const previousId = this.currentRunId
     this._runStatus = status
+    if (previousId !== this.currentRunId) {
+      this.runBatches = new Map()
+      this.cardStates = new Map()
+      this.timeline = []
+    }
     if (previousId !== this.currentRunId || !this.runActive || status?.state === D.RunState.cancelling)
       this.stopError = undefined
     if (this.stopRunId !== this.currentRunId || !this.runActive || status?.state === D.RunState.cancelling)
@@ -1111,7 +1116,6 @@ export class ProjectSession extends Observable {
     this.confirmedLayout = this.layoutAt('')
     this.refreshDerivedLayout()
     this.applyResolution(snap.resolution, snap.diagnostics)
-    if (this.currentRunId !== sOpt(snap.run?.runId)) this.runBatches = new Map()
     this.runStatus = snap.run ?? undefined
     this.viewRev = snap.viewRev ?? 0n
     const view = readViewState(snap.view)
@@ -1192,10 +1196,7 @@ export class ProjectSession extends Observable {
         this.presence.finish()
         const st = (e.value as R.RunAcceptedEventT).status
         if (st && this.currentRunId !== s(st.runId)) {
-          this.runBatches = new Map()
           this.runStatus = st
-          this.cardStates = new Map()
-          this.timeline = []
           this.sampleClock(st.acceptedAt)
         }
         break
@@ -1490,10 +1491,7 @@ export class ProjectSession extends Observable {
       const accepted = await client.run(this.rev, uuid(), card, propagate, parallel)
       // A fast or empty run may already have reported newer state.
       if (this.currentRunId !== sOpt(accepted.run?.runId)) {
-        this.runBatches = new Map()
         this.runStatus = accepted.run ?? undefined
-        this.cardStates = new Map()
-        this.timeline = []
       }
       this.changed()
     } catch (e) {
