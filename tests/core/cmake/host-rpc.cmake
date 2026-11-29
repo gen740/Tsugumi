@@ -18,6 +18,9 @@ if(TSUGUMI_INSTALLED_CORE)
       ${CMAKE_CURRENT_SOURCE_DIR}/../../hostd/agent/Shared/guide-script.en.json
       DESTINATION share/tsugumi/guide-tests/hostd/agent/Shared
       COMPONENT guide-test-resources)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../../protocol/guide_script.fbs
+      DESTINATION share/tsugumi/guide-tests/protocol
+      COMPONENT guide-test-resources)
   endif()
 else()
   set(_test_environment_daemon "$<TARGET_FILE:tsugumi-environment-daemon-double>")

@@ -51,6 +51,7 @@ clangStdenv.mkDerivation {
         ++ lib.optionals (!nativeDarwin) [
           ../hostd/agent/Shared/guide-script.json
           ../hostd/agent/Shared/guide-script.en.json
+          ../protocol/guide_script.fbs
           ../tests/fixtures/layout-invalid.json
           ../tests/fixtures/layout-scenes.json
           ../tests/fixtures/wire-routes.json
