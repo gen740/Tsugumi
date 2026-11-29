@@ -962,35 +962,21 @@ auto Tools::ApproveOperation(const std::string& project,
     -> void {
   const auto binding =
       crypto::sha256_hex(digest + "\n" + json::Encode(permissions));
-  auto describe = [&] {
-    return call.name + "\n" +
-           json::Encode(
-               json::Members{{"project", json::Quote(project)},
-                             {"arguments_digest", json::Quote(digest)},
-                             {"permissions", json::Encode(permissions)}});
-  };
   std::unique_lock lock(mutex);
   auto approval = decisions.Find(conversation, call.id, binding);
   if (!approval) {
-    lock.unlock();
-    const auto preview = describe();
-    lock.lock();
+    const auto preview = call.name + "\n" + json::Encode(json::Members{
+        {"project", json::Quote(project)}, {"arguments_digest", json::Quote(digest)},
+        {"permissions", json::Encode(permissions)}});
     conversations->RememberResource(conversation, project);
-    approval =
-        decisions.Request(project, conversation, call.id, binding, preview);
+    approval = decisions.Request(project, conversation, call.id, binding, preview);
   }
   decisions.Wait(lock, approval->id, wait, stop);
-  lock.unlock();
-  const auto current = describe();
-  lock.lock();
-  const bool matches = current == approval->preview;
-  auto consume = db.prepare(
-      "UPDATE decisions SET state=? WHERE id=? AND state='allowed'");
-  consume.bind(1, matches ? "consumed" : "stale").bind(2, approval->id).run();
+  // Reserve this single-use decision while the core checks the current targets.
+  db.prepare("UPDATE decisions SET state='applying' WHERE id=? AND state='allowed'")
+      .bind(1, approval->id).run();
   if (!db.changes())
-    throw Failure("outcome_unknown", "This approval was already consumed");
-  if (!matches)
-    throw Failure("conflict", "Approval targets changed; propose a new call.");
+    throw Failure("outcome_unknown", "This approval was already claimed");
 }
 
 auto Tools::ToolResources(const std::string& conversation,
@@ -1462,6 +1448,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
     args["op_id"] = json::Quote(op_id);
   }
   bool interrupted = false;
+  std::optional<std::string> prior_approval;
   {
     std::lock_guard lock(mutex);
     auto old = conversations->ConversationDatabase(conversation)
@@ -1480,7 +1467,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
       interrupted = true;
       {
         auto approval = db.prepare(
-            "SELECT state,id FROM decisions WHERE conversation=? AND call=?");
+            "SELECT state,id,preview FROM decisions WHERE conversation=? AND call=?");
         approval.bind(1, conversation).bind(2, call.id);
         if (approval.step()) {
           const auto state = approval.text(0);
@@ -1492,12 +1479,13 @@ auto Tools::ExecuteTool(const std::string& conversation,
             throw Failure("permission_denied",
                           "The user declined this operation. Nothing was "
                           "changed; continue without retrying it.");
-          // The core rejected this attempt before asking for Card permissions.
-          // Recheck the same unapproved request, including reload's current
-          // on-disk widening.
-          // ApproveOperation compares its exact binding before consuming it.
-          // Once consumed, only receipt recovery may resolve the operation.
-          if (state == "pending" || state == "allowed") interrupted = false;
+          if (state == "stale")
+            throw Failure("conflict", "Approval targets changed; propose a new call.");
+          if (state == "pending" || state == "allowed") {
+            const auto preview = approval.text(2);
+            prior_approval = json::Get(json::Object(preview.substr(preview.find('\n') + 1)), "permissions");
+            interrupted = false;
+          }
         }
       }
     } else {
@@ -1543,7 +1531,11 @@ auto Tools::ExecuteTool(const std::string& conversation,
   // Reissuing it after a daemon restart may execute it a second time.
   std::string result;
   std::vector<std::string> file_resources;
-  if (view_tool) {
+  if (prior_approval) {
+    // Resume the approved attempt directly. An unapproved retry could now
+    // succeed if the on-disk permission widening disappeared while waiting.
+    result = LayoutToolFailure("approval_required", "Resume permission decision");
+  } else if (view_tool) {
     if (interrupted && call.name == "view_input")
       throw Failure("outcome_unknown", "The earlier view input may have been delivered");
     auto windows = dependencies.view_windows(project);
@@ -1722,6 +1714,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
         if (json::Text(pair, "key") == "permission")
           permissions.push_back(json::Get(pair, "value"));
       }
+      if (prior_approval) permissions = json::Array(*prior_approval);
       std::sort(permissions.begin(), permissions.end());
       permissions.erase(std::unique(permissions.begin(), permissions.end()),
                         permissions.end());
@@ -1760,7 +1753,16 @@ auto Tools::ExecuteTool(const std::string& conversation,
         }
         result = project_call();
       }
-      error = json::Text(json::Object(result), "reply") == "Failure";
+      const auto checked = json::Object(result);
+      error = json::Text(checked, "reply") == "Failure";
+      const auto kind = json::Text(json::Object(json::Get(checked, "value", "{}")), "kind");
+      if (kind == "approval_required" || kind == "operation_conflict" ||
+          kind == "revision_conflict") {
+        std::lock_guard lock(mutex);
+        db.prepare("UPDATE decisions SET state='stale' WHERE conversation=? AND call=? AND state='applying'")
+            .bind(1, conversation).bind(2, call.id).run();
+        throw Failure("conflict", "Approval targets changed; propose a new call.");
+      }
     }
   }
   if (call.name == "project_copy" || call.name == "project_shell") {
@@ -1805,6 +1807,8 @@ auto Tools::ExecuteTool(const std::string& conversation,
     result = WithFailedCards(project, std::move(result), stop);
   {
     std::lock_guard lock(mutex);
+    db.prepare("UPDATE decisions SET state='consumed' WHERE conversation=? AND call=? AND state='applying'")
+        .bind(1, conversation).bind(2, call.id).run();
     conversations->RememberResource(conversation, project);
     if (!folder_resource.empty()) {
       conversations->RememberResource(conversation, folder_resource);

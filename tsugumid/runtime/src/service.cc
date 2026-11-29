@@ -2132,13 +2132,16 @@ auto RequireApprovedPermissions(
       approved.insert(permission->str());
   std::vector<std::pair<std::string, std::string>> missing;
   for (const auto& widening : permissions::widenings(before, after))
-    if (!approved.contains(widening))
+    if (!approved.erase(widening))
       missing.emplace_back("permission", widening);
   if (!missing.empty())
     throw Failed(
         FailureKind::approval_required,
         "this change widens permissions absent from approved_permissions",
         std::move(missing));
+  if (!approved.empty())
+    throw Failed(FailureKind::operation_conflict,
+                 "the approved permission targets changed");
 }
 
 }  // namespace
@@ -2202,11 +2205,11 @@ void Service::save(RequestIn& req) {
     if (opts_.fault == "save_throws")
       throw std::runtime_error("injected: not a Failed");
     // Compare permissions only when the caller requests this mechanism.
-    if (r->check_permissions() && staged.effective) {
-      store_->resolve_staged(staged);
+    const auto* approvals = r->approved_permissions();
+    if (r->check_permissions() && (staged.effective || (approvals && approvals->size()))) {
+      if (staged.effective) store_->resolve_staged(staged);
       RequireApprovedPermissions(base->resolution.get(),
-                                 *staged.doc->resolution,
-                                 r->approved_permissions());
+          staged.effective ? *staged.doc->resolution : *base->resolution, approvals);
     }
     // The active run keeps executing the revision it started with; only the
     // definition files it still reads from the project folder must stay.
@@ -2327,11 +2330,11 @@ void Service::reload(RequestIn& req) {
       throw Failed(FailureKind::busy, "a run is in progress",
                    {{"run_id", *active->run_id}});
     auto staged = store_->stage_reload(op_id, r->origin()->str());
-    if (r->check_permissions() && staged.effective) {
-      store_->resolve_staged(staged);
+    const auto* approvals = r->approved_permissions();
+    if (r->check_permissions() && (staged.effective || (approvals && approvals->size()))) {
+      if (staged.effective) store_->resolve_staged(staged);
       RequireApprovedPermissions(base->resolution.get(),
-                                 *staged.doc->resolution,
-                                 r->approved_permissions());
+          staged.effective ? *staged.doc->resolution : *base->resolution, approvals);
     }
     const auto response = prepare_save_reply(staged, *base);
     complete_save(req, op_id, "reload", digest, *base, staged, response);

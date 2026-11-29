@@ -2079,6 +2079,11 @@ TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
       });
   const auto* requests = access.Value()->value_as_DecisionList()->decisions();
   ASSERT_NE(requests, nullptr);
+  const auto stale = std::ranges::find_if(*requests, [&](const auto* item) {
+    return item->id()->str() == pending.RequestId();
+  });
+  ASSERT_NE(stale, requests->end());
+  EXPECT_EQ((*stale)->state()->str(), "stale");
   const auto asked = std::ranges::find_if(*requests, [&](const auto* item) {
     return item->id()->str() == next.RequestId();
   });

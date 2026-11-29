@@ -121,6 +121,9 @@ def test_reload_checks_every_permission_widening(tmp_path, core_factory):
     with pytest.raises(RpcFailure) as partial:
         reload(expected - {f"network {cid}"})
     assert partial.value.kind == "approval_required"
+    with pytest.raises(RpcFailure) as stale:
+        reload(expected | {"network vanished"})
+    assert stale.value.kind == "operation_conflict"
     reload(expected)
     assert client.call("ProjectInspectRequest").rev == before.rev + 1
     # Removing the declared limits widens resource usage.
