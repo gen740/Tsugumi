@@ -50,10 +50,6 @@ auto Covers(const std::string& card, const std::string& key) -> bool {
   return key == card || key.starts_with(card + "/");
 }
 
-auto ContentHash(const json::Members& value) -> std::string {
-  return json::Text(value, "content_hash");
-}
-
 struct Output {
   std::string kind;
   std::string type;
@@ -70,6 +66,26 @@ class Finder {
  public:
   Finder(const ProjectRead& read, std::string observe)
       : read_(read), observe_(std::move(observe)) {}
+
+  auto ContentHash(const json::Members& value) -> std::string {
+    const auto artifacts = json::Array(json::Get(value, "artifacts", "[]"));
+    const auto direct = json::Text(value, "root_type") == "tsugumi.Artifact";
+    if (!direct && artifacts.empty()) return json::Text(value, "content_hash");
+    if (!direct || artifacts.size() != 1) return {};
+    const auto id = json::Text(json::Object(artifacts.front()), "id");
+    if (id.empty()) return {};
+    try {
+      const auto page = read_("artifact_list", {{"artifact_ids", Quoted({id})}});
+      for (const auto& raw : json::Array(json::Get(page, "artifacts", "[]"))) {
+        const auto artifact = json::Object(raw);
+        if (json::Text(artifact, "artifact_id") == id)
+          return json::Text(artifact, "tree_hash");
+      }
+    } catch (const Failure&) {
+      // The stored value can outlive the artifact or access to it.
+    }
+    return {};
+  }
 
   auto Observe(const std::string& run) -> const Observation& {
     if (const auto found = seen_.find(run); found != seen_.end())

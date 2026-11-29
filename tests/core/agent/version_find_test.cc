@@ -38,10 +38,11 @@ struct Fake {
       {"c3", R"({"changes":{"changed":[{"card":"bg","kinds":["parameters"]}]}})"},
       {"c1", R"({"changes":{"changed":[{"card":"bg","kinds":["source"]}]}})"}};
   std::map<std::string, std::string> records{
-      {"r3", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"B"},{"name":"plot","root_type":"tsugumi.Artifact","artifacts":[{"id":"bb"}]}])")},
-      {"r2b", Record("2", R"([{"name":"peaks","root_type":"Peaks","content_hash":"A"},{"name":"plot","root_type":"tsugumi.Artifact","artifacts":[{"id":"aa"}]}])")},
+      {"r3", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"B"},{"name":"plot","root_type":"tsugumi.Artifact","content_hash":"uuid-b","artifacts":[{"id":"bb"}]}])")},
+      {"r2b", Record("2", R"([{"name":"peaks","root_type":"Peaks","content_hash":"A"},{"name":"plot","root_type":"tsugumi.Artifact","content_hash":"uuid-a","artifacts":[{"id":"aa"}]}])")},
       {"r2a", R"({"exists":false})"},
       {"r1", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"A"}])")}};
+  std::map<std::string, std::string> trees;
   std::vector<std::string> calls;
 
   auto Reader() -> ProjectRead {
@@ -53,6 +54,13 @@ struct Fake {
         if (found == notes.end())
           throw host::Failure("not_found", "no run definition changes");
         return json::Object(found->second);
+      }
+      if (name == "artifact_list") {
+        const auto id = json::Array(args.at("artifact_ids")).at(0);
+        const auto tree = trees.find(json::String(id));
+        if (tree == trees.end()) return json::Object(R"({"artifacts":[]})");
+        return json::Members{{"artifacts", json::Encode(std::vector<std::string>{
+            json::Encode(json::Members{{"artifact_id", id}, {"tree_hash", json::Quote(tree->second)}})})}};
       }
       EXPECT_EQ(name, "run_record");
       EXPECT_EQ(json::Get(args, "card"), R"({"segments":["peaks"]})");
@@ -108,6 +116,21 @@ TEST(VersionFind, ComparesEachChangeWithTheRunBeforeIt) {
   EXPECT_FALSE(first_run.contains("compared"));
   EXPECT_EQ(json::Get(first_run, "outputs"),
             R"([{"hash":"A","port":"peaks","type":"Peaks"}])");
+}
+
+TEST(VersionFind, ComparesArtifactTreesIndependentlyOfReferenceIds) {
+  Fake fake;
+  fake.trees = {{"aa", "tree:one"}, {"bb", "tree:one"}};
+  const auto compare = [&] {
+    const auto candidates = Candidates(FindVersions(
+        json::Object(R"({"card":"bg","observe":"peaks"})"), fake.Reader()));
+    const auto run = json::Object(json::Array(candidates.at(0).at("runs")).at(0));
+    const auto compared = json::Array(json::Object(run.at("observed")).at("compared"));
+    return json::Text(json::Object(compared.at(1)), "result");
+  };
+  EXPECT_EQ(compare(), "same");
+  fake.trees["bb"] = "tree:two";
+  EXPECT_EQ(compare(), "changed");
 }
 
 TEST(VersionFind, KindsAndLimitNarrowTheCandidates) {
