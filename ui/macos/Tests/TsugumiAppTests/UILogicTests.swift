@@ -601,6 +601,7 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
 
   // Once the Card is implemented, endpoint styling becomes solid.
   let implemented = Tsugumi_RPC_DocumentDeltaT()
+  implemented.project = nil
   implemented.baseRev = 0; implemented.rev = 1; implemented.origin = "agent"
   let definition = Tsugumi_RPC_DefinitionT(); definition.id = draft; definition.card = wireCard(fixtureCardJSON(.code))
   implemented.definitionsUpsert = [definition]
@@ -641,6 +642,7 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   // The diagnostic belongs to the callout outside the Card body.
   let missing = #"definitions/old/_card.json: "type" is required (one of code, draft, trigger, merge, collect, subgraph)"#
   let delta = Tsugumi_RPC_DocumentDeltaT()
+  delta.project = nil
   delta.baseRev = 0; delta.rev = 1; delta.origin = "agent"
   delta.resolution = ["old", "future", "plan", "step"].map { id in
     let r = Tsugumi_RPC_ResolvedCardT(); r.card = cardPath([id])

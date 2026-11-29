@@ -44,6 +44,7 @@ import TsugumiTestSupport
   definition.card = wireCard(fixtureCardJSON(.draft))
   definition.readme = readme
   let delta = Tsugumi_RPC_DocumentDeltaT()
+  delta.project = nil
   delta.baseRev = 0; delta.rev = 1; delta.definitionsUpsert = [definition]
   session.applyDelta(delta)
   #expect(session.displayName("aggregate") == "集計: Results")

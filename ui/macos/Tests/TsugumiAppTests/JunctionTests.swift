@@ -46,6 +46,7 @@ import TsugumiTestSupport
   /// The host's reply: the layout it saved, the project as it was.
   private func reply(_ s: ProjectSession, _ request: Tsugumi_Host_ProjectOperateRequestT, layout: String) -> Tsugumi_RPC_SaveResultT {
     let delta = Tsugumi_RPC_DocumentDeltaT()
+    delta.project = nil
     delta.baseRev = s.rev; delta.rev = s.rev + 1; delta.opId = request.opId; delta.origin = "ui"
     delta.layoutChanged = true; delta.layout = fixtureLayout(layout)
     var builder = FlatBufferBuilder(initialSize: 64)
