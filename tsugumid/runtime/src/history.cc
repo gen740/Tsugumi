@@ -269,18 +269,27 @@ auto log_truncated_at(sql::Db& db, const std::string& run_id,
   return st.step() ? st.opt_u64(0) : std::nullopt;
 }
 
-InvocationSummaryData inv_row(sql::Db& db, const sql::Stmt& st,
-                              const std::string& run_id, int cached_col = -1,
-                              int detail_col = -1, int service_col = -1) {
+// ?1 is the run ID in each selection. Output truncation takes precedence
+// over truncation of the build stream stored under the negative invocation.
+auto invocation_rows(sql::Db& db, const std::string& selection,
+                     const std::string& order = {}) -> sql::Stmt {
+  return db.prepare(
+      "SELECT r.*, coalesce("
+      "(SELECT limit_bytes FROM log_truncations WHERE run_id=?1 AND card=r.card AND invocation=r.invocation),"
+      "(SELECT limit_bytes FROM log_truncations WHERE run_id=?1 AND card=r.card AND invocation=-r.invocation)) "
+      "FROM (" + selection + ") AS r " + order);
+}
+
+auto inv_row(const sql::Stmt& st, const std::string& run_id, int truncation_col,
+             int cached_col, int detail_col, int service_col = -1)
+    -> InvocationSummaryData {
   // Columns: card, invocation, state, phase, started_at, ended_at, duration_ms,
   // failure, waiting
   InvocationSummaryData s;
   s.run_id = run_id;
   s.card = unkey(st.text(0));
   s.invocation = st.u64(1);
-  s.log_truncated_at_bytes = log_truncated_at(db, run_id, s.card, s.invocation);
-  if (!s.log_truncated_at_bytes)
-    s.log_truncated_at_bytes = log_truncated_at(db, run_id, s.card, s.invocation, true);
+  s.log_truncated_at_bytes = st.opt_u64(truncation_col);
   s.state = static_cast<CardState>(st.i64(2));
   if (!st.is_null(3)) s.phase = static_cast<Phase>(st.i64(3));
   s.started_at = st.opt_i64(4);
@@ -1298,7 +1307,7 @@ std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
 
 std::vector<InvocationSummaryData> History::latest_invocations(
     sql::Db& db, const std::string& run_id) {
-  auto st = db.prepare(
+  auto st = invocation_rows(db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, build_cached, detail, NULL "
       "FROM invocations i WHERE run_id=?1 AND invocation=(SELECT "
@@ -1308,12 +1317,11 @@ std::vector<InvocationSummaryData> History::latest_invocations(
       "FROM statuses s WHERE run_id=?1 AND invocation=(SELECT MAX(invocation) "
       "FROM statuses WHERE run_id=?1 AND card=s.card) "
       "AND invocation > COALESCE((SELECT MAX(invocation) FROM invocations "
-      "WHERE run_id=?1 AND card=s.card), 0) "
-      "ORDER BY card, invocation");
+      "WHERE run_id=?1 AND card=s.card), 0)", "ORDER BY card, invocation");
   st.bind(1, run_id);
   std::vector<InvocationSummaryData> out;
   while (st.step()) {
-    auto row = inv_row(db, st, run_id, 9, 10, 11);
+    auto row = inv_row(st, run_id, 12, 9, 10, 11);
     // A status newer than the Card's last record is the one a client wants.
     if (!out.empty() && out.back().card == row.card)
       out.back() = std::move(row);
@@ -1375,7 +1383,7 @@ std::vector<InvocationSummaryData> History::invocations(
     sql::Db& db, const std::string& run_id, const CardPath& card,
     uint64_t after, uint64_t limit) {
   // Completed records and in-progress statuses, ascending invocation number.
-  auto st = db.prepare(
+  auto st = invocation_rows(db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, build_cached, detail, NULL "
       "FROM invocations WHERE run_id=?1 AND card=?2 AND invocation>?3 "
@@ -1384,24 +1392,24 @@ std::vector<InvocationSummaryData> History::invocations(
       "FROM statuses WHERE run_id=?1 AND card=?2 AND invocation>?3 AND "
       "invocation NOT IN "
       "(SELECT invocation FROM invocations WHERE run_id=?1 AND card=?2) "
-      "ORDER BY invocation LIMIT ?4");
+      "ORDER BY invocation LIMIT ?4", "ORDER BY invocation");
   st.bind(1, run_id).bind(2, key(card)).bind(3, after).bind(4, limit);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) out.push_back(inv_row(db, st, run_id, 9, 10, 11));
+  while (st.step()) out.push_back(inv_row(st, run_id, 12, 9, 10, 11));
   return out;
 }
 
 std::optional<InvocationRecordData> History::invocation(
     sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n) {
-  auto st = db.prepare(
+  auto st = invocation_rows(db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, "
       "record_io, input_sources, build_cached, detail FROM "
-      "invocations WHERE run_id=? AND card=? AND invocation=?");
+      "invocations WHERE run_id=?1 AND card=?2 AND invocation=?3");
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
   InvocationRecordData r;
-  r.summary = inv_row(db, st, run_id, 11, 12);
+  r.summary = inv_row(st, run_id, 13, 11, 12);
   r.record_io = st.i64(9) != 0;
   r.input_sources = sources_from(st.blob(10));
   return r;
@@ -1411,13 +1419,13 @@ std::optional<InvocationSummaryData> History::status(sql::Db& db,
                                                      const std::string& run_id,
                                                      const CardPath& card,
                                                      uint64_t n) {
-  auto st = db.prepare(
+  auto st = invocation_rows(db,
       "SELECT card, invocation, state, phase, started_at, NULL, "
       "NULL, failure, waiting, detail, execution_service "
-      "FROM statuses WHERE run_id=? AND card=? AND invocation=?");
+      "FROM statuses WHERE run_id=?1 AND card=?2 AND invocation=?3");
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
-  return inv_row(db, st, run_id, -1, 9, 10);
+  return inv_row(st, run_id, 11, -1, 9, 10);
 }
 
 std::optional<uint64_t> History::latest_invocation(sql::Db& db,
