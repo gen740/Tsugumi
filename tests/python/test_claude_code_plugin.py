@@ -273,7 +273,7 @@ def external_conversation(user: UserAgent) -> str:
 
 
 @pytest.mark.parametrize(("tool", "cancellation"), [
-    ("run_status", "notification"), ("run", "kill"), ("run_status", "stdio_close"),
+    ("run_status", "immediate"), ("run_status", "notification"), ("run", "kill"), ("run_status", "stdio_close"),
 ])
 def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waiting_plugin, tool, cancellation):
     mcp, root = waiting_plugin
@@ -302,6 +302,10 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
         assert not waiting.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
     request_id = waiting.send("tools/call", {"name": tool, "arguments": arguments})
     try:
+        if cancellation == "immediate":
+            mcp.notify("notifications/cancelled", {"requestId": request_id})
+            assert mcp.receive(request_id)["result"]["isError"]
+            return
         wait_for_file(root / "mock/web-wait.started")
         while True:
             started = [e.get("id") for e in events() if e["kind"] == "toolStarted" and e.get("id") not in previous]
@@ -327,6 +331,14 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
     finally:
         (root / "mock/web-wait.release").write_text("release")
         user.close()
+
+
+def test_catalog_finishes_after_stdin_closes(plugin):
+    mcp, _ = plugin
+    request = mcp.send("tools/list")
+    mcp.p.stdin.close()
+    assert mcp.receive(request)["result"]["tools"]
+    assert mcp.p.wait(timeout=10) == 0
 
 
 def test_tools_instructions_and_demo_catalog(plugin):

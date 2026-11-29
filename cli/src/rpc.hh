@@ -31,20 +31,24 @@ namespace detail {
 template <class Message, class Request, class Value, class Build, class Get>
 auto Call(client::Connection& connection, Value value, Build finish, Get get,
           const std::function<void(uint64_t)>& assigned) -> client::Bytes {
-  auto result = connection
-                    .Call([&](uint64_t id) {
-                      if (assigned) assigned(id);
-                      Request request;
-                      request.value.Set(std::move(value));
-                      Message message;
-                      message.request_id = id;
-                      message.payload.Set(std::move(request));
-                      flatbuffers::FlatBufferBuilder b;
-                      finish(b, message);
-                      return client::Bytes(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
-                    })
-                    .get();
-  if (result.error) throw std::runtime_error("Tsugumi host connection: " + result.error.message);
+  uint64_t request_id = 0;
+  auto pending = connection.Call([&](uint64_t id) {
+    request_id = id;
+    Request request;
+    request.value.Set(std::move(value));
+    Message message;
+    message.request_id = id;
+    message.payload.Set(std::move(request));
+    flatbuffers::FlatBufferBuilder b;
+    finish(b, message);
+    return client::Bytes(b.GetBufferPointer(),
+                         b.GetBufferPointer() + b.GetSize());
+  });
+  if (assigned && request_id) assigned(request_id);
+  auto result = pending.get();
+  if (result.error)
+    throw std::runtime_error("Tsugumi host connection: " +
+                             result.error.message);
   get(result.bytes);
   return std::move(result.bytes);
 }

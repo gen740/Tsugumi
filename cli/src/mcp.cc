@@ -5,15 +5,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <future>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string_view>
-#include <thread>
+#include <stop_token>
 
 #include "agent_tools.hh"
-#include "rpc.hh"
 #include "launch.hh"
 #include "mcp_instructions.hh"
 #include "rpc.hh"
@@ -96,11 +96,16 @@ class Server {
         Reply("null", {}, R"({"code":-32700,"message":"parse error"})");
         continue;
       }
+      std::erase_if(workers_, [](auto& worker) {
+        return worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+      });
       Handle(std::move(message));
     }
-    // stdin closed: Claude Code ended. In-flight calls end with the process.
-    std::lock_guard lock(mutex_);
-    for (const auto& [_, call] : calls_) AgentTools::Cancel(call.agent, call.request);
+    {
+      std::lock_guard lock(mutex_);
+      for (auto& [_, stop] : calls_) stop.request_stop();
+    }
+    for (auto& worker : workers_) worker.get();
     return 0;
   }
 
@@ -137,7 +142,7 @@ class Server {
       const auto cancelled = json::Get(json::Object(params), "requestId");
       std::lock_guard lock(mutex_);
       if (auto found = calls_.find(cancelled); found != calls_.end())
-        AgentTools::Cancel(found->second.agent, found->second.request);
+        found->second.request_stop();
       return;
     }
     if (method == "initialize") {
@@ -154,22 +159,28 @@ class Server {
     if (method == "ping") return Reply(id, "{}");
     if (method == "tools/list") {
       // Listing may start the host; the stdin loop keeps reading meanwhile.
-      std::thread([this, id] {
+      workers_.push_back(std::async(std::launch::async, [this, id] {
         try {
           Reply(id, json::Encode(json::Members{{"tools", Tools()}}));
         } catch (const std::exception& e) {
           Reply(id, {}, Failure(-32603, e.what()));
         }
-      }).detach();
+      }));
       return;
     }
     if (method == "tools/call") {
       // Each call runs on its own; a run that waits must not hold the others.
-      std::thread([this, id, params] {
+      std::stop_source stop;
+      {
+        std::lock_guard lock(mutex_);
+        if (!calls_.emplace(id, stop).second)
+          throw std::runtime_error("duplicate active request ID");
+      }
+      workers_.push_back(std::async(std::launch::async, [this, id, params, stop] {
         Content result;
         try {
           const auto p = json::Object(params);
-          result = Call(id, json::Text(p, "name"), json::Get(p, "arguments", "{}"));
+          result = Call(stop.get_token(), json::Text(p, "name"), json::Get(p, "arguments", "{}"));
         } catch (const RpcFailure& e) {
           result = FailureContent(e.code, e.what());
         } catch (const std::exception& e) {
@@ -182,7 +193,7 @@ class Server {
           calls_.erase(id);
         }
         Reply(id, ResultJson(result));
-      }).detach();
+      }));
       return;
     }
     // Other notifications need no answer.
@@ -248,25 +259,21 @@ class Server {
             {}};
   }
 
-  auto Call(const std::string& mcp_id, const std::string& name, const std::string& args) -> Content {
+  auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
     if (name == "tsugumi_open") return Open(args);
     if (name == "tsugumi_close") return Close();
+    std::optional<std::stop_callback<std::function<void()>>> cancel;
     return tools_.Call(name, args, [&](const std::shared_ptr<C::Connection>& agent, uint64_t request) {
-      std::lock_guard lock(mutex_);
-      calls_[mcp_id] = Pending{agent, request};
+      cancel.emplace(stop, [agent, request] { AgentTools::Cancel(agent, request); });
     });
   }
-
-  struct Pending {
-    std::weak_ptr<C::Connection> agent;
-    uint64_t request;
-  };
 
   AgentTools tools_;
   std::mutex mutex_;
   std::mutex output_;
   std::atomic<bool> rules_sent_{false};
-  std::map<std::string, Pending> calls_;
+  std::map<std::string, std::stop_source> calls_;
+  std::vector<std::future<void>> workers_;
 };
 
 }  // namespace

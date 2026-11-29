@@ -192,12 +192,13 @@ auto AgentTools::Request(const std::string& request, const std::string& argument
     return C::Bytes(begin, begin + encoder_.builder_.GetSize());
   };
   frame(1);  // the arguments are checked before anything is sent
-  auto result = agent
-                    .Call([&](uint64_t id) {
-                      if (track) track(connection, id);
-                      return frame(id);
-                    })
-                    .get();
+  uint64_t request_id = 0;
+  auto pending = agent.Call([&](uint64_t id) {
+    request_id = id;
+    return frame(id);
+  });
+  if (track && request_id) track(connection, request_id);
+  auto result = pending.get();
   if (result.error) throw std::runtime_error("Tsugumi host connection: " + result.error.message);
   std::string text;
   {
