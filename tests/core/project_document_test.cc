@@ -72,15 +72,20 @@ TEST(ProjectDocument, DirectorySyncRejectsInvalidTarget) {
   EXPECT_THROW(fs::fsync_dir("/dev/null"), fs::Error);
 }
 
-TEST(ProjectDocument, RequiresEveryProjectField) {
+TEST(ProjectDocument, RequiresMandatoryFieldsAndAcceptsAnOmittedWorkerLimit) {
   const auto complete = json::Object(test::project_json());
-  for (const auto& [field, _] : complete) {
+  for (const auto* field : {"name", "nixPath", "trackedPaths", "agentExclude",
+                            "recordLogs", "recordIO", "logLimitBytes",
+                            "outputLimitBytes", "outputLimitEntries", "canvas"}) {
     SCOPED_TRACE(field);
     auto project = complete;
     project.erase(field);
     Invalid([&] { parse_project_json(json::Encode(project)); }, field,
             "tsugumi.json");
   }
+  auto without_limit = complete;
+  ASSERT_EQ(without_limit.erase("runWorkerLimit"), 1u);
+  EXPECT_NO_THROW(parse_project_json(json::Encode(without_limit)));
 }
 
 TEST(ProjectDocument, RefusesALayoutWithAnotherIdentifier) {
