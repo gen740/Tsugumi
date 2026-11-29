@@ -44,6 +44,10 @@ export async function checkDawnWorkerInChromium(browser, web, directory) {
   await fs.writeFile(html, '<!doctype html><script type="module" src="dawn-worker-test.js"></script>')
   const result = await runInChromium(browser, html, 'globalThis.dawnWorkerResult', [
     '--enable-unsafe-webgpu', '--allow-file-access-from-files',
+    ...(process.platform === 'linux' ? [
+      '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
+      '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader',
+    ] : []),
     '--autoplay-policy=no-user-gesture-required',
   ])
   assert.equal(result, null)
