@@ -105,7 +105,7 @@ struct EvidenceTarget: Hashable, Identifiable {
     do {
       if kind == "artifact", let artifact {
         return try await rpc.artifacts(ids: [artifact]).contains { a in
-          member == nil || a.members.contains { $0?.path == member }
+          a.broken == true || member == nil || a.members.contains { $0?.path == member }
         }
       }
       guard let run else { return false }

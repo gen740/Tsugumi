@@ -86,6 +86,8 @@ struct EvidenceView: View {
   @State private var selected: EvidenceTarget?
   @State private var artifact: Tsugumi_RPC_ArtifactInfoT?
   @State private var artifactMember: String?
+  @State private var choice: BrokenArtifactChoice?
+  @State private var openedBroken = false
   @State private var exporting = false
   @State private var exportError: String?
 
@@ -93,7 +95,11 @@ struct EvidenceView: View {
     VStack(alignment: .leading, spacing: 12) {
       HStack { Text("根拠の記録").font(.title2); Spacer(); Button("閉じる") { dismiss() } }
       Text(target.href).font(.caption).textSelection(.enabled)
-      if let artifact, let artifactMember {
+      if let artifact, artifact.broken == true {
+        Label("壊れています", systemImage: "exclamationmark.triangle")
+        if !openedBroken { Button("開く") { askToOpen(artifact) } }
+      }
+      if let artifact, let artifactMember, artifact.broken != true || openedBroken {
         Button("書き出す…") { Task { await export(artifact, artifactMember) } }.disabled(exporting)
       }
       if let exportError { Text(exportError).foregroundStyle(.red).textSelection(.enabled) }
@@ -115,9 +121,19 @@ struct EvidenceView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
     }.padding(20).frame(minWidth: 650, minHeight: 450)
+      .brokenArtifactDialog($choice, session: session, onDeleted: { dismiss() }, onError: { exportError = $0.localizedDescription })
       .task(id: "\(target.href)|\(session.recordingRevision)") { await load() }
   }
-  private func load() async {
+  private func askToOpen(_ artifact: Tsugumi_RPC_ArtifactInfoT) {
+    choice = BrokenArtifactChoice(runId: artifact.runId) {
+      Task { await load(openAnywayFor: artifact.artifactId) }
+    }
+  }
+
+  private func load(openAnywayFor approvedID: String? = nil) async {
+    openedBroken = false
+    choice = nil
+    exportError = nil
     artifact = nil
     artifactMember = nil
     preview = nil
@@ -145,15 +161,23 @@ struct EvidenceView: View {
         guard let id = target.artifact,
               let a = try await rpc.artifacts(ids: [id]).first else { return }
         let title = "\(session.displayPath(a.card.path)) · \(ArtifactText.name(a))"
-        guard let member = target.member ?? a.members.first.flatMap({ $0?.path }) else {
+        guard !Task.isCancelled else { return }
+        artifact = a
+        openedBroken = approvedID == id
+        if a.broken == true && !openedBroken {
           bodyText = title
+          askToOpen(a)
           return
         }
-        artifact = a
+        guard let member = target.member ?? a.members.first.flatMap({ $0?.path }) else {
+          bodyText = title + "\n" + String(localized: "ファイルはありません")
+          return
+        }
         artifactMember = member
         let request = Tsugumi_RPC_ArtifactReadRequestT()
         request.artifactId = a.artifactId
         request.member = member
+        request.openAnyway = openedBroken
         request.limitBytes = 65536
         let data: Tsugumi_RPC_FileContentT = try await rpc.call(.artifactreadrequest, request)
         if data.eof == true { preview = NSImage(data: Data(data.bytes)) }
@@ -173,6 +197,12 @@ struct EvidenceView: View {
         let page: Tsugumi_RPC_InvocationPageT = try await rpc.call(.runlatestinvocationsrequest, request)
         rows = page.records.compactMap { $0 }
       }
+    } catch let failure as RPCFailure where failure.kind == .integrityError && approvedID == nil && artifact != nil {
+      if let artifact {
+        artifact.broken = true
+        bodyText = ArtifactText.name(artifact)
+        askToOpen(artifact)
+      }
     } catch { bodyText = String(describing: error) }
   }
 
@@ -188,8 +218,13 @@ struct EvidenceView: View {
       guard await target.exists(in: session) else {
         exportError = String(localized: "このプロジェクトに根拠の記録がありません"); return
       }
-      let data = try await rpc.readArtifact(id: artifact.artifactId, member: member)
+      let data = try await rpc.readArtifact(id: artifact.artifactId, member: member, openAnyway: openedBroken)
       try data.write(to: url, options: .atomic)
+    } catch let failure as RPCFailure where failure.kind == .integrityError && !openedBroken {
+      artifact.broken = true
+      preview = nil
+      bodyText = ArtifactText.name(artifact)
+      askToOpen(artifact)
     } catch { exportError = String(describing: error) }
   }
 }

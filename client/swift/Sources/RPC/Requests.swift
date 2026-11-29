@@ -170,15 +170,21 @@ public extension RPCClient {
     return out
   }
 
-  func readArtifact(id: String, member: String?) async throws -> Data {
+  func readArtifact(id: String, member: String?, openAnyway: Bool = false) async throws -> Data {
     var out = Data()
     var offset: UInt64 = 0
+    var hash: String?
     while true {
       let r = Tsugumi_RPC_ArtifactReadRequestT()
       r.artifactId = id
+      r.openAnyway = openAnyway
       r.member = member
       r.offset = offset
       let c: Tsugumi_RPC_FileContentT = try await call(.artifactreadrequest, r)
+      if let hash, hash != c.hash {
+        throw RPCFailure(kind: .integrityError, diagnostic: String(localized: "読み込み中に成果物が変更されました。"))
+      }
+      hash = c.hash
       out.append(contentsOf: c.bytes)
       offset = c.nextOffset ?? offset
       if c.eof == true { break }

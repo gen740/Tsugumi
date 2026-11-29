@@ -668,6 +668,8 @@ private struct ArtifactFilesView: View {
   @State private var artifacts: [Tsugumi_RPC_ArtifactInfoT] = []
   @State private var loaded = false
   @State private var error: String?
+  @State private var preview: EvidenceTarget?
+  @State private var choice: BrokenArtifactChoice?
   @State private var exporting = false
 
   var body: some View {
@@ -689,7 +691,7 @@ private struct ArtifactFilesView: View {
                 Text("ファイルはありません").foregroundStyle(.secondary)
               }
               ForEach(members, id: \.path) { member in
-                fileRow(member, artifactID: artifact.artifactId)
+                fileRow(member, artifact: artifact)
               }
             } header: {
               artifactHeading(artifact)
@@ -707,6 +709,9 @@ private struct ArtifactFilesView: View {
         Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled).padding(8)
       }
     }
+    .sheet(item: $preview) { EvidenceView(session: session, target: $0) }
+    .brokenArtifactDialog($choice, session: session, onDeleted: { Task { await loadFiles() } },
+                          onError: { error = $0.localizedDescription })
     .task(id: ExecutionHistoryRefresh(session: session, card: cardKey)) { await loadFiles() }
   }
 
@@ -718,6 +723,11 @@ private struct ArtifactFilesView: View {
       } else {
         Text(verbatim: outputs.joined(separator: ", ")).font(.body.monospaced())
       }
+      if artifact.broken == true {
+        Button { preview = EvidenceTarget.parse("artifact:\(artifact.artifactId)") } label: {
+          Label("壊れています", systemImage: "exclamationmark.triangle")
+        }.buttonStyle(.borderless)
+      }
       if let label = artifact.label {
         Text(verbatim: label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
       }
@@ -725,14 +735,17 @@ private struct ArtifactFilesView: View {
     .help(artifact.relativeLocation ?? "")
   }
 
-  private func fileRow(_ member: Tsugumi_RPC_ArtifactMemberT, artifactID: String) -> some View {
+  private func fileRow(_ member: Tsugumi_RPC_ArtifactMemberT, artifact: Tsugumi_RPC_ArtifactInfoT) -> some View {
     HStack {
       Image(systemName: "doc").foregroundStyle(.secondary)
       Text(verbatim: member.path).lineLimit(1).truncationMode(.middle).help(member.path)
       Spacer()
       Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: member.sizeBytes ?? 0), countStyle: .file))
         .font(.caption).foregroundStyle(.secondary)
-      Button { Task { await download(artifactID, member: member.path) } } label: { Image(systemName: "arrow.down.to.line") }
+      Button {
+        if artifact.broken == true { askToOpen(artifact, member: member.path) }
+        else { Task { await download(artifact, member: member.path) } }
+      } label: { Image(systemName: "arrow.down.to.line") }
         .buttonStyle(.borderless)
         .disabled(exporting)
         .help("コピーを保存…")
@@ -758,7 +771,13 @@ private struct ArtifactFilesView: View {
     loaded = true
   }
 
-  private func download(_ artifact: String, member: String) async {
+  private func askToOpen(_ artifact: Tsugumi_RPC_ArtifactInfoT, member: String) {
+    choice = BrokenArtifactChoice(runId: artifact.runId) {
+      Task { await download(artifact, member: member, openAnyway: true) }
+    }
+  }
+
+  private func download(_ artifact: Tsugumi_RPC_ArtifactInfoT, member: String, openAnyway: Bool = false) async {
     guard let rpc = session.rpc, !exporting else { return }
     exporting = true
     defer { exporting = false }
@@ -766,7 +785,10 @@ private struct ArtifactFilesView: View {
     panel.nameFieldStringValue = (member as NSString).lastPathComponent
     guard await panel.begin() == .OK, let destination = panel.url else { return }
     do {
-      try await rpc.readArtifact(id: artifact, member: member).write(to: destination, options: .atomic)
+      try await rpc.readArtifact(id: artifact.artifactId, member: member, openAnyway: openAnyway).write(to: destination, options: .atomic)
+    } catch let failure as RPCFailure where failure.kind == .integrityError && !openAnyway {
+      await loadFiles()
+      askToOpen(artifact, member: member)
     } catch { self.error = error.localizedDescription }
   }
 }
