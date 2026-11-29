@@ -42,6 +42,7 @@ Instructions for Claude Code, Codex and others (`CLAUDE.md` is a link to this fi
 ### Language
 
 Write documents, code comments, commit messages and pull requests in English. The UI's text is in Japanese and English: the English strings are in `ui/shared/i18n/en.json`.
+Talk to the owner in Japanese: replies, status lines and plan items.
 
 ### Running the Mac app
 
@@ -66,6 +67,23 @@ CI runs on GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml) 
 
 Run [tests/check-fast.sh](tests/check-fast.sh) before every push: it runs the static tests (`tests/static`, which CI runs first, in about a minute) and builds the Web UI checks, including the demo player.
 Use `--no-nix` for only the static tests (seconds). See [tests/README.md](tests/README.md) for suite details and manual tools.
+
+### Working with the owner
+
+1. Keep going on work the owner approved. A question is answered, not a reason to stop.
+2. Fix what you are told, right away. Just that; no big audit.
+3. The owner decides. Ask only real decisions, ending with 「どうしますか?」.
+4. Measure only when the result changes a decision. Label guesses as guesses.
+5. Standing rules go into `docs/design/`, work not done yet into GitHub issues.
+
+### On the owner's Mac
+
+- **Workers:** the `claude` CLI on Pro first (one at a time), Codex `gpt-6.2-sol` when the Claude Max 5-hour window is over 60% (at most 5), Max subagents last and few. Start them with `/private/var/piagent/work/tsugumi-agent/tools/dispatch.sh <pro|sol> <name> <workdir> <promptfile> [add-dirs…]`; close stdin for `codex exec`.
+- **Files:** evidence, scratch clones and logs go under `/private/var/piagent/work/tsugumi-agent/`. Work in worktrees; the checkout `/private/var/piagent/work/tsugumi` is the owner's.
+- **Tsugumi Dev:** `/Applications/Tsugumi Dev.app` may be replaced at any time (old one to the Trash, then `ditto dist/Tsugumi.app`). Its support folder may go to the Trash, never erased. Never touch `/Applications/Tsugumi.app`. After UI changes land, rebuild Dev and look at them in the real app before calling them done.
+- **UI review:** one point at a time (fix on `dev`, rebuild Dev, the owner checks). Fix obvious breakage; propose design changes with before/after images.
+- **Tests:** `nix build .#ci-core` only builds; say which suites actually ran. Some run only on Linux (`tests/ci-local.sh linux`).
+- **Other repositories:** pushing to gen740/tsugumi-kit and gen740/tsugumi-demos is allowed (demos: both `ja/` and `en/`); then `nix flake update` that input here.
 
 ### Compatibility
 
