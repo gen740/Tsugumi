@@ -2951,8 +2951,10 @@ void Service::file_list(RequestIn& req) {
   }
   std::string prefix = path == "." ? "" : path + "/";
   std::map<std::string, bool> entries;  // path -> is_directory
+  bool exists = prefix.empty() || path == "definitions" || files.contains(path);
   for (const auto& f : files) {
-    if (!prefix.empty() && !f.starts_with(prefix)) continue;
+    if (!f.starts_with(prefix)) continue;
+    exists = true;
     std::string rest = f.substr(prefix.size());
     size_t level = 0;
     size_t pos = 0;
@@ -2969,7 +2971,7 @@ void Service::file_list(RequestIn& req) {
       if (level > depth) break;
     }
   }
-  if (!prefix.empty() && entries.empty() && !files.count(path))
+  if (!exists)
     throw Failed(FailureKind::not_found, path + " does not exist",
                  {{"path", path}});
   std::string after;

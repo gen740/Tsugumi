@@ -413,6 +413,14 @@ def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
     assert "invalid_param" in [text(x.code) for x in node.diagnostics]
 
 
+def test_filtered_file_listing_preserves_directory_existence(builtin_client):
+    page = builtin_client.call("ProjectFileListRequest", path="definitions")
+    assert not page.entries
+    with pytest.raises(RpcFailure) as error:
+        builtin_client.call("ProjectFileListRequest", path="missing")
+    assert error.value.kind == "not_found"
+
+
 def test_explicit_false_is_not_omitted(builtin_client):
     """Explicit zero depth and disabled propagation differ from their request defaults."""
     c = builtin_client
