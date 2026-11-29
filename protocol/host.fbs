@@ -648,10 +648,11 @@ table VersionCanvas {
 /// the same save.
 table LayoutValidateRequest { json:string (required); removed_cards:[string]; }
 table LayoutValidated { json:string (required); }
-/// Pure display derivation for one workflow. definitions_json maps Card ids to
-/// their _card.json text. Same document yields the same places on every client.
+/// Exact text of the human-editable _card.json for one canvas Card.
+table LayoutDefinition { id:string (required); document:string (required); }
+/// Pure display derivation for one workflow. Same document yields the same places on every client.
 /// The returned layout view is presentation only; opening never saves it.
-table LayoutCompleteRequest { project_json:string (required); layout:string (required); definitions_json:string (required); }
+table LayoutCompleteRequest { project_json:string (required); layout:string (required); definitions:[LayoutDefinition] (required); }
 /// -> VersionCanvas. Draw the raw definition data and layout.bin returned by
 /// the project's VersionCanvasRequest; no document is changed.
 table VersionCanvasRequest {

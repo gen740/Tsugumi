@@ -278,15 +278,17 @@ auto LayoutHandles(R::RequestPayload type) -> bool {
 }
 auto LayoutHandle(const R::Request& req, uint64_t id) -> std::string {
   if (const auto* v = req.value_as_LayoutCompleteRequest()) {
-    const auto definitions =
-        ::tsugumi::json::Object(v->definitions_json()->str());
+    std::map<std::string, std::string> definitions;
+    for (const auto* definition : *v->definitions())
+      definitions.emplace("definitions/" + definition->id()->str() + "/_card.json",
+                          definition->document()->str());
     R::LayoutValidatedT result;
     result.json = CompleteLayout(
         v->project_json()->str(), v->layout()->str(),
         [&](const std::string& path) -> std::optional<LayoutFile> {
-          const auto id = path.substr(12, path.size() - 23);
-          if (!definitions.contains(id)) return std::nullopt;
-          return LayoutFile{::tsugumi::json::Text(definitions, id), {}};
+          const auto found = definitions.find(path);
+          if (found == definitions.end()) return std::nullopt;
+          return LayoutFile{found->second, {}};
         });
     return agent::wire::HostReply(id, std::move(result));
   }

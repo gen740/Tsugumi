@@ -701,7 +701,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `DemoListRequest` | None |
 | `DemoReadRequest` | `path: string` (required) |
 | `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: string` (required) |
-| `LayoutCompleteRequest` | `project_json: string` (required), `layout: string` (required), `definitions_json: string` (required) |
+| `LayoutCompleteRequest` | `project_json: string` (required), `layout: string` (required), `definitions: [LayoutDefinition]` (required) |
 | `IdentifierReserveRequest` | `project_id: string` (required), `kind: string` (required), `scope: string`, `occupied: [string]` |
 | `InputTypesRequest` | `project: string` (required), `card: CardPath` (required), `output_port: string`, `at_rev: ulong` |
 | `HostActivityRequest` | None |

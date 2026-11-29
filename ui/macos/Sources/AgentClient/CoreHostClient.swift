@@ -472,7 +472,12 @@ public actor CoreHostClient {
   public func completeLayout(project: String, layout: String, definitions: [String: String]) async throws -> String {
     let request = Tsugumi_Host_LayoutCompleteRequestT()
     request.projectJson = project; request.layout = layout
-    request.definitionsJson = String(decoding: try JSONEncoder().encode(definitions), as: UTF8.self)
+    request.definitions = definitions.map { id, document in
+      let definition = Tsugumi_Host_LayoutDefinitionT()
+      definition.id = id
+      definition.document = document
+      return definition
+    }
     let result: Tsugumi_Host_LayoutValidatedT = try await hostCall(.layoutcompleterequest, request)
     return result.json
   }
