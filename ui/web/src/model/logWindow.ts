@@ -13,18 +13,20 @@ const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 export const decodeLog = (text: LogSliceT['text']) =>
   typeof text === 'string' ? text : decoder.decode(text ?? undefined)
 
-export async function readLogFile(size: number, read: (offset: bigint) => Promise<LogSliceT>): Promise<Blob> {
+export async function readLogFile(first: LogSliceT, read: (offset: bigint) => Promise<LogSliceT>): Promise<Blob> {
   const chunks: Uint8Array<ArrayBuffer>[] = []
+  const size = first.sizeBytes ?? 0n
   let offset = 0n
+  let slice = first
   while (offset < size) {
-    const slice = await read(offset)
     const next = slice.nextOffset ?? offset
     if (slice.offset !== offset || !(slice.text instanceof Uint8Array) || next - offset !== BigInt(slice.text.length) || next <= offset)
       throw new Error('Invalid log range while exporting')
-    chunks.push(slice.text.slice())
+    chunks.push(slice.text.slice(0, Number(size - offset)))
     offset = next
+    if (offset < size) slice = await read(offset)
   }
-  return new Blob(chunks).slice(0, size, 'text/plain')
+  return new Blob(chunks, { type: 'text/plain' })
 }
 
 export type LogForm = 'terminal' | 'journal' | 'saveStages'

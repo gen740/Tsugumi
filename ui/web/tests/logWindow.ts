@@ -133,7 +133,15 @@ const rpc = new RPCClient({
     return builder.asUint8Array()
   },
 })
-const file = await readLogFile(fileSize, (offset) => rpc.logRange('run', null, null, D.LogStream.build, offset))
+const read = (offset: bigint) => rpc.logRange('run', null, null, D.LogStream.build, offset)
+const first = await read(0n)
+const file = await readLogFile(first, offset => {
+  assert.equal(offset, first.nextOffset)
+  return read(offset)
+})
+const short = await readLogFile({ ...first, sizeBytes: 3n } as R.LogSliceT,
+  () => assert.fail('The first page contains the whole export'))
+assert.equal(await short.text(), 'xxx')
 assert.deepEqual(Buffer.from(await file.arrayBuffer()), Buffer.concat(encoded))
 assert.ok(decodeLog((await rpc.logRange('run', null, null, D.LogStream.build, BigInt(encoded[0].length))).text).startsWith('\ufeff'))
 

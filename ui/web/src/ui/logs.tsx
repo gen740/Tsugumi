@@ -140,15 +140,15 @@ async function exportLog(session: ProjectSession, parts: { title: string; source
   for (const { title, source } of parts) {
     const read = (offset: bigint) =>
       rpc.logRange(source.runId, source.card, source.invocation, source.stream, offset, false, LOG_READ_BYTES, null, false, null, source.live)
-    let size: number
+    let first
     try {
-      size = Number((await read(0n)).sizeBytes ?? 0n)
+      first = await read(0n)
     } catch (e) {
       if (e instanceof RPCFailure && e.kind === D.FailureKind.not_found) continue
       throw e
     }
     if (parts.length > 1) files.push(`==== ${title} ====\n`)
-    files.push(await readLogFile(size, read))
+    files.push(await readLogFile(first, read))
   }
   download(name, new Blob(files, { type: 'text/plain' }))
 }
