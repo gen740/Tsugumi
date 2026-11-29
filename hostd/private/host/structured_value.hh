@@ -1,11 +1,9 @@
 #pragma once
 
 #include <set>
-#include <span>
 
 #include "host/document_spans.hh"
 #include "tsugumi/protocol/host_generated.h"
-#include "tsugumi/util/flat_file.hh"
 
 namespace tsugumi::host {
 inline auto ReadStructuredValue(const std::string& text, const Span& span)
@@ -93,19 +91,6 @@ inline auto ParseStructuredValue(const std::string& text)
     -> std::unique_ptr<Tsugumi::Host::StructuredValueT> {
   ValidJson(text);
   return ReadStructuredValue(text, Spans(text).Value());
-}
-
-inline auto SettingBytes(const std::string& text) -> std::vector<uint8_t> {
-  const auto bytes =
-      flat::encode<Tsugumi::Host::StructuredValue>(*ParseStructuredValue(text));
-  return {bytes.begin(), bytes.end()};
-}
-
-inline auto SettingText(std::span<const uint8_t> bytes) -> std::string {
-  const auto value = flat::decode<Tsugumi::Host::StructuredValue>(
-      {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
-  if (!value) throw Failure("invalid_request", "Invalid setting value");
-  return StructuredText(*value);
 }
 
 }  // namespace tsugumi::host

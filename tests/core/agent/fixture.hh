@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "../agent_fixture_server.hh"
-#include "host/structured_value.hh"
+#include "settings_values.hh"
 #include "tsugumi/client/client.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "view.hh"
@@ -321,9 +321,9 @@ class AgentFixture : public ::testing::Test {
         current.HostValue()->value_as_Settings()->revision()->str();
     const auto selected =
         Call(*host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
-          const auto item = H::CreateSetting(
-              b, b.CreateString("agent.provider"),
-              b.CreateVector(host::SettingBytes(Quote(provider))));
+          const auto item =
+              H::CreateSetting(b, b.CreateString("agent.provider"),
+                               b.CreateVector(SettingBytes(Quote(provider))));
           return H::CreateSettingsUpdateRequest(
                      b, b.CreateString("desktop"), b.CreateString(revision),
                      b.CreateVector(std::vector{item}))

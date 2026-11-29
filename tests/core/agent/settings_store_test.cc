@@ -14,8 +14,8 @@
 #include "host/settings.hh"
 #include "host/skills.hh"
 #include "host/store.hh"
-#include "host/structured_value.hh"
 #include "oauth_provider.hh"
+#include "settings_values.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::test {
@@ -267,11 +267,10 @@ TEST(HostSettingsStore, AgentAnimationIsValidatedAndSurvivesReopening) {
                                  ->value_as_Settings()
                                  ->values())
       if (item->key()->str() == "agent.animateWork")
-        return host::SettingText(
-            {item->value()->data(), item->value()->size()});
+        return SettingText({item->value()->data(), item->value()->size()});
     return std::string{};
   };
-  auto update = [&](const std::string& raw) {
+  auto update = [&](std::vector<uint8_t> bytes) {
     const auto before = get();
     H::SettingsUpdateRequestT value;
     value.profile = "desktop";
@@ -282,19 +281,28 @@ TEST(HostSettingsStore, AgentAnimationIsValidatedAndSurvivesReopening) {
                          ->str();
     auto item = std::make_unique<H::SettingT>();
     item->key = "agent.animateWork";
-    item->value = host::SettingBytes(raw);
+    item->value = std::move(bytes);
     value.changes.push_back(std::move(item));
     H::RequestT request;
     request.value.Set(std::move(value));
     return call(std::move(request));
   };
   EXPECT_EQ(animation(get()), "true");
-  const auto invalid = update(Quote("false"));
+  const auto invalid = update(SettingBytes(Quote("false")));
   EXPECT_NE(
       H::GetMessage(invalid.data())->payload_as_Reply()->value_as_Failure(),
       nullptr);
   EXPECT_EQ(animation(get()), "true");
-  EXPECT_EQ(animation(update("false")), "false");
+  H::StructuredValueT hidden;
+  hidden.kind = H::ValueKind::BooleanFalse;
+  hidden.text.assign(65537, 'x');
+  const auto bytes = flat::encode<H::StructuredValue>(hidden);
+  const auto malformed = update({bytes.begin(), bytes.end()});
+  EXPECT_NE(
+      H::GetMessage(malformed.data())->payload_as_Reply()->value_as_Failure(),
+      nullptr);
+  EXPECT_EQ(animation(get()), "true");
+  EXPECT_EQ(animation(update(SettingBytes("false"))), "false");
   service.reset();
   service = make();
   EXPECT_EQ(animation(get()), "false");
@@ -376,7 +384,7 @@ TEST(HostSettingsStore, VMSizeFollowsTheDefaultsUntilSetWithinLimits) {
                          ->str();
     auto item = std::make_unique<H::SettingT>();
     item->key = key;
-    item->value = host::SettingBytes(raw);
+    item->value = SettingBytes(raw);
     value.changes.push_back(std::move(item));
     H::RequestT request;
     request.value.Set(std::move(value));
@@ -451,7 +459,7 @@ class HostPolicyTest : public ::testing::Test {
     request.revision = revision;
     auto change = std::make_unique<H::SettingT>();
     change->key = key;
-    change->value = host::SettingBytes(Quote(value));
+    change->value = SettingBytes(Quote(value));
     request.changes.push_back(std::move(change));
     const auto reply = Call(std::move(request));
     ASSERT_NE(reply->value.AsSettings(), nullptr);
@@ -1158,7 +1166,7 @@ TEST(HostSettingsStore,
     value.revision = revision;
     auto item = std::make_unique<H::SettingT>();
     item->key = "agent.trustedFolders";
-    item->value = host::SettingBytes(raw);
+    item->value = SettingBytes(raw);
     value.changes.push_back(std::move(item));
     request.value.Set(std::move(value));
     flatbuffers::FlatBufferBuilder builder;

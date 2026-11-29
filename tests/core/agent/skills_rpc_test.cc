@@ -3,8 +3,8 @@
 
 #include <set>
 
-#include "host/structured_value.hh"
 #include "project_fixture.hh"
+#include "settings_values.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/sqlite.hh"
 
@@ -28,7 +28,7 @@ class SkillsFixture : public AgentProjectFixture {
         *host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
           const auto item =
               H::CreateSetting(b, b.CreateString("agent.trustedFolders"),
-                               b.CreateVector(host::SettingBytes(encoded)));
+                               b.CreateVector(SettingBytes(encoded)));
           return H::CreateSettingsUpdateRequest(
                      b, b.CreateString("desktop"),
                      b.CreateString(before.HostValue()
@@ -147,9 +147,8 @@ TEST_F(SkillsFixture,
       });
   for (const auto* item : *settings.HostValue()->value_as_Settings()->values())
     if (item->key()->str() == "agent.trustedFolders")
-      EXPECT_EQ(
-          host::SettingText({item->value()->data(), item->value()->size()}),
-          "[" + Quote(std::filesystem::canonical(root).string()) + "]");
+      EXPECT_EQ(SettingText({item->value()->data(), item->value()->size()}),
+                "[" + Quote(std::filesystem::canonical(root).string()) + "]");
   for (const auto web : {false, true}) {
     EXPECT_EQ(Trust(root, web), H::ProjectTrustDecision::Trusted);
     EXPECT_EQ(Trust(nested, web), H::ProjectTrustDecision::Trusted);

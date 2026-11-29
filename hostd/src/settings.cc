@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <map>
@@ -31,6 +32,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/sqlite.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::host {
 namespace HS = Tsugumi::HostState;
@@ -268,25 +270,63 @@ class SqlSecrets final : public SecretStore {
  private:
   sql::Db& db_;
 };
-auto Defaults() -> j::Members {
-  return {{"agent.provider", j::Quote("anthropic")},
-          {"agent.model", j::Quote("claude-sonnet-5-5")},
-          {"agent.model.openai", j::Quote("gpt-6.1-sol")},
-          {"agent.model.chatgpt", j::Quote("gpt-6.1-sol")},
-          {"agent.fixturePort", "8765"},
-          {"agent.effort", j::Quote("")},
-          {"agent.fastModel", j::Quote("")},
-          {"agent.webSearch", "true"},
-          {"agent.webSearch.allowedDomains", "[]"},
-          {"agent.webSearch.blockedDomains", "[]"},
-          {"agent.animateWork", "true"},
-          {"agent.allowUnscopedHelpers", "false"},
-          {"agent.skillFolders", "[]"},
-          {"agent.trustedFolders", "[]"},
-          {"vm.cpus", "0"},
-          {"vm.memoryGiB", "0"},
-          {"vm.storeGiB", "0"},
-          {"app.language", j::Quote("ja")}};
+using SettingValues = std::map<std::string, H::StructuredValueT>;
+auto Setting(H::ValueKind kind, std::string text = {}) -> H::StructuredValueT {
+  H::StructuredValueT value;
+  value.kind = kind;
+  value.text = std::move(text);
+  return value;
+}
+// A scalar has no children, and only object members carry keys. Enforce
+// these invariants before applying the size limit to the visible value.
+auto HasSettingShape(const H::StructuredValueT& value, bool member = false)
+    -> bool {
+  using enum H::ValueKind;
+  if ((!member && !value.key.empty()) ||
+      (value.kind != String && value.kind != Number && !value.text.empty()))
+    return false;
+  if (value.kind != Array && value.kind != Object)
+    return value.children.empty();
+  return std::ranges::all_of(value.children, [&](const auto& child) {
+    return child && HasSettingShape(*child, value.kind == Object);
+  });
+}
+auto TextSetting(const SettingValues& values, const std::string& key,
+                 std::string fallback = {}) -> std::string {
+  const auto found = values.find(key);
+  return found != values.end() && found->second.kind == H::ValueKind::String
+             ? found->second.text
+             : fallback;
+}
+auto UIntSetting(const H::StructuredValueT& value, uint64_t fallback = 0)
+    -> uint64_t {
+  if (value.kind != H::ValueKind::Number) return fallback;
+  uint64_t result;
+  const auto end = value.text.data() + value.text.size();
+  const auto [ptr, error] = std::from_chars(value.text.data(), end, result);
+  return error == std::errc{} && ptr == end ? result : fallback;
+}
+auto Defaults() -> const SettingValues& {
+  static const SettingValues defaults{
+      {"agent.provider", Setting(H::ValueKind::String, "anthropic")},
+      {"agent.model", Setting(H::ValueKind::String, "claude-sonnet-5-5")},
+      {"agent.model.openai", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.model.chatgpt", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.fixturePort", Setting(H::ValueKind::Number, "8765")},
+      {"agent.effort", Setting(H::ValueKind::String, "")},
+      {"agent.fastModel", Setting(H::ValueKind::String, "")},
+      {"agent.webSearch", Setting(H::ValueKind::BooleanTrue)},
+      {"agent.webSearch.allowedDomains", Setting(H::ValueKind::Array)},
+      {"agent.webSearch.blockedDomains", Setting(H::ValueKind::Array)},
+      {"agent.animateWork", Setting(H::ValueKind::BooleanTrue)},
+      {"agent.allowUnscopedHelpers", Setting(H::ValueKind::BooleanFalse)},
+      {"agent.skillFolders", Setting(H::ValueKind::Array)},
+      {"agent.trustedFolders", Setting(H::ValueKind::Array)},
+      {"vm.cpus", Setting(H::ValueKind::Number, "0")},
+      {"vm.memoryGiB", Setting(H::ValueKind::Number, "0")},
+      {"vm.storeGiB", Setting(H::ValueKind::Number, "0")},
+      {"app.language", Setting(H::ValueKind::String, "ja")}};
+  return defaults;
 }
 constexpr std::string_view kCardSecret = "card-secret/";
 constexpr char kCachePushTarget[] = "cache.pushTarget";
@@ -382,7 +422,7 @@ auto ValidHostPathScope(std::string_view scope) -> bool {
   }
   return true;
 }
-auto IsSetting(const j::Members& defaults, const std::string& key) -> bool {
+auto IsSetting(const SettingValues& defaults, const std::string& key) -> bool {
   return defaults.contains(key) || key == "agent.drawThoughts" ||
          key == "agent.drawThoughtsAsked" || key == "agent.thoughtModel" ||
          key == "agent.thoughtModel.openai" || key == "agent.speechModel.chatgpt";
@@ -517,30 +557,32 @@ struct Settings::State {
                             previous.has_credentials);
     return target;
   }
-  auto Values(const std::string& surface = {}) -> j::Members {
+  auto Values(const std::string& surface = {}) -> SettingValues {
     auto values = Defaults();
     auto query = db.prepare(
         "SELECT key,value FROM setting_values WHERE scope IN ('',?)");
     query.bind(1, surface);
-    const auto defaults = Defaults();
+    const auto& defaults = Defaults();
     while (query.step())
       if (IsSetting(defaults, query.text(0)))
-        values[query.text(0)] = StructuredText(
-            flat::decode<H::StructuredValue>(query.blob(1)).value());
+        values[query.text(0)] =
+            flat::decode<H::StructuredValue>(query.blob(1)).value();
     return values;
   }
   auto Get(const std::string& surface) -> H::SettingsT {
     auto values = Values(surface);
-    std::vector<std::string> roots;
+    auto& roots = values.at("agent.trustedFolders");
+    roots.children.clear();
     for (const auto& path : host::TrustedFolders(db))
-      roots.push_back(j::Quote(path));
-    values["agent.trustedFolders"] = j::Encode(roots);
+      roots.children.push_back(std::make_unique<H::StructuredValueT>(
+          Setting(H::ValueKind::String, path)));
     H::SettingsT out;
     out.revision = Revision();
     for (const auto& [k, v] : values) {
       auto item = std::make_unique<H::SettingT>();
       item->key = k;
-      item->value = SettingBytes(v);
+      const auto bytes = flat::encode<H::StructuredValue>(v);
+      item->value.assign(bytes.begin(), bytes.end());
       out.values.push_back(std::move(item));
     }
     return out;
@@ -1016,27 +1058,40 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             return agent::wire::HostReply(id, std::move(f));
           }
         }
-        const auto defaults = Defaults();
-        auto values = s.Values(surface);
+        const auto& defaults = Defaults();
         if (p.changes())
           for (const auto* item : *p.changes()) {
             const auto key = item->key()->str();
-            auto value =
-                SettingText({item->value()->data(), item->value()->size()});
-            if (value.size() > 65536 || key == "agent.oauthHostID" ||
+            const auto* bytes = item->value();
+            auto decoded = flat::decode<H::StructuredValue>(
+                {reinterpret_cast<const char*>(bytes->data()), bytes->size()});
+            if (!decoded || !HasSettingShape(*decoded))
+              throw std::runtime_error("Invalid setting");
+            auto& value = *decoded;
+            // The existing limit counts bytes in the setting's text form. It
+            // also applies to settings with an open-ended value.
+            const auto encoded = StructuredText(value);
+            if (encoded.size() > 65536 || !text::valid_utf8(encoded) ||
+                key == "agent.oauthHostID" ||
                 !(key.starts_with("agent.") || key.starts_with("vm.") ||
                   key == "app.language"))
               throw std::runtime_error("Invalid setting");
-            j::Object("{\"value\":" + value + "}");
+            const auto entries = [&]() -> auto& {
+              if (value.kind != H::ValueKind::Array)
+                throw std::runtime_error("Expected an array");
+              return value.children;
+            };
             if (!IsSetting(defaults, key))
               throw std::runtime_error("Unknown setting");
-            if (key == "app.language" && j::String(value) != "ja" &&
-                j::String(value) != "en")
+            if (key == "app.language" &&
+                (value.kind != H::ValueKind::String ||
+                 (value.text != "ja" && value.text != "en")))
               throw std::runtime_error("Unknown language");
             if (key == "agent.trustedFolders") {
               std::vector<std::string> folders;
-              for (const auto& raw : j::Array(value))
-                folders.push_back(j::String(raw));
+              for (const auto& entry : entries())
+                folders.push_back(
+                    entry->kind == H::ValueKind::String ? entry->text : "");
               host::SetTrustedFolders(s.db, folders);
               continue;
             }
@@ -1046,52 +1101,64 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                   key == "vm.cpus"        ? std::pair{1u, limits.cpus}
                   : key == "vm.memoryGiB" ? std::pair{2u, limits.memory_gib}
                                           : std::pair{16u, limits.store_gib};
-              const auto n = j::UInt(value, UINT64_MAX);
+              const auto n = UIntSetting(value, UINT64_MAX);
               if (n != 0 && (n < low || n > high))
                 throw std::runtime_error("VM size out of range");
-              value = std::to_string(n);
+              value.text = std::to_string(n);
             }
             if (key == "agent.skillFolders")
-              for (const auto& folder : j::Array(value)) {
-                const auto entry = j::Object(folder);
-                if (j::Text(entry, "path").empty() ||
-                    (j::Get(entry, "enabled") != "true" &&
-                     j::Get(entry, "enabled") != "false"))
+              for (const auto& folder : entries()) {
+                if (folder->kind != H::ValueKind::Object)
+                  throw std::runtime_error("Invalid skill folder");
+                const auto member =
+                    [&](std::string_view name) -> const H::StructuredValueT* {
+                  const auto found = std::ranges::find(
+                      folder->children, name,
+                      [](const auto& child) -> std::string_view {
+                        return child->key;
+                      });
+                  return found == folder->children.end() ? nullptr
+                                                         : found->get();
+                };
+                const auto* path = member("path");
+                const auto* enabled = member("enabled");
+                if (!path || path->kind != H::ValueKind::String ||
+                    path->text.empty() || !enabled ||
+                    (enabled->kind != H::ValueKind::BooleanTrue &&
+                     enabled->kind != H::ValueKind::BooleanFalse))
                   throw std::runtime_error("Invalid skill folder");
               }
             if (key == "agent.webSearch.allowedDomains" ||
                 key == "agent.webSearch.blockedDomains") {
-              std::vector<std::string> domains;
-              for (const auto& raw : j::Array(value)) {
-                auto domain = j::String(raw);
-                std::ranges::transform(domain, domain.begin(), [](char c) {
-                  return static_cast<char>(
-                      std::tolower(static_cast<unsigned char>(c)));
-                });
-                if (domain.empty() ||
+              for (auto& entry : entries()) {
+                auto& domain = entry->text;
+                if (entry->kind != H::ValueKind::String || domain.empty() ||
                     domain.find_first_of(" \t\r\n/:") != domain.npos)
                   throw std::runtime_error("Invalid web search domain");
-                domains.push_back(j::Quote(domain));
+                std::ranges::transform(
+                    domain, domain.begin(), [](unsigned char c) {
+                      return static_cast<char>(std::tolower(c));
+                    });
               }
-              value = j::Encode(domains);
             }
             if ((key == "agent.webSearch" || key == "agent.drawThoughts" ||
                  key == "agent.drawThoughtsAsked" ||
                  key == "agent.animateWork" ||
                  key == "agent.allowUnscopedHelpers") &&
-                value != "true" && value != "false")
+                value.kind != H::ValueKind::BooleanTrue &&
+                value.kind != H::ValueKind::BooleanFalse)
               throw std::runtime_error("Expected a boolean setting");
             if ((key == "agent.provider" || key.starts_with("agent.model") ||
                  key == "agent.effort" || key == "agent.fastModel") &&
-                (value.empty() || value.front() != '"'))
+                value.kind != H::ValueKind::String)
               throw std::runtime_error("Expected a text setting");
 
-            if (key == "agent.provider" && j::String(value) != "anthropic" &&
-                j::String(value) != "openai" && j::String(value) != "chatgpt" &&
-                j::String(value) != "fixture")
+            if (key == "agent.provider" && value.text != "anthropic" &&
+                value.text != "openai" && value.text != "chatgpt" &&
+                value.text != "fixture")
               throw std::runtime_error("Unknown provider");
             if (key == "agent.fixturePort" &&
-                (j::UInt(value) < 1 || j::UInt(value) > 65535))
+                (UIntSetting(value) < 1 || UIntSetting(value) > 65535))
               throw std::runtime_error("Invalid fixture port");
             if (key.find("secret") != key.npos ||
                 key.find("token") != key.npos ||
@@ -1102,10 +1169,8 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                 "INSERT OR REPLACE INTO setting_values VALUES(?,?,?)");
             write.bind(1, key == "agent.skillFolders" ? surface : "")
                 .bind(2, key)
-                .bind_blob(3, flat::encode<H::StructuredValue>(
-                                  *ParseStructuredValue(value)))
+                .bind_blob(3, flat::encode<H::StructuredValue>(value))
                 .run();
-            values[key] = value;
           }
         s.db.exec("UPDATE settings_revision SET revision=revision+1");
         tx.commit();
@@ -1393,7 +1458,8 @@ auto Settings::CachePushSettings()
 auto Settings::AllowUnscopedHelpers() -> bool {
   std::lock_guard lock(state_->mutex);
   const auto values = state_->Values();
-  return j::Bool(j::Get(values, "agent.allowUnscopedHelpers"));
+  return values.at("agent.allowUnscopedHelpers").kind ==
+         H::ValueKind::BooleanTrue;
 }
 
 namespace {
@@ -1427,7 +1493,7 @@ auto Settings::VMResources() -> H::VMResourcesT {
   const auto values = state_->Values();
   auto out = VMDefaultResources();
   const auto pick = [&](const char* key, uint32_t& field) {
-    if (const auto n = j::UInt(j::Get(values, key, "0")))
+    if (const auto n = UIntSetting(values.at(key)))
       field = static_cast<uint32_t>(n);
   };
   pick("vm.cpus", out.cpus);
@@ -1437,7 +1503,7 @@ auto Settings::VMResources() -> H::VMResourcesT {
 }
 auto Settings::Language() -> std::string {
   std::lock_guard lock(state_->mutex);
-  return j::Text(state_->Values(), "app.language", "ja");
+  return TextSetting(state_->Values(), "app.language", "ja");
 }
 
 auto Settings::ModelSelection(const std::string& profile,
@@ -1451,15 +1517,15 @@ auto Settings::ModelSelection(const std::string& profile,
   S::ProviderSelectionT out;
   out.profile = profile;
   out.purpose = purpose;
-  out.provider_id = j::Text(values, "agent.provider", "anthropic");
+  out.provider_id = TextSetting(values, "agent.provider", "anthropic");
   const auto& id = out.provider_id;
-  out.model = j::Text(values, id == "chatgpt"  ? "agent.model.chatgpt"
-                              : id == "openai" ? "agent.model.openai"
-                                               : "agent.model");
+  out.model = TextSetting(values, id == "chatgpt"  ? "agent.model.chatgpt"
+                                  : id == "openai" ? "agent.model.openai"
+                                                   : "agent.model");
   if (id == "fixture")
     out.model = "fixture";
   else if (id == "chatgpt") {
-    const auto override = j::Text(values, "agent.speechModel.chatgpt");
+    const auto override = TextSetting(values, "agent.speechModel.chatgpt");
     if (!override.empty())
       out.model = override;
     else {
@@ -1493,8 +1559,8 @@ auto Settings::ModelSelection(const std::string& profile,
     if (id == "anthropic") out.model = "claude-haiku-5-5";
     if (purpose == "summary") {
       const auto model =
-          j::Text(values, id == "openai" ? "agent.thoughtModel.openai"
-                                         : "agent.thoughtModel");
+          TextSetting(values, id == "openai" ? "agent.thoughtModel.openai"
+                                             : "agent.thoughtModel");
       if (!model.empty()) out.model = model;
     }
   }
@@ -1519,7 +1585,7 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
   if (profile.empty()) profile = "desktop";
   const auto values = s.Values();
   auto id = selection.provider_id;
-  if (id.empty()) id = j::Text(values, "agent.provider", "anthropic");
+  if (id.empty()) id = TextSetting(values, "agent.provider", "anthropic");
   if (id != "anthropic" && id != "openai" && id != "chatgpt" && id != "fixture")
     throw std::runtime_error("Unknown provider");
   agent::ProviderConfig c;
@@ -1531,19 +1597,19 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
                              : agent::ProviderAuth::ApiKey;
   c.base_url = id == "anthropic" ? "https://api.anthropic.com"
                                  : "https://api.openai.com";
-  c.model = j::Text(values, id == "openai"    ? "agent.model.openai"
-                            : id == "chatgpt" ? "agent.model.chatgpt"
-                                              : "agent.model");
+  c.model = TextSetting(values, id == "openai"    ? "agent.model.openai"
+                                : id == "chatgpt" ? "agent.model.chatgpt"
+                                                  : "agent.model");
   if (c.model.empty())
-    c.model = j::Text(Defaults(), id == "openai"    ? "agent.model.openai"
-                                  : id == "chatgpt" ? "agent.model.chatgpt"
-                                                    : "agent.model");
+    c.model = TextSetting(Defaults(), id == "openai"    ? "agent.model.openai"
+                                      : id == "chatgpt" ? "agent.model.chatgpt"
+                                                        : "agent.model");
   c.max_tokens = 32768;
   uint32_t input_limit_tokens = 0;
   if (id == "fixture") {
     c.base_url =
         "http://127.0.0.1:" +
-        std::to_string(j::UInt(j::Get(values, "agent.fixturePort"), 8765));
+        std::to_string(UIntSetting(values.at("agent.fixturePort"), 8765));
     c.model = "fixture";
   }
   auto q = s.db.prepare("SELECT record FROM provider_connections WHERE profile=? AND id=?");
@@ -1557,13 +1623,13 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
   }
   if (!selection.model.empty())
     c.model = selection.model;
-  c.web_search = j::Bool(j::Get(values, "agent.webSearch"));
+  c.web_search = values.at("agent.webSearch").kind == H::ValueKind::BooleanTrue;
   for (const auto& domain :
-       j::Array(j::Get(values, "agent.webSearch.allowedDomains", "[]")))
-    c.search_allowed_domains.push_back(j::String(domain));
+       values.at("agent.webSearch.allowedDomains").children)
+    c.search_allowed_domains.push_back(domain->text);
   for (const auto& domain :
-       j::Array(j::Get(values, "agent.webSearch.blockedDomains", "[]")))
-    c.search_blocked_domains.push_back(j::String(domain));
+       values.at("agent.webSearch.blockedDomains").children)
+    c.search_blocked_domains.push_back(domain->text);
   if (selection.use_choices) {
     const auto* options = agent::SharedCatalog().modelOptions();
     const auto contains = [](const auto* names, const std::string& name) {
@@ -1576,7 +1642,7 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
       for (const auto* candidate : *options->connections())
         if (candidate->name()->string_view() == id) connection = candidate;
     if (connection) {
-      const auto selected = j::Text(values, "agent.effort");
+      const auto selected = TextSetting(values, "agent.effort");
       if (connection->effort())
         for (const auto* group : *connection->effort())
           if (contains(group->models(), c.model) &&
@@ -1587,7 +1653,8 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
           std::ranges::any_of(*connection->fast(), [&](const auto* price) {
             return price->model()->string_view() == c.model;
           });
-      c.fast = fast_offered && j::Text(values, "agent.fastModel") == c.model;
+      c.fast =
+          fast_offered && TextSetting(values, "agent.fastModel") == c.model;
       if (c.effort == "xhigh" || c.effort == "max")
         c.max_tokens =
             std::max<uint32_t>(c.max_tokens, options->largeOutputTokens());
