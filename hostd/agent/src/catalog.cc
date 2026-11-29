@@ -163,6 +163,12 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
     if (top && host::OwnedFields.contains(name) &&
         (name != "op_id" || OwnOperationId(object)))
       continue;
+    const auto owner = object.name()->string_view();
+    const bool needed_for_read =
+        (owner == "Tsugumi.RPC.ArtifactReadRequest" && name == "member") ||
+        (owner == "Tsugumi.RPC.RunValueReadRequest" &&
+         (name == "invocation" || name == "side")) ||
+        (owner == "Tsugumi.RPC.LogRangeRequest" && name == "stream");
     const auto& type = *field->type();
     if (type.base_type() == reflection::UType) {
       std::vector<std::string> values;
@@ -173,6 +179,11 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
     } else {
       auto schema = json::Object(
           TypeSchema(type.base_type(), type.element(), type.index(), depth));
+      if (needed_for_read && schema.contains("enum")) {
+        auto names = json::Array(schema.at("enum"));
+        std::erase(names, json::Quote("unspecified"));
+        schema["enum"] = json::Encode(names);
+      }
       auto docs = Docs(field->documentation());
       if (object.name()->string_view() == "Tsugumi.RPC.LogRangeRequest" &&
           name == "limit_bytes") {
@@ -185,7 +196,7 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
       if (!docs.empty()) schema["description"] = json::Quote(docs);
       properties[name] = json::Encode(schema);
     }
-    if (field->required()) required.push_back(json::Quote(name));
+    if (field->required() || needed_for_read) required.push_back(json::Quote(name));
   }
   if (object.name()->string_view() == "Tsugumi.Data.CardPath")
     properties["segments"] =

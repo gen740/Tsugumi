@@ -59,6 +59,29 @@ TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {
             std::string::npos);
 }
 
+TEST(AgentCatalog, MinimalRecordedReadsSupplyEveryRequiredArgument) {
+  const Catalog catalog;
+  for (const auto& [tool, args] : std::map<std::string, std::string>{
+           {"artifact_read", R"({"artifact_id":"a","member":"file"})"},
+           {"run_value_read", R"({"run_id":"1","card":{"segments":["c"]},"invocation":"1","port":"p","side":"output"})"},
+           {"log_range", R"({"run_id":"1","stream":"journal"})"}}) {
+    SCOPED_TRACE(tool);
+    const auto schema = json::Object(catalog.Find(tool)->spec.input_schema);
+    auto fields = json::Object(args);
+    for (const auto& key : json::Array(schema.at("required")))
+      EXPECT_EQ(fields.erase(json::String(key)), 1u);
+    EXPECT_TRUE(fields.empty());
+    const auto properties = json::Object(schema.at("properties"));
+    for (const auto* key : {"stream", "side"}) {
+      if (!properties.contains(key)) continue;
+      const auto names = json::Get(json::Object(properties.at(key)), "enum");
+      EXPECT_EQ(names, std::string_view(key) == "stream" ?
+          R"(["output","journal","build"])" : R"(["input","output"])");
+    }
+    EXPECT_NO_THROW(catalog.Request(tool, args, 1));
+  }
+}
+
 TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
   const Catalog catalog;
   for (const auto* name : {"version_note", "version_comments"}) {
