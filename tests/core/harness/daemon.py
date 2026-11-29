@@ -32,6 +32,7 @@ FAULTS = {
     "save_during_apply": "partial_apply",
     "invocation_record": "history_invocation",
     "run_acceptance": "run_acceptance",
+    "history_deletion": "after_history_delete",
     "save_exception": "save_throws",
     "transfer_gate": "transfer_gate",
 }

@@ -151,6 +151,7 @@ class History {
     std::string kind;
     std::string digest;
     std::string bytes;
+    bool pending = false;
   };
   static std::optional<ReceiptRow> receipt(sql::Db& db,
                                            const std::string& op_id);
@@ -292,7 +293,8 @@ class History {
 
   // Deletes the finished runs that ended before the cutoff (all when omitted)
   // from .tsugumi/runs.sqlite.
-  std::vector<std::string> delete_runs(std::optional<int64_t> ended_before);
+  static auto delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
+      -> std::vector<std::string>;
 
  private:
   struct ReaderLease {

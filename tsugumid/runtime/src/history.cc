@@ -673,6 +673,9 @@ CREATE TABLE IF NOT EXISTS remote_releases(
   instance TEXT NOT NULL, fingerprint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS last_inputs(
   card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, inputs BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_history_deletions(
+  op_id TEXT PRIMARY KEY, digest TEXT NOT NULL, ids TEXT NOT NULL,
+  artifact_bytes INTEGER NOT NULL, database_bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(
   op_id TEXT PRIMARY KEY, kind TEXT NOT NULL, digest TEXT NOT NULL, result BLOB NOT NULL);
 )SQL");
@@ -1295,9 +1298,13 @@ std::optional<RunSummaryData> History::latest_run(sql::Db& db) {
 std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
                                                     const std::string& op_id) {
   auto st =
-      db.prepare("SELECT kind, digest, result FROM receipts WHERE op_id=?");
+      db.prepare("SELECT kind, digest, result FROM receipts WHERE op_id=?1 "
+                 "UNION ALL SELECT 'history_delete', digest, NULL "
+                 "FROM pending_history_deletions WHERE op_id=?1");
   st.bind(1, op_id);
   if (!st.step()) return std::nullopt;
+  if (st.is_null(2))
+    return ReceiptRow{st.text(0), st.text(1), {}, true};
   auto bytes = st.blob(2);
   if (bytes.empty()) {
     flatbuffers::FlatBufferBuilder builder;
@@ -2211,40 +2218,36 @@ auto History::view_picture(sql::Db& db, const std::string& run_id,
 }
 
 // Delete the finished runs selected by the cutoff, in the primary database.
-std::vector<std::string> History::delete_runs(
-    std::optional<int64_t> ended_before) {
-  std::vector<std::string> ids;
-  write_sync([&](sql::Db& db) {
-    std::vector<std::string> selected_ids;
-    db.exec(
-        "CREATE TEMP TABLE IF NOT EXISTS deleting_runs(run_id TEXT PRIMARY "
-        "KEY); DELETE FROM temp.deleting_runs");
-    const auto states =
-        std::to_string(static_cast<int>(RunState::succeeded)) + "," +
-        std::to_string(static_cast<int>(RunState::failed)) + "," +
-        std::to_string(static_cast<int>(RunState::cancelled));
-    auto select = db.prepare(
-        "INSERT INTO temp.deleting_runs SELECT runs.run_id FROM runs WHERE "
-        "state IN (" +
-        states + ")" + (ended_before ? " AND ended_at < ?1" : "") +
-        " AND runs.run_id NOT IN (SELECT run_id FROM remote_jobs)");
-    if (ended_before) select.bind(1, *ended_before);
-    select.run();
-    auto selected = db.prepare("SELECT run_id FROM temp.deleting_runs");
-    while (selected.step()) selected_ids.push_back(selected.text(0));
-    // Saved inputs intentionally outlive deleted runs; schema objects may still
-    // be needed by them.
-    for (const auto* table :
-         {"runs", "run_cards", "run_batches", "build_environments",
-          "environment_paths", "run_substituters", "run_commits", "invocations",
-          "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
-          "log_truncations", "artifacts", "statuses", "invocation_sequences",
-          "active_environments", "run_definition_paths", "view_pictures"})
-      db.exec(std::string("DELETE FROM ") + table +
-              " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
-    ids = std::move(selected_ids);
-  });
-  return ids;
+auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
+    -> std::vector<std::string> {
+  std::vector<std::string> selected_ids;
+  db.exec(
+      "CREATE TEMP TABLE IF NOT EXISTS deleting_runs(run_id TEXT PRIMARY "
+      "KEY); DELETE FROM temp.deleting_runs");
+  const auto states =
+      std::to_string(static_cast<int>(RunState::succeeded)) + "," +
+      std::to_string(static_cast<int>(RunState::failed)) + "," +
+      std::to_string(static_cast<int>(RunState::cancelled));
+  auto select = db.prepare(
+      "INSERT INTO temp.deleting_runs SELECT runs.run_id FROM runs WHERE "
+      "state IN (" +
+      states + ")" + (ended_before ? " AND ended_at < ?1" : "") +
+      " AND runs.run_id NOT IN (SELECT run_id FROM remote_jobs)");
+  if (ended_before) select.bind(1, *ended_before);
+  select.run();
+  auto selected = db.prepare("SELECT run_id FROM temp.deleting_runs");
+  while (selected.step()) selected_ids.push_back(selected.text(0));
+  // Saved inputs intentionally outlive deleted runs; schema objects may still
+  // be needed by them.
+  for (const auto* table :
+       {"runs", "run_cards", "run_batches", "build_environments",
+        "environment_paths", "run_substituters", "run_commits", "invocations",
+        "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
+        "log_truncations", "artifacts", "statuses", "invocation_sequences",
+        "active_environments", "run_definition_paths", "view_pictures"})
+    db.exec(std::string("DELETE FROM ") + table +
+            " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
+  return selected_ids;
 }
 
 }  // namespace tsugumi

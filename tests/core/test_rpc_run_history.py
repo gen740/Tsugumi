@@ -158,6 +158,24 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
     assert failure.value.kind == "not_found"
 
 
+def test_retry_all_run_deletion_after_restart_keeps_later_runs(core_factory, project, tmp_path):
+    daemon = core_factory(mocked_builds=True, mocked_worker=True, fault="history_deletion")
+    client = daemon.connect()
+    prepare_history(client, project, tmp_path)
+    first, _ = successful_run(client)
+    operation = new_id()
+    with pytest.raises((ConnectionError, TimeoutError)):
+        client.call("RunHistoryDeleteRequest", opId=operation)
+    daemon.restart()
+    client = daemon.connect()
+    later, _ = successful_run(client)
+    result = client.call("RunHistoryDeleteRequest", opId=operation)
+    assert result.deletedRuns == 1 and result.freedBytes > 0
+    assert listed(client) == [later]
+    assert not (project / ".tsugumi/artifacts" / first).exists()
+    assert client.call("RunHistoryDeleteRequest", opId=operation).freedBytes == result.freedBytes
+
+
 def test_immediate_reruns_after_finished_keep_accepting(core_factory, project, tmp_path):
     """A new run can be accepted immediately after each finished notification."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()

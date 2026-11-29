@@ -285,7 +285,11 @@ TEST(RunHistory, RetriedDeletionReturnsEachRunOnce) {
         &commits);
   });
 
-  EXPECT_EQ(history.delete_runs(std::nullopt), (std::vector<std::string>{"1"}));
+  {
+    std::vector<std::string> deleted;
+    history.write_sync([&](sql::Db& db) { deleted = History::delete_runs(db, std::nullopt); });
+    EXPECT_EQ(deleted, (std::vector<std::string>{"1"}));
+  }
   EXPECT_EQ(commits, 3);
   history.read([](sql::Db& db) { EXPECT_FALSE(History::run(db, "1")); });
 }
@@ -312,11 +316,17 @@ TEST(RunHistory, DeletionTakesOnlyFinishedRunsBeforeTheCutoff) {
     for (const auto& run : {old, recent, running})
       History::insert_run(db, run, crypto::uuid4());
   });
-  EXPECT_EQ(history.delete_runs(20),
-            std::vector<std::string>{*old.status.run_id});
+  {
+    std::vector<std::string> deleted;
+    history.write_sync([&](sql::Db& db) { deleted = History::delete_runs(db, 20); });
+    EXPECT_EQ(deleted, std::vector<std::string>{*old.status.run_id});
+  }
   // The UI's all-runs request still deletes only finished runs.
-  EXPECT_EQ(history.delete_runs(std::nullopt),
-            std::vector<std::string>{*recent.status.run_id});
+  {
+    std::vector<std::string> deleted;
+    history.write_sync([&](sql::Db& db) { deleted = History::delete_runs(db, std::nullopt); });
+    EXPECT_EQ(deleted, std::vector<std::string>{*recent.status.run_id});
+  }
   history.read([&](sql::Db& db) {
     EXPECT_TRUE(History::run(db, *running.status.run_id));
   });

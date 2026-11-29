@@ -37,7 +37,7 @@ FORMATS = {
         2: "8b1f18bf86da9012eb7a3b741b89e07e0052f70eaea5b10b0dd13af81299cae3",
     },
     "document.sqlite": {1: "30a8e2ec2db7a1145734129946c14e39d3dc2e65be98eaf8d9a803ad13ba0b8e"},
-    "runs.sqlite": {25: "fb9b952208c5dbfa1febb0a3eca9c52226bd3a0c79baea747aa36380488719ec"},
+    "runs.sqlite": {25: "ac097fa168781a41edb25347f462cf19a47859385981251731d9779b0b436643"},
 }
 
 # The initializers use adjacent C++ string literals and raw SQL strings. The

@@ -1665,7 +1665,13 @@ bool Service::replay_or_join(RequestIn& req, const std::string& op_id,
   if (!rc) {
     auto row = history_->read(
         [&](sql::Db& db) { return History::receipt(db, op_id); });
-    if (row) rc = Receipt{op_id, row->kind, row->digest, row->bytes};
+    if (row && row->pending) {
+      if (row->kind != kind || row->digest != digest)
+        throw Failed(FailureKind::operation_conflict,
+                     "op_id is pending for a different request");
+    } else if (row) {
+      rc = Receipt{op_id, row->kind, row->digest, row->bytes};
+    }
   }
   if (rc) {
     if (rc->kind != kind || rc->digest != digest)
@@ -2768,14 +2774,40 @@ void Service::history_delete(RequestIn& req) {
         if (stdfs::is_regular_file(f, ec)) n += stdfs::file_size(f, ec);
       return n;
     };
-    uint64_t before = sizes();
+    uint64_t before = 0;
     uint64_t files = 0;
-    auto ids = history_->delete_runs(r->ended_before());
-    for (const auto& id : ids) {
-      if (!crypto::is_run_id(id))
-        continue;  // a run id from a copy names no folder of ours
-      files += remove_run_artifacts(id);
-    }
+    std::vector<std::string> ids;
+    history_->write_sync([&](sql::Db& db) {
+      auto pending = db.prepare("SELECT ids, artifact_bytes, database_bytes "
+                                "FROM pending_history_deletions WHERE op_id=?");
+      pending.bind(1, op_id);
+      if (pending.step()) {
+        ids.clear();
+        for (const auto& id : json::Array(pending.text(0)))
+          ids.push_back(json::String(id));
+        files = pending.u64(1);
+        before = pending.u64(2);
+        return;
+      }
+      before = sizes();
+      files = 0;
+      ids = History::delete_runs(db, r->ended_before());
+      std::vector<std::string> encoded;
+      const auto root = store_->state_dir() / "artifacts";
+      if (stdfs::is_symlink(root))
+        throw std::runtime_error("artifact storage is a symbolic link");
+      for (const auto& id : ids) {
+        encoded.push_back(json::Quote(id));
+        if (crypto::is_run_id(id) && !stdfs::is_symlink(root / id))
+          files += fs::directory_size(root / id);
+      }
+      db.prepare("INSERT INTO pending_history_deletions VALUES(?,?,?,?,?)")
+          .bind(1, op_id).bind(2, digest).bind(3, json::Encode(encoded))
+          .bind(4, files).bind(5, before).run();
+    });
+    if (opts_.fault == "after_history_delete") ::_exit(97);
+    for (const auto& id : ids)
+      if (crypto::is_run_id(id)) remove_run_artifacts(id);
     uint64_t after = sizes();
     FBB b;
     auto dr = R::CreateRunHistoryDeleteResult(
@@ -2784,12 +2816,14 @@ void Service::history_delete(RequestIn& req) {
         b, op_id, R::ReceiptValue::RunHistoryDeleteResult, dr.Union());
     history_->write_sync([&](sql::Db& db) {
       History::put_receipt(db, op_id, "history_delete", digest, receipt);
+      db.prepare("DELETE FROM pending_history_deletions WHERE op_id=?")
+          .bind(1, op_id).run();
     });
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
     log::info("history: deleted " + std::to_string(ids.size()) + " runs");
   } catch (const Failed& f) {
-    store_failure_receipt(op_id, "history_delete", digest, f.failure);
+    finish_op(op_id, failure_receipt(op_id, f.failure));
     throw;
   } catch (const std::exception& e) {
     auto f = FailureData::make(
@@ -2875,6 +2909,7 @@ void Service::operation_get(RequestIn& req) {
     throw Failed(FailureKind::invalid_request, "invalid op_id");
   std::optional<std::string> bytes;
   bool shell_receipt = false;
+  bool pending = false;
   if (auto rc = store_->receipt(op_id)) {
     if (r->save_intent() &&
         (rc->kind != "save" ||
@@ -2887,13 +2922,14 @@ void Service::operation_get(RequestIn& req) {
   if (!bytes) {
     auto row = history_->read(
         [&](sql::Db& db) { return History::receipt(db, op_id); });
-    if (row) {
+    if (row && row->pending) {
+      pending = true;
+    } else if (row) {
       bytes = row->bytes;
       shell_receipt = row->kind == "shell";
     }
   }
-  bool pending = false;
-  if (!bytes || shell_receipt) {
+  if ((!bytes && !pending) || shell_receipt) {
     std::lock_guard<std::mutex> l(ops_mu_);
     pending = pending_ops_.count(op_id) > 0;
   }
