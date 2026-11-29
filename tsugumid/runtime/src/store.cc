@@ -546,7 +546,7 @@ std::string Store::read_source(const Document& doc,
   if (!data || crypto::sha256_hex(*data) != it->second.hash)
     throw Failed(FailureKind::external_change,
                  rel + " differs from the confirmed document", {{"path", rel}});
-  return *data;
+  return std::move(*data);
 }
 
 Store::Staged Store::stage(const std::vector<ChangeIn>& changes,

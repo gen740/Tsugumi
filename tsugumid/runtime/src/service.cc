@@ -3029,24 +3029,36 @@ void Service::file_list(RequestIn& req) {
 
 namespace {
 
-// Returns the confirmed bytes of a document or source file, or nullopt.
-std::optional<std::string> confirmed_bytes(const Document& doc,
-                                           const Store& store,
-                                           const std::string& p) {
-  if (p == "tsugumi.json") return doc.project_json;
-  if (p == "layout.bin")
-    return doc.layout.empty() ? std::nullopt
-                              : std::optional<std::string>(doc.layout);
-  if (Document::is_document_file(p)) {
-    auto id = p.substr(12, p.find('/', 12) - 12);
-    auto it = doc.definitions.find(id);
+struct ConfirmedFile {
+  std::string bytes;
+  std::string hash;
+};
+
+auto confirmed_file(const Document& doc, const Store& store, const std::string& p)
+    -> std::optional<ConfirmedFile> {
+  const std::string* text = nullptr;
+  if (p == "tsugumi.json") {
+    text = &doc.project_json;
+  } else if (p == "layout.bin") {
+    if (doc.layout.empty()) return std::nullopt;
+    text = &doc.layout;
+  } else if (Document::is_document_file(p)) {
+    const auto id = p.substr(12, p.find('/', 12) - 12);
+    const auto it = doc.definitions.find(id);
     if (it == doc.definitions.end()) return std::nullopt;
-    if (p.ends_with("_card.json")) return it->second.card_json;
-    if (p.ends_with("/README.md")) return it->second.readme;
-    return it->second.comments_json;
+    if (p.ends_with("_card.json")) {
+      text = &it->second.card_json;
+    } else {
+      const auto& file = p.ends_with("/README.md") ? it->second.readme : it->second.comments_json;
+      if (!file) return std::nullopt;
+      text = &*file;
+    }
+  } else {
+    const auto it = doc.sources.find(p);
+    if (it == doc.sources.end()) return std::nullopt;
+    return ConfirmedFile{store.read_source(doc, p), it->second.hash};
   }
-  if (!doc.sources.count(p)) return std::nullopt;
-  return store.read_source(doc, p);
+  return ConfirmedFile{*text, crypto::sha256_hex(*text)};
 }
 
 }  // namespace
@@ -3071,9 +3083,9 @@ void Service::file_stat(RequestIn& req) {
   if (is_dir) {
     info = wire::source_info(b, path, D::SourceKind::directory, true,
                              std::nullopt, std::nullopt);
-  } else if (auto bytes = confirmed_bytes(*doc, *store_, path)) {
+  } else if (auto file = confirmed_file(*doc, *store_, path)) {
     info = wire::source_info(b, path, D::SourceKind::file, true,
-                             crypto::sha256_hex(*bytes), bytes->size());
+                             file->hash, file->bytes.size());
   } else {
     info = wire::source_info(b, path, D::SourceKind::file, false, std::nullopt,
                              std::nullopt);
@@ -3089,11 +3101,11 @@ void Service::file_read(RequestIn& req) {
   std::string path = r->path()->str();
   check_path_arg(path, false);
   uint32_t limit = chunk_limit(r->limit_bytes(), 262144, 1, 1u << 20);
-  std::optional<std::string> bytes = confirmed_bytes(*doc, *store_, path);
-  if (!bytes)
+  auto file = confirmed_file(*doc, *store_, path);
+  if (!file)
     throw Failed(FailureKind::not_found, path + " does not exist",
                  {{"path", path}});
-  std::string hash = crypto::sha256_hex(*bytes);
+  const auto& hash = file->hash;
   if (r->if_hash() && r->if_hash()->str() != hash)
     throw Failed(FailureKind::hash_conflict, path + " does not match if_hash",
                  {{"path", path},
@@ -3101,8 +3113,8 @@ void Service::file_read(RequestIn& req) {
                   {"actual_hash", hash}});
   uint64_t offset = r->offset().value_or(0);
   reply(req, wire::file_page(req.request_id, path.substr(path.rfind('/') + 1),
-                             wire::page_of(*bytes, offset, limit), offset,
-                             bytes->size(), hash));
+                             wire::page_of(file->bytes, offset, limit), offset,
+                             file->bytes.size(), hash));
 }
 
 void Service::nix_path_lock_source(RequestIn& req) {
