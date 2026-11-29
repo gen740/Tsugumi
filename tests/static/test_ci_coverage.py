@@ -59,6 +59,13 @@ def test_each_core_python_test_has_a_ci_runner_when_its_file_changes(commands):
     assert not missing, f"No CI runner selects: {missing}"
 
 
+def test_darwin_host_exercises_artifact_access(commands):
+    path = Path("tests/core/integration/test_artifact_access.py")
+    assert "host" in checks([path.as_posix()])["aarch64-darwin"]
+    assert any(selects_python(command, path, "test_invocation_can_open_a_sealed_artifact_by_uuid")
+               for command in commands["aarch64-darwin", "host"])
+
+
 def test_every_core_gtest_target_has_an_unfiltered_ci_run(commands):
     core = ROOT / "tests/core"
     manifests = [core / "CMakeLists.txt", *(core / "cmake").rglob("*.cmake")]

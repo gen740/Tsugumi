@@ -110,7 +110,7 @@ case "$suite" in
     if [[ "$system" == aarch64-darwin ]]; then
       run python3 -m pytest -q tests/core/integration/test_host_isolation.py tests/core/integration/test_host_sandbox.py \
         tests/core/integration/test_nix_build_log.py tests/core/integration/test_definition_evaluation.py \
-        tests/core/integration/test_cache_server.py
+        tests/core/integration/test_cache_server.py tests/core/integration/test_artifact_access.py
     else
       host_args=(--ignore=tests/core/integration/test_host_sandbox.py)
       if ! $full; then host_args+=(--ignore=tests/core/integration/test_definition_evaluation.py); fi
