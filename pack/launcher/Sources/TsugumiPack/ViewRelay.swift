@@ -34,7 +34,7 @@ import TsugumiViewPresentation
     process = child
     stream = outbound.fileHandleForWriting
     task = Task {
-      for await line in Self.frames(inbound.fileHandleForReading) { apply(line) }
+      for await line in adapterFrames(inbound.fileHandleForReading) { apply(line) }
       disconnect()
     }
     _ = try await call("SessionHelloRequest", ["client": "MacOS"])
@@ -156,33 +156,6 @@ import TsugumiViewPresentation
         }
       }
     default: break
-    }
-  }
-
-  private nonisolated static func frames(_ handle: FileHandle) -> AsyncStream<Data> {
-    AsyncStream { output in
-      let read = Task.detached {
-        defer { output.finish() }
-        var pending = Data()
-        var chunk = Data(count: 65536)
-        while !Task.isCancelled {
-          // FileHandle fills its requested byte count on a live pipe. Each
-          // RPC reply must be read even when it is shorter than a chunk.
-          let count = chunk.withUnsafeMutableBytes {
-            Darwin.read(handle.fileDescriptor, $0.baseAddress, $0.count)
-          }
-          if count < 0, errno == EINTR { continue }
-          guard count > 0 else { return }
-          pending.append(chunk.prefix(count))
-          guard pending.count <= 32 << 20 else { return }
-          while let newline = pending.firstIndex(of: 10) {
-            let frame = Data(pending.prefix(upTo: newline))
-            pending.removeSubrange(...newline)
-            output.yield(frame)
-          }
-        }
-      }
-      output.onTermination = { _ in read.cancel() }
     }
   }
 

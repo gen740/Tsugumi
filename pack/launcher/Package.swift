@@ -10,5 +10,6 @@ let package = Package(
     .executableTarget(
       name: "TsugumiPack", dependencies: [.product(name: "TsugumiViewPresentation", package: "ViewPresentation")],
       path: "Sources/TsugumiPack",
-      swiftSettings: [.swiftLanguageMode(.v5), .treatAllWarnings(as: .error)])
+      swiftSettings: [.swiftLanguageMode(.v5), .treatAllWarnings(as: .error)]),
+    .testTarget(name: "TsugumiPackTests", dependencies: ["TsugumiPack"])
   ])
