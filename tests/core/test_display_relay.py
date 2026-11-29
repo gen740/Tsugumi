@@ -273,7 +273,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         effects->send(host, &again, (const uint8_t *)"ready", 5))
         return 1;
     tsugumi_view_event go;
-    if (effects->recv(host, &go, 15000) || go.kind != 0 || effects->view_close(host, &first))
+    if (effects->recv(host, &go, 15000) || go.kind != 0 ||
+        effects->send(host, &first, (const uint8_t *)"last", 4) || effects->view_close(host, &first))
         return 2;
     unsigned closed = 0;
     for (int i = 0; i < 2; ++i) {
@@ -300,6 +301,10 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     assert (first.mode, first.flags, first.width, first.height) == (1, 1, 800, 600)
     assert bytes(display(ui, session).bytes) == b"ready"
     send(ui, session, payload=b"close")
+    final = ui.wait_notification(lambda n: n.valueType in {
+        NotificationPayload.DisplayUpdated, NotificationPayload.ViewClosed}, timeout=15)
+    assert final.valueType == NotificationPayload.DisplayUpdated
+    assert bytes(final.value.display.bytes) == b"last"
     ui.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
                          and text(note.value.session) == session, timeout=15)
     reopened = open_view(ui)

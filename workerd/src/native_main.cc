@@ -228,11 +228,28 @@ auto open_view(void* context, const char* view, uint32_t mode, uint32_t flags,
   }
 }
 
+// Put earlier sends on the data channel before closing a view or returning a result.
+auto flush_display(Host& host, uint64_t call, const ViewUuid* session = nullptr) -> void {
+  std::unique_lock lock(host.view_mutex);
+  std::vector<std::pair<const ViewQueue*, uint64_t>> pending;
+  for (const auto& [name, queue] : host.views)
+    if ((!session || name == *session) && queue.forwarded_messages < queue.queued_messages)
+      pending.emplace_back(&queue, queue.queued_messages);
+  host.view_ready.wait(lock, [&] {
+    return interrupted(host, call) ||
+           std::ranges::all_of(pending, [](const auto& entry) {
+             return entry.first->forwarded_messages >= entry.second;
+           });
+  });
+}
+
 auto close_view(void* context, const tsugumi_view_session* session) -> int {
   if (!session) return -1;
   const auto id = abi_uuid(session->bytes);
   if (id == ViewUuid{}) return -1;
-  const auto reply = request_view(*static_cast<Host*>(context),
+  auto& host = *static_cast<Host*>(context);
+  flush_display(host, host.call_id.load(), &id);
+  const auto reply = request_view(host,
                                   {.request_id = 0,
                                    .kind = ViewControlKind::close,
                                    .view = {},
@@ -385,22 +402,6 @@ auto display_loop(Host& host) -> void {
     }
     if (!sent) return;
   }
-}
-
-// The result can retire a non-resident worker. Put all messages already
-// submitted by this call onto the data channel before it returns its result.
-auto flush_display(Host& host, uint64_t call) -> void {
-  std::unique_lock lock(host.view_mutex);
-  std::vector<std::pair<const ViewQueue*, uint64_t>> pending;
-  for (const auto& [name, queue] : host.views)
-    if (queue.forwarded_messages < queue.queued_messages)
-      pending.emplace_back(&queue, queue.queued_messages);
-  host.view_ready.wait(lock, [&] {
-    return interrupted(host, call) ||
-           std::ranges::all_of(pending, [](const auto& entry) {
-             return entry.first->forwarded_messages >= entry.second;
-           });
-  });
 }
 
 auto cancelled(void* context) -> int {
