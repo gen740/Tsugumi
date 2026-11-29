@@ -52,7 +52,6 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
              {"eof", "true"}})}});
   };
   agent::RuntimeHooks hooks;
-  hooks.authorize_context = [](const auto&) {};
   hooks.checkpoint = [](const auto&) {};
   hooks.execute_tool = [&](const agent::ToolCall& call, std::stop_token) {
     return agent::ToolResult{

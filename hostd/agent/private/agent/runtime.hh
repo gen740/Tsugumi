@@ -49,7 +49,7 @@ struct RuntimeHooks {
   // Called before a model request, including retries and compaction, when
   // set. Throws when content may no longer be sent (a Skill whose project
   // trust was revoked).
-  std::function<void(const std::vector<Message>&)> authorize_context;
+  std::function<void()> check_project_trust;
   // Persist complete messages before executing any tool, and after each
   // result. This callback must throw on a failed commit.
   std::function<void(const std::vector<Message>&)> checkpoint;

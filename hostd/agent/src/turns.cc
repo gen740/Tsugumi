@@ -288,22 +288,15 @@ auto Turns::SkillContent(const std::string& id,
 auto Turns::AutomaticSkills(const std::string& id, std::stop_token stop,
                             RuntimeHooks& hooks) -> std::string {
   std::string trusted_project;
-  auto automatic = SkillContent(id, {}, true, stop, &trusted_project);
-  auto text = automatic.text;
-  hooks.authorize_context =
-      [this, authorize = std::move(hooks.authorize_context),
-       automatic = std::move(automatic), trusted_project](const auto& context) {
-        if (!trusted_project.empty()) {
-          std::lock_guard lock(mutex);
-          if (!host::ProjectTrusted(db, trusted_project))
-            throw Failure("permission_denied",
-                          "Project Skill trust was revoked; start a new turn");
-        }
-        auto with_skills = context;
-        with_skills.push_back(
-            {"user", {automatic}, {}, {}, ProviderAPI::AnthropicMessages});
-        if (authorize) authorize(with_skills);
-      };
+  auto text = SkillContent(id, {}, true, stop, &trusted_project).text;
+  if (!trusted_project.empty()) {
+    hooks.check_project_trust = [this, project = std::move(trusted_project)] {
+      std::lock_guard lock(mutex);
+      if (!host::ProjectTrusted(db, project))
+        throw Failure("permission_denied",
+                      "Project Skill trust was revoked; start a new turn");
+    };
+  }
   return text;
 }
 

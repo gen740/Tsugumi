@@ -37,7 +37,6 @@ class ToolArguments : public testing::Test {
     config.auth = agent::ProviderAuth::None;
     config.model = "fixture";
     config.context_limit_tokens = 200000;
-    hooks.authorize_context = [](const auto&) {};
     hooks.checkpoint = [](const auto&) {};
   }
 };

@@ -118,11 +118,6 @@ auto Save(const RuntimeHooks& hooks, const std::vector<Message>& messages)
   hooks.checkpoint(messages);
 }
 
-auto Authorize(const RuntimeHooks& hooks, const std::vector<Message>& messages)
-    -> void {
-  if (hooks.authorize_context) hooks.authorize_context(messages);
-}
-
 auto Sleep(std::chrono::milliseconds duration, std::stop_token stop) -> void {
   std::mutex mutex;
   std::condition_variable_any wake;
@@ -298,7 +293,7 @@ auto ModelTurn(const ProviderConfig& config, std::string_view system,
   for (uint32_t attempt = 0;; ++attempt) {
     CheckCancelled(stop);
     // Recheck on every retry: a user's revocation can happen during backoff.
-    Authorize(hooks, messages);
+    if (hooks.check_project_trust) hooks.check_project_trust();
     bool streamed = false;
     try {
       auto reply = StreamReply(
@@ -390,7 +385,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
   try {
     ValidateHooks(hooks);
     CheckCancelled(stop);
-    Authorize(hooks, messages);
+    if (hooks.check_project_trust) hooks.check_project_trust();
     Reconcile(messages, hooks, stop);
     std::set<std::string> available;
     for (const auto& tool : tools) {
@@ -526,7 +521,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
       bool invalid = false;
       for (const auto& call : calls) {
         CheckCancelled(stop);
-        Authorize(hooks, messages);
+        if (hooks.check_project_trust) hooks.check_project_trust();
         Emit(hooks, {"toolStarted", call.arguments, call.id, call.name, true,
                      step, result.usage});
         ToolResult output;
@@ -605,7 +600,7 @@ auto Runtime::Compact(const ProviderConfig& config, std::string_view system,
     -> void {
   ValidateHooks(hooks);
   CheckCancelled(stop);
-  Authorize(hooks, messages);
+  if (hooks.check_project_trust) hooks.check_project_trust();
   if (messages.empty()) return;
   ContextUsage local;
   if (!context) context = &local;

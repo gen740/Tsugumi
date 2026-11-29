@@ -70,7 +70,6 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
   hooks.event = [&](const auto& event) {
     if (event.kind == "compacting") compacting.store(true);
   };
-  hooks.authorize_context = [](const auto&) {};
   hooks.checkpoint = [&](const auto& saved) {
     store.SaveMessages("measure", saved);
   };
