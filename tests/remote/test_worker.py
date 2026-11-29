@@ -621,6 +621,7 @@ class RelayHost:
         self.files = {"nix-cache-info": b"StoreDir: /nix/store\n"}
         self.uploaded = []
         self.ready = threading.Event()
+        self.first_upload = threading.Event()
         self.card_ran_first = None
         self.thread = None
 
@@ -679,7 +680,8 @@ class RelayHost:
                 self.card_ran_first = logs.exists() and any(
                     stream_kind == LogStream.output and self.marker in text
                     for stream_kind, text in R.read_logs(logs.read_bytes()))
-            self.ready.wait(120)
+                self.first_upload.set()
+            assert self.ready.wait(120), "cache upload was never released"
             self.send(secure, 100)
             data = R.exact(stream, file.size)
             self.files[name] = data
@@ -724,18 +726,11 @@ def test_outputs_are_pushed_after_the_card_and_only_what_no_pull_cache_serves(wo
     try:
         relay.submit(spec)
         # The first upload waits: the job reports it with its progress.
-        pushing = wait_status(worker, job, lambda s: s.state != R.JobState.Running or (
-            s.activity == R.JobActivity.Pushing and "/" in R.string(s.activityDetail or b"")))
-        if pushing.state != R.JobState.Running:
-            result = worker.journal(job).parent / "work/result"
-            raise AssertionError((vars(R.ResultEnvironmentT.InitFromPackedBuf(
-                (result / "environment").read_bytes())), list(R.read_logs((result / "logs").read_bytes())),
-                relay.files.keys(), (result / "worker.fb").read_bytes()))
+        pushing = wait_status(worker, job, lambda s: s.state == R.JobState.Running
+                              and s.activity == R.JobActivity.Pushing
+                              and "/" in R.string(s.activityDetail or b""))
         assert " · " in R.string(pushing.activityDetail), vars(pushing)
-        # The first upload is waiting: by then the Card had already run.
-        deadline = time.monotonic() + 60
-        while relay.card_ran_first is None and time.monotonic() < deadline:
-            time.sleep(0.05)
+        assert relay.first_upload.wait(60), "worker reported pushing but sent no upload"
         assert relay.card_ran_first is True
         relay.ready.set()
         logs, environment = realised(worker, job)
