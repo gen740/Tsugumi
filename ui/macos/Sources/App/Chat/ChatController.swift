@@ -188,6 +188,7 @@ final class ChatController {
   @ObservationIgnored private var agent: Agent?
   /// Reads a snapshot and attaches to work that is already running.
   @ObservationIgnored private(set) var opening: Task<Void, Never>?
+  @ObservationIgnored private var hostObservation: Task<UUID, Never>?
   @ObservationIgnored private var stopping: Task<Void, Never>?
   /// The last load of the conversation list or of a conversation failed; a
   /// new host connection (a restarted or recovered host) loads it again.
@@ -246,15 +247,18 @@ final class ChatController {
       reloadSkills()
       // A turn the host starts (a run the Agent started has ended) is observed
       // like one this window started.
-      Task { [weak self] in
-        _ = await CoreHostClient.shared.observeHost { [weak self] event in
+      hostObservation = Task { [weak self] in
+        await CoreHostClient.shared.observeHost { [weak self] event in
           if event["type"] as? String == "Connected" {
-            Task { @MainActor [weak self] in self?.hostConnected() }
+            Task { @MainActor [weak self] in
+              if self?.hostObservation != nil { self?.hostConnected() }
+            }
             return
           }
           guard event["type"] as? String == "ConversationChanged", let id = event["conversation"] as? String else { return }
           Task { @MainActor [weak self] in
-            if id.hasPrefix("external-") { self?.showExternalDecisions() } else { self?.observeHostTurn(id) }
+            guard let self, hostObservation != nil else { return }
+            if id.hasPrefix("external-") { showExternalDecisions() } else { observeHostTurn(id) }
           }
         }
       }
@@ -663,7 +667,10 @@ final class ChatController {
     answer += 1
     let remote = agent
     agent = nil
+    let observer = hostObservation
+    hostObservation = nil
     return Task {
+      if let observer { await CoreHostClient.shared.removeHostObserver(observer.value) }
       await GuideController.shared.detach(from: session)
       await remote?.detach()
       // Both observers are cancelled before releasing a pending UI answer.

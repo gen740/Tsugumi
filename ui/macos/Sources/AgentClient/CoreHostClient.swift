@@ -144,7 +144,7 @@ public actor CoreHostClient {
     return stream
   }
 
-  func removeHostObserver(_ observer: UUID) {
+  public func removeHostObserver(_ observer: UUID) {
     hostObservers.removeValue(forKey: observer)
   }
 
