@@ -1073,7 +1073,8 @@ TEST(ProjectOperationTransform, FirstNotesAndGroupsUseIndependentEntityEdits) {
     step->field = field;
     edit.selector.push_back(std::move(step));
     auto match = std::make_unique<H::ProjectSelectorT>();
-    match->match = ParseMatch(json::Encode(json::Members{{"id", json::Quote(id)}}));
+    match->match =
+        ParseMatch(json::Encode(json::Members{{"id", json::Quote(id)}}));
     edit.selector.push_back(std::move(match));
     edit.old_value = std::make_unique<H::ProjectValueT>();
     edit.new_value = std::make_unique<H::ProjectValueT>();

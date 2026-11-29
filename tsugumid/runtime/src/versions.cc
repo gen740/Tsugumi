@@ -904,8 +904,7 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
       if (!entry_exists(target) && entry_exists(working))
         durable_rename(working, target);
       durable_rename(original, working);
-    } else if (!move->original &&
-               move->target && !entry_exists(target) &&
+    } else if (!move->original && move->target && !entry_exists(target) &&
                entry_exists(working)) {
       durable_rename(working, target);
     }
@@ -1147,7 +1146,8 @@ auto Versions::checkout(
       ::_exit(97);
   };
   try {
-    fs::write_atomic(journal, flat::encode<Tsugumi::Version::CheckoutJournal>(intent), 0600);
+    fs::write_atomic(
+        journal, flat::encode<Tsugumi::Version::CheckoutJournal>(intent), 0600);
     for (const auto& move : intent.moves) {
       if (move->original) {
         durable_rename(root_ / move->path, backup / move->path);

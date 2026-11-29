@@ -280,8 +280,9 @@ auto LayoutHandle(const R::Request& req, uint64_t id) -> std::string {
   if (const auto* v = req.value_as_LayoutCompleteRequest()) {
     std::map<std::string, std::string> definitions;
     for (const auto* definition : *v->definitions())
-      definitions.emplace("definitions/" + definition->id()->str() + "/_card.json",
-                          definition->document()->str());
+      definitions.emplace(
+          "definitions/" + definition->id()->str() + "/_card.json",
+          definition->document()->str());
     R::LayoutValidatedT result;
     result.json = CompleteLayout(
         v->project_json()->str(), v->layout()->str(),

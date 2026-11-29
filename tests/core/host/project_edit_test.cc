@@ -309,7 +309,7 @@ auto WirePort(const std::string& from, const std::string& to,
   };
   auto match = std::make_unique<H::ProjectSelectorT>();
   match->match = ParseMatch(json::Encode(
-      json::Members{{"from", end(from, from_port)}, {"to", end(to, to_port)}});
+      json::Members{{"from", end(from, from_port)}, {"to", end(to, to_port)}}));
   edit.selector.push_back(std::move(match));
   for (const auto& key : {side, std::string("port")}) {
     auto step = std::make_unique<H::ProjectSelectorT>();

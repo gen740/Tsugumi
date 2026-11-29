@@ -476,8 +476,8 @@ TEST(HostCardPlacement, DisplayRpcCompletesMissingPositions) {
   flatbuffers::FlatBufferBuilder builder;
   const auto input = H::CreateLayoutCompleteRequest(
       builder, builder.CreateString(project), builder.CreateString("{}"),
-      builder.CreateString(
-          json::Encode(json::Members{{"wide", json::Quote(definition)}})));
+      builder.CreateVector(std::vector{H::CreateLayoutDefinitionDirect(
+          builder, "wide", definition.c_str())}));
   builder.Finish(H::CreateRequest(
       builder, H::RequestPayload::LayoutCompleteRequest, input.Union()));
   const auto result = LayoutHandle(

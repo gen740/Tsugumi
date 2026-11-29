@@ -101,11 +101,21 @@ auto ReadMatch(const std::string& text, const Span& span)
   auto node = std::make_unique<H::MatchValueT>();
   node->key = span.key;
   switch (span.kind) {
-    case '{': node->kind = H::MatchKind::Object; break;
-    case '[': node->kind = H::MatchKind::Array; break;
-    case 'n': node->kind = H::MatchKind::Null; break;
-    case 't': node->kind = H::MatchKind::BooleanTrue; break;
-    case 'f': node->kind = H::MatchKind::BooleanFalse; break;
+    case '{':
+      node->kind = H::MatchKind::Object;
+      break;
+    case '[':
+      node->kind = H::MatchKind::Array;
+      break;
+    case 'n':
+      node->kind = H::MatchKind::Null;
+      break;
+    case 't':
+      node->kind = H::MatchKind::BooleanTrue;
+      break;
+    case 'f':
+      node->kind = H::MatchKind::BooleanFalse;
+      break;
     case '"':
       node->kind = H::MatchKind::String;
       node->text = json::String(text.substr(span.start, span.end - span.start));
@@ -131,16 +141,22 @@ auto MatchMembers(const H::MatchValueT& node) -> json::Members {
 }
 auto MatchText(const H::MatchValueT& node) -> std::string {
   switch (node.kind) {
-    case H::MatchKind::Object: return json::Encode(MatchMembers(node));
+    case H::MatchKind::Object:
+      return json::Encode(MatchMembers(node));
     case H::MatchKind::Array: {
       std::vector<std::string> values;
-      for (const auto& child : node.children) values.push_back(MatchText(*child));
+      for (const auto& child : node.children)
+        values.push_back(MatchText(*child));
       return json::Encode(values);
     }
-    case H::MatchKind::Null: return "null";
-    case H::MatchKind::BooleanTrue: return "true";
-    case H::MatchKind::BooleanFalse: return "false";
-    case H::MatchKind::String: return json::Quote(node.text);
+    case H::MatchKind::Null:
+      return "null";
+    case H::MatchKind::BooleanTrue:
+      return "true";
+    case H::MatchKind::BooleanFalse:
+      return "false";
+    case H::MatchKind::String:
+      return json::Quote(node.text);
     case H::MatchKind::Number:
       if (node.text.find_first_of("-0123456789") != 0)
         throw Failure("invalid_request", "invalid selector number");
@@ -175,9 +191,8 @@ auto MentionedInputs(const std::string& document,
     if (!step) return {};
     const Span* next = nullptr;
     for (const auto& child : target->children)
-      if (!step->match
-              ? child.key == step->field
-              : Matches(document, child, MatchMembers(*step->match))) {
+      if (!step->match ? child.key == step->field
+                       : Matches(document, child, MatchMembers(*step->match))) {
         next = &child;
         break;
       }
@@ -260,8 +275,8 @@ auto EditProjectField(const std::string& document,
   ValidJson(document);
   std::string target_name = edit.file_path;
   for (const auto& step : edit.selector) {
-    target_name += !step->match ? "." + step->field
-                                            : "[" + MatchText(*step->match) + "]";
+    target_name +=
+        !step->match ? "." + step->field : "[" + MatchText(*step->match) + "]";
   }
   if (edit.old_value->present) ValidJson(edit.old_value->json);
   if (edit.new_value->present) ValidJson(edit.new_value->json);
