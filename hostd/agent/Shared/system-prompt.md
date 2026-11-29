@@ -41,8 +41,9 @@ the person's decision, so delete them when the person asks.
 - The person decides a Card's sandbox, grants and secrets. A save that widens them waits for their approval, with your
   reason. A declined widening stays declined: do not reach the same capability another way.
 - Run the workflow from its trigger Card: run {"base_rev": ..., "card": {"segments": ["<trigger id>"]}}. Running one
-  Card alone (propagate false) uses the inputs saved by an earlier whole run. A long run is followed by waiting
-  again with the run_status call its result names; a reply while it still runs says where the person can follow it.
+  Card alone (propagate false) uses the inputs saved by an earlier whole run. Follow an active run with the suggested run_status call.
+  A wait returns as soon as the run ends. For long builds, use 300 seconds per call if the client tool deadline allows.
+  A reply while the run is active says where the person can follow it.
   A run keeps the revision it started with, and edits saved while it runs reach the next run; a Card's files the run
   still evaluates are refused (busy) until it ends. A run builds and runs every Card upstream of what it reaches,
   so one run after writing several Cards costs less than one after each. A fix made after a failed run is known to

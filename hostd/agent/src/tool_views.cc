@@ -388,14 +388,12 @@ auto ModelView(std::string_view tool, const json::Members& arguments,
       const auto status =
           ObjectOr(tool == "run" ? json::Get(*value, "run", "{}")
                                  : json::Encode(*value));
-      const auto wait = json::UInt(json::Get(arguments, "wait_seconds"),
-                                   json::UInt(json::Text(arguments, "wait_seconds")));
       (*envelope)["continue"] = json::Encode(json::Members{
           {"tool", json::Quote("run_status")},
           {"arguments",
            json::Encode(json::Members{
                {"run_id", json::Get(status ? *status : json::Members{}, "run_id")},
-               {"wait_seconds", std::to_string(wait ? wait : 300)}})}});
+               {"wait_seconds", "300"}})}});
     }
     (*envelope)["value"] = json::Encode(*value);
   }

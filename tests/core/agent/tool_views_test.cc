@@ -142,12 +142,12 @@ TEST(ToolViews, ASaveReportsWhatChangedAndItsDiagnostics) {
 
 TEST(ToolViews, AStillRunningRunNamesTheCallThatWaitsAgain) {
   const auto reply = R"({"reply":"RunAccepted","still_running":true,"wait_reason":"timeout","value":{"run":{"run_id":"7","state":"running"}}})";
-  const auto text = ModelView("run", {{"wait_seconds", "600"}}, reply);
+  const auto text = ModelView("run", {{"wait_seconds", "55"}}, reply);
   const auto next = json::Object(json::Get(json::Object(text), "continue"));
   EXPECT_EQ(json::Text(next, "tool"), "run_status");
   const auto arguments = json::Object(json::Get(next, "arguments"));
   EXPECT_EQ(json::Text(arguments, "run_id"), "7");
-  EXPECT_EQ(json::Get(arguments, "wait_seconds"), "600");
+  EXPECT_EQ(json::Get(arguments, "wait_seconds"), "300");
   const auto ended = R"({"reply":"RunStatus","still_running":false,"value":{"run_id":"7","state":"succeeded"}})";
   EXPECT_FALSE(json::Object(ModelView("run_status", {}, ended)).contains("continue"));
 }
