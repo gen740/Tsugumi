@@ -11,6 +11,7 @@
 #include "host/registry.hh"
 #include "host/state_gate.hh"
 #include "tsugumi/protocol/agent_generated.h"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/rpc/transport.hh"
 #include "tsugumi/util/sqlite.hh"
 
@@ -23,7 +24,7 @@ inline constexpr std::string_view kDecisionMark = "operation_approval\n";
 
 struct Decision {
   std::string id;
-  std::string preview;
+
 };
 
 // The one place a tool call waits for the person: saves that widen a Card's
@@ -41,7 +42,7 @@ struct Decisions {
             const std::string& digest) -> std::optional<Decision>;
   auto Request(const std::string& project, const std::string& conversation,
                const std::string& call, const std::string& digest,
-               const std::string& preview) -> Decision;
+               const Tsugumi::HostState::OperationApprovalT& approval) -> Decision;
   // Returns once the person allowed it. Without wait (an external agent), a
   // pending decision fails with decision_required, naming what waits.
   auto Wait(std::unique_lock<std::recursive_mutex>& lock,
@@ -49,7 +50,9 @@ struct Decisions {
   // The authenticated dispatch path holds the shared state gate.
   auto Handle(const RequestIn& request, bool human) -> std::string;
   // What waits, in one line, for a tool result and the logs.
-  static auto Summary(const std::string& preview) -> std::string;
+  static auto Summary(const Tsugumi::HostState::OperationApprovalT& approval) -> std::string;
+  static auto Preview(const Tsugumi::HostState::OperationApprovalT& approval) -> std::string;
+  static auto ReadApproval(std::string_view bytes) -> Tsugumi::HostState::OperationApprovalT;
 
   std::recursive_mutex& mutex;
   sql::Db& db;

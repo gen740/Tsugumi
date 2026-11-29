@@ -26,7 +26,7 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "UNIQUE(project,path));"
         "CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY, "
         "project TEXT NOT NULL, conversation TEXT NOT NULL, call TEXT NOT "
-        "NULL, digest TEXT NOT NULL, preview TEXT NOT NULL, state TEXT NOT "
+        "NULL, digest TEXT NOT NULL, approval BLOB NOT NULL, state TEXT NOT "
         "NULL, UNIQUE(conversation,call));"
         "CREATE TABLE IF NOT EXISTS providers(conversation TEXT PRIMARY KEY, "
         "record BLOB NOT NULL);");

@@ -89,25 +89,28 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   host::Decisions decisions(gate, store.db, registry, conversations, stopping,
                             {[](const auto&, const auto&) {}});
   std::lock_guard lock(gate.mutex);
-  store.db.exec(
-      "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids "
-      "WHERE n<501) INSERT INTO "
-      "decisions(id,project,conversation,call,digest,preview,state) "
-      "SELECT n,'project','conversation',n,'digest','old request','allowed' "
-      "FROM ids;");
-  const std::string preview(480 * 1024, 'p');
+  Tsugumi::HostState::OperationApprovalT approval;
+  approval.project = "project";
+  approval.arguments_digest = "digest";
+  approval.permissions = {"network fetch"};
+  approval.tool = "old request";
+  for (int i = 0; i < 501; ++i)
+    decisions.Request("project", "conversation", std::to_string(i), "digest", approval);
+  store.db.exec("UPDATE decisions SET state='allowed'");
+  approval.tool.assign(480 * 1024, 'p');
   for (int i = 0; i < 40; ++i) {
     const auto decision =
         decisions.Request("project", "conversation",
-                          "large-call-" + std::to_string(i), "digest", preview);
+                          "large-call-" + std::to_string(i), "digest", approval);
     if (i == 0) {
       auto answer =
           store.db.prepare("UPDATE decisions SET state='allowed' WHERE id=?");
       answer.bind(1, decision.id).run();
     }
   }
+  approval.tool = "preview";
   const auto recent = decisions.Request("project", "conversation",
-                                        "operation-call", "digest", "preview");
+                                        "operation-call", "digest", approval);
   const auto list = [&](A::DecisionListRequestT value) {
     flatbuffers::FlatBufferBuilder b;
     const auto request =
@@ -174,11 +177,11 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
 }
 
 TEST(HostComponents, DecisionSummaryNamesWhatWaits) {
-  EXPECT_EQ(host::Decisions::Summary(
-                "project_save\n{\"project\":\"p\",\"permissions\":"
-                "[\"network fetch\",\"secret fetch token\"]}"),
+  Tsugumi::HostState::OperationApprovalT approval;
+  approval.tool = "project_save";
+  approval.permissions = {"network fetch", "secret fetch token"};
+  EXPECT_EQ(host::Decisions::Summary(approval),
             "project_save gives Cards: network fetch, secret fetch token");
-  EXPECT_EQ(host::Decisions::Summary("project_save"), "project_save");
 }
 
 TEST(HostComponents, RetiringUnlinkedOAuthCredentialsKeepsCurrentAccounts) {

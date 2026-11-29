@@ -53,3 +53,11 @@ table Credential {
   token_endpoint:string;
   revocation_endpoint:string;
 }
+
+/// The permission widening bound to a single tool call in the decisions table.
+table OperationApproval {
+  tool:string (required);
+  project:string (required);
+  arguments_digest:string (required);
+  permissions:[string] (required);
+}

@@ -7,6 +7,9 @@
 #include "tsugumi/rpc/transport.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/flat_file.hh"
+
+#include <ranges>
 #include "tsugumi/util/locked.hh"
 
 namespace tsugumi::host {
@@ -37,61 +40,60 @@ Decisions::Decisions(StateGate& gate, sql::Db& db, ProjectRegistry& registry,
       stopping(stopping),
       dependencies(std::move(dependencies)) {}
 
-auto Decisions::Summary(const std::string& preview) -> std::string {
-  const auto end = preview.find('\n');
-  const auto name = preview.substr(0, end);
-  if (end == std::string::npos) return name;
-  const auto next = preview.find('\n', end + 1);
-  json::Members targets;
-  try {
-    targets = json::Object(preview.substr(end + 1, next - end - 1));
-  } catch (const std::exception&) {
-    return name;
-  }
-  if (targets.contains("permissions")) {
-    std::string out;
-    for (const auto& permission : json::Array(targets.at("permissions")))
-      out += (out.empty() ? "" : ", ") + json::String(permission);
-    return name + " gives Cards: " + out;
-  }
-  return name;
+auto Decisions::ReadApproval(std::string_view bytes) -> Tsugumi::HostState::OperationApprovalT {
+  auto approval = flat::decode<Tsugumi::HostState::OperationApproval>(bytes);
+  if (!approval) throw Failure("internal_error", "Invalid stored operation approval");
+  return std::move(*approval);
+}
+
+auto Decisions::Preview(const Tsugumi::HostState::OperationApprovalT& approval) -> std::string {
+  return approval.tool + "\n" + json::Encode(json::Members{
+      {"project", json::Quote(approval.project)},
+      {"arguments_digest", json::Quote(approval.arguments_digest)},
+      {"permissions", json::Encode(approval.permissions | std::views::transform(json::Quote))}});
+}
+
+auto Decisions::Summary(const Tsugumi::HostState::OperationApprovalT& approval) -> std::string {
+  return approval.tool + " gives Cards: " +
+         (approval.permissions | std::views::join_with(std::string_view(", ")) |
+          std::ranges::to<std::string>());
 }
 
 auto Decisions::Find(const std::string& conversation, const std::string& call,
                      const std::string& digest) -> std::optional<Decision> {
   auto q = db.prepare(
-      "SELECT id,preview,digest FROM decisions WHERE conversation=? AND "
+      "SELECT id,digest FROM decisions WHERE conversation=? AND "
       "call=?");
   q.bind(1, conversation).bind(2, call);
   if (!q.step()) return std::nullopt;
-  if (q.text(2) != digest)
+  if (q.text(1) != digest)
     throw Failure("conflict",
                   "A decision cannot be used with different arguments");
-  return Decision{q.text(0), q.text(1)};
+  return Decision{q.text(0)};
 }
 
 auto Decisions::Request(const std::string& project,
                         const std::string& conversation,
                         const std::string& call, const std::string& digest,
-                        const std::string& preview) -> Decision {
+                        const Tsugumi::HostState::OperationApprovalT& approval) -> Decision {
   if (auto old = Find(conversation, call, digest)) return *old;
   const auto id = crypto::uuid4();
   auto put = db.prepare(
-      "INSERT INTO decisions(id,project,conversation,call,digest,preview,"
+      "INSERT INTO decisions(id,project,conversation,call,digest,approval,"
       "state) VALUES(?,?,?,?,?,?,'pending')");
   put.bind(1, id)
       .bind(2, project)
       .bind(3, conversation)
       .bind(4, call)
       .bind(5, digest)
-      .bind(6, preview)
+      .bind_blob(6, flat::encode<Tsugumi::HostState::OperationApproval>(approval))
       .run();
   auto event = wire::Event("decision");
   event.id = id;
   event.call_id = call;
-  event.asked = {std::string(kDecisionMark) + preview};
+  event.asked = {std::string(kDecisionMark) + Preview(approval)};
   dependencies.event(conversation, std::move(event));
-  return {id, preview};
+  return {id};
 }
 
 auto Decisions::Wait(std::unique_lock<std::recursive_mutex>& lock,
@@ -100,7 +102,7 @@ auto Decisions::Wait(std::unique_lock<std::recursive_mutex>& lock,
   changed.wait(lock, stop, [&] {
     if (stop.stop_requested() || stopping) throw Cancelled();
     auto query =
-        db.prepare("SELECT state,preview FROM decisions WHERE id=?");
+        db.prepare("SELECT state,approval FROM decisions WHERE id=?");
     query.bind(1, id);
     if (!query.step()) throw Failure("not_found", "Decision not found");
     const auto state = query.text(0);
@@ -115,7 +117,7 @@ auto Decisions::Wait(std::unique_lock<std::recursive_mutex>& lock,
       throw Failure(
           "decision_required",
           "Waiting for the person's approval in Tsugumi: " +
-              Summary(query.text(1)) +
+              Summary(ReadApproval(query.blob(1))) +
               ". Nothing was changed. Only the person can answer, in the "
               "Tsugumi app or Web UI (also one opened later); until then the "
               "same call returns this same request. Tell the person what "
@@ -166,7 +168,7 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       flatbuffers::FlatBufferBuilder measure;
       // The cursor names the first row not yet returned.
       auto q = db.prepare(
-          "SELECT rowid,id,project,conversation,preview,state,call "
+          "SELECT rowid,id,project,conversation,approval,state,call "
           "FROM decisions WHERE (?1='' OR conversation=?1) "
           "AND (?2='' OR id=?2) AND (?3='' OR project=?3) "
           "AND (NOT ?4 OR state='pending') AND (?5=0 OR rowid<=?5) "
@@ -185,7 +187,7 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
           entry->project_path = root->string();
         entry->state = q.text(5);
         entry->call_id = q.text(6);
-        entry->asked = {std::string(kDecisionMark) + q.text(4)};
+        entry->asked = {std::string(kDecisionMark) + Preview(ReadApproval(q.blob(4)))};
         auto bytes = EntryBytes(measure, *entry);
         if (bytes > kPageBytes) {
           entry->state = "unavailable";

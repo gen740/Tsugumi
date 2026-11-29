@@ -10,6 +10,7 @@
 #include "agent/presentation.hh"
 #include "agent/wire.hh"
 #include "host/failure.hh"
+#include "host/decisions.hh"
 #include "host/identifiers.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -423,7 +424,7 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     out.tools.push_back(std::move(row));
   }
   auto approvals = db.prepare(
-      "SELECT call,preview,state FROM decisions WHERE conversation=? "
+      "SELECT call,approval,state FROM decisions WHERE conversation=? "
       "ORDER BY rowid");
   approvals.bind(1, c.id);
   while (approvals.step()) {
@@ -444,7 +445,7 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->id = "approval:" + approvals.text(0);
     row->name = "operation_approval";
     row->arguments_json = "{}";
-    row->result_json = scrub(approvals.text(1) + "\n" + outcome);
+    row->result_json = scrub(host::Decisions::Preview(host::Decisions::ReadApproval(approvals.blob(1))) + "\n" + outcome);
     row->is_error =
         approvals.text(2) == "denied" || approvals.text(2) == "stale" || error;
     row->state = approvals.text(2) == "pending" ? "pending" : "completed";

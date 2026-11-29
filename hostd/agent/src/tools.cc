@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <future>
 #include <map>
+#include <ranges>
 #include <set>
 
 #include "agent/context.hh"
@@ -38,6 +39,7 @@
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/locked.hh"
 #include "tsugumi/util/text.hh"
 
@@ -1019,16 +1021,17 @@ auto Tools::ApproveOperation(const std::string& project,
                              bool wait, std::stop_token stop,
                              const std::vector<std::string>& permissions)
     -> void {
-  const auto binding =
-      crypto::sha256_hex(digest + "\n" + json::Encode(permissions));
+  Tsugumi::HostState::OperationApprovalT details;
+  details.tool = call.name;
+  details.project = project;
+  details.arguments_digest = digest;
+  details.permissions = permissions;
+  const auto binding = crypto::sha256_hex(flat::encode<Tsugumi::HostState::OperationApproval>(details));
   std::unique_lock lock(mutex);
   auto approval = decisions.Find(conversation, call.id, binding);
   if (!approval) {
-    const auto preview = call.name + "\n" + json::Encode(json::Members{
-        {"project", json::Quote(project)}, {"arguments_digest", json::Quote(digest)},
-        {"permissions", json::Encode(permissions)}});
     conversations->RememberResource(conversation, project);
-    approval = decisions.Request(project, conversation, call.id, binding, preview);
+    approval = decisions.Request(project, conversation, call.id, binding, details);
   }
   decisions.Wait(lock, approval->id, wait, stop);
   // Reserve this single-use decision while the core checks the current targets.
@@ -1500,7 +1503,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
     args["op_id"] = json::Quote(op_id);
   }
   bool interrupted = false;
-  std::optional<std::string> prior_approval;
+  std::optional<std::vector<std::string>> prior_approval;
   {
     std::lock_guard lock(mutex);
     auto old = conversations->ConversationDatabase(conversation)
@@ -1519,7 +1522,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
       interrupted = true;
       {
         auto approval = db.prepare(
-            "SELECT state,id,preview FROM decisions WHERE conversation=? AND call=?");
+            "SELECT state,id,approval FROM decisions WHERE conversation=? AND call=?");
         approval.bind(1, conversation).bind(2, call.id);
         if (approval.step()) {
           const auto state = approval.text(0);
@@ -1534,8 +1537,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
           if (state == "stale")
             throw Failure("conflict", "Approval targets changed; propose a new call.");
           if (state == "pending" || state == "allowed") {
-            const auto preview = approval.text(2);
-            prior_approval = json::Get(json::Object(preview.substr(preview.find('\n') + 1)), "permissions");
+            prior_approval = host::Decisions::ReadApproval(approval.blob(2)).permissions;
             interrupted = false;
           }
         }
@@ -1764,9 +1766,9 @@ auto Tools::ExecuteTool(const std::string& conversation,
       for (const auto& arg : json::Array(json::Get(failure, "args", "[]"))) {
         auto pair = json::Object(arg);
         if (json::Text(pair, "key") == "permission")
-          permissions.push_back(json::Get(pair, "value"));
+          permissions.push_back(json::Text(pair, "value"));
       }
-      if (prior_approval) permissions = json::Array(*prior_approval);
+      if (prior_approval) permissions = *prior_approval;
       std::sort(permissions.begin(), permissions.end());
       permissions.erase(std::unique(permissions.begin(), permissions.end()),
                         permissions.end());
@@ -1775,7 +1777,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
                       "The project reported no permissions to approve");
       ApproveOperation(project, conversation, call, digest, wait, stop,
                        permissions);
-      args["approved_permissions"] = json::Encode(permissions);
+      args["approved_permissions"] = json::Encode(permissions | std::views::transform(json::Quote));
       if (call.name == "project_copy" &&
           (json::Text(args, "source") == "demo" ||
            (json::Text(args, "source") == "attached" &&
