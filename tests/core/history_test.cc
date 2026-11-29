@@ -109,7 +109,8 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
   History restored(database);
   restored.read([&](sql::Db& db) {
     for (const bool input : {false, true}) {
-      const auto values = History::value_metas(db, "1", {"card"}, 1, input);
+      size_t budget = 0;
+      const auto values = History::value_metas(db, "1", {"card"}, 1, input, budget);
       ASSERT_EQ(values.size(), 1u);
       EXPECT_EQ(values[0].hash, crypto::sha256_hex(bytes));
       EXPECT_TRUE(values[0].artifacts.empty());

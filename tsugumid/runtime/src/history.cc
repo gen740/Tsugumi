@@ -1653,10 +1653,9 @@ auto History::artifact_outputs(sql::Db& db, const ArtifactData& a)
   return outputs;
 }
 
-std::vector<StoredValueMeta> History::value_metas(sql::Db& db,
-                                                  const std::string& run_id,
-                                                  const CardPath& card,
-                                                  uint64_t n, bool input) {
+auto History::value_metas(sql::Db& db, const std::string& run_id,
+                          const CardPath& card, uint64_t n, bool input,
+                          size_t& inline_budget) -> std::vector<StoredValueMeta> {
   auto st = db.prepare(
       "SELECT v.port, s.bfbs, v.root_type, v.size, v.bytes, v.hash "
       "FROM ivalues v "
@@ -1671,9 +1670,13 @@ std::vector<StoredValueMeta> History::value_metas(sql::Db& db,
     if (!st.is_null(1)) m.bfbs = st.blob(1);
     m.root_type = st.text(2);
     m.size_bytes = st.u64(3);
-    if (!st.is_null(4) && m.bfbs.find("tsugumi.ArtifactId") != std::string::npos) {
+    const bool inspect = m.bfbs.find("tsugumi.ArtifactId") != std::string::npos;
+    const bool fits = m.size_bytes <= inline_budget;
+    std::optional<std::string> bytes;
+    if ((inspect || fits) && !st.is_null(4)) bytes = st.blob(4);
+    if (inspect && bytes) {
       std::set<ArtifactKey> ids;
-      for (const auto& [id, _] : recorded_artifact_paths(m.bfbs, st.blob(4)))
+      for (const auto& [id, _] : recorded_artifact_paths(m.bfbs, *bytes))
         ids.insert(id);
       for (const auto& id : ids) {
         const auto record = artifact(db, id);
@@ -1686,6 +1689,10 @@ std::vector<StoredValueMeta> History::value_metas(sql::Db& db,
              available ? Tsugumi::Data::ArtifactState::available
                        : Tsugumi::Data::ArtifactState::unavailable});
       }
+    }
+    if (fits && bytes && bytes->size() <= inline_budget) {
+      inline_budget -= bytes->size();
+      m.inline_bytes = std::move(bytes);
     }
     m.hash = st.text(5);
     out.push_back(std::move(m));
@@ -1712,23 +1719,6 @@ std::optional<History::ValuePage> History::value_page(
   p.size = static_cast<uint64_t>(st.i64(1));
   p.hash = st.text(2);
   return p;
-}
-
-std::optional<std::string> History::value_bytes(sql::Db& db,
-                                                const std::string& run_id,
-                                                const CardPath& card,
-                                                uint64_t n, bool input,
-                                                const std::string& port) {
-  auto st = db.prepare(
-      "SELECT bytes FROM ivalues WHERE run_id=? AND card=? "
-      "AND invocation=? AND side=? AND port=?");
-  st.bind(1, run_id)
-      .bind(2, key(card))
-      .bind(3, n)
-      .bind(4, input ? 0 : 1)
-      .bind(5, port);
-  if (!st.step()) return std::nullopt;
-  return st.blob(0);
 }
 
 auto History::put_last_port_input(sql::Db& db, const CardPath& card,

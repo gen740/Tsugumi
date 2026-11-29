@@ -53,6 +53,7 @@ struct StoredValueMeta {
   };
   std::vector<Artifact> artifacts;
   std::string hash;  // SHA-256 of the recorded bytes
+  std::optional<std::string> inline_bytes;
 
 };
 
@@ -196,15 +197,9 @@ class History {
   static std::optional<FailureData> latest_failure(sql::Db& db,
                                                    const std::string& run_id,
                                                    const CardPath& card);
-  static std::vector<StoredValueMeta> value_metas(sql::Db& db,
-                                                  const std::string& run_id,
-                                                  const CardPath& card,
-                                                  uint64_t n, bool input);
-  static std::optional<std::string> value_bytes(sql::Db& db,
-                                                const std::string& run_id,
-                                                const CardPath& card,
-                                                uint64_t n, bool input,
-                                                const std::string& port);
+  static auto value_metas(sql::Db& db, const std::string& run_id,
+                          const CardPath& card, uint64_t n, bool input,
+                          size_t& inline_budget) -> std::vector<StoredValueMeta>;
   // A page of a stored value: its bytes from `offset` (at most `limit`), with
   // the value's size and SHA-256 (stored with it, so nothing else is read).
   struct ValuePage {

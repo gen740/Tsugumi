@@ -781,8 +781,6 @@ void Service::run_record(RequestIn& req) {
     std::optional<InvocationSummaryData> status;
     std::vector<StoredValueMeta> in_meta;
     std::vector<StoredValueMeta> out_meta;
-    std::vector<std::optional<std::string>> in_bytes;
-    std::vector<std::optional<std::string>> out_bytes;
     History::Aggregate agg;
     std::optional<FailureData> past_failure;
   };
@@ -805,23 +803,9 @@ void Service::run_record(RequestIn& req) {
       o.status = History::status(db, run_id, card, *o.selected);
       if (o.status) history_->overlay(*o.status);
       if (o.record) {
-        o.in_meta = History::value_metas(db, run_id, card, *o.selected, true);
-        o.out_meta = History::value_metas(db, run_id, card, *o.selected, false);
-        auto budget = kInlineLimit;
-        const auto load = [&](const auto& metas, auto& values, bool input) {
-          values.resize(metas.size());
-          for (size_t i = 0; i < metas.size(); ++i) {
-            const auto& meta = metas[i];
-            if (meta.size_bytes > budget) continue;
-            auto value = History::value_bytes(db, run_id, card, *o.selected,
-                                              input, meta.name);
-            if (!value || value->size() > budget) continue;
-            budget -= value->size();
-            values[i] = std::move(value);
-          }
-        };
-        load(o.in_meta, o.in_bytes, true);
-        load(o.out_meta, o.out_bytes, false);
+        size_t budget = kInlineLimit;
+        o.in_meta = History::value_metas(db, run_id, card, *o.selected, true, budget);
+        o.out_meta = History::value_metas(db, run_id, card, *o.selected, false, budget);
       }
     }
     o.agg = History::aggregate(db, run_id, card);
@@ -870,21 +854,19 @@ void Service::run_record(RequestIn& req) {
   flatbuffers::Offset<R::InvocationRecord> rec;
   if (exists) {
     InvocationSummaryData summary = o.record ? o.record->summary : *o.status;
-    auto values = [&](const std::vector<StoredValueMeta>& metas,
-                      const std::vector<std::optional<std::string>>& data) {
+    auto values = [&](const std::vector<StoredValueMeta>& metas) {
       std::vector<flatbuffers::Offset<D::NamedValue>> v;
-      for (size_t i = 0; i < metas.size(); ++i) {
-        const auto& m = metas[i];
+      for (const auto& m : metas) {
         auto name = b.CreateString(m.name);
         auto bfbs = b.CreateVector(
             reinterpret_cast<const uint8_t*>(m.bfbs.data()), m.bfbs.size());
         auto root = b.CreateString(m.root_type);
         flatbuffers::Offset<flatbuffers::Vector<uint8_t>> inl;
-        const bool include = data[i].has_value();
+        const bool include = m.inline_bytes.has_value();
         if (include) {
           inl =
-              b.CreateVector(reinterpret_cast<const uint8_t*>(data[i]->data()),
-                             data[i]->size());
+              b.CreateVector(reinterpret_cast<const uint8_t*>(m.inline_bytes->data()),
+                             m.inline_bytes->size());
         } else {
           truncated = true;
         }
@@ -907,8 +889,8 @@ void Service::run_record(RequestIn& req) {
       }
       return b.CreateVector(v);
     };
-    auto ins = values(o.in_meta, o.in_bytes);
-    auto outs = values(o.out_meta, o.out_bytes);
+    auto ins = values(o.in_meta);
+    auto outs = values(o.out_meta);
     std::vector<flatbuffers::Offset<R::InputSource>> srcs;
     if (o.record)
       for (const auto& s : o.record->input_sources)
