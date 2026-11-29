@@ -1,5 +1,6 @@
 """Exercise session and route isolation through the native Card and project RPC."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import time
 import uuid
@@ -372,7 +373,8 @@ def test_routes_are_private_to_the_window_and_close_once(project, tmp_path, core
                    for n in other.notifications.copy())
 
 
-def test_display_waits_for_real_byte_credit_without_stalling_other_session(project, tmp_path, core_factory):
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_display_waits_for_real_byte_credit_without_stalling_other_session(project, tmp_path, core_factory, disconnect):
     gate = tmp_path / "release"
     source = "#define RELEASE " + json.dumps(str(gate)) + r"""
 #include <pthread.h>
@@ -408,31 +410,51 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
 """
-    _, ui, _, subscription = setup(core_factory, project, tmp_path, source,
-                                   view_names=("page", "other"))
+    daemon, ui, _, subscription = setup(core_factory, project, tmp_path, source,
+                                        view_names=("page", "other"))
+    peer = daemon.connect(client=Client.MacOS)
+    peer_subscription = text(peer.open().subscriptionId)
     run_id = run(ui)
     slow, fast = (text(open_view(ui).session) for _ in range(2))
+    assert [text(open_view(peer).session) for _ in range(2)] == [slow, fast]
     first, second = display(ui, slow), display(ui, slow)
-    assert len(first.bytes) == len(second.bytes) == MESSAGE_MAX
-    gate.touch()
-    assert bytes(display(ui, fast).bytes) == b"ready"
-    ui.call("ViewCreditRequest", subscriptionId=subscription, session=fast,
-            bytes=len(first.bytes), creditId=first.creditId)
-    ui.call("ViewCreditRequest", subscriptionId=subscription, session=slow,
-            bytes=1, creditId=first.creditId)
-    with pytest.raises(TimeoutError):
-        ui.wait_notification(
-            lambda note: note.valueType == NotificationPayload.DisplayUpdated
-            and text(note.value.display.session) == slow, timeout=0.2)
-    assert first.bytes[0] == 1 and second.bytes[0] == 2
-    return_credit(ui, subscription, first)
-    return_credit(ui, subscription, first)  # A credit ID can only be returned once.
-    return_credit(ui, subscription, second)
-    for expected in range(3, 13):
-        update = display(ui, slow)
-        assert len(update.bytes) == MESSAGE_MAX and update.bytes[0] == expected
+    held = [display(peer, slow), display(peer, slow)]
+    for expected, (update, copy) in enumerate(zip((first, second), held), 1):
+        assert len(update.bytes) == len(copy.bytes) == MESSAGE_MAX
+        assert update.bytes[0] == copy.bytes[0] == expected
         return_credit(ui, subscription, update)
-    assert bytes(display(ui, fast).bytes) == b"drained"
+    return_credit(ui, subscription, first)  # A credit ID can only be returned once.
+    peer.call("ViewCreditRequest", subscriptionId=peer_subscription, session=fast,
+              bytes=MESSAGE_MAX, creditId=held[0].creditId)
+    peer.call("ViewCreditRequest", subscriptionId=peer_subscription, session=slow,
+              bytes=1, creditId=held[0].creditId)
+    # The fast presenter can consume frames already buffered by the relay.
+    # The worker cannot finish its burst while the other presenter holds credit.
+    third = display(ui, slow)
+    assert len(third.bytes) == MESSAGE_MAX and third.bytes[0] == 3
+    return_credit(ui, subscription, third)
+    gate.touch()
+    for presenter in (ui, peer):
+        assert bytes(display(presenter, fast).bytes) == b"ready"
+    def drain(presenter, sub, start):
+        for expected in range(start, 13):
+            update = display(presenter, slow)
+            assert len(update.bytes) == MESSAGE_MAX and update.bytes[0] == expected
+            return_credit(presenter, sub, update)
+        assert bytes(display(presenter, fast).bytes) == b"drained"
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        consuming = executor.submit(drain, ui, subscription, 4)
+        with pytest.raises(TimeoutError):
+            peer.wait_notification(lambda n: n.valueType == NotificationPayload.DisplayUpdated
+                                   and text(n.value.display.session) in (slow, fast), timeout=0.5)
+        if disconnect:
+            peer.close()
+        else:
+            for update in held:
+                return_credit(peer, peer_subscription, update)
+            drain(peer, peer_subscription, 3)
+        consuming.result(timeout=30)
     assert wait_run(ui, run_id).state == RunState.succeeded
 
 
