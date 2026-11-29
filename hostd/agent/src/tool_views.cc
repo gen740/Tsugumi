@@ -344,6 +344,15 @@ auto ModelView(std::string_view tool, const json::Members& arguments,
       *value = SaveSummary(*value);
     if (const auto save = ObjectOr(json::Get(*value, "save")))
       (*value)["save"] = json::Encode(SaveSummary(*save));
+    // A run accepted without a wait still goes on: say so and how to wait.
+    if (tool == "run" && reply == "RunAccepted" &&
+        !envelope->contains("still_running")) {
+      const auto run = ObjectOr(json::Get(*value, "run", "{}"));
+      const auto state = run ? json::Text(*run, "state") : "";
+      if (state == "queued" || state == "preparing" || state == "running" ||
+          state == "cancelling")
+        (*envelope)["still_running"] = "true";
+    }
     if (json::Get(*envelope, "still_running") == "true") {
       const auto status =
           ObjectOr(tool == "run" ? json::Get(*value, "run", "{}")

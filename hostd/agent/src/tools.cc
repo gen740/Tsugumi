@@ -34,6 +34,7 @@
 #include "host/version_text.hh"
 #include "tsugumi/client/client.hh"
 #include "tsugumi/document/document.hh"
+#include "tsugumi/protocol/log_range.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
@@ -567,6 +568,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     policy.CheckContent(full_plan);
   }
   auto result = UnfilteredProjectCall(project, name, json::Encode(args), stop);
+  if (name == "log_range") result = BoundLogSlice(project, args, result, stop);
   if (name == "run_history" ||
       (name == "run_status" && !args.contains("run_id"))) {
     auto envelope = json::Object(result);
@@ -642,6 +644,28 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     }
   }
   return policy.Filter(result, "", recorded);
+}
+
+// limit_bytes counts the log's raw bytes; as JSON text a slice can grow up to
+// six times (control characters such as terminal colours). Read a shorter
+// slice until its text, as sent, fits in limit_bytes.
+auto Tools::BoundLogSlice(const std::string& project, json::Members args,
+                          std::string result, std::stop_token stop)
+    -> std::string {
+  const auto limit = json::UInt(json::Get(args, "limit_bytes"), 65536);
+  for (auto asked = limit;;) {
+    const auto envelope = json::Object(result);
+    if (json::Text(envelope, "reply") != "LogSlice") return result;
+    const auto value = json::Object(json::Get(envelope, "value", "{}"));
+    const auto sent = json::Get(value, "text", "\"\"").size();
+    if (sent <= limit + 2 || asked <= protocol::kMinLogRangeBytes)
+      return result;
+    asked = std::max<uint64_t>(protocol::kMinLogRangeBytes,
+                               std::min(asked - 1, asked * limit / sent));
+    args["limit_bytes"] = std::to_string(asked);
+    result = UnfilteredProjectCall(project, "log_range", json::Encode(args),
+                                   stop);
+  }
 }
 
 auto Tools::UnfilteredProjectCall(const std::string& project,
@@ -1804,11 +1828,12 @@ auto Tools::ExecuteTool(const std::string& conversation,
     owned["helper_run_card"] = json::Get(args, "card");
     result = json::Encode(owned);
   }
-  // A run that ended failed names its failed Cards with their failure and the
-  // end of their log, so the caller rarely needs a separate log read.
+  // A run's status names its finished Cards; a run that ended failed also
+  // names its failed Cards with their failure and the end of their log, so
+  // the caller rarely needs a separate log read.
   if ((call.name == "run" || call.name == "run_status") && !error &&
       !(boundary && boundary->scoped()))
-    result = WithFailedCards(project, std::move(result), stop);
+    result = WithRunCards(project, std::move(result), stop);
   {
     std::lock_guard lock(mutex);
     db.prepare("UPDATE decisions SET state='consumed' WHERE conversation=? AND call=? AND state='applying'")
@@ -2041,17 +2066,24 @@ auto Tools::ForModel(const ToolCall& requested, ToolResult result)
   return result;
 }
 
-auto Tools::WithFailedCards(const std::string& project, std::string result,
-                            std::stop_token stop) -> std::string {
+auto Tools::WithRunCards(const std::string& project, std::string result,
+                          std::stop_token stop) -> std::string {
   auto envelope = json::Object(result);
-  if (json::Get(envelope, "still_running") == "true") return result;
+  const auto reply = json::Text(envelope, "reply");
+  if (reply != "RunStatus" && reply != "RunAccepted") return result;
   const auto value = json::Object(json::Get(envelope, "value", "{}"));
-  const auto status = json::Text(envelope, "reply") == "RunAccepted"
-                          ? json::Object(json::Get(value, "run", "{}"))
-                          : value;
-  if (json::Text(status, "state") != "failed") return result;
+  const auto status =
+      reply == "RunAccepted" ? json::Object(json::Get(value, "run", "{}")) : value;
   const auto run = json::Get(status, "run_id");
-  std::vector<std::string> failed;
+  if (run == "null") return result;
+  const bool ended = json::Get(envelope, "still_running") != "true" &&
+                     json::Text(status, "state") != "queued" &&
+                     json::Text(status, "state") != "preparing" &&
+                     json::Text(status, "state") != "running" &&
+                     json::Text(status, "state") != "cancelling";
+  const bool run_failed = ended && json::Text(status, "state") == "failed";
+  std::vector<std::string> finished, failed;
+  size_t more = 0;
   try {
     const auto base = host::CaptureSaveBase(InspectProject(project, stop));
     const auto page = json::Object(ProjectCall(
@@ -2062,8 +2094,20 @@ auto Tools::WithFailedCards(const std::string& project, std::string result,
         json::Object(json::Get(page, "value", "{}")), "records", "[]"));
     for (const auto& raw : records) {
       const auto record = json::Object(raw);
-      if (json::Text(record, "state") != "failed") continue;
-      if (failed.size() == kFailedCardsShown) break;
+      const auto state = json::Text(record, "state");
+      if (state == "running" || state == "preparing" || state == "waiting" ||
+          state == "ready" || state == "not_started" || state.empty())
+        continue;
+      if (finished.size() < kFinishedCardsShown)
+        finished.push_back(json::Encode(
+            json::Members{{"card", json::Get(record, "card")},
+                          {"invocation", json::Get(record, "invocation")},
+                          {"state", json::Quote(state)}}));
+      else
+        ++more;
+      if (!run_failed || state != "failed" ||
+          failed.size() == kFailedCardsShown)
+        continue;
       json::Members card{{"card", json::Get(record, "card")},
                          {"invocation", json::Get(record, "invocation")},
                          {"failure", json::Get(record, "failure")}};
@@ -2092,8 +2136,9 @@ auto Tools::WithFailedCards(const std::string& project, std::string result,
   } catch (const std::exception&) {
     // The run's status stands on its own; its logs stay readable.
   }
-  if (failed.empty()) return result;
-  envelope["failed_cards"] = json::Encode(failed);
+  if (!finished.empty()) envelope["finished_cards"] = json::Encode(finished);
+  if (more) envelope["finished_cards_more"] = std::to_string(more);
+  if (!failed.empty()) envelope["failed_cards"] = json::Encode(failed);
   return json::Encode(envelope);
 }
 

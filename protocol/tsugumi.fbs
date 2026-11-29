@@ -808,6 +808,7 @@ table LogRangeRequest {
   offset:uint64 = null (id: 4);
   tail:bool = null (id: 5);
   /// Maximum number of bytes to read.
+  /// Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice.
   limit_bytes:uint32 = null (id: 6);
   /// Read up to limit_bytes immediately before this exclusive byte offset.
   /// Cannot be combined with tail or a nonzero offset.

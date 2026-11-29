@@ -428,7 +428,7 @@
           "type": "integer",
           "minimum": 4,
           "maximum": 1048576,
-          "description": " Maximum number of bytes to read. Accepted range is 4 to 1048576 bytes."
+          "description": " Maximum number of bytes to read.  Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice. Accepted range is 4 to 1048576 bytes."
         }
       },
       "additionalProperties": false,

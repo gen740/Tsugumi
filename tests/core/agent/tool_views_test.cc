@@ -135,5 +135,16 @@ TEST(ToolViews, AStillRunningRunNamesTheCallThatWaitsAgain) {
   EXPECT_FALSE(json::Object(ModelView("run_status", {}, ended)).contains("continue"));
 }
 
+TEST(ToolViews, ARunAcceptedWithoutAWaitNamesTheCallThatWaits) {
+  const auto reply = R"({"reply":"RunAccepted","value":{"op_id":"x-1","replayed":false,"run":{"run_id":"22","state":"queued"}}})";
+  const auto envelope = json::Object(ModelView("run", {}, reply));
+  EXPECT_EQ(json::Get(envelope, "still_running"), "true");
+  const auto next = json::Object(json::Get(envelope, "continue"));
+  EXPECT_EQ(json::Text(next, "tool"), "run_status");
+  const auto arguments = json::Object(json::Get(next, "arguments"));
+  EXPECT_EQ(json::Text(arguments, "run_id"), "22");
+  EXPECT_EQ(json::Get(arguments, "wait_seconds"), "300");
+}
+
 }  // namespace
 }  // namespace tsugumi::agent

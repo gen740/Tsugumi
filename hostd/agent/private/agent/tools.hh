@@ -35,6 +35,7 @@ struct Turns;
 inline constexpr uint64_t kMaxRunWaitSeconds = 1800;
 // A failed run's result names this many failed Cards with their log tails.
 inline constexpr size_t kFailedCardsShown = 5;
+inline constexpr size_t kFinishedCardsShown = 32;
 inline constexpr uint32_t kFailedLogTailBytes = 2048;
 struct Tools {
   using Conversation = ConversationStore::Conversation;
@@ -95,6 +96,8 @@ struct Tools {
                              const std::string& name,
                              const std::string& arguments, std::stop_token stop)
       -> std::string;
+  auto BoundLogSlice(const std::string& project, json::Members args,
+                     std::string result, std::stop_token stop) -> std::string;
   auto ProjectCall(const std::string& project, const std::string& name,
                    const std::string& arguments, std::stop_token stop = {},
                    const host::SaveBase* inspected = nullptr) -> std::string;
@@ -124,7 +127,7 @@ struct Tools {
   /** The model's view of a call's result (tool_views.hh). */
   auto ForModel(const ToolCall& call, ToolResult result) -> ToolResult;
   /** A failed run's result with its failed Cards and their log tails. */
-  auto WithFailedCards(const std::string& project, std::string result,
+  auto WithRunCards(const std::string& project, std::string result,
                        std::stop_token stop) -> std::string;
   auto ExecuteTool(const std::string& conversation,
                    const std::string& requested_project, const ToolCall& call,
