@@ -526,9 +526,10 @@ auto ReverseProjectChanges(const SavePlan& plan, const SaveBase& base,
     } else if (auto lock = value.AsSetProjectLock()) {
       // Explicit lock updates have no undo. Pins installed with a new
       // external leave with the rest of that external's tree.
-      if (lock->path.starts_with("externals/") && lock->content.AsLockFileCopy() &&
-          !original(lock->path))
-        store_source(lock->path, SourceBytes(lock->content.AsLockFileCopy()->bytes));
+      if (lock->path.starts_with("externals/") &&
+          lock->content.AsLockFileCopy() && !original(lock->path))
+        store_source(lock->path,
+                     SourceBytes(lock->content.AsLockFileCopy()->bytes));
     } else if (auto put = value.AsPutSource()) {
       store_source(put->path, SourceBytes(put->bytes));
     } else if (auto remove = value.AsRemoveSource()) {
@@ -1032,8 +1033,8 @@ void LayoutChanges(const SaveBase& base, const std::string& path,
 
 auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                         const EditFiles& files,
-                        const std::set<std::string>& removed_definitions, LockWrite lock_write)
-    -> SavePlan {
+                        const std::set<std::string>& removed_definitions,
+                        LockWrite lock_write) -> SavePlan {
   namespace R = Tsugumi::RPC;
   namespace S = Tsugumi::HostSave;
   auto plan = NewSavePlan(base.revision);
@@ -1048,7 +1049,7 @@ auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
     if (path == "tsugumi.json") {
       if (!content)
         throw Failure("invalid_request", "root document cannot be removed");
-      R::SetProjectT project;
+      S::SaveProjectT project;
       project.json = *content;
       AddChange(plan, std::move(project));
     } else if (Document::is_lock_file(path)) {
@@ -1056,9 +1057,11 @@ auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
       lock.path = path;
       if (original) lock.base_hash = crypto::sha256_hex(*original);
       if (content && lock_write == LockWrite::UpdatePins) {
-        const auto bytes = document_text::parse(document_text::Schema::Lock, path, *content);
+        const auto bytes =
+            document_text::parse(document_text::Schema::Lock, path, *content);
         Tsugumi::Document::ProjectLockT update;
-        document_text::root<Tsugumi::Document::ProjectLock>(bytes).UnPackTo(&update);
+        document_text::root<Tsugumi::Document::ProjectLock>(bytes).UnPackTo(
+            &update);
         lock.content.Set(std::move(update));
       } else if (content) {
         R::LockFileCopyT copy;

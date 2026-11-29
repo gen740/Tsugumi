@@ -1045,7 +1045,7 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
         },
         context, call);
     if (edits.changes.empty()) {
-      Tsugumi::RPC::SetProjectT project;
+      Tsugumi::HostSave::SaveProjectT project;
       project.json = base.files.at("tsugumi.json");
       AddChange(edits, std::move(project));
     }

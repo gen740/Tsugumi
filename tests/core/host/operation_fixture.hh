@@ -1,6 +1,7 @@
 #pragma once
 
 #include "host/project_operations.hh"
+#include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
 
 namespace tsugumi::host {
@@ -31,7 +32,16 @@ inline auto SaveArguments(const SavePlan& plan) -> json::Members {
       fields["id"] = json::Quote(v->id);
     else if (auto v = value.AsSetProjectLock()) {
       fields["path"] = json::Quote(v->path);
-      if (v->document) fields["json"] = json::Quote(v->document->text);
+      if (const auto* pins = v->content.AsUpdate()) {
+        fields["content_type"] = json::Quote("Update");
+        fields["content"] = document_text::print(
+            document_text::Schema::Lock,
+            document_text::pack<Tsugumi::Document::ProjectLock>(*pins));
+      } else if (const auto* file = v->content.AsLockFileCopy()) {
+        fields["content_type"] = json::Quote("LockFileCopy");
+        fields["content"] =
+            json::Encode(json::Members{{"bytes", bytes(file->bytes)}});
+      }
       if (!v->base_hash.empty())
         fields["base_hash"] = json::Quote(v->base_hash);
     } else if (auto v = value.AsPutSource()) {

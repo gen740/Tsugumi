@@ -29,6 +29,33 @@ auto Field(std::vector<std::string> fields, std::string old_value,
   edit.new_value->json = std::move(new_value);
   return edit;
 }
+TEST(ProjectEdit, SaveFramePreservesOmittedAndEmptyCardFields) {
+  namespace R = Tsugumi::RPC;
+  const auto plan = ReadSavePlan(json::Object(R"({
+    "changes":[
+      {"value_type":"PutDefinition","value":{"id":"draft","card_json":"{\"type\":\"draft\"}","comments_json":""}},
+      {"value_type":"PutDefinition","value":{"id":"code","card_json":"{\"type\":\"code\",\"inputs\":[]}","readme":""}}
+    ]})"));
+  const auto frame = SaveMessage(plan, 1);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(R::VerifyMessageBuffer(verifier));
+  const auto* changes = R::GetMessage(frame.data())
+                            ->payload_as_Request()
+                            ->value_as_ProjectSaveRequest()
+                            ->changes();
+  ASSERT_EQ(changes->size(), 2u);
+  const auto* draft = changes->Get(0)->value_as_PutDefinition();
+  EXPECT_EQ(draft->card()->inputs(), nullptr);
+  EXPECT_EQ(draft->comments(), nullptr);
+  EXPECT_TRUE(draft->keep_comments());
+  const auto* code = changes->Get(1)->value_as_PutDefinition();
+  ASSERT_NE(code->card()->inputs(), nullptr);
+  EXPECT_EQ(code->card()->inputs()->size(), 0u);
+  ASSERT_NE(code->readme(), nullptr);
+  EXPECT_TRUE(code->readme()->str().empty());
+}
+
 TEST(NixPathDocument, ValidatesNamesAndUrlsAndSortsLockLines) {
   const auto project = [](std::string entries) {
     return test::FixtureProjectDocument("{\"nixPath\":" + entries + "}");

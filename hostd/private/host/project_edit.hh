@@ -34,8 +34,7 @@ enum class LockWrite { CopyFile, UpdatePins };
 auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                         const EditFiles& files,
                         const std::set<std::string>& removed_definitions,
-                        LockWrite lock_write = LockWrite::CopyFile)
-    -> SavePlan;
+                        LockWrite lock_write = LockWrite::CopyFile) -> SavePlan;
 // Prepare one atomic concrete save against a revision-pinned confirmed state.
 auto PrepareProjectEdits(
     const Tsugumi::Host::ProjectEditsT& edits, const SaveBase& base,

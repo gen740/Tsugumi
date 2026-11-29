@@ -1,7 +1,16 @@
 #include "host/save_plan.hh"
 
+#include <flatbuffers/reflection.h>
+
+#include <algorithm>
+
 #include "agent/catalog.hh"
+#include "host/failure.hh"
+#include "tsugumi/document/document.hh"
+#include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
+
+extern const unsigned char tsugumi_rpc_bfbs[];
 
 namespace tsugumi::host {
 namespace R = Tsugumi::RPC;
@@ -40,22 +49,82 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
   const auto revision = json::Get(args, "base_rev");
   if (!revision.empty() && revision != "null")
     plan.base_rev = json::UInt(json::String(revision, revision));
-  auto changes = json::Array(json::Get(args, "changes", "[]"));
-  std::map<size_t, std::string> descriptions;
+  const auto changes = json::Array(json::Get(args, "changes", "[]"));
+  const auto check_fields = [](const json::Members& fields,
+                               std::initializer_list<std::string_view> names) {
+    for (const auto& [key, _] : fields)
+      if (!std::ranges::contains(names, key))
+        throw Failure("invalid_request", "Unknown save field: " + key);
+  };
+  std::vector<std::string> core_changes;
+  plan.changes.resize(changes.size());
   for (size_t i = 0; i < changes.size(); ++i) {
-    auto raw = json::Object(changes[i]);
-    if (json::Text(raw, "value_type") != "PutDefinition") continue;
-    auto value = json::Object(json::Get(raw, "value"));
-    if (auto field = value.extract("fill_description"); field) {
-      descriptions.emplace(i, json::String(field.mapped()));
-      raw["value"] = json::Encode(value);
-      changes[i] = json::Encode(raw);
+    const auto change = json::Object(changes[i]);
+    const auto tag = json::Text(change, "value_type");
+    const auto value = json::Object(json::Get(change, "value", "{}"));
+    const auto string = [&](const char* key) {
+      const auto raw = json::Get(value, key);
+      if (!raw.starts_with('"'))
+        throw Failure("invalid_request",
+                      std::string("Expected string for ") + key);
+      return json::String(raw);
+    };
+    auto entry = std::make_unique<S::SaveChangeT>();
+    if (tag == "SetProject") {
+      check_fields(value, {"json"});
+      S::SaveProjectT project;
+      project.json = string("json");
+      entry->value.Set(std::move(project));
+    } else if (tag == "PutDefinition") {
+      check_fields(value,
+                   {"id", "card_json", "readme", "keep_readme", "comments_json",
+                    "keep_comments", "fill_description"});
+      S::SaveDefinitionT def;
+      def.id = string("id");
+      def.card_json = string("card_json");
+      const auto authored =
+          [&](const char* key) -> std::unique_ptr<S::AuthoredTextT> {
+        const auto it = value.find(key);
+        return it == value.end() || it->second == "null"
+                   ? nullptr
+                   : AuthoredText(string(key));
+      };
+      def.readme = authored("readme");
+      def.comments = authored("comments_json");
+      def.fill_description = authored("fill_description");
+      const auto flag = [&](const char* key) {
+        const auto raw = json::Get(value, key);
+        if (raw == "true") return true;
+        if (raw == "false" || raw == "null") return false;
+        throw Failure("invalid_request",
+                      std::string("Expected boolean for ") + key);
+      };
+      def.keep_readme = flag("keep_readme");
+      def.keep_comments = flag("keep_comments");
+      entry->value.Set(std::move(def));
+    } else if (tag == "SetProjectLock" && value.contains("json")) {
+      R::SetProjectLockT lock;
+      check_fields(value, {"path", "json", "base_hash"});
+      lock.path = string("path");
+      lock.base_hash = json::Text(value, "base_hash");
+      if (value.at("json") != "null") {
+        const auto text = string("json");
+        R::LockFileCopyT file;
+        file.bytes.assign(text.begin(), text.end());
+        lock.content.Set(std::move(file));
+      }
+      entry->value.Set(std::move(lock));
+    } else {
+      core_changes.push_back(changes[i]);
+      continue;
     }
+    check_fields(change, {"value_type", "value"});
+    plan.changes[i] = std::move(entry);
   }
-  // The model uses the project RPC schema for its changes. Preserve field
-  // presence when unpacking optional documents into the host's plan.
+  // Decode ordinary core changes once at the model boundary. Editable
+  // documents retain their exact text until the host finishes planning.
   auto fields = args;
-  fields["changes"] = json::Encode(changes);
+  fields["changes"] = json::Encode(core_changes);
   fields.try_emplace("op_id", json::Quote(""));
   fields.try_emplace("origin", json::Quote(""));
   const auto frame =
@@ -75,76 +144,80 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
                                save->operation_data()->end());
   if (save->transfers())
     for (auto t : *save->transfers()) plan.transfers.emplace_back(t->UnPack());
-  if (!save->changes()) return plan;
-  for (const auto* change : *save->changes()) {
-    if (auto v = change->value_as_PutDefinition()) {
-      S::SaveDefinitionT put;
-      put.id = v->id()->str();
-      put.card_json = v->card_json()->str();
-      if (v->readme()) put.readme = AuthoredText(v->readme()->str());
-      if (v->comments_json())
-        put.comments = AuthoredText(v->comments_json()->str());
-      if (auto it = descriptions.find(plan.changes.size());
-          it != descriptions.end())
-        put.fill_description = AuthoredText(std::move(it->second));
-      put.keep_readme = v->keep_readme();
-      put.keep_comments = v->keep_comments();
-      AddChange(plan, std::move(put));
-    } else if (auto v = change->value_as_SetProjectLock()) {
-      S::SaveLockT lock;
-      lock.path = v->path()->str();
-      if (v->base_hash()) lock.base_hash = v->base_hash()->str();
-      if (v->json()) lock.document = AuthoredText(v->json()->str());
-      AddChange(plan, std::move(lock));
-    } else {
-      const auto unpack = [&]<class T>(const T* v) {
-        typename T::NativeTableType native;
-        v->UnPackTo(&native);
-        AddChange(plan, std::move(native));
-      };
-      if (auto v = change->value_as_SetProject())
-        unpack(v);
-      else if (auto v = change->value_as_SetLayout())
-        unpack(v);
-      else if (auto v = change->value_as_PutSource())
-        unpack(v);
-      else if (auto v = change->value_as_PatchSource())
-        unpack(v);
-      else if (auto v = change->value_as_RemoveSource())
-        unpack(v);
-      else if (auto v = change->value_as_RemoveDefinition())
-        unpack(v);
-      else
-        throw std::invalid_argument("Missing save change");
-    }
+  size_t index = 0;
+  for (auto& entry : plan.changes) {
+    if (entry) continue;
+    const auto* change = save->changes()->Get(index++);
+    entry = std::make_unique<S::SaveChangeT>();
+    const auto unpack = [&]<class T>(const T* v) {
+      typename T::NativeTableType native;
+      v->UnPackTo(&native);
+      entry->value.Set(std::move(native));
+    };
+    if (auto v = change->value_as_SetProjectLock())
+      unpack(v);
+    else if (auto v = change->value_as_SetLayout())
+      unpack(v);
+    else if (auto v = change->value_as_PutSource())
+      unpack(v);
+    else if (auto v = change->value_as_PatchSource())
+      unpack(v);
+    else if (auto v = change->value_as_RemoveSource())
+      unpack(v);
+    else if (auto v = change->value_as_RemoveDefinition())
+      unpack(v);
+    else
+      throw Failure("invalid_request", "Missing save change");
   }
   return plan;
 }
 
 namespace {
+// Native document objects collapse absent and explicitly empty vectors.
+template <class T>
+auto PackDocument(flatbuffers::FlatBufferBuilder& builder,
+                  document_text::Schema kind, const char* name,
+                  const std::string& path, const std::string& text)
+    -> flatbuffers::Offset<T> try {
+  const auto document = document_text::parse(kind, path, text);
+  const auto& schema = *reflection::GetSchema(tsugumi_rpc_bfbs);
+  const auto& table =
+      *flatbuffers::GetRoot<flatbuffers::Table>(document.data());
+  return flatbuffers::Offset<T>(
+      flatbuffers::CopyTable(builder, schema,
+                             *schema.objects()->LookupByKey(name), table)
+          .o);
+} catch (const DocumentError& error) {
+  throw Failure(error.code, error.what());
+}
 auto PackChanges(flatbuffers::FlatBufferBuilder& b, const SavePlan& plan) {
   std::vector<flatbuffers::Offset<R::DocumentChange>> changes;
   const auto add = [&]<class T>(flatbuffers::Offset<T> body) {
     changes.push_back(R::CreateDocumentChange(
         b, R::DocumentChangeValueTraits<T>::enum_value, body.Union()));
   };
-  const auto optional = [&](const std::string& text) {
-    return text.empty() ? 0 : b.CreateString(text);
-  };
   const auto authored = [&](const auto& field) {
     return field ? b.CreateString(field->text) : 0;
   };
   for (const auto& change : plan.changes) {
     const auto& v = change->value;
-    if (auto def = v.AsPutDefinition())
-      add(R::CreatePutDefinition(b, b.CreateString(def->id),
-                                 b.CreateString(def->card_json),
-                                 authored(def->readme), def->keep_readme,
-                                 authored(def->comments), def->keep_comments));
-    else if (auto lock = v.AsSetProjectLock())
-      add(R::CreateSetProjectLock(b, b.CreateString(lock->path),
-                                  authored(lock->document),
-                                  optional(lock->base_hash)));
+    if (auto def = v.AsPutDefinition()) {
+      const auto prefix = "definitions/" + def->id + "/";
+      const auto card = PackDocument<Tsugumi::Document::Card>(
+          b, document_text::Schema::Card, "Tsugumi.Document.Card",
+          prefix + "_card.json", def->card_json);
+      flatbuffers::Offset<Tsugumi::Document::Comments> comments;
+      if (def->comments && !def->comments->text.empty())
+        comments = PackDocument<Tsugumi::Document::Comments>(
+            b, document_text::Schema::Comments, "Tsugumi.Document.Comments",
+            prefix + "_comments.json", def->comments->text);
+      add(R::CreatePutDefinition(
+          b, b.CreateString(def->id), card, authored(def->readme),
+          def->keep_readme, comments,
+          def->keep_comments ||
+              (def->comments && def->comments->text.empty())));
+    } else if (auto lock = v.AsSetProjectLock())
+      add(R::SetProjectLock::Pack(b, lock));
     else if (auto p = v.AsPutSource())
       add(R::PutSource::Pack(b, p));
     else if (auto p = v.AsRemoveSource())
@@ -152,7 +225,10 @@ auto PackChanges(flatbuffers::FlatBufferBuilder& b, const SavePlan& plan) {
     else if (auto p = v.AsPatchSource())
       add(R::PatchSource::Pack(b, p));
     else if (auto p = v.AsSetProject())
-      add(R::SetProject::Pack(b, p));
+      add(R::CreateSetProject(
+          b, PackDocument<Tsugumi::Document::Project>(
+                 b, document_text::Schema::Project, "Tsugumi.Document.Project",
+                 "tsugumi.json", p->json)));
     else if (auto p = v.AsSetLayout())
       add(R::SetLayout::Pack(b, p));
     else if (auto p = v.AsRemoveDefinition())
