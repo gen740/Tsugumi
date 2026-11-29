@@ -193,6 +193,7 @@ class Service : public RequestSink {
       -> std::optional<Diag>;
   // A run finished: its record goes to the project's copy soon.
   // A run ended: its result goes to the note of the version it started from.
+  auto versions() -> Versions& { return *versions_; }
   void note_run_end(const RunStatusData& s, const std::string& facts);
 
  private:

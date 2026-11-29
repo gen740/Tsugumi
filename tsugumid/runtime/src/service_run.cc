@@ -23,7 +23,6 @@
 #include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/staging.hh"
 #include "tsugumi/workerd/store.hh"
-#include "version_record.hh"
 
 namespace tsugumi {
 
@@ -216,9 +215,6 @@ void Service::run(RequestIn& req) {
                      "typed starting values require a packed debug app");
       p.injected_inputs = packed_inputs(*doc->resolution, p.card, *inputs);
     }
-    if (!packed_builds())
-      p.commit = versions_->commit_all(
-          version_record::commit("run", path_key(p.card)), doc.get());
     std::string receipt = scheduler_->accept(doc, p);
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);

@@ -98,6 +98,19 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     assert [text(p) for p in third.parents] == [first]
 
 
+def test_rejected_run_leaves_dirty_version_uncommitted(tmp_path, core_factory):
+    root = tmp_path / "p"
+    builtin_project(root, text="original")
+    c = core_factory(project_root=root).connect()
+    original = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    set_text(c, "dirty")
+    with pytest.raises(RpcFailure):
+        c.call("RunRequest", baseRev=c.call("ProjectInspectRequest").rev,
+               opId=new_id(), origin="test", card=path("missing"))
+    versions = graph(c)
+    assert text(versions.head) == original and versions.dirty
+
+
 def test_checkout_rejects_removed_definition_format_before_committing(tmp_path, core_factory):
     root = tmp_path / "p"
     builtin_project(root)

@@ -30,6 +30,7 @@
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/log.hh"
 #include "tsugumi/workerd/store.hh"
+#include "version_record.hh"
 #include "wire.hh"
 
 namespace tsugumi {
@@ -2441,13 +2442,17 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   s.status.rev = doc->rev;
   s.status.execution_rev = doc->execution_rev;
   s.status.accepted_at = now_ms();
-  if (!p.commit.empty()) s.status.commit = p.commit;
   s.source_hash = doc->execution_fingerprint;
   s.target = p.card;
   s.propagate = p.propagate;
   std::string receipt;
   std::lock_guard lock(mu_);
   check_available();
+  if (!svc_.packed_builds()) {
+    const auto commit = svc_.versions().commit_all(
+        version_record::commit("run", path_key(p.card)), doc.get());
+    if (!commit.empty()) s.status.commit = commit;
+  }
   // The accepted sequence and receipt commit together, before any processing.
   svc_.history().write_sync([&](sql::Db& db) {
     s.status.run_id = History::next_run_id(db);
