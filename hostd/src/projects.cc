@@ -43,16 +43,17 @@ auto Path(const std::string& value) -> f::path {
   return f::absolute(value).lexically_normal();
 }
 
-auto Info(const f::path& folder) -> std::string {
+auto Info(const f::path& folder) -> A::ProjectInfoT {
   if (!f::is_regular_file(folder / "tsugumi.json"))
     throw ProjectFailure("invalid_project",
                          "Choose a folder containing tsugumi.json");
   const auto bytes = fs::read_beneath(folder, "tsugumi.json");
   parse_project_json(bytes);
   const auto name = json::Text(json::Object(bytes), "name");
-  return json::Encode(
-      json::Members{{"path", json::Quote(f::canonical(folder).string())},
-                    {"name", json::Quote(name)}});
+  A::ProjectInfoT info;
+  info.path = f::canonical(folder).string();
+  info.name = name;
+  return info;
 }
 
 // Destination ownership is established before writing any files. Never remove
@@ -126,12 +127,13 @@ auto Copy(const f::path& source, const f::path& destination) -> void {
 }
 
 template <typename Write>
-auto Populate(const f::path& destination, Write write) -> std::string {
+auto Populate(const f::path& destination, Write write) -> A::ProjectLocationT {
   const bool created = Prepare(destination);
   try {
     write();
-    return json::Encode(json::Members{
-        {"path", json::Quote(f::canonical(destination).string())}});
+    A::ProjectLocationT location;
+    location.path = f::canonical(destination).string();
+    return location;
   } catch (...) {
     if (created) {
       std::error_code ignored;
@@ -143,6 +145,18 @@ auto Populate(const f::path& destination, Write write) -> std::string {
         f::remove_all(entry.path(), ignored);
     }
     throw;
+  }
+}
+template <class Action>
+auto ProjectOperation(Action action) -> decltype(action()) {
+  try {
+    return action();
+  } catch (const ProjectFailure&) {
+    throw;
+  } catch (const DocumentError& e) {
+    throw ProjectFailure(e.code, e.what());
+  } catch (const std::exception& e) {
+    throw ProjectFailure("project_io_error", e.what());
   }
 }
 }  // namespace
@@ -181,7 +195,7 @@ auto ReadProjectFiles(const std::string& path,
 
 auto ProjectDisplayName(const std::filesystem::path& folder) -> std::string {
   try {
-    return json::Text(json::Object(Info(folder)), "name");
+    return Info(folder).name;
   } catch (const std::exception&) {
     return folder.filename().string();
   }
@@ -236,99 +250,83 @@ auto Projects::Recents() const -> std::vector<std::string> {
   return entries;
 }
 
-auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
-  const auto raw = Apply(request);
-  if (db_ &&
-      (request.value_type() == A::RequestPayload::HostProjectCreateRequest ||
-       request.value_type() == A::RequestPayload::HostDemoCopyRequest)) {
-    SetProjectTrust(*db_, json::Text(json::Object(raw), "path"),
-                    A::ProjectTrustDecision::Trusted);
-  }
-  auto reply = [id](auto value) {
-    return agent::wire::HostReply(id, std::move(value));
-  };
-  auto recent = [](const std::string& raw) {
-    const auto o = json::Object(raw);
-    auto entry = std::make_unique<A::RecentProjectT>();
-    entry->path = json::Text(o, "path");
-    entry->name = json::Text(o, "name");
-    entry->opened_at = json::UInt(json::Get(o, "openedAt"));
-    return entry;
-  };
-  switch (request.value_type()) {
-    case A::RequestPayload::HostProjectDefaultsRequest: {
-      A::ProjectDefaultsT value;
-      value.agent_exclude = AgentExclude::Defaults();
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostProjectInfoRequest: {
-      const auto o = json::Object(raw);
-      A::ProjectInfoT value;
-      value.path = json::Text(o, "path");
-      value.name = json::Text(o, "name");
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostProjectCreateRequest:
-    case A::RequestPayload::HostProjectDuplicateRequest:
-    case A::RequestPayload::HostDemoCopyRequest: {
-      A::ProjectLocationT value;
-      value.path = json::Text(json::Object(raw), "path");
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostRecentRememberRequest:
-      return reply(std::move(*recent(raw)));
-    case A::RequestPayload::HostRecentListRequest: {
-      A::RecentListT value;
-      for (const auto& entry : json::Array(raw))
-        value.projects.push_back(recent(entry));
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostDemoListRequest: {
-      A::DemoListT value;
-      for (const auto& entry : json::Array(raw)) {
-        const auto o = json::Object(entry);
-        auto demo = std::make_unique<A::DemoT>();
-        demo->id = json::Text(o, "id");
-        demo->path = json::Text(o, "path");
-        demo->title = json::Text(o, "title");
-        demo->description = json::Text(o, "description");
-        demo->field = json::Text(o, "field");
-        for (const auto& tag : json::Array(json::Get(o, "tags", "[]")))
-          demo->tags.push_back(json::String(tag));
-        value.demos.push_back(std::move(demo));
-      }
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostRecentForgetRequest:
-      return reply(Tsugumi::Service::AcknowledgementT{});
-    default:
-      throw ProjectFailure("invalid_request", "Unsupported host project reply");
-  }
+auto Projects::Create(const std::string& parent, const std::string& name)
+    -> A::ProjectLocationT {
+  return ProjectOperation([&] {
+    Name(name);
+    const auto document = initial_project_json(name, AgentExclude::Defaults());
+    const auto destination = Path(parent) / name;
+    auto location = Populate(destination, [&] {
+      fs::write_atomic(destination / "tsugumi.json", document);
+      fs::write_atomic(destination / "layout.bin",
+                       document_text::pack<Tsugumi::Layout::Layout>(
+                           Tsugumi::Layout::LayoutT{}));
+    });
+    if (db_)
+      SetProjectTrust(*db_, location.path, A::ProjectTrustDecision::Trusted);
+    return location;
+  });
 }
 
-auto Projects::Apply(const A::Request& request) -> std::string {
-  try {
-    switch (request.value_type()) {
-      case A::RequestPayload::HostProjectDefaultsRequest:
-        return "{}";
+auto Projects::Remember(const std::string& folder) -> A::RecentProjectT {
+  return ProjectOperation([&] {
+    const auto info = Info(Path(folder));
+    auto entries = Recents();
+    std::erase_if(entries, [&](const auto& entry) {
+      return json::Text(json::Object(entry), "path") == info.path;
+    });
+    auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count();
+    // Strictly increasing times preserve order even within one clock tick.
+    if (!entries.empty())
+      now = std::max<int64_t>(
+          now,
+          json::UInt(json::Get(json::Object(entries.front()), "openedAt")) + 1);
+    const auto entry =
+        json::Encode(json::Members{{"path", json::Quote(info.path)},
+                                   {"name", json::Quote(info.name)},
+                                   {"openedAt", std::to_string(now)}});
+    entries.insert(entries.begin(), entry);
+    if (entries.size() > 30) entries.resize(30);
+    fs::write_atomic(registry_, json::Encode(entries), 0600);
+    A::RecentProjectT recent;
+    recent.path = info.path;
+    recent.name = info.name;
+    recent.opened_at = now;
+    return recent;
+  });
+}
 
+auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
+  return ProjectOperation([&]() -> std::string {
+    auto reply = [id](auto value) {
+      return agent::wire::HostReply(id, std::move(value));
+    };
+    auto recent = [](const std::string& raw) {
+      const auto o = json::Object(raw);
+      auto entry = std::make_unique<A::RecentProjectT>();
+      entry->path = json::Text(o, "path");
+      entry->name = json::Text(o, "name");
+      entry->opened_at = json::UInt(json::Get(o, "openedAt"));
+      return entry;
+    };
+    switch (request.value_type()) {
+      case A::RequestPayload::HostProjectDefaultsRequest: {
+        A::ProjectDefaultsT value;
+        value.agent_exclude = AgentExclude::Defaults();
+        return reply(std::move(value));
+      }
       case A::RequestPayload::HostProjectInfoRequest:
-        return Info(
-            Path(request.value_as_HostProjectInfoRequest()->path()->str()));
+        return reply(Info(
+            Path(request.value_as_HostProjectInfoRequest()->path()->str())));
       case A::RequestPayload::HostProjectCreateRequest: {
         const auto* p = request.value_as_HostProjectCreateRequest();
-        const auto name = p->name()->str();
-        Name(name);
-        const auto document =
-            initial_project_json(name, AgentExclude::Defaults());
-        const auto destination = Path(p->parent()->str()) / name;
-        return Populate(destination, [&] {
-          fs::write_atomic(destination / "tsugumi.json", document);
-          fs::write_atomic(destination / "layout.bin",
-                           document_text::pack<Tsugumi::Layout::Layout>(
-                               Tsugumi::Layout::LayoutT{}));
-        });
+        return reply(Create(p->parent()->str(), p->name()->str()));
       }
+      case A::RequestPayload::HostRecentRememberRequest:
+        return reply(Remember(
+            request.value_as_HostRecentRememberRequest()->path()->str()));
       case A::RequestPayload::HostProjectDuplicateRequest: {
         const auto* p = request.value_as_HostProjectDuplicateRequest();
         Name(p->name()->str());
@@ -338,14 +336,11 @@ auto Projects::Apply(const A::Request& request) -> std::string {
         if (fs::resolves_inside(source, destination))
           throw ProjectFailure("invalid_project",
                                "The copy must be outside the source project");
-        return Populate(destination, [&] {
+        return reply(Populate(destination, [&] {
           Copy(source, destination);
           load_from_disk(destination);
-        });
+        }));
       }
-      case A::RequestPayload::HostDemoListRequest:
-        return json::Encode(Catalog(
-            Text(request.value_as_HostDemoListRequest()->language(), "ja")));
       case A::RequestPayload::HostDemoCopyRequest: {
         const auto* p = request.value_as_HostDemoCopyRequest();
         const auto id = p->id()->str();
@@ -362,7 +357,7 @@ auto Projects::Apply(const A::Request& request) -> std::string {
           if (fs::resolves_inside(source, destination))
             throw ProjectFailure("invalid_project",
                                  "The copy must be outside the demo");
-          return Populate(destination, [&] {
+          auto location = Populate(destination, [&] {
             Copy(source, destination);
             // Used only by the bundled demos: a Draft demo names its finished
             // counterpart, and the copy records where that counterpart is in
@@ -392,35 +387,36 @@ auto Projects::Apply(const A::Request& request) -> std::string {
                                json::Encode(document) + '\n');
             }
           });
+          if (db_)
+            SetProjectTrust(*db_, location.path,
+                            A::ProjectTrustDecision::Trusted);
+          return reply(std::move(location));
         }
         throw ProjectFailure("demo_not_found",
                              "The bundled demo was not found");
       }
-      case A::RequestPayload::HostRecentListRequest:
-        return json::Encode(Recents());
-      case A::RequestPayload::HostRecentRememberRequest: {
-        auto value = json::Object(Info(
-            Path(request.value_as_HostRecentRememberRequest()->path()->str())));
-        const auto path = json::Text(value, "path");
-        auto entries = Recents();
-        std::erase_if(entries, [&](const auto& entry) {
-          return json::Text(json::Object(entry), "path") == path;
-        });
-        auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                       std::chrono::system_clock::now().time_since_epoch())
-                       .count();
-        // Strictly increasing times preserve order even within one clock tick.
-        if (!entries.empty())
-          now = std::max<int64_t>(
-              now,
-              json::UInt(json::Get(json::Object(entries.front()), "openedAt")) +
-                  1);
-        value["openedAt"] = std::to_string(now);
-        const auto entry = json::Encode(value);
-        entries.insert(entries.begin(), entry);
-        if (entries.size() > 30) entries.resize(30);
-        fs::write_atomic(registry_, json::Encode(entries), 0600);
-        return entry;
+      case A::RequestPayload::HostRecentListRequest: {
+        A::RecentListT value;
+        for (const auto& entry : Recents())
+          value.projects.push_back(recent(entry));
+        return reply(std::move(value));
+      }
+      case A::RequestPayload::HostDemoListRequest: {
+        A::DemoListT value;
+        for (const auto& entry : Catalog(Text(
+                 request.value_as_HostDemoListRequest()->language(), "ja"))) {
+          const auto o = json::Object(entry);
+          auto demo = std::make_unique<A::DemoT>();
+          demo->id = json::Text(o, "id");
+          demo->path = json::Text(o, "path");
+          demo->title = json::Text(o, "title");
+          demo->description = json::Text(o, "description");
+          demo->field = json::Text(o, "field");
+          for (const auto& tag : json::Array(json::Get(o, "tags", "[]")))
+            demo->tags.push_back(json::String(tag));
+          value.demos.push_back(std::move(demo));
+        }
+        return reply(std::move(value));
       }
       case A::RequestPayload::HostRecentForgetRequest: {
         auto entries = Recents();
@@ -437,18 +433,12 @@ auto Projects::Apply(const A::Request& request) -> std::string {
                              path) != canonical_paths.end();
           });
         fs::write_atomic(registry_, json::Encode(entries), 0600);
-        return "{}";
+        return reply(Tsugumi::Service::AcknowledgementT{});
       }
       default:
         throw ProjectFailure("invalid_request",
                              "Unsupported host project request");
     }
-  } catch (const ProjectFailure&) {
-    throw;
-  } catch (const DocumentError& e) {
-    throw ProjectFailure(e.code, e.what());
-  } catch (const std::exception& e) {
-    throw ProjectFailure("project_io_error", e.what());
-  }
+  });
 }
 }  // namespace tsugumi::host

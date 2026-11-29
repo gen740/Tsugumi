@@ -631,28 +631,6 @@ struct Service::State {
     events->Publish(wire::HostEvent(std::move(notification)));
   }
 
-  // Runs a Host project request in process, under the request mutex.
-  template <class T>
-  auto ProjectPath(T value) -> std::string {
-    H::RequestT request;
-    request.value.Set(std::move(value));
-    H::MessageT message;
-    message.payload.Set(std::move(request));
-    flatbuffers::FlatBufferBuilder b;
-    H::FinishMessageBuffer(b, H::Message::Pack(b, &message));
-    const auto reply = host_projects.Handle(
-        *H::GetMessage(b.GetBufferPointer())->payload_as_Request(), 0);
-    const auto* out = H::GetMessage(reply.data())->payload_as_Reply();
-    if (!out) throw Failure("invalid_request", "No project reply");
-    if (const auto* failure = out->value_as_Failure())
-      throw host::ProjectFailure(failure->code()->str(),
-                                 failure->message()->str());
-    if (const auto* recent = out->value_as_RecentProject())
-      return recent->path()->str();
-    if (const auto* location = out->value_as_ProjectLocation())
-      return location->path()->str();
-    throw Failure("invalid_request", "Unexpected project reply");
-  }
   static auto SameFolder(const std::string& a, const std::string& b) -> bool {
     std::error_code error;
     return std::filesystem::weakly_canonical(a, error) ==
@@ -691,17 +669,13 @@ struct Service::State {
       const std::filesystem::path folder = p.path()->str();
       if (!folder.is_absolute())
         throw Failure("invalid_request", "The project folder must be absolute");
-      H::HostRecentRememberRequestT remember;
-      remember.path = folder.string();
       try {
-        result.path = ProjectPath(remember);
+        result.path = host_projects.Remember(folder.string()).path;
       } catch (const host::ProjectFailure& e) {
         if (e.code != "invalid_project" || !p.create()) throw;
-        H::HostProjectCreateRequestT create;
-        create.parent = folder.parent_path().string();
-        create.name = folder.filename().string();
-        remember.path = ProjectPath(std::move(create));
-        result.path = ProjectPath(remember);
+        auto location = host_projects.Create(folder.parent_path().string(),
+                                             folder.filename().string());
+        result.path = host_projects.Remember(location.path).path;
       }
     } else if (!card.empty()) {
       throw Failure("invalid_request", "A Card is shown in a project");

@@ -40,11 +40,13 @@ class Projects {
         registry_(std::move(state) / "recent-projects.json"),
         demos_(std::move(demos)) {}
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;
+  auto Create(const std::string& parent, const std::string& name)
+      -> Tsugumi::Host::ProjectLocationT;
+  auto Remember(const std::string& folder) -> Tsugumi::Host::RecentProjectT;
   auto Handle(const Tsugumi::Host::Request& request, uint64_t id)
       -> std::string;
 
  private:
-  auto Apply(const Tsugumi::Host::Request& request) -> std::string;
   auto Catalog(const std::string& language) const -> std::vector<std::string>;
   auto Recents() const -> std::vector<std::string>;
   sql::Db* db_;
