@@ -58,14 +58,14 @@ def test_invalid_card_documents_are_rejected_without_a_save(client, project):
             client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
                         changes=[change("SetProject", project=project_table(project)),
                                  change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
-        assert failure.value.kind == "invalid_document"
+        assert failure.value.kind == "invalid_document", failure.value
     card = card_table(settings)
     card.symbol = b"bad\xff"
     with pytest.raises(RpcFailure) as failure:
         client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
                     changes=[change("SetProject", project=project_table(project)),
                              change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
-    assert failure.value.kind == "invalid_document"
+    assert failure.value.kind == "invalid_document", failure.value
     client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
                 changes=[change("SetProject", project=project_table(project)),
                          change("PutDefinition", id="work", card=card_table(settings),
@@ -75,8 +75,6 @@ def test_invalid_card_documents_are_rejected_without_a_save(client, project):
     parsed = document_fields(saved.card)
     assert parsed["maxRuns"] == (1 << 64) - 1
     assert path.read_text().endswith("\n")
-
-
 
 
 def test_core_stores_opaque_layout_unchanged(client):

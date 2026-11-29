@@ -232,10 +232,10 @@ def test_every_card_needs_its_own_definition(tmp_path, core_factory):
         c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="t",
                changes=[change("SetProject", project=project_table(doc))])
     assert err.value.kind == "invalid_document"
-    doc["canvas"]["cards"][-1] = {"id": "x", "definition": "src"}  # sharing is gone
+    doc["canvas"]["cards"][-1] = {"id": "x", "definition": "src"}
+    (root / "tsugumi.json").write_text(json.dumps(doc))
     with pytest.raises(RpcFailure) as err:
-        c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="t",
-               changes=[change("SetProject", project=project_table(doc))])
+        c.call("ProjectReloadRequest", baseRev=rev, opId=new_id(), origin="t")
     assert err.value.kind == "invalid_document"
 
 
