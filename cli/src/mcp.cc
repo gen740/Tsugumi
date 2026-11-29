@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "agent_tools.hh"
+#include "rpc.hh"
 #include "launch.hh"
 #include "mcp_instructions.hh"
 #include "rpc.hh"
@@ -67,6 +68,17 @@ auto ResultJson(const Content& c) -> std::string {
   json::Members out{{"content", json::Encode(content)}};
   if (c.error) out["isError"] = "true";
   return json::Encode(out);
+}
+
+// A failed tool call keeps the shape of a project reply, so that a caller
+// parsing every result as JSON can read its kind.
+auto FailureContent(const std::string& kind, const std::string& diagnostic) -> Content {
+  return {json::Encode(json::Members{
+              {"reply", json::Quote("Failure")},
+              {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
+                                                   {"diagnostic", json::Quote(diagnostic)}})}}),
+          true,
+          {}};
 }
 
 class Server {
@@ -158,8 +170,12 @@ class Server {
         try {
           const auto p = json::Object(params);
           result = Call(id, json::Text(p, "name"), json::Get(p, "arguments", "{}"));
+        } catch (const RpcFailure& e) {
+          result = FailureContent(e.code, e.what());
         } catch (const std::exception& e) {
-          result = {e.what(), true, {}};
+          // The host connection broke or the host restarted: the next call
+          // connects again.
+          result = FailureContent("unavailable", e.what());
         }
         {
           std::lock_guard lock(mutex_);

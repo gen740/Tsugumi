@@ -363,6 +363,8 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert not error and "environment stopped" in text, text
     text, error = mcp.call("project_inspect", {})
     assert error and "tsugumi_open" in text, text
+    # A failed call keeps the JSON shape of a reply.
+    assert json.loads(text)["reply"] == "Failure", text
     text, error = mcp.call("tsugumi_open", {"folder": str(root / "proj"), "browser": False})
     assert not error, text
     text, error = mcp.call("tools", {"family": "files"})
