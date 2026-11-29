@@ -395,7 +395,6 @@ int run_daemon(int argc, char** argv) {
     S::ServerReadyT ready;
     ready.endpoint = endpoint;
     ready.token = so.token;
-    ready.protocol = 1;
     ready.project_id = service.project_id();
     ready.unix_socket = opt.unix_socket;
     ready.pid = ::getpid();

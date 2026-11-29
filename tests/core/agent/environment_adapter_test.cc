@@ -84,7 +84,6 @@ class HelperDouble final : public host::EnvironmentProcess {
       throw std::runtime_error("missing control");
     if (verify) {
       Tsugumi::State::ServerReadyT ready;
-      ready.protocol = 1;
       ready.pid = 42;
       ready.endpoint = "ws://localhost:1/rpc";
       ready.token = "fixture";
@@ -670,7 +669,6 @@ class SlotDouble final : public host::EnvironmentProcess {
     const auto control = std::find(launch.arguments.begin(),
                                    launch.arguments.end(), "--control-dir");
     Tsugumi::State::ServerReadyT ready;
-    ready.protocol = 1;
     ready.pid = ++next;
     ready.endpoint = "ws://localhost:1/rpc";
     ready.token = "fixture";

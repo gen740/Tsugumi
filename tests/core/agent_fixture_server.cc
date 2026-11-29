@@ -254,7 +254,6 @@ auto Readiness(ChildProcess& process, const std::filesystem::path& path,
         {"token", json::Quote(ready->token)},
         {"project_id", json::Quote(ready->project_id)},
         {"unix_socket", json::Quote(ready->unix_socket)},
-        {"protocol", std::to_string(ready->protocol)},
         {"pid", std::to_string(ready->pid)},
     });
   }

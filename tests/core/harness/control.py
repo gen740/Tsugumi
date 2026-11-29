@@ -13,7 +13,7 @@ def read_ready(path):
     return {
         "endpoint": _text(ready.Endpoint()), "project_id": _text(ready.ProjectId()),
         "token": _text(ready.Token()), "unix_socket": _text(ready.UnixSocket()),
-        "pid": ready.Pid(), "protocol": ready.Protocol(),
+        "pid": ready.Pid(),
     }
 
 

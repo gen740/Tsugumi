@@ -60,7 +60,6 @@ class RuntimeDouble final : public host::EnvironmentProcess {
                                   ".tsugumi/project-id");
     if (!id) throw std::runtime_error("Host did not prepare project identity");
     Tsugumi::State::ServerReadyT ready;
-    ready.protocol = 1;
     ready.pid = 42;
     ready.endpoint = "ws://localhost:1/rpc";
     ready.token = "fixture";

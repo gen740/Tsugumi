@@ -15,7 +15,6 @@ table ServerReady {
   /// ws://host:port/rpc as seen inside the environment; empty without TCP.
   endpoint:string;
   token:string;
-  protocol:uint;
   project_id:string;
   unix_socket:string;
   pid:long;
