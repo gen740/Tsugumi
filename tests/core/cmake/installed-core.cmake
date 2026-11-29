@@ -2,7 +2,7 @@
 # headers are used by the evaluator double and socket-free unit tests,
 # never by RPC tests.
 set(TSUGUMI_INSTALLED_CORE ON)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
@@ -29,6 +29,11 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(LIBGIT2 REQUIRED IMPORTED_TARGET libgit2)
 pkg_check_modules(NIX REQUIRED IMPORTED_TARGET nix-expr nix-store nix-fetchers nix-flake nix-util)
+# Nix's pkg-config files name the standard Nix was built with (-std=c++23),
+# which would override the project's C++26 on every target linking Nix.
+get_target_property(_nix_options PkgConfig::NIX INTERFACE_COMPILE_OPTIONS)
+list(FILTER _nix_options EXCLUDE REGEX "^-std=")
+set_target_properties(PkgConfig::NIX PROPERTIES INTERFACE_COMPILE_OPTIONS "${_nix_options}")
 add_library(hosq INTERFACE)
 target_include_directories(hosq SYSTEM INTERFACE ${HOSQ_INCLUDE_DIR})
 

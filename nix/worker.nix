@@ -12,7 +12,7 @@ pkgs.stdenv.mkDerivation {
     mkdir -p generated/tsugumi/protocol
     flatc --cpp --scoped-enums --gen-mutable --keep-prefix --include-prefix tsugumi/protocol \
       -I protocol -o generated/tsugumi/protocol protocol/*.fbs
-    "$CXX" -std=c++20 -O2 -Wall -Wextra -Werror -Wformat=2 -Wimplicit-fallthrough \
+    "$CXX" -std=c++26 -O2 -Wall -Wextra -Werror -Wformat=2 -Wimplicit-fallthrough \
       -Iinclude -Igenerated src/native_main.cc \
       -lflatbuffers -pthread -ldl -o tsugumi-worker
     runHook postBuild

@@ -6,5 +6,4 @@ target_link_libraries(tsugumi_client PUBLIC tsugumi_protocol)
 # installation supplies headers, never a native archive to the Wasm linker.
 get_target_property(_flatbuffers_headers flatbuffers::flatbuffers INTERFACE_INCLUDE_DIRECTORIES)
 target_include_directories(tsugumi_client SYSTEM PUBLIC ${_flatbuffers_headers})
-target_compile_features(tsugumi_client PUBLIC cxx_std_20)
 target_compile_options(tsugumi_client PRIVATE -Wall -Wextra -Werror -Wformat=2 -Wimplicit-fallthrough)

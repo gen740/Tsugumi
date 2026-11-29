@@ -671,7 +671,7 @@ in pkgs.runCommandCC "native-card" {{
   {build_script}
   flatc --cpp --scoped-enums card.fbs card_enums.fbs artifact.fbs
   mkdir -p "$out/lib"
-  $CXX -std=c++20 -fPIC -shared -pthread card.cc -o "$out/lib/main.so"
+  $CXX -std=c++26 -fPIC -shared -pthread card.cc -o "$out/lib/main.so"
 ''
 """
 
