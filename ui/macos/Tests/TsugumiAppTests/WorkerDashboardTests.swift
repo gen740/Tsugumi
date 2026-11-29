@@ -4,16 +4,20 @@ import WebKit
 @testable import TsugumiApp
 
 /// The worker's dashboard page as tsugumi-workerd assembles it
-/// (workerd/cmake/dashboard.cmake), without the English dictionary.
+/// (workerd/cmake/dashboard.cmake), using the shared English translations.
 private func dashboardPage() throws -> Data {
   let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../../workerd/dashboard").standardizedFileURL
   func read(_ name: String) throws -> String {
     try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
   }
+  let dictionary = try Data(contentsOf: folder.appendingPathComponent("../../ui/shared/i18n/en.json"))
+  let entries = try #require(JSONSerialization.jsonObject(with: dictionary) as? [String: Any])
+  let translations = entries.compactMapValues { $0 as? String ?? ($0 as? [String: Any])?["text"] as? String }
+  let english = String(decoding: try JSONSerialization.data(withJSONObject: translations), as: UTF8.self)
   let page = try read("index.html")
     .replacingOccurrences(of: "@dashboard_css@", with: read("dashboard.css"))
-    .replacingOccurrences(of: "@dashboard_dictionary@", with: "{}")
+    .replacingOccurrences(of: "@dashboard_dictionary@", with: english.replacingOccurrences(of: "<", with: "\\u003c"))
     .replacingOccurrences(of: "@dashboard_js@", with: read("dashboard.js"))
   return Data(page.utf8)
 }
@@ -25,6 +29,7 @@ private func dashboardPage() throws -> Data {
   let page: Data
   var admin = false
   var hold = false
+  var stateUnavailable = false
   private(set) var held: [(task: any WKURLSchemeTask, admin: Bool)] = []
   private var stopped: Set<ObjectIdentifier> = []
 
@@ -33,7 +38,11 @@ private func dashboardPage() throws -> Data {
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
     switch task.request.url?.path {
     case "/api/state":
-      if hold { held.append((task, admin)) } else { answer(task, state(admin: admin)) }
+      if stateUnavailable { answer(task, Data("{}".utf8), status: 503) }
+      else if hold { held.append((task, admin)) }
+      else { answer(task, state(admin: admin)) }
+    case "/api/settings":
+      answer(task, state(admin: admin))
     case "/api/login":
       admin = true
       answer(task, Data("{}".utf8))
@@ -54,9 +63,10 @@ private func dashboardPage() throws -> Data {
     held = []
   }
 
-  private func answer(_ task: any WKURLSchemeTask, _ body: Data, type: String = "application/json; charset=utf-8") {
+  private func answer(_ task: any WKURLSchemeTask, _ body: Data, status: Int = 200,
+                      type: String = "application/json; charset=utf-8") {
     guard let url = task.request.url,
-          let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+          let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                          headerFields: ["Content-Type": type]) else { return }
     task.didReceive(response)
     task.didReceive(body)
@@ -97,6 +107,7 @@ private func dashboardPage() throws -> Data {
   /// page asks again at once rather than at the next periodic refresh.
   @Test func loginShowsTheAdministratorEvenWithAStateRequestInFlight() async throws {
     let worker = DashboardWorker(page: try dashboardPage())
+    worker.hold = true
     let configuration = DashboardWebView.configuration()
     configuration.setURLSchemeHandler(worker, forURLScheme: "tsugumi-worker")
     let url = try #require(URL(string: "tsugumi-worker://worker/?lang=en"))
@@ -113,6 +124,13 @@ private func dashboardPage() throws -> Data {
         return badge.classList.contains('admin')
         """) as? Bool
     }
+    try await until("the initial state request") { worker.held.count == 1 }
+    let loading = try await page("""
+      return $('loading').checkVisibility() && $('loading').textContent === 'Loading…'
+        && !document.querySelector('main').checkVisibility() && !$('badge').checkVisibility()
+      """) as? Bool
+    #expect(loading == true)
+    worker.release()
     try await until("the guest page") { try await admin() == false }
     _ = try await page("""
       const badge = document.getElementById('badge')
@@ -137,5 +155,24 @@ private func dashboardPage() throws -> Data {
     worker.release()
     try await until("the administrator page") { try await admin() == true }
     #expect(try await page("return shown") as? [String] == ["admin"])
+
+    worker.stateUnavailable = true
+    _ = try await page("await refresh()")
+    try await until("the visible stale status") {
+      try await page("return $('stale').checkVisibility() && $('stale').textContent === 'Cannot refresh'") as? Bool == true
+    }
+    #expect(try await admin() == true)
+    worker.stateUnavailable = false
+    _ = try await page("""
+      $('name-input').value = 'updated'
+      $('name-input').dispatchEvent(new Event('input'))
+      $('save-settings').click()
+      """)
+    try await until("feedback beside the save button") {
+      try await page("""
+        const status = $('save-settings').parentElement.querySelector('[role=status]')
+        return status.checkVisibility() && status.textContent === 'Saved' && $('stale').hidden
+        """) as? Bool == true
+    }
   }
 }

@@ -2079,24 +2079,6 @@ def test_hand_written_settings_with_unquoted_keys_start_the_worker(worker):
     assert text.startswith('{\n  "name": "手書き",\n') and json.loads(text) == expected
 
 
-def test_dashboard_page_waits_for_state_and_reports_beside_each_action(worker):
-    status, html = worker.page("/")
-    assert status == 200
-    # Only a loading line until the first state arrives.
-    assert '<body class="loading">\n<p id="loading" role="status" data-l="読み込み中…"></p>' in html
-    assert 'body.loading > :not(#loading) { display: none !important; }' in html
-    # A status beside each action's button, and a note for a failed refresh.
-    for where in ("header", "jobs", "settings", "hosts", "password"):
-        assert f'<span class="status" id="{where}-status" role="status"></span>' in html, where
-    assert 'id="stale" role="status" hidden data-l="更新できません"' in html
-    assert 'id="feedback"' not in html
-    english = json.loads(html.partition("const english = ")[2].partition("\nconst locale = ")[0])
-    for ja, en in {"読み込み中…": "Loading…", "保存しました": "Saved", "追加しました": "Added",
-                   "削除しました": "Removed", "更新できません": "Cannot refresh",
-                   "↻ 再起動が必要": "↻ Restart needed"}.items():
-        assert english[ja] == en, ja
-
-
 def test_saved_concurrency_applies_to_the_next_jobs(tmp_path):
     binary = os.environ.get("TSUGUMI_REMOTE_TEST_DAEMON")
     if not binary:
