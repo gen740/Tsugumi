@@ -144,8 +144,9 @@ jobs:
         with:
           name: ${{ needs.image.outputs.artifact }}
           path: dist/tsugumi-vm
+      - uses: cachix/install-nix-action@v31
       - name: Verify the same image before publication
-        run: python3 vm/guest/tools/vm-artifact.py verify dist/tsugumi-vm '${{ needs.image.outputs.identity }}' --revision '${{ needs.resolve.outputs.revision }}'
+        run: nix shell .#flatc -c python3 vm/guest/tools/vm-artifact.py verify dist/tsugumi-vm '${{ needs.image.outputs.identity }}' --revision '${{ needs.resolve.outputs.revision }}'
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -185,5 +186,5 @@ jobs:
           gh release create "$TAG" LICENSE dist/Tsugumi.zip dist/Tsugumi.zip.sha256 dist/Tsugumi.dmg cli/install.sh cli/install.ps1 \
             dist/tsugumi-macos-arm64.tar.gz dist/tsugumi-macos-arm64.tar.gz.sha256 \
             dist/tsugumi-linux.tar.gz dist/tsugumi-linux.tar.gz.sha256 \
-            dist/tsugumi-vm/tsugumi-vm.tar.gz dist/tsugumi-vm/vm-manifest.json dist/tsugumi-vm/SHA256SUMS \
+            dist/tsugumi-vm/tsugumi-vm.tar.gz dist/tsugumi-vm/vm-manifest.bin dist/tsugumi-vm/SHA256SUMS \
             --verify-tag --title "Tsugumi ${TAG#v}" --notes-file notes.md --generate-notes ${release_flags[@]+"${release_flags[@]}"}

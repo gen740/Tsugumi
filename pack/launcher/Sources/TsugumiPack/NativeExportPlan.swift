@@ -1,9 +1,11 @@
 import Foundation
+import TsugumiFiles
 
-/// The export manifest names the built files. Only paths relative to the app's
-/// Resources directory are written to the runtime manifest.
-struct NativeExportPlan: Decodable {
-  struct Card: Decodable {
+/// The export plan (protocol/pack.fbs ExportPlan) names the built files. Only
+/// paths relative to the app's Resources directory are written to the
+/// runtime's native-builds.bin.
+struct NativeExportPlan {
+  struct Card {
     let card: String
     let plan: String
     let closure: [String]
@@ -35,17 +37,25 @@ struct NativeExportPlan: Decodable {
   let hostPaths: [String]
 
   static func read(_ url: URL) throws -> NativeExportPlan {
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    let manifest = try decoder.decode(Self.self, from: Data(contentsOf: url))
-    guard manifest.system == target else {
-      throw PackError("Unsupported native export manifest for \(manifest.system)")
+    guard let file: Tsugumi_Pack_ExportPlan = readFlatFile(url) else {
+      throw PackError("Invalid native export plan \(url.path)")
     }
-    return manifest
+    let plan = file.unpack()
+    guard plan.system == target else {
+      throw PackError("Unsupported native export plan for \(plan.system)")
+    }
+    return NativeExportPlan(
+      system: plan.system,
+      cards: plan.cards.compactMap { $0 }.map {
+        Card(card: $0.card, plan: $0.plan, closure: $0.closure.compactMap { $0 }, system: $0.system,
+             language: $0.language, reuseWorker: $0.reuseWorker, executionList: $0.executionList,
+             implementationLabels: $0.implementationLabels.compactMap { $0 })
+      },
+      hostPaths: plan.hostPaths.compactMap { $0 })
   }
 
   func install(in resources: URL, mode: PackedExecutionMode, debug: Bool,
-               identity: String) throws -> PackedBuilds {
+               identity: String) throws -> Tsugumi_Pack_PackedBuildsT {
     let fm = FileManager.default
     let relativeBase = "cards"
     let base = resources.appendingPathComponent(relativeBase, isDirectory: true)
@@ -135,7 +145,7 @@ struct NativeExportPlan: Decodable {
     }
 
     try fm.createDirectory(at: base, withIntermediateDirectories: true)
-    var builds: [PackedBuilds.Card] = []
+    var builds: [Tsugumi_Pack_PackedCardT] = []
     for (index, (card, plan)) in zip(cards, plans).enumerated() {
       do {
         let slot = String(index)
@@ -153,20 +163,31 @@ struct NativeExportPlan: Decodable {
           }
           return String(bundled.dropFirst(resources.path.count + 1))
         }
-        let runs = try plan.runs.map(relocated)
-        let views = try plan.views.map { view in
-          CardPlan.View(blob: try relocated(view.blob), name: view.name, type: view.type)
+        let packed = Tsugumi_Pack_PackedCardT()
+        packed.card = card.card
+        packed.runs = try plan.runs.map(relocated)
+        packed.views = try plan.views.map { view in
+          let packedView = Tsugumi_Pack_ViewT()
+          packedView.blob = try relocated(view.blob)
+          packedView.name = view.name
+          packedView.type = view.type
+          return packedView
         }
-        builds.append(PackedBuilds.Card(
-          card: card.card, plan: CardPlan(runs: runs, views: views),
-          reuseWorker: card.reuseWorker, executionList: card.executionList,
-          implementationLabels: card.implementationLabels))
+        packed.reuseWorker = card.reuseWorker
+        packed.executionList = card.executionList
+        packed.implementationLabels = card.implementationLabels
+        builds.append(packed)
       } catch {
         throw PackError("Card \(card.card): \(error.localizedDescription)")
       }
     }
-    return PackedBuilds(system: system, mode: mode,
-                        debug: debug, cards: builds, hostPaths: hostPaths)
+    let packedBuilds = Tsugumi_Pack_PackedBuildsT()
+    packedBuilds.system = system
+    packedBuilds.mode = mode
+    packedBuilds.debug = debug
+    packedBuilds.cards = builds
+    packedBuilds.hostPaths = hostPaths
+    return packedBuilds
   }
   // The Kit's native shims own process-wide runtime state. Keep the shims and
   // their dependencies together even when the package emits no descriptor.
@@ -199,32 +220,15 @@ private func storeRoot(_ path: String) -> String? {
   return prefix + name
 }
 
-enum PackedExecutionMode: String, Codable {
-  case resident = "default"
-  case fast
-}
+typealias PackedExecutionMode = Tsugumi_Pack_Mode
 
-struct CardPlan: Codable {
-  struct View: Codable {
+/// The build plan a Card's builder writes in the store (JSON from Nix).
+struct CardPlan: Decodable {
+  struct View: Decodable {
     let blob: String
     let name: String
     let type: String
   }
   let runs: [String]
   let views: [View]
-}
-
-struct PackedBuilds: Codable {
-  struct Card: Codable {
-    let card: String
-    let plan: CardPlan
-    let reuseWorker: Bool
-    let executionList: Bool
-    let implementationLabels: [String]
-  }
-  let system: String
-  let mode: PackedExecutionMode
-  let debug: Bool
-  let cards: [Card]
-  let hostPaths: [String]
 }

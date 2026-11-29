@@ -1,13 +1,13 @@
 import Foundation
 
-// Inside an exported app (Contents/Resources/pack.json) this is the app's
+// Inside an exported app (Contents/Resources/pack.bin) this is the app's
 // launcher; anywhere else it is the exporter.
 setvbuf(stdout, nil, _IOLBF, 0)
 let arguments = Array(CommandLine.arguments.dropFirst())
 let resources = Bundle.main.resourceURL ?? URL(fileURLWithPath: "/nonexistent")
 MainActor.assumeIsolated {
   do {
-    if FileManager.default.fileExists(atPath: resources.appendingPathComponent("pack.json").path) {
+    if FileManager.default.fileExists(atPath: resources.appendingPathComponent(AppRun.manifestName).path) {
       guard let run = try AppRun.parse(arguments, resources: resources) else { exit(0) }
       exit(try run.run())
     }

@@ -136,7 +136,7 @@ mkdir -p "$resources/en.lproj"
 python3 "$repo/ui/shared/i18n/strings.py" > "$resources/en.lproj/Localizable.strings"
 # The app carries one guest payload; the helper extracts it in private support.
 mkdir -p "$app/Contents/Resources/tsugumi-vm"
-cp "$vm/tsugumi-vm.tar.gz" "$vm/vm-manifest.json" "$app/Contents/Resources/tsugumi-vm/"
+cp "$vm/tsugumi-vm.tar.gz" "$vm/vm-manifest.bin" "$app/Contents/Resources/tsugumi-vm/"
 # App icon: generated from docs/assets/tsugumi-icon.svg by tools/make_icon.swift.
 cp "$repo/ui/macos/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST

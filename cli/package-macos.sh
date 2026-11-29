@@ -84,7 +84,7 @@ chmod -R u+w "$tree/demos"
 cp "$repo/flake.lock" "$tree/"
 
 mkdir -p "$tree/vm"
-cp "$vm/tsugumi-vm.tar.gz" "$vm/vm-manifest.json" "$tree/vm/"
+cp "$vm/tsugumi-vm.tar.gz" "$vm/vm-manifest.bin" "$tree/vm/"
 
 tar -czf "$dist/tsugumi-macos-arm64.tar.gz" -C "$dist/cli" tsugumi
 (cd "$dist" && shasum -a 256 tsugumi-macos-arm64.tar.gz > tsugumi-macos-arm64.tar.gz.sha256)

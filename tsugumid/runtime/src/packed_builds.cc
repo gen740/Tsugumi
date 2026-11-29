@@ -4,8 +4,9 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "tsugumi/protocol/pack_generated.h"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json_object.hh"
 
 namespace tsugumi {
 namespace {
@@ -17,12 +18,6 @@ constexpr std::string_view kPackedSystem = "aarch64-darwin";
 auto invalid(std::string_view diagnostic) -> std::runtime_error {
   return std::runtime_error("invalid packed build manifest: " +
                             std::string(diagnostic));
-}
-
-auto string_array(const std::string& raw) -> std::vector<std::string> {
-  schema::v::Array<schema::v::String> strings;
-  if (auto error = schema::decode(raw, strings)) throw invalid(error->message);
-  return std::move(strings.value());
 }
 
 auto bundled_path(const stdfs::path& root, const std::string& relative)
@@ -55,12 +50,9 @@ auto card_root(const stdfs::path& root, const std::string& relative)
   return root / "cards" / *component;
 }
 
-auto read_card(const json::Members& entry, const stdfs::path& manifest,
+auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
                const stdfs::path& resources, const Node& node)
     -> CardBuildPlan {
-  schema::CardPlan product;
-  if (auto error = schema::decode_card_plan(json::Get(entry, "plan"), product))
-    throw invalid(error->message);
   CardBuildPlan plan;
   plan.common.derivation.output = manifest.string();
   plan.common.derivation.system = kPackedSystem;
@@ -68,16 +60,20 @@ auto read_card(const json::Members& entry, const stdfs::path& manifest,
   plan.common.environment.system = kPackedSystem;
   plan.common.key = path_key(node.path);
   plan.common.cached = true;
-  plan.execution_list = json::Bool(json::Get(entry, "executionList"));
-  plan.implementation_labels =
-      string_array(json::Get(entry, "implementationLabels"));
-  plan.implementations = std::move(product.runs->value());
-  plan.common.views = std::move(product.views->value());
+  plan.execution_list = entry.execution_list;
+  plan.implementation_labels = std::move(entry.implementation_labels);
+  plan.implementations = std::move(entry.runs);
+  for (const auto& view : entry.views) {
+    schema::CardView& added = plan.common.views.emplace_back();
+    *added.blob = view->blob;
+    *added.name = view->name;
+    *added.type = view->type;
+  }
   enforce_implementation_limit(plan.implementations.size(),
                                kMaxExecutionBatchSize);
   check_implementation_labels(plan.implementation_labels,
                               plan.implementations.size());
-  if (json::Bool(json::Get(entry, "reuseWorker")) != node.settings.reuse_worker)
+  if (entry.reuse_worker != node.settings.reuse_worker)
     throw invalid("worker reuse does not match Card " + path_key(node.path));
   std::set<std::string> closure;
   for (auto& implementation : plan.implementations) {
@@ -105,31 +101,28 @@ auto PackedBuilds::read(const stdfs::path& manifest,
   const auto path = stdfs::canonical(manifest);
   const auto source = fs::read_file(path);
   if (!source) throw invalid("cannot read " + path.string());
-  const auto fields = json::Object(*source);
-  if (json::Text(fields, "system") != kPackedSystem)
-    throw invalid("unrecognized system");
+  auto fields = flat::decode<Tsugumi::Pack::PackedBuilds>(*source);
+  if (!fields) throw invalid("not a packed build manifest");
+  if (fields->system != kPackedSystem) throw invalid("unrecognized system");
   PackedBuilds result;
   result.resources = path.parent_path();
-  const auto mode = json::Text(fields, "mode");
-  if (mode != "default" && mode != "fast") throw invalid("unrecognized mode");
-  result.fast = mode == "fast";
-  result.debug = json::Bool(json::Get(fields, "debug"));
-  for (auto& name : string_array(json::Get(fields, "hostPaths"))) {
+  result.fast = fields->mode == Tsugumi::Pack::Mode::Fast;
+  result.debug = fields->debug;
+  for (auto& name : fields->host_paths) {
     if (name.empty() || name.starts_with('.') ||
         name.find('/') != std::string::npos ||
         name.find('\0') != std::string::npos)
       throw invalid("invalid host path name");
     result.host_paths.insert(std::move(name));
   }
-  for (const auto& raw : json::Array(json::Get(fields, "cards"))) {
-    const auto entry = json::Object(raw);
-    const auto card = json::Text(entry, "card");
+  for (const auto& entry : fields->cards) {
+    const auto& card = entry->card;
     const auto found = resolution.index.find(card);
     if (found == resolution.index.end()) throw invalid("unknown Card " + card);
     const auto& node = resolution.nodes.at(found->second);
     if (node.kind != CardType::Code || node.is_virtual ||
         !result.cards
-             .emplace(card, read_card(entry, path, result.resources, node))
+             .emplace(card, read_card(*entry, path, result.resources, node))
              .second)
       throw invalid("unexpected Card " + card);
   }

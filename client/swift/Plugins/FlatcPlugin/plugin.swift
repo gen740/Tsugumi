@@ -9,6 +9,18 @@ struct FlatcPlugin: BuildToolPlugin {
     let protocolDir = context.package.directoryURL.appending(path: "../../protocol").standardizedFileURL
     let flatc = try locateFlatc()
     let out = context.pluginWorkDirectoryURL.appending(path: "generated")
+    // TsugumiFiles: the machine-written files outside the RPC protocol, for
+    // packages that do not link the client.
+    if target.name == "TsugumiFiles" {
+      let files = ["vm_image", "pack"]
+      let inputs = files.map { protocolDir.appending(path: "\($0).fbs") }
+      return [.buildCommand(
+        displayName: "flatc Swift file bindings",
+        executable: flatc,
+        arguments: ["--swift", "--gen-object-api", "-I", protocolDir.path(), "-o", out.path()] + inputs.map { $0.path() },
+        inputFiles: inputs,
+        outputFiles: files.map { out.appending(path: "\($0)_generated.swift") })]
+    }
     let schemas = ["artifact", "card_enums", "tsugumi_enums", "rpc_trace", "worker_types", "data", "card", "worker", "local_worker", "remote_worker", "tsugumi", "service_common", "agent", "host", "vm_guest", "vm_host", "runtime_state"]
     let inputs = schemas.map { protocolDir.appending(path: "\($0).fbs") }
     // The layout a project keeps (layout.bin); its fields keep the documents'

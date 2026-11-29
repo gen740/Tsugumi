@@ -18,6 +18,7 @@
 {
   writeShellApplication,
   python3,
+  flatbuffers,
   git,
   gh,
 }:
@@ -25,6 +26,8 @@ writeShellApplication {
   name = "tsugumi-guest-image";
   runtimeInputs = [
     python3
+    # flatc: vm-artifact.py writes and checks vm-manifest.bin with it.
+    flatbuffers
     git
     gh
   ];
@@ -117,7 +120,7 @@ writeShellApplication {
           exec > /out/log 2>&1
           # The builder image enables no experimental features.
           export NIX_CONFIG="experimental-features = nix-command flakes"
-          nix shell --inputs-from /src nixpkgs#nix nixpkgs#python3 -c sh /src/vm/guest/build-in-container.sh
+          nix shell --inputs-from /src nixpkgs#nix nixpkgs#python3 nixpkgs#flatbuffers -c sh /src/vm/guest/build-in-container.sh
           sync -f /cache
           touch /out/done
         ' >/dev/null

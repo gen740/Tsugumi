@@ -120,7 +120,7 @@ class Service : public RequestSink {
   // (tsugumid --prepare-cards): a FlatBuffer consumed by --prepared-cards.
   auto prepare_cards(std::ostream& out) -> bool;
   // Validates the graph and builds its Code Cards for aarch64-darwin.
-  // Returns a JSON manifest on success.
+  // Returns the export plan's bytes (protocol/pack.fbs ExportPlan).
   auto prepare_native_cards() -> std::optional<std::string>;
   auto run_scratch() const -> const std::filesystem::path& {
     return run_scratch_;

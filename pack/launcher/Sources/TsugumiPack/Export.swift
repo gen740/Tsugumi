@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import TsugumiFiles
 
 /// Builds the Project's Cards for Apple Silicon and exports a standalone app.
 struct Export {
@@ -83,7 +84,7 @@ struct Export {
     defer { try? fm.removeItem(at: work) }
     let snapshot = work.appendingPathComponent("project")
     try stageProject(from: project, into: snapshot, root: project, omitting: outputParent.appendingPathComponent(output.lastPathComponent))
-    let manifest = work.appendingPathComponent("builds.json")
+    let manifest = work.appendingPathComponent("export-plan.bin")
     print("tsugumi-pack: building \(project.lastPathComponent) for \(NativeExportPlan.target)")
     try shell(daemon.path, ["--project", snapshot.path, "--prepare-native-cards", manifest.path,
                             "--scratch-dir", work.appendingPathComponent("scratch").path,
@@ -153,10 +154,9 @@ struct Export {
                     to: resources.appendingPathComponent("licenses"))
     let stagedProject = resources.appendingPathComponent("project")
     try stageProject(from: snapshot, into: stagedProject, root: snapshot)
-    let builds = try plan.install(in: resources, mode: mode, debug: debug, identity: signIdentity)
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    try encoder.encode(builds).write(to: resources.appendingPathComponent("native-builds.json"))
+    var builds = try plan.install(in: resources, mode: mode, debug: debug, identity: signIdentity)
+    try flatBytes { Tsugumi_Pack_PackedBuilds.pack(&$0, obj: &builds) }
+      .write(to: resources.appendingPathComponent(AppRun.buildsName))
     try writeManifest(project: stagedProject, name: name, into: resources)
 
     let slug = name.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
@@ -212,12 +212,14 @@ struct Export {
       }
     }
     if triggers.isEmpty { triggers = entryCards }
-    let manifest: [String: Any] = [
-      "name": name, "project": document["name"] ?? name, "triggers": triggers,
-      "mode": mode.rawValue, "debug": debug,
-    ]
-    try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
-      .write(to: resources.appendingPathComponent("pack.json"))
+    var manifest = Tsugumi_Pack_AppT()
+    manifest.name = name
+    manifest.project = document["name"] as? String ?? name
+    manifest.triggers = triggers
+    manifest.mode = mode
+    manifest.debug = debug
+    try flatBytes { Tsugumi_Pack_App.pack(&$0, obj: &manifest) }
+      .write(to: resources.appendingPathComponent(AppRun.manifestName))
   }
 
   private func sign(_ app: URL, entitlements: URL) throws {

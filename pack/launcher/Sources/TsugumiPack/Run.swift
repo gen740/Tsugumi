@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TsugumiFiles
 
 struct PackError: LocalizedError {
   let errorDescription: String?
@@ -8,23 +9,36 @@ struct PackError: LocalizedError {
 }
 
 struct AppRun {
+  /// Contents/Resources/pack.bin and native-builds.bin (protocol/pack.fbs).
+  static let manifestName = "pack.bin"
+  static let buildsName = "native-builds.bin"
   let resources: URL
   let manifest: Manifest
   var start: String?
   var debugSocketPath: URL?
   var testClock = false
 
-  struct Manifest: Decodable {
+  struct Manifest: Encodable {
     let name: String
     let project: String
     let triggers: [String]
-    let mode: PackedExecutionMode
+    let mode: String
     let debug: Bool
+
+    init(_ app: Tsugumi_Pack_AppT) {
+      name = app.name
+      project = app.project
+      triggers = app.triggers.compactMap { $0 }
+      mode = app.mode == .fast ? "fast" : "default"
+      debug = app.debug
+    }
   }
 
   static func parse(_ arguments: [String], resources: URL) throws -> AppRun? {
-    let bytes = try Data(contentsOf: resources.appendingPathComponent("pack.json"))
-    let manifest = try JSONDecoder().decode(Manifest.self, from: bytes)
+    guard let app: Tsugumi_Pack_App = readFlatFile(resources.appendingPathComponent(manifestName)) else {
+      throw PackError("Invalid \(manifestName) in \(resources.path)")
+    }
+    let manifest = Manifest(app.unpack())
     var run = AppRun(resources: resources, manifest: manifest)
     var options = arguments.makeIterator()
     while let option = options.next() {
@@ -43,7 +57,9 @@ struct AppRun {
         guard manifest.debug else { throw PackError("--test-clock requires a debug export") }
         run.testClock = true
       case "--describe":
-        print(String(decoding: bytes, as: UTF8.self))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        print(String(decoding: try encoder.encode(manifest), as: UTF8.self))
         return nil
       case "--help", "-h":
         print("Usage: \(manifest.name) [--start TRIGGER] [--describe]"
@@ -81,7 +97,7 @@ struct AppRun {
     daemon.executableURL = helpers.appendingPathComponent("tsugumid-pack")
     daemon.arguments = [
       "--project", project.path, "--unix", socket.path,
-      "--packed-builds", resources.appendingPathComponent("native-builds.json").path,
+      "--packed-builds", resources.appendingPathComponent(Self.buildsName).path,
       "--application-support", support.path,
       "--worker", helpers.appendingPathComponent("tsugumi-worker").path,
       "--workerd", helpers.appendingPathComponent("tsugumi-workerd").path,

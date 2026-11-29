@@ -1,5 +1,6 @@
 // Build every executable Code Card without running any.
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -12,9 +13,9 @@
 #include "execution_service.hh"
 #include "nix.hh"
 #include "service.hh"
+#include "tsugumi/protocol/pack_generated.h"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/flat_file.hh"
-#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 
 namespace tsugumi {
@@ -38,12 +39,6 @@ auto build_request(const Node& node, const DocumentPtr& doc,
     if (chunk.truncated) log::info("build " + card + ": log truncated");
   };
   return request;
-}
-
-auto strings(const auto& values) -> std::string {
-  std::vector<std::string> quoted;
-  for (const auto& value : values) quoted.push_back(json::Quote(value));
-  return json::Encode(quoted);
 }
 
 auto export_host_paths(const Document& doc) -> std::set<std::string> {
@@ -129,7 +124,10 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
   if (!valid) return std::nullopt;
 
   const SharedStoreDerivationTransport transport;
-  std::vector<std::string> cards;
+  Tsugumi::Pack::ExportPlanT manifest;
+  manifest.system = kNativeExportSystem;
+  std::ranges::copy(export_host_paths(*doc),
+                    std::back_inserter(manifest.host_paths));
   for (const auto& node : graph.nodes) {
     if (!code_card(node)) continue;
     const auto card = path_key(node.path);
@@ -139,18 +137,17 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
     try {
       const auto plan = nix_->build(request);
       const auto& build = plan.common;
-      json::Members record{
-          {"card", json::Quote(card)},
-          {"plan", json::Quote(build.derivation.output)},
-          {"closure", strings(build.environment.paths)},
-          {"system", json::Quote(build.derivation.system)},
-          {"reuse_worker", node.settings.reuse_worker ? "true" : "false"},
-          {"execution_list", plan.execution_list ? "true" : "false"},
-          {"implementation_labels", strings(plan.implementation_labels)},
-      };
+      auto record = std::make_unique<Tsugumi::Pack::ExportCardT>();
+      record->card = card;
+      record->plan = build.derivation.output;
+      record->closure = build.environment.paths;
+      record->system = build.derivation.system;
+      record->reuse_worker = node.settings.reuse_worker;
+      record->execution_list = plan.execution_list;
+      record->implementation_labels = plan.implementation_labels;
       if (doc->sources.contains(node.def_dir + "go.mod"))
-        record.emplace("language", json::Quote("go"));
-      cards.push_back(json::Encode(record));
+        record->language = "go";
+      manifest.cards.push_back(std::move(record));
     } catch (const Failed& failure) {
       log::error("Card " + card + ": " +
                  failure.failure.diagnostic.value_or(failure.what()));
@@ -161,12 +158,7 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
     }
   }
   if (!valid) return std::nullopt;
-  return json::Encode(json::Members{
-             {"system", json::Quote(kNativeExportSystem)},
-             {"host_paths", strings(export_host_paths(*doc))},
-             {"cards", json::Encode(cards)},
-         }) +
-         "\n";
+  return flat::encode<Tsugumi::Pack::ExportPlan>(manifest);
 }
 
 }  // namespace tsugumi
