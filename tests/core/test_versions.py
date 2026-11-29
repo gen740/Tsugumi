@@ -18,6 +18,7 @@ from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn,
 from harness.document import card_document, params_nix, set_param
 from tsugumi_client import RpcFailure, _request_class, change, new_id, path, text
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from harness.document import build_buffer, positions, write_layout
 
 
@@ -73,7 +74,9 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     run2, st2 = run_and_wait(c, "start")
     second = text(st1.commit)
     assert second and second != first and text(st2.commit) == second
-    runs = notes(c, root, second, run_ids=(run1, run2))
+    c.wait_notification(lambda event: event.valueType == NotificationPayload.VersionRunRecorded
+                        and text(event.value.runId) == run2, timeout=10)
+    runs = next(entry.runs for entry in graph(c).commits if text(entry.id) == second)
     assert {text(r.runId): text(r.state) for r in runs} == {run1: "succeeded", run2: "succeeded"}
     changed = next(x for x in graph(c).commits if text(x.id) == second).changed
     assert [text(k) for k in changed] == ["src"]

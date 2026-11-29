@@ -1489,6 +1489,9 @@ table LogAvailable {
   live:bool = false (id: 5);
 }
 
+/// The completed run is now readable in its version graph.
+table VersionRunRecorded { run_id:string (required); }
+
 union NotificationPayload {
   DocPatched = 1,
   RunEvent = 2,
@@ -1500,6 +1503,7 @@ union NotificationPayload {
   ViewRecipientChanged = 8,
   ViewClosed = 9,
   ViewPictureRecorded = 10,
+  VersionRunRecorded = 11,
 }
 
 // ---- Frame -------------------------------------------------------------------

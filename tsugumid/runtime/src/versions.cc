@@ -728,12 +728,12 @@ std::string Versions::commit_all(const std::string& message,
   return commit_worktree(r.get(), root_, message, accepted);
 }
 
-void Versions::note_run(const std::string& commit, const VersionRunNote& run) {
+auto Versions::note_run(const std::string& commit, const VersionRunNote& run) -> bool {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  if (!open(r, root_)) return;
+  if (!open(r, root_)) return false;
   git_oid oid;
-  if (!resolve_commit(r.get(), commit, oid)) return;
+  if (!resolve_commit(r.get(), commit, oid)) return false;
   std::vector<VersionRunNote> runs;
   if (const auto note = read_note(r.get(), kNotesRef, oid))
     runs = decode_runs(*note);
@@ -743,6 +743,7 @@ void Versions::note_run(const std::string& commit, const VersionRunNote& run) {
   else
     *existing = run;
   write_note(r.get(), kNotesRef, oid, encode_runs(runs));
+  return true;
 }
 
 std::string Versions::mark(const std::string& name,

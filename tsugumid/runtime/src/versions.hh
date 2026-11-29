@@ -93,7 +93,7 @@ class Versions {
   // A run supplies the accepted document to verify the bytes before staging.
   std::string commit_all(const std::string& message,
                          const Document* accepted = nullptr);
-  void note_run(const std::string& commit, const VersionRunNote& run);
+  auto note_run(const std::string& commit, const VersionRunNote& run) -> bool;
   // commit_all(message), then an annotated tag `name` on it.
   std::string mark(const std::string& name, const std::string& message);
   // The folder becomes `commit` (what is saved now is committed first). On a

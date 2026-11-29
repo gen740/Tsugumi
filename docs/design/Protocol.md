@@ -589,6 +589,7 @@ Sent from `tsugumid` to connected clients.
 - `ViewRecipientChanged`
 - `ViewClosed`
 - `ViewPictureRecorded`
+- `VersionRunRecorded`
 
 Card views open through the Card ABI. Every UI subscription of the project
 presents a session from its first `view_open` after the subscription began.

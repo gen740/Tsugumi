@@ -178,7 +178,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
   const [pointed, setPointed] = useState<string>()
   const [hovered, setHovered] = useState<string>()
   const treeRef = useRef<HTMLDivElement>(null)
-  useEffect(() => { void session.refreshVersions() }, [session, session.rev])
+  useEffect(() => { void session.refreshVersions() }, [session, session.rev, session.runStatus?.commit, session.versionGraphRevision])
   useEffect(() => {
     setHovered(undefined)
     if (!pointed) return
@@ -192,11 +192,6 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
   useEffect(() => {
     if (selected) void session.loadVersionNote(selected)
   }, [session, selected])
-  // The run's note is written as the run ends: read it a moment later.
-  useEffect(() => {
-    const t = setTimeout(() => void session.refreshVersions(), 600)
-    return () => clearTimeout(t)
-  }, [session, session.runActive])
   const act = (f: () => Promise<void>) => void f().catch((e) => setError(String(e?.message ?? e)))
   const g = session.versionGraph
   // What failed is said over any of the views below.

@@ -205,13 +205,7 @@ struct VersionTreeView: View {
     }
     .task { await session.refreshVersions() }
     .onChange(of: session.rev) { Task { await session.refreshVersions() } }
-    .onChange(of: session.lastFinished) {
-      // The run's note is written as the run ends: read it a moment later.
-      Task {
-        try? await Task.sleep(for: .milliseconds(600))
-        await session.refreshVersions()
-      }
-    }
+    .onChange(of: session.versionGraphRevision) { Task { await session.refreshVersions() } }
     .alert("版を操作できませんでした", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
       Button("OK") { error = nil }
     } message: { Text(error ?? "") }

@@ -2371,7 +2371,13 @@ void Service::note_run_end(const RunStatusData& s,
   n.seconds = end > start ? static_cast<double>(end - start) / 1000.0 : 0;
   n.facts = facts;
   try {
-    versions_->note_run(*s.commit, n);
+    if (!versions_->note_run(*s.commit, n) || !server_) return;
+    Note note;
+    note.build = std::make_shared<const Note::Build>([id = n.run_id](FBB& b) {
+      return std::pair(R::NotificationPayload::VersionRunRecorded,
+                       R::CreateVersionRunRecorded(b, b.CreateString(id)).Union());
+    });
+    server_->broadcast(std::move(note));
   } catch (const std::exception& e) {
     log::warn(std::string("versions: no note for run ") + *s.run_id + ": " +
               e.what());

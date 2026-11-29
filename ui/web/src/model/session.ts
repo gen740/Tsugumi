@@ -1072,6 +1072,9 @@ export class ProjectSession extends Observable {
         else complete?.()
         break
       }
+      case R.NotificationPayload.VersionRunRecorded:
+        this.versionGraphRevision++
+        break
       case R.NotificationPayload.RunEvent:
         this.applyRunEvent(e.value as R.RunEventT)
         break
@@ -1104,6 +1107,7 @@ export class ProjectSession extends Observable {
   }
 
   private apply(snap: R.ProjectSnapshotT) {
+    this.versionGraphRevision++
     this.executionServices = snap.executionServices
     this.rev = snap.rev ?? 0n
     this.documentRevisions.reset(this.rev)
@@ -2349,6 +2353,7 @@ export class ProjectSession extends Observable {
 
   /** The project's versions as last read (tsugumid/runtime/src/versions.cc). */
   versionComments = new Map<string, VersionCommentT[]>()
+  versionGraphRevision = 0
   versionGraph?: R.VersionGraphT
   /** Why the last read of it failed. */
   versionGraphError?: string
@@ -2362,10 +2367,14 @@ export class ProjectSession extends Observable {
 
   async refreshVersions() {
     if (!this.client || !this.projectId) return
+    const revision = this.versionGraphRevision
     try {
-      this.versionGraph = await this.projectHost.graph(this.projectId)
+      const graph = await this.projectHost.graph(this.projectId)
+      if (revision !== this.versionGraphRevision) return
+      this.versionGraph = graph
       this.versionGraphError = undefined
     } catch (e) {
+      if (revision !== this.versionGraphRevision) return
       this.versionGraphError = errorText(e)
     }
     this.changed()

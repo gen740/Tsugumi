@@ -8,10 +8,12 @@ import TsugumiRPC
 extension ProjectSession {
   func refreshVersions() async {
     guard rpc != nil else { return }
+    let revision = versionGraphRevision
     do {
       guard let project = try await RPCToolTransport(session: self).project() else { return }
-      versionGraph = try await CoreHostClient.shared.versionGraph(project: project.id, language: AppPreferences.Language.running.rawValue)
-    } catch { versionGraph = nil }
+      let graph = try await CoreHostClient.shared.versionGraph(project: project.id, language: AppPreferences.Language.running.rawValue)
+      if revision == versionGraphRevision { versionGraph = graph }
+    } catch { if revision == versionGraphRevision { versionGraph = nil } }
   }
 
   func versionDiff(commit: String, from: String?) async throws -> Tsugumi_RPC_VersionDiffT {

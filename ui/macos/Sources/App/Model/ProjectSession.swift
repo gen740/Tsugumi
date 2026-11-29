@@ -355,6 +355,7 @@ final class ProjectSession {
   // Versions (git): the graph as last read, and whether this project is new
   // (made or copied by the app), so it becomes a repository when it connects.
   var versionComments: [String: [Tsugumi_RPC_VersionCommentT]] = [:]
+  private(set) var versionGraphRevision = 0
   var versionGraph: Tsugumi_RPC_VersionGraphT?
   /// A version's Cards and wires (a commit never changes: read once).
   var versionCanvases: [String: Tsugumi_Host_VersionCanvasT] = [:]
@@ -747,6 +748,8 @@ final class ProjectSession {
     switch e.payload.type {
     case .docpatched:
       if let d = (e.payload.value as? Tsugumi_RPC_DocPatchedT)?.delta { applyDelta(d) }
+    case .versionrunrecorded:
+      versionGraphRevision += 1
     case .runevent:
       if let r = e.payload.value as? Tsugumi_RPC_RunEventT { applyRunEvent(r) }
     case .viewopened, .viewrecipientchanged, .viewclosed, .displayupdated, .viewpicturerecorded:
@@ -898,6 +901,7 @@ final class ProjectSession {
 
   /// Adopt an opened host project before accepting operations from a client.
   func receiveProjectSnapshot(_ snapshot: Tsugumi_RPC_ProjectSnapshotT, projectId: String) {
+    versionGraphRevision += 1
     self.projectId = projectId
     apply(snapshot: snapshot)
     setConnected(true)
