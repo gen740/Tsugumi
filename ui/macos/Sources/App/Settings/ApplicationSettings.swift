@@ -301,7 +301,7 @@ private struct AppearanceSettings: View {
       .formStyle(.grouped)
       .frame(width: 300)
       VStack(alignment: .leading, spacing: 4) {
-        Text("プレビュー（選択・ドラッグ・折りたたみ・拡大縮小を試せます。プロジェクトは変わりません）")
+        Text("プレビュー（選択・ドラッグ・拡大縮小を試せます。プロジェクトは変わりません）")
           .font(.caption).foregroundStyle(.secondary)
         CanvasSurface(items: $items, wires: PreviewSamples.wires, grid: prefs.showGrid,
                       gridSize: prefs.gridSize, animateWires: prefs.animateLines)

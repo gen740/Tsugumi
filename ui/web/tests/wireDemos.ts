@@ -11,7 +11,7 @@ const root = process.argv[2]
 const demosRoot = process.env.TSUGUMI_DEMOS_DIR!
 type Wire = { a: Pt; b: Pt; name: string }
 type Scene = { name: string; obstacles: Rect[]; wires: Wire[] }
-type Layout = { cards?: Record<string, Partial<Pt> & { collapsed?: boolean }>; boundary?: Record<string, Pt> }
+type Layout = { cards?: Record<string, Partial<Pt>>; boundary?: Record<string, Pt> }
 
 const read = (file: string) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined)
 
@@ -26,7 +26,7 @@ function node(dir: string, id: string): CardNodeData {
   const typed = fs.existsSync(fbs)
     ? [...(/table Outputs\s*\{([^}]*)\}/.exec(fs.readFileSync(fbs, 'utf8').replace(/\/\*.*?\*\//gs, ''))?.[1] ?? '').matchAll(/(\w+)\s*:/g)].map((m) => ({ name: m[1] }))
     : []
-  const blank = { summary: meta?.description || undefined, invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: false, title: meta?.title ?? id }
+  const blank = { summary: meta?.description || undefined, invocation: 0n, runContinues: false, errors: [], warnings: [], title: meta?.title ?? id }
   if (def?.type === 'subgraph') {
     const b = read(path.join(dir, 'externals', id, 'tsugumi.json'))?.boundary ?? {}
     return { ...blank, kind: 'subgraph', inputs: named(b.inputs), outputs: named(b.outputs) }
@@ -54,7 +54,7 @@ function scene(name: string, dir: string, moved: Record<string, Pt> = {}, grid?:
     ? LayoutBuffer.getRootAsLayout(new ByteBuffer(fs.readFileSync(layoutFile))).unpack()
     : undefined
   const layout: Layout = {
-    cards: Object.fromEntries((savedLayout?.cards ?? []).map(c => [String(c.key), { x: c.x ?? 0, y: c.y ?? 0, collapsed: c.collapsed ?? false }])),
+    cards: Object.fromEntries((savedLayout?.cards ?? []).map(c => [String(c.key), { x: c.x ?? 0, y: c.y ?? 0 }])),
     boundary: Object.fromEntries((['inputs', 'outputs'] as const).flatMap(side => {
       const p = savedLayout?.boundary?.[side]
       return p?.x != null && p.y != null ? [[side, { x: p.x, y: p.y }]] : []
@@ -69,7 +69,7 @@ function scene(name: string, dir: string, moved: Record<string, Pt> = {}, grid?:
   const conns: { from: { card: string; port?: string }; to: { card: string; port?: string } }[] = project.canvas.connections
   const datas = new Map(ids.map((id) => {
     const d = node(dir, id)
-    return [id, { ...d, collapsed: layout.cards?.[id]?.collapsed ?? false, portGrid: grid }]
+    return [id, { ...d, portGrid: grid }]
   }))
   const geos = new Map(ids.map((id) => [id, new CardGeometry(datas.get(id)!)]))
   const cardRect = (id: string): Rect => ({ ...place(id), ...geos.get(id)!.size })

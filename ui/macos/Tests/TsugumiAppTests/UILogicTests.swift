@@ -169,10 +169,6 @@ import TsugumiTestSupport
                                   width: 284, height: 132).cards
   #expect(loop["m"]!.shape == .merge && loop["step"]!.shape == .card && loop["b"]!.shape == .collect)
   #expect(!loop["m"]!.box.intersects(loop["step"]!.box) && !loop["step"]!.box.intersects(loop["b"]!.box))
-
-  // A folded Card is its header.
-  let folded = VersionMiniMapLayout([.init(id: "a", x: 0, y: 0, collapsed: true)], width: 284, height: 132).cards["a"]!
-  #expect(abs(folded.box.height - CardGeometry.header * 0.3) < 1e-9)
 }
 
 @Test func stagesOfCodeAndBuiltinCards() {
@@ -697,10 +693,6 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   data.untitled = false
   data.draftEditing = true
   #expect(CardGeometry(data).draftRow == CardGeometry.draftEditRow)
-  data.draftEditing = false
-  data.outputs = []
-  data.collapsed = true
-  #expect(CardGeometry(data).newPortPoint(output: true) == nil)
 }
 
 @Test func wirePortsFollowTheFlow() {
@@ -905,16 +897,6 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   #expect(hover.stages.contains { $0.stage == .execute && $0.waiting })
   #expect(hover.facts.contains("waiting for a free slot on the worker") && hover.facts.contains("CPU 00:00:01.00"))
   #expect(hover.facts.contains { $0.hasSuffix(": ttl") })
-}
-
-@Test func collapsedCardsKeepTheirPortsOnTheEdges() {
-  var data = CardNodeData(title: "x", kind: .code, summary: "s",
-                          inputs: [PortData(name: "a"), PortData(name: "b")], outputs: [PortData(name: "x")])
-  data.collapsed = true
-  let closed = CardGeometry(data)
-  #expect(closed.height == CardGeometry.header)
-  #expect(closed.port("b", output: false).y == 0)
-  #expect(closed.port("x", output: true).y == CardGeometry.header)
 }
 
 @Test func shortcutsHaveNoDefaultConflicts() {
@@ -1245,7 +1227,6 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
     func ports(_ count: Int) -> [PortData] { (0..<count).map { PortData(name: "p\($0)") } }
     var d = CardNodeData(title: "x", kind: try #require(CardKind(rawValue: c["kind"] as! String)), summary: c["summary"] != nil ? "s" : nil,
                          inputs: ports(c["inputs"] as! Int), outputs: ports(c["outputs"] as! Int))
-    d.collapsed = c["collapsed"] != nil
     let grid = c["grid"] as? Double
     d.portGrid = grid.map { CGFloat($0) }
     let g = CardGeometry(d)

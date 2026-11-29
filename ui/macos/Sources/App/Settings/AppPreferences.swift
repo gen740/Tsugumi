@@ -8,7 +8,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
   // The app and the project
   case newProject, openProject, home, duplicateProject, find, run, stop
   // The canvas, while it has the focus (single keys; never while typing)
-  case openSettings, openArtifacts, openLog, toggleCollapse, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group
+  case openSettings, openArtifacts, openLog, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group
   case addDraft, generateDrafts
   // Panels and the rest
   case toggleChat, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide
@@ -26,7 +26,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case .openSettings: return String(localized: "Card 設定を開く")
     case .openArtifacts: return String(localized: "成果物を開く")
     case .openLog: return String(localized: "実行ログを開く")
-    case .toggleCollapse: return String(localized: "折りたたみを切り替える")
     case .duplicate: return String(localized: "Card を複製")
     case .fitAll: return String(localized: "全体表示")
     case .actualSize: return String(localized: "100% で表示")
@@ -59,7 +58,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case .openSettings: return KeyBinding(key: "s")
     case .openArtifacts: return KeyBinding(key: "a")
     case .openLog: return KeyBinding(key: "l")
-    case .toggleCollapse: return KeyBinding(key: "f")
     case .duplicate: return KeyBinding(key: "c")
     case .fitAll: return KeyBinding(key: "0")
     case .actualSize: return KeyBinding(key: "1")

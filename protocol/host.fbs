@@ -556,8 +556,6 @@ table VersionCanvasCard {
   kind:string (id: 3, required);
   /// The number of inputs of a Merge, or 0 for other Cards.
   fan:uint32 (id: 4);
-  /// Folded on the canvas: only its header shows.
-  collapsed:bool (id: 5);
 }
 
 table VersionCanvasWire {

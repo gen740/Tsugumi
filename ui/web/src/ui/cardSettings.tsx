@@ -574,18 +574,16 @@ export function CardSettingsEditor({ session, card, initial, file, onClose }: { 
 // ---- Preview -----------------------------------------------------------------------
 
 /** The Card as the canvas draws it, from the working copy (unapplied changes
- *  included). It can be selected and collapsed; nothing here changes the
- *  project. */
+ *  included). It can be selected; nothing here changes the project. */
 export function CardPreview({ session, model, height }: { session: ProjectSession; model: CardEditorModel; height: number }) {
   useObserve(model, session, prefs)
-  const [collapsed, setCollapsed] = useState(() => session.collapsed(model.cardKey))
   const [selected, setSelected] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const [scale, setScale] = useState(1)
   const edited = model.editedOutputs
   const outputs = edited === undefined ? undefined : 'ports' in edited ? edited.ports : []
-  const data = session.nodeData(model.cardKey, { definition: model.definition, meta: model.meta, collapsed, outputs })
+  const data = session.nodeData(model.cardKey, { definition: model.definition, meta: model.meta, outputs })
   // Fits the Card into the preview (never larger than on the canvas at 100%).
   useLayoutEffect(() => {
     const b = box.current, i = inner.current
@@ -614,7 +612,7 @@ export function CardPreview({ session, model, height }: { session: ProjectSessio
       onPointerDown={(e) => { if (e.target === e.currentTarget) setSelected(false) }}>
       <div ref={inner} className="cse-preview-card" style={{ transform: `scale(${scale})` }}
         onPointerDown={() => setSelected(true)}>
-        <CardNodeView data={data} selected={selected} onToggleCollapse={() => setCollapsed(!collapsed)} />
+        <CardNodeView data={data} selected={selected} />
       </div>
       {notice && <div className="cse-preview-notice">{notice}</div>}
       <span className="cse-preview-label caption2 secondary">{L('プレビュー')}</span>

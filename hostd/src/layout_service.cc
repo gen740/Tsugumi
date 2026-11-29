@@ -230,7 +230,6 @@ auto VersionCanvas(const R::VersionCanvasRequest& in) -> R::VersionCanvasT {
       const auto* position = at != positions.end() ? at->second : nullptr;
       const auto x = position ? position->x : std::nullopt;
       const auto y = position ? position->y : std::nullopt;
-      card->collapsed = position && position->collapsed.value_or(false);
       if (x && y) {
         card->x = *x;
         card->y = *y;

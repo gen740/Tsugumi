@@ -1875,10 +1875,6 @@ export class ProjectSession extends Observable {
     this.changed()
   }
 
-  collapsed(k: CardKey): boolean {
-    return bool(get(this.layoutOf(path(k).slice(0, -1)), 'cards', this.layoutKey(k), 'collapsed')) ?? false
-  }
-
   // ---- Cards and connections ---------------------------------------------------------
 
   /** A replaceable RPC boundary for clients that embed the session. */
@@ -2062,22 +2058,6 @@ export class ProjectSession extends Observable {
 
   disconnect(k: CardKey, inputs: boolean, scope: string[]) {
     this.selectOperation(inputs ? H.ProjectSelectionAction.DisconnectInputs : H.ProjectSelectionAction.DisconnectOutputs, scope, [k])
-  }
-
-  setCollapsed(keys: Iterable<CardKey>, value: boolean) {
-    const targets = [...keys]
-    if (!targets.length) return
-    void this.operateFields(() => targets.flatMap(k => {
-      const scope = path(k).slice(0, -1), prefix = this.projectPrefix(scope)
-      if (prefix === undefined) return []
-      const entry = get(this.layoutOf(scope), 'cards', this.layoutKey(k))
-      if (entry === undefined) {
-        const at = this.position(k), placed = obj([['x', real(at.x)], ['y', real(at.y)]])
-        if (value) placed.set('collapsed', true)
-        return [this.fieldEdit(prefix + 'layout.bin', ['cards', this.layoutKey(k)], undefined, placed)]
-      }
-      return [this.fieldEdit(prefix + 'layout.bin', ['cards', this.layoutKey(k), 'collapsed'], get(entry, 'collapsed'), value ? true : undefined)]
-    })).catch(e => this.cardEditFailed(e))
   }
 
   async setParam(k: CardKey, name: string, literal: string, expectedRev: bigint) {
@@ -2512,7 +2492,7 @@ export class ProjectSession extends Observable {
     return from && output ? [key([...parent, from]), output] : undefined
   }
 
-  nodeData(k: CardKey, opts: { definition?: J; meta?: J; collapsed?: boolean; outputs?: PortData[] } = {}): CardNodeData {
+  nodeData(k: CardKey, opts: { definition?: J; meta?: J; outputs?: PortData[] } = {}): CardNodeData {
     const kind = opts.definition === undefined ? this.kind(k) : definitionKind(opts.definition)
     const state = this.cardStates.get(k)
     const batch = this.executionBatch(k)
@@ -2544,7 +2524,7 @@ export class ProjectSession extends Observable {
       endedAt: state?.endedAt !== undefined ? state.endedAt + (this.coreClockOffset ?? 0) : undefined,
       seconds: state?.endedAt !== undefined && state.startedAt !== undefined ? Math.max(0, state.endedAt - state.startedAt) / 1000 : undefined,
       errors: diags.filter((x) => x.error).map((x) => x.message), warnings: diags.filter((x) => !x.error).map((x) => x.message),
-      collapsed: !editing && (opts.collapsed ?? this.collapsed(k)), permissions: cardPermissions(def),
+      permissions: cardPermissions(def),
       draftEditing: editing, openComments: cardComments(m).filter((c) => !c.resolved).length,
       liveness: state ? this.livenessText(state) : undefined,
       activityDetail: executionActivityText(state)?.text,

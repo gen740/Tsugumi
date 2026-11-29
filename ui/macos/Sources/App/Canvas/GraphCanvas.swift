@@ -968,7 +968,6 @@ struct GraphCanvas: View {
                    onInputDrag: { port, pt in if session.isEditable { clearHover(); pending = ((k, port), live(pt), false) } },
                    onInputDrop: { port, pt in finishConnect(toInput: (k, port), at: live(pt)) },
                    onStageTap: { st in workspace.showLog(for: k, stage: st, invocation: session.cardStates[k]?.invocation, runId: session.currentRunId) },
-                   onToggleCollapse: { session.setCollapsed([k], !session.collapsed(k)) },
                    onComments: { openWindow(id: "card", value: CardRef(path: session.identity.url.path, card: k, category: .notes)) },
                    start: start, rootStart: rootStart,
                    onRun: { RunActions.run(session, card: k, propagate: true) },

@@ -133,7 +133,6 @@ export interface CardNodeProps {
   onPortDown?: (port: string, output: boolean, e: React.PointerEvent) => void
   draftEdit?: DraftEdit
   onStageTap?: (stage: Stage) => void
-  onToggleCollapse?: () => void
   /** The badge of open comments: opens them (undefined: only shows the number). */
   onComments?: () => void
   /** What the start Card's button does now (undefined: not offered): run, or
@@ -263,13 +262,6 @@ function CardBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
   const rt = runText(data)
   const edit = g.draftEditing ? p.draftEdit : undefined
   const fields = useDraftFields(edit)
-  const collapse = p.onToggleCollapse && data.kind !== 'trigger' && !edit && (
-    <button type="button" className="cv-collapse secondary" title={data.collapsed ? L('展開') : L('折りたたむ（実行には影響しません）')}
-      onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
-      onClick={(e) => { e.stopPropagation(); p.onToggleCollapse!() }}>
-      <Icon name={data.collapsed ? 'chevron.down' : 'chevron.up'} size={font(9)} />
-    </button>
-  )
   const permissions = data.permissions?.map((p) => (
     <Icon key={p} name={permissionInfo(p).icon} size={font(10)} title={permissionInfo(p).label}
       style={{ color: p === 'sandbox_off' ? 'var(--orange)' : 'var(--secondary)', flex: 'none' }} />
@@ -279,7 +271,7 @@ function CardBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
       onBlur={edit ? (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) edit.onDone() } : undefined}>
       <div style={{ height: s(g.topLabels) }} />
       {g.face ? <CardFace p={p} g={g} marks={<>{permissions}{data.warnings.length ? <Icon name="exclamationmark.triangle.fill" size={font(10)}
-        style={{ color: 'var(--yellow)', flex: 'none' }} title={data.warnings.join('\n')} /> : null}{collapse}</>} />
+        style={{ color: 'var(--yellow)', flex: 'none' }} title={data.warnings.join('\n')} /> : null}</>} />
         : g.untitled ? <div style={{ height: s(g.headerRow), flex: 'none' }} /> : <div className="cv-card-header" style={{ height: s(CardGeometry.header), padding: `0 ${s(9)}px`, gap: s(6) }}>
         <span className="secondary cv-center" style={{ width: s(15) }}><Icon name={data.symbol ?? 'xmark.octagon'} size={font(12)} /></span>
         <span className="cv-title" style={{ fontSize: font(12) }}>{data.untitled && !edit ? data.summary?.split('\n')[0] ?? data.title : data.title}</span>
@@ -293,27 +285,22 @@ function CardBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
             {data.invocation > 0n && <span className="secondary mono-digits">#{String(data.invocation)}</span>}
           </span>
         )}
-        {collapse}
       </div>}
-      {!g.collapsed && (
-        <>
-          {g.draft && (edit ? (
-            <div className="cv-draft-edit" style={{ height: s(g.draftRow), padding: `0 ${s(10)}px ${s(8)}px`, gap: s(2) }} {...stopping}>
-              <textarea ref={fields.content} style={{ fontSize: font(11), lineHeight: `${s(14)}px` }} value={edit.draft.content}
-                placeholder={L('何を受け取り、何を出し、どう処理するかを書きます')} aria-label={L('Draft の内容')}
-                onChange={(e) => edit.onChange({ content: e.target.value })} onKeyDown={(e) => fields.keys(e, 'content')} />
-            </div>
-          ) : (
-            <div className={`cv-draft-text secondary${data.summary ? '' : ' placeholder'}`}
-              style={{ height: s(g.draftRow), padding: `0 ${s(10)}px`, fontSize: font(11), lineHeight: `${s(14)}px` }}>
-              <span>{data.summary ?? L('ダブルクリックで内容を書く')}</span>
-            </div>
-          ))}
-          {g.summary && data.summary && (
-            <div className="cv-summary" title={data.summary}
-              style={{ fontSize: font(10), height: s(CardGeometry.summaryRow), padding: `0 ${s(10)}px`, color: colorVar(cardState(D.CardState.failed).color) }}>{data.summary}</div>
-          )}
-        </>
+      {g.draft && (edit ? (
+        <div className="cv-draft-edit" style={{ height: s(g.draftRow), padding: `0 ${s(10)}px ${s(8)}px`, gap: s(2) }} {...stopping}>
+          <textarea ref={fields.content} style={{ fontSize: font(11), lineHeight: `${s(14)}px` }} value={edit.draft.content}
+            placeholder={L('何を受け取り、何を出し、どう処理するかを書きます')} aria-label={L('Draft の内容')}
+            onChange={(e) => edit.onChange({ content: e.target.value })} onKeyDown={(e) => fields.keys(e, 'content')} />
+        </div>
+      ) : (
+        <div className={`cv-draft-text secondary${data.summary ? '' : ' placeholder'}`}
+          style={{ height: s(g.draftRow), padding: `0 ${s(10)}px`, fontSize: font(11), lineHeight: `${s(14)}px` }}>
+          <span>{data.summary ?? L('ダブルクリックで内容を書く')}</span>
+        </div>
+      ))}
+      {g.summary && data.summary && (
+        <div className="cv-summary" title={data.summary}
+          style={{ fontSize: font(10), height: s(CardGeometry.summaryRow), padding: `0 ${s(10)}px`, color: colorVar(cardState(D.CardState.failed).color) }}>{data.summary}</div>
       )}
     </div>
   )

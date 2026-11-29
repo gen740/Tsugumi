@@ -646,7 +646,6 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
             } : undefined}
             onStageTap={(st) => showLog(workspace, k, st, session.cardStates.get(k)?.invocation, session.currentRunId)}
             {...startButton(session, k, data.kind === 'trigger')}
-            onToggleCollapse={() => session.setCollapsed([k], !session.collapsed(k))}
             onComments={() => app.openWindow(session, { kind: 'card', card: k, category: 'notes' })}
             onPointerDown={(e) => onCardDown(k, e)}
             onDoubleClick={(e) => {
@@ -847,7 +846,6 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
     { label: L('この Card だけ実行（最後の入力）'), disabled: cannotRun, action: () => runCard(session, k, false) },
     'divider',
     { label: L('複製'), disabled: !editable, action: () => void session.duplicate(targets, tab.scope).then((s) => tab.setSelection(s)) },
-    { label: session.collapsed(k) ? L('展開') : L('折りたたむ'), action: () => session.setCollapsed(targets, !session.collapsed(k)) },
     [...targets].some((t) => session.hasPortOrder(t)) && {
       label: L('ポートの並びを元に戻す'), disabled: !editable, action: () => session.resetPortOrder(targets),
     },

@@ -357,10 +357,6 @@ struct WorkbenchCommands: Commands {
         .shortcut(.openArtifacts).disabled(!onCanvas || selected == nil)
         Button("実行ログを開く") { if let k = selected { workspace?.showLog(for: k) } }
           .shortcut(.openLog).disabled(!onCanvas || selected == nil)
-        Button("折りたたみを切り替える") {
-          if let s = session, let t = tab { s.setCollapsed(t.selection, !t.selection.allSatisfy { s.collapsed($0) }) }
-        }
-        .shortcut(.toggleCollapse).disabled(!onCanvas || (tab?.selection.isEmpty ?? true))
         Button("Card を複製") {
           if let s = session, let t = tab, s.isEditable { Task { t.selection = await s.duplicate(t.selection, in: t.scope) } }
         }

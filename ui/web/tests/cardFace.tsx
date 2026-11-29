@@ -27,7 +27,7 @@ type Data = import('../src/model/canvasKit').CardNodeData
 
 const card = (title = 'x'): Data => ({
   title, kind: 'code', summary: 'what it does', inputs: [{ name: 'a' }], outputs: [{ name: 'b' }],
-  invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: false,
+  invocation: 0n, runContinues: false, errors: [], warnings: [],
 })
 const stages = (build: string, run: string, validate: string) => ({
   items: [{ stage: Stage.build, status: build }, { stage: Stage.execute, status: run }, { stage: Stage.validate, status: validate }],

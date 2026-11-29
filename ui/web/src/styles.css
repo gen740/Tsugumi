@@ -288,7 +288,6 @@ body.resizing-h, body.resizing-h * { cursor: col-resize !important; }
 .cut-button { position: absolute; transform: translate(-50%, -50%); }
 .card-pos { position: absolute; }
 .card-node { position: relative; background: var(--control-bg); border: 1px solid; border-radius: 9px; box-shadow: 0 1px 2px rgba(0,0,0,.1); padding-bottom: 8px; }
-.card-node.collapsed { padding-bottom: 0; }
 .card-node.selected { border-width: 2.5px; box-shadow: 0 1px 5px rgba(0,0,0,.25); margin: -1.5px; }
 .card-node.draft { border-style: dashed; }
 .card-header { display: flex; align-items: center; gap: 7px; padding: 0 10px; }
@@ -304,9 +303,6 @@ body.resizing-h, body.resizing-h * { cursor: col-resize !important; }
 .port-dot.in { border: 1.5px solid var(--secondary); background: var(--control-bg); margin-left: -5px; }
 .port-dot.out { background: var(--accent); margin-right: -5px; cursor: crosshair; position: relative; }
 .port-dot.out::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }
-.collapsed-in, .collapsed-out { position: absolute; top: 18.5px; width: 9px; height: 9px; }
-.collapsed-in { left: -4.5px; margin: 0; }
-.collapsed-out { right: -4.5px; margin: 0; }
 .card-param { padding: 0 10px; display: flex; align-items: center; }
 .inline-param { display: flex; align-items: center; gap: 6px; width: 100%; }
 .param-name { font-size: 10px; color: var(--secondary); white-space: nowrap; max-width: 80px; overflow: hidden; text-overflow: ellipsis; }

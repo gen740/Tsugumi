@@ -122,7 +122,7 @@ extension ProjectSession {
   }
 
   func nodeData(_ k: CardKey, definition: JSONValue? = nil, notes: JSONValue? = nil,
-                collapsed: Bool? = nil, outputs: [PortData]? = nil) -> CardNodeData {
+                outputs: [PortData]? = nil) -> CardNodeData {
     let kind = definition.map(definitionKind) ?? self.kind(k)
     let state = cardStates[k]
     let batch = executionBatch(k)
@@ -155,7 +155,7 @@ extension ProjectSession {
       endedAt: state?.endedAt.map { Date(timeIntervalSince1970: Double($0 + (coreClockOffset ?? 0)) / 1000) },
       seconds: state.flatMap { s in s.endedAt.flatMap { e in s.startedAt.map { Double(max(0, e - $0)) / 1000 } } },
       errors: errors + invalid, warnings: diags.filter { !$0.error }.map(\.message),
-      collapsed: !editing && (collapsed ?? self.collapsed(k)), permissions: CardPermission.of(def),
+      permissions: CardPermission.of(def),
       draftEditing: editing,
       portGrid: AppPreferences.shared.showGrid ? AppPreferences.shared.gridSize : nil,
       openComments: CardComment.list(in: m).filter { !$0.resolved }.count,

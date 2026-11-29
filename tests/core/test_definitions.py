@@ -129,7 +129,7 @@ def test_new_ids_are_unique_with_shared_descriptions(tmp_path, core_factory):
 
 
 LAID_OUT = {
-    "cards": {"start": {"x": 0, "y": 0}, "src": {"x": 10.5, "y": 20, "collapsed": True}, "out": {"x": 30, "y": 40},
+    "cards": {"start": {"x": 0, "y": 0}, "src": {"x": 10.5, "y": 20}, "out": {"x": 30, "y": 40},
               "src/inner": {"x": 1, "y": 2}, "src2": {"x": 5, "y": 6}},
     "notes": [{"id": "n", "scope": "", "text": "メモ \"src\"\n改行", "x": 1, "y": 2}],
     "groups": [{"id": "g", "scope": "", "name": "src", "color": "blue", "cards": ["src", "out"],

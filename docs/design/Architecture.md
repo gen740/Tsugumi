@@ -27,8 +27,6 @@ Inside the VM, a project's core has a PID namespace of its own and cannot see th
 
 [Project files](../Reference.md) defines the file formats. [ProjectSave](Protocol.md#projectsave) defines save transactions and conflicts; [Versions](../Versions.md) explains returning to saved code and settings.
 
-Each stored format carries its own format number, and a reader refuses any other number with an error that names both; before v1.0 nothing migrates. `tsugumi.json` has `formatVersion`, and the SQLite stores have a format number that the host reports as "written by a different Tsugumi version" and offers to move aside. `layout.bin` is a FlatBuffer with implicit field ids, so removing or reordering a field makes old bytes decode as other fields. Its file identifier is therefore the format number: `TGL` and a digit, as the RPC contracts end in a digit (`TSG1`, `TSH1`). Format 2 (`TGL2`) removed the old `flow` field; files written before it have the identifier `TSGL`. The core checks the identifier with the buffer before anything reads it. A project or external project whose `layout.bin` has another identifier fails to load with `invalid_document` naming the file and both identifiers; a template with one is refused as not a layout, and a version checkout to such a tree is refused. A saved version's layout is only drawn when it verifies; otherwise its canvas is placed automatically. The layout travels on its own (in templates, external projects and saved versions), which is why it carries its number itself instead of relying on `formatVersion`. A change to `layout_document.fbs` that keeps every existing field's id (adding fields at the end) keeps the identifier.
-
 ## Contract boundaries
 
 | Boundary | Owning contract |

@@ -543,7 +543,7 @@ struct CardSettingsEditor: View {
 }
 
 /// The Card as the canvas draws it, from the working copy (unapplied changes
-/// included). It can be selected, dragged, collapsed and zoomed; nothing here
+/// included). It can be selected, dragged and zoomed; nothing here
 /// changes the project.
 struct CardPreview: View {
   let session: ProjectSession
@@ -588,7 +588,6 @@ struct CardPreview: View {
   }
 
   private func refresh() {
-    let collapsed = items.first?.data.collapsed ?? session.collapsed(model.cardKey)
     var outputs: [PortData]?
     switch model.editedOutputs {
     case .ports(let p)?: outputs = p
@@ -596,7 +595,7 @@ struct CardPreview: View {
     case nil: outputs = nil
     }
     let data = session.nodeData(model.cardKey, definition: model.definition, notes: model.meta,
-                                collapsed: collapsed, outputs: outputs)
+                                outputs: outputs)
     if items.isEmpty {
       items = [CanvasItem(id: model.cardKey, data: data, origin: .zero)]
     } else {

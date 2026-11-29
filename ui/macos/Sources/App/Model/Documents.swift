@@ -35,7 +35,7 @@ enum Documents {
     }
     let cards: [(String, JSONValue)] = l.cards.map { c in
       let junctions = c.junctions.map { object([("port", .string($0.port)), ("x", number($0.x)), ("y", number($0.y))]) }
-      return (c.key, object([("x", number(c.x)), ("y", number(c.y)), ("collapsed", c.collapsed.map { .bool($0) }),
+      return (c.key, object([("x", number(c.x)), ("y", number(c.y)),
                              ("inputOrder", strings(c.inputOrder)), ("outputOrder", strings(c.outputOrder)),
                              ("junctions", junctions.isEmpty ? nil : .array(junctions))]))
     }

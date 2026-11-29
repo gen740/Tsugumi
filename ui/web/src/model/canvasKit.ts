@@ -160,7 +160,6 @@ export interface CardNodeData {
   seconds?: number
   errors: string[]
   warnings: string[]
-  collapsed: boolean
   /** What it may do beyond computing (network, no sandbox, host folders). */
   permissions?: PermissionKind[]
   /** A Draft being written on the canvas: the Card opens up for it. */
@@ -232,7 +231,6 @@ export class CardGeometry {
 
   readonly inputs: string[]
   readonly outputs: string[]
-  readonly collapsed: boolean
   /** The name, status line and stage circles (code and Card in Card Cards). */
   readonly face: boolean
   readonly summary: boolean
@@ -248,11 +246,10 @@ export class CardGeometry {
     const portless = d.kind === 'draft' || d.kind === 'invalid'
     this.inputs = portless ? [] : d.inputs.map((p) => p.name)
     this.outputs = portless ? [] : d.outputs.map((p) => p.name)
-    this.collapsed = d.collapsed
     this.draft = d.kind === 'draft'
     this.draftEditing = this.draft && !!d.draftEditing
-    this.untitled = this.draft && !!d.untitled && !this.draftEditing && !d.collapsed
-    this.face = (d.kind === 'code' || d.kind === 'subgraph') && !d.collapsed
+    this.untitled = this.draft && !!d.untitled && !this.draftEditing
+    this.face = d.kind === 'code' || d.kind === 'subgraph'
     // A description is on hover; a Card whose definition cannot be read says
     // why on a row of its own.
     this.summary = d.summary !== undefined && d.kind === 'invalid'
@@ -371,7 +368,6 @@ export class CardGeometry {
       const r = this.routingSize
       return { width: r.width, height: this.bandIn + r.height + this.bandOut }
     }
-    if (this.collapsed) return { width: this.cardWidth, height: CardGeometry.header }
     return { width: this.cardWidth, height: this.contentHeight }
   }
   /** A Card's height without its port rows. */
@@ -452,7 +448,6 @@ export class CardGeometry {
     if (!list.length) return false
     // Draft attachment points have no labels.
     if (this.draft) return false
-    if (this.shape === 'card' && this.collapsed) return false
     if (this.shape === 'start') return false
     if (this.shape === 'merge' || this.shape === 'collect') return false
     return this.spacing(input) >= CardGeometry.minLabel
@@ -460,7 +455,7 @@ export class CardGeometry {
 
   /** Where wires attach directly to a Draft: the middle of either side. */
   newPort(output: boolean): Pt | undefined {
-    if (!this.draft || this.collapsed || (output ? this.outputs : this.inputs).length) return undefined
+    if (!this.draft || (output ? this.outputs : this.inputs).length) return undefined
     const r = this.outlineRect
     return { x: this.cardWidth / 2, y: output ? r.y + r.height : r.y }
   }

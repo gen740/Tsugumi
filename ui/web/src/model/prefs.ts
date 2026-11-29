@@ -11,7 +11,7 @@ export const SHORTCUT_ACTIONS = [
   // The app and the project
   'newProject', 'openProject', 'home', 'duplicateProject', 'find', 'run', 'stop',
   // The canvas, while it has the focus (single keys; never while typing)
-  'openSettings', 'openArtifacts', 'openLog', 'toggleCollapse', 'duplicate', 'fitAll', 'actualSize', 'zoomIn', 'zoomOut', 'arrange', 'group',
+  'openSettings', 'openArtifacts', 'openLog', 'duplicate', 'fitAll', 'actualSize', 'zoomIn', 'zoomOut', 'arrange', 'group',
   'addDraft', 'generateDrafts',
   // Panels and the rest
   'toggleChat', 'toggleLog', 'toggleTimeline', 'toggleTerminal', 'showDetails', 'addNote', 'formatSource', 'toggleGuide',
@@ -21,7 +21,7 @@ export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number]
 export const SHORTCUT_TITLES: Record<ShortcutAction, string> = {
   newProject: L('新しいプロジェクト'), openProject: L('プロジェクトを開く'), home: L('Home へ戻る'), duplicateProject: L('プロジェクトを複製'),
   find: L('テキスト検索'), run: L('ワークフローを実行'), stop: L('実行を停止'), openSettings: L('Card 設定を開く'), openArtifacts: L('成果物を開く'),
-  openLog: L('実行ログを開く'), toggleCollapse: L('折りたたみを切り替える'), duplicate: L('Card を複製'), fitAll: L('全体表示'), actualSize: L('100% で表示'),
+  openLog: L('実行ログを開く'), duplicate: L('Card を複製'), fitAll: L('全体表示'), actualSize: L('100% で表示'),
   zoomIn: L('拡大'), zoomOut: L('縮小'), arrange: L('整列'), group: L('グループ操作'), addDraft: L('Draft Card を追加'), generateDrafts: L('Draft から Card を生成'),
   toggleChat: L('チャットの表示切替'), toggleLog: L('ログの表示切替'), toggleTimeline: L('タイムラインの表示切替'), toggleTerminal: L('ターミナルの表示切替'),
   showDetails: L('選択した Card の詳細'), addNote: L('付箋を追加'), formatSource: L('ソースコードを整形'), toggleGuide: L('ガイドのツグミに聞く'),
@@ -30,7 +30,7 @@ export const SHORTCUT_TITLES: Record<ShortcutAction, string> = {
 /** Works only while the canvas has the focus (a key without ⌘ would
  *  otherwise be taken from a text field). */
 export const CANVAS_ONLY: ReadonlySet<ShortcutAction> = new Set<ShortcutAction>([
-  'openSettings', 'openArtifacts', 'openLog', 'toggleCollapse', 'duplicate', 'fitAll', 'actualSize', 'zoomIn', 'zoomOut', 'arrange', 'group',
+  'openSettings', 'openArtifacts', 'openLog', 'duplicate', 'fitAll', 'actualSize', 'zoomIn', 'zoomOut', 'arrange', 'group',
   'addDraft', 'generateDrafts',
 ])
 
@@ -53,7 +53,6 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutAction, KeyBinding> = {
   openSettings: { key: 's' },
   openArtifacts: { key: 'a' },
   openLog: { key: 'l' },
-  toggleCollapse: { key: 'f' },
   duplicate: { key: 'c' },
   fitAll: { key: '0' },
   actualSize: { key: '1' },

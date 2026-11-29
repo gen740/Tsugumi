@@ -16,7 +16,7 @@ const ids = JSON.parse(fs.readFileSync(path.join(process.env.TSUGUMI_DEMOS_DIR!,
 assert.ok(ids.length > 0)
 
 const node = (kind: CardKind, inputs = [] as { name: string }[], outputs = [] as { name: string }[]) => ({
-  title: 'x', kind, inputs, outputs, invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: false,
+  title: 'x', kind, inputs, outputs, invocation: 0n, runContinues: false, errors: [], warnings: [],
 }) as unknown as CardNodeData
 
 for (const id of ids) {
@@ -30,7 +30,7 @@ for (const id of ids) {
     }
   }
   const rects = d.cards.map((c: CardNodeData & { id: string; x: number; y: number }) => {
-    const g = new CardGeometry({ ...c, title: c.title ?? c.id, invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: false })
+    const g = new CardGeometry({ ...c, title: c.title ?? c.id, invocation: 0n, runContinues: false, errors: [], warnings: [] })
     return { id: c.id, x: c.x, y: c.y, ...g.size }
   })
   for (const [i, a] of rects.entries()) {

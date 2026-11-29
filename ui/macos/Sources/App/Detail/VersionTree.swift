@@ -70,17 +70,14 @@ struct VersionMiniMapLayout {
     var y: Double
     var kind = CardKind.code
     var fan = 0
-    var collapsed = false
 
     /// A Card as far as a version says: its shape and the size the canvas gives
     /// it with one port on each side and no parameters, never more than it
     /// really takes, so what does not overlap on the canvas does not overlap here.
     var data: CardNodeData {
       func ports(_ n: Int) -> [PortData] { (0..<n).map { PortData(name: "p\($0)") } }
-      var d = CardNodeData(title: id, kind: kind, summary: nil,
-                           inputs: ports(kind == .merge ? fan : 1), outputs: ports(1))
-      d.collapsed = collapsed
-      return d
+      return CardNodeData(title: id, kind: kind, summary: nil,
+                          inputs: ports(kind == .merge ? fan : 1), outputs: ports(1))
     }
   }
   struct Placed {
@@ -126,7 +123,7 @@ struct VersionMiniMap: View {
   var body: some View {
     let cards = canvas.cards.compactMap { $0 }
     let map = VersionMiniMapLayout(
-      cards.map { .init(id: $0.id, x: $0.x, y: $0.y, kind: CardKind.named($0.kind), fan: Int($0.fan), collapsed: $0.collapsed) },
+      cards.map { .init(id: $0.id, x: $0.x, y: $0.y, kind: CardKind.named($0.kind), fan: Int($0.fan)) },
       width: Self.width, height: Self.maxHeight)
     let touched = Set(changed.map { String($0.split(separator: "/").first ?? "") })
     Canvas { g, _ in

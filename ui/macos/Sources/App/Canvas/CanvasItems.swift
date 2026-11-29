@@ -61,7 +61,6 @@ struct CardMenu: View {
     Divider()
     Button("複製") { Task { tab.selection = await session.duplicate(targets, in: tab.scope) } }
       .disabled(!session.isEditable)
-    Button(session.collapsed(cardKey) ? "展開" : "折りたたむ") { session.setCollapsed(targets, !session.collapsed(cardKey)) }
     if targets.contains(where: { session.hasPortOrder($0) }) {
       Button("ポートの並びを元に戻す") { session.resetPortOrder(targets) }
         .disabled(!session.isEditable)

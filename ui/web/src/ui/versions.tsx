@@ -70,7 +70,7 @@ function changedText(changed: string[]) {
   return L('変更: {0}{1}', names.slice(0, 4).join('、'), names.length > 4 ? L(' ほか {0}', names.length - 4) : '')
 }
 
-export interface MiniMapCard { id: string; x: number; y: number; kind: CardKind; fan: number; collapsed: boolean }
+export interface MiniMapCard { id: string; x: number; y: number; kind: CardKind; fan: number }
 
 /** A Card as far as a version says: its shape and the size the canvas gives it
  *  with one port on each side and no parameters, never more than it really
@@ -79,7 +79,7 @@ function miniMapCardData(c: MiniMapCard): CardNodeData {
   const ports = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `p${i}` }))
   return {
     title: c.id, kind: c.kind, inputs: ports(c.kind === 'merge' ? c.fan : 1), outputs: ports(1),
-    invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: c.collapsed,
+    invocation: 0n, runContinues: false, errors: [], warnings: [],
   }
 }
 
@@ -112,7 +112,7 @@ const MAP_H = 132
 /** A version's Cards and how they connect; those it changed stand out. */
 function MiniMap({ canvas, changed, cardTitle }: { canvas: H.VersionCanvasT; changed: string[]; cardTitle: (id: string) => string }) {
   const cards = canvas.cards.filter((c): c is H.VersionCanvasCardT => !!c)
-    .map((c) => ({ id: str(c.id), x: c.x, y: c.y, kind: cardKindNamed(str(c.kind)), fan: c.fan, collapsed: c.collapsed }))
+    .map((c) => ({ id: str(c.id), x: c.x, y: c.y, kind: cardKindNamed(str(c.kind)), fan: c.fan }))
   const map = miniMapLayout(cards, MAP_W, MAP_H)
   const at = new Map(map.cards.map((c) => [c.id, c]))
   const touched = new Set(changed.map((k) => k.split('/')[0]))

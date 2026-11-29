@@ -157,10 +157,6 @@ extension ProjectSession {
     return String(decoding: try await rpc.readFile(path: p, atRev: rev), as: UTF8.self)
   }
 
-  func collapsed(_ k: CardKey) -> Bool {
-    layout(of: Array(path(k).dropLast()))["cards"]?[layoutKey(k)]?["collapsed"]?.bool ?? false
-  }
-
   // MARK: - Cards and connections
 
   /// Runs an asynchronous canvas edit and presents any failure in the workbench.
@@ -366,25 +362,6 @@ extension ProjectSession {
 
   func disconnect(_ k: CardKey, inputs: Bool, in scope: [String]) {
     selectionOperation(inputs ? .disconnectinputs : .disconnectoutputs, cards: [k], in: scope)
-  }
-
-  func setCollapsed(_ keys: Set<CardKey>, _ value: Bool) {
-    guard !keys.isEmpty else { return }
-    queueFields { [self] in
-      keys.compactMap { k in
-        let scope = Array(path(k).dropLast())
-        guard let prefix = projectPrefix(scope) else { return nil }
-        let entry = layout(of: scope)["cards"]?[layoutKey(k)]
-        if entry == nil {
-          let at = position(k)
-          var placed: JSONValue = .object([("x", .real(at.x)), ("y", .real(at.y))])
-          if value { placed["collapsed"] = .bool(true) }
-          return fieldEdit(prefix + "layout.bin", [.string("cards"), .string(layoutKey(k))], old: nil, new: placed)
-        }
-        return fieldEdit(prefix + "layout.bin", [.string("cards"), .string(layoutKey(k)), .string("collapsed")],
-                         old: entry?["collapsed"], new: value ? .bool(true) : nil)
-      }
-    }
   }
 
   @discardableResult

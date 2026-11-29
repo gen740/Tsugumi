@@ -244,22 +244,19 @@ auto canvas(const std::string& layout) -> H::VersionCanvasT {
       *flatbuffers::GetRoot<H::VersionCanvasRequest>(b.GetBufferPointer()));
 }
 
-TEST(HostLayout, VersionCanvasReadsCollapsedState) {
-  const auto result = canvas(
-      R"({"cards":{"a":{"x":0,"y":0},"b":{"x":0,"y":100,"collapsed":true}}})");
-  EXPECT_TRUE(result.cards.at(1)->collapsed);
+TEST(HostLayout, VersionCanvasReadsTheMergeFan) {
+  const auto result =
+      canvas(R"({"cards":{"a":{"x":0,"y":0},"b":{"x":0,"y":100}}})");
   EXPECT_EQ(result.cards.at(1)->fan, 3u);
 }
 
 TEST(HostLayout, VersionCanvasCompletesOnlyMissingPositions) {
   const auto result = canvas(
-      R"({"cards":{"a":{"x":407,"y":609,"collapsed":true},"b":{"collapsed":true}}})");
+      R"({"cards":{"a":{"x":407,"y":609},"b":{}}})");
   const auto& a = *result.cards.at(0);
   const auto& b = *result.cards.at(1);
   EXPECT_DOUBLE_EQ(a.x, 407);
   EXPECT_DOUBLE_EQ(a.y, 609);
-  EXPECT_TRUE(a.collapsed);
-  EXPECT_TRUE(b.collapsed);
   EXPECT_TRUE(std::abs(a.x - b.x) >= 320 || std::abs(a.y - b.y) >= 120);
 }
 
@@ -364,7 +361,7 @@ namespace {
 TEST(HostCardPlacement, ConnectedIsolatedAndBulkCardsGetFreePlaces) {
   namespace json = ::tsugumi::json;
   const std::string original =
-      R"({"cards":{"fixed":{"x":123,"y":456,"collapsed":true},"other":{"x":1300,"y":456}}})";
+      R"({"cards":{"fixed":{"x":123,"y":456},"other":{"x":1300,"y":456}}})";
   for (
       const auto* connections :
       {"[]",

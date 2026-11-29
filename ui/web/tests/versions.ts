@@ -20,11 +20,11 @@ function nodeData(kind: CardKind, fan: number): CardNodeData {
   const ports = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `p${i}` }))
   return {
     title: 'c', kind, inputs: ports(kind === 'merge' ? fan : 1), outputs: ports(1),
-    invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: false,
+    invocation: 0n, runContinues: false, errors: [], warnings: [],
   }
 }
 
-const card = (id: string, x: number, y: number, kind: CardKind = 'code', fan = 0, collapsed = false) => ({ id, x, y, kind, fan, collapsed })
+const card = (id: string, x: number, y: number, kind: CardKind = 'code', fan = 0) => ({ id, x, y, kind, fan })
 const overlap = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 
 // Every Card stays inside the box, in the order it has on the canvas.
@@ -85,9 +85,7 @@ const loop = miniMapLayout([card('m', 0, 0, 'merge', 2), card('step', 0, stepAt)
 assert.deepEqual(loop.cards.map((c) => c.shape), ['merge', 'card', 'collect'])
 for (const [i, a] of loop.cards.entries()) for (const b of loop.cards.slice(i + 1)) assert.ok(!overlap(a, b))
 
-// Only a Card or the start has a name inside it; a folded Card is its header.
-const folded = miniMapLayout([card('a', 0, 0, 'code', 0, true)], 284, 132).cards[0]
-assert.equal(folded.h, CardGeometry.header * 0.3)
+// Only a Card or the start has a name inside it.
 // The kinds as the daemon names them; an unreadable definition is a definition error.
 assert.equal(cardKindNamed('merge'), 'merge')
 assert.equal(cardKindNamed(''), 'invalid')

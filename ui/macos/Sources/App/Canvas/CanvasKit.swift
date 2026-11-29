@@ -344,7 +344,6 @@ struct CardNodeData: Equatable {
   var seconds: Double?
   var errors: [String] = []
   var warnings: [String] = []
-  var collapsed = false
   /// What it may do beyond computing (network, no sandbox, Mac folders).
   var permissions: [CardPermission] = []
   /// A Draft being written on the canvas: the Card opens up for it.
@@ -528,7 +527,6 @@ struct CardGeometry {
 
   let inputs: [String]
   let outputs: [String]
-  let collapsed: Bool
   /// The name, status line and stage circles (code and Card in Card Cards).
   let face: Bool
   let summary: Bool
@@ -544,11 +542,10 @@ struct CardGeometry {
     let portless = d.isDraft || d.kind == .invalid
     inputs = portless ? [] : d.inputs.map(\.name)
     outputs = portless ? [] : d.outputs.map(\.name)
-    collapsed = d.collapsed
     draft = d.isDraft
     draftEditing = d.isDraft && d.draftEditing
-    untitled = d.isDraft && d.untitled && !d.draftEditing && !d.collapsed
-    face = (d.kind == .code || d.kind == .subgraph) && !d.collapsed
+    untitled = d.isDraft && d.untitled && !d.draftEditing
+    face = d.kind == .code || d.kind == .subgraph
     // A description is on hover; a Card whose definition cannot be read says
     // why on a row of its own.
     summary = d.summary != nil && d.kind == .invalid
@@ -667,7 +664,6 @@ struct CardGeometry {
       let r = routingSize
       return CGSize(width: r.width, height: bandIn + r.height + bandOut)
     }
-    if collapsed { return CGSize(width: cardWidth, height: Self.header) }
     return CGSize(width: cardWidth, height: contentHeight)
   }
   /// A Card's height without its port rows.
@@ -723,8 +719,7 @@ struct CardGeometry {
   private func edgeSpan(input: Bool) -> (start: CGFloat, width: CGFloat, at: CGFloat) {
     switch shape {
     case .card, .start:
-      let s = shape == .card ? CGSize(width: cardWidth, height: collapsed ? Self.header : 0) : routingSize
-      return (0, s.width, 0)
+      return (0, shape == .card ? cardWidth : routingSize.width, 0)
     case .merge, .collect:
       let w = routingSize.width
       let span = input ? w : w * Self.narrow
@@ -751,7 +746,6 @@ struct CardGeometry {
     guard !list.isEmpty else { return false }
     // Draft attachment points have no labels.
     if draft { return false }
-    if shape == .card && collapsed { return false }
     if shape == .start { return false }
     // Routing marks name their ports on hover.
     if shape == .merge || shape == .collect { return false }
@@ -760,7 +754,7 @@ struct CardGeometry {
 
   /// Where wires attach directly to a Draft: the middle of either side.
   func newPortPoint(output: Bool) -> CGPoint? {
-    guard draft, !collapsed, (output ? outputs : inputs).isEmpty else { return nil }
+    guard draft, (output ? outputs : inputs).isEmpty else { return nil }
     let r = outlineRect
     return CGPoint(x: cardWidth / 2, y: output ? r.maxY : r.minY)
   }
@@ -1050,7 +1044,6 @@ struct CardNodeView: View {
   var onInputDrag: ((String, CGPoint) -> Void)?
   var onInputDrop: ((String, CGPoint) -> Void)?
   var onStageTap: ((Stage) -> Void)?
-  var onToggleCollapse: (() -> Void)?
   /// The badge of open comments: opens them (nil: only shows the number).
   var onComments: (() -> Void)?
   /// What the start Card's button does now (nil: not offered).
@@ -1183,13 +1176,11 @@ struct CardNodeView: View {
       } else {
         header.frame(height: s(CardGeometry.header))
       }
-      if !g.collapsed {
-        if g.draft { draftBody(g) }
-        if g.summary, let summary = data.summary {
-          Text(summary).font(font(10)).foregroundStyle(Tsugumi_Data_CardState.failed.color)
-            .lineLimit(1).truncationMode(.tail).help(summary)
-            .padding(.horizontal, s(10)).frame(height: s(CardGeometry.summaryRow), alignment: .top)
-        }
+      if g.draft { draftBody(g) }
+      if g.summary, let summary = data.summary {
+        Text(summary).font(font(10)).foregroundStyle(Tsugumi_Data_CardState.failed.color)
+          .lineLimit(1).truncationMode(.tail).help(summary)
+          .padding(.horizontal, s(10)).frame(height: s(CardGeometry.summaryRow), alignment: .top)
       }
     }
     .frame(width: s(g.cardWidth), alignment: .leading)
@@ -1261,13 +1252,6 @@ struct CardNodeView: View {
         Image(systemName: p.symbol).font(font(10)).foregroundStyle(p == .sandboxOff ? .orange : .secondary).help(p.label)
       }
       stateBadge
-      if let toggle = onToggleCollapse, data.kind != .trigger, edit == nil {
-        Button(action: toggle) {
-          Image(systemName: data.collapsed ? "chevron.down" : "chevron.up").font(font(9, .semibold))
-        }
-        .buttonStyle(.borderless).foregroundStyle(.secondary)
-        .help(data.collapsed ? "展開" : "折りたたむ（実行には影響しません）")
-      }
     }
     .padding(.horizontal, s(9))
   }
@@ -1301,7 +1285,7 @@ struct CardNodeView: View {
     .padding(.leading, s(10)).padding(.trailing, s(9))
   }
 
-  /// Permissions and the collapse button.
+  /// Permissions and warnings.
   @ViewBuilder private var marks: some View {
     ForEach(data.permissions, id: \.rawValue) { p in
       Image(systemName: p.symbol).font(font(10)).foregroundStyle(p == .sandboxOff ? .orange : .secondary).help(p.label)
@@ -1309,13 +1293,6 @@ struct CardNodeView: View {
     if !data.warnings.isEmpty {
       Image(systemName: "exclamationmark.triangle.fill").font(font(10)).foregroundStyle(.yellow)
         .help(data.warnings.joined(separator: "\n"))
-    }
-    if let toggle = onToggleCollapse {
-      Button(action: toggle) {
-        Image(systemName: data.collapsed ? "chevron.down" : "chevron.up").font(font(9, .semibold))
-      }
-      .buttonStyle(.borderless).foregroundStyle(.secondary)
-      .help(data.collapsed ? "展開" : "折りたたむ（実行には影響しません）")
     }
   }
 
@@ -2484,8 +2461,8 @@ struct CanvasWire: Equatable {
   var active = false
 }
 
-/// A small canvas with the main canvas' Card view, wires, selection, drag,
-/// collapse and zoom, over local state only (it never edits a project).
+/// A small canvas with the main canvas' Card view, wires, selection, drag
+/// and zoom, over local state only (it never edits a project).
 /// It frames its Cards once they are there and again when `fitKey` or its
 /// size changes, until the user moves or zooms it.
 struct CanvasSurface: View {
@@ -2518,8 +2495,7 @@ struct CanvasSurface: View {
           }.onEnded { _ in lastPan = nil })
         WireLayer(wires: wireDraws, animate: animateWires, zoom: camera.zoom)
         ForEach(items) { item in
-          CardNodeView(data: data(item), zoom: camera.zoom, selected: selection.contains(item.id),
-                       onToggleCollapse: { toggle(item.id) })
+          CardNodeView(data: data(item), zoom: camera.zoom, selected: selection.contains(item.id))
             .placeScaled(at: camera.screen(origin(item)), size: CardGeometry(data(item)).size,
                          zoom: camera.zoom)
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("canvas"))
@@ -2610,11 +2586,6 @@ struct CanvasSurface: View {
     guard let item = items.first(where: { $0.id == id }) else { return .zero }
     let o = origin(item), p = CardGeometry(data(item)).port(port, output: output)
     return CGPoint(x: o.x + p.x, y: o.y + p.y)
-  }
-
-  private func toggle(_ id: String) {
-    guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-    items[i].data.collapsed.toggle()
   }
 
   private func fit(_ size: CGSize) {

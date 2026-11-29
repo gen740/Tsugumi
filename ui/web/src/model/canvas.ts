@@ -604,12 +604,6 @@ export class CanvasController extends Observable implements CanvasOverlay {
     t.setSelection([])
   }
 
-  toggleCollapse() {
-    const sel = [...this.tab.selection]
-    if (!sel.length) return
-    this.session.setCollapsed(sel, !sel.every((k) => this.session.collapsed(k)))
-  }
-
   async duplicateSelection() {
     if (!this.session.isEditable || !this.tab.selection.size) return
     this.tab.setSelection(await this.session.duplicate(this.tab.selection, this.tab.scope))
@@ -639,7 +633,6 @@ export class CanvasController extends Observable implements CanvasOverlay {
       case 'zoomOut': this.zoomOut(); return true
       case 'arrange': void this.arrange(); return true
       case 'group': this.toggleGroup(); return true
-      case 'toggleCollapse': this.toggleCollapse(); return true
       case 'duplicate': void this.duplicateSelection(); return true
       case 'addNote': this.addNote(); return true
       case 'find': this.find(); return true

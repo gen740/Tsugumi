@@ -10,7 +10,7 @@ import { ByteBuffer } from 'flatbuffers'
 import { Layout } from '../../shared/gen/tsugumi/layout/layout'
 import { arr, get, isObj, J, JObj, num, obj, str, tryParse } from '../../shared/json'
 
-const placeKeys = ['x', 'y', 'collapsed', 'inputOrder', 'outputOrder'] as const
+const placeKeys = ['x', 'y', 'inputOrder', 'outputOrder'] as const
 const noteKeys = ['id', 'scope', 'color', 'x', 'y', 'width', 'height', 'fontSize'] as const
 
 /** One value as JSON: numbers keep their value, absent ones are left out. */

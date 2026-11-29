@@ -74,8 +74,8 @@ assert.ok(!html.includes('cv-port'))
 // A version from before `type` (or one this build cannot read) has no kind.
 assert.equal(cardKindNamed(''), 'invalid')
 assert.equal(cardKindNamed('something new'), 'invalid')
-const map = miniMapLayout([{ id: 'old', x: 0, y: 0, kind: cardKindNamed(''), fan: 0, collapsed: false },
-  { id: 'step', x: 300, y: 0, kind: 'code', fan: 0, collapsed: false }], 284, 132)
+const map = miniMapLayout([{ id: 'old', x: 0, y: 0, kind: cardKindNamed(''), fan: 0 },
+  { id: 'step', x: 300, y: 0, kind: 'code', fan: 0 }], 284, 132)
 assert.deepEqual(map.cards.map((c) => c.invalid), [true, false])
 
 console.log('definition errors: passed')

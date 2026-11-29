@@ -531,7 +531,7 @@ def test_a_versions_canvas_says_what_each_card_is(tmp_path, core_factory):
     assert {k: text(v.kind) for k, v in cards.items()} == {
         "start": "trigger", "src": "code", "out": "collect", "wide": "merge", "m": "merge"}
     assert (cards["wide"].fan, cards["m"].fan, cards["out"].fan) == (3, 2, 0)
-    write_layout(root, {"cards": {"out": {"x": 3, "y": 7, "collapsed": True}}})
+    write_layout(root, {"cards": {"out": {"x": 3, "y": 7}}})
     assert bytes(c.call("VersionCanvasRequest", commit=commit_all(root)).layout) == (root / "layout.bin").read_bytes()
     # An older version keeps what its Cards were.
     wide.write_text(json.dumps(card_document({"type": "merge", "inputs": [{"name": "a"}]})))

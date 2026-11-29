@@ -93,7 +93,6 @@ func fixtureLayout(_ text: String) -> [UInt8] {
     card.key = id
     card.x = placement["x"]?.double
     card.y = placement["y"]?.double
-    card.collapsed = placement["collapsed"]?.bool
     card.inputOrder = placement["inputOrder"]?.array?.compactMap(\.string) ?? []
     card.outputOrder = placement["outputOrder"]?.array?.compactMap(\.string) ?? []
     card.junctions = (placement["junctions"]?.array ?? []).map { value in

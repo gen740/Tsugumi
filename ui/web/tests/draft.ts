@@ -94,7 +94,7 @@ const ports = (s: Session, k: string) => {
 }
 
 {
-  // Draft wires use the middle of each side; attachments hide while collapsed.
+  // Draft wires use the middle of each side.
   const s = session()
   const a = await s.addCard('draft', [], { x: 0, y: 0 }), b = await s.addCard('draft', [], { x: 300, y: 0 })
   // The grid has its own test (portGrid.ts).
@@ -112,8 +112,5 @@ const ports = (s: Session, k: string) => {
   const two = new CardGeometry({ ...offGrid(b), inputs: [{ name: 'x' }, { name: 'y' }] })
   assert.deepEqual(two.port(NEW_PORT, false), { x: CardGeometry.width / 2, y: 0 })
   assert.equal(empty.height, wired.height, 'wires do not change the size of a Draft')
-  s.setCollapsed([b], true)
-  await s.save()
-  assert.equal(new CardGeometry(offGrid(b)).newPort(true), undefined)
 }
 console.log('draft behavior: passed')

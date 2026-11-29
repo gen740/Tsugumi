@@ -68,11 +68,10 @@ enum SmokeTest {
         var ok = s.saveError == nil
         report["save_error"] = s.saveError ?? ""
 
-        // Layout-only UI data (notes, groups, collapse) passes the core schema.
+        // Layout-only UI data (notes, groups) passes the core schema.
         let first = s.cards(in: []).compactMap { $0["id"]?.string }.prefix(2).map { $0 }
         _ = try await s.addNote(in: [], at: CGPoint(x: 10, y: 400))
         _ = try await s.addGroup(Set(first), in: [])
-        s.setCollapsed([first[0]], true)
         await s.save()
         report["layout_extras"] = s.saveError ?? "ok"
         ok = ok && s.saveError == nil && s.confirmedLayout["groups"] != nil
