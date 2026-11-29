@@ -33,8 +33,8 @@ find "$stage" -type f -name README.md -delete
 # The source distribution builds the CLI only; repository checks, documentation
 # tools and development shells are not part of its public flake.
 # Retain the exact same input declarations as the development flake.
-sed '/^  outputs =/,$d' "$repo/flake.nix" > "$stage/tsugumi/flake.nix"
-cat >> "$stage/tsugumi/flake.nix" <<'NIX'
+sed '/^  outputs =/,$d' "$stage/tsugumi/flake.nix" > "$stage/flake.nix"
+cat >> "$stage/flake.nix" <<'NIX'
   outputs =
     inputs:
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
@@ -69,6 +69,7 @@ cat >> "$stage/tsugumi/flake.nix" <<'NIX'
     };
 }
 NIX
+mv "$stage/flake.nix" "$stage/tsugumi/flake.nix"
 tar -czf "$dist/tsugumi-linux.tar.gz" -C "$stage" tsugumi
 (cd "$dist" && shasum -a 256 tsugumi-linux.tar.gz > tsugumi-linux.tar.gz.sha256)
 ls -l "$dist/tsugumi-linux.tar.gz"
