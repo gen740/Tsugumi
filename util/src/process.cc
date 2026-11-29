@@ -345,19 +345,23 @@ void kill_group(pid_t pid, int sig) {
   if (pid > 0) ::kill(-pid, sig);
 }
 
-std::optional<int> try_wait(pid_t pid) {
-  int status = 0;
-  pid_t r = ::waitpid(pid, &status, WNOHANG);
-  if (r == pid) return status;
-  return std::nullopt;
+namespace {
+auto wait_status(pid_t pid, int flags) -> std::optional<int> {
+  int status;
+  pid_t result;
+  do {
+    result = ::waitpid(pid, &status, flags);
+  } while (result < 0 && errno == EINTR);
+  if (result == 0) return std::nullopt;
+  return result < 0 ? -1 : status;
+}
+}  // namespace
+
+auto try_wait(pid_t pid) -> std::optional<int> {
+  return wait_status(pid, WNOHANG);
 }
 
-int wait(pid_t pid) {
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-  }
-  return status;
-}
+auto wait(pid_t pid) -> int { return *wait_status(pid, 0); }
 
 Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
            std::optional<std::chrono::steady_clock::time_point> deadline,
@@ -445,6 +449,7 @@ Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
   std::optional<int> exit_event;
   std::optional<std::chrono::steady_clock::time_point> kill_at;
   bool term_sent = false;
+  bool lost_child = false;
   while (true) {
     if (!out_open && !err_open) {
       if (!cancel && !deadline) break;
@@ -459,6 +464,7 @@ Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
              info.si_code == CLD_DUMPED))
           break;
       } else if (errno == ECHILD) {
+        lost_child = true;
         break;
       }
       if (!exit_event) exit_event = child_exit_event(pid);
@@ -563,17 +569,18 @@ Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
   ::close(err_pipe[0]);
   if (exit_event.value_or(-1) >= 0) ::close(*exit_event);
   // Make sure no orphaned grandchildren survive a cancelled build.
-  if (term_sent) kill_group(pid, SIGKILL);
-  res.status = wait(pid);
+  if (term_sent && !lost_child) kill_group(pid, SIGKILL);
+  res.status = lost_child ? -1 : wait(pid);
   if (log_error) std::rethrow_exception(log_error);
   return res;
 }
 
 bool exited_ok(int status) {
-  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  return status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 std::string describe(int status) {
+  if (status < 0) return "child status unavailable";
   if (WIFEXITED(status))
     return "exit status " + std::to_string(WEXITSTATUS(status));
   if (WIFSIGNALED(status))

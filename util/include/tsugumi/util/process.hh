@@ -32,9 +32,10 @@ struct Spec {
 pid_t spawn(const Spec& spec);
 // Sends `sig` to the whole process group of `pid`.
 void kill_group(pid_t pid, int sig);
-// Non-blocking wait; returns exit status when finished.
-std::optional<int> try_wait(pid_t pid);
-int wait(pid_t pid);
+// Both waits return -1 when the child status is unavailable. Only a running
+// child returns nullopt from try_wait.
+auto try_wait(pid_t pid) -> std::optional<int>;
+auto wait(pid_t pid) -> int;
 
 struct LineChunk {
   std::span<const std::string> lines;

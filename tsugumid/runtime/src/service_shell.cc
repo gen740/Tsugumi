@@ -434,8 +434,9 @@ auto shell::Execute(const std::string& command, const std::string& cwd,
       proc::kill_group(pid, SIGKILL);
     if (!child.reaped) {
       if (auto status = proc::try_wait(pid)) {
-        result.status = *status;
         child.reaped = true;
+        if (*status < 0) throw std::runtime_error(proc::describe(*status));
+        result.status = *status;
         // Background children do not outlive a command. A pipe inherited by
         // another process cannot keep the RPC waiting indefinitely either.
         proc::kill_group(pid, SIGKILL);

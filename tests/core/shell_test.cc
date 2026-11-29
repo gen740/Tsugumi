@@ -100,6 +100,13 @@ TEST_F(ShellTest, ReportsStartupErrorWithHighMappedDescriptor) {
 }
 #endif
 
+TEST(Process, LostChildHasNoExitStatus) {
+  const auto pid = getpid();  // This process is never its own child.
+  EXPECT_EQ(proc::try_wait(pid), -1);
+  EXPECT_EQ(proc::wait(pid), -1);
+  EXPECT_FALSE(proc::exited_ok(proc::wait(pid)));
+}
+
 TEST(Process, EnforcesDeadlineAfterOutputCloses) {
   using namespace std::chrono_literals;
   proc::Spec spec;
