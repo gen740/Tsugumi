@@ -1,37 +1,46 @@
 import Foundation
+import Observation
 import Testing
 @testable import TsugumiApp
 @testable import TsugumiAgentClient
 
-@MainActor private final class HomeReplies {
+@MainActor @Observable private final class HomeReplies {
   var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
   var calls: [String: Int] = [:]
   func request(_ method: String, _ fields: [String: Any]) async throws -> [String: Any] {
     calls[method, default: 0] += 1
     return try await withCheckedThrowingContinuation { pending[method] = $0 }
   }
-  func answer(_ method: String, _ value: [String: Any]) { pending.removeValue(forKey: method)?.resume(returning: value) }
+  func answer(_ method: String, _ value: [String: Any]) throws {
+    let reply = pending.removeValue(forKey: method)
+    let continuation = try #require(reply, "No pending request for \(method)")
+    continuation.resume(returning: value)
+  }
 }
 
-@MainActor @Test func homeReadsRunConcurrentlyAndPublishRecentsBeforeCatalog() async {
+@MainActor @Test func homeReadsRunConcurrentlyAndPublishRecentsBeforeCatalog() async throws {
   let replies = HomeReplies()
   let model = AppModel(refreshOnInit: false, requestHome: replies.request)
   #expect(!model.homeLoaded && !model.demosLoaded)
   let first = Task { await model.refreshHome() }
-  // Yield to the requests, without wall-clock sleeps or any service.
-  for _ in 0..<100 where replies.pending.count < 3 { await Task.yield() }
-  #expect(replies.pending.count == 3)
-  var joining = false
-  let joined = Task { joining = true; await model.refreshHome() }
-  for _ in 0..<100 where !joining { await Task.yield() }
-  replies.answer("HostRecentListRequest", ["value": [["path": "/project", "name": "Project", "openedAt": 0]]])
-  for _ in 0..<100 where !model.homeLoaded { await Task.yield() }
-  #expect(model.homeLoaded && model.recents.first?.name == "Project")
-  #expect(!model.demosLoaded)
-  replies.answer("HostDemoListRequest", ["value": []])
-  replies.answer("HostProjectDefaultsRequest", ["agentExclude": ["private"]])
+  for method in ["HostRecentListRequest", "HostDemoListRequest", "HostProjectDefaultsRequest"] {
+    try await waitForModel(method, timeout: .seconds(5)) { replies.pending[method] != nil }
+  }
+  let answers = Task {
+    try replies.answer("HostRecentListRequest", ["value": [["path": "/project", "name": "Project", "openedAt": 0]]])
+    defer {
+      // Release the other requests even if observing publication times out.
+      do {
+        try replies.answer("HostDemoListRequest", ["value": []])
+        try replies.answer("HostProjectDefaultsRequest", ["agentExclude": ["private"]])
+      } catch { Issue.record(error) }
+    }
+    try await waitForModel("recent projects", timeout: .seconds(5)) { model.homeLoaded }
+    #expect(model.recents.first?.name == "Project" && !model.demosLoaded)
+  }
+  await model.refreshHome()
+  try await answers.value
   await first.value
-  await joined.value
   #expect(model.demosLoaded && model.agentExcludeDefaults == ["private"])
   #expect(replies.calls.values.allSatisfy { $0 == 1 })
   #expect(!model.setupNeeded) // Unknown is never reported as missing.
