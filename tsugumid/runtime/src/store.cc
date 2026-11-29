@@ -280,7 +280,7 @@ auto refresh_input_files(Document& doc, std::vector<FileOp>& ops)
 
 }  // namespace
 
-void Store::open() {
+auto Store::open(const std::function<void()>& recover_checkout) -> void {
   stdfs::create_directories(state_dir());
   // Project identity: a short reference persisted in internal state, never in
   // the root files.
@@ -292,6 +292,7 @@ void Store::open() {
     fs::write_atomic(id_path, project_id_, 0600);
   }
   recover_pending();
+  if (recover_checkout) recover_checkout();
   // Remaining private files belong to completed changes or interrupted staging.
   stdfs::remove_all(state_dir() / "document-files");
   auto state = db_->prepare("SELECT rev, execution_rev FROM document_state");

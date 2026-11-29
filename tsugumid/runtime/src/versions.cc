@@ -854,12 +854,21 @@ auto clean_checkout_previews(const stdfs::path& parent) -> void {
 }
 
 auto restore_checkout(const stdfs::path& root, git_repository* repo,
-                      const stdfs::path& journal) -> stdfs::path {
+                      const stdfs::path& journal,
+                      const std::function<bool(const std::string&)>& committed = {})
+    -> stdfs::path {
   const auto data = json::Object(fs::read_file_or_throw(journal));
   const auto name = json::Text(data, "scratch");
   if (!checkout_scratch_name(name))
     throw std::runtime_error("invalid checkout journal directory");
   const auto scratch = journal.parent_path() / name;
+  const auto op_id = json::Text(data, "op_id");
+  if (!crypto::is_operation_id(op_id))
+    throw std::runtime_error("invalid checkout operation id");
+  if (committed && committed(op_id)) {
+    fs::remove_file_durable(journal);
+    return scratch;
+  }
   const auto backup = scratch / "original";
   const auto preview = scratch / "target";
   for (const auto& dir : {scratch, backup, preview})
@@ -944,7 +953,9 @@ auto Versions::checkout_pending(const stdfs::path& root) -> bool {
          entry_exists(state / kCheckoutJournal);
 }
 
-auto Versions::recover_checkout(const stdfs::path& root) -> void {
+auto Versions::recover_checkout(
+    const stdfs::path& root,
+    const std::function<bool(const std::string&)>& committed) -> void {
   const auto journal = root / ".tsugumi" / kCheckoutJournal;
   if (!checkout_pending(root)) {
     clean_checkout_previews(journal.parent_path());
@@ -956,16 +967,16 @@ auto Versions::recover_checkout(const stdfs::path& root) -> void {
   Repo repo;
   if (!open(repo, root))
     throw std::runtime_error("checkout recovery requires the project repository");
-  const auto scratch = restore_checkout(root, repo.get(), journal);
+  const auto scratch = restore_checkout(root, repo.get(), journal, committed);
   std::error_code error;
   stdfs::remove_all(scratch, error);
   if (error) log::warn("remove checkout directory: " + error.message());
 }
 
-void Versions::checkout(
-    const std::string& commit,
+auto Versions::checkout(
+    const std::string& commit, const std::string& op_id,
     const std::function<void(const stdfs::path&)>& validate,
-    std::string_view fault) {
+    const std::function<void()>& commit_document, std::string_view fault) -> void {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   if (!open(r, root_))
@@ -1116,6 +1127,7 @@ void Versions::checkout(
       }));
     }
     fs::write_atomic(journal, json::Encode(json::Members{
+        {"op_id", json::Quote(op_id)},
         {"scratch", json::Quote(scratch.path.filename().string())},
         {"from", json::Quote(before ? hex(&*before) : "")},
         {"to", json::Quote(hex(&oid))},
@@ -1169,10 +1181,6 @@ void Versions::checkout(
       sync_checkout_ref(r.get(), source_branch);
       checkpoint();
     }
-    // Keep recovery files if journal removal cannot be made durable.
-    scratch.keep = true;
-    fs::remove_file_durable(journal);
-    scratch.keep = false;
   } catch (const std::exception& error) {
     try {
       if (entry_exists(journal)) {
@@ -1187,7 +1195,14 @@ void Versions::checkout(
     }
     throw Failed(FailureKind::persistence_failed, error.what());
   }
-
+  // The document transaction can already be durable when its caller sees an
+  // error. Leave both versions available for receipt-based startup recovery.
+  scratch.keep = true;
+  if (fault == "checkout_before_document") ::_exit(97);
+  commit_document();
+  if (fault == "checkout_after_document") ::_exit(97);
+  fs::remove_file_durable(journal);
+  scratch.keep = false;
 }
 
 VersionGraphData Versions::graph(size_t limit, bool include_comments) {

@@ -261,11 +261,15 @@ void Service::open() {
   const auto state = opts_.application_support.empty()
                          ? stdfs::path{}
                          : opts_.application_support / ".tsugumi";
-  Versions::recover_checkout(opts_.root);
   // The Card products in a bundle already contain the export-time parameters.
   store_ = std::make_unique<Store>(StoreOptions{
       opts_.root, opts_.fault, state, opts_.packed_builds.empty()});
-  store_->open();
+  store_->open([&] {
+    Versions::recover_checkout(opts_.root, [&](const std::string& op_id) {
+      const auto receipt = store_->receipt(op_id);
+      return receipt && receipt->kind == "checkout";
+    });
+  });
   if (!opts_.packed_builds.empty()) {
     packed_builds_ = std::make_unique<PackedBuilds>(
         PackedBuilds::read(opts_.packed_builds,
@@ -2291,6 +2295,12 @@ void Service::complete_save(RequestIn& req, const std::string& op_id,
   store_->commit(
       staged, kind, digest, [&](const Delta*) { return response.receipt; },
       check_cancelled);
+  publish_save(req, op_id, base, staged, response);
+}
+
+auto Service::publish_save(RequestIn& req, const std::string& op_id,
+                           const Document& base, Store::Staged& staged,
+                           const PreparedSaveReply& response) -> void {
   if (staged.delta.doc) scheduler_->document_changed(base, *staged.delta.doc);
   reply(req, receipt_reply(req.request_id, response.receipt, false));
   if (staged.delta.doc) {
@@ -2419,7 +2429,7 @@ void Service::version_checkout(RequestIn& req) {
   const auto* r = project_request(req)->value_as_VersionCheckoutRequest();
   std::string op_id = r->op_id()->str();
   std::string digest = request_digest(project_request(req));
-  if (replay_or_join(req, op_id, "reload", digest)) return;
+  if (replay_or_join(req, op_id, "checkout", digest)) return;
   try {
     require_base_rev(r->base_rev());
     auto base = store_->current();
@@ -2440,17 +2450,26 @@ void Service::version_checkout(RequestIn& req) {
                    "the project is not versioned yet");
     Store::Staged staged;
     PreparedSaveReply response;
-    versions_->checkout(r->commit()->str(), [&](const stdfs::path& target) {
+    versions_->checkout(r->commit()->str(), op_id, [&](const stdfs::path& target) {
       staged = store_->stage_reload(op_id, r->origin()->str(), target);
       response = prepare_save_reply(staged, *base);
+    }, [&] {
+      store_->commit(staged, "checkout", digest,
+                     [&](const Delta*) { return response.receipt; });
     }, opts_.fault);
-    complete_save(req, op_id, "reload", digest, *base, staged, response);
+    publish_save(req, op_id, *base, staged, response);
   } catch (const Failed& f) {
-    store_failure_receipt(op_id, "reload", digest, f.failure);
+    if (Versions::checkout_pending(opts_.root)) {
+      store_->halt();
+      finish_op(op_id, failure_receipt(op_id, f.failure));
+    } else {
+      store_failure_receipt(op_id, "checkout", digest, f.failure);
+    }
     throw;
   } catch (const std::exception& e) {
-    auto f = FailureData::make(FailureKind::internal_error, e.what());
-    store_failure_receipt(op_id, "reload", digest, f);
+    if (Versions::checkout_pending(opts_.root)) store_->halt();
+    auto f = FailureData::make(FailureKind::persistence_failed, e.what());
+    store_failure_receipt(op_id, "checkout", digest, f);
     throw Failed(f);
   }
 }

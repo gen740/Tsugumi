@@ -262,6 +262,34 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
     assert src_text(reopened) == "target"
 
 
+@pytest.mark.parametrize("fault,committed", [
+    ("checkout_before_document", False), ("after_prepare", True),
+    ("checkout_after_document", True),
+])
+def test_checkout_recovers_according_to_document_commit(tmp_path, core_factory, fault, committed):
+    root = tmp_path / "project"
+    builtin_project(root, text="target")
+    daemon = core_factory(project_root=root)
+    c = daemon.connect()
+    target = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    set_text(c, "current")
+    rev = c.call("ProjectInspectRequest").rev
+    args = dict(commit=target, opId=new_id(), baseRev=rev, origin="test")
+    daemon.env.update(TSUGUMI_ENABLE_FAULTS="1", TSUGUMI_FAULT=fault)
+    daemon.restart()
+    with pytest.raises((ConnectionError, TimeoutError)):
+        daemon.connect().call("VersionCheckoutRequest", **args)
+    assert daemon.proc.wait(timeout=5) == 97
+    daemon.env.clear()
+    daemon.restart()
+    c = daemon.connect()
+    assert src_text(c) == ("target" if committed else "current")
+    assert c.call("ProjectInspectRequest").rev == rev + int(committed)
+    result = c.call("VersionCheckoutRequest", **args)
+    assert bool(result.replayed) == committed
+    assert result.rev == rev + 1
+
+
 def test_startup_cleans_checkout_previews_and_preserves_saved_originals(
     tmp_path, core_factory
 ):

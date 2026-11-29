@@ -215,6 +215,9 @@ class Service : public RequestSink {
                               nullptr) -> PreparedSaveReply;
   // Refuses a save that changes files the active run still reads.
   void require_unread_by_run(const Document& before, const Document& after);
+  auto publish_save(RequestIn& req, const std::string& op_id,
+                    const Document& base, Store::Staged& staged,
+                    const PreparedSaveReply& response) -> void;
   void complete_save(
       RequestIn& req, const std::string& op_id, const std::string& kind,
       const std::string& digest, const Document& base, Store::Staged& staged,

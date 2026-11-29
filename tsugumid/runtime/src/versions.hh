@@ -100,11 +100,13 @@ class Versions {
   // branch's tip HEAD follows that branch, else it is detached and the next
   // commit starts a branch.
   static auto checkout_pending(const std::filesystem::path& root) -> bool;
-  static auto recover_checkout(const std::filesystem::path& root) -> void;
-  void checkout(
-      const std::string& commit,
+  static auto recover_checkout(
+      const std::filesystem::path& root,
+      const std::function<bool(const std::string&)>& committed) -> void;
+  auto checkout(
+      const std::string& commit, const std::string& op_id,
       const std::function<void(const std::filesystem::path&)>& validate,
-      std::string_view fault = {});
+      const std::function<void()>& commit_document, std::string_view fault) -> void;
   VersionGraphData graph(size_t limit, bool include_comments = false);
   // Raw layout and definition data of `commit`, without presentation logic.
   VersionCanvasData canvas(const std::string& commit);
