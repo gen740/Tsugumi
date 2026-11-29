@@ -796,7 +796,27 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
     }
     return measured;
   };
-  bool measured = measure_targets();
+  // The same workers measure the same Card alike within a run.
+  std::string probe_key = path_key(node.path);
+  for (const auto& target : targets)
+    probe_key += "|" + target.id + ":" + target.server_id + ":" +
+                 (target.available ? "1" : "0") + ":" + target.probe_revision;
+  bool measured = false;
+  {
+    std::unique_lock lock(probe_results_mutex_);
+    if (const auto found = probe_results_.find(probe_key);
+        found != probe_results_.end()) {
+      measurements = found->second.measurements;
+      remote_lives = found->second.lives;
+      measured = found->second.measured;
+    } else {
+      lock.unlock();
+      measured = measure_targets();
+      lock.lock();
+      probe_results_.insert_or_assign(
+          probe_key, ProbeResults{measurements, remote_lives, measured});
+    }
+  }
   std::stop_callback wake(build.cancel, [&] {
     std::lock_guard lock(worker_selection_mutex_);
     worker_selection_cv_.notify_all();

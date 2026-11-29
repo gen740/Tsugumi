@@ -185,8 +185,11 @@ class Service : public RequestSink {
   auto remote_targets(std::stop_token stop = {}, bool recent = false) const
       -> std::vector<RemoteTarget>;
   // A new run reads the worker catalog and cache settings from hostd again.
-  auto forget_worker_settings() const -> void {
+  // It also forgets the probe results measured for its Cards.
+  auto forget_worker_settings() -> void {
     remote_jobs_.forget_settings();
+    std::lock_guard lock(probe_results_mutex_);
+    probe_results_.clear();
   }
   // The values of a Card's declared secrets for one invocation, from hostd.
   // Throws Failed (before anything of the Card runs) when one is missing.
@@ -337,6 +340,15 @@ class Service : public RequestSink {
   bool worker_catalog_refreshing_ = false;
   std::map<std::string, uint32_t> worker_slots_;
   std::map<std::string, std::string> resident_targets_;
+  // Card and workers -> the probe results measured for them in this run: a
+  // Card in a loop selects its worker on every invocation.
+  struct ProbeResults {
+    std::vector<Tsugumi::Data::WorkerProbeResultT> measurements;
+    std::map<std::string, std::string> lives;
+    bool measured = false;
+  };
+  std::mutex probe_results_mutex_;
+  std::map<std::string, ProbeResults> probe_results_;
   std::unique_ptr<LocalExecutionService> execution_service_;
   RemoteJobClient remote_jobs_;
   std::unique_ptr<RemoteExecutionService> remote_execution_;
