@@ -7,6 +7,7 @@
 //   tsugumi web [--port N] [--no-browser] [project folder]
 //                                shows the Web UI (hostd serves it)
 //   tsugumi mcp                  the Claude Code plugin's MCP server (stdio)
+//   tsugumi trace FILE           prints an RPC trace the Mac app saved
 //   tsugumi update               puts the latest release in place
 //   tsugumi uninstall [--yes]    previews removal; --yes removes the command
 #ifdef __APPLE__
@@ -24,6 +25,7 @@
 #include "maintenance.hh"
 #include "mcp.hh"
 #include "rpc.hh"
+#include "trace.hh"
 
 namespace {
 namespace f = std::filesystem;
@@ -52,6 +54,7 @@ auto Usage() -> void {
                "       tsugumi call <RequestName> ['<json>']\n"
                "       tsugumi web [--port N] [--no-browser] [project folder]\n"
                "       tsugumi mcp\n"
+               "       tsugumi trace FILE\n"
                "       tsugumi update | uninstall [--yes] | --version\n"
                "Tools work as the host's external Agent principal.\n";
 }
@@ -167,6 +170,7 @@ auto main(int argc, char** argv) -> int {
       return 0;
     }
     if (command == "mcp") return RunMcp(executable);
+    if (command == "trace") return PrintTrace(args);
     if (command == "update") return Update(LaunchFromEnvironment(executable).root);
     if (command == "uninstall") return Uninstall({args.begin() + 1, args.end()});
     if (command == "host-path") return HostPaths(executable, args);

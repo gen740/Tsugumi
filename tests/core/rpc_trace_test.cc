@@ -11,6 +11,11 @@ namespace R = Tsugumi::RemoteWorker;
 namespace P = Tsugumi::RPC;
 namespace S = Tsugumi::Service;
 
+// What a reader shows of a captured frame (tsugumi trace).
+auto Text(const Content& content) -> std::string {
+  return Render(content.bytes).value_or("");
+}
+
 auto Bytes(flatbuffers::FlatBufferBuilder& builder) -> std::string {
   return {reinterpret_cast<const char*>(builder.GetBufferPointer()),
           builder.GetSize()};
@@ -91,13 +96,13 @@ TEST_F(RpcTrace, TraceRecordsMetadataAndCorrelatesRepliesWithoutContent) {
   EXPECT_EQ(entries[0].request_id, 7);
   EXPECT_EQ(entries[0].bytes, request.size());
   EXPECT_GT(entries[0].unix_micros, 0);
-  EXPECT_TRUE(entries[0].content.json.empty());
+  EXPECT_TRUE(entries[0].content.bytes.empty());
   EXPECT_EQ(entries[1].direction, Direction::Reply);
   EXPECT_EQ(entries[1].type, "Failure");
   EXPECT_EQ(entries[1].request_id, 7);
   EXPECT_EQ(entries[1].failure, "invalid_request");
   EXPECT_TRUE(entries[1].elapsed_micros.has_value());
-  EXPECT_TRUE(entries[1].content.json.empty());
+  EXPECT_TRUE(entries[1].content.bytes.empty());
 }
 
 TEST_F(RpcTrace, SnapshotWatchWakesOnceUntilTheNextRead) {
@@ -128,7 +133,7 @@ TEST_F(RpcTrace, CaptureDecodesAndClearsContentOnModeChange) {
   ObserveFrame(Request(settings));
   auto entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_NE(entries[0].content.json.find("\"profile\": \"desktop\""),
+  EXPECT_NE(Text(entries[0].content).find("\"profile\": \"desktop\""),
             std::string::npos);
   const auto captured = entries.back().sequence;
   SetMode(Mode::Trace);
@@ -137,13 +142,13 @@ TEST_F(RpcTrace, CaptureDecodesAndClearsContentOnModeChange) {
   EXPECT_EQ(delta.cleared_through, captured);
   entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_TRUE(entries[0].content.json.empty());
+  EXPECT_TRUE(entries[0].content.bytes.empty());
   EXPECT_EQ(entries[0].type, "SettingsGetRequest");
 
   SetMode(Mode::Capture);
   ObserveFrame(Request(settings));
   SetMode(Mode::Off);
-  EXPECT_TRUE(Entries().back().content.json.empty());
+  EXPECT_TRUE(Entries().back().content.bytes.empty());
 }
 
 TEST_F(RpcTrace, CaptureDecodesSparseProjectUnionTags) {
@@ -161,7 +166,7 @@ TEST_F(RpcTrace, CaptureDecodesSparseProjectUnionTags) {
 
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_NE(entries[0].content.json.find("ProjectActivityRequest"),
+  EXPECT_NE(Text(entries[0].content).find("ProjectActivityRequest"),
             std::string::npos);
 }
 
@@ -191,13 +196,14 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
 
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 3);
-  EXPECT_NE(entries[0].content.json.find("MacOS"), std::string::npos);
-  EXPECT_NE(entries[1].content.json.find("test-model"), std::string::npos);
-  EXPECT_NE(entries[2].content.json.find("credential"), std::string::npos);
-  EXPECT_EQ(entries[0].content.json.find("private-host-token"),
+  EXPECT_NE(Text(entries[0].content).find("MacOS"), std::string::npos);
+  EXPECT_NE(Text(entries[1].content).find("test-model"), std::string::npos);
+  EXPECT_NE(Text(entries[2].content).find("credential"), std::string::npos);
+  EXPECT_EQ(entries[0].content.bytes.find("private-host-token"),
             std::string::npos);
-  EXPECT_EQ(entries[1].content.json.find("private-api-key"), std::string::npos);
-  EXPECT_EQ(entries[2].content.json.find("opaque-secret"), std::string::npos);
+  EXPECT_EQ(entries[1].content.bytes.find("private-api-key"),
+            std::string::npos);
+  EXPECT_EQ(entries[2].content.bytes.find("opaque-secret"), std::string::npos);
   for (const auto& entry : entries)
     EXPECT_STREQ(entry.content.omission, "redacted");
 }
@@ -221,8 +227,8 @@ TEST_F(RpcTrace, RemoteBrokerCapabilityIsRedacted) {
   ASSERT_EQ(entries.size(), 1);
   EXPECT_EQ(entries[0].type, "ProbeRequest");
   EXPECT_FALSE(entries[0].request_id);
-  EXPECT_NE(entries[0].content.json.find("ProbeRequest"), std::string::npos);
-  EXPECT_EQ(entries[0].content.json.find("private-"), std::string::npos);
+  EXPECT_NE(Text(entries[0].content).find("ProbeRequest"), std::string::npos);
+  EXPECT_EQ(entries[0].content.bytes.find("private-"), std::string::npos);
   EXPECT_STREQ(entries[0].content.omission, "redacted");
 }
 
@@ -247,7 +253,7 @@ TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
   size_t total = 0;
   bool evicted = false;
   for (const auto& entry : entries) {
-    total += entry.content.json.size();
+    total += entry.content.bytes.size();
     evicted |= std::string_view(entry.content.omission) == "evicted";
   }
   EXPECT_LE(total, kMaxContentBytes);
@@ -255,13 +261,13 @@ TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
   const auto delta = Read({}, entries.back().sequence);
   EXPECT_TRUE(delta.entries.empty());
   EXPECT_GT(delta.evicted_through, delta.cleared_through);
-  EXPECT_FALSE(entries.back().content.json.empty());
+  EXPECT_FALSE(entries.back().content.bytes.empty());
 
   settings.profile.resize(kMaxFrameToDecode + 1, 'a');
   ObserveFrame(Request(settings));
   entries = Entries();
   EXPECT_STREQ(entries.back().content.omission, "size");
-  EXPECT_TRUE(entries.back().content.json.empty());
+  EXPECT_TRUE(entries.back().content.bytes.empty());
 }
 
 }  // namespace

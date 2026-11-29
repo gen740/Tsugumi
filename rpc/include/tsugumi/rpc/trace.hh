@@ -20,8 +20,10 @@ struct Metadata {
   std::string_view failure = {};
 };
 
+// A captured frame: its bytes with secret fields zeroed, or why there are
+// none. A reader renders it with the frame's schema (`tsugumi trace`).
 struct Content {
-  std::string json;
+  std::string bytes;
   const char* omission = "";
 };
 
@@ -62,7 +64,6 @@ struct Snapshot {
 inline constexpr size_t kMaxEntries = 2048;
 inline constexpr size_t kMaxContentBytes = 4u << 20;
 inline constexpr size_t kMaxFrameToDecode = 64u << 10;
-inline constexpr size_t kMaxDecodedBytes = 128u << 10;
 
 inline constexpr char kLaunchVariable[] = "TSUGUMI_RPC_TRACE";
 auto LaunchEnabled() -> bool;

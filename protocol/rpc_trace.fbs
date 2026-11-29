@@ -15,7 +15,9 @@ table Entry {
   bytes:uint;
   elapsed_micros:ulong = null;
   failure:string;
-  content_json:string;
+  /// The captured frame, a FlatBuffer of its protocol with secret fields
+  /// zeroed; `tsugumi trace` renders it.
+  content:[ubyte];
   content_omission:string;
 }
 table Snapshot {

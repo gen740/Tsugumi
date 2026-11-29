@@ -1403,6 +1403,7 @@
   "末尾を追う": "Follow",
   "本文の記録はありません。": "No message content was recorded.",
   "本文をデコードできませんでした。": "Message content could not be decoded.",
+  "本文を表示する tsugumi コマンドがこのアプリにありません。": "This app has no tsugumi command to show the message content.",
   "条件に合うデモはありません": "No demo matches",
   "条件に合う実行はありません": "No matching runs",
   "枝: {0}": {"text": "Branch: {0}", "mac": ["@"]},

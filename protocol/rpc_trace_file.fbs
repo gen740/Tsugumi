@@ -1,0 +1,22 @@
+// rpc-trace.bin: the entries the Mac app's RPC trace view saves. People read
+// it with `tsugumi trace FILE`, which prints each entry and renders its
+// captured frame with that frame's schema.
+
+include "rpc_trace.fbs";
+
+namespace Tsugumi.Trace;
+
+file_identifier "TSTF";
+file_extension "bin";
+
+table Recorded {
+  /// The recorder: hostd, or a project's ID.
+  recorder:string (required);
+  entry:Entry (required);
+}
+
+table File {
+  entries:[Recorded];
+}
+
+root_type File;

@@ -242,30 +242,50 @@ auto Decode(std::string_view bytes) -> Content {
     std::vector<SecretField> fields;
     if (!Secrets(schema, *schema.root_table(), *F::GetAnyRoot(data), data,
                  fields))
-      return {.json = {}, .omission = "secret"};
-    std::string sanitized;
+      return {.bytes = {}, .omission = "secret"};
+    Content result{.bytes = std::string(bytes)};
     if (!fields.empty()) {
-      sanitized.assign(bytes);
       for (const auto& field : fields) {
         // FlatBuffers stores a uint32 length before the bytes.
-        std::memset(sanitized.data() + field.offset, 0, field.size);
+        std::memset(result.bytes.data() + field.offset, 0, field.size);
       }
-      data = reinterpret_cast<const uint8_t*>(sanitized.data());
-      if (!verify(data)) return {.json = {}, .omission = "secret"};
+      data = reinterpret_cast<const uint8_t*>(result.bytes.data());
+      if (!verify(data)) return {.bytes = {}, .omission = "secret"};
+      result.omission = "redacted";
     }
-    F::IDLOptions options;
-    options.strict_json = true;
-    F::Parser parser(options);
-    Content result;
-    if (!parser.Deserialize(spec.bfbs, spec.size) ||
-        F::GenerateText(parser, data, &result.json))
-      break;
-    if (!fields.empty()) result.omission = "redacted";
     return result;
   }
-  return {.json = {}, .omission = "decode"};
+  return {.bytes = {}, .omission = "decode"};
 }
 }  // namespace
+
+auto Render(std::string_view frame) -> std::optional<std::string> {
+  namespace F = flatbuffers;
+  for (const auto& spec : kSchemas) {
+    if (frame.size() < 8 ||
+        !F::BufferHasIdentifier(frame.data(), spec.identifier))
+      continue;
+    // A captured frame is aligned only when the reader copied it so.
+    const std::string aligned(frame);
+    F::Verifier::Options limits;
+    limits.max_depth = 32;
+    limits.max_tables = 512;
+    limits.check_alignment = false;
+    F::Verifier verifier(reinterpret_cast<const uint8_t*>(aligned.data()),
+                         aligned.size(), limits);
+    if (!spec.verify(verifier)) return std::nullopt;
+    F::IDLOptions options;
+    options.strict_json = true;
+    options.natural_utf8 = true;
+    F::Parser parser(options);
+    std::string text;
+    if (!parser.Deserialize(spec.bfbs, spec.size) ||
+        F::GenerateText(parser, aligned.data(), &text))
+      return std::nullopt;
+    return text;
+  }
+  return std::nullopt;
+}
 
 constinit const Codec kFlatBufferCodec{Describe, Decode};
 
@@ -304,7 +324,8 @@ auto ToWire(Snapshot snapshot) -> Tsugumi::Trace::SnapshotT {
     value->bytes = entry.bytes;
     value->elapsed_micros = entry.elapsed_micros;
     value->failure = std::move(entry.failure);
-    value->content_json = std::move(entry.content.json);
+    value->content.assign(entry.content.bytes.begin(),
+                          entry.content.bytes.end());
     value->content_omission = entry.content.omission;
     result.entries.push_back(std::move(value));
   }
