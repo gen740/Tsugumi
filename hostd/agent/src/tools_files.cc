@@ -58,8 +58,14 @@ auto FileResultForModel(std::string_view raw, size_t limit,
   const auto reply = json::Text(envelope, "reply");
   if (reply != "ProjectShellResult" && reply != "FileContent")
     return ClipMiddle(raw, limit, reference);
-  const auto original_value = json::Get(envelope, "value", "{}");
+  const auto original_value = json::Object(json::Get(envelope, "value", "{}"));
   const bool shell = reply == "ProjectShellResult";
+  const auto incomplete = [&](const json::Members& value) {
+    return shell ? json::Bool(json::Get(value, "stdout_truncated")) ||
+                       json::Bool(json::Get(value, "stderr_truncated"))
+                 : !json::Bool(json::Get(value, "eof"), true);
+  };
+  if (raw.size() <= limit && !incomplete(original_value)) return std::string(raw);
   auto bytes = [](const std::string& encoded) {
     if (encoded.starts_with('"')) return json::String(encoded);
     std::string decoded;
@@ -76,8 +82,8 @@ auto FileResultForModel(std::string_view raw, size_t limit,
   };
   // Budget encoded bytes, including JSON escaping or base64, for both streams
   // and metadata. The same rule also fits a smaller overflow-recovery request.
-  for (size_t page_bytes = limit / 4;; page_bytes /= 2) {
-    auto value = json::Object(original_value);
+  for (size_t page_bytes = limit;; page_bytes /= 2) {
+    auto value = original_value;
     for (const auto* field : {"bytes", "stdout_bytes", "stderr_bytes"}) {
       if (!value.contains(field)) continue;
       const auto original = bytes(value.at(field));
@@ -114,7 +120,7 @@ auto FileResultForModel(std::string_view raw, size_t limit,
         value["eof"] = "false";
       }
     }
-    value["hint"] =
+    if (incomplete(value)) value["hint"] =
         json::Quote(shell ? "For more output, " + std::string(reference) +
                                 "; full_output_path holds the complete .stdout "
                                 "and .stderr files."
@@ -125,11 +131,16 @@ auto FileResultForModel(std::string_view raw, size_t limit,
     envelope["value"] = json::Encode(value);
     if (json::Encode(envelope).size() > limit && shell) {
       // A save can have thousands of changed files. Keep its outcome and
-      // totals; the saved result and project_inspect expose the complete
-      // manifest.
+      // totals. The saved result retains the complete manifest.
       const auto files = json::Array(json::Get(value, "changed_files", "[]"));
-      value["changed_files_count"] = std::to_string(files.size());
-      value["changed_files"] = "[]";
+      if (!files.empty()) {
+        value["changed_files_count"] = std::to_string(files.size());
+        value["changed_files"] = "[]";
+        const auto output_hint = json::Text(value, "hint");
+        value["hint"] = json::Quote(output_hint.empty()
+            ? "For the complete changed-file list, " + std::string(reference)
+            : output_hint + " The saved result also lists all changed files.");
+      }
       if (value.contains("save")) {
         const auto save = json::Object(value.at("save"));
         json::Members summary;
@@ -137,9 +148,6 @@ auto FileResultForModel(std::string_view raw, size_t limit,
           if (save.contains(key)) summary[key] = save.at(key);
         value["save"] = json::Encode(summary);
       }
-      value["hint"] = json::Quote(
-          json::Text(value, "hint") +
-          " Use project_inspect for the complete changed-file manifest.");
       envelope["value"] = json::Encode(value);
     }
     const auto shaped = json::Encode(envelope);

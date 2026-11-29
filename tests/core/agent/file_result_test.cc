@@ -25,6 +25,17 @@ TEST(FileResults, PartialImagePagesExplainHowToReadTheWholeImage) {
   }
 }
 
+TEST(FileResults, CompleteFileAndShellRepliesKeepAllBytesWithoutAHint) {
+  const auto bytes = Quote(std::string(800, 'a'));
+  for (const auto& [kind, value] : std::map<std::string, json::Members>{
+           {"FileContent", {{"bytes", bytes}, {"eof", "true"}}},
+           {"ProjectShellResult", {{"stdout_bytes", bytes}}}}) {
+    const auto raw = json::Encode(json::Members{
+        {"reply", Quote(kind)}, {"value", json::Encode(value)}});
+    EXPECT_EQ(agent::FileResultForModel(raw, 1024, "saved call"), raw);
+  }
+}
+
 TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   namespace agent = tsugumi::agent;
   namespace json = ::tsugumi::json;
