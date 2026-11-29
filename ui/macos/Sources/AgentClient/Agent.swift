@@ -369,7 +369,7 @@ public actor Agent {
   }
 
   public static func guideText(_ key: String, _ values: [String: String] = [:]) -> String {
-    Shared.fill(Shared.guideTexts[key]!, values)
+    Shared.fill(Shared.catalog.guide[key]!, values)
   }
 
 }

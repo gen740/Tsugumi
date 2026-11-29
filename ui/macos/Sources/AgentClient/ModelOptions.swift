@@ -11,7 +11,7 @@ public struct ModelOptions: Equatable, Sendable {
   public var fastPrice: Double?
 
   public init(connection: String, model: String) {
-    guard let c = Self.table.connections[connection] else { return }
+    guard let c = Shared.catalog.connections[connection] else { return }
     if let group = c.effort.first(where: { $0.models.contains(model) }) {
       efforts = group.levels
       defaultEffort = group.default
@@ -19,22 +19,15 @@ public struct ModelOptions: Equatable, Sendable {
     fastPrice = c.fast[model]
   }
 
-  private struct Table: Decodable {
-    struct Connection: Decodable {
-      struct Group: Decodable {
-        let `default`: String?
-        let levels: [String]
-        let models: [String]
-      }
-      let effort: [Group]
-      let fast: [String: Double]
+  struct Connection: Decodable {
+    struct Group: Decodable {
+      let `default`: String?
+      let levels: [String]
+      let models: [String]
     }
-    let connections: [String: Connection]
+    let effort: [Group]
+    let fast: [String: Double]
   }
-
-  private struct Document: Decodable { let modelOptions: Table }
-
-  private static let table = try! JSONDecoder().decode(Document.self, from: Data(Shared.agentJSON.utf8)).modelOptions
 }
 
 extension ProviderConfig {
