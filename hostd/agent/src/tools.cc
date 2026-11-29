@@ -39,6 +39,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/locked.hh"
+#include "tsugumi/util/text.hh"
 
 // The host's own reference for project files (Shared/project-files.md).
 extern const unsigned char tsugumi_agent_project_files[];
@@ -60,6 +61,25 @@ auto LayoutToolFailure(const std::string& kind, const std::string& message)
       {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
                                            {"diagnostic", json::Quote(message)},
                                            {"args", "[]"}})}});
+}
+
+// Offsets address the document as visible to this caller. Keep the core hash.
+auto DocumentPage(json::Members& value, const std::string& document,
+                  const json::Members& args) -> void {
+  const auto raw = json::Get(args, "offset", "0");
+  const auto offset = json::UInt(json::String(raw, raw), UINT64_MAX);
+  if (offset > document.size())
+    throw Failure("invalid_range", "offset is past the end");
+  const auto limit = json::Get(args, "limit_bytes", "262144");
+  const auto page = document.substr(offset, json::UInt(json::String(limit, limit)));
+  value["bytes"] = text::valid_utf8(page)
+                       ? json::Quote(page)
+                       : json::Encode(json::Members{
+                             {"base64", json::Quote(crypto::base64(page))}});
+  value["offset"] = json::Quote(std::to_string(offset));
+  value["next_offset"] = json::Quote(std::to_string(offset + page.size()));
+  value["size_bytes"] = json::Quote(std::to_string(document.size()));
+  value["eof"] = offset + page.size() == document.size() ? "true" : "false";
 }
 
 auto ToolOutput(std::string_view raw, bool error,
@@ -483,7 +503,7 @@ auto CheckEvaluationSources(const host::AgentExclude& policy,
 
 auto Tools::ProjectCall(const std::string& project, const std::string& name,
                         const std::string& arguments, std::stop_token stop,
-                        const host::SaveBase* confirmed) -> std::string {
+                        const host::SaveBase* confirmed, bool complete_graph) -> std::string {
   json::Members snapshot;
   std::optional<host::SaveBase> owned;
   if (!confirmed) {
@@ -567,6 +587,46 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       return policy.Filter(full_plan);
     policy.CheckContent(full_plan);
   }
+  const auto file_path = json::Text(args, "path");
+  const bool project_document =
+      file_path == "tsugumi.json" ||
+      host::IsExternalDocument(file_path, "tsugumi.json");
+  // layout.bin is read as its JSON view (the notes' text is in notes/).
+  const bool layout_document =
+      file_path == "layout.bin" ||
+      host::IsExternalDocument(file_path, "layout.bin");
+  if (name == "project_file_read" && (project_document || layout_document)) {
+    auto query = args;
+    query.erase("offset");
+    std::string bytes;
+    for (;;) {
+      auto envelope = json::Object(
+          UnfilteredProjectCall(project, name, json::Encode(query), stop));
+      if (json::Text(envelope, "reply") != "FileContent")
+        return policy.Filter(json::Encode(envelope));
+      auto value = json::Object(envelope.at("value"));
+      const auto page = host::DecodeSourceBytes(json::Get(value, "bytes", "\"\""));
+      bytes += page;
+      if (json::Bool(json::Get(value, "eof"))) {
+        const auto document = policy.FileText(
+            file_path, layout_document ? host::LayoutView(bytes, {}) : bytes);
+        if (complete_graph && project_document) {
+          // ScopedResult applies the helper scope before slicing this graph.
+          value["bytes"] = json::Quote(document);
+          value["offset"] = "\"0\"";
+          value["size_bytes"] = value["next_offset"] =
+              json::Quote(std::to_string(document.size()));
+        } else {
+          DocumentPage(value, document, args);
+        }
+        envelope["value"] = json::Encode(value);
+        return policy.Filter(json::Encode(envelope));
+      }
+      if (page.empty()) throw Failure("unavailable", "Empty document page");
+      query["offset"] = std::to_string(bytes.size());
+      query["limit_bytes"] = "1048576";
+    }
+  }
   auto result = UnfilteredProjectCall(project, name, json::Encode(args), stop);
   if (name == "log_range") result = BoundLogSlice(project, args, result, stop);
   if (name == "run_history" ||
@@ -610,35 +670,6 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         }
       });
       value["artifacts"] = json::Encode(artifacts);
-      envelope["value"] = json::Encode(value);
-      result = json::Encode(envelope);
-    }
-  }
-  const auto file_path = json::Text(args, "path");
-  const bool project_document =
-      file_path == "tsugumi.json" ||
-      host::IsExternalDocument(file_path, "tsugumi.json");
-  // layout.bin is read as its JSON view (the notes' text is in notes/).
-  const bool layout_document =
-      file_path == "layout.bin" ||
-      host::IsExternalDocument(file_path, "layout.bin");
-  if (name == "project_file_read" && (project_document || layout_document)) {
-    // A projected document is a complete page. Guards retain the original hash.
-    auto envelope = json::Object(result);
-    if (json::Text(envelope, "reply") == "FileContent") {
-      if (json::UInt(json::Get(args, "offset", "0")) != 0)
-        throw Failure("invalid_request",
-                      "Read the project document in one page");
-      auto value = json::Object(json::Get(envelope, "value", "{}"));
-      if (!json::Bool(json::Get(value, "eof")))
-        throw Failure("invalid_request",
-                      "Read the project document in one page");
-      const auto bytes = host::DecodeSourceBytes(json::Get(value, "bytes", "\"\""));
-      const auto text = policy.FileText(
-          file_path, layout_document ? host::LayoutView(bytes, {}) : bytes);
-      value["bytes"] = json::Quote(text);
-      value["size_bytes"] = value["next_offset"] =
-          json::Quote(std::to_string(text.size()));
       envelope["value"] = json::Encode(value);
       result = json::Encode(envelope);
     }
@@ -1113,15 +1144,9 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
     if (path == "tsugumi.json" || path.ends_with("/tsugumi.json")) {
       auto reply = json::Object(result.text);
       auto value = json::Object(json::Get(reply, "value", "{}"));
-      // The projection is one complete document, never a slice of a full one.
-      if (json::UInt(json::Get(args, "offset", "0")) != 0 ||
-          !json::Bool(json::Get(value, "eof")))
-        throw Failure("invalid_request",
-                      "Read the scoped project document in one request");
       const auto projected = scope.Reading(read).Graph(
           json::Text(value, "bytes"), scope.ProjectPrefix(path, read));
-      value["bytes"] = json::Quote(projected);
-      value["next_offset"] = json::Quote(std::to_string(projected.size()));
+      DocumentPage(value, projected, args);
       reply["value"] = json::Encode(value);
       result.text = json::Encode(reply);
     } else
@@ -1537,7 +1562,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
           (call.name == "project_copy" || call.name == "project_shell")
               ? "project_save"
               : call.name,
-          json::Encode(args), stop);
+          json::Encode(args), stop, nullptr, boundary && boundary->scoped());
     try {
       const auto before =
           HelperReader(conversation, stop, json::Get(args, "base_rev"));

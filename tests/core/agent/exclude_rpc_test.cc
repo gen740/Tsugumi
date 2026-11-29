@@ -383,6 +383,32 @@ TEST_F(AgentExclusionRPC, FileReadListWriteAndPolicyChangesAreEnforcedByHost) {
   EXPECT_FALSE(std::filesystem::exists(directory.path /
                                        "project/definitions/hidden/new.txt"));
 }
+TEST_F(AgentExclusionRPC, ProjectFileOffsetsAddressTheVisibleGraph) {
+  for (const auto* id : {"public", "hidden"})
+    Write(directory.path / "project/definitions" / id / "_card.json",
+          R"({"type":"draft","symbol":"pencil.and.outline"})");
+  StartProject(false, R"({"name":"Project","nixPath":[],"agentExclude":["definitions/hidden"],"canvas":{"cards":[{"id":"public"},{"id":"hidden"}],"connections":[]}})");
+  const auto conversation = Conversation("pages");
+  const auto read = [&](const std::string& args) {
+    const auto reply = Tool(conversation, "project_file_read", args);
+    EXPECT_EQ(Error(reply), "") << Diagnostic(reply);
+    return j::Object(j::Get(j::Object(JsonString(reply.View(), "/text")), "value", "{}"));
+  };
+  const auto whole = read(R"({"path":"tsugumi.json"})");
+  const auto text = j::Text(whole, "bytes");
+  ASSERT_NE(text.find("public"), std::string::npos);
+  ASSERT_EQ(text.find(R"("id":"hidden")"), std::string::npos);
+  const auto first = read(R"({"path":"tsugumi.json","limit_bytes":12})");
+  ASSERT_FALSE(j::Bool(j::Get(first, "eof")));
+  const auto second = read(j::Encode(j::Members{
+      {"path", Quote("tsugumi.json")}, {"offset", first.at("next_offset")},
+      {"if_hash", first.at("hash")}}));
+  EXPECT_EQ(j::Text(first, "bytes") + j::Text(second, "bytes"), text);
+  EXPECT_EQ(second.at("size_bytes"), whole.at("size_bytes"));
+  EXPECT_EQ(second.at("hash"), first.at("hash"));
+  EXPECT_TRUE(j::Bool(j::Get(second, "eof")));
+}
+
 TEST_F(AgentExclusionRPC, FilesOutsideTheProjectFilesAreNamedAsSuch) {
   Write(directory.path / "project/reference/notes/flow.md", "reference");
   Write(directory.path / "project/private/flow.md", "hidden");
