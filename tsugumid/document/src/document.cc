@@ -339,6 +339,7 @@ auto initial_project_json(const std::string& name,
              std::to_string(kDefaultOutputLimitBytes) +
              ",\"outputLimitEntries\":" +
              std::to_string(kDefaultOutputLimitEntries) +
+             ",\"runWorkerLimit\":" + std::to_string(kDefaultRunWorkerLimit) +
              R"(,"canvas":{"cards":[],"connections":[]}})")
       .text;
 }

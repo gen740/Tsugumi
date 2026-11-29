@@ -84,6 +84,9 @@ table Project {
   boundary:Boundary;
   /// Optional. The project describes each folder; host settings supply it.
   hostPaths:[HostPath];
+  /// Optional. The root project's worker invocation budget for the entire run.
+  /// Defaults to 4096. Zero prevents any worker invocation from starting.
+  runWorkerLimit:ulong = null;
 }
 
 root_type Project;

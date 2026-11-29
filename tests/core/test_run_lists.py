@@ -11,6 +11,7 @@ from uuid import UUID
 import pytest
 
 from projects import wait_invocation, wait_run_notification
+from harness.document import project_document
 from harness.file_events import changes
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
 from harness.observations import decode_scalar, read_output
@@ -526,27 +527,29 @@ def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, p
     assert failed.activation == 3 and failed.complete and failed.failed and not failed.outputs
 
 
-def test_per_run_worker_budget_stops_before_starting_an_over_budget_batch(core_factory, project, tmp_path):
-    """The 4,096-worker limit covers all activations, including the source of a loop."""
+@pytest.mark.parametrize("limit", [8, 9])
+def test_per_run_worker_budget_stops_before_starting_an_over_budget_batch(core_factory, project, tmp_path, limit):
+    """After eight worker invocations, the next pair needs two free slots."""
+    (project / "tsugumi.json").write_text(json.dumps(project_document(runWorkerLimit=limit)))
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
-    body, = scripted_implementations(tmp_path, [[{"op": "output", "port": "out", "type": "uint64", "value": 1}]])
     graph = Project(project).card("start", {"type": "trigger"})
-    graph.card("seed", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
-               plan=mock_plan([body] * 256, execution_list=True))
-    graph.card("merge", {"type": "merge", "maxRuns": 20, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "reuseWorker": True, "maxRuns": 20,
-                        "inputs": [{"name": "in"}]}, outputs=NUMBER, plan=mock_plan([body]))
+    producer(graph, "seed", [10, 20])
+    graph.card("merge", {"type": "merge", "maxRuns": 5, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "reuseWorker": True, "maxRuns": 5,
+                        "inputs": [{"name": "in"}]}, outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path, [1])))
     graph.connect("seed", "out", "merge", "seed").connect("merge", "out", "work", "in")
     graph.connect("work", "out", "merge", "feedback").save(client)
 
-    run_id = run(client, "start", propagate=True, maxConcurrency=8)
+    run_id = run(client, "start", propagate=True)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed and status.failure.kind == FailureKind.execution_limit
-    seed, = invocation_page(client, run_id, "seed").batches
-    work, = invocation_page(client, run_id, "work").batches
-    assert seed.complete and not seed.failed and seed.invocationCount == 256
-    assert work.complete and work.failed and not work.outputs and work.invocationCount == 256
-    assert work.activation == 16  # seed and fifteen completed work batches used the whole budget
-    latest = client.call("RunLatestInvocationsRequest", runId=run_id)
-    rejected = next(row for row in latest.records if row.card.segments == [b"work"])
-    assert rejected.batchActivation == 16 and rejected.state == CardState.failed and not rejected.executionService
+    assert text(status.failure.diagnostic) == f"run exceeds the limit of {limit} worker invocations"
+    seed = invocation_page(client, run_id, "seed")
+    assert [row.state for row in seed.records] == [CardState.succeeded] * 2
+    work = invocation_page(client, run_id, "work")
+    *completed, rejected = work.records
+    assert [(row.batchActivation, row.batchIndex, row.state) for row in completed] == [
+        (activation, index, CardState.succeeded) for activation in (1, 2, 3) for index in (1, 2)]
+    batch, = work.batches
+    assert batch.activation == 4 and batch.invocationCount == 2 and batch.complete and batch.failed and not batch.outputs
+    assert rejected.batchActivation == 4 and rejected.state == CardState.failed and not rejected.executionService

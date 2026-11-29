@@ -142,6 +142,9 @@ def test_demo_project_files_are_explicit(manifest):
     optional = ["boundary"] if child and "boundary" in doc else []
     if "hostPaths" in doc:
         optional.append("hostPaths")
+    if "runWorkerLimit" in doc:
+        optional.append("runWorkerLimit")
+        assert type(doc["runWorkerLimit"]) is int and 0 <= doc["runWorkerLimit"] < 2**64
     assert list(doc) == PROJECT_FIELDS + optional
     paths = doc.get("hostPaths", [])
     assert all(entry.keys() == {"name", "description"} and NAME.fullmatch(entry["name"])

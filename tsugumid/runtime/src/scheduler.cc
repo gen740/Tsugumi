@@ -43,7 +43,6 @@ using FBB = flatbuffers::FlatBufferBuilder;
 namespace {
 
 constexpr size_t kQueueCapacity = 16;
-constexpr uint32_t kMaxRunWorkers = 4096;
 constexpr uint32_t kMaxParallelWorkers = 8;
 constexpr size_t kMaxBatchBytes = 32u << 20;
 
@@ -1330,9 +1329,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       batch.invocation_count = count;
       if (code) {
         std::lock_guard lock(mu_);
-        if (count > kMaxRunWorkers - worker_budget_)
-          throw batch_limit(node,
-                            "run exceeds the limit of 4096 worker invocations");
+        const auto limit =
+            doc_->project().runWorkerLimit().value_or(kDefaultRunWorkerLimit);
+        if (count > limit - worker_budget_)
+          throw batch_limit(node, "run exceeds the limit of " +
+                                      std::to_string(limit) +
+                                      " worker invocations");
         worker_budget_ += count;
         reserved = true;
       }
@@ -2084,7 +2086,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   std::deque<std::function<void(uint32_t)>> worker_tasks_;
   std::vector<std::thread> workers_;
   std::vector<uint32_t> fast_lanes_;  // guarded by mu_ once scheduling starts
-  uint32_t worker_budget_ = 0;
+  uint64_t worker_budget_ = 0;
   bool pool_stop_ = false;
   uint32_t running_ = 0;
   uint64_t token_seq_ = 0;
