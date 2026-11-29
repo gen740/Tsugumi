@@ -58,6 +58,7 @@ struct Output {
 
 struct Observation {
   bool recorded = false;
+  bool outputs_available = false;
   std::string json;  // what the result reports for this record
   std::map<std::string, Output> outputs;
 };
@@ -129,7 +130,10 @@ class Finder {
     out["state"] = json::Get(summary, "state", "null");
     out["link"] = json::Quote("run:" + run + "/" + observe_ + "#" + number);
     std::vector<std::string> notes;
-    if (json::Bool(json::Get(record, "recording_disabled")))
+    observation.outputs_available =
+        !json::Bool(json::Get(record, "recording_disabled")) &&
+        json::Bool(json::Get(invocation, "record_io"), true);
+    if (!observation.outputs_available)
       notes.push_back("Outputs are not recorded for this Card");
     std::vector<std::string> outputs;
     for (const auto& raw : json::Array(json::Get(invocation, "outputs", "[]"))) {
@@ -162,7 +166,9 @@ class Finder {
       json::Members row{{"port", json::Quote(port)}};
       const auto a = before.outputs.find(port), b = after.outputs.find(port);
       std::string result = "changed", why;
-      if (a == before.outputs.end())
+      if (!after.outputs_available)
+        result = "unknown", why = "outputs were not recorded";
+      else if (a == before.outputs.end())
         why = "absent before";
       else if (b == after.outputs.end())
         why = "absent after";
@@ -250,7 +256,7 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
       const auto& parent = commits[found->second];
       for (const auto& run : RunsNewestFirst(parent)) {
         const auto id = json::Text(run, "run_id");
-        if (finder.Observe(id).recorded)
+        if (finder.Observe(id).outputs_available)
           return std::pair{json::Text(parent, "id"), id};
       }
       parents = Strings(json::Get(parent, "parents", "[]"));

@@ -133,6 +133,21 @@ TEST(VersionFind, ComparesArtifactTreesIndependentlyOfReferenceIds) {
   EXPECT_EQ(compare(), "changed");
 }
 
+TEST(VersionFind, DisabledRecordingCannotEstablishAddedOrRemovedPorts) {
+  Fake fake;
+  const auto unavailable = R"({"recording_disabled":true,"record":{"summary":{}}})";
+  fake.records["r2a"] = unavailable;
+  fake.records["r3"] = unavailable;
+  const auto result = Candidates(FindVersions(
+      json::Object(R"({"card":"bg","observe":"peaks"})"), fake.Reader()));
+  EXPECT_EQ(json::Text(json::Object(result.at(0).at("before")), "run_id"), "r2b");
+  const auto run = json::Object(json::Array(result.at(0).at("runs")).at(0));
+  const auto rows = json::Array(json::Object(run.at("observed")).at("compared"));
+  ASSERT_EQ(rows.size(), 2u);
+  for (const auto& row : rows)
+    EXPECT_EQ(json::Text(json::Object(row), "result"), "unknown");
+}
+
 TEST(VersionFind, KindsAndLimitNarrowTheCandidates) {
   Fake fake;
   const auto result = FindVersions(
