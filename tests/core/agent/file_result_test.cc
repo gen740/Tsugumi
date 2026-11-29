@@ -132,7 +132,8 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   }
   // Overflow recovery reshapes the original record once at the smaller cap.
   for (const auto cap : {agent::kToolResultBytes / 2, size_t{1024}}) {
-    const auto view = agent::RequestMessages(messages, 0, cap);
+    const auto view =
+        agent::RequestMessages(messages, 0, {.tool = cap, .shell = cap});
     for (size_t i : {2u, 4u, 6u}) {
       const auto& shaped = view[i].content[0].text;
       ASSERT_LE(shaped.size(), cap);

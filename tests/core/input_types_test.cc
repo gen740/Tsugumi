@@ -381,8 +381,8 @@ TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
   const std::vector<agent::Message> messages{
       {"assistant", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages},
       {"user", {result}, {}, {}, agent::ProviderAPI::AnthropicMessages}};
-  EXPECT_EQ(agent::RequestMessages(messages, 0, 100).back().content[0].text,
-            definition);
+  const auto view = agent::RequestMessages(messages, 0, {.tool = 100});
+  EXPECT_EQ(view.back().content[0].text, definition);
 }
 }  // namespace
 }  // namespace tsugumi

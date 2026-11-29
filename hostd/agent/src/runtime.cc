@@ -177,7 +177,7 @@ auto ModelView(const ProviderConfig& config, std::string_view system,
                bool evict, bool force = false) -> std::vector<Message> {
   if (context.omitted_before > messages.size()) context.omitted_before = 0;
   auto view =
-      RequestMessages(messages, context.omitted_before, context.result_limit);
+      RequestMessages(messages, context.omitted_before, context.result_limits);
   const auto limit = uint64_t{config.context_limit_tokens};
   const auto input = InputTokens(config, system, view, tools, context);
   if (!evict || !limit || (!force && input < limit * 7 / 10)) return view;
@@ -196,7 +196,7 @@ auto ModelView(const ProviderConfig& config, std::string_view system,
             [](const auto& block) { return block.type == "tool_result"; }))
       continue;
     cut = i + 1;
-    candidate = RequestMessages(messages, cut, context.result_limit);
+    candidate = RequestMessages(messages, cut, context.result_limits);
     if (InputTokens(config, system, candidate, tools, {}) <= limit * 4 / 10)
       break;
   }
@@ -435,7 +435,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
       ModelReply reply;
       auto request_context = Snapshot(config, system, request_messages, tools);
       request_context.omitted_before = context->omitted_before;
-      request_context.result_limit = context->result_limit;
+      request_context.result_limits = context->result_limits;
       try {
         reply = ModelTurn(config, system, request_messages, tools, stop, hooks);
         context_refusals = 0;
@@ -444,8 +444,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
         // Bound attempts that already failed the provider’s context budget.
         if (!options_.compact || ++context_refusals > 3) throw ContextFull();
         context->input_tokens = 0;
-        context->result_limit =
-            std::max(size_t{1024}, context->result_limit / 2);
+        context->result_limits.Halve();
         // First retry with a smaller send-only projection, without paying for
         // a summary that the provider would reject for the same reason.
         ModelView(config, system, messages, tools, *context, true, true);

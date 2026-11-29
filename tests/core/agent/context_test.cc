@@ -58,10 +58,12 @@ TEST(AgentContext, ShellResultsKeepTheirHeadAndTail) {
   const std::vector<Message> messages{
       {"assistant", {call}, {}, {}, ProviderAPI::AnthropicMessages},
       {"user", {result}, {}, {}, ProviderAPI::AnthropicMessages}};
-  for (const auto cap : {kToolResultBytes, kToolResultBytes / 2}) {
+  ResultLimits limits;
+  for (const auto cap : {kShellResultBytes, kShellResultBytes / 2}) {
     const auto shaped =
-        RequestMessages(messages, 0, cap).back().content[0].text;
+        RequestMessages(messages, 0, limits).back().content[0].text;
     ASSERT_LE(shaped.size(), cap);
+    EXPECT_GT(shaped.size(), limits.tool);
     const auto value = json::Object(json::Get(json::Object(shaped), "value"));
     const auto output = json::String(value.at("stdout_bytes"));
     EXPECT_TRUE(output.starts_with("HEAD"));
@@ -69,6 +71,7 @@ TEST(AgentContext, ShellResultsKeepTheirHeadAndTail) {
     EXPECT_EQ(json::UInt(value.at("stdout_head_bytes")) +
                   json::UInt(value.at("stdout_tail_bytes")),
               output.size());
+    limits.Halve();
   }
 }
 
