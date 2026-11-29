@@ -19,38 +19,40 @@
 #include "host/settings.hh"
 #include "host/store.hh"
 #include "tsugumi/util/text.hh"
+#include "tsugumi/util/flat_file.hh"
 
 namespace tsugumi::test {
 namespace {
 auto Snapshot(std::string_view text) -> Tsugumi::Agent::ConversationT {
   namespace A = Tsugumi::Agent;
-  const auto fixture = json::Object(text);
+  namespace j = ::tsugumi::json;
+  const auto fixture = j::Object(text);
   A::ConversationT out;
-  out.id = json::Text(fixture, "id");
-  out.messages = agent::wire::Messages(json::Get(fixture, "messages", "[]"));
-  out.archive = agent::wire::Messages(json::Get(fixture, "archive", "[]"));
-  for (const auto& raw : json::Array(json::Get(fixture, "helpers", "[]"))) {
-    const auto fields = json::Object(raw);
+  out.id = j::Text(fixture, "id");
+  out.messages = agent::wire::Messages(j::Get(fixture, "messages", "[]"));
+  out.archive = agent::wire::Messages(j::Get(fixture, "archive", "[]"));
+  for (const auto& raw : j::Array(j::Get(fixture, "helpers", "[]"))) {
+    const auto fields = j::Object(raw);
     auto helper = std::make_unique<A::HelperT>();
-    helper->call_id = json::Text(fields, "call_id");
-    helper->task = json::UInt(json::Get(fields, "task"));
-    helper->anchor = json::UInt(json::Get(fields, "anchor"));
-    helper->spec_json = json::Get(fields, "spec");
-    helper->state = json::Text(fields, "state");
-    helper->result_json = json::Get(fields, "result", "");
-    helper->messages = agent::wire::Messages(json::Get(fields, "archive", "[]"));
-    for (auto& message : agent::wire::Messages(json::Get(fields, "messages", "[]")))
+    helper->call_id = j::Text(fields, "call_id");
+    helper->task = j::UInt(j::Get(fields, "task"));
+    helper->anchor = j::UInt(j::Get(fields, "anchor"));
+    helper->spec_json = j::Get(fields, "spec");
+    helper->state = j::Text(fields, "state");
+    helper->result_json = j::Get(fields, "result", "");
+    helper->messages = agent::wire::Messages(j::Get(fields, "archive", "[]"));
+    for (auto& message : agent::wire::Messages(j::Get(fields, "messages", "[]")))
       helper->messages.push_back(std::move(message));
     out.helpers.push_back(std::move(helper));
   }
-  for (const auto& raw : json::Array(json::Get(fixture, "tools", "[]"))) {
-    const auto fields = json::Object(raw);
+  for (const auto& raw : j::Array(j::Get(fixture, "tools", "[]"))) {
+    const auto fields = j::Object(raw);
     auto tool = std::make_unique<A::ToolRecordT>();
-    tool->id = json::Text(fields, "id");
-    tool->name = json::Text(fields, "name");
-    tool->state = json::Text(fields, "state");
-    tool->result_json = json::Text(fields, "result");
-    tool->is_error = json::Bool(json::Get(fields, "isError"));
+    tool->id = j::Text(fields, "id");
+    tool->name = j::Text(fields, "name");
+    tool->state = j::Text(fields, "state");
+    tool->result_json = j::Text(fields, "result");
+    tool->is_error = j::Bool(j::Get(fields, "isError"));
     out.tools.push_back(std::move(tool));
   }
   out.rows = agent::Presentation(out);
@@ -122,7 +124,7 @@ TEST_F(ConversationStoreTest,
   agent::Providers providers(gate, home.db, settings);
   providers.Configure(
       "nested",
-      R"({"profile":"desktop","provider_id":"fixture","model":"fixture"})");
+      {.profile = "desktop", .provider_id = "fixture", .model = "fixture"});
   bool stopping = false;
   std::stop_source shutdown;
   host::Decisions decisions(gate, home.db, registry, *store, stopping,
@@ -629,8 +631,9 @@ TEST_F(ConversationStoreTest,
   Create("conversation", "project");
   home.db.exec(
       "INSERT INTO decisions VALUES('decision','project','conversation',"
-      "'call','digest','preview','pending');"
-      "INSERT INTO providers VALUES('conversation','{}')");
+      "'call','digest','preview','pending')");
+  home.db.prepare("INSERT INTO providers VALUES('conversation',?)")
+      .bind_blob(1, flat::encode<Tsugumi::Service::ProviderSelection>({.profile = "desktop"})).run();
   store->RecordEvent("conversation", agent::wire::Event(R"({"kind":"finished"})"));
   auto& project = store->ConversationDatabase("conversation");
   project.exec("INSERT INTO call_counters VALUES('conversation','scope',2)");

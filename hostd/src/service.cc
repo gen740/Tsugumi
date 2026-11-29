@@ -719,11 +719,10 @@ struct Service::State {
         const auto* p = r->value_as_ConfigureRequest();
         const auto conversation =
             conversations->GetConversation(p->conversation_id()->str());
-        auto selection = json::Object(wire::SelectionJson(*p->provider()));
-        if (conversation.role == "guide")
-          selection["purpose"] = json::Quote("guide");
-        const auto raw = json::Encode(selection);
-        providers->Configure(p->conversation_id()->str(), raw);
+        S::ProviderSelectionT selection;
+        p->provider()->UnPackTo(&selection);
+        if (conversation.role == "guide") selection.purpose = "guide";
+        providers->Configure(conversation.id, selection);
         return wire::AgentReply(request.request_id, S::AcknowledgementT{});
       }
       case A::RequestPayload::ConversationCreateRequest: {

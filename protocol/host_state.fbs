@@ -23,3 +23,33 @@ table RecentProjects {
 table SkillFolders {
   folders:[string];
 }
+
+// Records in host.sqlite. Provider keys are held separately by SecretStore.
+table ProviderConnection {
+  endpoint:string;
+  model:string;
+  max_tokens:uint = 32768;
+  context_limit:uint;
+}
+
+table Account {
+  issuer:string;
+  resource:string;
+  subject:string;
+  email:string;
+  signed_in:bool;
+  plan_enabled:bool;
+  active:bool;
+  welcomed:bool;
+}
+
+table Credential {
+  access_token:string;
+  refresh_token:string;
+  id_token:string;
+  expires_at_ms:ulong;
+  scope:string;
+  resource:string;
+  token_endpoint:string;
+  revocation_endpoint:string;
+}

@@ -4,11 +4,7 @@
 
 namespace tsugumi::agent::wire {
 namespace A = Tsugumi::Agent;
-namespace {
-auto Text(const flatbuffers::String* value) -> std::string {
-  return value ? value->str() : "";
-}
-}  // namespace
+
 
 auto Messages(std::string_view stored)
     -> std::vector<std::unique_ptr<A::ModelMessageT>> {
@@ -29,23 +25,6 @@ auto Messages(std::string_view stored)
   return out;
 }
 
-auto ProviderJson(const Tsugumi::Host::ProviderInput& p) -> std::string {
-  json::Members values{{"model", json::Quote(Text(p.model()))},
-                       {"maxTokens", std::to_string(p.max_tokens())},
-                       {"contextLimit", std::to_string(p.context_limit())}};
-  if (p.endpoint()) values["baseURL"] = json::Quote(p.endpoint()->str());
-  return json::Encode(values);
-}
-auto SelectionJson(const Tsugumi::Service::ProviderSelection& p)
-    -> std::string {
-  return json::Encode(
-      json::Members{{"profile", json::Quote(Text(p.profile()))},
-                    {"provider_id", json::Quote(Text(p.provider_id()))},
-                    {"account_profile", json::Quote(Text(p.account_profile()))},
-                    {"model", json::Quote(Text(p.model()))},
-                    {"purpose", json::Quote(Text(p.purpose()))},
-                    {"use_choices", p.use_choices() ? "true" : "false"}});
-}
 auto Usage(std::string_view stored) -> Tsugumi::Service::UsageT {
   const auto o = json::Object(stored);
   Tsugumi::Service::UsageT out;

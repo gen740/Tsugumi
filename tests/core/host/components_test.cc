@@ -18,7 +18,10 @@
 #include "host/store.hh"
 #include "tsugumi/rpc/transport.hh"
 
+#include "tsugumi/util/flat_file.hh"
+
 namespace tsugumi::test {
+namespace HS = Tsugumi::HostState;
 TEST(HostComponents, HostStoreKeepsOnePrivateWalDatabaseForHostTransactions) {
   TemporaryDirectory directory;
   host::HostStore store(directory.path);
@@ -65,7 +68,7 @@ TEST(HostComponents, RetiringTheSettingsDatabaseLeavesOnlyNewKeysUsable) {
   host::Credentials credentials(gate, store.db, {});
   host::Settings settings(directory.path, credentials, nullptr);
   const auto resolve = [&] {
-    return settings.Resolve({{"provider_id", Quote("anthropic")}});
+    return settings.Resolve({.provider_id = "anthropic"});
   };
   EXPECT_THROW(resolve(), std::runtime_error);
   ASSERT_TRUE(std::filesystem::remove(retired_path));
@@ -192,9 +195,9 @@ TEST(HostComponents, RetiringUnlinkedOAuthCredentialsKeepsCurrentAccounts) {
   host::HostStore store(directory.path);
   host::StateGate gate;
   host::Credentials credentials(gate, store.db, {});
-  credentials.Save("retired", {{"refresh_token", Quote("old")}});
-  credentials.Save("current", {{"refresh_token", Quote("new")}});
-  store.db.exec("INSERT INTO accounts VALUES('web','current','{}')");
+  credentials.Save("retired", {.refresh_token = "old"});
+  credentials.Save("current", {.refresh_token = "new"});
+  store.db.prepare("INSERT INTO accounts VALUES('web','current',?)").bind_blob(1, flat::encode<HS::Account>({})).run();
   ASSERT_NO_THROW(credentials.Get("retired"));
 
   // Apply the offline retirement procedure documented in security.md.
@@ -204,7 +207,7 @@ TEST(HostComponents, RetiringUnlinkedOAuthCredentialsKeepsCurrentAccounts) {
       "(SELECT 1 FROM accounts WHERE accounts.id = credentials.id);"
       "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
   EXPECT_THROW(credentials.Get("retired"), host::Failure);
-  EXPECT_EQ(credentials.Get("current").at("refresh_token"), Quote("new"));
+  EXPECT_EQ(credentials.Get("current").refresh_token, "new");
 }
 TEST(HostComponents, CredentialsKeepCachedTokensAndConcurrentRefreshRechecks) {
   TemporaryDirectory directory;
@@ -215,13 +218,14 @@ TEST(HostComponents, CredentialsKeepCachedTokensAndConcurrentRefreshRechecks) {
   EXPECT_THROW(credentials.Get("absent"), host::Failure);
   credentials.Save(
       "account",
-      ::tsugumi::json::Object(
-          R"({"access_token":"current","refresh_token":"refresh","id_token":"identity","expires_at_ms":9999999999999,"scope":"chatgpt.tokens.use.direct"})"));
+      {.access_token = "current", .refresh_token = "refresh",
+       .id_token = "identity", .expires_at_ms = 9999999999999,
+       .scope = "chatgpt.tokens.use.direct"});
   EXPECT_EQ(credentials.AccessToken("account", ""), "current");
   // Another caller already replaced the rejected token: return the saved one
   // even if expired, exactly as the original refresh recheck did.
   auto expired = credentials.Get("account");
-  expired["expires_at_ms"] = "0";
+  expired.expires_at_ms = 0;
   credentials.Save("account", expired);
   EXPECT_EQ(credentials.AccessToken("account", "previous"), "current");
   const auto secrets = credentials.Secrets();
@@ -243,20 +247,25 @@ class CredentialRefreshTest : public testing::Test {
   std::function<std::string(std::string_view)> access_token;
 
   CredentialRefreshTest() {
-    auto value = ::tsugumi::json::Object(
-        R"({"access_token":"old-access","refresh_token":"old-refresh","id_token":"old-id","scope":"openid chatgpt.tokens.use.direct","expires_at_ms":0,"resource":"https://api.openai.com/v1"})");
-    value["token_endpoint"] = Quote(endpoint.URL());
+    HS::CredentialT value;
+    value.access_token = "old-access";
+    value.refresh_token = "old-refresh";
+    value.id_token = "old-id";
+    value.scope = "openid chatgpt.tokens.use.direct";
+    value.resource = "https://api.openai.com/v1";
+    value.token_endpoint = endpoint.URL();
     credentials.Save("account", value);
-    store.db.exec(
-        R"(INSERT INTO accounts VALUES('desktop','account','{"active":true,"signed_in":true,"plan_enabled":true}'))");
+    store.db.prepare("INSERT INTO accounts VALUES('desktop','account',?)")
+        .bind_blob(1, flat::encode<HS::Account>({.signed_in = true,
+                                                .plan_enabled = true, .active = true})).run();
     access_token =
-        settings.Resolve({{"provider_id", Quote("chatgpt")}}).access_token;
+        settings.Resolve({.provider_id = "chatgpt"}).access_token;
   }
-  auto Account() -> ::tsugumi::json::Members {
+  auto Account() -> HS::AccountT {
     auto q =
-        store.db.prepare("SELECT json FROM accounts WHERE id='account'");
+        store.db.prepare("SELECT record FROM accounts WHERE id='account'");
     if (!q.step()) throw std::runtime_error("missing test account");
-    return ::tsugumi::json::Object(q.text(0));
+    return flat::decode<HS::Account>(q.blob(0)).value();
   }
   auto Status() -> std::unique_ptr<Tsugumi::Host::ProviderStatusT> {
     namespace H = Tsugumi::Host;
@@ -281,16 +290,16 @@ TEST_F(CredentialRefreshTest,
       R"({"access_token":"rotated-access","refresh_token":"rotated-refresh","id_token":"rotated-id","expires_in":7200,"scope":"openid"})");
   EXPECT_THROW(access_token(""), agent::ProviderError);
   const auto saved = credentials.Get("account");
-  EXPECT_EQ(::tsugumi::json::Text(saved, "access_token"), "rotated-access");
-  EXPECT_EQ(::tsugumi::json::Text(saved, "refresh_token"), "rotated-refresh");
-  EXPECT_EQ(::tsugumi::json::Text(saved, "id_token"), "rotated-id");
-  EXPECT_GT(::tsugumi::json::UInt(::tsugumi::json::Get(saved, "expires_at_ms")),
+  EXPECT_EQ(saved.access_token, "rotated-access");
+  EXPECT_EQ(saved.refresh_token, "rotated-refresh");
+  EXPECT_EQ(saved.id_token, "rotated-id");
+  EXPECT_GT(saved.expires_at_ms,
             0u);
-  EXPECT_EQ(::tsugumi::json::Text(saved, "scope"), "openid");
+  EXPECT_EQ(saved.scope, "openid");
   EXPECT_TRUE(
-      ::tsugumi::json::Bool(::tsugumi::json::Get(Account(), "signed_in")));
+      Account().signed_in);
   EXPECT_FALSE(
-      ::tsugumi::json::Bool(::tsugumi::json::Get(Account(), "plan_enabled")));
+      Account().plan_enabled);
   EXPECT_FALSE(Status()->configured);
   EXPECT_FALSE(Status()->message.empty());
   EXPECT_THROW(access_token(""), agent::ProviderError);
@@ -301,13 +310,13 @@ TEST_F(CredentialRefreshTest,
   endpoint.QueueHTTP(
       R"({"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":0})");
   EXPECT_EQ(access_token(""), "rotated-access");
-  EXPECT_EQ(::tsugumi::json::Text(credentials.Get("account"), "scope"),
+  EXPECT_EQ(credentials.Get("account").scope,
             "openid chatgpt.tokens.use.direct");
   endpoint.QueueHTTP(R"({"access_token":"latest-access","expires_in":3600})");
   EXPECT_EQ(access_token(""), "latest-access");
   ASSERT_EQ(endpoint.Requests().size(), 2u);
   EXPECT_TRUE(endpoint.Requests()[1].contains("refresh_token=rotated-refresh"));
-  EXPECT_EQ(::tsugumi::json::Text(credentials.Get("account"), "id_token"),
+  EXPECT_EQ(credentials.Get("account").id_token,
             "old-id");
   EXPECT_TRUE(Status()->configured);
 }
@@ -315,9 +324,9 @@ TEST_F(CredentialRefreshTest, ExplicitEmptyScopeDisablesPlanAndKeepsTokens) {
   endpoint.QueueHTTP(
       R"({"access_token":"rotated-access","refresh_token":"rotated-refresh","scope":""})");
   EXPECT_THROW(access_token(""), agent::ProviderError);
-  EXPECT_EQ(::tsugumi::json::Text(credentials.Get("account"), "refresh_token"),
+  EXPECT_EQ(credentials.Get("account").refresh_token,
             "rotated-refresh");
-  EXPECT_EQ(::tsugumi::json::Text(credentials.Get("account"), "scope"), "");
+  EXPECT_EQ(credentials.Get("account").scope, "");
   EXPECT_FALSE(Status()->configured);
 }
 TEST_F(CredentialRefreshTest,
@@ -328,7 +337,7 @@ TEST_F(CredentialRefreshTest,
         "refresh_token_reused", "refresh_token_revoked"}) {
     SCOPED_TRACE(code);
     auto value = credentials.Get("account");
-    value["refresh_token"] = Quote("old-refresh");
+    value.refresh_token = "old-refresh";
     credentials.Save("account", value);
     endpoint.QueueHTTP("{\"error\":{\"code\":" + Quote(code) +
                            ",\"message\":\"old-refresh\"}}",
@@ -346,7 +355,7 @@ TEST_F(CredentialRefreshTest,
     EXPECT_FALSE(log.contains("old-refresh"));
     EXPECT_TRUE(log.contains(code));
     EXPECT_FALSE(
-        ::tsugumi::json::Bool(::tsugumi::json::Get(Account(), "signed_in")));
+        Account().signed_in);
     EXPECT_FALSE(Status()->configured);
     EXPECT_FALSE(Status()->message.empty());
     const auto requests = endpoint.Requests().size();
@@ -365,12 +374,14 @@ TEST_F(CredentialRefreshTest, RefreshFailureDoesNotOverwriteNewSignIn) {
     sql::Transaction tx(store.db);
     EXPECT_FALSE(Status()->configured);
     auto value = credentials.Get("account");
-    value["access_token"] = Quote("new-access");
-    value["refresh_token"] = Quote("new-refresh");
-    value["expires_at_ms"] = "9999999999999";
+    value.access_token = "new-access";
+    value.refresh_token = "new-refresh";
+    value.expires_at_ms = 9999999999999;
     credentials.Save("account", value);
-    store.db.exec(
-        "UPDATE accounts SET json=json_set(json,'$.signed_in',json('true'))");
+    auto account = Account();
+    account.signed_in = true;
+    store.db.prepare("UPDATE accounts SET record=?")
+        .bind_blob(1, flat::encode<HS::Account>(account)).run();
     tx.commit();
   });
   endpoint.QueueHTTP(R"({"error":"invalid_grant"})", 400);
@@ -396,7 +407,7 @@ TEST_F(CredentialRefreshTest,
     EXPECT_EQ(credentials.Get("account"), before);
     EXPECT_TRUE(Status()->configured);
     EXPECT_TRUE(
-        ::tsugumi::json::Bool(::tsugumi::json::Get(Account(), "signed_in")));
+        Account().signed_in);
   }
   endpoint.QueueHTTP(
       R"({"access_token":"recovered","refresh_token":"replacement"})");
@@ -437,17 +448,16 @@ TEST(HostComponents, ProvidersKeepConversationSelectionsAndHelperProfiles) {
   host::Settings settings(directory.path, credentials, nullptr);
   agent::Providers providers(gate, store.db, settings);
   std::lock_guard lock(gate.mutex);
-  EXPECT_TRUE(providers.Selection("absent").empty());
+  EXPECT_TRUE(providers.Selection("absent").profile.empty());
   EXPECT_EQ(providers.Profile("absent"), "desktop");
-  const auto selection = ::tsugumi::json::Object(
-      R"({"profile":"alternate","provider_id":"fixture","model":"selected"})");
-  providers.Configure("conversation", ::tsugumi::json::Encode(selection));
+  const Tsugumi::Service::ProviderSelectionT selection{.profile = "alternate", .provider_id = "fixture", .model = "selected"};
+  providers.Configure("conversation", selection);
   EXPECT_EQ(providers.Selection("conversation"), selection);
   EXPECT_EQ(providers.Profile("conversation"), "alternate");
   const auto config = providers.ForConversation("conversation");
   EXPECT_EQ(config.auth, agent::ProviderAuth::None);
   EXPECT_EQ(config.model, "selected");
-  providers.Configure("other", R"({"provider_id":"fixture"})");
+  providers.Configure("other", {.provider_id = "fixture"});
   EXPECT_EQ(providers.Profile("other"), "desktop");
   EXPECT_EQ(providers.ForConversation("other").model, "fixture");
   EXPECT_EQ(providers.Selection("conversation"), selection);

@@ -4,7 +4,7 @@
 
 #include "agent/provider.hh"
 #include "host/state_gate.hh"
-#include "tsugumi/util/json_object.hh"
+#include "tsugumi/protocol/service_common_generated.h"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
@@ -16,8 +16,8 @@ namespace tsugumi::agent {
 struct Providers {
   Providers(host::StateGate& gate, sql::Db& db, host::Settings& settings);
   // Called under the shared state gate, including during turn acceptance.
-  auto Configure(const std::string& id, const std::string& selection) -> void;
-  auto Selection(const std::string& id) -> json::Members;
+  auto Configure(const std::string& id, const Tsugumi::Service::ProviderSelectionT& selection) -> void;
+  auto Selection(const std::string& id) -> Tsugumi::Service::ProviderSelectionT;
   auto ForConversation(const std::string& id) -> ProviderConfig;
   auto Profile(const std::string& conversation) -> std::string;
 

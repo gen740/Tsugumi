@@ -759,13 +759,12 @@ auto Turns::Handle(const RequestIn& request, bool human,
       if (!thought->Begin(running.contains(id)))
         return SummaryReply(request.request_id, R"({"text":"","usage":{}})");
       try {
-        auto selection = p->provider()
-                             ? json::Object(wire::SelectionJson(*p->provider()))
-                             : json::Members{};
-        if (!p->provider()) {
+        Tsugumi::Service::ProviderSelectionT selection;
+        if (p->provider())
+          p->provider()->UnPackTo(&selection);
+        else
           selection = providers->Selection(id);
-        }
-        selection["purpose"] = json::Quote("summary");
+        selection.purpose = "summary";
         auto config = host_settings->Resolve(selection);
         auto messages = ParseMessages(c.messages);
         if (config.auth == ProviderAuth::None) {

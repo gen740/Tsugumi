@@ -11,9 +11,6 @@ namespace tsugumi::agent::wire {
 
 // Storage/model JSON is decoded here into typed service replies. JSON never
 // serves as the service envelope or as an untyped operation result.
-auto ProviderJson(const Tsugumi::Host::ProviderInput& provider) -> std::string;
-auto SelectionJson(const Tsugumi::Service::ProviderSelection& provider)
-    -> std::string;
 auto Messages(std::string_view stored)
     -> std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>;
 auto AppendStreaming(std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>& messages,

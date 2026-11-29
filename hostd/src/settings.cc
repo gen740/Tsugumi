@@ -23,6 +23,7 @@
 #include "agent/shared_catalog.hh"
 #include "agent/wire.hh"
 #include "host/credentials.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "host/descriptor.hh"
 #include "host/models.hh"
 #include "host/skills.hh"
@@ -31,6 +32,7 @@
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
+namespace HS = Tsugumi::HostState;
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace j = ::tsugumi::json;
@@ -550,11 +552,11 @@ struct Settings::State {
     return out;
   }
   auto Account(const std::string& profile, const std::string& id)
-      -> j::Members {
-    auto q = db.prepare("SELECT json FROM accounts WHERE profile=? AND id=?");
+      -> HS::AccountT {
+    auto q = db.prepare("SELECT record FROM accounts WHERE profile=? AND id=?");
     q.bind(1, profile).bind(2, id);
     if (!q.step()) throw std::runtime_error("Unknown ChatGPT account");
-    return j::Object(q.text(0));
+    return flat::decode<HS::Account>(q.blob(0)).value();
   }
   template <typename Event>
   auto Publish(const std::string& profile) -> void {
@@ -564,13 +566,13 @@ struct Settings::State {
     publish(agent::wire::HostEvent(std::move(event)));
   }
   auto SaveAccount(const std::string& profile, const std::string& id,
-                   const j::Members& value) -> void {
-    const auto encoded = j::Encode(value);
-    auto old = db.prepare("SELECT json FROM accounts WHERE profile=? AND id=?");
+                   const HS::AccountT& value) -> void {
+    const auto encoded = flat::encode<HS::Account>(value);
+    auto old = db.prepare("SELECT record FROM accounts WHERE profile=? AND id=?");
     old.bind(1, profile).bind(2, id);
-    if (old.step() && old.text(0) == encoded) return;
+    if (old.step() && old.blob(0) == encoded) return;
     auto q = db.prepare("INSERT OR REPLACE INTO accounts VALUES(?,?,?)");
-    q.bind(1, profile).bind(2, id).bind(3, encoded).run();
+    q.bind(1, profile).bind(2, id).bind_blob(3, encoded).run();
     Publish<H::ProviderChangedT>(profile);
   }
   auto ProviderStatus(const std::string& profile, const std::string& id)
@@ -578,23 +580,23 @@ struct Settings::State {
     H::ProviderStatusT out;
     out.id = id;
     if (id == "chatgpt") {
-      auto q = db.prepare("SELECT json FROM accounts WHERE profile=?");
+      auto q = db.prepare("SELECT record FROM accounts WHERE profile=?");
       q.bind(1, profile);
       while (q.step()) {
-        const auto v = j::Object(q.text(0));
-        if (j::Bool(j::Get(v, "active"))) {
-          if (!j::Bool(j::Get(v, "signed_in"))) {
+        const auto v = flat::decode<HS::Account>(q.blob(0)).value();
+        if (v.active) {
+          if (!v.signed_in) {
             out.code = "chatgpt_sign_in_required";
             out.message = "Sign in to ChatGPT again";
-          } else if (!j::Bool(j::Get(v, "plan_enabled"))) {
+          } else if (!v.plan_enabled) {
             out.code = "chatgpt_plan_disabled";
             out.message =
                 "The ChatGPT plan is not enabled for this registration";
           }
         }
-        out.configured |= j::Bool(j::Get(v, "active")) &&
-                          j::Bool(j::Get(v, "signed_in")) &&
-                          j::Bool(j::Get(v, "plan_enabled"));
+        out.configured |= v.active &&
+                          v.signed_in &&
+                          v.plan_enabled;
       }
       if (out.configured) {
         out.source = "oauth";
@@ -642,27 +644,27 @@ struct Settings::State {
       }
     }
     auto q = db.prepare(
-        "SELECT id,json FROM accounts WHERE profile=? ORDER BY rowid");
+        "SELECT id,record FROM accounts WHERE profile=? ORDER BY rowid");
     q.bind(1, profile);
     while (q.step()) {
-      const auto v = j::Object(q.text(1));
+      const auto v = flat::decode<HS::Account>(q.blob(1)).value();
       auto a = std::make_unique<H::AccountT>();
       a->client_id = q.text(0);
-      a->email = j::Text(v, "email");
-      a->signed_in = j::Bool(j::Get(v, "signed_in"));
-      a->plan_enabled = j::Bool(j::Get(v, "plan_enabled"));
-      a->active = j::Bool(j::Get(v, "active"));
+      a->email = v.email;
+      a->signed_in = v.signed_in;
+      a->plan_enabled = v.plan_enabled;
+      a->active = v.active;
       out.accounts.push_back(std::move(a));
     }
     return out;
   }
   auto Choose(const std::string& profile, const std::string& id) -> void {
-    auto q = db.prepare("SELECT id,json FROM accounts WHERE profile=?");
+    auto q = db.prepare("SELECT id,record FROM accounts WHERE profile=?");
     q.bind(1, profile);
-    std::vector<std::pair<std::string, j::Members>> rows;
+    std::vector<std::pair<std::string, HS::AccountT>> rows;
     while (q.step()) {
-      auto v = j::Object(q.text(1));
-      v["active"] = q.text(0) == id ? "true" : "false";
+      auto v = flat::decode<HS::Account>(q.blob(1)).value();
+      v.active = q.text(0) == id;
       rows.emplace_back(q.text(0), v);
     }
     for (const auto& [key, v] : rows) SaveAccount(profile, key, v);
@@ -696,12 +698,12 @@ struct Settings::State {
     if (a->resource.empty()) a->resource = "https://api.openai.com/v1";
     if (!URLAllowed(a->issuer) || !URLAllowed(a->resource))
       throw std::runtime_error("Sign-in requires HTTPS or loopback");
-    j::Members previous;
+    HS::AccountT previous;
     if (!a->client.empty()) {
       previous = Account(profile, a->client);
-      if (j::Text(previous, "issuer") != a->issuer)
+      if (previous.issuer != a->issuer)
         throw std::runtime_error("Account issuer mismatch");
-      a->subject = j::Text(previous, "subject");
+      a->subject = previous.subject;
     }
 #ifdef __linux__
     Descriptor listener(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
@@ -754,8 +756,8 @@ struct Settings::State {
         {"nonce", a->nonce},
         {"code_challenge_method", "S256"},
         {"code_challenge", B64(binary)}};
-    if (!previous.empty() && !j::Text(previous, "email").empty())
-      query["login_hint"] = j::Text(previous, "email");
+    if (!previous.email.empty())
+      query["login_hint"] = previous.email;
     else
       query["agent_name_hint"] = "Tsugumi";
     if (p.consent()) query["prompt"] = "consent";
@@ -886,17 +888,15 @@ struct Settings::State {
         const bool plan =
             (" " + scope + " ").find(" chatgpt.tokens.use.direct ") !=
             std::string::npos;
-        j::Members credential = t;
-        credential["scope"] = j::Quote(scope);
-        credential["token_endpoint"] =
-            j::Quote(a->issuer + "/api/accounts/oauth/token");
-        credential["revocation_endpoint"] =
-            j::Quote(a->issuer + "/api/accounts/oauth/revoke");
-        credential["resource"] = j::Quote(a->resource);
-        // The issuer may omit expires_in; preserve the documented token
-        // lifetime.
-        credential["expires_at_ms"] = std::to_string(
-            Now() + j::UInt(j::Get(t, "expires_in"), 3600) * 1000);
+        HS::CredentialT credential;
+        credential.access_token = j::Text(t, "access_token");
+        credential.refresh_token = j::Text(t, "refresh_token");
+        credential.id_token = j::Text(t, "id_token");
+        credential.scope = scope;
+        credential.token_endpoint = a->issuer + "/api/accounts/oauth/token";
+        credential.revocation_endpoint = a->issuer + "/api/accounts/oauth/revoke";
+        credential.resource = a->resource;
+        credential.expires_at_ms = Now() + j::UInt(j::Get(t, "expires_in"), 3600) * 1000;
         std::lock_guard operation(credentials.credential_mutex);
         std::lock_guard guard(mutex);
         if (stop.stop_requested())
@@ -905,18 +905,18 @@ struct Settings::State {
         credentials.Save(a->client, credential);
         bool welcomed = false;
         try {
-          welcomed = j::Bool(
-              j::Get(Account(a->result.profile, a->client), "welcomed"));
+          welcomed = Account(a->result.profile, a->client).welcomed;
         } catch (...) {
         }
-        SaveAccount(a->result.profile, a->client,
-                    {{"issuer", j::Quote(a->issuer)},
-                     {"resource", j::Quote(a->resource)},
-                     {"subject", j::Get(claims, "sub")},
-                     {"email", j::Get(claims, "email", j::Quote(""))},
-                     {"signed_in", "true"},
-                     {"plan_enabled", plan ? "true" : "false"},
-                     {"welcomed", welcomed ? "true" : "false"}});
+        HS::AccountT account;
+        account.issuer = a->issuer;
+        account.resource = a->resource;
+        account.subject = j::Text(claims, "sub");
+        account.email = j::Text(claims, "email");
+        account.signed_in = true;
+        account.plan_enabled = plan;
+        account.welcomed = welcomed;
+        SaveAccount(a->result.profile, a->client, account);
         Choose(a->result.profile, a->client);
         tx.commit();
         a->result.state = "complete";
@@ -1011,9 +1011,9 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         if (const auto* expected = p.chatgpt_account()) {
           const auto account = s.Account(expected->profile()->str(),
                                          expected->client_id()->str());
-          if (!j::Bool(j::Get(account, "active")) ||
-              !j::Bool(j::Get(account, "signed_in")) ||
-              !j::Bool(j::Get(account, "plan_enabled"))) {
+          if (!account.active ||
+              !account.signed_in ||
+              !account.plan_enabled) {
             S::FailureT f;
             f.code = "chatgpt_account_changed";
             f.message =
@@ -1135,24 +1135,26 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
               s.db.prepare("DELETE FROM provider_connections WHERE profile=? AND id=?");
           q.bind(1, profile).bind(2, provider).run();
         } else if (p.provider()) {
-          auto value = j::Object(agent::wire::ProviderJson(*p.provider()));
-          const auto endpoint = j::Text(value, "baseURL");
-          if (endpoint.empty() && j::Text(value, "model").empty()) {
+          HS::ProviderConnectionT value;
+          const auto endpoint = Text(p.provider()->endpoint());
+          value.endpoint = endpoint;
+          value.model = Text(p.provider()->model());
+          if (endpoint.empty() && value.model.empty()) {
             auto old = s.db.prepare(
-                "SELECT json FROM provider_connections WHERE profile=? AND id=?");
+                "SELECT record FROM provider_connections WHERE profile=? AND id=?");
             old.bind(1, profile).bind(2, provider);
-            value = old.step() ? j::Object(old.text(0)) : j::Members{};
+            if (old.step()) value = flat::decode<HS::ProviderConnection>(old.blob(0)).value();
+          } else {
+            value.context_limit = p.provider()->context_limit();
+            value.max_tokens = p.provider()->max_tokens();
           }
           if (!endpoint.empty() && !URLAllowed(endpoint))
             throw std::runtime_error("Provider requires HTTPS or loopback");
           const auto secret = Text(p.provider()->api_key());
           if (!secret.empty()) s.secrets->Put(key, secret);
-          value.erase("credential");
-          value.erase("apiKey");
-          value.erase("credential_id");
-          auto q =
-              s.db.prepare("INSERT OR REPLACE INTO provider_connections VALUES(?,?,?)");
-          q.bind(1, profile).bind(2, provider).bind(3, j::Encode(value)).run();
+          s.db.prepare("INSERT OR REPLACE INTO provider_connections VALUES(?,?,?)")
+              .bind(1, profile).bind(2, provider)
+              .bind_blob(3, flat::encode<HS::ProviderConnection>(value)).run();
         }
         const auto after = s.ProviderStatus(profile, provider);
         if (before.configured != after.configured ||
@@ -1256,7 +1258,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
           if (action == "select")
             s.Choose(profile, client);
           else if (action == "welcomed") {
-            value["welcomed"] = "true";
+            value.welcomed = true;
             s.SaveAccount(profile, client, value);
             const auto clear_welcome = [&](State::AttemptResult& result) {
               if (result.profile == profile && result.welcome == client)
@@ -1277,7 +1279,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             sql::Transaction tx(s.db);
             auto remove = s.db.prepare("DELETE FROM credentials WHERE id=?");
             remove.bind(1, client).run();
-            value["signed_in"] = "false";
+            value.signed_in = false;
             s.SaveAccount(profile, client, value);
             tx.commit();
           } else
@@ -1503,24 +1505,24 @@ auto Settings::ModelSelection(const std::string& profile,
   return out;
 }
 
-auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
-  const auto purpose = j::Text(selection, "purpose");
+auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::ProviderConfig {
+  const auto purpose = selection.purpose;
   if (!purpose.empty()) {
     const auto selected =
-        ModelSelection(j::Text(selection, "profile", "desktop"), purpose);
+        ModelSelection(selection.profile.empty() ? "desktop" : selection.profile, purpose);
     auto resolved = selection;
-    resolved.erase("purpose");
-    resolved["provider_id"] = j::Quote(selected.provider_id);
-    resolved["model"] = j::Quote(selected.model);
-    resolved["use_choices"] = "false";
+    resolved.purpose.clear();
+    resolved.provider_id = selected.provider_id;
+    resolved.model = selected.model;
+    resolved.use_choices = false;
     return Resolve(resolved);
   }
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
-  auto profile = j::Text(selection, "profile");
+  auto profile = selection.profile;
   if (profile.empty()) profile = "desktop";
   const auto values = s.Values();
-  auto id = j::Text(selection, "provider_id");
+  auto id = selection.provider_id;
   if (id.empty()) id = j::Text(values, "agent.provider", "anthropic");
   if (id != "anthropic" && id != "openai" && id != "chatgpt" && id != "fixture")
     throw std::runtime_error("Unknown provider");
@@ -1548,17 +1550,17 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
         std::to_string(j::UInt(j::Get(values, "agent.fixturePort"), 8765));
     c.model = "fixture";
   }
-  auto q = s.db.prepare("SELECT json FROM provider_connections WHERE profile=? AND id=?");
+  auto q = s.db.prepare("SELECT record FROM provider_connections WHERE profile=? AND id=?");
   q.bind(1, profile).bind(2, id);
   if (q.step()) {
-    const auto v = j::Object(q.text(0));
-    if (!j::Text(v, "baseURL").empty()) c.base_url = j::Text(v, "baseURL");
-    if (!j::Text(v, "model").empty()) c.model = j::Text(v, "model");
-    input_limit_tokens = j::UInt(j::Get(v, "contextLimit"), input_limit_tokens);
-    c.max_tokens = j::UInt(j::Get(v, "maxTokens"), c.max_tokens);
+    const auto v = flat::decode<HS::ProviderConnection>(q.blob(0)).value();
+    if (!v.endpoint.empty()) c.base_url = v.endpoint;
+    if (!v.model.empty()) c.model = v.model;
+    input_limit_tokens = v.context_limit;
+    c.max_tokens = v.max_tokens;
   }
-  if (!j::Text(selection, "model").empty())
-    c.model = j::Text(selection, "model");
+  if (!selection.model.empty())
+    c.model = selection.model;
   c.web_search = j::Bool(j::Get(values, "agent.webSearch"));
   for (const auto& domain :
        j::Array(j::Get(values, "agent.webSearch.allowedDomains", "[]")))
@@ -1566,7 +1568,7 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
   for (const auto& domain :
        j::Array(j::Get(values, "agent.webSearch.blockedDomains", "[]")))
     c.search_blocked_domains.push_back(j::String(domain));
-  if (j::Bool(j::Get(selection, "use_choices"))) {
+  if (selection.use_choices) {
     const auto* options = agent::SharedCatalog().modelOptions();
     const auto contains = [](const auto* names, const std::string& name) {
       return names && std::ranges::any_of(*names, [&](const auto* value) {
@@ -1601,7 +1603,7 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
     c.credential = s.secrets->Get(profile + ":" + id);
   }
   if (c.auth == agent::ProviderAuth::ChatGPT) {
-    auto account_profile = j::Text(selection, "account_profile");
+    auto account_profile = selection.account_profile;
     if (account_profile.empty()) account_profile = profile;
     const auto status = s.Status(account_profile, "");
     std::string client;
@@ -1611,8 +1613,8 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
       const auto status = s.ProviderStatus(account_profile, "chatgpt");
       throw agent::ProviderError(status.message, false, 0, {}, status.code);
     }
-    c.base_url = j::Text(s.Account(account_profile, client), "resource",
-                         "https://api.openai.com/v1");
+    c.base_url = s.Account(account_profile, client).resource;
+    if (c.base_url.empty()) c.base_url = "https://api.openai.com/v1";
     c.access_token = [state = state_.get(), client](std::string_view stale) {
       return state->credentials.AccessToken(
           client, stale, [state](const std::string& profile) {
@@ -1621,7 +1623,7 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
     };
   }
   const auto window = host::Models::ContextWindowTokens(
-      s.db, id, c.model, profile, j::Text(selection, "account_profile"));
+      s.db, id, c.model, profile, selection.account_profile);
   const auto margin =
       window / 20;  // Reserve 5% for estimation/protocol overhead.
   if (c.max_tokens >= window - margin)

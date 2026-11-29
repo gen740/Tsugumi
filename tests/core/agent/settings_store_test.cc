@@ -333,8 +333,7 @@ TEST(HostSettingsStore,
   EXPECT_EQ(config.credential, "STORE_SECRET_SENTINEL");
   EXPECT_EQ(service.Redact("echo STORE_SECRET_SENTINEL"), "echo [redacted]");
   EXPECT_EQ(service
-                .Resolve({{"profile", Quote("desktop")},
-                          {"provider_id", Quote("anthropic")}})
+                .Resolve({.profile = "desktop", .provider_id = "anthropic"})
                 .credential,
             "STORE_SECRET_SENTINEL");
   observed->fail = true;
@@ -463,7 +462,7 @@ class HostPolicyTest : public ::testing::Test {
     return *Call(std::move(request))->value.AsProviderStatus();
   }
   auto Resolve() -> agent::ProviderConfig {
-    return service->Resolve({{"profile", Quote("desktop")}});
+    return service->Resolve({.profile = "desktop"});
   }
 };
 TEST_F(HostPolicyTest, HostPathBindingsAreScopedAndSurviveReopening) {
@@ -531,9 +530,7 @@ TEST_F(HostPolicyTest, GuideAndSummaryUseSettingsAndHostCatalog) {
   EXPECT_EQ(service->ModelSelection("desktop", "guide").model,
             "claude-haiku-5-5");
   secrets->values["desktop:anthropic"] = "STORED_KEY";
-  auto config = service->Resolve({{"profile", Quote("desktop")},
-                                  {"purpose", Quote("summary")},
-                                  {"model", Quote("ignored-client-model")}});
+  auto config = service->Resolve({.profile = "desktop", .model = "ignored-client-model", .purpose = "summary"});
   EXPECT_EQ(config.model, "custom-thought");
   Set("agent.provider", "openai");
   Set("agent.thoughtModel.openai", "small-openai");
@@ -1081,8 +1078,7 @@ TEST(HostContextWindow, CatalogOverridesTheFallbackBudget) {
       .run();
   const auto override_budget = settings.Resolve({}).context_limit_tokens;
   EXPECT_LT(override_budget, fallback);
-  const auto config = settings.Resolve(
-      {{"provider_id", Quote("fixture")}, {"model", Quote("fixture-model")}});
+  const auto config = settings.Resolve({.provider_id = "fixture", .model = "fixture-model"});
   EXPECT_EQ(config.context_limit_tokens, override_budget);
   EXPECT_EQ(host::Models::ContextWindowTokens(db, "fixture", "fixture-model"),
             100000u);
@@ -1122,9 +1118,7 @@ TEST(HostContextWindow, ReportedWindowsBelongToTheSelectedConnection) {
   for (const auto* profile : {"web", "desktop", "web"}) {
     const auto expected = window("anthropic", profile, "");
     EXPECT_EQ(settings
-                  .Resolve({{"profile", Quote(profile)},
-                            {"provider_id", Quote("anthropic")},
-                            {"model", Quote("shared-model")}})
+                  .Resolve({.profile = profile, .provider_id = "anthropic", .model = "shared-model"})
                   .context_limit_tokens,
               expected - 32768u - expected / 20);
   }

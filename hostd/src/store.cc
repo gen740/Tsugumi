@@ -29,7 +29,7 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "NULL, digest TEXT NOT NULL, preview TEXT NOT NULL, state TEXT NOT "
         "NULL, UNIQUE(conversation,call));"
         "CREATE TABLE IF NOT EXISTS providers(conversation TEXT PRIMARY KEY, "
-        "json TEXT NOT NULL);");
+        "record BLOB NOT NULL);");
     db.exec(
         "CREATE TABLE IF NOT EXISTS host_path_bindings(project TEXT NOT NULL, "
         "scope TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, "
@@ -43,13 +43,13 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "WHERE NOT EXISTS "
         "(SELECT 1 FROM settings_revision);"
         "CREATE TABLE IF NOT EXISTS provider_connections(profile TEXT,id TEXT,"
-        "json TEXT NOT NULL,PRIMARY KEY(profile,id));"
-        "CREATE TABLE IF NOT EXISTS accounts(profile TEXT,id TEXT,json TEXT "
+        "record BLOB NOT NULL,PRIMARY KEY(profile,id));"
+        "CREATE TABLE IF NOT EXISTS accounts(profile TEXT,id TEXT,record BLOB "
         "NOT NULL,PRIMARY KEY(profile,id));"
         "CREATE TABLE IF NOT EXISTS oauth_hosts(profile TEXT PRIMARY KEY,id "
         "TEXT NOT NULL);"
-        "CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY, json "
-        "TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY, record "
+        "BLOB NOT NULL);"
         "CREATE TABLE IF NOT EXISTS secrets(id TEXT PRIMARY KEY, value TEXT "
         "NOT NULL)");
     db.exec(

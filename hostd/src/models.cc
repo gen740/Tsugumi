@@ -89,10 +89,11 @@ auto Models::Handle(const RequestIn& request, bool human,
   const auto connection =
       CatalogConnection(key, Text(p->profile()), Text(p->account_profile()));
   if (p->refresh()) {
-    auto config = host_settings->Resolve(
-        {{"profile", json::Quote(Text(p->profile()))},
-         {"provider_id", json::Quote(key)},
-         {"account_profile", json::Quote(Text(p->account_profile()))}});
+    Tsugumi::Service::ProviderSelectionT selection;
+    selection.profile = Text(p->profile());
+    selection.provider_id = key;
+    selection.account_profile = Text(p->account_profile());
+    auto config = host_settings->Resolve(selection);
     lock.unlock();
     const auto fresh = agent::ListModels(config, stop);
     lock.lock();

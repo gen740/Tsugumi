@@ -63,7 +63,7 @@ class Settings {
   auto Language() -> std::string;
   auto ModelSelection(const std::string& profile, const std::string& purpose)
       -> Tsugumi::Service::ProviderSelectionT;
-  auto Resolve(const ::tsugumi::json::Members& selection)
+  auto Resolve(const Tsugumi::Service::ProviderSelectionT& selection)
       -> agent::ProviderConfig;
 
  private:
