@@ -158,7 +158,7 @@ export function ComparedCardView({ row, displayPath = p => p.join('/'), environm
     <div className={`comparison-pair pad8${statusChanged ? ' changed' : ''}`}><SideStatus side={row.left} /><SideStatus side={row.right} /></div>
     <ComparedFields title={L('実行条件')} fields={comparedConditions(row.left, row.right, displayPath)} />
     {environmentSection}
-    <ComparedFields title={L('パラメータ')} fields={comparedParams(a, b)} />
+    <ComparedFields title={L('パラメータ')} fields={comparedParams(row.left, row.right)} />
     <ComparedFields title={L('入力')} fields={comparedValues('inputs', a, b)} />
     <ComparedFields title={L('出力')} fields={comparedValues('outputs', a, b)} />
   </details>

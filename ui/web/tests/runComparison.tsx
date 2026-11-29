@@ -46,16 +46,19 @@ const byName = <T extends { name: string }>(fields: T[], name: string) => {
   assert.ok(field, `Missing field ${name}`)
   return field
 }
-assert.equal(byName(comparedParams(a, b), 'boundary').difference, 'changed')
-assert.equal(byName(comparedParams(a, b), 'low').difference, 'same')
+const bands = compared.get('bands')!
+const unreadable = compared.get('stopped')!.right
+assert.equal(byName(comparedParams(unreadable, bands.right), 'low').difference, 'unknown')
+assert.equal(byName(comparedParams(bands.left, bands.right), 'boundary').difference, 'changed')
+assert.equal(byName(comparedParams(bands.left, bands.right), 'low').difference, 'same')
 for (const name of ['boundary', 'low']) {
-  const field = byName(comparedParams(undefined, b), name)
+  const field = byName(comparedParams(undefined, bands.right), name)
   assert.equal(field.left, undefined)
   assert.equal(field.difference, 'changed')
 }
 // A record that holds no parameters says nothing about them: not a list of removed ones.
 const unrecorded = record('left', 'bands', {}); unrecorded.record!.params = null
-for (const name of ['low', 'boundary']) assert.equal(byName(comparedParams(unrecorded, b), name).difference, 'unknown')
+for (const name of ['low', 'boundary']) assert.equal(byName(comparedParams({ ...bands.left!, record: unrecorded }, bands.right), name).difference, 'unknown')
 const v = Object.assign(new D.NamedValueT(), { name: 'photons', rootType: 'Counts', inlineBytes: [1, 2, 3], sizeBytes: 3n })
 a.record!.outputs = [v]; b.record!.outputs = [Object.assign(new D.NamedValueT(), v, { inlineBytes: [1, 2, 4] })]
 assert.equal(comparedValues('outputs', a, b)[0].difference, 'changed')

@@ -33,10 +33,10 @@ export async function loadRunComparison(rpc: ComparisonRPC, left: string, right:
 const names = (a: Iterable<string>, b: Iterable<string>) => [...new Set([...a, ...b])].sort()
 
 /** Parameters pair by name. A side whose record holds no parameters cannot be compared. */
-export function comparedParams(left?: R.RecordResultT, right?: R.RecordResultT): ComparedField[] {
-  const values = (r?: R.RecordResultT) =>
-    new Map((r?.record?.params?.entries ?? []).map(p => [s(p.name), s(p.value)]))
-  const unrecorded = (r?: R.RecordResultT) => !!r?.record && r.record.params === null
+export function comparedParams(left?: ComparedCard, right?: ComparedCard): ComparedField[] {
+  const values = (side?: ComparedCard) =>
+    new Map((side?.record?.record?.params?.entries ?? []).map(p => [s(p.name), s(p.value)]))
+  const unrecorded = (side?: ComparedCard) => !!side && !side.record?.record?.params
   const a = values(left), b = values(right), unknown = unrecorded(left) || unrecorded(right)
   return names(a.keys(), b.keys()).map(name => ({
     name, left: a.get(name), right: b.get(name), difference: unknown ? 'unknown' : a.get(name) === b.get(name) ? 'same' : 'changed',
