@@ -406,10 +406,6 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
     const updated = await patchSettings(b, b.revision, account)
     return { ...updated, ...await modelCatalogs(), chatProvider: await providerInfo() }
   },
-  'POST /api/versions/note': async (b) => {
-    const project = await core.project(projectDir(b.path))
-    return core.user.call('VersionNoteRequest', { project_id: project, commit: String(b.commit), language: settings().language })
-  },
   'POST /api/settings/key': async (b) => ({ message: await saveKey(keyedProvider(b.provider), String(b.key ?? '')) }),
   'POST /api/settings/key/delete': async (b) => ({ message: await deleteKey(keyedProvider(b.provider)) }),
   /** Lists a connection's models (the one in use unless `provider` names another). */

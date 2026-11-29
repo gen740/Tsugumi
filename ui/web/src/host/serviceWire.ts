@@ -54,7 +54,6 @@ import { ToolCallCancelRequestT as AToolCallCancelRequest } from '../../shared/g
 import { DecisionResolveRequestT as ADecisionResolveRequest } from '../../shared/gen/tsugumi/agent/decision-resolve-request'
 import { DecisionListRequestT as ADecisionListRequest } from '../../shared/gen/tsugumi/agent/decision-list-request'
 import { DemoReadRequestT as HDemoReadRequest } from '../../shared/gen/tsugumi/host/demo-read-request'
-import { VersionNoteRequestT as HVersionNoteRequest } from '../../shared/gen/tsugumi/host/version-note-request'
 import { ConversationSummarizeRequestT as AConversationSummarizeRequest } from '../../shared/gen/tsugumi/agent/conversation-summarize-request'
 import { HelloRequestT as HHelloRequest } from '../../shared/gen/tsugumi/service/hello-request'
 import { RegisterProjectRequestT as HRegisterProjectRequest } from '../../shared/gen/tsugumi/host/register-project-request'
@@ -96,7 +95,6 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
   if (host) switch (method) {
     case 'DemoListRequest': return new HDemoListRequest()
     case 'DemoReadRequest': return new HDemoReadRequest(v.path)
-    case 'VersionNoteRequest': return new HVersionNoteRequest(v.project_id, v.commit, v.language)
     case 'ModelSelectionRequest': return new ModelSelectionRequestT(v.profile, v.purpose)
     case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, v.language)
     case 'GuideAdvanceRequest': {

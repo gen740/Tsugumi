@@ -96,23 +96,20 @@ const { ProjectSession } = await import('../src/model/session')
 const { layoutHost } = await import('../src/wire/hostLayout')
 const rawCanvas = { layout: layoutBytes('{"cards":{"plan":{"x":120,"y":80}}}'), cards: [{ id: 'plan', kind: 'draft', fan: 0 }], wires: [] }
 const hostCanvas = { cards: [card('plan', 120, 80, 'draft')], wires: [] }
-const fetchBefore = globalThis.fetch
 let failNote = false
-const calls: { path: string; body?: Record<string, unknown> }[] = []
-globalThis.fetch = async (url, init) => {
-  const path = String(url)
-  const body = init?.body ? JSON.parse(String(init.body)) : undefined
-  calls.push({ path, body })
-  assert.equal(path, '/api/versions/note')
-  return new Response(JSON.stringify(failNote ? { error: 'retry me' } : { text: 'Host-owned note' }), { status: failNote ? 503 : 200 })
-}
-try {
+{
   // Avoid connecting a project: only the presentation methods under test run.
   const session = Object.create(ProjectSession.prototype) as InstanceType<typeof ProjectSession>
   Object.assign(session, { client: { versionCanvas: async (commit: string) => { assert.equal(commit, 'version'); return rawCanvas } }, layoutHost: { ...layoutHost, versionCanvas: async (input) => {
     assert.deepEqual(input, rawCanvas)
     return hostCanvas
   } }, versionCanvases: new Map(), dir: '/project', projectId: 'project', projectHost: {
+    async note(project: string, commit: string) {
+      assert.equal(project, 'project')
+      assert.equal(commit, 'version')
+      if (failNote) throw new Error('retry me')
+      return 'Host-owned note'
+    },
     async comments(project: string, commit: string) {
       assert.equal(project, 'project')
       assert.equal(commit, 'version')
@@ -124,7 +121,6 @@ try {
   await session.loadVersionNote('version')
   assert.equal(session.versionNotes.get('version'), 'Host-owned note')
   assert.equal(session.versionComments.get('version')?.[0].card, 'plan')
-  assert.deepEqual(calls.at(-1), { path: '/api/versions/note', body: { path: '/project', commit: 'version' } })
   failNote = true
   await session.loadVersionNote('version')
   assert.equal(session.versionNoteBusy.size, 0)
@@ -133,18 +129,15 @@ try {
   await session.loadVersionNote('version')
   assert.equal(session.versionNoteErrors.size, 0)
   assert.equal(session.versionNotes.get('version'), 'Host-owned note')
-  const immediateFetch = globalThis.fetch
-  const pending: { release?: (response: Response) => void } = {}
-  globalThis.fetch = (url, init) => String(url) === '/api/versions/note'
-    ? new Promise<Response>((resolve) => { pending.release = resolve }) : immediateFetch(url, init)
+  const immediateNote = session.projectHost.note
+  const pending: { release?: (text: string) => void } = {}
+  session.projectHost.note = () => new Promise<string>((resolve) => { pending.release = resolve })
   const oldRequest = session.loadVersionNote('version')
   while (!pending.release) await new Promise((resolve) => setTimeout(resolve, 0))
-  globalThis.fetch = immediateFetch
+  session.projectHost.note = immediateNote
   await session.loadVersionNote('version')
-  pending.release(new Response(JSON.stringify({ text: 'Late response for an earlier request' })))
+  pending.release('Late response for an earlier request')
   await oldRequest
   assert.equal(session.versionNotes.get('version'), 'Host-owned note', 'a late response cannot overwrite a newer one')
-} finally {
-  globalThis.fetch = fetchBefore
 }
 console.log('version canvas and comments: host requests; notes: failure display, retry and late responses passed')

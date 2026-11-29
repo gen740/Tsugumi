@@ -2403,7 +2403,7 @@ export class ProjectSession extends Observable {
 
   /** Read a version's change record from hostd; no model is called. */
   async loadVersionNote(commit: string) {
-    if (!this.client) return
+    if (!this.client || !this.projectId) return
     const request = uuid()
     this.versionNoteRequests.set(commit, request)
     this.versionNoteBusy.add(commit)
@@ -2411,7 +2411,7 @@ export class ProjectSession extends Observable {
     this.changed()
     try {
       await this.loadVersionComments(commit)
-      const { text } = await api<{ text: string }>('/api/versions/note', { path: this.dir, commit })
+      const text = await this.projectHost.note(this.projectId, commit)
       if (this.versionNoteRequests.get(commit) === request) this.versionNotes.set(commit, text)
     } catch (e) {
       if (this.versionNoteRequests.get(commit) === request) this.versionNoteErrors.set(commit, String((e as Error)?.message ?? e))

@@ -38,14 +38,13 @@ extension ProjectSession {
   }
 
   func loadVersionComments(_ commit: String) async throws {
-    guard versionComments[commit] == nil else { return }
-    guard let project = try await RPCToolTransport(session: self).project() else { return }
-    versionComments[commit] = try await CoreHostClient.shared.versionComments(project: project.id, commit: commit)
+    guard versionComments[commit] == nil, let projectId else { return }
+    versionComments[commit] = try await CoreHostClient.shared.versionComments(project: projectId, commit: commit)
   }
 
   /// Ask hostd for the note to display. It owns policy, generation and storage.
   func loadVersionNote(_ commit: String) async {
-    guard rpc != nil else { return }
+    guard rpc != nil, let projectId else { return }
     let request = UUID()
     versionNoteRequests[commit] = request
     versionNoteBusy.insert(commit)
@@ -58,9 +57,7 @@ extension ProjectSession {
     }
     do {
       try await loadVersionComments(commit)
-      await CorePreferences.shared.reload()
-      guard let project = try await RPCToolTransport(session: self).project() else { return }
-      let note = try await CoreHostClient.shared.versionNote(project: project.id, commit: commit,
+      let note = try await CoreHostClient.shared.versionNote(project: projectId, commit: commit,
         language: AppPreferences.Language.running.rawValue)
       if versionNoteRequests[commit] == request { versionNotes[commit] = note }
     } catch {
