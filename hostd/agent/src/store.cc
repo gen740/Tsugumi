@@ -509,8 +509,12 @@ auto ConversationStore::ConversationData(const Conversation& c)
 
 auto ConversationStore::Create(const A::ConversationCreateRequest& request,
                                bool human) -> Conversation {
-  const auto* p = &request;
-  auto id = Text(p->conversation_id());
+  return GetConversation(Ensure(Text(request.conversation_id()),
+                                Text(request.project_id()), Text(request.role()), human));
+}
+
+auto ConversationStore::Ensure(std::string id, const std::string& project,
+                               std::string_view role, bool human) -> std::string {
   if (id.empty()) {
     do {
       id = host::AllocateId(db, "conversation");
@@ -518,30 +522,29 @@ auto ConversationStore::Create(const A::ConversationCreateRequest& request,
   }
   if (!crypto::is_operation_id(id))
     throw Failure("invalid_request", "Conversation ID must be a safe filename");
-  const auto project = Text(p->project_id());
   if (!project.empty()) registry.Lookup(project);
-  const auto role = Text(p->role()) == "guide" ? "guide" : "worker";
   if (const auto known = ConversationProject(id); known && *known != project)
     throw Failure("conflict", "A conversation belongs to its original project");
-  if (FindConversationDatabase(id, project)) {
-    OwnConversation(id, human);
-    const auto current = GetConversation(id);
-    if (current.project != project)
-      throw Failure("conflict",
-                    "A conversation belongs to its original project");
-    return current;
-  }
   auto* store = ProjectDatabase(project, true);
+  auto existing = store->prepare("SELECT project,owner FROM conversations WHERE id=?");
+  if (existing.bind(1, id).step()) {
+    if (!human && existing.text(1) != "external")
+      throw Failure("permission_denied", "This conversation belongs to the user");
+    if (existing.text(0) != project)
+      throw Failure("conflict", "A conversation belongs to its original project");
+    RememberConversation(id, project);
+    return id;
+  }
   auto q =
       store->prepare("INSERT INTO conversations VALUES(?,?,?,'','[]',?,?)");
   q.bind(1, id)
       .bind(2, project)
-      .bind(3, role)
+      .bind(3, role == "guide" ? "guide" : "worker")
       .bind(4, Now())
       .bind(5, human ? "user" : "external")
       .run();
   RememberConversation(id, project);
-  return GetConversation(id);
+  return id;
 }
 
 auto ConversationStore::List(const A::ConversationListRequest& request,

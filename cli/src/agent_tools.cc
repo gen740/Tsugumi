@@ -138,13 +138,9 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
   const auto connection = Agent();
   auto& agent = *connection;
   const auto conversation = "external-" + project->project_id;
-  A::ConversationCreateRequestT create;
-  create.conversation_id = conversation;
-  create.project_id = project->project_id;
-  create.role = "external";
-  AgentCall<A::ConversationResult>(agent, std::move(create));
   A::CallIdRequestT reserve;
   reserve.conversation_id = conversation;
+  reserve.project_id = project->project_id;
   reserve.name = name;
   reserve.arguments_json = arguments;
   const auto op = AgentCall<A::CallId>(agent, std::move(reserve)).view->id()->str();

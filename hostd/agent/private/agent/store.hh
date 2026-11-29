@@ -62,6 +62,8 @@ struct ConversationStore {
                     SaveMode mode = SaveMode::Checkpoint) -> void;
   auto ConversationData(const Conversation& conversation)
       -> Tsugumi::Agent::ConversationT;
+  auto Ensure(std::string id, const std::string& project, std::string_view role,
+              bool human) -> std::string;
   auto Create(const Tsugumi::Agent::ConversationCreateRequest& request,
               bool human) -> Conversation;
   auto List(const Tsugumi::Agent::ConversationListRequest& request, bool human)

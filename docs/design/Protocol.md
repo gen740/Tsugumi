@@ -639,7 +639,7 @@ Separate listener: `TSA1`, WebSocket subprotocol `tsugumi.agent.v1`; authenticat
 | `DecisionListRequest` | `conversation_id: string`, `request_id: string`, `project_id: string`, `pending_only: bool`, `cursor: long` |
 | `ConversationSummarizeRequest` | `conversation_id: string` (required), `provider: Tsugumi.Service.ProviderSelection` |
 | `ToolCallCancelRequest` | `request_id: ulong` |
-| `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string` |
+| `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string`, `project_id: string` |
 | `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool` |
 | `ConversationRunWakeRequest` | `conversation_id: string` (required), `run_wake: bool` |
 | `CloseRequest` | `path: string` (required) |

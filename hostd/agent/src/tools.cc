@@ -2095,11 +2095,16 @@ auto Tools::Handle(const RequestIn& request, bool human,
   const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
   switch (r->value_type()) {
     case A::RequestPayload::CallIdRequest: {
-      const auto conversation =
-          r->value_as_CallIdRequest()->conversation_id()->str();
-      conversations->OwnConversation(conversation, human);
-      A::CallIdT result;
       const auto* input = r->value_as_CallIdRequest();
+      const auto conversation = input->conversation_id()->str();
+      if (input->project_id()) {
+        if (conversation != "external-" + input->project_id()->str())
+          throw Failure("invalid_request", "Expected the external project conversation");
+        conversations->Ensure(conversation, input->project_id()->str(), "worker", false);
+      } else {
+        conversations->OwnConversation(conversation, human);
+      }
+      A::CallIdT result;
       if (input->name() && input->arguments_json()) {
         const auto call = catalog.ResolveCall(
             {"", input->name()->str(), input->arguments_json()->str()},
@@ -2108,7 +2113,8 @@ auto Tools::Handle(const RequestIn& request, bool human,
           auto args = json::Object(call.arguments);
           host::StripOwnedFields(spec->mutating, args);
           const auto project =
-              conversations->GetConversation(conversation).project;
+              input->project_id() ? input->project_id()->str()
+                                  : conversations->GetConversation(conversation).project;
           const auto digest = crypto::sha256_hex(call.name + "\n" + project +
                                                  "\n" + json::Encode(args));
           auto receipts =
