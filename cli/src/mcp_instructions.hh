@@ -67,7 +67,7 @@ the person's decision, so delete them when the person asks.
   its Skills.
 - tools lists a family's actions and schemas, then calls an action with its arguments: file utilities, templates,
   canvas layout and grouping Cards into a Card in Card, run values, cancelling and environments, versions, views and
-  maintenance. Deleting run scratch waits for the person's approval of each call. For a trial the person describes
+  maintenance. For a trial the person describes
   without its run, versions action find narrows the history to the versions that changed a Card, their runs and
   recorded outputs.
 - project_copy copies files into Card sources without their bytes passing through your context; it returns paths,
