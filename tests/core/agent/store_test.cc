@@ -352,6 +352,11 @@ TEST_F(ConversationStoreTest,
   EXPECT_EQ(page.events.size(), 1);
   EXPECT_TRUE(page.busy);
   EXPECT_GT(page.next_seq, 0);
+  // A full page of newer human conversations must not hide external ones.
+  store->ConversationDatabase("external").exec(
+      "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500) "
+      "INSERT INTO conversations SELECT 'user-'||i,project,role,title,messages,"
+      "updated+1,'user' FROM conversations,n WHERE id='external'");
   A::ConversationListRequestT list;
   EXPECT_EQ(
       WithRequest(list,

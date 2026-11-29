@@ -552,18 +552,12 @@ auto ConversationStore::List(const A::ConversationListRequest& request,
   const auto project = Text(request.project_id());
   A::ConversationListT result;
   for (auto* store : Databases(project)) {
+    const std::string filter = human ? "" : "WHERE owner='external' ";
     auto q = store->prepare(
-        "SELECT id,project,title,updated FROM conversations "
+        "SELECT id,project,title,updated FROM conversations " + filter +
         "ORDER BY updated DESC LIMIT 500");
     while (q.step()) {
       RememberConversation(q.text(0), q.text(1));
-      if (!human) {
-        try {
-          OwnConversation(q.text(0), false);
-        } catch (const Failure&) {
-          continue;
-        }
-      }
       auto row = std::make_unique<A::ConversationEntryT>();
       row->id = q.text(0);
       row->project_id = q.text(1);
