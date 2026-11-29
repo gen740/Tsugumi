@@ -181,11 +181,13 @@ const value = () => {
     },
   } as unknown as ProjectSession
   let view!: ReturnType<typeof create>
-  await act(async () => { view = create(<EvidenceView session={session} href={`artifact:${uuid}?path=plot.txt`} />) })
+  act(() => { view = create(<EvidenceView session={session} href={`artifact:${uuid}?path=plot.txt`} />) })
   try {
+    await setImmediate()
     assert.equal(requests.length, 0)
     const dialog = view.root.findByProps({ role: 'alertdialog' })
-    await act(async () => { dialog.findAllByType(Button).find(b => b.props.children === L('開く'))!.props.onClick() })
+    act(() => { dialog.findAllByType(Button).find(b => b.props.children === L('開く'))!.props.onClick() })
+    await setImmediate()
     assert.equal(requests.length, 1)
     assert.equal(requests[0].openAnyway, true)
     assert.equal(requests[0].artifactId, uuid)
