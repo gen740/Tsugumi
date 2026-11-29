@@ -4,10 +4,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOLS = [
-    {key: tool[key] for key in ("name", "description", "inputSchema")}
-    for tool in json.loads((ROOT / "tests/fixtures/agent-tools.json").read_text())
-]
+# Captured from the main model catalog via `tsugumi call ToolCatalogRequest '{}'`.
+TOOLS = json.loads((ROOT / "tests/fixtures/agent-tools.json").read_text())
 # The one-Card fixture stores its initial value as a Nix literal. project_inspect
 # returns the summary; detail: true the full snapshot.
 SNAPSHOT = json.loads(Path(__file__).with_name("inspect_snapshot.json").read_text())
@@ -15,7 +13,7 @@ SUMMARY = json.loads(Path(__file__).with_name("inspect_summary.json").read_text(
 
 
 PARAM_PATH = "definitions/initial/params.nix"
-PARAM_BYTES = b"{ value = 43; }\n"
+PARAM_TEXT = "{ value = 43; }\n"
 
 
 def reply(request):
@@ -36,8 +34,9 @@ def reply(request):
         elif name == "project_file_read" and arguments == {"path": PARAM_PATH}:
             source = next(s for s in SNAPSHOT["value"]["sources"] if s["path"] == PARAM_PATH)
             result = {"reply": "FileContent", "value": {
-                "name": PARAM_PATH, "bytes": list(PARAM_BYTES), "hash": source["hash"],
-                "size_bytes": len(PARAM_BYTES), "offset": 0, "eof": True,
+                "name": Path(PARAM_PATH).name, "bytes": PARAM_TEXT, "hash": source["hash"],
+                "size_bytes": str(len(PARAM_TEXT.encode())), "offset": "0",
+                "next_offset": str(len(PARAM_TEXT.encode())), "eof": True,
             }}
         else:
             return {"isError": True, "content": [{"type": "text", "text": "Unexpected replay call."}]}

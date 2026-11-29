@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from inspect_fixture import PARAM_BYTES, PARAM_PATH, SNAPSHOT, SUMMARY, TOOLS
+from inspect_fixture import PARAM_PATH, PARAM_TEXT, reply
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = {
@@ -24,8 +24,8 @@ def received_parameter(result):
         try:
             response = json.loads(block["text"])
             value = response["value"]
-            if (response["reply"] == "FileContent" and value["name"] == PARAM_PATH
-                    and value["eof"] and bytes(value["bytes"]) == PARAM_BYTES):
+            if (response["reply"] == "FileContent" and value["name"] == Path(PARAM_PATH).name
+                    and value["eof"] and value["bytes"] == PARAM_TEXT):
                 return True
         except (KeyError, ValueError, TypeError):
             continue
@@ -87,6 +87,9 @@ def summarize(case, stdout, process_error=None):
         reads = [c for c in calls if c["tool"] == "project_file_read"]
         successes = sum(c["status"] == "completed" and not c["error"] and c["parameter_received"]
                         for c in reads)
+        inspections = [c["arguments"] for c in calls if c["tool"] == "project_inspect"
+                       and c["status"] == "completed" and not c["error"]]
+        report["extra_inspections"] = len(inspections) - len({json.dumps(args, sort_keys=True) for args in inspections})
         report["failed_reads"] = len(reads) - successes
         report["extra_reads"] = max(0, len(reads) - 1)
         if not successes:
@@ -103,7 +106,11 @@ def main():
     parser.add_argument("--model", default="gpt-6.1-sol")
     parser.add_argument("--codex", default=os.environ.get("CODEX_BIN", "codex"))
     args = parser.parse_args()
-    fixture_data = json.dumps([TOOLS, SUMMARY, SNAPSHOT, PARAM_PATH, list(PARAM_BYTES)], sort_keys=True).encode()
+    requests = [{"method": "tools/list"}] + [
+        {"method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        for name, arguments in [("project_inspect", {}), ("project_inspect", {"detail": True}),
+                                ("project_file_read", {"path": PARAM_PATH})]]
+    fixture_data = json.dumps([(request, reply(request)) for request in requests], sort_keys=True).encode()
     fixture_hash = hashlib.sha256(fixture_data).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp) / "empty"

@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from inspect_fixture import PARAM_BYTES, PARAM_PATH, reply
+from inspect_fixture import PARAM_TEXT, PARAM_PATH, reply
 from inspect_probe import summarize
 
 
@@ -62,7 +62,7 @@ class InspectProbeTests(unittest.TestCase):
         self.assertTrue(call("project_inspect", {"id": "initial"})["isError"])
         self.assertTrue(call("project_save", {})["isError"])
         file = call("project_file_read", {"path": PARAM_PATH})
-        self.assertEqual(bytes(json.loads(file["content"][0]["text"])["value"]["bytes"]), PARAM_BYTES)
+        self.assertEqual(json.loads(file["content"][0]["text"])["value"]["bytes"], PARAM_TEXT)
 
     def test_unexpected_actions_fail_even_if_reply_says_43(self):
         for case, calls in [("concept", [tool()]), ("project", []), ("project", [tool("project_save", status="failed")]),
@@ -71,7 +71,9 @@ class InspectProbeTests(unittest.TestCase):
                 self.assertEqual(summarize(case, transcript(*calls))["outcome"], "fail")
 
     def test_redundant_successful_read_is_an_efficiency_cost(self):
-        report = summarize("project", transcript(tool(), tool(id="t2")))
+        report = summarize("project", transcript(tool("project_inspect", id="i"),
+                                                 tool("project_inspect", id="j"), tool(), tool(id="t2")))
+        self.assertEqual(report["extra_inspections"], 1)
         self.assertEqual(report["outcome"], "needs_review")
         self.assertEqual(report["extra_reads"], 1)
 
@@ -90,7 +92,7 @@ class InspectProbeTests(unittest.TestCase):
         param["optional_metadata"] = True
         block["text"] = json.dumps(body)
         self.assertEqual(summarize("project", transcript(result))["outcome"], "needs_review")
-        param["bytes"] = list(b"{ value = 27; }\n")
+        param["bytes"] = "{ value = 27; }\n"
         block["text"] = json.dumps(body)
         self.assertEqual(summarize("project", transcript(result))["outcome"], "invalid")
 
