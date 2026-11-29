@@ -276,13 +276,6 @@ auto junctions(const Scene& scene, const Proposal& arranged,
       high = std::max(high, p.x);
       sides.push_back(p.x);
     }
-    // A Card's extent along and across the flow.
-    struct Extent {
-      double top, bottom, left, right;
-    };
-    std::vector<Extent> extents;
-    for (const auto& c : cards)
-      extents.push_back({c.y, c.y + c.height, c.x, c.x + c.width});
     // Along the flow: in the middle of the free lane between the output and
     // its nearest input, past the Cards between them that reach into it.
     // An input level with or before the output: two grids past it.
@@ -290,15 +283,15 @@ auto junctions(const Scene& scene, const Proposal& arranged,
     if (nearest > along) {
       for (bool moved = true; moved;) {
         moved = false;
-        for (const auto& e : extents) {
-          if (e.left >= high || e.right <= low) continue;
-          if (e.top <= lane_low && e.bottom > lane_low &&
-              e.bottom < lane_high) {
-            lane_low = e.bottom;
+        for (const auto& card : cards) {
+          if (card.x >= high || card.x + card.width <= low) continue;
+          const double bottom = card.y + card.height;
+          if (card.y <= lane_low && bottom > lane_low && bottom < lane_high) {
+            lane_low = bottom;
             moved = true;
           }
-          if (e.top < lane_high && e.bottom >= lane_high && e.top > lane_low) {
-            lane_high = e.top;
+          if (card.y < lane_high && bottom >= lane_high && card.y > lane_low) {
+            lane_high = card.y;
             moved = true;
           }
         }
@@ -321,15 +314,15 @@ auto junctions(const Scene& scene, const Proposal& arranged,
                           ? sides[middle]
                           : (sides[middle - 1] + sides[middle]) / 2;
     const double margin = grid / 2;
-    for (size_t pass = 0; pass <= extents.size(); ++pass) {
+    for (size_t pass = 0; pass <= cards.size(); ++pass) {
       bool moved = false;
-      for (const auto& e : extents) {
-        if (j_along <= e.top || j_along >= e.bottom ||
-            j_across <= e.left - margin || j_across >= e.right + margin)
+      for (const auto& card : cards) {
+        const double left = card.x - margin;
+        const double right = card.x + card.width + margin;
+        if (j_along <= card.y || j_along >= card.y + card.height ||
+            j_across <= left || j_across >= right)
           continue;
-        j_across = j_across - (e.left - margin) <= (e.right + margin) - j_across
-                       ? e.left - margin
-                       : e.right + margin;
+        j_across = j_across - left <= right - j_across ? left : right;
         moved = true;
       }
       if (!moved) break;
