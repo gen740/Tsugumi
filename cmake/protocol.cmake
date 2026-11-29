@@ -9,7 +9,7 @@ if(APPLE)
   file(WRITE "${TSUGUMI_GEN_DIR}/python/tsugumi.py"
     "from os.path import dirname, join\n__path__ = [join(dirname(__file__), 'tsugumi')]\n")
 endif()
-set(TSUGUMI_SCHEMAS artifact card_enums tsugumi_enums rpc_trace worker_types data card worker local_worker remote_worker tsugumi service_common agent host vm_host vm_guest vm_project runtime_state nix_evaluator version_state worker_settings pack binary_caches)
+set(TSUGUMI_SCHEMAS artifact card_enums tsugumi_enums rpc_trace worker_types data card worker local_worker remote_worker tsugumi service_common agent host vm_host vm_guest vm_project runtime_state nix_evaluator version_state worker_settings worker_dashboard pack binary_caches)
 # Project document schemas. Their fields keep the documents' camelCase keys,
 # which flatc warns about.
 set(TSUGUMI_DOCUMENT_SCHEMAS project_document project_lock card_document comments_document layout_document)
@@ -51,7 +51,7 @@ foreach(schema ${TSUGUMI_SCHEMAS})
     COMMENT "flatc ${schema}.fbs"
     VERBATIM)
 endforeach()
-foreach(schema tsugumi agent host worker local_worker remote_worker vm_host)
+foreach(schema tsugumi agent host worker local_worker remote_worker vm_host worker_dashboard)
   schema_inputs(${schema} _inputs)
   list(APPEND _gen_bfbs ${TSUGUMI_GEN_DIR}/bfbs/${schema}.bfbs)
   add_custom_command(

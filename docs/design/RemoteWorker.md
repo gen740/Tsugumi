@@ -11,7 +11,7 @@ A worker's capabilities explicitly carry its `worker_contract` (0) and the sourc
 
 ## Dashboard
 
-The listener serves its [dashboard](../RemoteExecution.md#the-workers-dashboard) on its own TCP listener, `dashboard_port` on the same `listen_address`, over HTTPS (TLS 1.2 or 1.3) without client certificates. The page is one self-contained HTML document (`workerd/dashboard/`, embedded at build time with its English strings) that calls a JSON API on the same origin:
+The listener serves its [dashboard](../RemoteExecution.md#the-workers-dashboard) on its own TCP listener, `dashboard_port` on the same `listen_address`, over HTTPS (TLS 1.2 or 1.3) without client certificates. The page is one self-contained HTML document (`workerd/dashboard/`, embedded at build time with its English strings) that calls a JSON API on the same origin. Each body is a table of [`protocol/worker_dashboard.fbs`](../../protocol/worker_dashboard.fbs) as FlatBuffers JSON text: the listener builds a reply as a FlatBuffer and sends the text FlatBuffers generates from it, and parses a request with the FlatBuffers parser against the schema, which refuses unknown fields:
 
 | Request | Who | Does |
 | --- | --- | --- |

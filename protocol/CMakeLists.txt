@@ -12,7 +12,7 @@ endfunction()
 
 embed_rpc_schema(tsugumi tsugumi_rpc_bfbs schema_sources)
 embed_rpc_schema(host tsugumi_host_bfbs schema_sources)
-foreach(schema agent worker local_worker remote_worker vm_host)
+foreach(schema agent worker local_worker remote_worker vm_host worker_dashboard)
   embed_rpc_schema(${schema} tsugumi_${schema}_bfbs schema_sources)
 endforeach()
 add_library(tsugumi_rpc_schema STATIC ${schema_sources})

@@ -16,5 +16,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_sources(tsugumi-workerd PRIVATE ${worker_settings_schema})
   target_compile_definitions(tsugumi-workerd PRIVATE _GNU_SOURCE
     TSUGUMI_WORKERD_VERSION="${PROJECT_VERSION}")
-  target_link_libraries(tsugumi-workerd PRIVATE tsugumi_worker_values tsugumi_nix_store tsugumi_workerd_support tsugumi_remote_store)
+  target_link_libraries(tsugumi-workerd PRIVATE tsugumi_worker_values tsugumi_nix_store tsugumi_workerd_support tsugumi_remote_store
+    tsugumi_rpc_schema)
 endif()

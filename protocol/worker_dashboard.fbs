@@ -1,0 +1,154 @@
+// The remote worker dashboard's HTTP API (workerd/src/dashboard.cc and the
+// page in workerd/dashboard/). Each body is one of these tables as
+// FlatBuffers JSON text: tsugumi-workerd builds a reply as a FlatBuffer and
+// sends the text FlatBuffers generates from it with this schema, and parses
+// each request body with the FlatBuffers parser against it, which refuses
+// unknown fields. Every field of a reply is written.
+
+include "worker_settings.fbs";
+
+namespace Tsugumi.WorkerDashboard;
+
+// ---- Replies ----------------------------------------------------------------
+
+/// A refused request.
+table Error {
+  error:string (required);
+}
+
+/// A refused password check: wrong_password, locked or not_configured, and
+/// the seconds until the next check is allowed.
+table PasswordError {
+  error:string (required);
+  locked_seconds:ulong;
+}
+
+/// A change that has nothing to report.
+table Done {}
+
+table Login {
+  /// Whether an administrator password is set.
+  configured:bool;
+  locked_seconds:ulong;
+}
+
+table Worker {
+  name:string (required);
+  version:string (required);
+  contract:uint;
+  /// The source revision; empty when unknown.
+  revision:string (required);
+  system:string (required);
+  server_id:string (required);
+  uptime_seconds:ulong;
+  /// tls://address:port of the hosts' listener.
+  listen:string (required);
+  dashboard_port:uint;
+  /// Jobs whose supervisors run now.
+  running:uint;
+  restart_pending:bool;
+  restart_required:bool;
+}
+
+/// A job that still holds data, as `tsugumi-workerd jobs list` shows it.
+table Job {
+  project_scope:string (required);
+  job_id:string (required);
+  state:string (required);
+  bytes:ulong;
+  /// UTC, 2006-01-02T15:04:05Z.
+  last_written:string (required);
+  reason:string (required);
+}
+
+table Disk {
+  /// False until the first walk of the store and the jobs has finished.
+  measured:bool;
+  store_bytes:ulong;
+  jobs_bytes:ulong;
+  free_bytes:ulong;
+  total_bytes:ulong;
+}
+
+/// The saved worker settings (protocol/worker_settings.fbs), every field
+/// written; also the body of a save.
+table Settings {
+  name:string (required);
+  listen_address:string (required);
+  port:ushort;
+  dashboard_port:ushort;
+  max_jobs:uint;
+  nix_max_jobs:uint;
+  nix_cores:uint;
+  pull_caches:[Tsugumi.WorkerSettings.PullCache] (required);
+}
+
+/// A key of authorized_keys.
+table Host {
+  key:string (required);
+  comment:string (required);
+  /// When it last connected since the listener started; empty if not.
+  last_seen:string (required);
+}
+
+/// GET /api/state, and the reply to a saved setting.
+table State {
+  /// admin or guest.
+  role:string (required);
+  /// The administrator session's token; empty for a guest.
+  csrf:string (required);
+  login:Login (required);
+  worker:Worker (required);
+  jobs:[Job] (required);
+  disk:Disk (required);
+  settings:Settings (required);
+  hosts:[Host] (required);
+}
+
+table Removal {
+  /// PROJECT/JOB with full IDs.
+  job:string (required);
+  /// removed, released, active, supervised or failed.
+  status:string (required);
+  detail:string (required);
+}
+
+table Removals {
+  results:[Removal] (required);
+}
+
+// ---- Requests ---------------------------------------------------------------
+
+table LoginRequest {
+  password:string (required);
+}
+
+table LogoutRequest {}
+
+table PasswordRequest {
+  current_password:string (required);
+  new_password:string (required);
+  confirm_password:string (required);
+}
+
+/// Between 1 and 256 jobs by full ID (PROJECT/JOB).
+table RemoveJobsRequest {
+  jobs:[string] (required);
+}
+
+/// For /api/keys/add and /api/keys/remove.
+table KeyRequest {
+  key:string (required);
+}
+
+table SettingsRequest {
+  settings:Settings (required);
+}
+
+enum RestartMode:ubyte { after_jobs, now }
+
+table RestartRequest {
+  mode:RestartMode = null;
+}
+
+root_type State;
