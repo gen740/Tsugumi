@@ -60,7 +60,7 @@ The command line keeps only `--state-dir`, `--socket`, `--cgroup-root` and `--pu
 
 A worker speaks the worker contract of the Tsugumi revision it was built from. When Tsugumi moves to a revision with another contract, **Settings → Execution service** shows the worker as out of date, with its contract and this Tsugumi's, and runs do not use it: a Card that only that worker could run fails at once, before any preparation, and its failure says the worker is out of date. The worker's row shows the contract and the revision it reported when last verified; its dashboard shows the same in its header.
 
-Rebuild the worker from the revision your Tsugumi was built from (for a release, its tag such as `v0.9.0`), then restart it:
+Two pre-release revisions can report the same contract and still be incompatible. Rebuild the worker from the revision your Tsugumi was built from (for a release, its tag such as `v0.9.0`), then restart it:
 
 ```sh
 nix build "github:gen740/Tsugumi/<rev>#workerd" --out-link "$HOME/.tsugumi-workerd"

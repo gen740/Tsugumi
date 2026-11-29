@@ -855,13 +855,13 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   // The core names the worker's contract and its own; the hover says to rebuild it.
   let failure = Tsugumi_Data_FailureT()
   failure.kind = .unsupported
-  failure.args = [("stage", "worker_selection"), ("worker:ttl", "outdated"), ("contract:ttl", "21"), ("contract", "22")].map { k, v in
+  failure.args = [("stage", "worker_selection"), ("worker:ttl", "outdated"), ("contract:ttl", "1"), ("contract", "0")].map { k, v in
     let a = Tsugumi_Data_KeyValueT()
     a.key = k
     a.value = v
     return a
   }
-  let name = "ttl", worker = "21", current = "22"
+  let name = "ttl", worker = "1", current = "0"
   #expect(failure.notStartedText == String(localized: "\(name) は古い版です（契約 \(worker)、この Tsugumi は \(current)）。ワーカーを同じ版で作り直してください"))
 }
 

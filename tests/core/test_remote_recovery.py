@@ -67,7 +67,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.registered_server = self.server_id
         self.resource_limits = True
         self.catalog_resource_limits = True
-        self.catalog_contract = 3
+        self.catalog_contract = R.WORKER_CONTRACT
         # hostd's reason for a worker it found built from another revision.
         self.catalog_outdated = None
         self.probe_overrides = {}
@@ -165,7 +165,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
                 cluster.available = False
                 cluster.unavailableReason = self.catalog_outdated
                 cluster.capabilities = copy.copy(caps)
-                cluster.capabilities.workerContract = R.WORKER_CONTRACT - 1
+                cluster.capabilities.workerContract = R.WORKER_CONTRACT + 1
             return R.reply(R.ReplyBody.Catalog, R.CatalogT(services=[
                 R.TargetT(id="local", available=False, capabilities=caps), cluster,
             ]))
@@ -417,7 +417,7 @@ def running_job(project, remote_gateway, core_factory, tmp_path, request):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("workerContract", 0),
+    ("workerContract", None),
     ("workerContract", 1),
     ("serverId", "3" * 64),
     ("resourceLimits", False),
@@ -460,8 +460,8 @@ def test_resource_limits_check_both_catalog_and_live_worker(project, remote_gate
 def test_a_run_refuses_an_out_of_date_worker_before_any_preparation(project, remote_gateway, core_factory, tmp_path):
     """hostd lists a worker built from another revision as unavailable: with no other worker the run
     does not start, saying so, and nothing reaches the worker."""
-    remote_gateway.catalog_outdated = ("Worker cluster is out of date (worker contract 21; this Tsugumi uses "
-                                       "contract 22). Rebuild the worker from this Tsugumi revision")
+    remote_gateway.catalog_outdated = (f"Worker cluster is out of date (worker contract {R.WORKER_CONTRACT + 1}; this Tsugumi uses "
+                                       f"contract {R.WORKER_CONTRACT}). Rebuild the worker from this Tsugumi revision")
     client = core_factory(mocked_builds=True).connect()
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={}, systems=[Gateway.system])
     with pytest.raises(RpcFailure) as failure:

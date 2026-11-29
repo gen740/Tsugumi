@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include "fixture.hh"
@@ -93,8 +94,8 @@ auto PreviousLayoutCapabilities(const std::string& server, uint32_t contract,
   b.AddOffset(field(0), id);
   b.AddOffset(field(2), native);
   b.AddOffset(field(3), systems);
-  b.AddElement<uint32_t>(field(5), 6, 0);         // max_jobs
-  b.AddElement<uint32_t>(field(6), contract, 0);  // worker_contract
+  b.AddElement<uint32_t>(field(5), 6, 0);      // max_jobs
+  b.AddElement<uint32_t>(field(6), contract);  // worker_contract
   b.AddOffset(field(7), probe_life);
   b.AddOffset(field(11), label);
   b.AddElement<uint16_t>(field(12), 8767, 0);  // dashboard_port
@@ -143,8 +144,8 @@ class WorkerPeer {
           std::lock_guard lock(mutex_);
           requests_.push_back(*q);
           if (q->body.AsProbeRequest() && previous_layout) {
-            const auto bytes =
-                PreviousLayoutCapabilities(server, contract, probe_life);
+            const auto bytes = PreviousLayoutCapabilities(
+                server, contract.value(), probe_life);
             tls.Write(W::length_prefix(static_cast<uint32_t>(bytes.size())) +
                       bytes);
           } else if (q->body.AsProbeRequest()) {
@@ -214,8 +215,7 @@ class WorkerPeer {
     std::lock_guard lock(mutex_);
     server = std::move(value);
   }
-  // A worker built from another revision speaks another contract.
-  auto SetBuild(uint32_t value, std::string from) -> void {
+  auto SetBuild(std::optional<uint32_t> value, std::string from) -> void {
     std::lock_guard lock(mutex_);
     contract = value;
     revision = std::move(from);
@@ -231,7 +231,7 @@ class WorkerPeer {
   std::string probe_life = std::string(64, 'd');
   bool resource_limits = true;
   std::string server = std::string(64, 'b');
-  uint32_t contract = W::kContract;
+  std::optional<uint32_t> contract = W::kContract;
   std::string revision = "0123abcd";
   // Answer probes as a worker built before revision was added.
   bool previous_layout = false;
@@ -508,7 +508,13 @@ TEST_F(BrokerFixture, CatalogExplainsProjectApprovalUntilGranted) {
   EXPECT_TRUE(approved.available);
   EXPECT_TRUE(approved.unavailable_reason.empty());
 }
-TEST_F(BrokerFixture, AWorkerFromAnotherRevisionIsOutOfDateUntilRebuilt) {
+TEST_F(BrokerFixture, VerificationRequiresAnAdvertisedWorkerContract) {
+  worker->SetBuild(std::nullopt, "missing");
+  EXPECT_FALSE(Put().Code().empty());
+  worker->SetBuild(W::kContract, "current");
+  EXPECT_TRUE(Put().Code().empty());
+}
+TEST_F(BrokerFixture, AWorkerWithAnotherContractIsOutOfDateUntilRebuilt) {
   const auto capability = Authorize("project");
   const auto service = [](const Reply& reply) {
     const auto* services = reply.HostValue()->value_as_ExecutionServices();
@@ -522,19 +528,19 @@ TEST_F(BrokerFixture, AWorkerFromAnotherRevisionIsOutOfDateUntilRebuilt) {
     return std::pair{found.available, found.unavailable_reason};
   };
   const auto sentence = "Worker worker is out of date (worker contract " +
-                        std::to_string(W::kContract - 1) +
+                        std::to_string(W::kContract + 1) +
                         ", revision old0rev; this Tsugumi uses contract " +
                         std::to_string(W::kContract) +
                         "). Rebuild the worker from this Tsugumi revision";
 
   // Verification records the worker as it reports itself and says it is out
   // of date; the catalog keeps it from runs with the same sentence.
-  worker->SetBuild(W::kContract - 1, "old0rev");
+  worker->SetBuild(W::kContract + 1, "old0rev");
   auto verified = Put();
   ASSERT_TRUE(verified.Code().empty());
   EXPECT_TRUE(service(verified)->outdated());
   EXPECT_EQ(service(verified)->capabilities()->worker_contract(),
-            W::kContract - 1);
+            W::kContract + 1);
   EXPECT_EQ(service(verified)->capabilities()->revision()->str(), "old0rev");
   EXPECT_TRUE(service(List())->outdated());
   Authorize("project");
@@ -552,7 +558,7 @@ TEST_F(BrokerFixture, AWorkerFromAnotherRevisionIsOutOfDateUntilRebuilt) {
 
   // A probe that finds it replaced by an old build is refused with the
   // sentence and records it, so settings and the next catalog say so too.
-  worker->SetBuild(W::kContract - 1, "old0rev");
+  worker->SetBuild(W::kContract + 1, "old0rev");
   const auto probe = Broker(R::ProbeRequestT{}, capability);
   const auto* failure = probe->payload.AsReply()->body.AsFailure();
   ASSERT_NE(failure, nullptr);
@@ -687,13 +693,13 @@ TEST_F(BrokerFixture, ARecordStoredInThePreviousLayoutStillReads) {
 }
 TEST_F(BrokerFixture, AWorkerSendingThePreviousLayoutIsOutOfDate) {
   worker->previous_layout = true;
-  worker->SetBuild(W::kContract - 1, "");
+  worker->SetBuild(W::kContract + 1, "");
   const auto verified = Put();
   ASSERT_TRUE(verified.Code().empty()) << verified.Code();
   const auto* service =
       verified.HostValue()->value_as_ExecutionServices()->services()->Get(1);
   EXPECT_TRUE(service->outdated());
-  EXPECT_EQ(service->capabilities()->worker_contract(), W::kContract - 1);
+  EXPECT_EQ(service->capabilities()->worker_contract(), W::kContract + 1);
   EXPECT_EQ(service->capabilities()->worker_label()->str(), "ttl (dev)");
   EXPECT_FALSE(service->record_error());
 }

@@ -151,8 +151,8 @@ table Request {
 table Capabilities {
   server_id:string (required); instance_id:string; native_system:string (required);
   systems:[string] (required); resource_limits:bool; max_jobs:uint;
-  // Zero means no advertised contract. Writers explicitly send contract 22.
-  worker_contract:uint;
+  // A worker probe must advertise its contract, including zero.
+  worker_contract:uint = null;
   probe_life:string;
   active_jobs:uint;
   requires_filesystem:bool = true; requires_pid:bool = true;

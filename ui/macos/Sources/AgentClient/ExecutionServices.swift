@@ -33,7 +33,7 @@ public struct ExecutionServiceConnection: Codable, Identifiable, Equatable, Send
   public let workerPublicKey: String
   public let probes: [ExecutionProbeMeasurement]
   public let capabilities: ExecutionServiceCapabilities
-  /// hostd found the worker built from another revision (another worker contract): runs do not use it.
+  /// The worker reported a different contract to hostd. Runs cannot use it.
   public let outdated: Bool
   /// Why hostd cannot read what it stored about the worker; empty when it can.
   public var recordError: String = ""

@@ -2194,7 +2194,7 @@ def test_host_shows_the_dashboard_by_url_and_certificate(worker):
 
 
 class OldWorker:
-    """A worker built from another revision: it answers probes with the previous contract."""
+    """A worker that advertises a different contract in its probe reply."""
 
     revision = "0ld0rev"
 
@@ -2221,7 +2221,7 @@ class OldWorker:
                         assert R.read(stream).payload.bodyType == R.RequestBody.ProbeRequest
                         caps = R.CapabilitiesT(serverId="f" * 64, nativeSystem="x86_64-linux",
                                                systems=["x86_64-linux"], maxJobs=1,
-                                               workerContract=R.WORKER_CONTRACT - 1, revision=self.revision)
+                                               workerContract=R.WORKER_CONTRACT + 1, revision=self.revision)
                         stream.write(R.frame(R.reply(R.ReplyBody.Capabilities, caps)))
                         stream.flush()
                 except (OSError, EOFError, AssertionError):
@@ -2255,7 +2255,7 @@ def test_a_worker_from_another_revision_is_reported_out_of_date_and_kept_from_ru
         assert services.workerContract == R.WORKER_CONTRACT
         entry = next(s for s in services.services if R.string(s.id) == "old-worker")
         assert entry.outdated
-        assert entry.capabilities.workerContract == R.WORKER_CONTRACT - 1
+        assert entry.capabilities.workerContract == R.WORKER_CONTRACT + 1
         assert R.string(entry.capabilities.revision) == OldWorker.revision
 
         # A project's catalog keeps it from runs, with the sentence a run's failure carries.
@@ -2275,7 +2275,7 @@ def test_a_worker_from_another_revision_is_reported_out_of_date_and_kept_from_ru
         target = next(t for t in catalog.services if R.string(t.id) == "old-worker")
         assert not target.available
         assert R.string(target.unavailableReason).startswith(
-            f"Worker old-worker is out of date (worker contract {R.WORKER_CONTRACT - 1}, revision "
+            f"Worker old-worker is out of date (worker contract {R.WORKER_CONTRACT + 1}, revision "
             f"{OldWorker.revision}; this Tsugumi uses contract {R.WORKER_CONTRACT}). Rebuild the worker")
     finally:
         host.close()

@@ -298,7 +298,7 @@ auto Outdated(const Entry& entry) -> bool {
 auto OutdatedReason(const Entry& entry) -> std::string {
   const auto& revision = entry.capabilities.revision;
   return "Worker " + entry.id + " is out of date (worker contract " +
-         std::to_string(entry.capabilities.worker_contract) +
+         std::to_string(entry.capabilities.worker_contract.value()) +
          (revision.empty() ? "" : ", revision " + revision) +
          "; this Tsugumi uses contract " + std::to_string(W::kContract) +
          "). Rebuild the worker from this Tsugumi revision, restart it and "
@@ -318,7 +318,7 @@ auto Public(const Entry& entry) -> std::unique_ptr<H::ExecutionServiceT> {
   c->systems = entry.capabilities.systems;
   c->resource_limits = entry.capabilities.resource_limits;
   c->max_concurrent_jobs = entry.capabilities.max_jobs;
-  c->worker_contract = entry.capabilities.worker_contract;
+  c->worker_contract = entry.capabilities.worker_contract.value_or(0);
   c->worker_label = entry.capabilities.label;
   // The dashboard listens on the worker's address; a host reaches it at the
   // registered endpoint's host name.
@@ -342,7 +342,8 @@ auto Public(const Entry& entry) -> std::unique_ptr<H::ExecutionServiceT> {
 auto VerifiedCapabilities(const R::ReplyT& reply) -> const R::CapabilitiesT& {
   const auto* capabilities = reply.body.AsCapabilities();
   if (!capabilities || !crypto::is_sha256_hex(capabilities->server_id) ||
-      !capabilities->max_jobs || capabilities->label.size() > 256 ||
+      !capabilities->worker_contract.has_value() || !capabilities->max_jobs ||
+      capabilities->label.size() > 256 ||
       !text::valid_utf8(capabilities->label) ||
       !(capabilities->dashboard_certificate_sha256.empty() ||
         crypto::is_sha256_hex(capabilities->dashboard_certificate_sha256)))
@@ -576,7 +577,10 @@ struct ExecutionBroker::State {
       auto message = W::decode(bytes);
       const auto* reply = message->payload.AsReply();
       Require(reply && reply->body.AsCapabilities(), "not worker capabilities");
-      entry.capabilities = *reply->body.AsCapabilities();
+      const auto& caps = *reply->body.AsCapabilities();
+      Require(caps.server_id.empty() || caps.worker_contract.has_value(),
+              "missing worker contract");
+      entry.capabilities = caps;
     } catch (const std::exception& error) {
       entry.record_error =
           std::string("The stored capabilities of worker ") + entry.id +

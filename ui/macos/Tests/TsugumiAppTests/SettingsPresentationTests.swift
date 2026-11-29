@@ -25,15 +25,15 @@ import Testing
 @MainActor @Test func anOutOfDateWorkerSaysHowToBringItUpToDate() {
   let capabilities = ExecutionServiceCapabilities(serverId: "server", nativeSystem: "x86_64-linux", systems: ["x86_64-linux"],
                                                   isolation: "pid_namespace", resourceLimits: false, maxConcurrentJobs: 1,
-                                                  workerContract: 21, revision: "0ld0rev")
+                                                  workerContract: 1, revision: "0ld0rev")
   let ttl = ExecutionServiceConnection(id: "ttl", name: "ttl", endpoint: "tls://ttl:8765", workerPublicKey: "ed25519:x",
                                        probes: [], capabilities: capabilities, outdated: true)
-  let worker = "21", current = "22"
-  #expect(ExecutionServicesSettings.outdatedText(ttl, contract: 22)
+  let worker = "1", current = "0"
+  #expect(ExecutionServicesSettings.outdatedText(ttl, contract: 0)
           == String(localized: "このワーカーは古い版です（契約 \(worker)、この Tsugumi は \(current)）。ワーカーを同じ版で作り直して再起動し、「接続を確認して更新」を押してください。"))
-  let current22 = ExecutionServiceConnection(id: "ttl", name: "ttl", endpoint: "tls://ttl:8765", workerPublicKey: "ed25519:x",
+  let verified = ExecutionServiceConnection(id: "ttl", name: "ttl", endpoint: "tls://ttl:8765", workerPublicKey: "ed25519:x",
                                              probes: [], capabilities: capabilities, outdated: false)
-  #expect(ExecutionServicesSettings.outdatedText(current22, contract: 22) == nil)
+  #expect(ExecutionServicesSettings.outdatedText(verified, contract: 0) == nil)
 }
 
 /// A service whose stored record hostd cannot read says so on its own row, with what to do.
