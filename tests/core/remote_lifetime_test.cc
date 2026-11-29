@@ -22,6 +22,7 @@
 #include "test_document.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/workerd/card_plan.hh"
 #include "tsugumi/workerd/path_ids.hh"
 
 namespace tsugumi {
@@ -47,6 +48,40 @@ class ScopedEnvironment {
   const char* name_;
   std::optional<std::string> previous_;
 };
+
+TEST(ViewLifetime, EndedInvocationCannotReopenAnotherRunsView) {
+  const auto store = std::filesystem::temp_directory_path();
+  ScopedEnvironment mock_store("TSUGUMI_MOCK_STORE", store.string());
+  const auto blob = store / crypto::uuid4();
+  struct Cleanup {
+    std::filesystem::path file;
+    ~Cleanup() { std::filesystem::remove(file); }
+  } cleanup{blob};
+  fs::write_atomic(blob, "<p>view</p>");
+  schema::CardView page;
+  *page.blob = blob.string();
+  *page.name = "page";
+  *page.type = "html";
+  const auto receiver = std::make_shared<WorkerProc::ViewReceiver>();
+  const WorkerViewRequest request{1, ViewControlKind::open, "page"};
+  Service service({});
+  InvocationSummaryData call;
+  call.card = {"work"};
+  call.run_id = "first";
+  const Service::ViewOrigin ended(call);
+  service.begin_run_views(call.run_id, {});
+  service.end_run_views(call.run_id);
+  call.run_id = "second";
+  const Service::ViewOrigin current(call);
+  service.begin_run_views(call.run_id, {});
+  const auto live = service.view_control(current, {page}, receiver, request);
+  ASSERT_EQ(live.status, 0);
+  const auto stale = service.view_control(ended, {page}, receiver, request);
+  EXPECT_LT(stale.status, 0);
+  EXPECT_EQ(stale.route, ViewUuid{});
+  EXPECT_EQ(service.view_control(current, {page}, receiver, request).session,
+            live.session);
+}
 
 // Only the broker transport/dispatch is a double. The core and the
 // listener's journal (including touch-before-renew expiry) are production code.

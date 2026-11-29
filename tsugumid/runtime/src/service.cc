@@ -3438,7 +3438,7 @@ auto Service::view_control(
         reply.status = 0;
         return true;
       };
-      if (reuse()) return reply;
+      if (view_run_ != origin.run_id || reuse()) return reply;
       lock.unlock();
       if (request.view.empty() || request.mode > TSUGUMI_VIEW_FULLSCREEN ||
           (request.flags &
@@ -3460,7 +3460,7 @@ auto Service::view_control(
           *found->blob, packed_builds_ ? packed_builds_->resources
                                        : stdfs::path(NixStore::store_dir()));
       lock.lock();
-      if (reuse() || !blob || view_run_ != origin.run_id) return reply;
+      if (view_run_ != origin.run_id || reuse() || !blob) return reply;
       do {
         reply.session = parse_view_uuid(crypto::uuid4());
       } while (view_sessions_.contains(reply.session));
