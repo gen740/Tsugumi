@@ -189,7 +189,7 @@ def host(tmp_path):
                 request = RequestT(valueType=getattr(RequestPayload, method), value=table)
                 envelope = MessageT(requestId=i, payloadType=Payload.Request, payload=request)
                 builder = flatbuffers.Builder()
-                builder.Finish(envelope.Pack(builder), file_identifier=b"TSH1")
+                builder.Finish(envelope.Pack(builder), file_identifier=b"TSH0")
                 data = builder.Output()
                 peer.sendall(struct.pack("<I", len(data)) + data)
                 while True:

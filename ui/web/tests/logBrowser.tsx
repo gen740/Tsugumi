@@ -49,7 +49,7 @@ async function test() {
       )
       const builder = new Builder()
       builder.finish(new R.MessageT(message.requestId, R.Payload.Reply,
-        new R.ReplyT(R.ReplyPayload.LogSlice, value)).pack(builder), 'TSG1')
+        new R.ReplyT(R.ReplyPayload.LogSlice, value)).pack(builder), 'TSG0')
       return builder.asUint8Array()
     },
   })

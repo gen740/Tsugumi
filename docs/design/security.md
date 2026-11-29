@@ -153,7 +153,7 @@ A Card's `default.nix` may contain any Nix expression, but evaluation enforces t
 - With no ports on the VM's loopback, there is no route to `tsugumid` from another project or from a Card allowed the network.
 - The Mac's `tsugumi` command uses this route too (relayed by `tsugumi-vmhost`). In a Web UI started from the repository, and with the `tsugumi` command on Linux, `tsugumid` runs directly on the host and listens with a WebSocket on `127.0.0.1` ([Web UI](../WebUI.md)).
 - Unix domain sockets, when used, are created with `umask 0177` (permissions `0600`). The app's standard route to `tsugumid` is the WebSocket, and token authentication is always required.
-- The host-side `tsugumi-hostd` has separate Agent (`protocol/agent.fbs`) and Host (`protocol/host.fbs`) listeners on Unix sockets and loopback WebSockets using `tsugumi.agent.v1` and `tsugumi.host.v1`. The app connects through the shared C ABI byte transport. Host rejects the external-agent token at Hello. `HelloRequest` authenticates distinct user and external-agent principals; only the user principal can register project endpoints or credentials and resolve or revoke grants. Its `host.ready` file holds the tokens (0600, in a 0700 state directory).
+- The host-side `tsugumi-hostd` has separate Agent (`protocol/agent.fbs`) and Host (`protocol/host.fbs`) listeners on Unix sockets and loopback WebSockets using `tsugumi.agent.v0` and `tsugumi.host.v0`. The app connects through the shared C ABI byte transport. Host rejects the external-agent token at Hello. `HelloRequest` authenticates distinct user and external-agent principals; only the user principal can register project endpoints or credentials and resolve or revoke grants. Its `host.ready` file holds the tokens (0600, in a 0700 state directory).
 - The browser keeps Tsugumi access for the session in an HttpOnly, SameSite=Strict cookie issued when it opens the keyed URL. The authenticated page obtains the Host user token from `POST /api/host/connect` and presents it in the binary Hello on the Host and Agent WebSockets. It can use the cookie again when reconnecting.
 - hostd stores Agent API keys, Card secret values and cache **push** tokens. Their settings RPCs return provider status, Card secret names and the presence of push credentials, respectively. A person can enter replacement values in the Web UI.
 
@@ -166,7 +166,7 @@ A Card's `default.nix` may contain any Nix expression, but evaluation enforces t
 
 ### Protecting the WebSocket
 
-- The endpoint accepts only `GET /rpc` (anything else is 404) and requires `Sec-WebSocket-Protocol: tsugumi.rpc.v1`.
+- The endpoint accepts only `GET /rpc` (anything else is 404) and requires `Sec-WebSocket-Protocol: tsugumi.rpc.v0`.
 - A connection with an `Origin` header is checked against the allow list (`--allow-origin`; hostd applies the origins supplied by the client starting the environment) and refused with 403 on a mismatch. Ordinary web browsers always send an `Origin` header, so **a browser that opened a malicious web page cannot connect to Tsugumi on `127.0.0.1`** (preventing DNS rebinding and Cross-Site WebSocket Hijacking). Native clients without an `Origin` header (the app itself, the Agent, test scripts) authenticate with the token.
 - The connection is closed at once on receiving an unmasked client frame, a frame with reserved bits set, a frame over the size limit, or a FlatBuffers message with an unknown union type or an invalid length (checked in `test_transport.py` and `test_contract.py`).
 

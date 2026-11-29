@@ -14,7 +14,7 @@ const { ProjectSession } = await import('../src/model/session')
 
 function frame(message: R.MessageT): Uint8Array {
   const builder = new Builder(256)
-  builder.finish(message.pack(builder), 'TSG1')
+  builder.finish(message.pack(builder), 'TSG0')
   return builder.asUint8Array().slice()
 }
 

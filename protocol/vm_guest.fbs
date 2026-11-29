@@ -1,4 +1,4 @@
-// Guest-initiated vsock 1024. Each frame is a uint32 LE length and a TVG1
+// Guest-initiated vsock 1024. Each frame is a uint32 LE length and a TVG0
 // buffer. Events have request_id 0. Replies echo their request's ID.
 namespace Tsugumi.VMGuest;
 
@@ -26,4 +26,4 @@ table ConsoleLine { text:string (required); }
 union Payload { Request, Reply, Ready, ProjectStatus, Memory, ConsoleLine }
 table Message { request_id:ulong; payload:Payload (required); }
 root_type Message;
-file_identifier "TVG1";
+file_identifier "TVG0";

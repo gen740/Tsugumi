@@ -1,6 +1,6 @@
 // Conversations, observations and tools of the host-side Agent service.
 // Unix: little-endian uint32 length then one buffer. WebSocket: one binary
-// buffer, subprotocol tsugumi.agent.v1. Hello authenticates a server-owned
+// buffer, subprotocol tsugumi.agent.v0. Hello authenticates a server-owned
 // principal; clients cannot choose their role or answer decisions as the person.
 include "service_common.fbs";
 namespace Tsugumi.Agent;
@@ -138,4 +138,4 @@ table Reply { value:ReplyPayload; }
 union Payload { Request, Reply }
 table Message { request_id:ulong; payload:Payload; }
 root_type Message;
-file_identifier "TSA1";
+file_identifier "TSA0";

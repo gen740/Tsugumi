@@ -1,4 +1,4 @@
-// Tsugumi shared enums. Generation 1.
+// Tsugumi shared enums. Generation 0.
 // Values are explicit and must never be reused inside the same generation.
 // Value 0 is always a reserved "invalid" marker so that an omitted field is
 // detected by semantic validation instead of silently meaning something.

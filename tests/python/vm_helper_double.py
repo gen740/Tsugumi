@@ -75,7 +75,7 @@ def send(peer, id, value, kind, payload=Payload.Reply):
     message = MessageT()
     message.requestId, message.payloadType, message.payload = id, payload, body
     builder = flatbuffers.Builder(1024)
-    builder.Finish(message.Pack(builder), file_identifier=b"TSV1")
+    builder.Finish(message.Pack(builder), file_identifier=b"TSV0")
     data = bytes(builder.Output())
     peer.sendall(struct.pack("<I", len(data)) + data)
 

@@ -129,7 +129,7 @@ const rpc = new RPCClient({
     const reply = new R.LogSliceT(piece, offset, offset + BigInt(piece.length), BigInt(fileSize))
     const builder = new Builder()
     builder.finish(new R.MessageT(message.requestId, R.Payload.Reply,
-      new R.ReplyT(R.ReplyPayload.LogSlice, reply)).pack(builder), 'TSG1')
+      new R.ReplyT(R.ReplyPayload.LogSlice, reply)).pack(builder), 'TSG0')
     return builder.asUint8Array()
   },
 })

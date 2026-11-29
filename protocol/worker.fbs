@@ -151,4 +151,4 @@ table WorkerMessage {
 }
 
 root_type WorkerMessage;
-file_identifier "TSW1";
+file_identifier "TSW0";

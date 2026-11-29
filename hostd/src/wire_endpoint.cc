@@ -68,7 +68,7 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
 auto AgentEndpoint(ServerOptions& options) -> void {
   namespace R = Tsugumi::Agent;
   Endpoint(
-      options, "tsugumi.agent.v1", R::GetMessage,
+      options, "tsugumi.agent.v0", R::GetMessage,
       [](flatbuffers::Verifier& v) { return R::VerifyMessageBuffer(v); },
       [](auto& b, auto id, auto f) {
         auto reply = R::CreateReply(b, R::ReplyPayload::Failure, f.Union());
@@ -79,7 +79,7 @@ auto AgentEndpoint(ServerOptions& options) -> void {
 auto HostEndpoint(ServerOptions& options) -> void {
   namespace R = Tsugumi::Host;
   Endpoint(
-      options, "tsugumi.host.v1", R::GetMessage,
+      options, "tsugumi.host.v0", R::GetMessage,
       [](flatbuffers::Verifier& v) { return R::VerifyMessageBuffer(v); },
       [](auto& b, auto id, auto f) {
         auto reply = R::CreateReply(b, R::ReplyPayload::Failure, f.Union());

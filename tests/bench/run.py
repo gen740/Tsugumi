@@ -357,7 +357,7 @@ def main():
             (args.remote_endpoint, args.remote_worker_key, args.remote_host_ready)):
         parser.error("remote mode requires --remote-endpoint, --remote-worker-key and --remote-host-ready")
     directory = workspace(args.out)
-    report = {"schema_version": 1, "metadata": provenance(args.build_type), "workspace": str(directory),
+    report = {"schema_version": 0, "metadata": provenance(args.build_type), "workspace": str(directory),
               "repetitions": args.repetitions, "unavailable": UNAVAILABLE, "results": []}
     failed = False
     remote = None

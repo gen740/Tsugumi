@@ -436,7 +436,7 @@ def job_spec(peer, job, derivation, output, *, deadline_ms=None, outputs=(), inp
         inputs=list(inputs), outputs=list(outputs), deadlineMs=deadline_ms,
     )
     message = WorkerMessageT(callId=1, valueType=WorkerPayload.WorkerCall, value=call)
-    call_digest = peer.upload(job, R.pack(message, b"TSW1"))
+    call_digest = peer.upload(job, R.pack(message, b"TSW0"))
     invocation = peer.upload(job, R.pack(R.InvocationT(
         callSha256=call_digest,
         implementationIndex=1,

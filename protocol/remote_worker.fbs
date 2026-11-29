@@ -247,7 +247,7 @@ table JournalState {
   pid:ulong; start:ulong; boot:string; core_life_id:string;
 }
 root_type Message;
-file_identifier "TSR1";
+file_identifier "TSR0";
 
 // Published after the listener binds, for launcher and test discovery.
 table WorkerReady {

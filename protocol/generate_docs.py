@@ -94,7 +94,7 @@ def render() -> str:
         "",
         "The RPCs by which the UI, the Web and the Agent talk to `tsugumid`, generated from the doc comments of [protocol/tsugumi.fbs](../../protocol/tsugumi.fbs).",
         "",
-        "- **Format**: one message is one FlatBuffer (root `Tsugumi.RPC.Message`, file identifier `TSG1`). The WebSocket subprotocol is `tsugumi.rpc.v1`; on a Unix socket, a 4-byte length (little endian) is followed by the body.",
+        "- **Format**: one message is one FlatBuffer (root `Tsugumi.RPC.Message`, file identifier `TSG0`). The WebSocket subprotocol is `tsugumi.rpc.v0`; on a Unix socket, a 4-byte length (little endian) is followed by the body.",
         "- **Failure**: any request may be answered with `Failure`.",
         "- **Requests that change something**: carry an `op_id`, and a resend with the same `op_id` is applied only once. If a response is lost, check with `OperationGet`.",
         "- **The Agent's tools**: made from the same schema (`tsugumi.bfbs`) ([Agent service](Agent.md)).",
@@ -146,11 +146,11 @@ def render() -> str:
             "Both services include [service_common.fbs](../../protocol/service_common.fbs): Hello, Failure, Acknowledgement, ProviderSelection, Access, PermissionKind, Usage and TextResult have one definition. Secret ProviderInput belongs only to Host.", "",
             "Agent keeps conversations, turns, tools and conversation access prompts. Host keeps shared operations, including reference demos and version notes; model use does not decide the contract. External Agents read demos through ToolCall (demo_list/demo_read), not direct Host RPC.", ""]
     common = tables((ROOT / "protocol/service_common.fbs").read_text())
-    for service, identifier, principals in [("agent", "TSA1", "user and external"), ("host", "TSH1", "user only")]:
+    for service, identifier, principals in [("agent", "TSA0", "user and external"), ("host", "TSH0", "user only")]:
         schema = (ROOT / f"protocol/{service}.fbs").read_text()
         definitions = all_tables | common | tables(schema)
         out += [f"### {service.title()} service", "",
-                f"Separate listener: `{identifier}`, WebSocket subprotocol `tsugumi.{service}.v1`; authenticated principals: {principals}.", "",
+                f"Separate listener: `{identifier}`, WebSocket subprotocol `tsugumi.{service}.v0`; authenticated principals: {principals}.", "",
                 "| Request | Fields |", "| --- | --- |"]
         for name in union_members(schema, "RequestPayload"):
             fields = definitions[name]["fields"]

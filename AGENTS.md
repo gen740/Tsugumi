@@ -44,4 +44,4 @@ Instructions for Claude Code, Codex and others (`CLAUDE.md` is a link to this fi
 - **Commands:** repository commands are flake apps: `nix run .#guest-image` (the guest image from its CI artifact), `nix run .#dev` (build Tsugumi Dev; agents pass `--no-open` and launch through `run-ui.sh`), `nix run .#release`, `.#dev-doc` / `.#build-doc` / `.#test-doc`.
 - **Branches:** commit straight onto `dev` (rebase onto `origin/dev`, push as a fast-forward). `dev` goes to `main` through one pull request.
 - **Checks:** run [tests/check-fast.sh](tests/check-fast.sh) before every push (`--no-nix` for the static tests only). [tests/ci-local.sh](tests/ci-local.sh) runs CI's jobs locally; suites are in [tests/README.md](tests/README.md).
-- **Compatibility:** until v1.0.0 (`VERSION`), documents, settings, the RPC protocol and storage formats change freely, without migration code; when something changes, delete the old one.
+- **Compatibility:** until v1.0.0 (`VERSION`), documents, settings, the RPC protocol and storage formats change freely, without migration code; when something changes, delete the old one. Follow the [contract numbering rule](docs/design/README.md).

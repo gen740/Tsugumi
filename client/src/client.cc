@@ -297,9 +297,9 @@ auto TransportConfiguration(const Options& options) -> TransportOptions {
   auto result = static_cast<const TransportOptions&>(options);
   if (result.subprotocol.empty())
     result.subprotocol =
-        options.protocol == Protocol::Agent  ? "tsugumi.agent.v1"
-        : options.protocol == Protocol::Host ? "tsugumi.host.v1"
-                                             : "tsugumi.rpc.v1";
+        options.protocol == Protocol::Agent  ? "tsugumi.agent.v0"
+        : options.protocol == Protocol::Host ? "tsugumi.host.v0"
+                                             : "tsugumi.rpc.v0";
   return result;
 }
 }  // namespace

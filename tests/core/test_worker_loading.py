@@ -123,7 +123,7 @@ def send_call(data, tmp_path, call_id=1, *, deadline=None, inputs=(), outputs=()
 
 
 def send_message(data, message):
-    frame = packed(message, identifier=b"TSW1")
+    frame = packed(message, identifier=b"TSW0")
     data.sendall(struct.pack("<I", len(frame)) + frame)
 
 

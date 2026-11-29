@@ -19,7 +19,7 @@ The Card ABI that connects the two is in [Card ABI](CardABI.md), and what a Card
 - A language SDK is a swappable part, chosen per Card. Users can write their own.
 - tsugumi-kit provides ten language SDKs. A Project declares and locks the kit source like any other Nix dependency. The Card selects its language entry point in `default.nix`.
 - The contract between the core and a language SDK is the common [Card ABI](CardABI.md).
-- The worker comes from the core, including the build of a worker for a foreign system or a remote host. Across versions, the promise is the Card ABI.
+- The worker comes from the core, including the build of a worker for a foreign system or a remote host. The worker and SDK must agree on the Card ABI (currently 0).
 - The Card's process gets no implicit `/bin/sh` and no implicit `PATH`. A Card declares the programs it runs to its language SDK's builder (for example `tools = [ pkgs.coreutils ];`), the builder installs them in the Card package's `bin` folder, and the worker sets `PATH` to that folder alone ([The sandbox contract](SandboxContract.md#the-worker-builds-what-the-card-sees)).
 
 ## The builder interface

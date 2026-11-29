@@ -329,7 +329,7 @@ Thread.detachNewThread {
       do {
         while let bytes = try VMHostIPC.read(fd) {
           var buffer = ByteBuffer(data: bytes)
-          let root: Tsugumi_VMHost_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSV1")
+          let root: Tsugumi_VMHost_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSV0")
           let message = Tsugumi_VMHost_MessageT(root)
           let finished = DispatchSemaphore(value: 0)
           Task {

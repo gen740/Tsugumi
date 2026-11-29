@@ -29,4 +29,4 @@ table Event { value:EventPayload; }
 union Payload { Request, Reply, Event }
 table Message { request_id:ulong; payload:Payload; }
 root_type Message;
-file_identifier "TSV1";
+file_identifier "TSV0";

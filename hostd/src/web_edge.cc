@@ -377,7 +377,7 @@ auto WebEdge::serve(int fd) -> void {
         r.headers["origin"] != "http://" + host ||
         Lower(r.headers["upgrade"]) != "websocket" ||
         r.headers["sec-websocket-protocol"] !=
-            (to_host ? "tsugumi.host.v1" : "tsugumi.agent.v1") ||
+            (to_host ? "tsugumi.host.v0" : "tsugumi.agent.v0") ||
         r.headers["sec-websocket-version"] != "13" || !key_ok) {
       Respond(fd, "403 Forbidden", "text/plain", "forbidden");
       return void(Release(fd));

@@ -62,7 +62,7 @@ class HostConnection:
         message.payloadType = Payload.Request
         message.payload = request
         builder = flatbuffers.Builder(128)
-        builder.Finish(message.Pack(builder), file_identifier=b"TSH1")
+        builder.Finish(message.Pack(builder), file_identifier=b"TSH0")
         data = bytes(builder.Output())
         self.socket.sendall(ws_frame(data) if self.stream is None else struct.pack("<I", len(data)) + data)
         response = self._receive()

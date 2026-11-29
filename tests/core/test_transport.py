@@ -27,8 +27,8 @@ from Tsugumi.RPC.ReplyPayload import ReplyPayload
 
 
 @pytest.mark.parametrize("origin,protocol,status_code", [
-    ("http://evil.example", "tsugumi.rpc.v1", 403),
-    (None, "tsugumi.rpc.v1", 403),
+    ("http://evil.example", "tsugumi.rpc.v0", 403),
+    (None, "tsugumi.rpc.v0", 403),
     ("http://rpc.test", None, 400),
     ("http://rpc.test", "something.else", 400),
 ], ids=["untrusted-origin", "missing-origin", "missing-subprotocol", "wrong-subprotocol"])
@@ -197,7 +197,7 @@ def test_unknown_request_union_closes_only_the_offending_connection(daemon):
     MessageBuilder.AddRequestId(builder, 9)
     MessageBuilder.AddPayloadType(builder, Payload.Request)
     MessageBuilder.AddPayload(builder, request)
-    builder.Finish(MessageBuilder.End(builder), file_identifier=b"TSG1")
+    builder.Finish(MessageBuilder.End(builder), file_identifier=b"TSG0")
     with unix_connection(daemon) as connection:
         connection.sendall(unix_frame(hello_frame(1, None)))
         assert reply_kind(unix_read(connection)) == Payload.Reply

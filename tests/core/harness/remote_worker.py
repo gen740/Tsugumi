@@ -113,7 +113,7 @@ def read_logs(buffer):
 
 
 def frame(message):
-    data = pack(message, b"TSR1")
+    data = pack(message, b"TSR0")
     return struct.pack("<I", len(data)) + data
 
 

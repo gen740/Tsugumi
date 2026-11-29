@@ -34,7 +34,7 @@ final class ServiceWireTests: XCTestCase {
       if host {
         func request(_ data: Data) throws -> Tsugumi_Host_RequestPayloadUnion {
           var buffer = ByteBuffer(data: data)
-          let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+          let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
           let native = Tsugumi_Host_MessageT(message)
           XCTAssertEqual(native.requestId, 7)
           return try XCTUnwrap((native.payload?.value as? Tsugumi_Host_RequestT)?.value)
@@ -57,7 +57,7 @@ final class ServiceWireTests: XCTestCase {
       } else {
         func request(_ data: Data) throws -> Tsugumi_Agent_RequestPayloadUnion {
           var buffer = ByteBuffer(data: data)
-          let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA1")
+          let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA0")
           let native = Tsugumi_Agent_MessageT(message)
           XCTAssertEqual(native.requestId, 7)
           return try XCTUnwrap((native.payload?.value as? Tsugumi_Agent_RequestT)?.value)
@@ -113,7 +113,7 @@ final class ServiceWireTests: XCTestCase {
     request.project = "/project"
     let bytes = ServiceWire.encodeHost(.attachfoldersrequest, request, id: 1)
     var buffer = ByteBuffer(data: bytes)
-    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let input = try XCTUnwrap((Tsugumi_Host_MessageT(message).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_AttachFoldersRequestT)
     XCTAssertEqual(input.project, "/project")
     XCTAssertTrue(input.folders.isEmpty)
@@ -150,7 +150,7 @@ final class ServiceWireTests: XCTestCase {
     let bytes = try ServiceWire.encode("ProviderSetRequest", fields: ["profile": "desktop", "id": "anthropic",
       "provider": input], id: 1, host: true)
     var buffer = ByteBuffer(data: bytes)
-    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let value = try XCTUnwrap((Tsugumi_Host_MessageT(message).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_ProviderSetRequestT)
     XCTAssertEqual(value.provider?.apiKey, "stored-key")
     XCTAssertFalse(value.remove)
@@ -164,7 +164,7 @@ final class ServiceWireTests: XCTestCase {
       "display": "hello instead", "selected_cards": [String](), "selected_displays": [String](),
     ], id: 1, host: false)
     var buffer = ByteBuffer(data: bytes)
-    let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA1")
+    let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA0")
     let request = message.payload(type: Tsugumi_Agent_Request.self)!.value(type: Tsugumi_Agent_ConversationSendRequest.self)!
     XCTAssertEqual(request.text, "Model instructions")
     XCTAssertEqual(request.display, "hello instead")
@@ -176,7 +176,7 @@ final class ServiceWireTests: XCTestCase {
     let high = UInt64.max - 1
     let bytes = try ServiceWire.encode("EventsRequest", fields: ["conversation_id": "日本語", "after_seq": high], id: high, host: false)
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA1")
+    let root: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA0")
     let message = Tsugumi_Agent_MessageT(root)
     XCTAssertEqual(message.requestId, high)
     let request = try XCTUnwrap(message.payload?.value as? Tsugumi_Agent_RequestT)
@@ -195,7 +195,7 @@ final class ServiceWireTests: XCTestCase {
     let bytes = try ServiceWire.encode("GuideAdvanceRequest", fields: ["session_id": "desktop", "language": "en",
       "event": ["kind": "message", "text": "Next", "expected_step": "report/start", "project": "/copy"]], id: 1, host: true)
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let request = try XCTUnwrap(Tsugumi_Host_MessageT(root).payload?.value as? Tsugumi_Host_RequestT)
     let guide = try XCTUnwrap(request.value?.value as? Tsugumi_Host_GuideAdvanceRequestT)
     XCTAssertEqual(guide.event.expectedStep, "report/start")
@@ -226,7 +226,7 @@ final class ServiceWireTests: XCTestCase {
       XCTAssertTrue(ServiceWire.hostMethod(method, fields))
       let bytes = try ServiceWire.encode(method, fields: fields, id: 2, host: true)
       var buffer = ByteBuffer(data: bytes)
-      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
       XCTAssertEqual(request.requestId, 2)
       if method == "ExecutionServicePutRequest" {
         let envelope = Tsugumi_Host_MessageT(request)
@@ -251,7 +251,7 @@ final class ServiceWireTests: XCTestCase {
       XCTAssertTrue(ServiceWire.hostMethod(method, fields))
       let bytes = try ServiceWire.encode(method, fields: fields, id: 2, host: true)
       var buffer = ByteBuffer(data: bytes)
-      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
       XCTAssertEqual(request.requestId, 2)
       XCTAssertThrowsError(try ServiceWire.encode(method, fields: fields, id: 2, host: false))
     }
@@ -306,7 +306,7 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertTrue(ServiceWire.hostMethod("EnvironmentRequest", fields))
     let bytes = try ServiceWire.encode("EnvironmentRequest", fields: fields, id: 4, host: true)
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let request = try XCTUnwrap((Tsugumi_Host_MessageT(root).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_EnvironmentRequestT)
     XCTAssertEqual(request.action, .start)
     XCTAssertEqual(request.origins.compactMap { $0 }, ["http://localhost:1234"])

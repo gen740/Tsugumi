@@ -146,19 +146,19 @@ struct Schema {
 };
 
 const std::array kSchemas{
-    Schema{"TSG1", tsugumi_rpc_bfbs, tsugumi_rpc_bfbs_size,
+    Schema{"TSG0", tsugumi_rpc_bfbs, tsugumi_rpc_bfbs_size,
            R::VerifyMessageBuffer},
-    Schema{"TSH1", tsugumi_host_bfbs, tsugumi_host_bfbs_size,
+    Schema{"TSH0", tsugumi_host_bfbs, tsugumi_host_bfbs_size,
            H::VerifyMessageBuffer},
-    Schema{"TSA1", tsugumi_agent_bfbs, tsugumi_agent_bfbs_size,
+    Schema{"TSA0", tsugumi_agent_bfbs, tsugumi_agent_bfbs_size,
            A::VerifyMessageBuffer},
-    Schema{"TSW1", tsugumi_worker_bfbs, tsugumi_worker_bfbs_size,
+    Schema{"TSW0", tsugumi_worker_bfbs, tsugumi_worker_bfbs_size,
            W::VerifyWorkerMessageBuffer},
-    Schema{"TSL1", tsugumi_local_worker_bfbs, tsugumi_local_worker_bfbs_size,
+    Schema{"TSL0", tsugumi_local_worker_bfbs, tsugumi_local_worker_bfbs_size,
            L::VerifyMessageBuffer},
-    Schema{"TSR1", tsugumi_remote_worker_bfbs, tsugumi_remote_worker_bfbs_size,
+    Schema{"TSR0", tsugumi_remote_worker_bfbs, tsugumi_remote_worker_bfbs_size,
            X::VerifyMessageBuffer},
-    Schema{"TSV1", tsugumi_vm_host_bfbs, tsugumi_vm_host_bfbs_size,
+    Schema{"TSV0", tsugumi_vm_host_bfbs, tsugumi_vm_host_bfbs_size,
            V::VerifyMessageBuffer},
 };
 

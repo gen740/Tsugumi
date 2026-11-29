@@ -18,7 +18,7 @@ const allocator = new RPCClient({ close() {}, async call(frame) {
   const result = new R.CardIdResultT(ids[requests.length - 1])
   const reply = new R.MessageT(message.requestId, R.Payload.Reply, new R.ReplyT(R.ReplyPayload.CardIdResult, result))
   const builder = new Builder(512)
-  builder.finish(reply.pack(builder), 'TSG1')
+  builder.finish(reply.pack(builder), 'TSG0')
   return builder.asUint8Array().slice()
 } })
 const session = hostEdits(new ProjectSession('/p', 'k', 'p'))

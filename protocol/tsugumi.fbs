@@ -1,7 +1,7 @@
-// Tsugumi external RPC. Generation 1.
+// Tsugumi external RPC. Generation 0.
 //
-// Root: Tsugumi.RPC.Message, file identifier "TSG1".
-// WebSocket subprotocol: "tsugumi.rpc.v1" (one binary message = one FlatBuffer).
+// Root: Tsugumi.RPC.Message, file identifier "TSG0".
+// WebSocket subprotocol: "tsugumi.rpc.v0" (one binary message = one FlatBuffer).
 // Unix stream socket: 4 byte little-endian body length + FlatBuffer.
 //
 // Field ids and union tags are explicit. Before v1.0.0, protocol changes
@@ -1524,4 +1524,4 @@ table Message {
 }
 
 root_type Message;
-file_identifier "TSG1";
+file_identifier "TSG0";

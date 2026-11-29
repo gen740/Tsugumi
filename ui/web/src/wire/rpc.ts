@@ -167,7 +167,7 @@ export class RPCClient {
     const id = this.nextId++
     const msg = new MessageT(id, Payload.Request, new RequestT(type, value))
     const b = new Builder(1024)
-    b.finish(msg.pack(b), 'TSG1')
+    b.finish(msg.pack(b), 'TSG0')
     const reply = await this.dispatch(b.asUint8Array().slice(), timeoutMs)
     if (reply.valueType === R.ReplyPayload.Failure) throw new RPCFailure(reply.value as D.FailureT)
     return reply.value as T

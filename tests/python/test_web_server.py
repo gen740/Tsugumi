@@ -93,7 +93,7 @@ def page_host(port, cookie):
     from harness.transport import ws_connect
 
     token = host_token(port, cookie)
-    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.host.v1",
+    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.host.v0",
                                     path="/rpc/host", headers=[("Cookie", cookie)])
     if status.split()[1] != "101":
         connection.close()
@@ -193,7 +193,7 @@ def test_host_rpc_requires_the_page_cookie_and_origin(web):
         (None, [("Cookie", cookie)]),
         ("http://another.example", [("Cookie", cookie)]),
     ]:
-        connection, status = ws_connect(port, origin, "tsugumi.host.v1", path="/rpc/host", headers=headers)
+        connection, status = ws_connect(port, origin, "tsugumi.host.v0", path="/rpc/host", headers=headers)
         with connection:
             assert status.split()[1] == "403"
     with closing(page_host(port, cookie)) as host:
@@ -208,7 +208,7 @@ def test_agent_rpc_reaches_the_authenticated_agent_listener(web, tmp_path):
     _, port, key = web
     cookie = page_cookie(port, key)
     token = host_token(port, cookie)
-    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.agent.v1",
+    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.agent.v0",
                                     path="/rpc/agent", headers=[("Cookie", cookie)])
     with connection:
         assert status.split()[1] == "101"

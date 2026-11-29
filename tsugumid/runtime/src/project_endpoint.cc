@@ -7,7 +7,7 @@ namespace tsugumi {
 auto ProjectEndpoint(ServerOptions& options) -> void {
   namespace R = Tsugumi::RPC;
   options.limits.max_frame_bytes = workerd::kMaxWorkerFrameBytes;
-  options.subprotocol = "tsugumi.rpc.v1";
+  options.subprotocol = "tsugumi.rpc.v0";
   options.trace_endpoint = "project core";
   options.trace_codec = &trace::kFlatBufferCodec;
   options.codec.inspect = [](std::string_view bytes,

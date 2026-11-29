@@ -31,7 +31,7 @@ extension ChatResumeTests {
     try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
     let holder = try FixtureHostLock(state: state)
     defer { holder.release() }
-    try JSONSerialization.data(withJSONObject: ["protocol": 1, "pid": holder.pid,
+    try JSONSerialization.data(withJSONObject: ["protocol": 0, "pid": holder.pid,
       "unix_socket": socket, "host_socket": socket, "user_token": "fixture"])
       .write(to: state.appendingPathComponent("host.ready"))
     let host = Task {
@@ -54,7 +54,7 @@ extension ChatResumeTests {
             defer { Darwin.close(agent) }
             guard let agentBytes = try VMHostIPC.read(agent) else { throw POSIXError(.EPROTO) }
             var agentBuffer = ByteBuffer(data: agentBytes)
-            let agentRoot: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &agentBuffer, fileId: "TSA1")
+            let agentRoot: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &agentBuffer, fileId: "TSA0")
             let agentRequest = Tsugumi_Agent_MessageT(agentRoot)
             guard (agentRequest.payload?.value as? Tsugumi_Agent_RequestT)?.value?.type == .hellorequest else { throw POSIXError(.EPROTO) }
             let agentReply = Tsugumi_Agent_ReplyT(); agentReply.value = Tsugumi_Agent_ReplyPayloadUnion(hello, type: .helloresult)
@@ -73,7 +73,7 @@ extension ChatResumeTests {
             while attempts < 1 {
               guard let bytes = try VMHostIPC.read(peer) else { throw POSIXError(.EPROTO) }
               var buffer = ByteBuffer(data: bytes)
-              let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+              let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
               let message = Tsugumi_Host_MessageT(root)
               guard let request = message.payload?.value as? Tsugumi_Host_RequestT else { throw POSIXError(.EPROTO) }
               let reply = Tsugumi_Host_ReplyT()

@@ -111,7 +111,7 @@ final class GuestControl: @unchecked Sendable {
   static func read(_ fd: Int32) throws -> Tsugumi_VMGuest_MessageT? {
     guard let bytes = try VMHostIPC.read(fd, maxSize: maxFrameSize) else { return nil }
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_VMGuest_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TVG1")
+    let root: Tsugumi_VMGuest_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TVG0")
     return Tsugumi_VMGuest_MessageT(root)
   }
 

@@ -1,6 +1,6 @@
 // Human-only host operations, independent of project/conversation lifetimes.
 // Unix: little-endian uint32 length then one buffer. WebSocket: one binary
-// buffer, subprotocol tsugumi.host.v1. The external Agent token is rejected.
+// buffer, subprotocol tsugumi.host.v0. The external Agent token is rejected.
 include "service_common.fbs";
 include "tsugumi.fbs";
 namespace Tsugumi.Host;
@@ -681,4 +681,4 @@ table Reply { value:ReplyPayload; }
 union Payload { Request, Reply, Event }
 table Message { request_id:ulong; payload:Payload; }
 root_type Message;
-file_identifier "TSH1";
+file_identifier "TSH0";

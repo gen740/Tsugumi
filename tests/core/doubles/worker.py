@@ -77,14 +77,14 @@ class Channel:
         if not 0 < size <= MAX_FRAME:
             raise ValueError(f"invalid worker frame size: {size}")
         frame = self._read(size)
-        if frame is None or frame[4:8] != b"TSW1":
+        if frame is None or frame[4:8] != b"TSW0":
             raise ValueError("invalid worker message")
         return WorkerMessageT.InitFromObj(WorkerMessage.GetRootAs(frame))
 
     def send(self, call_id, kind, value):
         message = WorkerMessageT(callId=call_id, valueType=kind, value=value)
         builder = flatbuffers.Builder(1024)
-        builder.Finish(message.Pack(builder), file_identifier=b"TSW1")
+        builder.Finish(message.Pack(builder), file_identifier=b"TSW0")
         frame = bytes(builder.Output())
         with self.lock:
             self.socket.sendall(struct.pack("<I", len(frame)) + frame)
@@ -221,7 +221,7 @@ class Worker:
             elif operation == "exit":
                 os._exit(int(action.get("code", 17)))
             elif operation == "malformed":
-                self.data.socket.sendall(struct.pack("<I", 8) + b"not-tsw1")
+                self.data.socket.sendall(struct.pack("<I", 8) + b"not-tsw0")
                 return False
             elif operation == "tmp_file":
                 # A working file in the Card's TMPDIR; its path goes to `record`.

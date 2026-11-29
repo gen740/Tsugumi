@@ -12,6 +12,7 @@ The SDK interprets the payload bytes.
 int tsugumi_main(const tsugumi_call* call, tsugumi_bytes* result);
 ```
 
+The host sets `tsugumi_call.abi_version` to `TSUGUMI_ABI_VERSION` (0).
 The call supplies an array of `tsugumi_input` descriptors, an opaque host pointer
 and an effects table. Each descriptor names a connected port that arrived for the
 call and carries its schema ID and a span of payload bytes. The array, strings
