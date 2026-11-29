@@ -1,15 +1,15 @@
 #include "host/decisions.hh"
 
+#include <ranges>
+
 #include "agent/store.hh"
 #include "agent/wire.hh"
 #include "host/failure.hh"
 #include "host/wire_helpers.hh"
 #include "tsugumi/rpc/transport.hh"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/flat_file.hh"
-
-#include <ranges>
+#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/locked.hh"
 
 namespace tsugumi::host {
@@ -40,20 +40,27 @@ Decisions::Decisions(StateGate& gate, sql::Db& db, ProjectRegistry& registry,
       stopping(stopping),
       dependencies(std::move(dependencies)) {}
 
-auto Decisions::ReadApproval(std::string_view bytes) -> Tsugumi::HostState::OperationApprovalT {
+auto Decisions::ReadApproval(std::string_view bytes)
+    -> Tsugumi::HostState::OperationApprovalT {
   auto approval = flat::decode<Tsugumi::HostState::OperationApproval>(bytes);
-  if (!approval) throw Failure("internal_error", "Invalid stored operation approval");
+  if (!approval)
+    throw Failure("internal_error", "Invalid stored operation approval");
   return std::move(*approval);
 }
 
-auto Decisions::Preview(const Tsugumi::HostState::OperationApprovalT& approval) -> std::string {
-  return approval.tool + "\n" + json::Encode(json::Members{
-      {"project", json::Quote(approval.project)},
-      {"arguments_digest", json::Quote(approval.arguments_digest)},
-      {"permissions", json::Encode(approval.permissions | std::views::transform(json::Quote))}});
+auto Decisions::Preview(const Tsugumi::HostState::OperationApprovalT& approval)
+    -> std::string {
+  return approval.tool + "\n" +
+         json::Encode(json::Members{
+             {"project", json::Quote(approval.project)},
+             {"arguments_digest", json::Quote(approval.arguments_digest)},
+             {"permissions",
+              json::Encode(approval.permissions |
+                           std::views::transform(json::Quote))}});
 }
 
-auto Decisions::Summary(const Tsugumi::HostState::OperationApprovalT& approval) -> std::string {
+auto Decisions::Summary(const Tsugumi::HostState::OperationApprovalT& approval)
+    -> std::string {
   return approval.tool + " gives Cards: " +
          (approval.permissions | std::views::join_with(std::string_view(", ")) |
           std::ranges::to<std::string>());
@@ -75,7 +82,8 @@ auto Decisions::Find(const std::string& conversation, const std::string& call,
 auto Decisions::Request(const std::string& project,
                         const std::string& conversation,
                         const std::string& call, const std::string& digest,
-                        const Tsugumi::HostState::OperationApprovalT& approval) -> Decision {
+                        const Tsugumi::HostState::OperationApprovalT& approval)
+    -> Decision {
   if (auto old = Find(conversation, call, digest)) return *old;
   const auto id = crypto::uuid4();
   auto put = db.prepare(
@@ -86,7 +94,8 @@ auto Decisions::Request(const std::string& project,
       .bind(3, conversation)
       .bind(4, call)
       .bind(5, digest)
-      .bind_blob(6, flat::encode<Tsugumi::HostState::OperationApproval>(approval))
+      .bind_blob(6,
+                 flat::encode<Tsugumi::HostState::OperationApproval>(approval))
       .run();
   auto event = wire::Event("decision");
   event.id = id;
@@ -101,8 +110,7 @@ auto Decisions::Wait(std::unique_lock<std::recursive_mutex>& lock,
     -> void {
   changed.wait(lock, stop, [&] {
     if (stop.stop_requested() || stopping) throw Cancelled();
-    auto query =
-        db.prepare("SELECT state,approval FROM decisions WHERE id=?");
+    auto query = db.prepare("SELECT state,approval FROM decisions WHERE id=?");
     query.bind(1, id);
     if (!query.step()) throw Failure("not_found", "Decision not found");
     const auto state = query.text(0);
@@ -187,7 +195,8 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
           entry->project_path = root->string();
         entry->state = q.text(5);
         entry->call_id = q.text(6);
-        entry->asked = {std::string(kDecisionMark) + Preview(ReadApproval(q.blob(4)))};
+        entry->asked = {std::string(kDecisionMark) +
+                        Preview(ReadApproval(q.blob(4)))};
         auto bytes = EntryBytes(measure, *entry);
         if (bytes > kPageBytes) {
           entry->state = "unavailable";

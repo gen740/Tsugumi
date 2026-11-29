@@ -6,10 +6,13 @@
 #include <set>
 #include <string>
 
+#include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent {
 
+auto ReadHelperTask(const json::Members& args) -> Tsugumi::Agent::HelperTaskT;
+auto HelperTaskText(const Tsugumi::Agent::HelperTaskT& task) -> std::string;
 // An exact set of permanent Card paths. A container never grants its children.
 // Cards wired upstream of any assigned Card are readable too (never writable
 // or runnable), so a helper can follow what goes into its Cards.
@@ -20,8 +23,8 @@ class HelperScope {
   // Missing files return an empty string; transport/revision errors throw.
   using Reader = std::function<std::string(const std::string&)>;
   // direct: the person started this helper with a scoped Skill.
-  explicit HelperScope(const json::Members& task, bool direct = false,
-                       std::string scratch_identity = {});
+  explicit HelperScope(const Tsugumi::Agent::HelperTaskT& task,
+                       bool direct = false, std::string scratch_identity = {});
   auto direct() const -> bool { return direct_; }
   // This scope with reads widened by the Cards wired upstream of the assigned
   // Cards at the reader's revision. Methods taking a Reader apply it already.
@@ -29,7 +32,8 @@ class HelperScope {
   auto Require(const std::string& card, bool writing) const -> void;
   auto RequireRun(const std::string& card) const -> void;
   auto Ran(const std::string& run_id, const std::string& card) -> void;
-  static auto Validate(const json::Members& task, bool allow_unscoped) -> void;
+  static auto Validate(const Tsugumi::Agent::HelperTaskT& task,
+                       bool allow_unscoped) -> void;
   auto Check(const std::string& tool, const json::Members& args,
              const Reader& read) const -> void;
   // Check an executor's full current-state plan without rewriting its bytes.
@@ -60,7 +64,7 @@ class HelperScope {
   auto scoped() const -> bool { return scoped_; }
   auto depth() const -> uint64_t { return depth_; }
   auto count() const -> uint64_t { return count_; }
-  auto CheckChild(const json::Members& task) const -> void;
+  auto CheckChild(const Tsugumi::Agent::HelperTaskT& task) const -> void;
   std::string identity;
   auto scratch_identity() const -> const std::string& {
     return scratch_identity_;

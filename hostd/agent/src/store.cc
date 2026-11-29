@@ -9,8 +9,8 @@
 #include "agent/context.hh"
 #include "agent/presentation.hh"
 #include "agent/wire.hh"
-#include "host/failure.hh"
 #include "host/decisions.hh"
+#include "host/failure.hh"
 #include "host/identifiers.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -76,7 +76,7 @@ auto CreateConversationTables(sql::Db& db) -> void {
       "CREATE TABLE IF NOT EXISTS helpers(conversation TEXT NOT NULL, "
       "parent_call TEXT NOT NULL, task INTEGER NOT NULL, digest TEXT NOT "
       "NULL, messages TEXT NOT NULL, result TEXT NOT NULL, state TEXT "
-      "NOT NULL, spec TEXT NOT NULL, anchor INTEGER NOT NULL, archive TEXT "
+      "NOT NULL, spec BLOB NOT NULL, anchor INTEGER NOT NULL, archive TEXT "
       "NOT NULL, PRIMARY KEY(conversation,parent_call,task))");
 }
 
@@ -405,7 +405,9 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->result_json = helper.text(3);
     if (row->result_json == "null") row->result_json.clear();
     row->state = helper.text(4);
-    row->spec_json = helper.text(5);
+    auto spec = flat::decode<A::HelperTask>(helper.blob(5));
+    if (!spec) throw Failure("internal_error", "Invalid stored helper task");
+    row->spec = std::make_unique<A::HelperTaskT>(std::move(*spec));
     row->anchor = helper.u64(6);
     out.helpers.push_back(std::move(row));
   }

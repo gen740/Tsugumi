@@ -15,6 +15,7 @@
 
 #include "agent/provider.hh"
 #include "host/state_gate.hh"
+#include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::host {
 class Settings;
@@ -43,7 +44,7 @@ struct Helpers {
   // direct: the person started this helper with a scoped Skill.
   auto RunHelper(const std::string& conversation,
                  const std::string& parent_call, size_t index,
-                 const std::string& task, std::stop_token stop,
+                 const Tsugumi::Agent::HelperTaskT& task, std::stop_token stop,
                  bool direct = false) -> std::string;
 
   std::recursive_mutex& mutex;

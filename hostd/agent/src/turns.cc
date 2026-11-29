@@ -15,6 +15,7 @@
 #include "host/wire_helpers.hh"
 #include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
@@ -305,7 +306,8 @@ auto Turns::AutomaticSkills(const std::string& id, std::stop_token stop,
 }
 
 auto Turns::ScopedSkillTask(const A::ConversationSendRequest* p,
-                            const Conversation& c) -> std::string {
+                            const Conversation& c)
+    -> std::optional<A::HelperTaskT> {
   if ((!p->skill_names() || p->skill_names()->size() == 0) &&
       Text(p->scoped_skill()).empty())
     return {};
@@ -315,9 +317,8 @@ auto Turns::ScopedSkillTask(const A::ConversationSendRequest* p,
     for (const auto* name : *p->skill_names()) names.push_back(name->str());
   if (p->selected_cards())
     for (const auto* card : *p->selected_cards()) cards.push_back(card->str());
-  const auto selected = host::SelectScopedSkill(
-      skills, names, Text(p->scoped_skill()), cards, p->text()->str());
-  return selected ? json::Encode(*selected) : std::string{};
+  return host::SelectScopedSkill(skills, names, Text(p->scoped_skill()), cards,
+                                 p->text()->str());
 }
 
 auto Turns::PrepareSend(const A::ConversationSendRequest* p,
@@ -446,7 +447,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
       }
     }
   }
-  std::string task;
+  std::optional<A::HelperTaskT> task;
   if (!pending_frame.empty()) {
     if (!turn.empty()) pending_frame = ScrubSend(pending_frame);
     flatbuffers::Verifier verifier(
@@ -468,8 +469,9 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
           "The pending Skill is unavailable. Cancel and resend the message: " +
               std::string(error.what()));
     }
-    const auto current =
-        task.empty() ? std::nullopt : std::optional{crypto::sha256_hex(task)};
+    const auto current = task ? std::optional{crypto::sha256_hex(
+                                    flat::encode<A::HelperTask>(*task))}
+                              : std::nullopt;
     if (turn.empty() && approval_digest != current)
       throw Failure("conflict",
                     "The pending Skill changed. Cancel and resend the message");
@@ -542,7 +544,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                 if (approval_digest) {
                   RecordOperation(id, "model");
                   const auto result = json::Object(
-                      dependencies.run_helper(id, turn, 0, task, stop, true));
+                      dependencies.run_helper(id, turn, 0, *task, stop, true));
                   if (stop.stop_requested()) throw Cancelled();
                   if (const auto error = json::Text(result, "error");
                       !error.empty())

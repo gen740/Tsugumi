@@ -84,7 +84,20 @@ table Request { value:RequestPayload; }
 // kind "run_ended", run_id and state).
 table ModelMessage { role:string; content_json:string; display:string; context_summary:bool; provider_content_json:string; provider_api:string; note:string; }
 table ToolRecord { id:string; name:string; arguments_json:string; state:string; result_json:string; is_error:bool; }
-table Helper { call_id:string; task:uint; spec_json:string; anchor:uint; messages:[ModelMessage]; result_json:string; state:string; }
+// A missing card list is unrestricted. A present, empty list grants no Cards.
+table HelperCards { cards:[string]; }
+table HelperTask {
+  name:string;
+  instruction:string;
+  skill_path:string;
+  read_cards:HelperCards;
+  write_cards:HelperCards;
+  run_cards:HelperCards;
+  depth:ulong = null;
+  count:ulong = null;
+}
+
+table Helper { call_id:string; task:uint; spec:HelperTask (required); anchor:uint; messages:[ModelMessage]; result_json:string; state:string; }
 // Host-built presentation shared by live observation and restored history.
 // A row is text (role), step, tool, helper or note (summary_ja/summary_en).
 // Children preserve causal order.

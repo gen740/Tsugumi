@@ -4,6 +4,10 @@
 
 namespace tsugumi::agent {
 namespace {
+auto Scope(const json::Members& args, bool direct = false,
+           std::string identity = {}) -> HelperScope {
+  return HelperScope(ReadHelperTask(args), direct, std::move(identity));
+}
 const HelperScope::Reader kRead = [](const std::string& path) -> std::string {
   if (path == "tsugumi.json")
     return R"({"canvas":{"cards":[{"id":"outer"}],"connections":[]}})";
@@ -12,7 +16,7 @@ const HelperScope::Reader kRead = [](const std::string& path) -> std::string {
   return "";
 };
 TEST(HelperScope, FailureKeepsInScopeDiagnosticAndTypedFields) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["knn","compare"],"write_cards":["knn"],"run_cards":[]})"));
   const auto read = [](const std::string& path) -> std::string {
     if (path == "tsugumi.json")
@@ -44,7 +48,7 @@ TEST(HelperScope, FailureKeepsInScopeDiagnosticAndTypedFields) {
   }
 }
 TEST(HelperScope, FailureRedactsUnreadableCardsAndFilesOnly) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["mine"],"write_cards":["mine","secret"],"run_cards":[]})"));
   const auto read = [](const std::string& path) -> std::string {
     if (path == "tsugumi.json")
@@ -76,7 +80,7 @@ TEST(HelperScope, FailureRedactsUnreadableCardsAndFilesOnly) {
   }
 }
 TEST(HelperScope, FailureKeepsNestedCardAndFileNamesWithinReadScope) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["outer/child"],"write_cards":["outer/child"],"run_cards":[]})"));
   const auto read = [](const std::string& path) -> std::string {
     if (path == "tsugumi.json")
@@ -101,7 +105,7 @@ TEST(HelperScope, FailureKeepsNestedCardAndFileNamesWithinReadScope) {
   EXPECT_EQ(json::Text(value, "diagnostic"), diagnostic);
 }
 TEST(HelperScope, ReadsAndWritesAreSeparateExactSetsWithNestedIdentifiers) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["reader","outer/child"],"write_cards":["writer"],"run_cards":[]})"));
   EXPECT_NO_THROW(scope.Check(
       "project_file_read",
@@ -155,7 +159,7 @@ TEST(HelperScope,
   const auto reader = [&](const std::string& path) {
     return path == "tsugumi.json" ? before : "";
   };
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["writer"],"write_cards":["writer"],"run_cards":[]})"));
   auto plan = json::Members{
       {"changes",
@@ -213,11 +217,11 @@ TEST(HelperScope, WireEndEditsDoNotDependOnCardOrConnectionOrder) {
         for (const auto read_own : {false, true}) {
           std::vector<std::string> reads{json::Quote(prefix + "share")};
           if (read_own) reads.push_back(json::Quote(prefix + ids[writable]));
-          HelperScope scope(
-              {{"read_cards", json::Encode(reads)},
-               {"write_cards", json::Encode(std::vector<std::string>{
-                                   json::Quote(prefix + ids[writable])})},
-               {"run_cards", "[]"}});
+          auto scope =
+              Scope({{"read_cards", json::Encode(reads)},
+                     {"write_cards", json::Encode(std::vector<std::string>{
+                                         json::Quote(prefix + ids[writable])})},
+                     {"run_cards", "[]"}});
           const auto value =
               nested ? json::Members{{"path", json::Quote(document)},
                                      {"bytes", json::Quote(after)}}
@@ -240,7 +244,7 @@ TEST(HelperScope, FullGraphDenialNamesTheUnassignedField) {
   const std::string before =
       R"({"name":"original","canvas":{"cards":[{"id":"writer"},{"id":"secret"}],"connections":[]}})";
   const auto read = [&](const std::string&) { return before; };
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["writer"],"write_cards":["writer"],"run_cards":[]})"));
   for (
       const auto& after :
@@ -268,7 +272,7 @@ TEST(HelperScope, ChangedWiresRequireAssignedEndsAndOneWritableEnd) {
   const std::string before =
       R"({"canvas":{"cards":[{"id":"writer"},{"id":"share"},{"id":"reader"},{"id":"secret"}],"connections":[{"from":{"card":"reader","port":"out"},"to":{"card":"share","port":"in"}}]}})";
   const auto read = [&](const std::string&) { return before; };
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["writer","share","reader"],"write_cards":["writer"],"run_cards":[]})"));
   const auto check = [&](const std::string& after) {
     scope.CheckCurrentSave(json::Object("{\"changes\":[{\"value_type\":"
@@ -304,7 +308,7 @@ TEST(HelperScope, NestedDefinitionsBelongToTheirOwnContainer) {
       return R"({"type":"subgraph","symbol":"link"})";
     return "";
   };
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["outer/child"],"write_cards":[],"run_cards":[]})"));
   EXPECT_NO_THROW(scope.Check(
       "project_file_read",
@@ -321,7 +325,7 @@ TEST(HelperScope, NestedDefinitionsBelongToTheirOwnContainer) {
 }
 TEST(HelperScope,
      ContainerChangesAndFailedOwnershipChecksCannotCrossTheBoundary) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["outer"],"write_cards":["outer"],"run_cards":[]})"));
   const auto definition = json::Object(
       R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"outer"}}]})");
@@ -340,7 +344,7 @@ TEST(HelperScope,
 TEST(HelperScope, NewCardsAreOwnedByTheirCreatorOnly) {
   const auto task =
       json::Object(R"({"read_cards":[],"write_cards":[],"run_cards":[]})");
-  HelperScope owner(task), sibling(task);
+  auto owner = Scope(task), sibling = Scope(task);
   owner.Created("new_card", "", kRead);
   const auto args = json::Object(R"({"path":"definitions/new_card/src/a.py"})");
   EXPECT_NO_THROW(owner.Check("project_file_read", args, kRead));
@@ -353,7 +357,7 @@ TEST(HelperScope, NewCardsAreOwnedByTheirCreatorOnly) {
       kRead));
 }
 TEST(HelperScope, ExecutionPlanRequiresRunForEveryCard) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["start","downstream"],"write_cards":["start"],"run_cards":[]})"));
   const auto plan =
       R"({"reply":"RunPlanResult","value":{"targets":[{"segments":["start"]},{"segments":["downstream"]}],"starts":[{"segments":["start"]}],"build_candidates":[]}})";
@@ -366,7 +370,7 @@ TEST(HelperScope, ExecutionPlanRequiresRunForEveryCard) {
       std::runtime_error);
 }
 TEST(HelperScope, InspectionDoesNotLeakOtherCardsOrProjectWideState) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["visible"],"write_cards":[],"run_cards":[]})"));
   const auto project = json::Encode(json::Members{
       {"name", json::Quote("Project")},
@@ -391,26 +395,27 @@ TEST(HelperScope, InspectionDoesNotLeakOtherCardsOrProjectWideState) {
 }
 TEST(HelperScope,
      UnscopedWorkRequiresTheUsersSettingAndCompleteSetsAreValidated) {
-  EXPECT_THROW(HelperScope::Validate({}, false), std::runtime_error);
-  EXPECT_NO_THROW(HelperScope::Validate({}, true));
-  EXPECT_THROW(
-      HelperScope::Validate(json::Object(R"({"read_cards":[]})"), true),
-      std::runtime_error);
+  EXPECT_THROW(HelperScope::Validate(ReadHelperTask({}), false),
+               std::runtime_error);
+  EXPECT_NO_THROW(HelperScope::Validate(ReadHelperTask({}), true));
+  EXPECT_THROW(HelperScope::Validate(
+                   ReadHelperTask(json::Object(R"({"read_cards":[]})")), true),
+               std::runtime_error);
   EXPECT_THROW(
       HelperScope::Validate(
-          json::Object(
-              R"({"read_cards":["../other"],"write_cards":[],"run_cards":[]})"),
+          ReadHelperTask(json::Object(
+              R"({"read_cards":["../other"],"write_cards":[],"run_cards":[]})")),
           false),
       std::runtime_error);
   EXPECT_NO_THROW(HelperScope::Validate(
-      json::Object(
-          R"({"read_cards":["card_v2"],"write_cards":[],"run_cards":[]})"),
+      ReadHelperTask(json::Object(
+          R"({"read_cards":["card_v2"],"write_cards":[],"run_cards":[]})")),
       false));
 }
 TEST(HelperScope, RunOwnershipComesFromReceiptsEvenAfterTranscriptCompaction) {
   const auto task = json::Object(
       R"({"read_cards":["a"],"write_cards":[],"run_cards":["a"]})");
-  HelperScope restored(task), sibling(task);
+  auto restored = Scope(task), sibling = Scope(task);
   restored.Restore(
       R"({"reply":"RunAccepted","value":{"run":{"run_id":"owned"}},"helper_run_card":{"segments":["a"]}})",
       kRead);
@@ -426,9 +431,9 @@ TEST(HelperScope, RunOwnershipComesFromReceiptsEvenAfterTranscriptCompaction) {
       restored.Check("run_status", {{"run_id", json::Quote("live")}}, kRead));
 }
 TEST(HelperScope, WriteDoesNotGrantRunAndReadRunDoesNotGrantWrite) {
-  HelperScope writer(json::Object(
+  auto writer = Scope(json::Object(
       R"({"read_cards":["a"],"write_cards":["a"],"run_cards":[]})"));
-  HelperScope runner(json::Object(
+  auto runner = Scope(json::Object(
       R"({"read_cards":["a"],"write_cards":[],"run_cards":["a"]})"));
   const auto card = json::Object(R"({"card":{"segments":["a"]},"build":true})");
   for (const auto* tool : {"run", "evaluate_nix"}) {
@@ -469,9 +474,11 @@ TEST(HelperScope, WriteDoesNotGrantRunAndReadRunDoesNotGrantWrite) {
   runner.Created("new", "", kRead);
   EXPECT_NO_THROW(runner.Check(
       "run", json::Object(R"({"card":{"segments":["new"]}})"), kRead));
-  EXPECT_THROW(HelperScope::Validate(
-                   json::Object(R"({"read_cards":[],"write_cards":[]})"), true),
-               std::runtime_error);
+  EXPECT_THROW(
+      HelperScope::Validate(
+          ReadHelperTask(json::Object(R"({"read_cards":[],"write_cards":[]})")),
+          true),
+      std::runtime_error);
 }
 TEST(HelperScope, UpstreamCardsAreReadableButNeverWritableOrRunnable) {
   // start -> events -> regions -> spectra -> fit; box/deep feeds spectra
@@ -496,7 +503,7 @@ TEST(HelperScope, UpstreamCardsAreReadableButNeverWritableOrRunnable) {
       return R"({"boundary":{"inputs":[{"name":"x","card":"inner","port":"in"}],"outputs":[]},"canvas":{"cards":[{"id":"inner"}],"connections":[]}})";
     return "";
   };
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["spectra"],"write_cards":["spectra","outer/inner"],"run_cards":[]})"));
   const auto card = [](const std::string& path) {
     std::vector<std::string> segments;
@@ -555,7 +562,7 @@ TEST(HelperScope, UpstreamCardsAreReadableButNeverWritableOrRunnable) {
   EXPECT_FALSE(inspected.contains("unrelated"));
 }
 TEST(HelperScope, FileDenialsNameThePathAndTheUsableFolders) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["spectra"],"write_cards":["spectra"],"run_cards":[]})"));
   const auto denial = [&](const std::string& tool, const std::string& path) {
     try {
@@ -584,7 +591,7 @@ TEST(HelperScope, FileDenialsNameThePathAndTheUsableFolders) {
 namespace tsugumi::agent {
 namespace {
 TEST(HelperGraphScope, AddsOnlyOwnedCardsAndKeepsTheHiddenGraph) {
-  HelperScope scope(
+  auto scope = Scope(
       json::Object(R"({"read_cards":["up"],"write_cards":[],"run_cards":[]})"));
   const HelperScope::Reader read = [](const std::string& path) -> std::string {
     if (path == "tsugumi.json")
@@ -629,7 +636,7 @@ TEST(HelperGraphScope, AddsOnlyOwnedCardsAndKeepsTheHiddenGraph) {
                std::runtime_error);
 }
 TEST(HelperGraphScope, ReadOnlyWiresAndSiblingReservationsAreRefused) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["a","b"],"write_cards":[],"run_cards":[]})"));
   const HelperScope::Reader read = [](const std::string& path) -> std::string {
     return path == "tsugumi.json"
@@ -656,7 +663,7 @@ TEST(HelperGraphScope, NestedGraphAndBoundaryRebindingKeepOtherEndpoints) {
       return R"({"boundary":{"inputs":[{"name":"visible","card":"draft","port":"in"},{"name":"hidden","card":"secret","port":"in"}],"outputs":[]},"canvas":{"cards":[{"id":"draft"},{"id":"secret"}],"connections":[]}})";
     return "";
   };
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["outer/draft"],"write_cards":["outer/draft"],"run_cards":[]})"));
   scope.Created("mine", "externals/outer/", read);
   EXPECT_NO_THROW(scope.Check(
@@ -696,7 +703,7 @@ TEST(HelperGraphScope, NestedGraphAndBoundaryRebindingKeepOtherEndpoints) {
 namespace tsugumi::agent {
 namespace {
 TEST(HelperGraphScope, SaveReceiptFiltersOtherHelpersCards) {
-  HelperScope scope(json::Object(
+  auto scope = Scope(json::Object(
       R"({"read_cards":["mine"],"write_cards":["mine"],"run_cards":[]})"));
   const auto result =
       R"({"reply":"SaveResult","value":{"rev":"2","delta":{"project_json":"{\"canvas\":{\"cards\":[{\"id\":\"mine\"},{\"id\":\"SECRET\"}],\"connections\":[]}}","layout":"SECRET","definitions_upsert":[],"sources_upsert":[],"resolution":[{"card":{"segments":["mine"]},"diagnostics":[]},{"card":{"segments":["SECRET"]}}],"diagnostics":[{"message":"SECRET"}]}}})";
@@ -709,22 +716,23 @@ TEST(HelperCapability, NarrowedChildrenCannotRegainAnAncestorsSets) {
       R"({"depth":3,"count":4,"read_cards":["a","b"],"write_cards":["a","b"],"run_cards":["a","b"]})");
   auto task = json::Object(
       R"({"depth":2,"count":3,"read_cards":["a"],"write_cards":["a"],"run_cards":["a"]})");
-  HelperScope outer(ancestor, false, "outer-scratch");
-  EXPECT_NO_THROW(outer.CheckChild(task));
-  HelperScope parent(task, false, "parent-scratch");
+  auto outer = Scope(ancestor, false, "outer-scratch");
+  EXPECT_NO_THROW(outer.CheckChild(ReadHelperTask(task)));
+  auto parent = Scope(task, false, "parent-scratch");
   EXPECT_EQ(parent.scratch_identity(), "parent-scratch");
   EXPECT_EQ(parent.depth(), 2u);
   EXPECT_EQ(parent.count(), 3u);
   task["depth"] = "1";
-  EXPECT_NO_THROW(parent.CheckChild(task));
-  HelperScope child(task, false, "child-scratch");
+  EXPECT_NO_THROW(parent.CheckChild(ReadHelperTask(task)));
+  auto child = Scope(task, false, "child-scratch");
   task["depth"] = "0";
-  EXPECT_NO_THROW(child.CheckChild(task));
+  EXPECT_NO_THROW(child.CheckChild(ReadHelperTask(task)));
   for (const auto* field : {"read_cards", "write_cards", "run_cards"}) {
     auto widened = task;
     widened[field] = R"(["b"])";
-    EXPECT_THROW(parent.CheckChild(widened), std::runtime_error);
-    EXPECT_THROW(child.CheckChild(widened), std::runtime_error);
+    EXPECT_THROW(parent.CheckChild(ReadHelperTask(widened)),
+                 std::runtime_error);
+    EXPECT_THROW(child.CheckChild(ReadHelperTask(widened)), std::runtime_error);
   }
   EXPECT_THROW(child.CheckChild({}), std::runtime_error);
 }
@@ -732,27 +740,28 @@ TEST(HelperCapability, NarrowedChildrenCannotRegainAnAncestorsSets) {
 TEST(HelperCapability, DefaultsCannotSpawnAndChildrenCannotWidenDepthOrSets) {
   auto task = json::Object(
       R"({"read_cards":["a"],"write_cards":["b"],"run_cards":["c"]})");
-  HelperScope defaults(task);
+  auto defaults = Scope(task);
   EXPECT_EQ(defaults.depth(), 0u);
   EXPECT_EQ(defaults.count(), 0u);
-  EXPECT_THROW(defaults.CheckChild(task), std::runtime_error);
+  EXPECT_THROW(defaults.CheckChild(ReadHelperTask(task)), std::runtime_error);
   task["depth"] = "2";
   task["count"] = "3";
-  HelperScope parent(task);
+  auto parent = Scope(task);
   EXPECT_EQ(parent.count(), 3u);
-  EXPECT_THROW(parent.CheckChild(task), std::runtime_error);
+  EXPECT_THROW(parent.CheckChild(ReadHelperTask(task)), std::runtime_error);
   task["depth"] = "1";
-  EXPECT_NO_THROW(parent.CheckChild(task));
+  EXPECT_NO_THROW(parent.CheckChild(ReadHelperTask(task)));
   for (const auto* access : {"read_cards", "write_cards", "run_cards"}) {
     auto child = task;
     child[access] = R"(["outside"])";
-    EXPECT_THROW(parent.CheckChild(child), std::runtime_error);
+    EXPECT_THROW(parent.CheckChild(ReadHelperTask(child)), std::runtime_error);
   }
   auto unscoped = json::Object(R"({"depth":0,"count":0})");
-  EXPECT_THROW(parent.CheckChild(unscoped), std::runtime_error);
+  EXPECT_THROW(parent.CheckChild(ReadHelperTask(unscoped)), std::runtime_error);
   for (const auto* invalid : {"-1", "1.5", "true", "\"1\""}) {
     task["depth"] = invalid;
-    EXPECT_THROW(HelperScope::Validate(task, false), std::runtime_error);
+    EXPECT_THROW(HelperScope::Validate(ReadHelperTask(task), false),
+                 std::runtime_error);
   }
 }
 }  // namespace

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <functional>
+#include <ranges>
 #include <stdexcept>
 #include <vector>
 
@@ -86,53 +87,90 @@ auto ValidCard(const std::string& card) -> bool {
     begin = end + 1;
   } while (true);
 }
-auto Set(const json::Members& task, const std::string& field)
+using Task = Tsugumi::Agent::HelperTaskT;
+using Cards = Tsugumi::Agent::HelperCardsT;
+
+auto Set(const std::unique_ptr<Cards>& cards, const std::string& field)
     -> std::set<std::string> {
-  std::set<std::string> result;
-  for (const auto& raw : json::Array(json::Get(task, field, "[]"))) {
-    const auto card = json::String(raw);
+  if (!cards) return {};
+  for (const auto& card : cards->cards)
     if (!ValidCard(card))
       throw std::runtime_error("Invalid helper Card path in " + field);
-    result.insert(card);
-  }
-  return result;
+  return {cards->cards.begin(), cards->cards.end()};
 }
 }  // namespace
 
-HelperScope::HelperScope(const json::Members& task, bool direct,
+auto ReadHelperTask(const json::Members& args) -> Task {
+  Task task;
+  task.name = json::Text(args, "name");
+  task.instruction = json::Text(args, "instruction");
+  task.skill_path = json::Text(args, "skill_path");
+  auto cards = [&](const char* key) -> std::unique_ptr<Cards> {
+    if (!args.contains(key)) return nullptr;
+    auto result = std::make_unique<Cards>();
+    for (const auto& raw : json::Array(args.at(key)))
+      result->cards.push_back(json::String(raw));
+    return result;
+  };
+  auto capability = [&](const char* key) -> std::optional<uint64_t> {
+    if (!args.contains(key)) return std::nullopt;
+    const auto& raw = args.at(key);
+    const auto value = json::UInt(raw);
+    if (std::to_string(value) != raw)
+      throw std::runtime_error(
+          "Helper capability must be a nonnegative integer");
+    return value;
+  };
+  task.read_cards = cards("read_cards");
+  task.write_cards = cards("write_cards");
+  task.run_cards = cards("run_cards");
+  task.depth = capability("depth");
+  task.count = capability("count");
+  return task;
+}
+
+auto HelperTaskText(const Task& task) -> std::string {
+  json::Members fields{{"name", json::Quote(task.name)},
+                       {"instruction", json::Quote(task.instruction)}};
+  if (!task.skill_path.empty())
+    fields["skill_path"] = json::Quote(task.skill_path);
+  if (task.depth) fields["depth"] = std::to_string(*task.depth);
+  if (task.count) fields["count"] = std::to_string(*task.count);
+  const auto add = [&](const char* key, const std::unique_ptr<Cards>& cards) {
+    if (cards)
+      fields[key] =
+          json::Encode(cards->cards | std::views::transform(json::Quote));
+  };
+  add("read_cards", task.read_cards);
+  add("write_cards", task.write_cards);
+  add("run_cards", task.run_cards);
+  return json::Encode(fields);
+}
+
+HelperScope::HelperScope(const Task& task, bool direct,
                          std::string scratch_identity)
-    : depth_(json::UInt(json::Get(task, "depth", "0"))),
-      count_(json::UInt(json::Get(task, "count", "0"))),
-      scoped_(task.contains("read_cards") && task.contains("write_cards") &&
-              task.contains("run_cards")),
-      reads_(Set(task, "read_cards")),
-      writes_(Set(task, "write_cards")),
-      runs_(Set(task, "run_cards")),
+    : depth_(task.depth.value_or(0)),
+      count_(task.count.value_or(0)),
+      scoped_(task.read_cards && task.write_cards && task.run_cards),
+      reads_(Set(task.read_cards, "read_cards")),
+      writes_(Set(task.write_cards, "write_cards")),
+      runs_(Set(task.run_cards, "run_cards")),
       direct_(direct),
       scratch_identity_(std::move(scratch_identity)) {}
 
-auto HelperScope::Validate(const json::Members& task, bool allow_unscoped)
-    -> void {
-  if ((task.contains("read_cards") || task.contains("write_cards") ||
-       task.contains("run_cards")) &&
-      !(task.contains("read_cards") && task.contains("write_cards") &&
-        task.contains("run_cards")))
+auto HelperScope::Validate(const Task& task, bool allow_unscoped) -> void {
+  const HelperScope scope(task);
+  if ((task.read_cards || task.write_cards || task.run_cards) &&
+      !scope.scoped())
     throw std::runtime_error(
-        "Supply read_cards, write_cards and run_cards "
-        "(empty arrays are allowed)");
-  if (!task.contains("read_cards") && !allow_unscoped)
+        "Supply read_cards, write_cards and run_cards (empty arrays are "
+        "allowed)");
+  if (!scope.scoped() && !allow_unscoped)
     throw std::runtime_error(
-        "Unscoped helpers are disabled; supply "
-        "read_cards, write_cards and run_cards");
-  for (const auto* key : {"depth", "count"}) {
-    const auto value = json::Get(task, key, "0");
-    if (value != std::to_string(json::UInt(value)))
-      throw std::runtime_error(
-          "Helper capability must be a nonnegative integer");
-  }
-  HelperScope scope(task);
+        "Unscoped helpers are disabled; supply read_cards, write_cards and "
+        "run_cards");
 }
-auto HelperScope::CheckChild(const json::Members& task) const -> void {
+auto HelperScope::CheckChild(const Task& task) const -> void {
   const HelperScope child(task);
   if (!depth_ || child.depth_ >= depth_)
     Deny("child depth exceeds the parent's capability");

@@ -95,13 +95,14 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   approval.permissions = {"network fetch"};
   approval.tool = "old request";
   for (int i = 0; i < 501; ++i)
-    decisions.Request("project", "conversation", std::to_string(i), "digest", approval);
+    decisions.Request("project", "conversation", std::to_string(i), "digest",
+                      approval);
   store.db.exec("UPDATE decisions SET state='allowed'");
   approval.tool.assign(480 * 1024, 'p');
   for (int i = 0; i < 40; ++i) {
-    const auto decision =
-        decisions.Request("project", "conversation",
-                          "large-call-" + std::to_string(i), "digest", approval);
+    const auto decision = decisions.Request("project", "conversation",
+                                            "large-call-" + std::to_string(i),
+                                            "digest", approval);
     if (i == 0) {
       auto answer =
           store.db.prepare("UPDATE decisions SET state='allowed' WHERE id=?");

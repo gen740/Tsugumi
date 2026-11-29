@@ -37,7 +37,8 @@ auto Snapshot(std::string_view text) -> Tsugumi::Agent::ConversationT {
     helper->call_id = j::Text(fields, "call_id");
     helper->task = j::UInt(j::Get(fields, "task"));
     helper->anchor = j::UInt(j::Get(fields, "anchor"));
-    helper->spec_json = j::Get(fields, "spec");
+    helper->spec = std::make_unique<A::HelperTaskT>(
+        agent::ReadHelperTask(j::Object(j::Get(fields, "spec", "{}"))));
     helper->state = j::Text(fields, "state");
     helper->result_json = j::Get(fields, "result", "");
     helper->messages = agent::wire::Messages(j::Get(fields, "archive", "[]"));
@@ -162,7 +163,8 @@ TEST_F(ConversationStoreTest,
   const auto parent = ::tsugumi::json::Object(
       R"({"read_cards":[],"write_cards":[],"run_cards":[],"depth":1,"count":1})");
   const auto boundary = [&] {
-    auto result = std::make_shared<agent::HelperScope>(parent);
+    auto result =
+        std::make_shared<agent::HelperScope>(agent::ReadHelperTask(parent));
     result->identity = "parent-scope:";
     return result;
   };

@@ -47,7 +47,8 @@ struct Tools {
     std::function<std::string(std::string)> scrub;
     std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
     std::function<std::string(const std::string&, const std::string&, size_t,
-                              const std::string&, std::stop_token, bool)>
+                              const Tsugumi::Agent::HelperTaskT&,
+                              std::stop_token, bool)>
         run_helper;
     std::function<Tsugumi::Host::ViewWindowsT(const std::string&)> view_windows;
     std::function<Tsugumi::Host::ViewActionResultT(

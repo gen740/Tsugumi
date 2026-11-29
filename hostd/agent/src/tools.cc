@@ -1,7 +1,5 @@
 #include "agent/tools.hh"
 
-#include "host/layout_file.hh"
-
 #include <algorithm>
 #include <condition_variable>
 #include <future>
@@ -14,12 +12,12 @@
 #include "agent/providers.hh"
 #include "agent/tool_images.hh"
 #include "agent/tool_views.hh"
-#include "agent/version_find.hh"
 #include "agent/turns.hh"
+#include "agent/version_find.hh"
 #include "agent/wire.hh"
-#include "host/decisions.hh"
 #include "host/agent_policy.hh"
 #include "host/attached_folder.hh"
+#include "host/decisions.hh"
 #include "host/demo_references.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"
@@ -27,6 +25,7 @@
 #include "host/format.hh"
 #include "host/identifiers.hh"
 #include "host/input_types.hh"
+#include "host/layout_file.hh"
 #include "host/layout_saving.hh"
 #include "host/layout_service.hh"
 #include "host/save.hh"
@@ -38,8 +37,8 @@
 #include "tsugumi/protocol/log_range.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/flat_file.hh"
+#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/locked.hh"
 #include "tsugumi/util/text.hh"
 
@@ -1026,12 +1025,14 @@ auto Tools::ApproveOperation(const std::string& project,
   details.project = project;
   details.arguments_digest = digest;
   details.permissions = permissions;
-  const auto binding = crypto::sha256_hex(flat::encode<Tsugumi::HostState::OperationApproval>(details));
+  const auto binding = crypto::sha256_hex(
+      flat::encode<Tsugumi::HostState::OperationApproval>(details));
   std::unique_lock lock(mutex);
   auto approval = decisions.Find(conversation, call.id, binding);
   if (!approval) {
     conversations->RememberResource(conversation, project);
-    approval = decisions.Request(project, conversation, call.id, binding, details);
+    approval =
+        decisions.Request(project, conversation, call.id, binding, details);
   }
   decisions.Wait(lock, approval->id, wait, stop);
   // Reserve this single-use decision while the core checks the current targets.
@@ -1311,22 +1312,23 @@ auto Tools::ExecuteTool(const std::string& conversation,
   if (call.name == "delegate") {
     if (c.role == "guide") return {"Guide cannot delegate", true, {}, {}};
     if (boundary) RequireHelperPermission(*boundary);
-    auto tasks = json::Array(json::Get(args, "tasks", "[]"));
-    if (tasks.empty()) return {"Provide at least one task", true, {}, {}};
+    const auto raw_tasks = json::Array(json::Get(args, "tasks", "[]"));
+    std::vector<Tsugumi::Agent::HelperTaskT> tasks;
+    if (raw_tasks.empty()) return {"Provide at least one task", true, {}, {}};
     const auto policy = host_settings->AllowUnscopedHelpers();
     std::set<std::string> names;
-    for (const auto& task : tasks) {
-      const auto spec = json::Object(task);
+    for (const auto& task : raw_tasks) {
       try {
+        tasks.push_back(ReadHelperTask(json::Object(task)));
+        const auto& spec = tasks.back();
         HelperScope::Validate(spec, policy);
         if (boundary) boundary->CheckChild(spec);
       } catch (const std::exception& error) {
         throw Failure("invalid_request", error.what());
       }
-      if (json::Text(spec, "name").size() > 128 ||
-          json::Text(spec, "instruction").empty() ||
-          json::Text(spec, "name").empty() ||
-          !names.insert(json::Text(spec, "name")).second)
+      const auto& spec = tasks.back();
+      if (spec.name.size() > 128 || spec.instruction.empty() ||
+          spec.name.empty() || !names.insert(spec.name).second)
         throw Failure(
             "invalid_request",
             "Each helper needs a unique name and a nonempty instruction");
@@ -1522,7 +1524,8 @@ auto Tools::ExecuteTool(const std::string& conversation,
       interrupted = true;
       {
         auto approval = db.prepare(
-            "SELECT state,id,approval FROM decisions WHERE conversation=? AND call=?");
+            "SELECT state,id,approval FROM decisions WHERE conversation=? AND "
+            "call=?");
         approval.bind(1, conversation).bind(2, call.id);
         if (approval.step()) {
           const auto state = approval.text(0);
@@ -1537,7 +1540,8 @@ auto Tools::ExecuteTool(const std::string& conversation,
           if (state == "stale")
             throw Failure("conflict", "Approval targets changed; propose a new call.");
           if (state == "pending" || state == "allowed") {
-            prior_approval = host::Decisions::ReadApproval(approval.blob(2)).permissions;
+            prior_approval =
+                host::Decisions::ReadApproval(approval.blob(2)).permissions;
             interrupted = false;
           }
         }
@@ -1777,7 +1781,8 @@ auto Tools::ExecuteTool(const std::string& conversation,
                       "The project reported no permissions to approve");
       ApproveOperation(project, conversation, call, digest, wait, stop,
                        permissions);
-      args["approved_permissions"] = json::Encode(permissions | std::views::transform(json::Quote));
+      args["approved_permissions"] =
+          json::Encode(permissions | std::views::transform(json::Quote));
       if (call.name == "project_copy" &&
           (json::Text(args, "source") == "demo" ||
            (json::Text(args, "source") == "attached" &&
@@ -2025,7 +2030,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
           const auto tasks = json::Array(
               json::Get(json::Object(call.arguments), "tasks", "[]"));
           for (const auto& task : tasks)
-            boundary->CheckChild(json::Object(task));
+            boundary->CheckChild(ReadHelperTask(json::Object(task)));
           std::lock_guard lock(mutex);
           auto reserved = conversations->ConversationDatabase(id).prepare(
               "SELECT digest,count FROM helper_delegations WHERE "

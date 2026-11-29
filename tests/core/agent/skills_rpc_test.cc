@@ -624,12 +624,12 @@ TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
                             ->conversation()
                             ->helpers();
   ASSERT_EQ(ListSize(helpers), 1u);
-  namespace J = ::tsugumi::json;
-  const auto scope = J::Object(helpers->Get(0)->spec_json()->str());
-  const auto readable = J::Array(J::Get(scope, "read_cards"));
-  ASSERT_EQ(readable.size(), 1u);
-  EXPECT_EQ(J::String(readable.front()), "selected");
-  EXPECT_TRUE(J::Array(J::Get(scope, "write_cards")).empty());
+  const auto* scope = helpers->Get(0)->spec();
+  ASSERT_NE(scope->read_cards(), nullptr);
+  ASSERT_EQ(ListSize(scope->read_cards()->cards()), 1u);
+  EXPECT_EQ(scope->read_cards()->cards()->Get(0)->str(), "selected");
+  ASSERT_NE(scope->write_cards(), nullptr);
+  EXPECT_EQ(ListSize(scope->write_cards()->cards()), 0u);
   EXPECT_EQ(helpers->Get(0)->state()->str(), "completed");
   EXPECT_NE(helpers->Get(0)->result_json(), nullptr);
   EXPECT_EQ(model.Requests().size(),

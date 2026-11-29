@@ -14,6 +14,7 @@
 #include "host/failure.hh"
 #include "host/settings.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent {
@@ -86,10 +87,10 @@ auto Helpers::Displaced(const std::vector<Message>& previous,
   return displaced;
 }
 
-auto Helpers::RunHelper(
-    const std::string& conversation, const std::string& parent_call,
-    size_t index, const std::string& task, std::stop_token stop, bool direct)
-    -> std::string {
+auto Helpers::RunHelper(const std::string& conversation,
+                        const std::string& parent_call, size_t index,
+                        const Tsugumi::Agent::HelperTaskT& task,
+                        std::stop_token stop, bool direct) -> std::string {
   const auto key = std::tuple{conversation, parent_call, index};
   std::shared_ptr<std::mutex> gate;
   {
@@ -114,10 +115,10 @@ auto Helpers::RunHelper(
     }
   } release{*this, key, gate};
   std::lock_guard helper_lock(*gate);
-  const auto spec = json::Object(task);
-  HelperScope::Validate(spec, host_settings->AllowUnscopedHelpers());
-  const auto name = json::Text(spec, "name");
-  const auto digest = crypto::sha256_hex(task);
+  HelperScope::Validate(task, host_settings->AllowUnscopedHelpers());
+  const auto& name = task.name;
+  const auto digest =
+      crypto::sha256_hex(flat::encode<Tsugumi::Agent::HelperTask>(task));
   const auto scope = parent_call + "." + std::to_string(index) + ".";
   std::vector<Message> messages;
   ProviderConfig config;
@@ -139,14 +140,22 @@ auto Helpers::RunHelper(
     } else {
       ContentBlock instruction;
       instruction.text =
-          json::Text(spec, "instruction") + "\nHelper scope: read_cards=" +
-          json::Get(spec, "read_cards", "null") +
-          "; write_cards=" + json::Get(spec, "write_cards", "null") +
-          "; run_cards=" + json::Get(spec, "run_cards", "null") +
+          task.instruction + "\nHelper scope: read_cards=" +
+          (task.read_cards ? json::Encode(task.read_cards->cards |
+                                          std::views::transform(json::Quote))
+                           : "null") +
+          "; write_cards=" +
+          (task.write_cards ? json::Encode(task.write_cards->cards |
+                                           std::views::transform(json::Quote))
+                            : "null") +
+          "; run_cards=" +
+          (task.run_cards ? json::Encode(task.run_cards->cards |
+                                         std::views::transform(json::Quote))
+                          : "null") +
           ". Exact permanent Card paths; no implicit descendants. null means "
           "unscoped. Spawn capability: depth=" +
-          json::Get(spec, "depth", "0") +
-          "; count=" + json::Get(spec, "count", "0") +
+          std::to_string(task.depth.value_or(0)) +
+          "; count=" + std::to_string(task.count.value_or(0)) +
           " children over your lifetime. The host enforces this capability.";
       auto& store = conversations->ConversationDatabase(conversation);
       sql::Transaction tx(store);
@@ -164,7 +173,9 @@ auto Helpers::RunHelper(
           .bind(3, static_cast<int>(index))
           .bind(4, digest)
           .bind(5, dependencies.scrub(SerializeMessages(messages)))
-          .bind(6, dependencies.scrub(task))
+          .bind_blob(
+              6, flat::encode<Tsugumi::Agent::HelperTask>(ReadHelperTask(
+                     json::Object(dependencies.scrub(HelperTaskText(task))))))
           .bind(
               7,
               static_cast<int>(
@@ -194,7 +205,7 @@ auto Helpers::RunHelper(
     dependencies.event(conversation, std::move(event));
   };
   emit(wire::Event("checkpoint"), name);
-  auto boundary = std::make_shared<HelperScope>(spec, direct, scope);
+  auto boundary = std::make_shared<HelperScope>(task, direct, scope);
   boundary->identity = scope;
   const auto read = tools->HelperReader(conversation, stop, {});
   // Receipt ownership survives both interruption and transcript compaction.

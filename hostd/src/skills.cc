@@ -375,23 +375,22 @@ auto SkillScope(std::string_view text)
 auto ScopedSkillTask(std::string_view text, const std::string& name,
                      const std::vector<std::string>& cards,
                      const std::string& instruction)
-    -> ::tsugumi::json::Members {
+    -> Tsugumi::Agent::HelperTaskT {
   const auto scope = SkillScope(text);
   if (!scope || cards.empty())
     throw std::runtime_error(
         "A scoped helper requires a declared Skill and selected Cards");
-  std::vector<std::string> selected;
-  for (const auto& card : cards)
-    selected.push_back(::tsugumi::json::Quote(card));
-  ::tsugumi::json::Members task{
-      {"name", ::tsugumi::json::Quote(name)},
-      {"instruction",
-       ::tsugumi::json::Quote(instruction + "\n" + std::string(text))}};
-  for (const auto* access : {"read", "write", "run"})
-    task[std::string(access) + "_cards"] =
-        std::find(scope->begin(), scope->end(), access) == scope->end()
-            ? "[]"
-            : ::tsugumi::json::Encode(selected);
+  Tsugumi::Agent::HelperTaskT task;
+  task.name = name;
+  task.instruction = instruction + "\n" + std::string(text);
+  auto access = [&](const char* mode) {
+    auto list = std::make_unique<Tsugumi::Agent::HelperCardsT>();
+    if (std::ranges::find(*scope, mode) != scope->end()) list->cards = cards;
+    return list;
+  };
+  task.read_cards = access("read");
+  task.write_cards = access("write");
+  task.run_cards = access("run");
   agent::HelperScope::Validate(task, false);
   return task;
 }
@@ -401,7 +400,7 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
                        const std::string& explicit_name,
                        const std::vector<std::string>& cards,
                        const std::string& instruction)
-    -> std::optional<::tsugumi::json::Members> {
+    -> std::optional<Tsugumi::Agent::HelperTaskT> {
   std::set<std::string> selected;
   for (const auto& name : names) selected.insert(SkillNameKey(name));
   std::vector<const H::SkillT*> matches;
@@ -419,7 +418,7 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
                          ? BundledSkill(skill.path)
                          : ReadSkill(skill.source_folder, skill.path);
   auto task = ScopedSkillTask(bytes, skill.name, cards, instruction);
-  task["skill_path"] = ::tsugumi::json::Quote(skill.path);
+  task.skill_path = skill.path;
   return task;
 }
 

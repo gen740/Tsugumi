@@ -35,7 +35,8 @@ struct Turns {
     std::function<RuntimeHooks(const std::string&)> hooks;
     std::function<std::vector<ToolSpec>(bool)> specs;
     std::function<std::string(const std::string&, const std::string&, size_t,
-                              const std::string&, std::stop_token, bool)>
+                              const Tsugumi::Agent::HelperTaskT&,
+                              std::stop_token, bool)>
         run_helper;
     std::function<void(const std::string&)> cancel_file_tools;
     std::function<host::AgentExclude(const std::string&, std::stop_token)>
@@ -67,7 +68,8 @@ struct Turns {
   auto AutomaticSkills(const std::string& id, std::stop_token stop,
                        RuntimeHooks& hooks) -> std::string;
   auto ScopedSkillTask(const Tsugumi::Agent::ConversationSendRequest* request,
-                       const Conversation& conversation) -> std::string;
+                       const Conversation& conversation)
+      -> std::optional<Tsugumi::Agent::HelperTaskT>;
   auto PrepareSend(const Tsugumi::Agent::ConversationSendRequest* request,
                    std::stop_token stop) -> ContentBlock;
   auto Start(bool human, const std::string& id, const std::string& turn,

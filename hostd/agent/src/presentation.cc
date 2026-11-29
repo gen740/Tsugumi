@@ -6,6 +6,7 @@
 #include <set>
 #include <tuple>
 
+#include "agent/helper_scope.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
@@ -28,23 +29,18 @@ auto Join(const std::vector<std::string>& values) -> std::string {
   }
   return out;
 }
-auto Scope(const json::Members& spec, bool english) -> std::string {
+auto Scope(const A::HelperTaskT& task, bool english) -> std::string {
   std::vector<std::string> lines;
-  for (const auto& [key, ja, en] :
-       std::vector<std::tuple<std::string, std::string, std::string>>{
-           {"read_cards", "読む", "Read"},
-           {"write_cards", "変更", "Change"},
-           {"run_cards", "実行", "Run"}}) {
-    const auto raw = json::Get(spec, key);
-    std::vector<std::string> cards;
-    if (raw != "null")
-      for (const auto& card : json::Array(raw))
-        cards.push_back(json::String(card));
-    lines.push_back((english ? en : ja) + ": " +
-                    (raw == "null"   ? (english ? "unrestricted" : "制限なし")
-                     : cards.empty() ? (english ? "none" : "なし")
-                                     : Join(cards)));
-  }
+  auto add = [&](const char* label,
+                 const std::unique_ptr<A::HelperCardsT>& list) {
+    lines.push_back(std::string(label) + ": " +
+                    (!list ? (english ? "unrestricted" : "制限なし")
+                     : list->cards.empty() ? (english ? "none" : "なし")
+                                           : Join(list->cards)));
+  };
+  add(english ? "Read" : "読む", task.read_cards);
+  add(english ? "Change" : "変更", task.write_cards);
+  add(english ? "Run" : "実行", task.run_cards);
   return Join(lines);
 }
 auto AddLink(A::ChatRowT& row, const std::string& title, const std::string& url)
@@ -381,12 +377,12 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
   }
   const auto taskRow = [&](const A::HelperT& task) {
     auto row = std::make_unique<A::ChatRowT>();
-    const auto spec = ObjectOrEmpty(task.spec_json);
+    const auto& spec = *task.spec;
     row->id = "helper:" + task.call_id + ":" + std::to_string(task.task);
     row->kind = "helper";
-    row->name = json::Text(spec, "name");
+    row->name = spec.name;
     row->state = task.state;
-    row->instruction = json::Text(spec, "instruction");
+    row->instruction = spec.instruction;
     row->scope_ja = Scope(spec, false);
     row->scope_en = Scope(spec, true);
     std::vector<const A::ModelMessageT*> trace;
@@ -416,12 +412,9 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
       row->summary_ja = "・" + std::to_string(row->failed) + " 件失敗";
       row->summary_en = "; " + std::to_string(row->failed) + " failed";
     }
-    for (const auto& access : {"read_cards", "write_cards", "run_cards"}) {
-      const auto raw = json::Get(spec, access);
-      if (raw != "null")
-        for (const auto& card : json::Array(raw))
-          AddLink(*row, json::String(card), "card:" + json::String(card));
-    }
+    for (const auto* list : {spec.read_cards.get(), spec.write_cards.get(), spec.run_cards.get()})
+      if (list)
+        for (const auto& card : list->cards) AddLink(*row, card, "card:" + card);
     return row;
   };
   if (!helper)
@@ -546,7 +539,8 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
                 auto task = std::make_unique<A::HelperT>();
                 task->call_id = parent_call;
                 task->task = index;
-                task->spec_json = raw;
+                task->spec =
+                    std::make_unique<A::HelperTaskT>(ReadHelperTask(spec));
                 task->state = !failed_calls.contains(call) ? "queued"
                               : started                    ? "interrupted"
                                                            : "failed";
