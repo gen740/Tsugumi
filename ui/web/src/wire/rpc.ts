@@ -285,12 +285,13 @@ export class RPCClient {
     }
     return out
   }
-  async readArtifact(artifactId: string, member: string | null): Promise<Uint8Array> {
+  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number): Promise<Uint8Array> {
     const parts: Uint8Array[] = []
     let offset = 0n
     for (;;) {
-      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, offset })
+      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, offset, limitBytes: prefixBytes ?? null })
       const c = await this.call<R.FileContentT>(RequestPayload.ArtifactReadRequest, r)
+      if (prefixBytes !== undefined) return Uint8Array.from(c.bytes)
       parts.push(Uint8Array.from(c.bytes))
       offset = c.nextOffset ?? offset
       if (c.eof) break

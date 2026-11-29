@@ -1,6 +1,6 @@
 // Run history and artifacts.
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { artifactHTML } from '../model/artifactHTML'
+import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
 import { useObserve } from '../model/observable'
 import { CardKey, cardState, errorText, formatBytes, formatDuration, formatMillis, path, ProjectSession, remoteExecutionLabel, runState } from '../model/session'
 import { artifactName, describeNamedValue } from '../wire/flatjson'
@@ -382,10 +382,15 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
     if (!session.rpc || !selected || !member) return
     let url: string | undefined
     let alive = true
-    void read(selected, member).then((data) => {
+    const entry = selected.members.find(m => s(m.path) === member)
+    if (!entry) return
+    const size = Number(entry.sizeBytes)
+    const ext = member.split('.').pop()?.toLowerCase() ?? ''
+    const htmlPreview = canPreviewArtifactHTML(member, size)
+    const prefix = 256 * 1024
+    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix).then((data) => {
       if (!alive) return
-      const ext = member.split('.').pop()?.toLowerCase() ?? ''
-      const html = artifactHTML(member, data)
+      const html = htmlPreview ? artifactHTML(member, data) : undefined
       if (html !== undefined) {
         setPreview({ kind: 'html', html })
       } else if (IMAGE_TYPES[ext]) {
@@ -393,10 +398,10 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         setPreview({ kind: 'image', url })
       } else {
         try {
-          const t = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, 256 * 1024))
-          setPreview({ kind: 'text', text: t + (data.length > 256 * 1024 ? L('\n…（先頭 256 KiB を表示）') : '') })
+          const t = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, prefix), { stream: size > prefix })
+          setPreview({ kind: 'text', text: t + (size > prefix ? L('\n…（先頭 256 KiB を表示）') : '') })
         } catch {
-          setPreview({ kind: 'binary', size: data.length })
+          setPreview({ kind: 'binary', size })
         }
       }
       setError(undefined)
@@ -406,7 +411,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
       if (url) URL.revokeObjectURL(url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [artifactId, member])
+  }, [selected, member, session.rpc])
 
   if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('成果物を読み込んでいます…')}</span></div>
   if (!runs.length && error) {

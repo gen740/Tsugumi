@@ -6,6 +6,10 @@ import { parse, serialize, type DefaultTreeAdapterTypes as Tree } from 'parse5'
 /** Larger HTML members are not previewed; they stay exportable. */
 export const ARTIFACT_HTML_LIMIT = 32 * 1024 * 1024
 
+export function canPreviewArtifactHTML(member: string, size: number, limit = ARTIFACT_HTML_LIMIT) {
+  return /\.html?$/i.test(member) && size <= limit
+}
+
 /** Enforced by the browser for everything after it, so it is the first element of the head. */
 export const ARTIFACT_HTML_POLICY =
   "default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; font-src data:; base-uri 'none'; form-action 'none'"
@@ -92,7 +96,7 @@ function doctypeText(d: Tree.DocumentType): string {
  * Anything else (another type, too large, not UTF-8) is left to the other previews.
  */
 export function artifactHTML(member: string, data: Uint8Array, limit = ARTIFACT_HTML_LIMIT): string | undefined {
-  if (!/\.html?$/i.test(member) || data.length > limit) return undefined
+  if (!canPreviewArtifactHTML(member, data.length, limit)) return undefined
   let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(data)
