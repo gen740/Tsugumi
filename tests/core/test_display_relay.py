@@ -412,6 +412,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     while (access(RELEASE, F_OK)) usleep(1000);
     effects->send(host, &fast, (const uint8_t *)"ready", 5);
     pthread_join(thread, NULL);
+    // Keep the views open until the presenters have consumed the burst.
+    while (access(RELEASE, F_OK) == 0) usleep(1000);
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
 """
@@ -441,6 +443,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     gate.touch()
     for presenter in (ui, peer):
         assert bytes(display(presenter, fast).bytes) == b"ready"
+
     def drain(presenter, sub, start):
         for expected in range(start, 13):
             update = display(presenter, slow)
@@ -460,6 +463,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
                 return_credit(peer, peer_subscription, update)
             drain(peer, peer_subscription, 3)
         consuming.result(timeout=30)
+    gate.unlink()
     assert wait_run(ui, run_id).state == RunState.succeeded
 
 
