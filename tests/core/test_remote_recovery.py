@@ -840,11 +840,16 @@ def test_core_shutdown_releases_an_unresponsive_gateway(running_job, mode, opera
     assert daemon.proc.wait() == 0
     assert gateway.receipts[job_id]["state"] == "running"
 
+    with sqlite3.connect(daemon.project / ".tsugumi/runs.sqlite") as db:
+        terminal = db.execute("SELECT state, ended_at FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    assert terminal[1] is not None
     gateway.stall = None
     gateway.hold_cancel = False
     gateway.resume.set()
     daemon.restart()
     client = daemon.connect()
+    run = client.call("RunStatusRequest", runId=run_id)
+    assert (run.state, run.endedAt) == terminal
     interrupted = wait_for_state(client, run_id, RemoteExecutionState.interrupted, CardState.failed)
     assert interrupted.endedAt is not None
     assert text(interrupted.executionJobId) == job_id

@@ -16,7 +16,7 @@ from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
 from harness.observations import read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
-from tsugumi_client import path, text
+from tsugumi_client import new_id, path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
@@ -407,6 +407,7 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     implementations = scripted_implementations(tmp_path, [[gate.action()] for gate in gates])
     Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                           plan=mock_plan(implementations, execution_list=True)).save(client)
+    client.call("VersionInitRequest", opId=new_id(), origin="test")
     run_id = run(client, maxConcurrency=2)
     try:
         for gate in gates:
@@ -417,6 +418,10 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
             gate.release()
     client = daemon.connect()
     assert wait_run(client, run_id).state == RunState.failed
+    version_graph = client.call("VersionGraphRequest")
+    note, = [note for commit in version_graph.commits for note in commit.runs or []
+             if text(note.runId) == run_id]
+    assert text(note.state) == "failed"
     page = invocation_page(client, run_id, "work")
     assert [(row.batchActivation, row.batchIndex, row.batchSize) for row in page.records] == [(1, 1, 2), (1, 2, 2)]
     assert all(row.state == CardState.failed and row.failure.kind == FailureKind.interrupted for row in page.records)

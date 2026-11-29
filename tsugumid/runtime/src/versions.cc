@@ -737,7 +737,11 @@ void Versions::note_run(const std::string& commit, const VersionRunNote& run) {
   std::vector<VersionRunNote> runs;
   if (const auto note = read_note(r.get(), kNotesRef, oid))
     runs = decode_runs(*note);
-  runs.push_back(run);
+  const auto existing = std::ranges::find(runs, run.run_id, &VersionRunNote::run_id);
+  if (existing == runs.end())
+    runs.push_back(run);
+  else
+    *existing = run;
   write_note(r.get(), kNotesRef, oid, encode_runs(runs));
 }
 

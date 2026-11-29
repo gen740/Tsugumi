@@ -2140,18 +2140,23 @@ void Scheduler::recover_interrupted() {
   svc_.collect_interrupted_artifacts(runs);
   for (const auto& run_id : runs) {
     Service::DetachedArtifacts detached;
+    std::optional<RunStatusData> ended;
+    const auto now = now_ms();
+    const auto failure = FailureData::make(
+        FailureKind::interrupted, "tsugumid restarted while the run was active");
     try {
       svc_.history().write_sync([&](sql::Db& db) {
         auto r = History::run(db, run_id);
         if (!r) return;
-        svc_.expire_artifacts(db, run_id, detached);
-        r->status.state = RunState::failed;
-        r->status.failure =
-            FailureData::make(FailureKind::interrupted,
-                              "tsugumid restarted while the run was active");
-        r->status.ended_at = now_ms();
-        History::update_run(db, r->status);
-        History::interrupt_batches(db, run_id);
+        if (!r->status.terminal()) {
+          svc_.expire_artifacts(db, run_id, detached);
+          r->status.state = RunState::failed;
+          r->status.failure = failure;
+          r->status.ended_at = now;
+          History::update_run(db, r->status);
+          History::interrupt_batches(db, run_id);
+          ended = r->status;
+        }
         // In-progress invocations become interrupted failures; nothing is
         // re-run.
         auto st = db.prepare(
@@ -2170,7 +2175,7 @@ void Scheduler::recover_interrupted() {
           if (rec.summary.environment_id.empty())
             rec.summary.environment_id = st.text(2);
           rec.summary.state = CardState::failed;
-          rec.summary.ended_at = r->status.ended_at;
+          rec.summary.ended_at = now;
           if (rec.summary.started_at)
             rec.summary.duration_ms = static_cast<uint64_t>(std::max<int64_t>(
                 0, *rec.summary.ended_at - *rec.summary.started_at));
@@ -2185,7 +2190,7 @@ void Scheduler::recover_interrupted() {
             rec.summary.execution_job_id = remote.text(0);
             rec.summary.execution_state = RemoteExecutionState::interrupted;
           }
-          rec.summary.failure = r->status.failure;
+          rec.summary.failure = failure;
           recs.push_back(std::move(rec));
         }
         for (const auto& rec : recs)
@@ -2196,7 +2201,7 @@ void Scheduler::recover_interrupted() {
       throw;
     }
     svc_.finish_artifact_expiry(detached, true);
-    log::warn("run " + run_id + " was interrupted by a restart");
+    if (ended) svc_.note_run_end(*ended, {});
   }
 }
 
