@@ -64,7 +64,6 @@ tsugumi run plan --help             # one tool's options, from its schema
 tsugumi project inspect             # the project at or above this folder (or --project <folder>)
 tsugumi run status --run-id <id>    # a run's status
 tsugumi runs cancel --run-id <id>   # a family action (through the `tools` tool)
-tsugumi agent access --project-id <id> --access Read
 tsugumi call ConversationGetRequest '{"conversation_id":"…"}'   # one raw Agent request, for debugging
 ```
 
@@ -74,9 +73,10 @@ Options take each argument's name (`--run-id`); objects and lists of objects are
 
 Cards run in the environment of the host `tsugumi_open` reached: inside the shared VM for the app's command, the Mac's installed `tsugumi` command, or a host the app started. A command from a checkout that starts a host itself runs `tsugumid` directly on this machine.
 
-The plugin uses core's project-tool allow list in `hostd/agent/Shared/agent.json`,
-shared with the built-in Agent. Run history deletion, cache clearing, version
-checkout and summary replacement remain explicit UI actions. `project_shell`
-runs in the project's VM workspace and reads the project without write access;
-use `project_save` for edits and Cards for analysis. External reloads require
-the user's approval for every Card permission widening, regardless of origin.
+The plugin shares its project tools with the built-in Agent. The `maintenance`
+family can clear the project cache and delete run history, and `versions`
+can check out a saved version. In the shared VM, `project_shell` can edit
+sources of writable Cards and use private scratch. Attached folders are
+read-only. A successful command saves its source changes together. Use
+`project_edit` for Card metadata and schemas. Widening a Card's permissions
+still requires the person's approval, including on external reload.
