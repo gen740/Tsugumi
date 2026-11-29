@@ -1518,7 +1518,8 @@ final class ProjectSession {
   var rpc: RPCClient? { client }
 
   func refreshExecutionServices() async {
-    guard let client, let snapshot = try? await client.inspect(), self.client === client else { return }
+    guard let client, let snapshot = try? await client.inspect(), self.client === client, snapshot.rev == rev else { return }
+    applyResolution(snapshot.resolution.compactMap { $0 }, snapshot.diagnostics.compactMap { $0 })
     executionServices = snapshot.executionServices.compactMap { $0 }
   }
 

@@ -744,7 +744,8 @@ export class ProjectSession extends Observable {
     const client = this.client
     if (!client) return
     const snapshot = await client.call<R.ProjectSnapshotT>(R.RequestPayload.ProjectInspectRequest, new R.ProjectInspectRequestT())
-    if (this.client !== client) return
+    if (this.client !== client || snapshot.rev !== this.rev) return
+    this.applyResolution(snapshot.resolution, snapshot.diagnostics)
     this.executionServices = snapshot.executionServices
     this.changed()
   }
