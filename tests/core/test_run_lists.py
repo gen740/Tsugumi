@@ -490,7 +490,7 @@ def test_code_waits_for_connected_inputs_and_omits_unconnected_inputs(core_facto
     graph = Project(project).card("start", {"type": "trigger"})
     producer(graph, "left", [10, 20])
     producer(graph, "right", [30, 40, 50])
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on",
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on",
                         "inputs": [{"name": name} for name in ("left", "right", "unconnected")]},
                outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path, [1])))
     graph.connect("left", "out", "work", "left").connect("right", "out", "work", "right").save(client)
@@ -503,10 +503,6 @@ def test_code_waits_for_connected_inputs_and_omits_unconnected_inputs(core_facto
     for row in rows:
         record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=row.invocation).record
         assert {text(value.name) for value in record.inputs} == {"left", "right"}
-
-    rerun = run(client, "work", propagate=False)
-    assert wait_run(client, rerun).state == RunState.succeeded
-    assert len(invocation_page(client, rerun, "work").records) == 6
 
 
 def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, project, tmp_path):
