@@ -780,7 +780,7 @@ export class ProjectSession extends Observable {
       this.environment = env
       this.changed()
       if (env.state !== 'ready') return
-      const c = await this.reach(env.endpoint!, env.token, connection.signal)
+      const c = await this.reach(env.endpoint!, env.token, env.projectId, connection.signal)
       const opened = await c.open(this.viewId)
       if (this.closed || epoch !== this.connectionEpoch) {
         c.close()
@@ -822,7 +822,7 @@ export class ProjectSession extends Observable {
     }
   }
 
-  private async reach(endpoint: string, token: string | undefined, signal: AbortSignal): Promise<RPCClient> {
+  private async reach(endpoint: string, token: string | undefined, projectId: string | undefined, signal: AbortSignal): Promise<RPCClient> {
     let client: RPCClient | undefined
     try {
       client = new RPCClient(await this.openTransport(endpoint, signal))
@@ -830,7 +830,7 @@ export class ProjectSession extends Observable {
       const provisional = client
       const cancel = () => provisional.close()
       signal.addEventListener('abort', cancel, { once: true })
-      try { await client.connect(token) }
+      try { await client.connect(token, projectId || undefined) }
       finally { signal.removeEventListener('abort', cancel) }
       return client
     } catch (e) {

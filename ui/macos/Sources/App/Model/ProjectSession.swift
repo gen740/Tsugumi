@@ -583,7 +583,7 @@ final class ProjectSession {
     let c = RPCClient(endpoint: ep.url)
     do {
       _ = try await withTaskCancellationHandler {
-        try await c.connect(token: ep.token, expectedProjectId: nil, client: .macos)
+        try await c.connect(token: ep.token, expectedProjectId: ep.projectId.isEmpty ? nil : ep.projectId, client: .macos)
       } onCancel: { Task { await c.close() } }
       return c
     } catch {
