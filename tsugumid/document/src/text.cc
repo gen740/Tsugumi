@@ -158,6 +158,9 @@ auto print(Schema schema, std::string_view buffer) -> std::string {
 auto print(const D::Project& project) -> std::string {
   return print_table(Schema::Project, &project);
 }
+auto print(const D::ProjectLock& lock) -> std::string {
+  return print_table(Schema::Lock, &lock);
+}
 auto print(const D::Card& card) -> std::string {
   return print_table(Schema::Card, &card);
 }

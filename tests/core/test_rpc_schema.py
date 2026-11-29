@@ -1,10 +1,12 @@
 """Document schemas exercised by saving and inspecting public RPC documents."""
 
+import hashlib
+import json
 
 import pytest
 
 from harness.document import (
-    card_document, card_readme, card_table, document_fields, layout_bytes, project_table,
+    card_document, card_readme, card_table, document_fields, layout_bytes, lock_table, project_table,
 )
 from tsugumi_client import RpcFailure, change, new_id, text
 
@@ -57,6 +59,12 @@ def test_invalid_card_documents_are_rejected_without_a_save(client, project):
                         changes=[change("SetProject", project=project_table(project)),
                                  change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
         assert failure.value.kind == "invalid_document"
+    card = card_table(settings)
+    card.symbol = b"bad\xff"
+    with pytest.raises(RpcFailure) as failure:
+        client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
+                    changes=[change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
+    assert failure.value.kind == "invalid_document"
     client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
                 changes=[change("SetProject", project=project_table(project)),
                          change("PutDefinition", id="work", card=card_table(settings),
@@ -112,3 +120,29 @@ def test_card_settings_round_trip(client):
                     "limits": {"cpu": 0.5, "memoryMiB": 0}},
         "grants": {"network": False, "gui": False, "hostPaths": []},
     }
+
+def test_lock_updates_and_file_copies(client, project):
+    from Tsugumi.RPC.LockContent import LockContent
+    from Tsugumi.RPC.LockFileCopy import LockFileCopyT
+
+    path = project / "tsugumi.lock"
+    revision = client.call("ProjectInspectRequest").rev
+    pin = {"entries": [{"name": "sdk", "url": "github:example/sdk", "narHash": "sha256-example"}]}
+    file = LockFileCopyT()
+    file.bytes = list((json.dumps(pin, indent=4) + "\n\n").encode())
+    copied = client.call("ProjectSaveRequest", baseRev=revision, opId=new_id(), origin="test",
+                         changes=[change("SetProjectLock", path=path.name, contentType=LockContent.LockFileCopy,
+                                         content=file)])
+    assert path.read_bytes() == bytes(file.bytes)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    source = next(source for source in copied.delta.sourcesUpsert if text(source.path) == path.name)
+    assert text(source.hash) == digest
+    updated = client.call("ProjectSaveRequest", baseRev=copied.rev, opId=new_id(), origin="test",
+                          changes=[change("SetProjectLock", path=path.name, baseHash=digest,
+                                          contentType=LockContent.Update, content=lock_table(pin))])
+    assert json.loads(path.read_bytes()) == pin
+    assert path.read_bytes() != bytes(file.bytes)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    client.call("ProjectSaveRequest", baseRev=updated.rev, opId=new_id(), origin="test",
+                changes=[change("SetProjectLock", path=path.name, baseHash=digest)])
+    assert not path.exists()

@@ -701,9 +701,11 @@ auto ReverseProjectChanges(const json::Members& plan, const SaveBase& base,
       // Explicit lock updates have no undo. Pins installed with a new
       // external leave with the rest of that external's tree.
       const auto path = json::Text(value, "path");
-      if (path.starts_with("externals/") && value.contains("json") &&
-          !original(path))
-        store_source(path, json::Text(value, "json"));
+      if (path.starts_with("externals/") && !original(path) &&
+          json::Text(value, "content_type") == "LockFileCopy") {
+        const auto copy = json::Object(value.at("content"));
+        store_source(path, DecodeSourceBytes(copy.at("bytes")));
+      }
     } else if (type == "PutSource") {
       store_source(json::Text(value, "path"),
                    DecodeSourceBytes(json::Get(value, "bytes")));
@@ -1218,7 +1220,8 @@ void LayoutChanges(const SaveBase& base, const std::string& path,
 
 auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                         const EditFiles& files,
-                        const std::set<std::string>& removed_definitions)
+                        const std::set<std::string>& removed_definitions,
+                        LockWrite lock_write)
     -> json::Members {
   std::vector<std::string> changes;
   json::Members definitions;
@@ -1237,7 +1240,13 @@ auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
       if (originals.at(path))
         value["base_hash"] =
             json::Quote(crypto::sha256_hex(*originals.at(path)));
-      if (content) value["json"] = json::Quote(*content);
+      if (content && lock_write == LockWrite::UpdatePins) {
+        value["content_type"] = json::Quote("Update");
+        value["content"] = *content;
+      } else if (content) {
+        value["content_type"] = json::Quote("LockFileCopy");
+        value["content"] = json::Encode(json::Members{{"bytes", EncodedBytes(*content)}});
+      }
       changes.push_back(Change("SetProjectLock", std::move(value)));
     } else if (path == "layout.bin" || IsExternalDocument(path, "layout.bin")) {
       LayoutChanges(base, path, originals.at(path), content, files, changes);

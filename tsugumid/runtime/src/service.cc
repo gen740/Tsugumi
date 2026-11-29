@@ -2025,8 +2025,8 @@ void Service::open_project(RequestIn& req) {
 
 namespace {
 
-std::vector<ChangeIn> decode_changes(
-    const flatbuffers::Vector<flatbuffers::Offset<R::DocumentChange>>* list) {
+auto decode_changes(
+    const flatbuffers::Vector<flatbuffers::Offset<R::DocumentChange>>* list) -> std::vector<ChangeIn> try {
   std::vector<ChangeIn> out;
   if (!list) return out;
   for (const auto* c : *list) {
@@ -2040,7 +2040,13 @@ std::vector<ChangeIn> decode_changes(
         const auto* lock = c->value_as_SetProjectLock();
         ch.kind = ChangeIn::Kind::SetProjectLock;
         ch.path = lock->path()->str();
-        if (lock->json()) ch.lock_json = lock->json()->str();
+        if (const auto* update = lock->content_as_Update())
+          ch.lock_json = document_text::print(*update);
+        else if (const auto* copy = lock->content_as_LockFileCopy())
+          ch.lock_json.emplace(reinterpret_cast<const char*>(copy->bytes()->data()),
+                               copy->bytes()->size());
+        else if (lock->content_type() != R::LockContent::NONE)
+          throw Failed(FailureKind::invalid_request, "unknown lock content");
         if (lock->base_hash()) ch.base_hash = lock->base_hash()->str();
         break;
       }
@@ -2108,6 +2114,8 @@ std::vector<ChangeIn> decode_changes(
     out.push_back(std::move(ch));
   }
   return out;
+} catch (const DocumentError& error) {
+  throw Failed(FailureKind::invalid_document, error.what());
 }
 
 auto require_base_rev(std::optional<uint64_t> base_rev) -> void {

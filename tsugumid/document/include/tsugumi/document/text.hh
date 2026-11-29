@@ -28,6 +28,7 @@ auto parse(Schema schema, std::string_view path, std::string_view text)
 auto print(Schema schema, std::string_view buffer) -> std::string;
 // Canonical file text from a table embedded in a verified RPC.
 auto print(const D::Project& project) -> std::string;
+auto print(const D::ProjectLock& lock) -> std::string;
 auto print(const D::Card& card) -> std::string;
 auto print(const D::Comments& comments) -> std::string;
 // Text for the Card validator, retaining the incoming double before file rounding.

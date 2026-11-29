@@ -138,6 +138,11 @@ def project_table(fields):
     return _document_table(ProjectT, "project_document", fields)
 
 
+def lock_table(fields):
+    from Tsugumi.Document.ProjectLock import ProjectLockT
+    return _document_table(ProjectLockT, "project_lock", fields)
+
+
 def card_table(fields):
     from Tsugumi.Document.Card import CardT
     return _document_table(CardT, "card_document", fields)

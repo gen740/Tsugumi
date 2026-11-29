@@ -272,7 +272,7 @@ auto Prepare(
     const auto path = prefix + "tsugumi.lock";
     const auto previous = get(path);
     put(path, UpdatedLock(path, project, previous, update->name, call));
-    return ProjectSaveChanges(base, originals, staged, {});
+    return ProjectSaveChanges(base, originals, staged, {}, LockWrite::UpdatePins);
   }
   const auto layout_path = prefix + "layout.bin";
   auto read_layout = [&] { return get(layout_path).value_or("{}"); };

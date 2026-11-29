@@ -11,7 +11,8 @@ import pytest
 
 import flatbuffers
 
-from harness.document import card_readme, card_table, document_fields, project_table
+from Tsugumi.RPC.LockContent import LockContent
+from harness.document import card_readme, card_table, document_fields, lock_table, project_table
 from harness.definition_evaluation import (
     EMPTY_OUTPUTS, completed_definition, edit_json, reload_project, synthetic_run, synthetic_sources,
 )
@@ -318,11 +319,12 @@ def test_explicit_lock_returns_a_revision_and_hash(core_factory, project):
     assert text(result.narHash) == pin["narHash"]
     assert json.loads(target.read_text()) == {"entries": []}
 
-    locked = json.dumps({"entries": [dict(pin, url=url)]})
+    locked = {"entries": [dict(pin, url=url)]}
     old = next(info for info in snapshot.sources if info.path == b"tsugumi.lock")
     client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProjectLock", path="tsugumi.lock", json=locked, baseHash=text(old.hash))])
-    assert json.loads(target.read_text()) == json.loads(locked)
+                changes=[change("SetProjectLock", path="tsugumi.lock", contentType=LockContent.Update,
+                                content=lock_table(locked), baseHash=text(old.hash))])
+    assert json.loads(target.read_text()) == locked
     evaluated = client.call("EvaluateNixRequest", card=path("work"),
                             expression="builtins.baseNameOf <nixpkgs/flake.nix>")
     assert evaluated.failure is None, evaluated.failure and text(evaluated.failure.diagnostic)

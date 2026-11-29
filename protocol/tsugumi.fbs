@@ -12,6 +12,7 @@
 include "data.fbs";
 include "card_parameters.fbs";
 include "project_document.fbs";
+include "project_lock.fbs";
 include "card_document.fbs";
 include "comments_document.fbs";
 
@@ -179,12 +180,14 @@ table ProjectHostRequirementsRequest {}
 // ---- Document changes --------------------------------------------------------
 
 table SetProject { project:Tsugumi.Document.Project (id: 0, required); }
-/// A lock update or an explicit copy of a project's lock document.
-/// Omitted JSON removes the document. Existing locks require base_hash.
+/// Exact file content when copying a project's existing lock into an external.
+table LockFileCopy { bytes:[ubyte] (required); }
+union LockContent { Update:Tsugumi.Document.ProjectLock, LockFileCopy }
+/// An explicit pin update or file copy. No content removes the document.
 table SetProjectLock {
   path:string (id: 0, required);
-  json:string (id: 1);
-  base_hash:string (id: 2);
+  content:LockContent (id: 2);
+  base_hash:string (id: 3);
 }
 /// The new layout.bin; empty removes it.
 table SetLayout { layout:[ubyte] (id: 0, required); }
