@@ -385,8 +385,19 @@ auto RemoteJobClient::request(R::RequestT q, std::stop_token cancel,
   }
   return std::move(*reply);
 }
+auto RemoteJobClient::forget_settings() const -> void {
+  std::lock_guard lock(settings_mutex_);
+  catalog_.reset();
+  cache_settings_.clear();
+}
 auto RemoteJobClient::catalog(std::stop_token stop) const -> std::vector<RemoteTarget> {
   if (!enabled()) return {};
+  {
+    std::lock_guard lock(settings_mutex_);
+    if (catalog_ && Clock::now() - catalog_->first < kSettingsAge)
+      return catalog_->second;
+  }
+  const auto read_at = Clock::now();
   auto reply = request(command(R::CatalogRequestT{}), stop);
   const auto* catalog = reply.body.AsCatalog();
   if (!catalog) throw BrokerDisconnected("expected execution broker catalog");
@@ -398,6 +409,8 @@ auto RemoteJobClient::catalog(std::stop_token stop) const -> std::vector<RemoteT
                        t->unavailable_reason, false, false, t->probe_revision,
                        c.worker_contract.value_or(0)});
   }
+  std::lock_guard lock(settings_mutex_);
+  catalog_.emplace(read_at, targets);
   return targets;
 }
 auto RemoteJobClient::probe(std::string_view service,
@@ -428,10 +441,32 @@ auto RemoteJobClient::probe(std::string_view service,
 auto RemoteJobClient::cache_settings(std::string_view service,
                                      std::stop_token stop) const
     -> R::CacheSettingsT {
+  const auto unpack = [](const std::string& packed) {
+    R::CacheSettingsT settings;
+    flatbuffers::GetRoot<R::CacheSettings>(packed.data())->UnPackTo(&settings);
+    return settings;
+  };
+  {
+    std::lock_guard lock(settings_mutex_);
+    if (const auto found = cache_settings_.find(service);
+        found != cache_settings_.end() &&
+        Clock::now() - found->second.first < kSettingsAge)
+      return unpack(found->second.second);
+  }
+  const auto read_at = Clock::now();
   auto reply = request(command(R::CacheSettingsRequestT{}, service), stop);
   auto* settings = reply.body.AsCacheSettings();
   if (!settings || !settings->push)
     throw BrokerDisconnected("missing cache settings");
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(R::CacheSettings::Pack(builder, settings));
+  std::lock_guard lock(settings_mutex_);
+  cache_settings_.insert_or_assign(
+      std::string(service),
+      std::pair{read_at,
+                std::string(reinterpret_cast<const char*>(
+                                builder.GetBufferPointer()),
+                            builder.GetSize())});
   return std::move(*settings);
 }
 auto RemoteJobClient::cache_file(std::string_view service,

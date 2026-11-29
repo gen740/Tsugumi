@@ -2454,6 +2454,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   s.target = p.card;
   s.propagate = p.propagate;
   std::string receipt;
+  svc_.forget_worker_settings();
   std::lock_guard lock(mu_);
   check_available();
   if (!svc_.packed_builds()) {

@@ -183,6 +183,10 @@ class Service : public RequestSink {
   auto remote_execution() -> RemoteExecutionService&;
   auto remote_targets(std::stop_token stop = {}) const
       -> std::vector<RemoteTarget>;
+  // A new run reads the worker catalog and cache settings from hostd again.
+  auto forget_worker_settings() const -> void {
+    remote_jobs_.forget_settings();
+  }
   // The values of a Card's declared secrets for one invocation, from hostd.
   // Throws Failed (before anything of the Card runs) when one is missing.
   auto host_path_binds(const Node& node) const

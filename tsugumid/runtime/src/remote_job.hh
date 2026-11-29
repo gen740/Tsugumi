@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -99,7 +100,11 @@ class RemoteJobClient {
 
   auto enabled() const -> bool { return !endpoint_.empty(); }
   auto stop() -> void { stopped_.request_stop(); }
+  // The catalog and the cache settings are asked of hostd at most once a
+  // second: a Card in a loop selects its worker and publishes its build on
+  // every invocation. A new run forgets them (forget_settings).
   auto catalog(std::stop_token stop = {}) const -> std::vector<RemoteTarget>;
+  auto forget_settings() const -> void;
   auto probe(std::string_view service, std::string_view registered_server,
              std::stop_token stop = {}) const -> RemoteProbe;
   auto cache_settings(std::string_view service, std::stop_token stop) const
@@ -170,6 +175,15 @@ class RemoteJobClient {
                std::stop_token cancel = {}, CacheRelay::Source upload = {},
                CacheRelay::Sink download = {}) const
       -> Tsugumi::RemoteWorker::ReplyT;
+  using Clock = std::chrono::steady_clock;
+  static constexpr auto kSettingsAge = std::chrono::seconds(1);
+  mutable std::mutex settings_mutex_;
+  mutable std::optional<std::pair<Clock::time_point, std::vector<RemoteTarget>>>
+      catalog_;
+  // Service -> when it was read and the packed CacheSettings.
+  mutable std::map<std::string, std::pair<Clock::time_point, std::string>,
+                   std::less<>>
+      cache_settings_;
   const std::string core_life_id_;
   std::string endpoint_;
   std::filesystem::path capability_file_;
