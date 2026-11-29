@@ -13,7 +13,7 @@ import pytest
 from projects import wait_invocation, wait_run_notification
 from harness.file_events import changes
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
-from harness.observations import read_output
+from harness.observations import decode_scalar, read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
 from tsugumi_client import new_id, path, text
@@ -49,13 +49,13 @@ def numeric_implementations(directory, values):
 
 def producer(graph, name, values):
     runs = numeric_implementations(graph.directory.parent / ("runs-" + name), values)
-    graph.card(name, {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph.card(name, {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                plan=mock_plan(runs, execution_list=True))
 
 
 def consumer(graph, *, implementations=None):
     runs = numeric_implementations(graph.directory.parent / "runs-work", [99]) if implementations is None else implementations
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on", "maxRuns": 1,
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on", "maxRuns": 1,
                         "inputs": [{"name": "left"}, {"name": "right"}]},
                outputs=NUMBER, plan=mock_plan(runs, execution_list=implementations is not None))
     graph.connect("left", "out", "work", "left").connect("right", "out", "work", "right")
@@ -111,13 +111,18 @@ def test_invalid_run_list_labels_fail_before_any_member_runs(core_factory, proje
     assert all(row.batchIndex is None for row in invocation_page(client, run_id, "work").records)
 
 
-def combinations(client, directory, run_id):
+def combinations(client, run_id, *, schema_check_dir=None):
     page = invocation_page(client, run_id, "work")
     result = []
     for row in page.records:
-        left = recorded_input_json(client, directory, run_id, "work", invocation=row.invocation, port="left")
-        right = recorded_input_json(client, directory, run_id, "work", invocation=row.invocation, port="right")
-        result.append((left["value"], right["value"], row.implementationIndex))
+        record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=row.invocation).record
+        inputs = {text(value.name): value for value in record.inputs}
+        left, right = (decode_scalar(bytes(inputs[name].inlineBytes), "uint64") for name in ("left", "right"))
+        if schema_check_dir is not None and not result:
+            value = inputs["left"]
+            assert reference_json(schema_check_dir, bytes(value.schemaBfbs), bytes(value.inlineBytes),
+                                  root_type=text(value.rootType)) == {"value": left}
+        result.append((left, right, row.implementationIndex))
     return page, result
 
 
@@ -151,7 +156,7 @@ def test_cartesian_order_is_saved_and_replayed(core_factory, project, tmp_path):
     assert not started.complete and finished.complete and not finished.failed
 
     expected = list(product([10, 20], [1, 2], [1, 2]))
-    page, actual = combinations(client, tmp_path / "decode", run_id)
+    page, actual = combinations(client, run_id, schema_check_dir=tmp_path / "decode")
     assert actual == expected
     assert [row.batchIndex for row in page.records] == list(range(1, 9))
     assert all(row.batchActivation == 1 and row.batchSize == 8 for row in page.records)
@@ -165,7 +170,7 @@ def test_cartesian_order_is_saved_and_replayed(core_factory, project, tmp_path):
     assert saved.complete and saved.invocationCount == 8
     replay = run(client, "work", propagate=False)
     assert wait_run(client, replay).state == RunState.succeeded
-    assert combinations(client, tmp_path / "decode", replay)[1] == expected
+    assert combinations(client, replay)[1] == expected
 
     daemon.stop()
     copied = tmp_path / "copied-project"
