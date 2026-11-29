@@ -6,7 +6,9 @@
 
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,7 +39,9 @@ class RemoteExecutionService final {
   // After a local Card ran: publishes its derivation and, with push_outputs,
   // its build outputs, leaving out what a pull cache serves. Records the
   // outcome in the summary and reports progress through its activity; a
-  // failure never fails the Card.
+  // failure never fails the Card. A build already published to the same
+  // cache by this core is not checked again: a loop runs the same build on
+  // every invocation.
   auto publish_local_build(const WorkerDerivation& derivation,
                            bool push_outputs, InvocationSummaryData& summary,
                            const std::function<void()>& publish,
@@ -46,6 +50,9 @@ class RemoteExecutionService final {
  private:
   Service& service_;
   RemoteJobClient& client_;
+  std::mutex published_mutex_;
+  // Cache target and paths -> the push outcome when they were published.
+  std::map<std::string, Tsugumi::Data::BuildPushT, std::less<>> published_;
 };
 
 }  // namespace tsugumi

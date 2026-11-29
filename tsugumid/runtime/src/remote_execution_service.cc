@@ -726,21 +726,44 @@ auto RemoteExecutionService::publish_local_build(
   Tsugumi::Data::BuildPushT outcome;
   try {
     const auto settings = client_.cache_settings(kLocalExecutionService, stop);
+    const auto& push = *settings.push;
+    const auto key = std::to_string(static_cast<int>(push.kind)) + "|" +
+                     push.endpoint + "|" + push.cache_name + "|" + push.user +
+                     "|" + derivation.path + "|" +
+                     (push_outputs ? derivation.output : std::string());
+    {
+      std::lock_guard lock(published_mutex_);
+      if (const auto found = published_.find(key); found != published_.end()) {
+        s.build_pushed = push_outputs;
+        if (push_outputs) {
+          Tsugumi::Data::BuildPushT reused;
+          reused.skipped = found->second.paths + found->second.skipped;
+          s.build_push = std::move(reused);
+        }
+        return;
+      }
+    }
+    bool derivation_published = true;
     try {
-      publish_closure(client_, kLocalExecutionService, *settings.push, {},
+      publish_closure(client_, kLocalExecutionService, push, {},
                       derivation.path, stop);
     } catch (const std::exception&) {
+      derivation_published = false;
       log::warn(
           "Could not publish the local Nix derivation to the binary cache");
     }
     if (push_outputs) {
       const auto plan =
-          publish_closure(client_, kLocalExecutionService, *settings.push, {},
+          publish_closure(client_, kLocalExecutionService, push, {},
                           derivation.output, stop, report);
       outcome.paths = plan.paths.size();
       outcome.bytes = plan.bytes;
       outcome.skipped = plan.served + plan.present;
       s.build_pushed = true;
+    }
+    if (derivation_published) {
+      std::lock_guard lock(published_mutex_);
+      published_.insert_or_assign(key, outcome);
     }
   } catch (const std::exception& error) {
     outcome.error = text::replace_invalid_utf8(
