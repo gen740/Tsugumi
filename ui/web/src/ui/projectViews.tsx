@@ -312,10 +312,12 @@ const limitFields = [
   ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 1073741824n],
   ['outputLimitBytes', L('出力の保存上限（バイト）'), 18446744073709551615n],
   ['outputLimitEntries', L('出力の保存件数上限'), 18446744073709551615n],
+  ['runWorkerLimit', L('実行ごとのワーカー呼び出し上限'), 18446744073709551615n],
 ] as const
 type LimitKey = typeof limitFields[number][0]
 const projectLimits = (project: J) => Object.fromEntries(
-  limitFields.map(([key]) => [key, numText(get(project, key)) ?? ''])) as Record<LimitKey, string>
+  limitFields.map(([key]) => [key, numText(get(project, key)) ?? (key === 'runWorkerLimit' ? '4096' : '')])
+) as Record<LimitKey, string>
 
 function GeneralProjectSettings({ session }: { session: ProjectSession }) {
   const [selectedProject, setSelectedProject] = useState(() => clone(session.project))
@@ -392,7 +394,7 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
           <Section info={L('信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。')}>
             <Row label={L('このプロジェクトを信頼する')}><Toggle checked={session.projectTrust === 1} disabled={!!session.trustedFolder} onChange={(trusted) => void session.setProjectTrust(trusted)} /></Row>
           </Section>
-          <Section title={L('記録の既定値')}>
+          <Section title={L('実行と記録の設定')}>
             <Row label={L('標準出力と標準エラーを記録')}><Toggle checked={recording.recordLogs} onChange={recordLogs => setRecording({ ...recording, recordLogs })} /></Row>
             <Row label={L('入出力の値を記録')}><Toggle checked={recording.recordIO} onChange={recordIO => setRecording({ ...recording, recordIO })} /></Row>
             <Row label={L('実行終了時のビューの画像を記録')}><Toggle checked={recording.recordViews} onChange={recordViews => setRecording({ ...recording, recordViews })} /></Row>

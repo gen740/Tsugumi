@@ -313,6 +313,7 @@ private struct GeneralProjectSettings: View {
     ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 1073741824),
     ("outputLimitBytes", "出力の保存上限（バイト）", .max),
     ("outputLimitEntries", "出力の保存件数上限", .max),
+    ("runWorkerLimit", "実行ごとのワーカー呼び出し上限", .max),
   ]
 
   private func recordingValues(_ project: JSONValue) -> [String: Bool] {
@@ -322,7 +323,9 @@ private struct GeneralProjectSettings: View {
   }
 
   private func limitValues(_ project: JSONValue) -> [String: String] {
-    Dictionary(uniqueKeysWithValues: limitFields.map { ($0.key, project[$0.key]?.numberText ?? "") })
+    Dictionary(uniqueKeysWithValues: limitFields.map { field in
+      (field.key, project[field.key]?.numberText ?? (field.key == "runWorkerLimit" ? "4096" : ""))
+    })
   }
 
   private var validLimits: Bool {
@@ -375,7 +378,7 @@ private struct GeneralProjectSettings: View {
             TextField(field.label, text: Binding(get: { limits[field.key] ?? "" }, set: { limits[field.key] = $0 }))
               .help(field.key == "logLimitBytes" ? "0〜1073741824。0 の場合もログは実行中に表示されます。" : "")
           }
-        } header: { Text("記録の既定値") } footer: {
+        } header: { Text("実行と記録の設定") } footer: {
           Text("実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。").font(.caption).foregroundStyle(.secondary)
         }
         Section("バイナリキャッシュ") {

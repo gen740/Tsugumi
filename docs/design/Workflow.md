@@ -41,4 +41,4 @@ A Code Card can return a list of `{ label; run; }` variants from `default.nix`. 
 
 Collect aggregates a batch into one fixed `Collected` value, preserving each member's schema ID and payload bytes. Skipped members are absent. Collect emits an empty list when there are no members. Consumers open artifact UUIDs contained in members by passing them to the SDK.
 
-The runtime limits one trigger to 256 combinations and a run to 4,096 worker invocations. The input and output batches each allow up to 32 MiB of serialized port values.
+The runtime limits one trigger to 256 combinations. The root project's `runWorkerLimit` sets the worker invocation budget for the entire run (default 4096). Each Code Card batch must fit within the remaining budget before any of its members can start. The input and output batches each allow up to 32 MiB of serialized port values.

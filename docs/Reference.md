@@ -17,10 +17,11 @@ Tsugumi reads each project from its own `tsugumi.json`. When a required field is
 | `logLimitBytes` | Retained output budget per invocation. |
 | `outputLimitBytes` | Byte budget for an invocation's output directory. |
 | `outputLimitEntries` | Entry budget for an invocation's output directory. |
+| `runWorkerLimit` | Maximum worker invocations per run, including those in nested projects. The root project's value applies. Defaults to 4096. Set to 0 to prevent all worker invocations. |
 | `canvas` | The `cards` and `connections` arrays. A Card entry has `id`. Each connection has `from` and `to` endpoints, each with `card` and `port`. `port` is absent on a Draft end and required on every other end. |
 | `boundary` | Optional, and only for a child project. It requires both `inputs` and `outputs` arrays, which may be empty. An entry has an outer port `name` and an inner endpoint `card` and `port`. A Draft has no ports, so it cannot be on a boundary. |
 
-`boundary`, `pushOutputs` and `recordViews` are optional.
+`boundary`, `pushOutputs`, `recordViews` and `runWorkerLimit` are optional.
 
 ## Card ids and port names
 

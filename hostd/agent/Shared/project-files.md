@@ -27,8 +27,9 @@ highest positive score wins. Invocation history includes the scores and output.
 
 A new tsugumi.json carries name, nixPath ([] or declared sources),
 trackedPaths ([]), agentExclude (the host's defaults), recordLogs (true), recordIO (false), logLimitBytes
-(134217728), outputLimitBytes (68719476736), outputLimitEntries (1000) and canvas (cards and connections). The
-optional pushOutputs defaults to true. trackedPaths adds files or folders to Tsugumi's project versions.
+(134217728), outputLimitBytes (68719476736), outputLimitEntries (1000), runWorkerLimit (4096) and canvas (cards and connections).
+The root project's runWorkerLimit counts worker invocations across the whole run. A batch must fit in the remaining budget.
+The optional pushOutputs defaults to true. trackedPaths adds files or folders to Tsugumi's project versions.
 
 ## Code Card sources
 

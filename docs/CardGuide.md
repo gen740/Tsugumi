@@ -45,6 +45,7 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
   "logLimitBytes": 134217728,
   "outputLimitBytes": 68719476736,
   "outputLimitEntries": 1000,
+  "runWorkerLimit": 4096,
   "canvas": {
     "cards": [
       {
