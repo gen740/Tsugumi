@@ -997,14 +997,14 @@ struct Service::State {
       const auto support = options.vm.support.empty()
                                ? options.state_dir.parent_path()
                                : options.vm.support;
-      H::BinaryCachesT result;
       if (const auto* put = r->value_as_BinaryCachesPutRequest()) {
-        result.caches_json = put->caches_json()->str();
-        host::SaveBinaryCaches(support, result.caches_json);
-      } else {
-        result.caches_json = host::LoadBinaryCaches(support);
+        H::BinaryCachesPutRequestT edits;
+        put->UnPackTo(&edits);
+        return wire::HostReply(request.request_id,
+                               host::SaveBinaryCaches(support, edits));
       }
-      return wire::HostReply(request.request_id, std::move(result));
+      return wire::HostReply(request.request_id,
+                             host::LoadBinaryCaches(support));
     }
     if (host::Settings::Handles(r->value_type())) {
       Human(human);

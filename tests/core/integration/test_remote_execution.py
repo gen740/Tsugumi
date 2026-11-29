@@ -47,11 +47,19 @@ from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RemoteExecutionState import RemoteExecutionState
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.Host.BinaryCacheEdit import BinaryCacheEditT
 from Tsugumi.Host.CachePushKind import CachePushKind
 from Tsugumi.Trace.Client import Client
 from tsugumi_client import path, text
 
 pytestmark = pytest.mark.environment
+
+
+def pull_cache(id, name, url, public_key):
+    """A public pull cache, as the settings screens send one."""
+    cache = BinaryCacheEditT()
+    cache.id, cache.name, cache.url, cache.publicKey = id, name, url, public_key
+    return cache
 
 RUN_LIST_OUTPUT = 'table Number { value:ulong; } table Outputs { out:Number (required); } root_type Outputs;'
 # Each remote job realizes its dependencies in a private store, even during a batch.
@@ -515,14 +523,9 @@ def test_configured_file_push_publishes_remote_output(
         thread.start()
         try:
             host = remote_broker["host"]
-            host.call("BinaryCachesPutRequest", cachesJson=json.dumps([{
-                "id": "01234567-89ab-cdef-0123-456789abcdef",
-                "name": "Fixture HTTP pull",
-                "url": f"http://127.0.0.1:{server.server_port}",
-                "publicKey": public_key.read_text().strip(),
-                "username": "",
-                "password": "",
-            }]))
+            host.call("BinaryCachesPutRequest", caches=[pull_cache(
+                "01234567-89ab-cdef-0123-456789abcdef", "Fixture HTTP pull",
+                f"http://127.0.0.1:{server.server_port}", public_key.read_text().strip())])
             host.call("CachePushTargetPutRequest", kind=CachePushKind.NixCopy,
                       endpoint=cache.as_uri())
             definition = {
@@ -585,14 +588,9 @@ def test_a_pull_cache_answering_502_never_fails_the_card(
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            remote_broker["host"].call("BinaryCachesPutRequest", cachesJson=json.dumps([{
-                "id": "fedcba98-7654-3210-fedc-ba9876543210",
-                "name": "Dead Attic",
-                "url": f"http://127.0.0.1:{server.server_port}",
-                "publicKey": public_key.read_text().strip(),
-                "username": "",
-                "password": "",
-            }]))
+            remote_broker["host"].call("BinaryCachesPutRequest", caches=[pull_cache(
+                "fedcba98-7654-3210-fedc-ba9876543210", "Dead Attic",
+                f"http://127.0.0.1:{server.server_port}", public_key.read_text().strip())])
             marker = "dead-cache-card-ran"
             definition = {
                 **RUN_LIST_REMOTE,

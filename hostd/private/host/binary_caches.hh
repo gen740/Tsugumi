@@ -2,11 +2,13 @@
 
 #include <filesystem>
 #include <string>
-#include <string_view>
 #include <vector>
 
+#include "tsugumi/protocol/host_generated.h"
+
 namespace tsugumi::host {
-// Host-owned settings and the immutable configuration supplied at guest boot.
+// Host-owned settings (SUPPORT/binary-caches.bin, protocol/binary_caches.fbs)
+// and the immutable configuration supplied at guest boot.
 struct BinaryCacheSnapshot {
   std::string configuration;
   std::string netrc;
@@ -17,9 +19,14 @@ struct BinaryCachePull {
 };
 auto LoadBinaryCachePulls(const std::filesystem::path& support)
     -> std::vector<BinaryCachePull>;
-auto LoadBinaryCaches(const std::filesystem::path& support) -> std::string;
+// The stored list as the settings screens see it: never a password.
+auto LoadBinaryCaches(const std::filesystem::path& support)
+    -> Tsugumi::Host::BinaryCachesT;
+// Validates and stores the whole list; an entry with a username and no
+// password keeps the password stored for its id. Returns what was stored.
 auto SaveBinaryCaches(const std::filesystem::path& support,
-                      std::string_view json) -> void;
+                      const Tsugumi::Host::BinaryCachesPutRequestT& request)
+    -> Tsugumi::Host::BinaryCachesT;
 auto PrepareBinaryCaches(const std::filesystem::path& support)
     -> BinaryCacheSnapshot;
 }  // namespace tsugumi::host

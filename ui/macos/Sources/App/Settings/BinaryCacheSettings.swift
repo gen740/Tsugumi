@@ -38,8 +38,18 @@ struct BinaryCacheSettings: View {
               DisclosureGroup("認証（非公開キャッシュ）") {
                 VStack(spacing: 8) {
                   LabeledContent("ユーザー名") { TextField("", text: $cache.username) }
-                  LabeledContent("パスワード・token") { SecureField("", text: $cache.password) }
-                  HStack { Spacer(); InfoButton("認証情報はこの Mac のアプリ用ファイル（0600）に保存し、VM の Nix daemon だけに渡します。プロジェクトや実行記録には含めません。") }
+                  LabeledContent("パスワード・token") {
+                    SecureField(cache.hasPassword ? String(localized: "設定済み") : "", text: $cache.password)
+                  }
+                  HStack {
+                    if cache.hasPassword {
+                      Button("認証情報を削除", role: .destructive) {
+                        cache.username = ""
+                        cache.password = ""
+                        cache.hasPassword = false
+                      }
+                    }
+                    Spacer(); InfoButton("認証情報はこの Mac のアプリ用ファイル（0600）に保存し、VM の Nix daemon だけに渡します。プロジェクトや実行記録には含めません。") }
                 }.padding(.top, 8)
               }
             }.padding(6)
@@ -76,8 +86,12 @@ struct BinaryCacheSettings: View {
     let complete = list.filter { !$0.blank }
     if complete == (stored ?? []).filter({ !$0.blank }) { stored = list; return }
     do {
-      try await BinaryCaches.save(complete, support: model.environments.support)
-      stored = list
+      let saved = try await BinaryCaches.save(complete, support: model.environments.support)
+      // What hostd stored (a typed password becomes `hasPassword`); a
+      // connection still blank stays where it was.
+      let merged = list.map { cache in saved.first { $0.id == cache.id } ?? cache }
+      stored = merged
+      if caches == list { caches = merged }
       failed = false
       message = String(localized: "保存しました。")
     } catch {
@@ -190,5 +204,5 @@ private struct CachePushSettings: View {
 }
 
 private extension BinaryCache {
-  var blank: Bool { name.isEmpty && url.isEmpty && publicKey.isEmpty && username.isEmpty && password.isEmpty }
+  var blank: Bool { name.isEmpty && url.isEmpty && publicKey.isEmpty && username.isEmpty && password.isEmpty && !hasPassword }
 }

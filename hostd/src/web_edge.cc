@@ -15,8 +15,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 
 namespace tsugumi::host {
@@ -401,15 +401,19 @@ auto WebEdge::serve(int fd) -> void {
     return;
   }
   if (r.path.rfind("/api/", 0) == 0) {
+    // The status is the answer; only the token has a body (PageConnection).
     if (!authorized()) {
-      Respond(fd, "401 Unauthorized", "application/json; charset=utf-8",
-              R"({"error":"no_key"})");
+      Respond(fd, "401 Unauthorized", "text/plain", "no key");
     } else if (r.method == "POST" && r.path == "/api/host/connect" &&
                r.headers["x-tsugumi"] == "1") {
-      Respond(fd, "200 OK", "application/json; charset=utf-8",
-              R"({"token":")" + options_.user_token + R"("})");
+      flatbuffers::FlatBufferBuilder builder;
+      builder.Finish(Tsugumi::Host::CreatePageConnectionDirect(
+          builder, options_.user_token.c_str()));
+      Respond(fd, "200 OK", "application/octet-stream",
+              {reinterpret_cast<const char*>(builder.GetBufferPointer()),
+               builder.GetSize()});
     } else {
-      Respond(fd, "404 Not Found", "application/json; charset=utf-8", R"({"error":"not found"})");
+      Respond(fd, "404 Not Found", "text/plain", "not found");
     }
     return void(Release(fd));
   }

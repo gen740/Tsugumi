@@ -10,7 +10,7 @@ Enter a name, HTTP(S) binary-cache endpoint and public signing key for each conn
 - Cachix uses `https://<name>.cachix.org`. Get its public key from the cache administrator or the cache's setup instructions. [Cachix getting started](https://docs.cachix.org/getting-started)
 - For private HTTP caches, enter the username and password or token under **Authentication**. Authentication requires HTTPS. Nix's netrc configuration matches by hostname, so connections on the same hostname share credentials.
 
-For the Mac's shared VM, the pull settings take effect when the VM next starts. Hostd stores them in its owner-only `binary-caches.json` and creates a read-only guest snapshot. Project mount namespaces hide the snapshot and its netrc file. A native Linux host uses its administrator's Nix substituter configuration for local builds. [Nix binary cache configuration](https://nix.dev/guides/recipes/add-binary-cache.html)
+For the Mac's shared VM, the pull settings take effect when the VM next starts. Hostd stores them in its owner-only `binary-caches.bin` ([schema](../protocol/binary_caches.fbs)) and creates a read-only guest snapshot. The settings screens never receive a stored password: they show that one is set, and a new one replaces it. Project mount namespaces hide the snapshot and its netrc file. A native Linux host uses its administrator's Nix substituter configuration for local builds. [Nix binary cache configuration](https://nix.dev/guides/recipes/add-binary-cache.html)
 
 ## Push target
 

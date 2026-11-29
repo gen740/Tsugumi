@@ -1,0 +1,23 @@
+// SUPPORT/binary-caches.bin: the human's pull caches, written only by hostd
+// (hostd/src/binary_caches.cc) in an owner-only (0600) file. It keeps the
+// passwords; the Host RPC (host.fbs BinaryCaches) never returns them.
+namespace Tsugumi.BinaryCaches;
+
+table Cache {
+  /// A lowercase UUID: the entry's identity across saves.
+  id:string (required);
+  name:string (required);
+  /// An http:// or https:// URL without credentials or a query.
+  url:string (required);
+  /// The cache's signing key, name:base64.
+  public_key:string (required);
+  /// Both empty, or both set (HTTPS only).
+  username:string;
+  password:string;
+}
+
+table Caches { caches:[Cache]; }
+
+root_type Caches;
+file_identifier "TSBC";
+file_extension "bin";

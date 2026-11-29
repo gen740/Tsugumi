@@ -656,7 +656,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | --- | --- |
 | `VersionCommentsRequest` | `project: string` (required), `commit: string` (required) |
 | `BinaryCachesGetRequest` | None |
-| `BinaryCachesPutRequest` | `caches_json: string` (required) |
+| `BinaryCachesPutRequest` | `caches: [BinaryCacheEdit]` |
 | `GuideGetRequest` | `session_id: string` (required), `language: string` |
 | `GuideAdvanceRequest` | `session_id: string` (required), `language: string`, `event: GuideInput` (required) |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |

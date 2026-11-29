@@ -85,7 +85,8 @@ def page_cookie(port: int, key: str) -> str:
 def host_token(port: int, cookie: str) -> str:
     r, data = request(port, "POST", "/api/host/connect", {"Cookie": cookie, "x-tsugumi": "1"})
     assert r.status == 200, data
-    return json.loads(data)["token"]
+    from Tsugumi.Host.PageConnection import PageConnection
+    return PageConnection.GetRootAs(data).UserToken().decode()
 
 
 def page_host(port, cookie):

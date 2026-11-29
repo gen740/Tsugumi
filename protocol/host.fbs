@@ -59,10 +59,30 @@ table EnsureReply {
 table ProviderInput { endpoint:string (trace_secret); api_key:string (trace_secret); model:string; max_tokens:uint = 16384; context_limit:uint = 0; }
 
 // Host settings are patched against a revision, never overwritten blindly.
-// Human-owned binary cache configuration; validation and persistence belong to hostd.
+// Human-owned pull caches; validation and persistence belong to hostd. A
+// stored password never leaves hostd: the reply says only that one is kept.
+table BinaryCache {
+  id:string (required);  // a UUID, the entry's identity across saves
+  name:string (required);
+  url:string (required, trace_secret);
+  public_key:string (required);
+  username:string (trace_secret);
+  has_password:bool;
+}
+// A put replaces the whole list. An entry with a username and an empty
+// password keeps the password stored for its id; an empty username removes
+// the entry's credentials.
+table BinaryCacheEdit {
+  id:string (required);
+  name:string (required);
+  url:string (required, trace_secret);
+  public_key:string (required);
+  username:string (trace_secret);
+  password:string (trace_secret);
+}
 table BinaryCachesGetRequest {}
-table BinaryCachesPutRequest { caches_json:string (required, trace_secret); }
-table BinaryCaches { caches_json:string (required, trace_secret); }
+table BinaryCachesPutRequest { caches:[BinaryCacheEdit]; }
+table BinaryCaches { caches:[BinaryCache]; }
 enum CachePushKind:ubyte { Own, Attic, Cachix, NixCopy }
 table CachePushTargetGetRequest {}
 table CachePushTargetPutRequest {
@@ -682,6 +702,11 @@ table DemoPaths { paths:[string]; }
 // carries the client's existing document IDs. Absence means an empty list.
 table IdentifierReserveRequest { project_id:string (required); kind:string (required); scope:string; occupied:[string]; }
 table Identifier { id:string (required); }
+
+// The Web UI's HTTP edge (hostd/src/web_edge.cc), not a Host RPC message: the
+// body of POST /api/host/connect, a buffer of this root table without a file
+// identifier, which the page then presents in its HelloRequest.
+table PageConnection { user_token:string (required, trace_secret); }
 
 union RequestPayload {
   VersionCommentsRequest,

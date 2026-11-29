@@ -103,37 +103,53 @@ function CachePushSettings() {
   </Section>
 }
 
-type PullCache = { id: string; name: string; url: string; publicKey: string; username: string; password: string }
+// password is a new one typed here: hostd never sends a stored password back,
+// only hasPassword. An empty password keeps the stored one.
+type PullCache = { id: string; name: string; url: string; publicKey: string; username: string; password: string; hasPassword: boolean }
 
-const pullFields = ['name', 'url', 'publicKey'] as const
-const blankPull = (cache: PullCache) => [...pullFields, 'username', 'password'].every(key => !cache[key as keyof PullCache])
+const pullFields = ['name', 'url', 'publicKey', 'username', 'password'] as const
+const blankPull = (cache: PullCache) => !cache.hasPassword && pullFields.every(key => !cache[key])
+const samePull = (a: PullCache, b: PullCache) =>
+  a.id === b.id && a.hasPassword === b.hasPassword && pullFields.every(key => a[key] === b[key])
+const sameList = (a: PullCache[], b: PullCache[]) => a.length === b.length && a.every((cache, i) => samePull(cache, b[i]))
+const fromHost = (cache: H.BinaryCacheT): PullCache => ({
+  id: s(cache.id), name: s(cache.name), url: s(cache.url), publicKey: s(cache.publicKey),
+  username: s(cache.username), password: '', hasPassword: cache.hasPassword,
+})
 
 function CachePullSettings() {
   const [caches, setCaches] = useState<PullCache[]>()
-  const [saved, setSaved] = useState<string>()
+  const [saved, setSaved] = useState<PullCache[]>()
   const [problem, setProblem] = useState<string>()
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     void hostCall<H.BinaryCachesT>(H.RequestPayload.BinaryCachesGetRequest,
       new H.BinaryCachesGetRequestT(), H.ReplyPayload.BinaryCaches)
       .then(result => {
-        const entries = JSON.parse(s(result.cachesJson)) as PullCache[]
+        const entries = result.caches.map(fromHost)
         setCaches(entries)
-        setSaved(JSON.stringify(entries))
+        setSaved(entries)
       }).catch(error => setProblem(errorText(error)))
   }, [])
   const update = (id: string, change: Partial<PullCache>) => {
     setCaches(old => old?.map(cache => cache.id === id ? { ...cache, ...change } : cache))
   }
-  const encoded = caches && JSON.stringify(caches.filter(cache => !blankPull(cache)))
+  const complete = caches?.filter(cache => !blankPull(cache))
+  const changed = !!complete && !!saved && !sameList(complete, saved)
   useEffect(() => {
-    if (!encoded || saved === undefined || encoded === saved || saving) return
+    if (!complete || !changed || saving) return
     const timer = setTimeout(async () => {
       setSaving(true)
       try {
-        await hostCall<H.BinaryCachesT>(H.RequestPayload.BinaryCachesPutRequest,
-          new H.BinaryCachesPutRequestT(encoded), H.ReplyPayload.BinaryCaches)
-        setSaved(encoded)
+        const edits = complete.map(cache => new H.BinaryCacheEditT(cache.id, cache.name, cache.url, cache.publicKey,
+          cache.username, cache.password))
+        const result = await hostCall<H.BinaryCachesT>(H.RequestPayload.BinaryCachesPutRequest,
+          new H.BinaryCachesPutRequestT(edits), H.ReplyPayload.BinaryCaches)
+        // The fields are disabled while saving: what was stored replaces
+        // them, and an entry still blank stays where it was.
+        const stored = new Map(result.caches.map(cache => [s(cache.id), fromHost(cache)]))
+        setCaches(old => old?.map(cache => stored.get(cache.id) ?? cache))
+        setSaved(result.caches.map(fromHost))
         setProblem(undefined)
       } catch (error) {
         setProblem(errorText(error))
@@ -142,7 +158,7 @@ function CachePullSettings() {
       }
     }, 600)
     return () => clearTimeout(timer)
-  }, [encoded, saved])
+  }, [caches, saved])
   return <Section title={L('キャッシュ接続')}>
     {caches?.map(cache => <fieldset key={cache.id} disabled={saving}>
       <Row label={L('名前')}><TextField value={cache.name} onChange={name => update(cache.id, { name })} /></Row>
@@ -151,15 +167,17 @@ function CachePullSettings() {
       <Disclosure label={L('認証（非公開キャッシュ）')}>
         <Row label={L('ユーザー名')}><TextField value={cache.username} onChange={username => update(cache.id, { username })} /></Row>
         <Row label={L('パスワード・token')}>
-          <input className="field" type="password" autoComplete="new-password" value={cache.password} onChange={e => update(cache.id, { password: e.target.value })} />
+          <input className="field" type="password" autoComplete="new-password" value={cache.password}
+            placeholder={cache.hasPassword ? L('設定済み') : undefined} onChange={e => update(cache.id, { password: e.target.value })} />
         </Row>
+        {cache.hasPassword && <Row><Button onClick={() => update(cache.id, { username: '', password: '', hasPassword: false })}>{L('認証情報を削除')}</Button></Row>}
       </Disclosure>
       <Row><Button onClick={() => setCaches(caches.filter(next => next.id !== cache.id))}>{L('キャッシュ接続を削除')}</Button></Row>
     </fieldset>)}
     {caches && <Row><Button disabled={saving} onClick={() => {
       const random = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('')
       const id = random.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
-      setCaches([...caches, { id, name: '', url: '', publicKey: '', username: '', password: '' }])
+      setCaches([...caches, { id, name: '', url: '', publicKey: '', username: '', password: '', hasPassword: false }])
     }}>{L('キャッシュ接続を追加')}</Button></Row>}
     {problem && <Row>{problem}</Row>}
   </Section>
