@@ -5,4 +5,4 @@ argument-hint: "[project folder]"
 ---
 
 Call `tsugumi_open` with the project folder from $ARGUMENTS. If no folder was given, use the current folder when it contains `tsugumi.json`, otherwise ask which project to open.
-For a new project, pass `create: true` (the folder must not exist yet). Follow the working rules returned by the first open.
+To create a project, select a new or empty folder and pass `create: true`. Follow the working rules returned by the first open.

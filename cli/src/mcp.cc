@@ -42,7 +42,7 @@ auto OpenTool() -> std::string {
                                {"description", json::Quote("The project folder (absolute, or relative to the Claude Code project).")}})},
                 {"create", json::Encode(json::Members{
                                {"type", json::Quote("boolean")},
-                               {"description", json::Quote("Make a new empty project in this folder when it has no tsugumi.json (the folder must not exist yet).")}})},
+                               {"description", json::Quote("Create a project in a new or empty folder.")}})},
                 {"browser", json::Encode(json::Members{
                                 {"type", json::Quote("boolean")},
                                 {"description", json::Quote("Open a window when none is free to show the project: the Tsugumi app for the command bundled in it, else a browser (default true).")}})}})},
@@ -229,7 +229,8 @@ class Server {
       o = tools_.Show(dir.string(), create, browser);
     } catch (const RpcFailure& e) {
       if (e.code == "invalid_project" && !create)
-        return {std::string(e.what()) + " Pass create: true to make a new project there.", true, {}};
+        return FailureContent(e.code, std::string(e.what()) +
+            ". To create a project, choose a new or empty folder and pass create: true.");
       throw;
     }
     // No page URL: it opens only with the key the host gives the page it opens itself.

@@ -45,7 +45,7 @@ claude mcp add tsugumi -- "/Applications/Tsugumi.app/Contents/Helpers/tsugumi" m
 - The command inside the Mac app reaches that app's host: the same state folder, startup lock, shared VM and settings as the app (`~/Library/Application Support/Tsugumi`, or `Tsugumi-dev` for Tsugumi Dev; the command reads the channel from the app's `Info.plist`). A window that shows the project, or one on Home, shows it; when none is free, the command opens the app with the project, behind the frontmost app. With the app closed, the command starts the host as the app would (`tsugumi-hostd --ensure` with the same arguments).
 - A command from a checkout reaches the same host as `tsugumi web` (`tsugumi-hostd --ensure` on the same state folder and startup lock) and starts one if there is none. hostd's `ShowRequest` shows the project on a page that shows it or a Home page (a page showing another project is not switched); otherwise hostd opens it in a browser, so the page key never reaches Claude Code ([Security §7](design/security.md#the-agents-permission-boundary)).
 - A host keeps running after Claude Code closes. Concurrent command, plugin and app starts use one host per state folder. A host that already runs keeps its build until it is stopped.
-- A new project can be made with `create: true` on `tsugumi_open` (only for a folder that does not exist yet).
+- To create a project, call `tsugumi_open` with a new or empty folder and `create: true`.
 - The first `tsugumi_open` returns the MCP instructions (`hostd/agent/Shared/mcp-transport.md` and the shared rules, generated into `cli/src/mcp_instructions.hh`).
 
 | Environment variable (MCP server) | Meaning |

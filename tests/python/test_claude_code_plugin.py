@@ -396,6 +396,22 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert mcp.request("ping")["result"] == {}
 
 
+def test_open_directs_creation_to_a_new_or_empty_folder(plugin):
+    mcp, root = plugin
+    occupied = root / "occupied"
+    occupied.mkdir()
+    (occupied / "notes.txt").write_text("keep")
+    text, failed = mcp.call("tsugumi_open", {"folder": "occupied", "browser": False})
+    assert failed and json.loads(text)["value"]["kind"] == "invalid_project"
+    assert "new or empty folder" in json.loads(text)["value"]["diagnostic"]
+    destination = root / "empty"
+    destination.mkdir()
+    (destination / ".DS_Store").touch()
+    text, failed = mcp.call("tsugumi_open", {"folder": "empty", "create": True, "browser": False})
+    assert not failed, text
+    assert (destination / "tsugumi.json").is_file()
+
+
 def test_concurrent_plugin_and_command_starts_share_one_host(plugin):
     first, root = plugin
     write_project(root / "proj")
