@@ -2,14 +2,17 @@
 
 from itertools import product
 import json
+import select
 import shutil
+import time
 
 from uuid import UUID
 
 import pytest
 
-from projects import wait_invocation
-from harness.fixtures import mock_plan
+from projects import wait_invocation, wait_run_notification
+from harness.file_events import changes
+from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
 from harness.observations import read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
@@ -347,24 +350,42 @@ def test_collected_artifact_members_preserve_opaque_payload_order(core_factory, 
     check(daemon.connect())
 
 
-def test_failed_batch_keeps_individual_history_and_cancels_its_sibling(core_factory, project, tmp_path):
+def wait_batch_gate(client, run_id, gate):
+    deadline = time.monotonic() + 60
+    while True:
+        with changes(gate.entered.parent) as directory:
+            if gate.entered.exists():
+                return
+            try:
+                status = wait_run_notification(client, run_id, timeout=0)
+            except TimeoutError:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, f"run {run_id} did not reach {gate.entered.name}"
+                select.select([directory], [], [], min(remaining, 0.25))
+            else:
+                diagnostic = text(status.failure.diagnostic) if status.failure else status.state
+                pytest.fail(f"run {run_id} ended before {gate.entered.name}: {diagnostic}")
+
+
+def test_failed_batch_keeps_individual_history_and_cancels_its_sibling(core_factory, project, tmp_path, request):
     """A late failure keeps earlier success records, cancels a running sibling and withholds the batch."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     failure = Gate(tmp_path, "fail")
     hanging = Gate(tmp_path, "hanging")
+    request.addfinalizer(failure.release)
     scenarios = [
         [{"op": "output", "port": "out", "type": "uint64", "value": 42}],
         [failure.action(), {"op": "failure", "message": "the batch member failed"}],
         [{"op": "hang", "entered": str(hanging.entered)}],
     ]
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on"},
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on"},
                                   outputs=NUMBER, plan=mock_plan(scripted_implementations(tmp_path, scenarios), execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
     run_id = run(client, "work", propagate=True, maxConcurrency=3)
-    failure.wait()
-    hanging.wait()
+    wait_batch_gate(client, run_id, failure)
+    wait_batch_gate(client, run_id, hanging)
     wait_invocation(client, run_id, "work", lambda row: row.state == CardState.succeeded)
     failure.release()
 
@@ -384,12 +405,12 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     client = daemon.connect()
     gates = [Gate(tmp_path, "first"), Gate(tmp_path, "second")]
     implementations = scripted_implementations(tmp_path, [[gate.action()] for gate in gates])
-    Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                           plan=mock_plan(implementations, execution_list=True)).save(client)
     run_id = run(client, maxConcurrency=2)
     try:
         for gate in gates:
-            gate.wait()
+            wait_batch_gate(client, run_id, gate)
         daemon.restart(crash=True)
     finally:
         for gate in gates:
@@ -403,20 +424,22 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     assert batch.complete and batch.failed and not batch.outputs
 
 
-def test_collect_keeps_input_order_when_members_finish_in_reverse(core_factory, project, tmp_path):
+def test_collect_keeps_input_order_when_members_finish_in_reverse(core_factory, project, tmp_path, request):
     """The consumer sees list order even when workers finish in the opposite order."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     gates = [Gate(tmp_path, str(index)) for index in range(3)]
+    for gate in gates:
+        request.addfinalizer(gate.release)
     scenarios = [[gate.action(), {"op": "output", "port": "out", "type": "uint64", "value": index}]
                  for index, gate in enumerate(gates)]
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                                   plan=mock_plan(scripted_implementations(tmp_path, scenarios), execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
     run_id = run(client, propagate=True, maxConcurrency=3)
     for gate in gates:
-        gate.wait()
+        wait_batch_gate(client, run_id, gate)
     for index in reversed(range(len(gates))):
         gates[index].release()
         wait_invocation(client, run_id, "work",
@@ -431,14 +454,14 @@ def test_eight_worker_cap_and_user_cancel_leave_no_partial_batch(core_factory, p
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     gates = [Gate(tmp_path, str(index)) for index in range(slots + 1)]
     scenarios = [[{"op": "hang", "entered": str(gate.entered)}] for gate in gates]
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                                   plan=mock_plan(scripted_implementations(tmp_path, scenarios), execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
     run_id = run(client, propagate=True, maxConcurrency=limit)
     for gate in gates[:slots]:
-        gate.wait()
+        wait_batch_gate(client, run_id, gate)
     assert not gates[slots].entered.exists()
     client.call("RunCancelRequest", runId=run_id)
     assert wait_run(client, run_id).state == RunState.cancelled
