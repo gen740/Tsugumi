@@ -495,111 +495,36 @@ auto read_terminal(sql::Db& db, const TerminalScope& scope, LogRead out,
   return out;
 }
 
-// The tables a run lives in, the same in the history and in its copy
-// (.tsugumi/runs.sqlite); `p` is the schema prefix ("" or "ex.").
-std::string run_tables(const std::string& p) {
-  return "CREATE TABLE IF NOT EXISTS " + p + R"SQL(run_counter(
-  singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(runs(
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  run_id TEXT NOT NULL UNIQUE, op_id TEXT NOT NULL,
-  state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
-  accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
-  source_hash TEXT NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
-  local_run INTEGER NOT NULL DEFAULT 0,
-  partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(build_environments(
-  run_id TEXT NOT NULL, id TEXT NOT NULL, derivation TEXT NOT NULL, manifest TEXT NOT NULL,
-  system TEXT NOT NULL, path_count INTEGER NOT NULL, PRIMARY KEY(run_id, id));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(environment_paths(
-  run_id TEXT NOT NULL, environment_id TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL,
-  PRIMARY KEY(run_id, environment_id, position));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(run_substituters(
-  run_id TEXT NOT NULL, position INTEGER NOT NULL, url TEXT NOT NULL, PRIMARY KEY(run_id, position));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p +
-         R"SQL(run_cards(run_id TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY(run_id, card));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(run_batches(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
-  execution_list INTEGER NOT NULL, complete INTEGER NOT NULL, failed INTEGER NOT NULL, outputs BLOB NOT NULL,
-  PRIMARY KEY(run_id, card, activation));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p +
-         R"SQL(run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(invocations(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  state INTEGER NOT NULL, phase INTEGER, started_at INTEGER, ended_at INTEGER,
-  duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER NOT NULL,
-  input_sources BLOB, build_cached INTEGER, detail BLOB, environment_id TEXT NOT NULL,
-  PRIMARY KEY(run_id, card, invocation));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p +
-         R"SQL(schemas(hash TEXT PRIMARY KEY, root_type TEXT NOT NULL, bfbs BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(ivalues(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, side INTEGER NOT NULL,
-  port TEXT NOT NULL, schema_hash TEXT NOT NULL, root_type TEXT NOT NULL,
-  size INTEGER NOT NULL, bytes BLOB, hash TEXT NOT NULL,
-  PRIMARY KEY(run_id, card, invocation, side, port));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(log_truncations(
+constexpr std::string_view kLogTables = R"SQL(
+CREATE TABLE IF NOT EXISTS log_truncations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   limit_bytes INTEGER NOT NULL, PRIMARY KEY(run_id, card, invocation));
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(logs(
+CREATE TABLE IF NOT EXISTS logs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, card TEXT NOT NULL,
   invocation INTEGER NOT NULL, stream INTEGER NOT NULL,
   run_off INTEGER NOT NULL, card_off INTEGER NOT NULL, inv_off INTEGER NOT NULL,
   run_lf INTEGER NOT NULL, card_lf INTEGER NOT NULL, inv_lf INTEGER NOT NULL,
   lf_count INTEGER NOT NULL, data BLOB NOT NULL);
-CREATE INDEX IF NOT EXISTS )SQL" +
-         p + R"SQL(logs_run ON logs(run_id, stream, run_off);
-CREATE INDEX IF NOT EXISTS )SQL" +
-         p + R"SQL(logs_inv ON logs(run_id, card, invocation, stream, inv_off);
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(log_terminal_ends(
+CREATE INDEX IF NOT EXISTS logs_run ON logs(run_id, stream, run_off);
+CREATE INDEX IF NOT EXISTS logs_card ON logs(run_id, card, stream, card_off);
+CREATE INDEX IF NOT EXISTS logs_inv ON logs(run_id, card, invocation, stream, inv_off);
+CREATE TABLE IF NOT EXISTS log_terminal_ends(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, stream INTEGER NOT NULL,
   end_cell INTEGER NOT NULL, cursor INTEGER NOT NULL, line_start INTEGER NOT NULL,
   newlines INTEGER NOT NULL, redrawn_at INTEGER NOT NULL,
   PRIMARY KEY (run_id, card, invocation, stream)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(log_terminal_tiles(
+CREATE TABLE IF NOT EXISTS log_terminal_tiles(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, stream INTEGER NOT NULL,
   tile INTEGER NOT NULL, line INTEGER NOT NULL, starts_line INTEGER NOT NULL, data BLOB NOT NULL,
   PRIMARY KEY (run_id, card, invocation, stream, tile)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(artifacts(
-  id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
-  invocation INTEGER NOT NULL, sequence INTEGER NOT NULL, counter INTEGER NOT NULL,
-  keep INTEGER NOT NULL, location TEXT NOT NULL,
-  created_ms INTEGER NOT NULL, sealed_ms INTEGER, size_bytes INTEGER, tree_hash TEXT,
-  PRIMARY KEY (id)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS )SQL" +
-         p +
-         R"SQL(artifacts_run ON artifacts(run_id, card, invocation, counter);
-CREATE TABLE IF NOT EXISTS )SQL" +
-         p + R"SQL(view_pictures(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, implementation_index INTEGER NOT NULL,
-  implementation_label TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL,
-  mode INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
-  created_ms INTEGER NOT NULL, png BLOB NOT NULL,
-  PRIMARY KEY(run_id, card, implementation_index, implementation_label, name),
-  UNIQUE(run_id, session));
 )SQL";
-}
 
 }  // namespace
 
 auto History::open_live_logs() -> std::unique_ptr<sql::Db> {
   // SQLite owns and removes the temporary database when the run releases it.
   auto db = std::make_unique<sql::Db>("", false);
-  db->exec(run_tables(""));
+  db->exec(kLogTables);
   return db;
 }
 
@@ -647,8 +572,58 @@ History::~History() {
 }
 
 void History::init_schema(sql::Db& db) {
-  db.exec(run_tables("") + R"SQL(
-CREATE INDEX IF NOT EXISTS logs_card ON logs(run_id, card, stream, card_off);
+  db.exec(kLogTables);
+  db.exec(R"SQL(
+CREATE TABLE IF NOT EXISTS run_counter(
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS runs(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL UNIQUE, op_id TEXT NOT NULL,
+  state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
+  accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
+  source_hash TEXT NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
+  local_run INTEGER NOT NULL DEFAULT 0,
+  partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS build_environments(
+  run_id TEXT NOT NULL, id TEXT NOT NULL, derivation TEXT NOT NULL, manifest TEXT NOT NULL,
+  system TEXT NOT NULL, path_count INTEGER NOT NULL, PRIMARY KEY(run_id, id));
+CREATE TABLE IF NOT EXISTS environment_paths(
+  run_id TEXT NOT NULL, environment_id TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL,
+  PRIMARY KEY(run_id, environment_id, position));
+CREATE TABLE IF NOT EXISTS run_substituters(
+  run_id TEXT NOT NULL, position INTEGER NOT NULL, url TEXT NOT NULL, PRIMARY KEY(run_id, position));
+CREATE TABLE IF NOT EXISTS run_cards(run_id TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY(run_id, card));
+CREATE TABLE IF NOT EXISTS run_batches(
+  run_id TEXT NOT NULL, card TEXT NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
+  execution_list INTEGER NOT NULL, complete INTEGER NOT NULL, failed INTEGER NOT NULL, outputs BLOB NOT NULL,
+  PRIMARY KEY(run_id, card, activation));
+CREATE TABLE IF NOT EXISTS run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS invocations(
+  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
+  state INTEGER NOT NULL, phase INTEGER, started_at INTEGER, ended_at INTEGER,
+  duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER NOT NULL,
+  input_sources BLOB, build_cached INTEGER, detail BLOB, environment_id TEXT NOT NULL,
+  PRIMARY KEY(run_id, card, invocation));
+CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, root_type TEXT NOT NULL, bfbs BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS ivalues(
+  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, side INTEGER NOT NULL,
+  port TEXT NOT NULL, schema_hash TEXT NOT NULL, root_type TEXT NOT NULL,
+  size INTEGER NOT NULL, bytes BLOB, hash TEXT NOT NULL,
+  PRIMARY KEY(run_id, card, invocation, side, port));
+CREATE TABLE IF NOT EXISTS artifacts(
+  id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
+  invocation INTEGER NOT NULL, sequence INTEGER NOT NULL, counter INTEGER NOT NULL,
+  keep INTEGER NOT NULL, location TEXT NOT NULL,
+  created_ms INTEGER NOT NULL, sealed_ms INTEGER, size_bytes INTEGER, tree_hash TEXT,
+  PRIMARY KEY (id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id, card, invocation, counter);
+CREATE TABLE IF NOT EXISTS view_pictures(
+  run_id TEXT NOT NULL, card TEXT NOT NULL, implementation_index INTEGER NOT NULL,
+  implementation_label TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL,
+  mode INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+  created_ms INTEGER NOT NULL, png BLOB NOT NULL,
+  PRIMARY KEY(run_id, card, implementation_index, implementation_label, name),
+  UNIQUE(run_id, session));
 CREATE TABLE IF NOT EXISTS run_definition_paths(
   run_id TEXT NOT NULL, card TEXT NOT NULL, path TEXT NOT NULL,
   PRIMARY KEY(run_id, card));
