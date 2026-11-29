@@ -24,7 +24,6 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
 
 ```json
 {
-  "formatVersion": 1,
   "name": "Temperature conversion",
   "nixPath": [
     {
@@ -71,7 +70,7 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
 }
 ```
 
-`formatVersion` is the project file format (currently `1`), not the Tsugumi version. See [Project files](Reference.md) for the complete format.
+See [Project files](Reference.md) for the complete format.
 
 The lock below is an example of the pins for these declarations. Use an explicit update to resolve new pins for your own declarations. [Project Nix search path](design/Nix.md#project-nix-search-path)
 

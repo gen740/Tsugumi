@@ -6,7 +6,6 @@ Tsugumi reads each project from its own `tsugumi.json`. When a required field is
 
 | Field | Meaning |
 | --- | --- |
-| `formatVersion` | The project file format, an integer. It changes only when the format of the project files changes, not with each Tsugumi release. The current format is `1`. |
 | `name` | The project name. |
 | `nixPath` | A list of `{name, url}` declarations for Nix search paths. The matching pins live in `tsugumi.lock`. |
 | `trackedPaths` | Extra literal paths relative to the project root to keep in Tsugumi's own project versions. This setting does not change Git tracking. |
@@ -21,9 +20,7 @@ Tsugumi reads each project from its own `tsugumi.json`. When a required field is
 | `canvas` | The `cards` and `connections` arrays. A Card entry has `id`. Each connection has `from` and `to` endpoints, each with `card` and `port`. `port` is absent on a Draft end and required on every other end. |
 | `boundary` | Optional, and only for a child project. It requires both `inputs` and `outputs` arrays, which may be empty. An entry has an outer port `name` and an inner endpoint `card` and `port`. A Draft has no ports, so it cannot be on a boundary. |
 
-`boundary`, `pushOutputs` and `recordViews` are optional. Tsugumi refuses to load a root or child project whose `formatVersion` differs from the format it reads. The error reports both formats. Before v1.0, Tsugumi supplies no project migration.
-
-The check is on the file format, not on the Tsugumi version. Tsugumi is designed so that the same project gives the same processing on any version, so the version that ran a project does not matter; only the format of its files does.
+`boundary`, `pushOutputs` and `recordViews` are optional.
 
 ## Card ids and port names
 

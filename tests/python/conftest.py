@@ -30,7 +30,6 @@ HOSTD = Path(os.environ.get("TSUGUMI_HOSTD", BUILD / "hostd" / "tsugumi-hostd"))
 WEB_ROOT = WEB_DIST / "public"
 
 EMPTY_PROJECT = {
-    "formatVersion": 1,
     "name": "test",
     "nixPath": [],
     "trackedPaths": [],

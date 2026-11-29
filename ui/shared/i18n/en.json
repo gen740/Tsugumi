@@ -48,7 +48,6 @@
   "設定の数値を有効な範囲で入力してください。": "Enter settings values within their allowed ranges.",
   "Tsugumi の版に含める追加パス": "Additional paths in Tsugumi versions",
   "Tsugumi のプロジェクトの版に追加で残すファイルやフォルダを、プロジェクトからの相対パスで 1 行に 1 つ指定します。Git の追跡には影響しません。ワイルドカード、.tsugumi/、.git/、シンボリックリンクは指定できません。": "Enter one project-relative path per line to keep additional files or folders in Tsugumi project versions. This does not affect Git tracking. Wildcards, .tsugumi/, .git/, and symbolic links are excluded.",
-  "ファイル形式": "File format",
   "種類の既定": "Kind default",
   "対応システム": "Supported systems",
   "エミュレーション時のシステム": "Emulation fallback",

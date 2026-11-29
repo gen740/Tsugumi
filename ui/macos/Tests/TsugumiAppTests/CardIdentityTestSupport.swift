@@ -55,7 +55,7 @@ func fixtureCardJSON(_ kind: CardKind, _ fields: [(String, JSONValue)] = []) -> 
 
 func fixtureProjectJSON(_ fields: String = "{}") -> String {
   var project: JSONValue = .object([
-    ("formatVersion", .int(1)), ("name", .string("t")), ("nixPath", .array([])),
+    ("name", .string("t")), ("nixPath", .array([])),
     ("trackedPaths", .array([])), ("agentExclude", .array([])), ("recordLogs", .bool(true)), ("recordIO", .bool(false)),
     ("logLimitBytes", .int(134217728)), ("outputLimitBytes", .int(68719476736)), ("outputLimitEntries", .int(1000)),
     ("canvas", .object([("cards", .array([])), ("connections", .array([]))])),

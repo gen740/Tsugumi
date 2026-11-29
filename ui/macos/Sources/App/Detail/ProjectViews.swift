@@ -383,7 +383,6 @@ private struct GeneralProjectSettings: View {
         }
         TrustedFoldersSettings()
         LabeledContent("場所", value: session.identity.url.path)
-        LabeledContent("ファイル形式", value: session.project["formatVersion"]?.numberText ?? "")
         NixPathSettings(session: session)
       }
       .formStyle(.grouped)

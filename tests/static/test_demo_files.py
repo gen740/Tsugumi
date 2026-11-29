@@ -15,7 +15,7 @@ DEMOS = json.loads((ROOT / "ja" / "index.json").read_text())["demos"]
 DEMO_PROJECTS = sorted(ROOT.rglob("tsugumi.json"))
 NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 PROJECT_FIELDS = [
-    "formatVersion", "name", "nixPath", "trackedPaths", "agentExclude",
+    "name", "nixPath", "trackedPaths", "agentExclude",
     "recordLogs", "recordIO", "logLimitBytes", "outputLimitBytes",
     "outputLimitEntries", "canvas",
 ]
@@ -148,7 +148,6 @@ def test_demo_project_files_are_explicit(manifest):
                and isinstance(entry["description"], str) for entry in paths), manifest
     host_paths = {entry["name"] for entry in paths}
     assert len(host_paths) == len(paths), manifest
-    assert doc["formatVersion"] == 1
     assert all(isinstance(doc[key], list) for key in ("nixPath", "trackedPaths", "agentExclude"))
     assert all(type(doc[key]) is bool for key in ("recordLogs", "recordIO"))
     assert all(type(doc[key]) is int for key in ("logLimitBytes", "outputLimitBytes", "outputLimitEntries"))

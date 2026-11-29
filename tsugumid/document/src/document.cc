@@ -332,8 +332,7 @@ auto initial_project_json(const std::string& name,
   for (const auto& path : agent_exclude)
     exclude += (exclude.empty() ? "" : ",") + json::Quote(path);
   return parse_project_json(
-             "{\"formatVersion\":" + std::to_string(kProjectFormatVersion) +
-             ",\"name\":" + json::Quote(name) +
+             "{\"name\":" + json::Quote(name) +
              R"(,"nixPath":[],"trackedPaths":[],"agentExclude":[)" + exclude +
              R"(],"recordLogs":true,"recordIO":false,"recordViews":true,"pushOutputs":true,"logLimitBytes":)" +
              std::to_string(kDefaultLogLimitBytes) + ",\"outputLimitBytes\":" +
@@ -379,18 +378,6 @@ auto parse_external_project(const std::string& rel, const std::string& text)
     -> ParsedDocument {
   auto doc = parsed(Schema::Project, rel, text);
   const auto& p = document_text::root<D::Project>(doc.buffer);
-  require_field(p.formatVersion().has_value(), rel, "formatVersion");
-  // The check is on the file format, not on the Tsugumi version that wrote the
-  // project. Tsugumi is designed so that the same project gives the same
-  // processing on any version, so the app version that ran it does not
-  // matter; only the format of the files does. Checking the app version would
-  // also force rewriting every demo, template and fixture on each release.
-  if (*p.formatVersion() != kProjectFormatVersion)
-    invalid(rel + " has project format " +
-                std::to_string(*p.formatVersion()) + "; this Tsugumi reads " +
-                "format " + std::to_string(kProjectFormatVersion) +
-                "; there is no migration before v1.0",
-            {{"path", rel}});
   require_field(p.recordLogs().has_value(), rel, "recordLogs");
   require_field(p.recordIO().has_value(), rel, "recordIO");
   require_field(p.logLimitBytes().has_value(), rel, "logLimitBytes");

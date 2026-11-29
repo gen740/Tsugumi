@@ -72,7 +72,7 @@ TEST(ProjectDocument, DirectorySyncRejectsInvalidTarget) {
   EXPECT_THROW(fs::fsync_dir("/dev/null"), fs::Error);
 }
 
-TEST(ProjectDocument, RequiresEveryProjectFieldAndChecksItsFormat) {
+TEST(ProjectDocument, RequiresEveryProjectField) {
   const auto complete = json::Object(test::project_json());
   for (const auto& [field, _] : complete) {
     SCOPED_TRACE(field);
@@ -81,16 +81,6 @@ TEST(ProjectDocument, RequiresEveryProjectFieldAndChecksItsFormat) {
     Invalid([&] { parse_project_json(json::Encode(project)); }, field,
             "tsugumi.json");
   }
-  auto project = complete;
-  project["formatVersion"] = std::to_string(kProjectFormatVersion + 1);
-  for (const std::string path :
-       {"tsugumi.json", "externals/child/tsugumi.json"})
-    Invalid([&] { parse_external_project(path, json::Encode(project)); },
-            path + " has project format " +
-                std::to_string(kProjectFormatVersion + 1) +
-                "; this Tsugumi reads format " +
-                std::to_string(kProjectFormatVersion) +
-                "; there is no migration before v1.0");
 }
 
 TEST(ProjectDocument, RefusesALayoutWithAnotherIdentifier) {

@@ -61,9 +61,6 @@ table HostPath {
 }
 
 table Project {
-  /// The project file format. It changes only when the format changes, and
-  /// the core refuses a project whose format differs from its own.
-  formatVersion:uint = null;
   name:string (required);
   nixPath:[NixPathEntry] (required);
   /// Additional literal project-relative files or folders kept in Tsugumi's

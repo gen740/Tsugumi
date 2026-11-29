@@ -25,7 +25,7 @@ highest positive score wins. Invocation history includes the scores and output.
 
 ## tsugumi.json
 
-A new tsugumi.json carries formatVersion (1, the project file format), name, nixPath ([] or declared sources),
+A new tsugumi.json carries name, nixPath ([] or declared sources),
 trackedPaths ([]), agentExclude (the host's defaults), recordLogs (true), recordIO (false), logLimitBytes
 (134217728), outputLimitBytes (68719476736), outputLimitEntries (1000) and canvas (cards and connections). The
 optional pushOutputs defaults to true. trackedPaths adds files or folders to Tsugumi's project versions.

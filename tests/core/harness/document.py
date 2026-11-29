@@ -28,7 +28,7 @@ SYMBOLS = {
 
 def project_document(**fields):
     return {
-        "formatVersion": 1, "name": "test", "nixPath": [],
+        "name": "test", "nixPath": [],
         "trackedPaths": [], "agentExclude": [], "recordLogs": True, "recordIO": False,
         "logLimitBytes": 134217728, "outputLimitBytes": 68719476736,
         "outputLimitEntries": 1000, "canvas": {"cards": [], "connections": []},

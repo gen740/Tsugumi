@@ -34,7 +34,7 @@ export function layoutFixture(text: string) {
 export const layoutBytes = (text: string) => layoutFixture(text).bytes
 
 export function projectFixture(fields: object = {}): string {
-  return JSON.stringify({ formatVersion: 1, name: 't', nixPath: [], trackedPaths: [], agentExclude: [],
+  return JSON.stringify({ name: 't', nixPath: [], trackedPaths: [], agentExclude: [],
     recordLogs: true, recordIO: false, logLimitBytes: 134217728, outputLimitBytes: 68719476736,
     outputLimitEntries: 1000, canvas: { cards: [], connections: [] }, ...fields })
 }

@@ -409,7 +409,6 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
           <NixPathSettings session={session} />
           <Section>
             <Value label={L('場所')} value={session.dir} />
-            <Value label={L('ファイル形式')} value={numText(get(session.project, 'formatVersion')) ?? ''} />
           </Section>
         </Form>
       </div>
