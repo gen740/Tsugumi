@@ -22,7 +22,7 @@ function deferred<T>() {
 }
 function resolved(card: string[], value: number) {
   return Object.assign(new R.ResolvedCardT(), {
-    card: cardPath(card), parameters: [new R.CardParameterT('value', 'int', String(value))],
+    card: cardPath(card), parameters: [new R.CardParameterT('value', R.ParameterValue.IntParameter, new R.IntParameterT(BigInt(value)))],
   })
 }
 function session() {

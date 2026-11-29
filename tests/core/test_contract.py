@@ -404,7 +404,7 @@ def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
                           change("PutSource", path=source, bytes=raw)])
     node = next(r for r in res.delta.resolution if text(r.card.segments[0]) == "b")
     assert "invalid_param" not in [text(x.code) for x in node.diagnostics]
-    assert json.loads(text(node.parameters[0].valueJson)) == 9223372036854775807
+    assert node.parameters[0].value.value == 9223372036854775807
     base = c.call("ProjectFileStatRequest", path=source)
     raw = raw.replace(b"9223372036854775807", b"9223372036854775808")
     bad = c.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t",

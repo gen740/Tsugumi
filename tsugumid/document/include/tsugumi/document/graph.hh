@@ -13,6 +13,7 @@
 
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/types.hh"
+#include "tsugumi/protocol/card_parameters_generated.h"
 #include "tsugumi/util/system.hh"
 
 namespace tsugumi {
@@ -29,24 +30,14 @@ enum class CardType {
 const char* card_type_name(CardType t);
 // The type a parsed definition states (parse_card_json has checked it).
 CardType card_type_of(const DefinitionDoc& def);
-enum class ParamType {
-  Bool,
-  Int64,
-  Double,
-  String,
-  BoolArray,
-  Int64Array,
-  DoubleArray,
-  StringArray,
-};
-std::optional<ParamType> parse_param_type(const std::string& s);
-const char* param_type_name(ParamType t);
-
 struct ParamDef {
-  std::string name;
-  ParamType type = ParamType::String;
-  std::string data;  // value as canonical JSON
+  Tsugumi::RPC::CardParameterT parameter;
+  std::string recorded_value;  // Text kept for run comparisons.
 };
+
+auto parameter_type(Tsugumi::RPC::ParameterValue type) -> std::string_view;
+auto parameter_text(const Tsugumi::RPC::CardParameterT& parameter)
+    -> std::string;
 
 struct HostFolder {
   std::string name;  // /host/<name> in the worker
@@ -154,8 +145,8 @@ struct Resolution {
 
 using SourceReader =
     std::function<std::optional<std::string>(const std::string& rel)>;
-using ParamsReader = std::function<std::string(const std::string& def_dir,
-                                               std::string_view text)>;
+using ParamsReader = std::function<std::vector<ParamDef>(
+    const std::string& def_dir, std::string_view text)>;
 
 std::shared_ptr<const Resolution> resolve(const Document& doc,
                                           const SourceReader& read,

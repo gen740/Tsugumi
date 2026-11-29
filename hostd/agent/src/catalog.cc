@@ -15,6 +15,7 @@
 #include "agent/shared_catalog.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
+#include "tsugumi/document/graph.hh"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/log_range.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
@@ -376,6 +377,14 @@ auto ReadVector(const reflection::Type& type, const F::VectorOfAny& items)
 
 auto ReadTable(const reflection::Object& object, const F::Table& table)
     -> std::string {
+  if (object.name()->string_view() == "Tsugumi.RPC.CardParameter") {
+    Tsugumi::RPC::CardParameterT parameter;
+    reinterpret_cast<const Tsugumi::RPC::CardParameter&>(table).UnPackTo(&parameter);
+    return json::Encode(json::Members{
+        {"name", json::Quote(parameter.name)},
+        {"type", json::Quote(parameter_type(parameter.value.type))},
+        {"value", parameter_text(parameter)}});
+  }
   json::Members values;
   for (const auto* field : *object.fields()) {
     const auto& type = *field->type();

@@ -92,13 +92,31 @@ TEST(NixParams, AcceptsTypedLiteralsAndSortsByName) {
       flag2 = false;
     }
   )nix");
-  EXPECT_EQ(
-      actual,
-      R"([{"name":"bools","type":"[bool]","value":[false,true]},{"name":"exp","type":"float","value":1000.0},{"name":"flag","type":"bool","value":true},{"name":"flag2","type":"bool","value":false},{"name":"float","type":"float","value":10.0},{"name":"floats","type":"[float]","value":[1.0,-2.0]},{"name":"indented","type":"string","value":"indented"},{"name":"int","type":"int","value":10},{"name":"ints","type":"[int]","value":[1,-2]},{"name":"negative","type":"float","value":-0.5},{"name":"strings","type":"[string]","value":["","x"]},{"name":"text","type":"string","value":"quoted\ntext"},{"name":"z","type":"int","value":-3},{"name":"zero","type":"float","value":0.0}])");
-  EXPECT_EQ(evaluate_literal_params("definitions/a/",
-                                    "{ max = 9223372036854775807; }"),
-            R"([{"name":"max","type":"int","value":9223372036854775807}])");
-  EXPECT_EQ(evaluate_literal_params("definitions/a/", "{ }"), R"([])");
+  ASSERT_EQ(actual.size(), 14u);
+  EXPECT_EQ(actual[0].parameter.value.AsBoolListParameter()->value,
+            (std::vector<bool>{false, true}));
+  EXPECT_EQ(actual[1].parameter.value.AsFloatParameter()->value, 1000.0);
+  EXPECT_TRUE(actual[2].parameter.value.AsBoolParameter()->value);
+  EXPECT_FALSE(actual[3].parameter.value.AsBoolParameter()->value);
+  EXPECT_EQ(actual[4].parameter.value.AsFloatParameter()->value, 10.0);
+  EXPECT_EQ(actual[5].parameter.value.AsFloatListParameter()->value,
+            (std::vector<double>{1.0, -2.0}));
+  EXPECT_EQ(actual[6].parameter.value.AsStringParameter()->value, "indented");
+  EXPECT_EQ(actual[7].parameter.value.AsIntParameter()->value, 10);
+  EXPECT_EQ(actual[8].parameter.value.AsIntListParameter()->value,
+            (std::vector<int64_t>{1, -2}));
+  EXPECT_EQ(actual[9].recorded_value, "-0.5");
+  EXPECT_EQ(actual[10].parameter.value.AsStringListParameter()->value,
+            (std::vector<std::string>{"", "x"}));
+  EXPECT_EQ(actual[11].parameter.value.AsStringParameter()->value,
+            "quoted\ntext");
+  EXPECT_EQ(actual[12].parameter.name, "z");
+  EXPECT_EQ(actual[13].recorded_value, "0.0");
+  const auto maximum =
+      evaluate_literal_params("", "{ max = 9223372036854775807; }");
+  ASSERT_EQ(maximum.size(), 1u);
+  EXPECT_EQ(maximum[0].parameter.value.AsIntParameter()->value, INT64_MAX);
+  EXPECT_TRUE(evaluate_literal_params("", "{ }").empty());
 }
 
 TEST(NixParams, RejectsExpressionsAndInvalidDeclarations) {
@@ -145,8 +163,10 @@ TEST(NixParams, RewriteKeepsCommentsInsideAList) {
   const auto edited =
       rewrite_param_literal("params.nix", source, "items", "[ 7 ]");
   EXPECT_EQ(edited, "{ items = [ 7 ]  /* keep */  # line\n  ; }");
-  EXPECT_EQ(evaluate_literal_params("", edited),
-            R"([{"name":"items","type":"[int]","value":[7]}])");
+  const auto params = evaluate_literal_params("", edited);
+  ASSERT_EQ(params.size(), 1u);
+  EXPECT_EQ(params[0].parameter.value.AsIntListParameter()->value,
+            std::vector<int64_t>{7});
 }
 
 TEST_F(DocumentStorage, CheckedParamsPreserveLiteralTypes) {
@@ -165,11 +185,12 @@ TEST_F(DocumentStorage, CheckedParamsPreserveLiteralTypes) {
   EXPECT_TRUE(node->diags.empty());
   const auto& params = node->settings.params;
   ASSERT_EQ(params.size(), 4u);
-  EXPECT_EQ(params[0].data, "false");
-  EXPECT_EQ(params[1].data, "-5");
-  EXPECT_EQ(params[2].type, ParamType::Double);
-  EXPECT_EQ(params[2].data, "5.0");
-  EXPECT_EQ(params[3].data, "0.0");
+  EXPECT_EQ(params[0].recorded_value, "false");
+  EXPECT_EQ(params[1].recorded_value, "-5");
+  EXPECT_EQ(params[2].parameter.value.type,
+            Tsugumi::RPC::ParameterValue::FloatParameter);
+  EXPECT_EQ(params[2].recorded_value, "5.0");
+  EXPECT_EQ(params[3].recorded_value, "0.0");
 }
 
 TEST(ParamsNix, RejectsOversizedSourceAndValues) {

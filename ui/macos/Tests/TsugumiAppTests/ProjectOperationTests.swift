@@ -209,7 +209,10 @@ import TsugumiTestSupport
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }
     let resolved = Tsugumi_RPC_CardParameterT()
-    resolved.name = "values"; resolved.type = "[float]"; resolved.valueJson = "[1,-2.5]"
+    resolved.name = "values"
+    let floats = Tsugumi_RPC_FloatListParameterT()
+    floats.value = [1, -2.5]
+    resolved.value = Tsugumi_RPC_ParameterValueUnion(floats, type: .floatlistparameter)
     let parameter = try #require(CardParameter(resolved))
     let displayed = parameterText(parameter.effectiveValue, type: parameter.type)
     #expect(displayed == "[ 1.0 (-2.5) ]")
@@ -314,7 +317,10 @@ import TsugumiTestSupport
     let resolution = Tsugumi_RPC_ResolvedCardT()
     resolution.card = cardPath(path)
     let param = Tsugumi_RPC_CardParameterT()
-    param.name = "value"; param.type = "int"; param.valueJson = String(value)
+    param.name = "value"
+    let integer = Tsugumi_RPC_IntParameterT()
+    integer.value = Int64(value)
+    param.value = Tsugumi_RPC_ParameterValueUnion(integer, type: .intparameter)
     resolution.parameters = [param]
     return resolution
   }

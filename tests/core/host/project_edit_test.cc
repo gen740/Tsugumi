@@ -536,8 +536,9 @@ TEST(ProjectEditDiagnostics, NamesTheWireEndAndTheDefinitionFieldsToWrite) {
     if (std::string_view(scenario) == "unknown_param")
       doc.sources["definitions/compare/params.nix"] = {};
     const auto resolved = resolve(
-        doc, [](const auto&) -> std::optional<std::string> { return "{ k = []; }"; },
-        [](const auto&, auto) -> std::string {
+        doc,
+        [](const auto&) -> std::optional<std::string> { return "{ k = []; }"; },
+        [](const auto&, auto) -> std::vector<ParamDef> {
           throw std::runtime_error("empty lists are not allowed");
         });
     bool found = false;

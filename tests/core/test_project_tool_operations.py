@@ -93,8 +93,8 @@ def test_param_literal_rewrite_preserves_bytes_and_checks_conflicts(tmp_path, co
     saved = c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test", changes=[edit])
     assert source.read_bytes() == expected
     node = next(n for n in saved.delta.resolution if n.card.segments == [b"load"])
-    assert [(p.name, p.type, p.valueJson) for p in node.parameters] == [
-        (b"flag", b"bool", b"true"), (b"value", b"string", b'"after"'),
+    assert [(p.name, p.value.value) for p in node.parameters] == [
+        (b"flag", True), (b"value", b"after"),
     ]
     with pytest.raises(RpcFailure) as stale:
         c.call("RewriteParamLiteralRequest", literal='"stale"', **fields)

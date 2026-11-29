@@ -1,0 +1,20 @@
+namespace Tsugumi.RPC;
+
+/// Literal params.nix values, including signed 64-bit integers.
+table BoolParameter { value:bool; }
+table IntParameter { value:long; }
+table FloatParameter { value:double = null; }
+table StringParameter { value:string (required); }
+table BoolListParameter { value:[bool] (required); }
+table IntListParameter { value:[long] (required); }
+table FloatListParameter { value:[double] (required); }
+table StringListParameter { value:[string] (required); }
+union ParameterValue {
+  BoolParameter, IntParameter, FloatParameter, StringParameter,
+  BoolListParameter, IntListParameter, FloatListParameter, StringListParameter,
+}
+
+table CardParameter {
+  name:string (id: 0, required);
+  value:ParameterValue (id: 2, required);
+}

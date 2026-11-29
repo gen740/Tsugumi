@@ -81,9 +81,7 @@ Off<R::ResolvedCard> resolved(FBB& b, const Node& n) {
         b, path(b, ref.target), b.CreateString(ref.name)));
   std::vector<Off<R::CardParameter>> parameters;
   for (const auto& param : n.settings.params)
-    parameters.push_back(R::CreateCardParameterDirect(
-        b, param.name.c_str(), param_type_name(param.type),
-        param.data.c_str()));
+    parameters.push_back(R::CardParameter::Pack(b, &param.parameter));
   return R::CreateResolvedCard(
       b, path(b, n.path), b.CreateVector(ins), b.CreateVector(outs),
       diagnostics(b, diags), b.CreateVector(refs), b.CreateVector(parameters));

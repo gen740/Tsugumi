@@ -17,7 +17,7 @@ import { projectHost } from '../wire/projectHost'
 import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } from '../wire/host'
 import { decodeViewInput } from '../wire/hostViews'
 import { environmentHost, environmentProgress, environmentState, type EnvPublicState } from '../wire/environment'
-import { parse, arr, bool, clone, dbl, get, isObj, J, jeq, JNum, JObj, numText, obj, real, serialize, str, tryParse } from '../../shared/json'
+import { parse, arr, bool, clone, dbl, get, isObj, J, jeq, JNum, JObj, num, numText, obj, real, serialize, str, tryParse } from '../../shared/json'
 import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport } from '../wire/rpc'
 import {
   applicableStages, CardGeometry, CardNodeData, mergeStageStatus, orderedPorts, PortData, Pt, Stage, stageOfPhase, stageParts, StageProgress, StageStatus,
@@ -1167,10 +1167,18 @@ export class ProjectSession extends Observable {
       const p = segs(rc.card)
       const d = rc.diagnostics.map(diag)
       r.set(key(p), { path: p, inputs: rc.inputs.map(port), outputs: rc.outputs.map(port), diagnostics: d,
-        parameters: (rc.parameters ?? []).flatMap(p => {
-          const value = tryParse(s(p.valueJson))
-          if (value === undefined) return []
-          return [{ name: s(p.name), type: s(p.type), value }]
+        parameters: (rc.parameters ?? []).flatMap<{ name: string; type: string; value: J }>(p => {
+          const v = p.value
+          const name = s(p.name)
+          if (v instanceof R.BoolParameterT) return [{ name, type: 'bool', value: v.value }]
+          if (v instanceof R.IntParameterT) return [{ name, type: 'int', value: num(v.value) }]
+          if (v instanceof R.FloatParameterT && v.value !== null) return [{ name, type: 'float', value: parameterFloat(v.value) }]
+          if (v instanceof R.StringParameterT) return [{ name, type: 'string', value: s(v.value) }]
+          if (v instanceof R.BoolListParameterT) return [{ name, type: '[bool]', value: v.value }]
+          if (v instanceof R.IntListParameterT) return [{ name, type: '[int]', value: v.value.map(num) }]
+          if (v instanceof R.FloatListParameterT) return [{ name, type: '[float]', value: v.value.map(parameterFloat) }]
+          if (v instanceof R.StringListParameterT) return [{ name, type: '[string]', value: v.value.map(s) }]
+          return []
         }) })
       all.push(...d)
     }
@@ -2919,6 +2927,19 @@ export function formatBytes(n: number | bigint | null | undefined): string {
 export function parameterInputLiteral(text: string, type: string): string {
   if (type.startsWith('[')) return text
   return parameterLiteral(type === 'string' ? text : tryParse(text) ?? text, type)
+}
+
+// params.nix uses std::to_chars' shortest fixed or scientific spelling.
+function parameterFloat(value: number) {
+  const sign = value < 0 || Object.is(value, -0) ? '-' : ''
+  const [coefficient, power] = Math.abs(value).toExponential().split('e')
+  const exponent = Number(power)
+  const scientific = coefficient + 'e' + (exponent < 0 ? '-' : '+') + Math.abs(exponent).toString().padStart(2, '0')
+  const digits = coefficient.replace('.', '')
+  const fixed = Number.isInteger(value) ? BigInt(Math.abs(value)).toString()
+    : exponent < 0 ? '0.' + '0'.repeat(-exponent - 1) + digits
+    : digits.slice(0, exponent + 1) + '.' + digits.slice(exponent + 1)
+  return num(sign + (fixed.length > scientific.length ? scientific : fixed.includes('.') ? fixed : fixed + '.0'))
 }
 
 export const paramText = (v: J | undefined, type = ''): string => {

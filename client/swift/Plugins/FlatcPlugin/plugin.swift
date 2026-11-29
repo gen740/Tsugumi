@@ -21,7 +21,7 @@ struct FlatcPlugin: BuildToolPlugin {
         inputFiles: inputs,
         outputFiles: files.map { out.appending(path: "\($0)_generated.swift") })]
     }
-    let schemas = ["artifact", "card_enums", "tsugumi_enums", "rpc_trace", "rpc_trace_file", "worker_types", "data", "card", "worker", "local_worker", "remote_worker", "tsugumi", "service_common", "agent", "host", "vm_guest", "vm_host", "runtime_state"]
+    let schemas = ["card_parameters", "artifact", "card_enums", "tsugumi_enums", "rpc_trace", "rpc_trace_file", "worker_types", "data", "card", "worker", "local_worker", "remote_worker", "tsugumi", "service_common", "agent", "host", "vm_guest", "vm_host", "runtime_state"]
     let inputs = schemas.map { protocolDir.appending(path: "\($0).fbs") }
     // The layout a project keeps (layout.bin); its fields keep the documents'
     // camelCase names, which flatc warns about.

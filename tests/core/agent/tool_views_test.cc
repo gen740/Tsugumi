@@ -89,7 +89,7 @@ TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
     "definitions":[{"id":"sum","card_json":"{\"type\":\"code\"}","readme":"---\ntitle: Sum\ndescription: Adds rows\n---\nBody"}],
     "sources":[{"path":"definitions/sum/params.nix","hash":"h","exists":true}],
     "resolution":[{"card":{"segments":["sum"]},"inputs":[{"name":"go","root_type":"tsugumi.builtin.Empty","schema_bfbs":{"base64":"AA=="}}],
-                   "outputs":[{"name":"total","root_type":"report.Summary"}],"parameters":[{"name":"seed","type":"int","value_json":"42"}],"diagnostics":[]}],
+                   "outputs":[{"name":"total","root_type":"report.Summary"}],"parameters":[{"name":"seed","type":"int","value":42}],"diagnostics":[]}],
     "diagnostics":[],"run":{"run_id":"1","state":"failed","failure":{"diagnostic":"KeyError"},"started_at":"9"}})");
   const auto summary = InspectSummary(snapshot);
   EXPECT_EQ(json::Get(summary, "wires"), R"(["start.out -> sum.go"])");

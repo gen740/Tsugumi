@@ -3,6 +3,7 @@
 
 #include "tsugumi/client/client.h"
 #include "tsugumi/client/client.hh"
+#include "tsugumi/protocol/parameter_float.hh"
 
 namespace C = tsugumi::client;
 
@@ -24,6 +25,13 @@ auto Failed(tsugumi_client_callback callback, void* context,
 }  // namespace
 
 extern "C" {
+auto tsugumi_parameter_float_text(double value, char* buffer, size_t size)
+    -> size_t {
+  return buffer
+             ? tsugumi::protocol::parameter_float(value, {buffer, size}).size()
+             : 0;
+}
+
 auto tsugumi_client_create(const char* endpoint, int protocol)
     -> tsugumi_client* {
   try {

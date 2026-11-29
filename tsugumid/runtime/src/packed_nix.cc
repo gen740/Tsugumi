@@ -65,7 +65,7 @@ auto NixStore::rooted_usage(const std::vector<std::vector<std::string>>&)
 }
 
 auto evaluate_literal_params(const std::string&, std::string_view)
-    -> std::string {
+    -> std::vector<ParamDef> {
   unavailable();
 }
 auto rewrite_param_literal(const std::string&, std::string_view,

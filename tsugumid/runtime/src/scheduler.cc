@@ -186,7 +186,7 @@ auto recorded_params(const std::vector<ParamDef>& params)
     -> std::vector<std::pair<std::string, std::string>> {
   std::vector<std::pair<std::string, std::string>> result;
   for (const auto& param : params)
-    result.emplace_back(param.name, param.data);
+    result.emplace_back(param.parameter.name, param.recorded_value);
   return result;
 }
 

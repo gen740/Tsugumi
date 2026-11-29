@@ -1,4 +1,5 @@
 import Foundation
+import TsugumiClientC
 
 /// JSON value used for the UI's working copy of documents. Object key order
 /// and the original number spelling are preserved so that 64 bit integers and
@@ -244,4 +245,12 @@ public indirect enum JSONValue: Equatable, Sendable {
     }
     return out + "\""
   }
+}
+
+
+/// The same decimal spelling the core records for a Nix float.
+public func parameterFloat(_ value: Double) -> JSONValue {
+  var buffer = [CChar](repeating: 0, count: 64)
+  let size = tsugumi_parameter_float_text(value, &buffer, buffer.count)
+  return .number(String(decoding: buffer.prefix(size).map(UInt8.init(bitPattern:)), as: UTF8.self))
 }

@@ -165,8 +165,7 @@ auto CardSummary(const json::Members& resolved,
   for (const auto& item : ArrayOr(json::Get(resolved, "parameters", "[]"))) {
     const auto param = ObjectOr(item);
     if (!param) continue;
-    const auto value = json::Text(*param, "value_json");
-    params[json::Text(*param, "name")] = IsJson(value) ? value : json::Quote(value);
+    params[json::Text(*param, "name")] = json::Get(*param, "value");
   }
   if (!params.empty()) card["params"] = json::Encode(params);
   if (const auto diagnostics = json::Get(resolved, "diagnostics", "[]");

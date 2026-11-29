@@ -14,6 +14,7 @@
 #include "tsugumi/document/collect_type.hh"
 #include "tsugumi/document/input_schema.hh"
 #include "tsugumi/document/schema_id.hh"
+#include "tsugumi/protocol/parameter_float.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi {
@@ -53,32 +54,72 @@ auto parse_card_type(std::string_view name) -> std::optional<CardType> {
   return std::nullopt;
 }
 
-struct ParamTypeInfo {
-  ParamType type;
-  const char* name;
-};
-constexpr ParamTypeInfo kParamTypes[] = {
-    {ParamType::Bool, "bool"},           {ParamType::Int64, "int"},
-    {ParamType::Double, "float"},        {ParamType::String, "string"},
-    {ParamType::BoolArray, "[bool]"},    {ParamType::Int64Array, "[int]"},
-    {ParamType::DoubleArray, "[float]"}, {ParamType::StringArray, "[string]"},
-};
-
 namespace D = Tsugumi::Document;
 using document_text::str;
 
 }  // namespace
 
-auto parse_param_type(const std::string& name) -> std::optional<ParamType> {
-  for (const auto& info : kParamTypes)
-    if (name == info.name) return info.type;
-  return std::nullopt;
+auto parameter_type(Tsugumi::RPC::ParameterValue type) -> std::string_view {
+  using enum Tsugumi::RPC::ParameterValue;
+  switch (type) {
+    case BoolParameter:
+      return "bool";
+    case IntParameter:
+      return "int";
+    case FloatParameter:
+      return "float";
+    case StringParameter:
+      return "string";
+    case BoolListParameter:
+      return "[bool]";
+    case IntListParameter:
+      return "[int]";
+    case FloatListParameter:
+      return "[float]";
+    case StringListParameter:
+      return "[string]";
+    default:
+      throw std::logic_error("missing parameter type");
+  }
 }
 
-auto param_type_name(ParamType type) -> const char* {
-  for (const auto& info : kParamTypes)
-    if (type == info.type) return info.name;
-  throw std::logic_error("unknown param type");
+auto parameter_text(const Tsugumi::RPC::CardParameterT& parameter)
+    -> std::string {
+  const auto list = [](const auto& items, auto format) {
+    std::vector<std::string> values;
+    values.reserve(items.size());
+    for (const auto& item : items) values.emplace_back(format(item));
+    return json::Encode(values);
+  };
+  const auto boolean = [](bool v) { return v ? "true" : "false"; };
+  const auto integer = [](int64_t v) { return std::to_string(v); };
+  const auto decimal = [](double v) {
+    char buffer[64];
+    return std::string(protocol::parameter_float(v, buffer));
+  };
+  const auto string = [](const auto& v) { return json::Quote(v); };
+  const auto& value = parameter.value;
+  using enum Tsugumi::RPC::ParameterValue;
+  switch (value.type) {
+    case BoolParameter:
+      return boolean(value.AsBoolParameter()->value);
+    case IntParameter:
+      return integer(value.AsIntParameter()->value);
+    case FloatParameter:
+      return decimal(value.AsFloatParameter()->value.value());
+    case StringParameter:
+      return string(value.AsStringParameter()->value);
+    case BoolListParameter:
+      return list(value.AsBoolListParameter()->value, boolean);
+    case IntListParameter:
+      return list(value.AsIntListParameter()->value, integer);
+    case FloatListParameter:
+      return list(value.AsFloatListParameter()->value, decimal);
+    case StringListParameter:
+      return list(value.AsStringListParameter()->value, string);
+    default:
+      throw std::logic_error("missing parameter value");
+  }
 }
 
 CardType card_type_of(const DefinitionDoc& def) {
@@ -264,16 +305,7 @@ class Builder {
       if (!bytes)
         throw std::runtime_error(rel +
                                  " differs from the confirmed document");
-      for (const auto& raw : json::Array(read_params_(n.def_dir, *bytes))) {
-        const auto entry = json::Object(raw);
-        const auto name = json::Text(entry, "name");
-        const auto type = parse_param_type(json::Text(entry, "type"));
-        if (!type || !valid_id(name)) {
-          invalid("invalid value for param " + name);
-          continue;
-        }
-        n.settings.params.push_back({name, *type, entry.at("value")});
-      }
+      n.settings.params = read_params_(n.def_dir, *bytes);
     } catch (const std::exception& error) {
       invalid(error.what());
     }

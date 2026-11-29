@@ -49,7 +49,7 @@ def set_text(c, value: str):
 def src_text(c) -> str:
     snap = c.call("ProjectInspectRequest")
     node = next(r for r in snap.resolution if r.card.segments == [b"src"])
-    return json.loads(text(next(p.valueJson for p in node.parameters if p.name == b"text")))
+    return text(next(p.value.value for p in node.parameters if p.name == b"text"))
 
 
 def test_runs_commit_note_and_branch(tmp_path, core_factory):

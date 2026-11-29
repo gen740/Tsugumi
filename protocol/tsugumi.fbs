@@ -10,6 +10,7 @@
 // presence is validated. Every request may also be answered with Failure.
 
 include "data.fbs";
+include "card_parameters.fbs";
 
 include "rpc_trace.fbs";
 namespace Tsugumi.RPC;
@@ -44,12 +45,6 @@ table Definition {
 table CardNixReference {
   target:Tsugumi.Data.CardPath (id: 0, required);
   name:string (id: 1, required);
-}
-
-table CardParameter {
-  name:string (id: 0, required);
-  type:string (id: 1, required);
-  value_json:string (id: 2, required);
 }
 
 table ResolvedCard {
