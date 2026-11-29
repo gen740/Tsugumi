@@ -223,6 +223,8 @@ class Builder {
     if (const auto v = d.recordIO()) s.record_io = record(*v, s.record_io);
     if (const auto v = d.pushOutputs())
       s.push_outputs = record(*v, s.push_outputs);
+    if (const auto v = d.recordViews())
+      s.record_views = record(*v, s.record_views);
     if (const auto* sandbox = d.sandbox()) {
       s.sandbox.filesystem = *sandbox->filesystem();
       s.sandbox.pid = *sandbox->pid();
@@ -361,6 +363,7 @@ class Builder {
       n.settings.record_logs = *project.recordLogs();
       n.settings.record_io = *project.recordIO();
       n.settings.push_outputs = project.pushOutputs();
+      n.settings.record_views = project.recordViews();
       n.settings.log_limit_bytes = *project.logLimitBytes();
       n.settings.output_limit_bytes = *project.outputLimitBytes();
       n.settings.output_limit_entries = *project.outputLimitEntries();

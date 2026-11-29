@@ -262,6 +262,31 @@ class History {
 
   const std::filesystem::path& path() const { return path_; }
 
+  // A picture a UI took of a run's view when the run ended. The Card, the
+  // run-list entry and the view name identify the view within its run.
+  struct ViewPicture {
+    std::string run_id;
+    std::string session;
+    std::string card;  // path_key of the Card path
+    uint32_t implementation_index = 0;
+    std::string implementation_label;  // empty: the entry has no label
+    std::string name;
+    uint32_t mode = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int64_t created_ms = 0;
+    uint64_t size_bytes = 0;
+    std::string png;  // empty in a listing
+  };
+  // Records the first picture of a view; false when the run is gone or the
+  // view already has one.
+  static auto put_view_picture(sql::Db& db, const ViewPicture& picture) -> bool;
+  static auto view_pictures(sql::Db& db, const std::string& run_id)
+      -> std::vector<ViewPicture>;
+  static auto view_picture(sql::Db& db, const std::string& run_id,
+                           const std::string& session)
+      -> std::optional<ViewPicture>;
+
   static auto delete_category(sql::Db& db, const std::string& run_id,
                               Tsugumi::RPC::RunRecordCategory category) -> void;
 

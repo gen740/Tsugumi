@@ -36,6 +36,8 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
     const bool bulk = type == R::RequestPayload::RunValueReadRequest ||
                       type == R::RequestPayload::ArtifactReadRequest ||
                       type == R::RequestPayload::CardViewReadRequest ||
+                      type == R::RequestPayload::ViewPictureRequest ||
+                      type == R::RequestPayload::RunViewPictureReadRequest ||
                       type == R::RequestPayload::RunHistoryRequest ||
                       type == R::RequestPayload::RunEnvironmentsRequest ||
                       type == R::RequestPayload::RunEnvironmentPathsRequest ||

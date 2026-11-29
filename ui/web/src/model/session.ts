@@ -563,7 +563,7 @@ export class ProjectSession extends Observable {
   }
 
   private offHostOpen = onHostOpen(host => {
-    for (const view of this.liveViews.values()) this.reportLiveView(view, false, host)
+    for (const view of this.liveViews.values()) if (view.live) this.reportLiveView(view, false, host)
   })
 
   private reportLiveView(view: LiveView, closed: boolean, host?: HostConnection) {
@@ -584,15 +584,69 @@ export class ProjectSession extends Observable {
   }
 
   private resetLiveViews() {
-    for (const view of this.liveViews.values()) this.reportLiveView(view, true)
+    for (const view of this.liveViews.values()) if (view.live) this.reportLiveView(view, true)
     this.liveViews.reset()
+  }
+
+  /** The run whose view pictures stand in the views' places. */
+  pictureRun?: string
+
+  /** Shows the pictures `runId` kept of its views in their places, instead of
+   *  any other run's. Live views stay; a live view of the same Card and name
+   *  hides its picture. */
+  async showRunPictures(runId: string | undefined) {
+    const c = this.client
+    this.pictureRun = runId
+    for (const [session, view] of [...this.liveViews]) if (view.picture && view.pictureRun !== runId) this.liveViews.close(session)
+    this.changed()
+    if (!c || !runId) return
+    const pictures = await c.runViewPictures(runId).catch(() => [] as R.RunViewPictureT[])
+    for (const picture of pictures) await this.addRecordedPicture(c, runId, picture)
+  }
+
+  private async addRecordedPicture(c: RPCClient, runId: string, picture: R.RunViewPictureT) {
+    const session = s(picture.session)
+    if (this.pictureRun !== runId || this.liveViews.has(session)) return
+    const card = key(segs(picture.card))
+    const name = s(picture.name)
+    // A live view of the same view replaces its picture.
+    if ([...this.liveViews.values()].some(view => view.live && view.card === card && view.name === name)) return
+    const png = await c.readRunViewPicture(runId, session).catch(() => undefined)
+    if (!png || this.client !== c || this.pictureRun !== runId || this.liveViews.has(session)) return
+    const view = new LiveView(session, card, name, 'picture', picture.mode, picture.width, picture.height)
+    view.recorded = true
+    view.freeze(png, runId)
+    this.liveViews.open(view)
+    this.changed()
+  }
+
+  /** The run ended: take the view's picture before it stops, show it in the
+   *  view's place, and send it for the run's record when the run keeps one. */
+  private async freezeLiveView(session: string, record: boolean, subscription: string) {
+    const view = this.liveViews.get(session)
+    if (!view || !view.live) return
+    const run = this.currentRunId
+    this.reportLiveView(view, true)
+    // An html view's page cannot be captured reliably: it has no picture here.
+    const png = view.type === 'dawn' ? await view.snapshot().catch(() => undefined) : undefined
+    if (this.liveViews.get(session) !== view) return
+    if (!png) {
+      this.liveViews.close(session)
+      this.changed()
+      // Another UI may still record a picture of it.
+      return
+    }
+    view.freeze(png, run)
+    this.pictureRun = run
+    this.changed()
+    if (record) void this.client?.sendViewPicture(subscription, session, png).catch(() => {})
   }
 
   private async handleViewAction(event: H.ViewActionDispatchT, host: HostConnection) {
     if (this.closed || !this.connected || s(event.projectId) !== this.projectId) return
     const session = s(event.session)
     const view = this.liveViews.get(session)
-    if (!view) return
+    if (!view?.live) return
     const result = new H.ViewActionCompleteRequestT(s(event.request), session)
     try {
       if (event.actionType === H.ViewAction.ViewSnapshot) {
@@ -949,6 +1003,7 @@ export class ProjectSession extends Observable {
     for (const inv of page.records) this.noteInvocation(inv)
     for (const batch of page.batches) this.noteBatch(batch)
     this.changed()
+    if (!this.runActive) await this.showRunPictures(run)
   }
 
   private handle(e: Notification) {
@@ -969,6 +1024,7 @@ export class ProjectSession extends Observable {
       case R.NotificationPayload.ViewOpened: {
         const { session, card, name, type, mode, width, height, flags } = e.value as R.ViewOpenedT
         const view = new LiveView(s(session), key(segs(card)), s(name), s(type), mode, width, height, flags)
+        for (const picture of this.liveViews.pictures(view.card, view.name)) this.liveViews.close(picture.session)
         this.liveViews.open(view)
         this.reportLiveView(view, false)
         break
@@ -979,7 +1035,23 @@ export class ProjectSession extends Observable {
         break
       }
       case R.NotificationPayload.ViewClosed: {
-        this.removeLiveView(s((e.value as R.ViewClosedT).session))
+        const closed = e.value as R.ViewClosedT
+        if (closed.freeze) void this.freezeLiveView(s(closed.session), closed.record, e.subscriptionId)
+        else this.removeLiveView(s(closed.session))
+        break
+      }
+      case R.NotificationPayload.ViewPictureRecorded: {
+        const recorded = e.value as R.ViewPictureRecordedT
+        const run = s(recorded.runId), session = s(recorded.session)
+        const client = this.client
+        // A view this page could not capture gets the picture another UI took.
+        if (client && run === this.currentRunId && !this.liveViews.has(session)) {
+          this.pictureRun ??= run
+          void client.runViewPictures(run).then(async pictures => {
+            const picture = pictures.find(p => s(p.session) === session)
+            if (picture) await this.addRecordedPicture(client, run, picture)
+          }).catch(() => {})
+        }
         break
       }
       case R.NotificationPayload.DisplayUpdated: {
@@ -996,10 +1068,15 @@ export class ProjectSession extends Observable {
       case R.NotificationPayload.RunEvent:
         this.applyRunEvent(e.value as R.RunEventT)
         break
-      case R.NotificationPayload.RunCategoryDeleteResult:
+      case R.NotificationPayload.RunCategoryDeleteResult: {
+        const deleted = e.value as R.RunCategoryDeleteResultT
+        if (deleted.category === R.RunRecordCategory.Views)
+          for (const [session, view] of [...this.liveViews])
+            if (view.picture && view.pictureRun === s(deleted.runId)) this.liveViews.close(session)
         this.recordingRevision++
         this.changed()
         break
+      }
       case R.NotificationPayload.LogAvailable:
         for (const listener of this.logListeners) listener(e.value as R.LogAvailableT)
         break

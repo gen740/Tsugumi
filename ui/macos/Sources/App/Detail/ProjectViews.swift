@@ -308,7 +308,7 @@ private struct GeneralProjectSettings: View {
   @State private var agentExclude = ""
   @State private var recording: [String: Bool] = [:]
   @State private var limits: [String: String] = [:]
-  private let recordingKeys = ["recordLogs", "recordIO", "pushOutputs"]
+  private let recordingKeys = ["recordLogs", "recordIO", "recordViews", "pushOutputs"]
   private let limitFields: [(key: String, label: LocalizedStringKey, max: UInt64)] = [
     ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 1073741824),
     ("outputLimitBytes", "出力の保存上限（バイト）", .max),
@@ -317,7 +317,7 @@ private struct GeneralProjectSettings: View {
 
   private func recordingValues(_ project: JSONValue) -> [String: Bool] {
     Dictionary(uniqueKeysWithValues: recordingKeys.compactMap { key in
-      (project[key]?.bool ?? (key == "pushOutputs" ? true : nil)).map { (key, $0) }
+      (project[key]?.bool ?? (key == "pushOutputs" || key == "recordViews" ? true : nil)).map { (key, $0) }
     })
   }
 
@@ -369,6 +369,7 @@ private struct GeneralProjectSettings: View {
         Section {
           recordingToggle("recordLogs", "標準出力と標準エラーを記録")
           recordingToggle("recordIO", "入出力の値を記録")
+          recordingToggle("recordViews", "実行終了時のビューの画像を記録")
           ForEach(limitFields.indices, id: \.self) { i in
             let field = limitFields[i]
             TextField(field.label, text: Binding(get: { limits[field.key] ?? "" }, set: { limits[field.key] = $0 }))

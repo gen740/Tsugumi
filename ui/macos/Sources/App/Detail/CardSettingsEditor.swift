@@ -991,6 +991,7 @@ private struct PortsCategory: View {
         Section {
           if model.kind == .code { projectOverride("recordLogs", label: "標準出力と標準エラーを記録") }
           projectOverride("recordIO", label: "入出力の値を記録")
+          if model.kind == .code { projectOverride("recordViews", label: "実行終了時のビューの画像を記録") }
         } header: { Text("記録と成果物") } footer: {
           Text("実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。").font(.caption).foregroundStyle(.secondary)
         }

@@ -116,6 +116,18 @@ reaches nobody. A UI never closes a session: it can only fold or minimize a
 view, which changes only what that UI shows. A view module that offers a close
 button sends a message to its Card, and the Card calls `view_close`.
 
+When a run ends, its views stop at their last screen. Each presenting UI takes
+a PNG of the view's current picture before it tears the view down and shows
+that picture in the view's place, not interactive; the HTML or Wasm view is
+closed. The core does not wait for the pictures: it ends the sessions at once
+and sends `ViewClosed` with `freeze`. When the Card records views
+(`recordViews`), the notice also carries `record`, and the UIs send their
+pictures with `ViewPictureRequest`. The first picture the core receives within
+10 seconds of the end is the record; later ones are ignored, and without a
+presenting UI there is no picture. A view the Card closed with `view_close`
+leaves no picture: the Card chose to close it. A new run that opens the same
+view replaces the picture with the live view.
+
 Open with `TSUGUMI_VIEW_PANEL`, `TSUGUMI_VIEW_WINDOW` or
 `TSUGUMI_VIEW_FULLSCREEN`. Pass zero for ordinary cursor behavior or combine
 `TSUGUMI_VIEW_HIDE_CURSOR` and `TSUGUMI_VIEW_LOCK_POINTER` in the flags argument
@@ -150,7 +162,8 @@ cancellably when the next hop lacks room for a maximum-size message; with
 several presenting UIs, the slowest one sets the pace. View
 sends are nonblocking and address Card paths on the window.
 
-View traffic is transient. A Card can record any results it wants to keep in
-output ports or logs.
+View traffic is transient: only the picture taken at run end is kept, as the
+run's Views record ([run history](../RunHistory.md#set-recording-policy)). A
+Card can record any results it wants to keep in output ports or logs.
 See [declaring and hosting views](CoreAndSDK.md#views) and the
 [SDK contract](https://github.com/gen740/tsugumi-kit/blob/main/docs/sdk-contract.md).

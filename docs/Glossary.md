@@ -34,7 +34,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **`recordIO`** | A setting that keeps the input and output values of every invocation of a Card in the history |
 | **Artifact** | A file or folder a Card output |
 | **View** | A display surface a Card declares in its `default.nix`: a name, a type (`html` or `dawn`) and one file ([Views](design/CoreAndSDK.md#views)) |
-| **Display** | What a Card sends to one of its views while it works: text, a table, an image, a chart and so on. Live only: displays are not recorded, so check results in outputs and artifacts ([Visualisation](design/CoreAndSDK.md#views)) |
+| **Display** | What a Card sends to one of its views while it works: text, a table, an image, a chart and so on. Live: only a picture of each view at run end is recorded, so check results in outputs and artifacts ([Visualisation](design/CoreAndSDK.md#views)) |
 | **Version** | A commit of the project's git. A named version is an annotated tag ([Versions](Versions.md)) |
 
 ## The runtime

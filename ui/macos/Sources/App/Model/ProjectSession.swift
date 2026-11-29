@@ -750,9 +750,12 @@ final class ProjectSession {
       if let d = (e.payload.value as? Tsugumi_RPC_DocPatchedT)?.delta { applyDelta(d) }
     case .runevent:
       if let r = e.payload.value as? Tsugumi_RPC_RunEventT { applyRunEvent(r) }
-    case .viewopened, .viewrecipientchanged, .viewclosed, .displayupdated:
+    case .viewopened, .viewrecipientchanged, .viewclosed, .displayupdated, .viewpicturerecorded:
       applyViewNotification(e.payload)
     case .runcategorydeleteresult:
+      if let deleted = e.payload.value as? Tsugumi_RPC_RunCategoryDeleteResultT, deleted.category == .views {
+        cardViews.removePictures { $0 == deleted.runId }
+      }
       recordingRevision += 1
     case .logavailable:
       if let log = e.payload.value as? Tsugumi_RPC_LogAvailableT {
@@ -851,9 +854,32 @@ final class ProjectSession {
     case .viewclosed:
       guard let closed = payload.value as? Tsugumi_RPC_ViewClosedT,
             let id = UUID(uuidString: closed.session),
-            let opening = cardViews.sessionClosed(id) else { return }
-      if endpointOverride == nil, let projectId {
-        Task { await reportView(opening, project: projectId, closed: true) }
+            let opening = cardViews.openings.first(where: { $0.id == id }) else { return }
+      let hostProject = endpointOverride == nil ? projectId : nil
+      if closed.freeze {
+        // The run ended: its view stays in place as a picture of its last state.
+        let run = currentRunId
+        Task {
+          if let hostProject { await reportView(opening, project: hostProject, closed: true) }
+          guard let png = await cardViews.freeze(id, run: run) else { return }
+          pictureRun = run
+          if closed.record { try? await client.sendViewPicture(subscription: subscription, session: id, png: png) }
+        }
+      } else {
+        cardViews.sessionClosed(id)
+        if let hostProject { Task { await reportView(opening, project: hostProject, closed: true) } }
+      }
+    case .viewpicturerecorded:
+      // A view this UI could not capture gets the picture another UI took.
+      guard let recorded = payload.value as? Tsugumi_RPC_ViewPictureRecordedT,
+            recorded.runId == currentRunId,
+            let id = UUID(uuidString: recorded.session), !cardViews.isPicture(id) else { return }
+      let run = recorded.runId
+      if pictureRun == nil { pictureRun = run }
+      Task {
+        guard let pictures = try? await client.runViewPictures(runId: run),
+              let picture = pictures.first(where: { $0.session == recorded.session }) else { return }
+        await showRecordedPicture(picture, run: run, client: client)
       }
     case .displayupdated:
       guard let d = (payload.value as? Tsugumi_RPC_DisplayUpdatedT)?.display,
@@ -1007,6 +1033,29 @@ final class ProjectSession {
     else { return }
     for inv in page.records.compactMap({ $0 }) { noteInvocation(inv) }
     for batch in page.batches.compactMap({ $0 }) { noteBatch(batch) }
+    if !runActive { await showRunPictures(run) }
+  }
+
+  /// The run whose view pictures stand in the views' places.
+  @ObservationIgnored private(set) var pictureRun: String?
+
+  /// Shows the pictures `runId` kept of its views in their places instead of
+  /// another run's. Live views stay, and keep the place of their pictures.
+  func showRunPictures(_ runId: String?) async {
+    pictureRun = runId
+    cardViews.removePictures { $0 != runId }
+    guard let client, let runId, let pictures = try? await client.runViewPictures(runId: runId) else { return }
+    for picture in pictures { await showRecordedPicture(picture, run: runId, client: client) }
+  }
+
+  private func showRecordedPicture(_ picture: Tsugumi_RPC_RunViewPictureT, run: String, client: RPCClient) async {
+    guard pictureRun == run, let id = UUID(uuidString: picture.session), !cardViews.isPicture(id),
+          let png = try? await client.readRunViewPicture(runId: run, session: picture.session),
+          pictureRun == run, self.client === client else { return }
+    let opening = CardViewOpening(id: id, card: picture.card.path, name: picture.name, type: "picture",
+                                  mode: CardViewMode(rawValue: picture.mode) ?? .panel,
+                                  width: picture.width, height: picture.height)
+    cardViews.showPicture(opening, png: png, run: run)
   }
 
   func applyDelta(_ d: Tsugumi_RPC_DocumentDeltaT) {

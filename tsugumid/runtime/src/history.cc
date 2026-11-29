@@ -583,11 +583,19 @@ CREATE TABLE IF NOT EXISTS )SQL" +
 CREATE INDEX IF NOT EXISTS )SQL" +
          p +
          R"SQL(artifacts_run ON artifacts(run_id, card, invocation, counter);
+CREATE TABLE IF NOT EXISTS )SQL" +
+         p + R"SQL(view_pictures(
+  run_id TEXT NOT NULL, card TEXT NOT NULL, implementation_index INTEGER NOT NULL,
+  implementation_label TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL,
+  mode INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+  created_ms INTEGER NOT NULL, png BLOB NOT NULL,
+  PRIMARY KEY(run_id, card, implementation_index, implementation_label, name),
+  UNIQUE(run_id, session));
 )SQL";
 }
 
 // Version of the local history's tables (PRAGMA user_version).
-constexpr int kHistoryVersion = 24;
+constexpr int kHistoryVersion = 25;
 }  // namespace
 
 auto History::open_live_logs() -> std::unique_ptr<sql::Db> {
@@ -2127,9 +2135,79 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
     case R::RunRecordCategory::Artifacts:
       db.prepare("DELETE FROM artifacts WHERE run_id=?").bind(1, run_id).run();
       break;
+    case R::RunRecordCategory::Views:
+      db.prepare("DELETE FROM view_pictures WHERE run_id=?")
+          .bind(1, run_id)
+          .run();
+      break;
     default:
       throw sql::Error("invalid run record category");
   }
+}
+
+auto History::put_view_picture(sql::Db& db, const ViewPicture& picture)
+    -> bool {
+  db.prepare(
+        "INSERT OR IGNORE INTO view_pictures SELECT ?,?,?,?,?,?,?,?,?,?,? "
+        "WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=?1)")
+      .bind(1, picture.run_id)
+      .bind(2, picture.card)
+      .bind(3, static_cast<int64_t>(picture.implementation_index))
+      .bind(4, picture.implementation_label)
+      .bind(5, picture.name)
+      .bind(6, picture.session)
+      .bind(7, static_cast<int64_t>(picture.mode))
+      .bind(8, static_cast<int64_t>(picture.width))
+      .bind(9, static_cast<int64_t>(picture.height))
+      .bind(10, picture.created_ms)
+      .bind_blob(11, picture.png)
+      .run();
+  return db.changes() > 0;
+}
+
+namespace {
+auto view_picture_row(const sql::Stmt& row, bool png) -> History::ViewPicture {
+  History::ViewPicture picture;
+  picture.run_id = row.text(0);
+  picture.card = row.text(1);
+  picture.implementation_index = static_cast<uint32_t>(row.i64(2));
+  picture.implementation_label = row.text(3);
+  picture.name = row.text(4);
+  picture.session = row.text(5);
+  picture.mode = static_cast<uint32_t>(row.i64(6));
+  picture.width = static_cast<uint32_t>(row.i64(7));
+  picture.height = static_cast<uint32_t>(row.i64(8));
+  picture.created_ms = row.i64(9);
+  picture.size_bytes = row.u64(10);
+  if (png) picture.png = row.blob(11);
+  return picture;
+}
+constexpr auto kViewPictureColumns =
+    "run_id, card, implementation_index, implementation_label, name, session, "
+    "mode, width, height, created_ms, length(png)";
+}  // namespace
+
+auto History::view_pictures(sql::Db& db, const std::string& run_id)
+    -> std::vector<ViewPicture> {
+  auto rows = db.prepare(std::string("SELECT ") + kViewPictureColumns +
+                         " FROM view_pictures WHERE run_id=? ORDER BY "
+                         "card, implementation_index, implementation_label, "
+                         "name");
+  rows.bind(1, run_id);
+  std::vector<ViewPicture> out;
+  while (rows.step()) out.push_back(view_picture_row(rows, false));
+  return out;
+}
+
+auto History::view_picture(sql::Db& db, const std::string& run_id,
+                           const std::string& session)
+    -> std::optional<ViewPicture> {
+  auto row = db.prepare(std::string("SELECT ") + kViewPictureColumns +
+                        ", png FROM view_pictures WHERE run_id=? AND "
+                        "session=?");
+  row.bind(1, run_id).bind(2, session);
+  if (!row.step()) return std::nullopt;
+  return view_picture_row(row, true);
 }
 
 // Delete the finished runs selected by the cutoff, in the primary database.
@@ -2161,7 +2239,7 @@ std::vector<std::string> History::delete_runs(
           "environment_paths", "run_substituters", "run_commits", "invocations",
           "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
           "log_truncations", "artifacts", "statuses", "invocation_sequences",
-          "active_environments", "run_definition_paths"})
+          "active_environments", "run_definition_paths", "view_pictures"})
       db.exec(std::string("DELETE FROM ") + table +
               " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
     ids = std::move(selected_ids);

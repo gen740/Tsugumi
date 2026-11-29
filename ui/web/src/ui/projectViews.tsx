@@ -299,11 +299,12 @@ function NixPathRows({ session, prefix }: { session: ProjectSession; prefix: str
   </div>
 }
 
-const recordingKeys = ['recordLogs', 'recordIO', 'pushOutputs'] as const
+const recordingKeys = ['recordLogs', 'recordIO', 'recordViews', 'pushOutputs'] as const
 function projectRecording(project: J) {
   return {
     recordLogs: bool(get(project, 'recordLogs'))!,
     recordIO: bool(get(project, 'recordIO'))!,
+    recordViews: bool(get(project, 'recordViews')) ?? true,
     pushOutputs: bool(get(project, 'pushOutputs')) ?? true,
   }
 }
@@ -394,6 +395,7 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
           <Section title={L('記録の既定値')}>
             <Row label={L('標準出力と標準エラーを記録')}><Toggle checked={recording.recordLogs} onChange={recordLogs => setRecording({ ...recording, recordLogs })} /></Row>
             <Row label={L('入出力の値を記録')}><Toggle checked={recording.recordIO} onChange={recordIO => setRecording({ ...recording, recordIO })} /></Row>
+            <Row label={L('実行終了時のビューの画像を記録')}><Toggle checked={recording.recordViews} onChange={recordViews => setRecording({ ...recording, recordViews })} /></Row>
             {limitFields.map(([key, label]) => <Row key={key} label={label}
               help={key === 'logLimitBytes' ? L('0〜1073741824。0 の場合もログは実行中に表示されます。') : undefined}>
               <TextField value={limits[key]} onChange={value => setLimits(current => ({ ...current, [key]: value }))} mono />

@@ -118,6 +118,12 @@ enum CardViewFileError: LocalizedError {
   var html: HTMLViewHost?
   var dawn: DawnViewHost?
   var error: String?
+  /// The view's last state once its run ended. It is no longer live.
+  var picture: NSImage?
+  /// The run whose views this picture shows.
+  @ObservationIgnored var pictureRun: String?
+  /// The picture came from the run's record rather than from this UI's view.
+  @ObservationIgnored var recorded = false
   @ObservationIgnored var recipients: Set<String> = []
   @ObservationIgnored private var outbox = CardViewOutbox()
   @ObservationIgnored private var load: Task<Void, Never>?
@@ -131,6 +137,15 @@ enum CardViewFileError: LocalizedError {
     let view = NSHostingView(rootView: CardViewContent(view: self))
     hosting = view
     return view
+  }
+
+  /// A picture of a run's view, shown in the view's place.
+  init(_ opening: CardViewOpening, picture: NSImage, run: String?) {
+    self.opening = opening
+    self.picture = picture
+    pictureRun = run
+    recorded = true
+    closed = true
   }
 
   init(_ opening: CardViewOpening, files: CardViewFiles,
@@ -176,13 +191,29 @@ enum CardViewFileError: LocalizedError {
     else { outbox.put(message, complete: complete) }
   }
 
-  func tearDown() {
+  var live: Bool { picture == nil && !closed }
+
+  /// The run ended: the renderer stops and the picture takes its place.
+  func freeze(_ image: NSImage, run: String?) {
+    stopRendering()
+    html = nil
+    dawn = nil
+    error = nil
+    picture = image
+    pictureRun = run
+  }
+
+  private func stopRendering() {
     closed = true
     load?.cancel()
     load = nil
     html?.close()
     dawn?.close()
     outbox.discard()
+  }
+
+  func tearDown() {
+    stopRendering()
     window?.delegate = nil
     window?.contentView = nil
     window = nil
@@ -198,7 +229,14 @@ enum CardViewFileError: LocalizedError {
   var body: some View {
     if let view {
       VStack(spacing: 0) {
-        if let dawn = view.dawn {
+        if let picture = view.picture {
+          Image(nsImage: picture)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel(Text("\(view.opening.name) の実行終了時の画像"))
+            .help("実行終了時の画像")
+        } else if let dawn = view.dawn {
           DawnViewRepresentable(host: dawn)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
@@ -280,13 +318,23 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   }
 
   public var hasPanels: Bool { !panelIDs.isEmpty }
+  /// Panels in their places, pictures of ended views included.
   public var panelOpenings: [CardViewOpening] { panels.map(\.opening) }
   public var isEmpty: Bool { views.isEmpty }
-  public var openings: [CardViewOpening] { views.values.map(\.opening) }
+  /// The live views this UI presents.
+  public var openings: [CardViewOpening] { views.values.filter(\.live).map(\.opening) }
+  /// The sessions shown as pictures of a run's views.
+  public var pictures: [CardViewOpening] { views.values.filter { $0.picture != nil }.map(\.opening) }
+  public func isPicture(_ id: UUID) -> Bool { views[id]?.picture != nil }
 
   public func open(_ opening: CardViewOpening, files: CardViewFiles,
                    send: @escaping @MainActor (String, Data) async throws -> Void) {
     guard views[opening.id] == nil else { return }
+    // A new run's live view replaces the picture of the same view.
+    for picture in views.values where picture.picture != nil
+      && picture.opening.card == opening.card && picture.opening.name == opening.name {
+      sessionClosed(picture.opening.id)
+    }
     let view = OpenCardView(opening, files: files, testClock: testClock, send: send)
     views[opening.id] = view
     switch opening.mode {
@@ -328,10 +376,48 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   }
 
   public func snapshot(session: UUID) async throws -> Data {
-    guard let view = views[session] else { throw DawnViewError.unavailable }
+    guard let view = views[session], view.live else { throw DawnViewError.unavailable }
     if let dawn = view.dawn { return try await dawn.snapshot() }
     if let html = view.html { return try await html.snapshot() }
     throw DawnViewError.unavailable
+  }
+
+  /// The session's run ended: take the view's picture and show it in the
+  /// view's place, or let the view go when it cannot be captured. Returns the
+  /// PNG.
+  public func freeze(_ id: UUID, run: String?) async -> Data? {
+    guard let view = views[id], view.live else { return nil }
+    let png = try? await snapshot(session: id)
+    guard views[id] === view, view.live else { return nil }
+    guard let png, let image = NSImage(data: png) else {
+      sessionClosed(id)
+      return nil
+    }
+    view.freeze(image, run: run)
+    return png
+  }
+
+  /// Shows a recorded picture of a run's view in its place: a panel beside
+  /// its Card, a window minimized. A live view of the same view keeps its place.
+  public func showPicture(_ opening: CardViewOpening, png: Data, run: String) {
+    guard views[opening.id] == nil,
+          !views.values.contains(where: { $0.live && $0.opening.card == opening.card && $0.opening.name == opening.name }),
+          let image = NSImage(data: png) else { return }
+    let view = OpenCardView(opening, picture: image, run: run)
+    views[opening.id] = view
+    switch opening.mode {
+    case .panel:
+      panelIDs.append(opening.id)
+    case .window, .fullscreen:
+      showWindow(view, minimized: true)
+    }
+  }
+
+  /// Removes the pictures that `remove` selects by their run.
+  public func removePictures(where remove: (String?) -> Bool) {
+    for view in Array(views.values) where view.picture != nil && remove(view.pictureRun) {
+      sessionClosed(view.opening.id)
+    }
   }
 
   /// A Card closed the session.
@@ -350,10 +436,11 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   /// The sessions stay for the Cards and the other UIs.
   @discardableResult
   public func closeAll() -> [CardViewOpening] {
-    Array(views.keys).compactMap { sessionClosed($0) }
+    let live = Set(openings.map(\.id))
+    return Array(views.keys).compactMap { sessionClosed($0) }.filter { live.contains($0.id) }
   }
 
-  private func showWindow(_ view: OpenCardView, fullscreen: Bool = false) {
+  private func showWindow(_ view: OpenCardView, fullscreen: Bool = false, minimized: Bool = false) {
     let opening = view.opening
     let width = opening.width == 0 ? 900 : CGFloat(opening.width)
     let height = opening.height == 0 ? 600 : CGFloat(opening.height)
@@ -375,6 +462,7 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     view.windowDelegate = delegate
     view.window = window
     window.center()
+    if minimized { window.miniaturize(nil); return }
     if NSApp.isActive { window.makeKeyAndOrderFront(nil) }
     else { window.orderBack(nil) }
     if fullscreen { window.toggleFullScreen(nil) }

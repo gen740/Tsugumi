@@ -239,7 +239,11 @@ the same run can open it, and it is removed when the run ends.
 Return `views` at the top level of `default.nix` alongside `run`. The example
 uses the SDK's Markdown view. A custom declaration has `name`, `type` and `blob`.
 The HTML file receives and sends bytes on a MessagePort. Display traffic is
-live, and data saved for later inspection should go through output ports.
+live, and data saved for later inspection should go through output ports. When
+the run ends, each view stops at its last screen: the UI shows a picture of it
+in its place, and the run keeps that picture unless the Card sets
+`recordViews` to `off`. A view the Card closes with `view_close` leaves no
+picture.
 
 See [Views](design/CoreAndSDK.md#views) for the display protocol and Dawn contract.
 

@@ -69,6 +69,7 @@ await import("./freeSpot")
 
 
 await import("./liveViews")
+await import("./viewPictures")
 await import("./cardViewStates")
 await import("./definitionErrors")
 

@@ -72,6 +72,7 @@ struct Settings {
   uint64_t output_limit_entries = 0;
   bool record_io = false;
   bool push_outputs = true;
+  bool record_views = true;  // keep a picture of each view at run end
   SandboxOptions sandbox;
   CardGrants grants;
   bool reuse_worker = false;

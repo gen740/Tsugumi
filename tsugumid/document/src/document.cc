@@ -335,7 +335,7 @@ auto initial_project_json(const std::string& name,
              "{\"formatVersion\":" + std::to_string(kProjectFormatVersion) +
              ",\"name\":" + json::Quote(name) +
              R"(,"nixPath":[],"trackedPaths":[],"agentExclude":[)" + exclude +
-             R"(],"recordLogs":true,"recordIO":false,"pushOutputs":true,"logLimitBytes":)" +
+             R"(],"recordLogs":true,"recordIO":false,"recordViews":true,"pushOutputs":true,"logLimitBytes":)" +
              std::to_string(kDefaultLogLimitBytes) + ",\"outputLimitBytes\":" +
              std::to_string(kDefaultOutputLimitBytes) +
              ",\"outputLimitEntries\":" +
@@ -449,7 +449,8 @@ auto parse_card_json(const std::string& id, const std::string& text,
         !(runs && kRunDefaults.contains(field)) &&
         !(type == "merge" && field == "inputs") &&
         !(executable && kCodeDefaults.contains(field)) &&
-        !(executable && (field == "secrets" || field == "pushOutputs")))
+        !(executable && (field == "secrets" || field == "pushOutputs" ||
+                          field == "recordViews")))
       invalid(rel + ": " + field + " is not allowed on type " + type,
               {{"path", rel}});
   }
@@ -485,6 +486,7 @@ auto parse_card_json(const std::string& id, const std::string& text,
     check_uint("buildTimeoutSeconds");
     check_record("recordLogs");
     if (fields.contains("pushOutputs")) check_record("pushOutputs");
+    if (fields.contains("recordViews")) check_record("recordViews");
   }
 
   auto doc = parsed(Schema::Card, rel, json::Encode(fields));

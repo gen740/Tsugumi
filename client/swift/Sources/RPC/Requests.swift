@@ -203,6 +203,31 @@ public extension RPCClient {
     let _: Tsugumi_RPC_AckT = try await call(.viewsendrequest, r)
   }
 
+  /// The picture of a view whose run ended, for the run's record.
+  func sendViewPicture(subscription: String, session: UUID, png: Data) async throws {
+    let r = Tsugumi_RPC_ViewPictureRequestT()
+    r.subscriptionId = subscription
+    r.session = session.uuidString.lowercased()
+    r.png = Array(png)
+    let _: Tsugumi_RPC_AckT = try await call(.viewpicturerequest, r)
+  }
+
+  /// The pictures a run kept of its views.
+  func runViewPictures(runId: String) async throws -> [Tsugumi_RPC_RunViewPictureT] {
+    let r = Tsugumi_RPC_RunViewPicturesRequestT()
+    r.runId = runId
+    let reply: Tsugumi_RPC_RunViewPicturesT = try await call(.runviewpicturesrequest, r)
+    return reply.pictures.compactMap { $0 }
+  }
+
+  func readRunViewPicture(runId: String, session: String) async throws -> Data {
+    let r = Tsugumi_RPC_RunViewPictureReadRequestT()
+    r.runId = runId
+    r.session = session
+    let content: Tsugumi_RPC_FileContentT = try await call(.runviewpicturereadrequest, r)
+    return Data(content.bytes)
+  }
+
   func returnViewCredit(subscription: String, session: UUID, bytes: UInt32, creditId: UInt64) async throws {
     let r = Tsugumi_RPC_ViewCreditRequestT()
     r.subscriptionId = subscription

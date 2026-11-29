@@ -2,7 +2,8 @@
 // this document: docking it as a panel, detaching it into a window, filling
 // the page or minimizing it only changes its position, size and visibility, so
 // an html view's frame and a dawn view's Worker keep running untouched. The
-// page never closes a view; its Card does.
+// page never closes a view; its Card does. When the view's run ends, its
+// picture takes its place, not interactive, until a new run opens the view.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { ViewMode, type LiveView } from '../model/liveViews'
@@ -47,6 +48,9 @@ class ViewFrames extends Observable {
     if (!frame) {
       const placement = view.mode === ViewMode.window ? 'window' : view.mode === ViewMode.fullscreen ? 'page' : 'panel'
       frame = new ViewFrame(placement, view, index)
+      // A run's pictures shown on opening the project or choosing the run
+      // wait in the strip, except panels.
+      if (view.recorded && placement !== 'panel') frame.minimized = true
       this.frames.set(view, frame)
     }
     return frame
@@ -226,6 +230,7 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
           onPointerDown={event => event.stopPropagation()} onClick={minimize}><Icon name="minus" size={8} /></button>
       </div>
       <span className="float-title-text">{title}</span>
+      {view.picture && <span className="caption view-window-picture">{L('実行終了時の画像')}</span>}
       <div className="view-window-buttons">
         {frame.placement === 'panel' && button(L('ウィンドウで表示'), 'square.on.square', () => place('window'))}
         {frame.placement === 'window' && button(L('パネルで表示'), 'sidebar.right', () => place('panel'))}
@@ -264,6 +269,10 @@ export function CardViewSurface({ view, read, readBytes, send, hidden = false }:
     if (view.type !== 'html' && view.type !== 'dawn')
       return view.listen(message => message.complete?.())
   }, [view])
+  if (view.picture)
+    return <section className="card-view card-view-picture">
+      <img src={view.picture} alt={L('{0} の実行終了時の画像', view.name)} draggable={false} />
+    </section>
   return <section className="card-view">
     {view.type === 'html' ? <HtmlViewFrame view={view} read={read} send={send} />
       : view.type === 'dawn' ? <DawnViewCanvas view={view} read={readBytes} send={send} hidden={hidden} />

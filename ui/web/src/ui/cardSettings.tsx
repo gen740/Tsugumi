@@ -936,9 +936,10 @@ function PortsCategory({ model }: { model: CardEditorModel }) {
           {([
             ...(model.kind === 'code' ? [['recordLogs', L('標準出力と標準エラーを記録')]] : []),
             ['recordIO', L('入出力の値を記録')],
+            ...(model.kind === 'code' ? [['recordViews', L('実行終了時のビューの画像を記録')]] : []),
           ]).map(([key, label]) => (
             <Row key={key} label={label}>
-              <Select value={str(get(def, key)) ?? ''} onChange={value => model.setSetting(key, value)}
+              <Select value={str(get(def, key)) ?? (key === 'recordViews' ? 'project' : '')} onChange={value => model.setSetting(key, value)}
                 options={recordSettings.map((value, i) => ({ value, label: [L('プロジェクト設定に従う'), L('オン'), L('オフ')][i] }))} />
             </Row>
           ))}

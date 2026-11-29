@@ -206,6 +206,53 @@ private func viewDocument(_ out: Outside) -> String {
   #expect(presentation.panelOpenings.map(\.id) == [dawn.id])
 }
 
+private func onePixelPNG() throws -> Data {
+  let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
+                                             samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  return try #require(bitmap.representation(using: .png, properties: [:]))
+}
+
+@MainActor @Test func aRunsPicturesStandInTheirViewsPlacesUntilALiveViewReplacesThem() async throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  defer { presentation.closeAll() }
+  let png = try onePixelPNG()
+  let panel = opening(type: "picture")
+  let window = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: "picture",
+                               mode: .window, width: 320, height: 200)
+  presentation.showPicture(panel, png: png, run: "run-1")
+  presentation.showPicture(window, png: png, run: "run-1")
+  // A picture is in the view's place but is no live view.
+  #expect(presentation.panelOpenings.map(\.id) == [panel.id])
+  #expect(presentation.isPicture(panel.id) && presentation.isPicture(window.id))
+  #expect(presentation.openings.isEmpty)
+  #expect(presentation.window(of: window.id) != nil)
+  await #expect(throws: (any Error).self) { _ = try await presentation.snapshot(session: panel.id) }
+
+  // A new run that opens the same view replaces its picture with the live view.
+  let live = opening(type: "html")
+  presentation.open(live, files: .unavailable, send: { _, _ in })
+  #expect(!presentation.isPicture(panel.id))
+  #expect(presentation.panelOpenings.map(\.id) == [live.id])
+  #expect(presentation.openings.map(\.id) == [live.id])
+
+  // Deleting the run's pictures takes the rest away; closing all reports only live views.
+  presentation.removePictures { $0 == "run-1" }
+  #expect(presentation.window(of: window.id) == nil)
+  #expect(presentation.closeAll().map(\.id) == [live.id])
+}
+
+@MainActor @Test func aViewThatCannotBeCapturedAtRunEndGoesAway() async {
+  let presentation = CardViewPresentation()
+  let view = opening(type: "html")
+  presentation.open(view, files: .unavailable, send: { _, _ in })
+  // The html page never loaded, so there is nothing to capture.
+  #expect(await presentation.freeze(view.id, run: "run-1") == nil)
+  #expect(presentation.openings.isEmpty && !presentation.isPicture(view.id))
+  #expect(presentation.panelOpenings.isEmpty)
+}
+
 // A small Wasm module with one page of memory and the required view exports.
 @MainActor @Test func dawnModuleChecksAllowedImportsWithoutAGPU() throws {
   func section(_ id: UInt8, _ data: [UInt8]) -> [UInt8] {

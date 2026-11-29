@@ -35,7 +35,8 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
     <MenuButton label={L('記録を削除…')} disabled={busy || session.runActive || !session.connected} items={() =>
       ([[R.RunRecordCategory.Logs, L('標準出力と標準エラー')],
         [R.RunRecordCategory.Values, L('値')],
-        [R.RunRecordCategory.Artifacts, L('成果物')]] as const)
+        [R.RunRecordCategory.Artifacts, L('成果物')],
+        [R.RunRecordCategory.Views, L('ビューの画像')]] as const)
         .map(([category, label]) => ({ label, destructive: true, action: () => void prepare(category, label) }))} />
     {pending && <Confirm title={L('実行 {0} の「{1}」を削除しますか？', pending.target, pending.label)}
       message={pending.category === R.RunRecordCategory.Artifacts
@@ -176,7 +177,11 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
             {filtered.map((r) => {
               const id = s(r.status!.runId), rs = runState(r.status!.state)
               return (
-                <div key={id} role="option" aria-selected={id === runId} className={`list-row clickable${id === runId ? ' selected' : ''}`} onClick={() => setRunId(id)}>
+                <div key={id} role="option" aria-selected={id === runId} className={`list-row clickable${id === runId ? ' selected' : ''}`} onClick={() => {
+                  setRunId(id)
+                  // The views show the pictures this run kept of them.
+                  if (!(session.runActive && id === session.currentRunId)) void session.showRunPictures(id)
+                }}>
                   <Icon name={rs.icon} style={{ color: id === runId ? undefined : `var(--${rs.color})` }} />
                   <div className="flex1 min0">
                     <div className="callout">{formatMillis(r.status!.acceptedAt)}</div>

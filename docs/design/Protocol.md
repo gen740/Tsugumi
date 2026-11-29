@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 53 requests.
+There are 56 requests.
 
 ## Connection
 
@@ -306,6 +306,8 @@ No fields.
 | [`RunEnvironments`](#runenvironments) | BuildEnvironmentPage | Read recorded environments in first-use order; no evaluation. |
 | [`RunEnvironmentPaths`](#runenvironmentpaths) | EnvironmentPathPage | Read a recorded runtime closure in store-path order, including its manifest. |
 | [`RunEnvironmentUses`](#runenvironmentuses) | EnvironmentUsePage | Recorded users of a shared environment, ordered by Card and invocation. |
+| [`RunViewPictures`](#runviewpictures) | RunViewPictures | The recorded pictures of a run's views. |
+| [`RunViewPictureRead`](#runviewpictureread) | FileContent | Read one recorded picture whole. FileContent.name is the view name and hash is the SHA-256 of the PNG. |
 
 ### RunHistory
 
@@ -439,6 +441,19 @@ No fields.
 | `offset` | `uint64` |  |  |
 | `limit` | `uint32` |  |  |
 
+### RunViewPictures
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `run_id` | `string` | yes |  |
+
+### RunViewPictureRead
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `run_id` | `string` | yes |  |
+| `session` | `string` | yes |  |
+
 ## Views
 
 | Request | Response | Description |
@@ -447,6 +462,7 @@ No fields.
 | [`CardViewRead`](#cardviewread) | FileContent | Read a page of the immutable view file pinned by the open session. Only a presenting subscription may read it. FileContent.name is the declared view name and hash is the Nix store path. offset defaults to 0 and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient. |
 | [`ViewSend`](#viewsend) | Ack | Send opaque bytes to live processes of a Card registered on this window. The address is a project-root Card path or "*" for all registered Cards. An address without a live recipient returns an error. |
 | [`ViewCredit`](#viewcredit) | Ack | Return display capacity after the UI forwards or discards a message. |
+| [`ViewPicture`](#viewpicture) | Ack | The picture of a view whose session ended with ViewClosed.record, as a PNG of at most 12 MiB. Only a subscription that presented the session may send it, within 10 seconds of the end. The first picture the core receives is recorded; later ones are acknowledged and ignored. |
 
 ### ViewSave
 
@@ -480,6 +496,14 @@ No fields.
 | `session` | `string` | yes |  |
 | `bytes` | `uint32` |  |  |
 | `credit_id` | `uint64` |  |  |
+
+### ViewPicture
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `subscription_id` | `string` | yes |  |
+| `session` | `string` | yes |  |
+| `png` | `[ubyte]` | yes |  |
 
 ## Versions
 
@@ -564,6 +588,7 @@ Sent from `tsugumid` to connected clients.
 - `ViewOpened`
 - `ViewRecipientChanged`
 - `ViewClosed`
+- `ViewPictureRecorded`
 
 Card views open through the Card ABI. Every UI subscription of the project
 presents a session from its first `view_open` after the subscription began.

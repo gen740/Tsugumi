@@ -1219,6 +1219,9 @@ std::vector<std::string> Service::capabilities() {
                                    "ProjectCacheUsage",
                                    "RunHistoryDelete",
                                    "RunCategoryDelete",
+                                   "RunViewPictures",
+                                   "RunViewPictureRead",
+                                   "ViewPicture",
                                    "OperationGet",
                                    "ProjectFileList",
                                    "ProjectFileStat",
@@ -1552,6 +1555,12 @@ void Service::dispatch(RequestIn req) {
       return on_lane(r, std::move(req), &Service::view_send);
     case P::ViewCreditRequest:
       return on_lane(r, std::move(req), &Service::view_credit);
+    case P::ViewPictureRequest:
+      return on_lane(r, std::move(req), &Service::view_picture);
+    case P::RunViewPicturesRequest:
+      return on_lane(r, std::move(req), &Service::run_view_pictures);
+    case P::RunViewPictureReadRequest:
+      return on_lane(r, std::move(req), &Service::run_view_picture_read);
     case P::ViewSaveRequest:
       return on_lane(r, std::move(req), &Service::view_save);
     case P::CardViewReadRequest:
@@ -2688,7 +2697,8 @@ void Service::history_category_delete(RequestIn& req) {
       throw Failed(FailureKind::invalid_request, "invalid run id");
     if (category != R::RunRecordCategory::Logs &&
         category != R::RunRecordCategory::Values &&
-        category != R::RunRecordCategory::Artifacts)
+        category != R::RunRecordCategory::Artifacts &&
+        category != R::RunRecordCategory::Views)
       throw Failed(FailureKind::invalid_request, "invalid run record category");
     if (scheduler_->active_status() || history_->read(History::has_remote_jobs))
       throw Failed(FailureKind::busy,
@@ -2704,10 +2714,20 @@ void Service::history_category_delete(RequestIn& req) {
         b, b.CreateString(run_id), category);
     const auto receipt = finish_receipt(
         b, op_id, R::ReceiptValue::RunCategoryDeleteResult, result.Union());
+    std::unique_lock pictures(pictures_mu_, std::defer_lock);
+    if (category == R::RunRecordCategory::Views) {
+      // A picture still on its way for this run is not recorded after this.
+      pictures.lock();
+      std::lock_guard lock(subs_mu_);
+      std::erase_if(pending_pictures_, [&](const auto& entry) {
+        return entry.second.picture.run_id == run_id;
+      });
+    }
     history_->write_sync([&](sql::Db& db) {
       History::delete_category(db, run_id, category);
       History::put_receipt(db, op_id, kind, digest, receipt);
     });
+    if (pictures.owns_lock()) pictures.unlock();
     if (category == R::RunRecordCategory::Artifacts)
       remove_run_artifacts(run_id);
     Note note;
@@ -3417,6 +3437,9 @@ auto Service::view_control(
                            request.height, request.flags),
           {},
           {}};
+      opening.mode = request.mode;
+      opening.width = request.width;
+      opening.height = request.height;
       const auto session_entry =
           view_sessions_.emplace(reply.session, std::move(opening)).first;
       auto& view = session_entry->second;
@@ -3437,7 +3460,8 @@ auto Service::view_control(
       std::lock_guard lock(subs_mu_);
       const auto found = view_sessions_.find(request.session);
       if (found != view_sessions_.end()) {
-        end_view(found->first, found->second);
+        // The Card chose to close its view: no picture.
+        end_view(found->first, found->second, false, false);
         view_sessions_.erase(found);
       }
       reply.status = 0;
@@ -3598,19 +3622,49 @@ auto Service::presented_view(const RequestIn& req, const ViewUuid& session)
   return &found->second;
 }
 
-auto Service::end_view(const ViewUuid& session, const ViewSession& view)
-    -> void {
+namespace {
+// How long the core takes a picture of a view after its run ended, and how
+// large one may be.
+constexpr auto kViewPictureWait = std::chrono::seconds(10);
+constexpr size_t kViewPictureMax = 12u << 20;
+}  // namespace
+
+auto Service::end_view(const ViewUuid& session, const ViewSession& view,
+                       bool freeze, bool record) -> void {
   const auto id = view_text(session);
   for (const auto& [conn, presenter] : view.presenters) {
     server_->close_view(conn, id, true);
     Note note;
     note.kind = Note::Kind::ViewControl;
     note.approx_bytes += id.size();
-    note.build = std::make_shared<const Note::Build>([id](FBB& b) {
-      const auto value = R::CreateViewClosed(b, b.CreateString(id));
-      return std::make_pair(R::NotificationPayload::ViewClosed, value.Union());
-    });
+    note.build =
+        std::make_shared<const Note::Build>([id, freeze, record](FBB& b) {
+          const auto value =
+              R::CreateViewClosed(b, b.CreateString(id), freeze, record);
+          return std::make_pair(R::NotificationPayload::ViewClosed,
+                                value.Union());
+        });
     server_->view_note(conn, presenter.subscription, std::move(note));
+  }
+  if (record && !view.presenters.empty()) {
+    const auto& key = view.key->first;
+    PendingPicture pending;
+    pending.picture.run_id = view.run_id;
+    pending.picture.session = id;
+    pending.picture.card = path_key(key.card);
+    if (const auto* label = std::get_if<std::string>(&key.implementation))
+      pending.picture.implementation_label = *label;
+    else
+      pending.picture.implementation_index =
+          std::get<uint32_t>(key.implementation);
+    pending.picture.name = key.name;
+    pending.picture.mode = view.mode;
+    pending.picture.width = view.width;
+    pending.picture.height = view.height;
+    for (const auto& [conn, presenter] : view.presenters)
+      pending.presenters.emplace(conn, presenter.subscription);
+    pending.deadline = std::chrono::steady_clock::now() + kViewPictureWait;
+    pending_pictures_.insert_or_assign(session, std::move(pending));
   }
   for (const auto& [route, target] : view.routes)
     if (auto receiver = target.endpoint.lock())
@@ -3618,18 +3672,32 @@ auto Service::end_view(const ViewUuid& session, const ViewSession& view)
   open_views_.erase(view.key);
 }
 
-auto Service::begin_run_views(const std::string& run_id) -> void {
+auto Service::begin_run_views(const std::string& run_id,
+                              std::set<std::string> record_views) -> void {
   std::lock_guard lock(subs_mu_);
   view_run_ = run_id;
+  view_run_records_ = std::move(record_views);
 }
 
-// The end of a run ends its sessions, whatever Cards of it still run.
+// The end of a run ends its sessions, whatever Cards of it still run. The
+// presenting UIs keep each view's last state as a picture; the run's end does
+// not wait for them.
 auto Service::end_run_views(const std::string& run_id) -> void {
   std::lock_guard lock(subs_mu_);
-  if (view_run_ == run_id) view_run_.reset();
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(pending_pictures_,
+                [&](const auto& entry) { return entry.second.deadline < now; });
+  std::set<std::string> records;
+  if (view_run_ == run_id) {
+    view_run_.reset();
+    records = std::exchange(view_run_records_, {});
+  }
+  // An exported app keeps no run history to put pictures in.
+  const bool freeze = !packed_builds_;
   std::erase_if(view_sessions_, [&](auto& entry) {
     if (entry.second.run_id != run_id) return false;
-    end_view(entry.first, entry.second);
+    end_view(entry.first, entry.second, freeze,
+             freeze && records.contains(path_key(entry.second.key->first.card)));
     return true;
   });
 }
@@ -3683,6 +3751,99 @@ void Service::view_send(RequestIn& req) {
                    "the address has no live Card registered on this window");
   }
   reply_view_ack(req);
+}
+
+void Service::view_picture(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_ViewPictureRequest();
+  const auto session = view_uuid(*r->session());
+  const auto* png = r->png();
+  static constexpr std::string_view kSignature = "\x89PNG\r\n\x1a\n";
+  if (png->size() > kViewPictureMax || png->size() < kSignature.size() ||
+      std::string_view(reinterpret_cast<const char*>(png->data()),
+                       kSignature.size()) != kSignature)
+    throw Failed(FailureKind::invalid_request,
+                 "a view picture is a PNG of at most 12 MiB");
+  std::lock_guard pictures(pictures_mu_);
+  std::optional<History::ViewPicture> picture;
+  {
+    std::lock_guard lock(subs_mu_);
+    const auto found = pending_pictures_.find(session);
+    if (found != pending_pictures_.end()) {
+      const auto presenter = found->second.presenters.find(req.conn);
+      if (presenter == found->second.presenters.end() ||
+          presenter->second != r->subscription_id()->string_view())
+        throw Failed(FailureKind::permission_denied,
+                     "the view was not presented by this subscription");
+      if (found->second.deadline >= std::chrono::steady_clock::now())
+        picture = std::move(found->second.picture);
+      pending_pictures_.erase(found);
+    }
+  }
+  // The first picture is the record; later ones, and late ones, are ignored.
+  if (picture) {
+    picture->png.assign(reinterpret_cast<const char*>(png->data()),
+                        png->size());
+    picture->created_ms = now_ms();
+    bool recorded = false;
+    history_->write_sync([&](sql::Db& db) {
+      recorded = History::put_view_picture(db, *picture);
+    });
+    if (recorded) {
+      Note note;
+      note.build = std::make_shared<const Note::Build>(
+          [run_id = picture->run_id, id = picture->session](FBB& b) {
+            return std::pair(R::NotificationPayload::ViewPictureRecorded,
+                             R::CreateViewPictureRecorded(
+                                 b, b.CreateString(run_id), b.CreateString(id))
+                                 .Union());
+          });
+      server_->broadcast(std::move(note));
+    }
+  }
+  reply_view_ack(req);
+}
+
+void Service::run_view_pictures(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_RunViewPicturesRequest();
+  const auto run_id = r->run_id()->str();
+  const auto pictures = history_->read(
+      [&](sql::Db& db) { return History::view_pictures(db, run_id); });
+  FBB b;
+  std::vector<flatbuffers::Offset<R::RunViewPicture>> rows;
+  for (const auto& picture : pictures) {
+    const auto session = b.CreateString(picture.session);
+    const auto card = wire::path(b, path_from_key(picture.card));
+    const auto label = picture.implementation_label.empty()
+                           ? flatbuffers::Offset<flatbuffers::String>()
+                           : b.CreateString(picture.implementation_label);
+    const auto name = b.CreateString(picture.name);
+    rows.push_back(R::CreateRunViewPicture(
+        b, session, card, picture.implementation_index, label, name,
+        picture.mode, picture.width, picture.height, picture.size_bytes));
+  }
+  const auto value = R::CreateRunViewPictures(b, b.CreateString(run_id),
+                                              b.CreateVector(rows));
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunViewPictures,
+                         value.Union()));
+}
+
+void Service::run_view_picture_read(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_RunViewPictureReadRequest();
+  const auto picture = history_->read([&](sql::Db& db) {
+    return History::view_picture(db, r->run_id()->str(), r->session()->str());
+  });
+  if (!picture) throw Failed(FailureKind::not_found, "no recorded picture");
+  FBB b;
+  const auto name = b.CreateString(picture->name);
+  const auto hash = b.CreateString(crypto::sha256_hex(picture->png));
+  const auto bytes = b.CreateVector(
+      reinterpret_cast<const uint8_t*>(picture->png.data()),
+      picture->png.size());
+  const auto value = R::CreateFileContent(
+      b, name, hash, picture->png.size(), uint64_t{0}, flatbuffers::nullopt,
+      bytes, true);
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::FileContent,
+                         value.Union()));
 }
 
 void Service::view_credit(RequestIn& req) {

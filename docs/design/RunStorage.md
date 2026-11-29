@@ -4,7 +4,11 @@ See [Run history and artifacts](../RunHistory.md) for inspection, recording poli
 
 ## History storage
 
-The primary database is `.tsugumi/runs.sqlite`. Created artifacts live under
+The primary database is `.tsugumi/runs.sqlite`. It also holds the pictures of a
+run's views taken at its end (`view_pictures`): one PNG per Card, run-list entry
+and view name. A picture is one blob the core receives over RPC, not a file tree
+a Card made, so it lives beside the recorded values rather than with the
+artifacts. Created artifacts live under
 `.tsugumi/artifacts/<run>/<card path>/@<invocation index>/<counter>/`. The database
 maps UUIDs to their location, KEEP flag, size and sealed tree hash. Run History
 can show IDs found by schema reflection in recorded values. IDs hidden in

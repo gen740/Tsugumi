@@ -10,7 +10,7 @@
 //
 //   code:         type symbol inputs maxRuns reuseWorker timeoutSeconds
 //                 buildTimeoutSeconds recordLogs recordIO sandbox grants
-//                 systems [secrets] [pushOutputs]
+//                 systems [secrets] [pushOutputs] [recordViews]
 //   merge:        type symbol inputs maxRuns recordIO
 //   collect:      type symbol maxRuns recordIO
 //   draft, trigger, subgraph: type symbol
@@ -83,6 +83,8 @@ table Card {
   buildTimeoutSeconds:ulong = null;
   recordLogs:RecordSetting = null;
   recordIO:RecordSetting = null;
+  /// Optional. Code Cards may override the owning project's view picture policy.
+  recordViews:RecordSetting = null;
   /// Optional. Code Cards may override the owning project's build-output push policy.
   pushOutputs:RecordSetting = null;
   sandbox:Sandbox;

@@ -19,8 +19,9 @@ GROUPS = [
     ("Nix evaluation and Card types", ["EvaluateNix", "NixPathLockSource", "RewriteParamLiteral", "InputTypes", "OutputTypes"]),
     ("Running", ["RunPlan", "Run", "RunCancel", "RunStatus", "WorkerProbeMeasure"]),
     ("History and artifacts", ["RunHistory", "RunInvocations", "RunLatestInvocations", "RunRecord", "RunValueRead", "RunCategoryDelete", "RunHistoryDelete",
-                 "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange", "RunEnvironments", "RunEnvironmentPaths", "RunEnvironmentUses"]),
-    ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit"]),
+                 "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange", "RunEnvironments", "RunEnvironmentPaths", "RunEnvironmentUses",
+                 "RunViewPictures", "RunViewPictureRead"]),
+    ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit", "ViewPicture"]),
     ("Versions", ["VersionInit", "VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments"]),
 ]
 

@@ -18,7 +18,7 @@ The RPC exposes `RunStatus.partial_run` and `RunStatus.uses_partial_result` in s
 
 The project settings control what new invocations record. Project creation writes `recordLogs: true` and a combined `logLimitBytes` of 128 MiB per invocation. Set the limit in bytes from 0 through 1 GiB. A zero limit leaves the output available only while the run is active. Build logs and journals keep their own limits.
 
-Project creation writes `recordIO: false`. What a Card sends to its views is never recorded ([Views](CardGuide.md#views)). Where a Card supports recording, it writes `project` to inherit the setting or `on` or `off` to override it. The Agent writes `on` in a Code Card it creates or copies, so the record shows what that Card received and produced; set it to `project` or `off` to change that. Each nested project uses its own settings. A run keeps the policy accepted when it started, along with its summary, failure details, timings and versions.
+Project creation writes `recordIO: false`. What a Card sends to its views is not recorded, but when a run ends each view stops at its last screen, and project creation writes `recordViews: true` so the run keeps that picture of each view (PNG, at most 12 MiB, in `runs.sqlite`, keyed by the Card, its run-list entry and the view name). A view its Card closed itself has no picture, and neither has a view no UI was showing ([Views](CardGuide.md#views)). A project without `recordViews` records them. Where a Card supports recording, it writes `project` to inherit the setting or `on` or `off` to override it. The Agent writes `on` in a Code Card it creates or copies, so the record shows what that Card received and produced; set it to `project` or `off` to change that. Each nested project uses its own settings. A run keeps the policy accepted when it started, along with its summary, failure details, timings and versions.
 
 For example, open **Visualization → report**, run it, and inspect a figure Card's input and output. A stopped or failed invocation can have a log and status even when there is no output.
 
@@ -72,7 +72,8 @@ Run records are written directly to `.tsugumi/runs.sqlite`. Copy the whole proje
 If project startup reports an incompatible history database, use the offered move-aside action before restarting. It moves the database, its sidecars and the project's artifact directory aside under matching names.
 
 In a Card's **Run History**, use **Delete Records…** to remove a finished run's
-logs, recorded values or artifacts. Deleting a category preserves the run summary.
+logs, recorded values, artifacts or view pictures. Selecting a run there also
+shows that run's view pictures in the views' places. Deleting a category preserves the run summary.
 Deleting the Artifacts category removes the run's artifact directories and their
 database rows. Values that contain their UUIDs show them as unavailable. Project Run History can delete complete runs, including
 their owned artifact directories. Build cache removal is a separate action.

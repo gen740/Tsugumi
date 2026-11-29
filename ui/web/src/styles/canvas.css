@@ -172,6 +172,9 @@
 .card-view p { margin: 4px 8px; }
 .card-view iframe { display: block; border: 0; width: 100%; flex: 1; min-height: 0; }
 .card-view iframe[hidden] { display: none; }
+.card-view-picture { align-items: center; justify-content: center; overflow: hidden; background: var(--text-bg); }
+.card-view-picture img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; }
+.view-window-picture { flex: none; margin-inline-start: 8px; white-space: nowrap; }
 .dawn-view-surface { position: relative; flex: 1; min-height: 0; }
 .dawn-view-surface canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .dawn-view-text { position: absolute; box-sizing: border-box; border: 0; padding: 0; resize: none; overflow: hidden; opacity: 0; pointer-events: none; }

@@ -269,7 +269,7 @@ A setting that lets the Agent search the web at its own discretion ("Web search"
 | Data | Where | Deleting and managing |
 | --- | --- | --- |
 | The project's documents and sources | The project folder | Manage in Finder or the like (Tsugumi never deletes the folder itself) |
-| Primary run history and kept artifacts | `.tsugumi/runs.sqlite`, `.tsugumi/artifacts/` | Delete finished runs or their logs, recorded values or artifacts under Run History. Artifacts created without KEEP expire when their run ends. |
+| Primary run history and kept artifacts | `.tsugumi/runs.sqlite`, `.tsugumi/artifacts/` | Delete finished runs or their logs, recorded values, artifacts or view pictures under Run History. Artifacts created without KEEP expire when their run ends. |
 | Nix store, build roots | `~/Library/Application Support/Tsugumi/vm/store.img` | "Delete" under Build Cache and "Clean shared store" |
 | Control folders (token, origins, attached folders) | `~/Library/Application Support/Tsugumi/environments/<id>/control/` | "Reset all environments" |
 | API keys | hostd's owner-only `host-core/host.sqlite` (every platform) | Settings > API registers or deletes a key |

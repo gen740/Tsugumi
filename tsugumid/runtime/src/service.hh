@@ -142,7 +142,10 @@ class Service : public RequestSink {
   };
   // A run's view sessions live while it runs: views open only for the active
   // run, and its end closes every session it opened.
-  auto begin_run_views(const std::string& run_id) -> void;
+  // record_views: the project-root paths of the Cards whose views the run
+  // keeps a picture of when it ends.
+  auto begin_run_views(const std::string& run_id,
+                       std::set<std::string> record_views) -> void;
   auto end_run_views(const std::string& run_id) -> void;
   auto view_control(const ViewOrigin& origin,
                     const std::vector<schema::CardView>& views,
@@ -267,6 +270,9 @@ class Service : public RequestSink {
   void artifact_read(RequestIn& req);
   void log_range(RequestIn& req);
   void view_send(RequestIn& req);
+  void view_picture(RequestIn& req);
+  void run_view_pictures(RequestIn& req);
+  void run_view_picture_read(RequestIn& req);
   void view_credit(RequestIn& req);
   void card_view_read(RequestIn& req);
   void view_save(RequestIn& req);
@@ -391,11 +397,26 @@ class Service : public RequestSink {
       std::weak_ptr<WorkerProc::ViewReceiver> endpoint;
     };
     std::map<ViewUuid, Route> routes;
+    uint32_t mode = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
   };
   // Subscription selection and session lifecycle share subs_mu_.
   ViewIndex open_views_;
   std::map<ViewUuid, ViewSession> view_sessions_;
   std::optional<std::string> view_run_;  // The run whose Cards may open views
+  std::set<std::string> view_run_records_;  // Its Cards that record views
+  // A view whose session its run's end closed waits a short time for the
+  // first picture from a UI connection that presented it.
+  struct PendingPicture {
+    History::ViewPicture picture;
+    std::map<ConnId, std::string> presenters;  // conn -> subscription
+    std::chrono::steady_clock::time_point deadline;
+  };
+  std::map<ViewUuid, PendingPicture> pending_pictures_;
+  // Orders taking a pending picture and writing it against deleting a run's
+  // pictures, so a deletion never sees one appear after it.
+  std::mutex pictures_mu_;
   auto present_view(const ViewUuid& session, ViewSession& view,
                     const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
                     uint64_t request_id) -> void;
@@ -410,7 +431,10 @@ class Service : public RequestSink {
   auto remove_view_route(const ViewUuid& session, ViewSession& view,
                          std::map<ViewUuid, ViewSession::Route>::iterator route)
       -> void;
-  auto end_view(const ViewUuid& session, const ViewSession& view) -> void;
+  // freeze: the run ended, so presenting UIs replace the view with a picture.
+  // record: they send that picture, and the core waits for it.
+  auto end_view(const ViewUuid& session, const ViewSession& view, bool freeze,
+                bool record) -> void;
   auto stop_presenting(ConnId conn) -> void;
   static auto view_uuid(const flatbuffers::String& value) -> ViewUuid;
   void reply_view_ack(const RequestIn& req);

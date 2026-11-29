@@ -328,6 +328,28 @@ export class RPCClient {
     return this.call<R.AckT>(RequestPayload.ViewSendRequest, value)
   }
 
+  /** The picture of a view whose run ended, for the run's record. */
+  sendViewPicture(subscriptionId: string, session: string, png: Uint8Array) {
+    const value = new R.ViewPictureRequestT(subscriptionId, session)
+    value.pack = builder => R.ViewPictureRequest.createViewPictureRequest(
+      builder, builder.createString(subscriptionId), builder.createString(session),
+      R.ViewPictureRequest.createPngVector(builder, png),
+    )
+    return this.call<R.AckT>(RequestPayload.ViewPictureRequest, value)
+  }
+
+  /** The pictures a run kept of its views. */
+  async runViewPictures(runId: string): Promise<R.RunViewPictureT[]> {
+    const reply = await this.call<R.RunViewPicturesT>(RequestPayload.RunViewPicturesRequest, new R.RunViewPicturesRequestT(runId))
+    return reply.pictures
+  }
+
+  async readRunViewPicture(runId: string, session: string): Promise<Uint8Array<ArrayBuffer>> {
+    const content = await this.call<R.FileContentT>(RequestPayload.RunViewPictureReadRequest,
+      new R.RunViewPictureReadRequestT(runId, session))
+    return Uint8Array.from(content.bytes)
+  }
+
   viewCredit(subscriptionId: string, session: string, bytes: number, creditId: bigint) {
     return this.call<R.AckT>(RequestPayload.ViewCreditRequest, new R.ViewCreditRequestT(subscriptionId, session, bytes, creditId))
   }

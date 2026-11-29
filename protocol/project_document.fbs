@@ -73,6 +73,9 @@ table Project {
   agentExclude:[string] (required);
   recordLogs:bool = null;
   recordIO:bool = null;
+  /// Whether a run keeps a picture of each view its Code Cards showed, taken
+  /// when it ends.
+  recordViews:bool = true;
   /// Whether Code Cards publish their Nix build outputs by default.
   pushOutputs:bool = true;
   logLimitBytes:ulong = null;

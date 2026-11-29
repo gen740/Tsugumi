@@ -122,10 +122,10 @@ struct CardExecutionView: View {
               Button("実行を比較") { comparing = true }.fixedSize()
             }.padding(6).fixedSize(horizontal: false, vertical: true)
           }
-          List(selection: Binding(get: { runId }, set: selectRun)) {
+          List(selection: Binding(get: { runId }, set: pickRun)) {
             ForEach(filtered, id: \.status.runId) { r in
               if let id = r.status.runId {
-                Button { selectRun(id) } label: {
+                Button { pickRun(id) } label: {
                   ExecutionHistoryRunRow(run: r, target: session.displayPath(r.target.path))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -374,6 +374,13 @@ struct CardExecutionView: View {
     loaded = true
   }
 
+  /// A person chose the run: the views show the pictures it kept of them.
+  private func pickRun(_ id: String?) {
+    selectRun(id)
+    guard let id, !(session.runActive && id == session.currentRunId) else { return }
+    Task { await session.showRunPictures(id) }
+  }
+
   private func selectRun(_ id: String?) {
     guard runId != id else { return }
     runId = id
@@ -544,6 +551,7 @@ private struct DeleteRunCategory: View {
       Button("標準出力と標準エラー") { prepare(.logs, String(localized: "標準出力と標準エラー")) }
       Button("値") { prepare(.values, String(localized: "値")) }
       Button("成果物") { prepare(.artifacts, String(localized: "成果物")) }
+      Button("ビューの画像") { prepare(.views, String(localized: "ビューの画像")) }
     }
     .disabled(busy || session.runActive || !session.connected)
     .confirmationDialog(

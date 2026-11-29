@@ -2492,7 +2492,10 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
       pending.push_back(doc->resolution->find(ref.target));
   }
   active_reads_ = std::move(reads);
-  svc_.begin_run_views(*s.status.run_id);
+  std::set<std::string> record_views;
+  for (const auto& node : doc->resolution->nodes)
+    if (node.settings.record_views) record_views.insert(path_key(node.path));
+  svc_.begin_run_views(*s.status.run_id, std::move(record_views));
   active_ = std::make_shared<RunExec>(svc_, *this, doc, p, s, std::move(plan));
   active_->start();
   return receipt;
