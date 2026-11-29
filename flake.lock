@@ -89,11 +89,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795938049,
-        "narHash": "sha256-PfLUt5VyvauZ8XlW5hbKtycccbIipKqFLLbrPwI0CFM=",
+        "lastModified": 1795938165,
+        "narHash": "sha256-jKhE8/QaybdXsPTSwBGy4G5H0Q2ytMWpMk5S6MCRu5Q=",
         "owner": "gen740",
         "repo": "tsugumi-kit",
-        "rev": "9cc1e4f658f0a176b1aa05efd17daef6cfb759cd",
+        "rev": "e92975cc59add7f8a525c5a948e6cd5043b41e1c",
         "type": "github"
       },
       "original": {

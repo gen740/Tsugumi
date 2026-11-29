@@ -162,7 +162,6 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
   }
   if (!valid) return std::nullopt;
   return json::Encode(json::Members{
-             {"version", "1"},
              {"system", json::Quote(kNativeExportSystem)},
              {"host_paths", strings(export_host_paths(*doc))},
              {"cards", json::Encode(cards)},

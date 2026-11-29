@@ -19,21 +19,17 @@ struct NativeExportPlan: Decodable {
       let name: String
       let roots: Set<String>
     }
-    let version: Int
     let runtimes: [Runtime]
 
     static func read(_ package: URL) throws -> [Runtime] {
       let file = package.appendingPathComponent("share/tsugumi/runtime.json")
       guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-      let descriptor = try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
-      guard descriptor.version == 1 else { throw PackError("Unsupported runtime metadata in \(file.path)") }
-      return descriptor.runtimes
+      return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file)).runtimes
     }
   }
 
   static let target = "aarch64-darwin"
 
-  let version: Int
   let system: String
   let cards: [Card]
   let hostPaths: [String]
@@ -42,7 +38,7 @@ struct NativeExportPlan: Decodable {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
     let manifest = try decoder.decode(Self.self, from: Data(contentsOf: url))
-    guard manifest.version == 1, manifest.system == target else {
+    guard manifest.system == target else {
       throw PackError("Unsupported native export manifest for \(manifest.system)")
     }
     return manifest
@@ -169,7 +165,7 @@ struct NativeExportPlan: Decodable {
         throw PackError("Card \(card.card): \(error.localizedDescription)")
       }
     }
-    return PackedBuilds(version: version, system: system, mode: mode,
+    return PackedBuilds(system: system, mode: mode,
                         debug: debug, cards: builds, hostPaths: hostPaths)
   }
   // The Kit's native shims own process-wide runtime state. Keep the shims and
@@ -226,7 +222,6 @@ struct PackedBuilds: Codable {
     let executionList: Bool
     let implementationLabels: [String]
   }
-  let version: Int
   let system: String
   let mode: PackedExecutionMode
   let debug: Bool

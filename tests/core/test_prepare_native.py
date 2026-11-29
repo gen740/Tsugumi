@@ -64,7 +64,7 @@ def test_manifest_lists_declared_host_paths_without_grants(project, core_factory
 
     assert result == 0, diagnostics
     assert json.loads(manifest.read_text()) == {
-        "version": 1, "system": TARGET, "host_paths": ["child_data", "root_data"], "cards": [],
+        "system": TARGET, "host_paths": ["child_data", "root_data"], "cards": [],
     }
 
 
@@ -94,7 +94,7 @@ def test_native_manifest_contains_resolved_leaves(project, core_factory, tmp_pat
         return
     assert result == 0, diagnostics
     exported = json.loads(manifest.read_text())
-    assert exported["version"] == 1 and exported["system"] == TARGET
+    assert exported["system"] == TARGET
     assert exported["host_paths"] == ["child_data", "root_data"]
     card, = exported["cards"]
     assert card["card"] == "sub/work"

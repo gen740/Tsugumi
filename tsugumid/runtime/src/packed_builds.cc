@@ -106,9 +106,8 @@ auto PackedBuilds::read(const stdfs::path& manifest,
   const auto source = fs::read_file(path);
   if (!source) throw invalid("cannot read " + path.string());
   const auto fields = json::Object(*source);
-  if (json::UInt(json::Get(fields, "version")) != 1 ||
-      json::Text(fields, "system") != kPackedSystem)
-    throw invalid("unrecognized version or system");
+  if (json::Text(fields, "system") != kPackedSystem)
+    throw invalid("unrecognized system");
   PackedBuilds result;
   result.resources = path.parent_path();
   const auto mode = json::Text(fields, "mode");
