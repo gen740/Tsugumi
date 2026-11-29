@@ -214,7 +214,7 @@ struct StageLogView: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           let now = line.section(g.stages, ended: !ongoing)
           Text(summary(SectionStatus(now.status, waiting: now.waiting), seconds: now.seconds))
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            .font(.caption).foregroundStyle(StagePalette.statusText(st)).monospacedDigit()
         }
       }
       .font(.callout).lineLimit(1)
@@ -226,7 +226,7 @@ struct StageLogView: View {
     .accessibilityLabel(Text(g.title + " · " + st.label))
     .accessibilityValue(Text(open ? String(localized: "開いています") : String(localized: "閉じています")))
     if open, let reader = readers[g.id] {
-      if let e = reader.error { Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 8) }
+      if let e = reader.error { Text(e).font(.caption).foregroundStyle(StagePalette.failed).padding(.horizontal, 8) }
       // As tall as its text, up to the room there is; the room left goes
       // below the last section.
       LogTextView(reader: reader, placeholder: placeholder(g, reader), fitsText: true)

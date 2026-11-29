@@ -4,6 +4,8 @@
 // aCardsFaceKeepsItsSizeWhateverItsState, aCardsStatusLineSaysItsStateInOneLine,
 // theHoverHasWhatTheFaceLeavesOut).
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
 import { projectFixture } from './documentFixture'
 import { addCodeCard, cardIds } from './cardIds'
@@ -17,7 +19,7 @@ const { CardGeometry, Stage, STAGE_INFO } = await import('../src/model/canvasKit
 const { ProjectSession, cardState, formatShortDuration, relativeAge, stageProgressOf } = await import('../src/model/session')
 const { stagePipeline } = await import('../src/model/stagePipeline')
 const { CardNodeView, statusLine } = await import('../src/ui/cardNode')
-const { cardHoverContent, hoverContent } = await import('../src/ui/canvas')
+const { cardHoverContent, HoverBubble, hoverContent } = await import('../src/ui/canvas')
 const { D } = await import('../src/wire/rpc')
 const { failureText, notStartedText } = await import('../src/model/workerSelection')
 const { parse } = await import('../shared/json')
@@ -66,6 +68,8 @@ const long = card('a long name of a Card '.repeat(6))
   // The face: name, status line and three circles; no description.
   const html = renderToStaticMarkup(<CardNodeView data={failed} />)
   assert.ok(html.includes('cv-face') && html.includes('no such file'))
+  assert.match(html, /class="cv-ellipsis cv-status-line"[^>]*color:var\(--stage-failed\)/)
+  assert.ok(html.includes('color-mix(in srgb, var(--stage-failed) 70%, transparent)'))
   assert.equal(html.match(/class="cv-stage"/g)?.length, 3)
   // Read out to assistive technology, not drawn.
   assert.ok(!html.includes('>what it does<') && html.includes('aria-label="Card x'))
@@ -93,6 +97,12 @@ const long = card('a long name of a Card '.repeat(6))
   assert.equal(hover.failure, failed.failure)
   assert.ok(hover.openLog)
   assert.deepEqual(hover.problems, [])
+  for (const state of [D.CardState.failed, D.CardState.blocked]) {
+    const html = renderToStaticMarkup(<HoverBubble content={cardHoverContent({ ...failed, state }, [])} />)
+    assert.match(html, /class="secondary cv-ellipsis" style="color:var\(--stage-failed\)"/)
+    assert.match(html, /class="caption secondary" style="color:var\(--stage-failed\)"/)
+    assert.match(html, /class="[^"]*cv-bubble-failure" style="color:var\(--stage-failed\)"/)
+  }
 
   // A remote execution waiting for its worker: a dashed ring, the short form
   // on the face, the full one in the hover with where it runs and whether it works.
@@ -236,7 +246,13 @@ const long = card('a long name of a Card '.repeat(6))
   assert.ok(dot('skipped').includes('cv-dot-skipped') && dot('skipped').includes('var(--secondary)'))
   const blocked = dot('blocked')
   assert.ok(blocked.includes('cv-dot-blocked') && blocked.includes('stroke="var(--stage-failed)"') && blocked.includes('fill="var(--control-bg)"'))
-  assert.ok(dot('failed').includes('fill="var(--stage-failed)"'), 'failed stays the filled red disc')
+  const failedDot = dot('failed')
+  assert.ok(failedDot.includes('fill="var(--stage-failed)"') && failedDot.includes('stroke="var(--control-bg)"'),
+    'the failure disc uses the failure color and its cross uses the background')
+  for (const file of [join(process.argv[2], 'ui/web/src/styles.css'), join(process.env.TSUGUMI_SITE_PLAYER_DIR!, 'player.css')]) {
+    assert.deepEqual([...readFileSync(file, 'utf8').matchAll(/--stage-failed:\s*(#[\da-f]{6})\b/gi)].map(([, color]) => color.toUpperCase()),
+      ['#FF4A4A'], file)
+  }
   for (const section of ['skipped', 'blocked']) assert.ok(renderToStaticMarkup(<StatusSymbol status={section as never} />).includes(`cv-dot-${section}`))
   assert.ok(renderToStaticMarkup(<CardStateMark state={D.CardState.blocked} size={10} />).includes('cv-dot-blocked'))
   // A skipped or blocked Card's stages that never ran say so on the face and in the log's pipeline line.

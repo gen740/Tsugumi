@@ -290,9 +290,12 @@ struct VisibleCardRow: View {
         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).help("問題 \(errors) 件")
       }
       if let state {
+        let failed = state.state == .failed || state.state == .blocked
         HStack(spacing: 2) {
           CardStateMark(state: state.state, size: 10)
-          if state.invocation > 0 { Text("#\(state.invocation)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+          if state.invocation > 0 {
+            Text("#\(state.invocation)").font(.caption2.monospacedDigit()).foregroundStyle(failed ? StagePalette.failed : .secondary)
+          }
         }
         .help("\(state.state.label)（実行 #\(state.invocation)）")
       }

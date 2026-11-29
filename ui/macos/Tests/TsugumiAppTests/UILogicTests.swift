@@ -436,8 +436,7 @@ import TsugumiTestSupport
   #expect(Tsugumi_Data_CardState.notStarted.stageLook! == (.pending, false))
   #expect(Tsugumi_Data_CardState.skipped.stageLook! == (.skipped, false))
   #expect(Tsugumi_Data_CardState.blocked.stageLook! == (.blocked, false))
-  // Failed and blocked share the deep red; skipped is the pending grey.
-  #expect(StagePalette.color(.blocked) == StagePalette.failed && StagePalette.color(.skipped) == StagePalette.color(.pending))
+  #expect(StagePalette.color(.skipped) == StagePalette.color(.pending))
   // A skipped or blocked Card's stages that never ran say so, on the face,
   // in the hover's stage table and in the log's pipeline line and sections.
   let notRun = StageProgress.notRun(code: true)
@@ -453,6 +452,19 @@ import TsugumiTestSupport
   #expect(SectionStatus(line.section([.execute], ended: true).status) == .blocked)
   #expect(StagePipeline(stages: [.execute], records: [], service: nil, live: nil, now: 0, cardState: .skipped)
     .section([.execute], ended: true).status == .skipped)
+}
+
+@Test(arguments: [ColorScheme.light, .dark])
+func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
+  var environment = EnvironmentValues()
+  environment.colorScheme = scheme
+  let expected = Color(.sRGB, red: 1, green: 74.0 / 255, blue: 74.0 / 255).resolve(in: environment)
+  for status in [SectionStatus.failed, .blocked] {
+    #expect(StagePalette.color(status).resolve(in: environment) == expected)
+    #expect(StagePalette.statusText(status).resolve(in: environment) == expected)
+  }
+  #expect(CardStatusLine(text: "", tone: .failed).color.resolve(in: environment) == expected)
+  #expect(Tsugumi_Data_CardState.blocked.color.resolve(in: environment) == expected)
 }
 
 /// The log's sections follow the pipeline line (the same rule as the Card's

@@ -30,8 +30,8 @@ export const sectionStage = (status: SectionStatus): StageStatus => (status === 
  *  pipeline line and sections and the hover's stage table (theme colours,
  *  styles.css): Okabe–Ito, safe for colour-blind readers. Done is blue,
  *  cached and reused a lighter sky blue, running and waiting orange, stopped
- *  grey; failed and blocked a deep red the owner chose by eye against the
- *  running orange and the done blue (#C8102E in both themes). Shapes and
+ *  grey; failed and blocked use the red the owner chose by eye against the
+ *  running orange and the done blue in both themes. Shapes and
  *  marks tell them apart as well. The same set as StagePalette in the Mac app. */
 export const STAGE_COLOR: Record<SectionStatus, string> = {
   pending: 'secondary', waiting: 'stage-run', running: 'stage-run', done: 'stage-done',
@@ -41,6 +41,10 @@ export const STAGE_COLOR: Record<SectionStatus, string> = {
 
 const colorVar = (c: string) => `var(--${c})`
 const fade = (c: string, opacity: number) => `color-mix(in srgb, ${colorVar(c)} ${Math.round(opacity * 100)}%, transparent)`
+
+export function stageStatusTextColor(status?: SectionStatus | StageStatus): string | undefined {
+  return status === 'failed' || status === 'blocked' ? colorVar(STAGE_COLOR[status]) : undefined
+}
 
 /** One stage circle: an empty ring before it is reached, a spinning arc while
  *  it runs, a dashed ring while it waits (for the worker). Once it ended a

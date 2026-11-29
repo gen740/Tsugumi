@@ -1719,6 +1719,7 @@ struct HoverBubble: View {
     var stages: [StageProgress.Item] = []
     var facts: [String] = []
     var status: String?
+    var statusColor: Color = .secondary
     var problems: [String] = []
     var warnings: [String] = []
     /// What the failed invocation said, whole.
@@ -1742,7 +1743,8 @@ struct HoverBubble: View {
       let failed = d.state == .failed || d.state == .blocked
       return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon", lines: details,
                    stages: d.invocation > 0 ? d.stage?.marked(d.state).items ?? [] : [], facts: facts,
-                   status: status, problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : nil,
+                   status: status, statusColor: failed ? StagePalette.failed : .secondary,
+                   problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : nil,
                    openLog: failed ? openLog : nil)
     }
   }
@@ -1798,10 +1800,12 @@ struct HoverBubble: View {
       if !content.stages.isEmpty {
         VStack(alignment: .leading, spacing: 3) {
           ForEach(content.stages) { item in
+            let status = SectionStatus(item.status, waiting: item.waiting)
             HStack(spacing: 6) {
               StageDot(status: item.status, size: 9, waiting: item.waiting)
               Text(item.stage.label).font(.caption)
-              Text(item.waiting && item.status == .running ? SectionStatus.waiting.label : item.status.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              Text(status == .waiting ? status.label : item.status.label).font(.caption)
+                .foregroundStyle(StagePalette.statusText(status)).lineLimit(1)
               Spacer(minLength: 8)
               Text(item.seconds.map(formatDuration) ?? "—").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
@@ -1811,9 +1815,9 @@ struct HoverBubble: View {
       ForEach(Array(content.facts.enumerated()), id: \.offset) { _, l in
         Text(l).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
-      if let s = content.status { Text(s).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+      if let s = content.status { Text(s).font(.caption).foregroundStyle(content.statusColor).fixedSize(horizontal: false, vertical: true) }
       ForEach(Array(content.problems.enumerated()), id: \.offset) { _, p in
-        Label(p, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+        Label(p, systemImage: "xmark.octagon").font(.caption).foregroundStyle(StagePalette.failed)
           .fixedSize(horizontal: false, vertical: true)
       }
       ForEach(Array(content.warnings.enumerated()), id: \.offset) { _, p in

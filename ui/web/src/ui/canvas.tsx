@@ -26,7 +26,7 @@ import { BoundaryBarView, CardNodeView, drive, gridStyle, idleText, runText, Sta
 import { BatchInvocations } from './batchInvocations'
 import { Button, MenuItem, Segmented, Sheet, showMenu, Stepper, TextField, Toggle } from './controls'
 import { Icon } from './icons'
-import { SECTION_STATUS_LABEL } from './statusSymbol'
+import { SECTION_STATUS_LABEL, stageStatusTextColor } from './statusSymbol'
 import { Markdown } from './markdown'
 import { L } from '../i18n'
 import { D } from '../wire/rpc'
@@ -978,6 +978,7 @@ export interface BubbleContent {
   stages?: StageItem[]
   facts?: string[]
   status?: string
+  statusColor?: string
   problems?: string[]
   warnings?: string[]
   /** What the failed invocation said, whole. */
@@ -1000,6 +1001,7 @@ export function cardHoverContent(d: CardNodeData, lines: string[], runId?: strin
   const failed = d.state === D.CardState.failed || d.state === D.CardState.blocked
   return {
     title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', lines, status,
+    statusColor: failed ? 'var(--stage-failed)' : undefined,
     stages: d.invocation > 0n && d.stage ? markedStages(d.stage, d.state).items : undefined, facts,
     problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : undefined,
     openLog: failed ? openLog : undefined,
@@ -1051,7 +1053,7 @@ export function HoverBubble({ content }: { content: BubbleContent }) {
             <div key={item.stage} className="caption cv-bubble-stage">
               <StageDot status={item.status} size={9} waiting={item.waiting} />
               <span>{STAGE_INFO[item.stage].label}</span>
-              <span className="secondary cv-ellipsis">{item.waiting && item.status === 'running'
+              <span className="secondary cv-ellipsis" style={{ color: stageStatusTextColor(item.status) }}>{item.waiting && item.status === 'running'
                 ? SECTION_STATUS_LABEL.waiting : STAGE_STATUS_LABEL[item.status]}</span>
               <span className="secondary mono-digits" style={{ marginLeft: 'auto' }}>{item.seconds !== undefined ? formatDuration(item.seconds) : '—'}</span>
             </div>
@@ -1059,9 +1061,9 @@ export function HoverBubble({ content }: { content: BubbleContent }) {
         </div>
       )}
       {content.facts?.map((l, i) => <div key={'f' + i} className="caption secondary">{l}</div>)}
-      {content.status && <div className="caption secondary">{content.status}</div>}
+      {content.status && <div className="caption secondary" style={{ color: content.statusColor }}>{content.status}</div>}
       {content.problems?.map((p, i) => (
-        <div key={'p' + i} className="caption cv-issue" style={{ color: 'var(--red)' }}><Icon name="xmark.octagon" size={11} /><span className="clamp3">{p}</span></div>
+        <div key={'p' + i} className="caption cv-issue" style={{ color: 'var(--stage-failed)' }}><Icon name="xmark.octagon" size={11} /><span className="clamp3">{p}</span></div>
       ))}
       {content.warnings?.map((p, i) => (
         <div key={'w' + i} className="caption cv-issue" style={{ color: 'var(--orange)' }}><Icon name="exclamationmark.triangle" size={11} /><span className="clamp3">{p}</span></div>

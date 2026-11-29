@@ -17,6 +17,7 @@ import { D } from '../wire/rpc'
 import { CardNodeView, drive, gridStyle, WireDraw, WireLayer } from './cardNode'
 import { Button } from './controls'
 import { Icon } from './icons'
+import { cardStateStage, stageStatusTextColor } from './statusSymbol'
 import { L } from '../i18n'
 
 // ---- The data build.mjs writes --------------------------------------------------------
@@ -380,7 +381,9 @@ function SidePanel({ data, card, reached, base, onClose }: { data: DemoData; car
       {card.details.map((d, i) => <p key={i} className={i ? 'secondary' : undefined}>{d}</p>)}
       {card.permissions.map((p) => <p key={p} className="caption tp-permission"><Icon name={permissionInfo(p).icon} size={11} /> {permissionInfo(p).label}</p>)}
       {reached && f && data.run?.realOrder && (
-        <p className="caption secondary mono-digits">記録：{cardState(D.CardState[f.state]).label} · {f.count > 1 ? L('{0} 回 · ', f.count) : ''}{f.ms !== undefined ? formatDuration(f.ms / 1000) : ''}</p>
+        <p className="caption secondary mono-digits" style={{ color: stageStatusTextColor(cardStateStage(D.CardState[f.state])?.status) }}>
+          記録：{cardState(D.CardState[f.state]).label} · {f.count > 1 ? L('{0} 回 · ', f.count) : ''}{f.ms !== undefined ? formatDuration(f.ms / 1000) : ''}
+        </p>
       )}
       <Ports title={L('入力')} ports={card.inputs} />
       <Ports title={L('出力')} ports={card.outputs} />
@@ -530,7 +533,7 @@ function Player({ host, url, compact, autoplay }: { host: HTMLElement; url: stri
     return () => window.removeEventListener('keydown', key)
   }, [compact, selected])
 
-  if (failure) return <div className="tp-root tp-message">{L('デモのデータを読み込めませんでした（{0}）', failure)}</div>
+  if (failure) return <div className="tp-root tp-message" style={{ color: 'var(--stage-failed)' }}>{L('デモのデータを読み込めませんでした（{0}）', failure)}</div>
   if (!data) return <div className={`tp-root ${compact ? 'tp-compact' : 'tp-full'} tp-message`}>{compact ? '' : L('読み込み中…')}</div>
 
   const { frame } = replay

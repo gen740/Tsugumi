@@ -14,7 +14,7 @@ import { RunComparisonView } from './runComparison'
 import { LogSource, LogText, useLogStream } from './logWindowView'
 import { Icon } from './icons'
 import { StageDot } from './cardNode'
-import { SECTION_STATUS_LABEL, SectionStatus, sectionStatus, StatusSymbol } from './statusSymbol'
+import { SECTION_STATUS_LABEL, SectionStatus, sectionStatus, stageStatusTextColor, StatusSymbol } from './statusSymbol'
 import { ProjectTerminalPanel } from './terminal'
 import { L } from '../i18n'
 
@@ -389,11 +389,11 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
           {p.cached && <span className="caption" style={{ color: 'var(--stage-reuse)' }}>cache</span>}
           {p.reused && <span className="caption" style={{ color: 'var(--stage-reuse)' }}>{L('再利用')}</span>}
           <span className="spacer" />
-          <span className="caption secondary mono-digits">{summary(st, p.seconds)}</span>
+          <span className="caption secondary mono-digits" style={{ color: stageStatusTextColor(st) }}>{summary(st, p.seconds)}</span>
         </button>
         {opened && (
           <div className="stage-section-body">
-            {log.error && <div className="caption stage-notice" style={{ color: 'var(--red)' }}>{log.error}</div>}
+            {log.error && <div className="caption stage-notice" style={{ color: 'var(--stage-failed)' }}>{log.error}</div>}
             <LogText log={log} placeholder={placeholder(g, log)} />
             {log.truncatedAt != null && <div className="caption headline stage-notice">{truncationNotice(log.truncatedAt)}</div>}
           </div>

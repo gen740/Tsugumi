@@ -1538,14 +1538,14 @@ struct StageDots: View {
 /// pipeline line and sections and the hover's stage table: Okabe–Ito, safe
 /// for colour-blind readers, darker on a light ground. Done is blue, cached
 /// and reused a lighter sky blue, running and waiting orange, stopped grey;
-/// failed and blocked a deep red the owner chose by eye against the running
-/// orange and the done blue (#C8102E in both themes). Shapes and marks tell
+/// failed and blocked use the red the owner chose by eye against the running
+/// orange and the done blue in both themes. Shapes and marks tell
 /// them apart as well. The same set as STAGE_COLOR in the Web UI (styles.css).
 enum StagePalette {
   static let done = dynamic(0x0072B2, dark: 0x3D9BE0)
   static let reuse = dynamic(0x3D9BE0, dark: 0x9BD3F3)
   static let run = dynamic(0xC07A00, dark: 0xE69F00)
-  static let failed = dynamic(0xC8102E, dark: 0xC8102E)
+  static let failed = Color(nsColor: rgb(0xFF4A4A))
   static let cancelled = dynamic(0x8E8E93, dark: 0x98989D)
 
   static func color(_ status: SectionStatus) -> Color {
@@ -1559,10 +1559,15 @@ enum StagePalette {
     }
   }
 
+  static func statusText(_ status: SectionStatus) -> Color {
+    status == .failed || status == .blocked ? failed : .secondary
+  }
+
+  private static func rgb(_ v: UInt32) -> NSColor {
+    NSColor(srgbRed: CGFloat(v >> 16 & 0xFF) / 255, green: CGFloat(v >> 8 & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+  }
+
   private static func dynamic(_ light: UInt32, dark: UInt32) -> Color {
-    func rgb(_ v: UInt32) -> NSColor {
-      NSColor(srgbRed: CGFloat(v >> 16 & 0xFF) / 255, green: CGFloat(v >> 8 & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
-    }
     return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(dark) : rgb(light) })
   }
 }

@@ -12,7 +12,7 @@ import { arr, get, str } from '../../shared/json'
 import { DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openWorkflowWindow } from './actions'
 import { Button, showMenu, Sheet, Spinner, TextField } from './controls'
 import { Icon } from './icons'
-import { CardStateMark } from './statusSymbol'
+import { CardStateMark, cardStateStage, stageStatusTextColor } from './statusSymbol'
 import { L } from '../i18n'
 
 
@@ -267,7 +267,7 @@ function VisibleCardRow({ session, tab, cardKey, indent }: { session: ProjectSes
       {st && cs && (
         <span className="label" title={L('{0}（実行 #{1}）', cs.label, st.invocation)}>
           <CardStateMark state={st.state} size={10} />
-          {st.invocation > 0n && <span className="caption2 mono-digits secondary">#{String(st.invocation)}</span>}
+          {st.invocation > 0n && <span className="caption2 mono-digits secondary" style={{ color: stageStatusTextColor(cardStateStage(st.state)?.status) }}>#{String(st.invocation)}</span>}
         </span>
       )}
       {kind === 'subgraph' && (
