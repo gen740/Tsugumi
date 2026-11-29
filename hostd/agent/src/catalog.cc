@@ -121,6 +121,18 @@ auto OwnOperationId(const reflection::Object& object) -> bool {
 auto ObjectSchema(const reflection::Object& object, int depth, bool top)
     -> std::string;
 
+// The editing tools accept the same document text that a person edits on disk.
+auto EditorField(std::string_view owner, std::string_view field) -> std::string_view {
+  if (owner == "Tsugumi.RPC.SetProject" && field == "project") return "json";
+  if (owner == "Tsugumi.RPC.PutDefinition" || owner == "Tsugumi.RPC.Definition") {
+    if (field == "card") return "card_json";
+    if (field == "comments") return "comments_json";
+  }
+  if ((owner == "Tsugumi.RPC.ProjectSnapshot" || owner == "Tsugumi.RPC.DocumentDelta") &&
+      field == "project") return "project_json";
+  return {};
+}
+
 auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
                 int index, int depth) -> std::string {
   using namespace reflection;
@@ -165,7 +177,8 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   json::Members properties;
   std::vector<std::string> required;
   for (const auto* field : *object.fields()) {
-    const auto name = field->name()->str();
+    const auto editor_field = EditorField(object.name()->string_view(), field->name()->string_view());
+    const auto name = editor_field.empty() ? field->name()->str() : std::string(editor_field);
     if (top && host::OwnedFields.contains(name) &&
         (name != "op_id" || OwnOperationId(object)))
       continue;
@@ -184,13 +197,14 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
           {"type", json::Quote("string")}, {"enum", json::Encode(values)}});
     } else {
       auto schema = json::Object(
-          TypeSchema(type.base_type(), type.element(), type.index(), depth));
+          editor_field.empty() ? TypeSchema(type.base_type(), type.element(), type.index(), depth) : R"({"type":"string"})");
       if (needed_for_read && schema.contains("enum")) {
         auto names = json::Array(schema.at("enum"));
         std::erase(names, json::Quote("unspecified"));
         schema["enum"] = json::Encode(names);
       }
       auto docs = Docs(field->documentation());
+      if (editor_field == "comments_json") docs += " Empty keeps it.";
       if (object.name()->string_view() == "Tsugumi.RPC.LogRangeRequest" &&
           name == "limit_bytes") {
         schema["minimum"] = std::to_string(protocol::kMinLogRangeBytes);
@@ -231,8 +245,32 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
 
 auto Normalize(const reflection::Object& object, std::string_view raw)
     -> std::string {
+  const auto owner = object.name()->string_view();
+  if (owner.starts_with("Tsugumi.Document.")) return std::string(raw);
   auto values = json::Object(raw);
   for (const auto* field : *object.fields()) {
+    const auto key = field->name()->str();
+    if (const auto editor_field = EditorField(owner, key); !editor_field.empty()) {
+      if (values.contains(key))
+        throw host::Failure("invalid_request", "Expected " + std::string(editor_field));
+      auto node = values.extract(std::string(editor_field));
+      if (node.empty() || node.mapped() == "null") continue;
+      const auto text = json::String(node.mapped());
+      if (key == "comments" && text.empty()) {
+        values["keep_comments"] = "true";
+        continue;
+      }
+      try {
+        if (key == "project") parse_project_json(text);
+        else if (key == "card") parse_card_json(json::Text(values, "id"), text);
+        else parse_comments_json("definitions/" + json::Text(values, "id") + "/_comments.json", text);
+        // Preserve the input's full precision; the file writer rounds doubles.
+        values[key] = text;
+      } catch (const DocumentError& error) {
+        throw host::Failure(error.code, error.what());
+      }
+      continue;
+    }
     auto it = values.find(field->name()->str());
     if (it == values.end() || it->second == "null") continue;
     const auto& type = *field->type();
@@ -390,7 +428,15 @@ auto ReadTable(const reflection::Object& object, const F::Table& table)
     const auto& type = *field->type();
     const auto key = field->name()->str();
     const auto present = table.CheckField(field->offset());
-    if (F::IsScalar(type.base_type())) {
+    if (const auto editor_field = EditorField(object.name()->string_view(), key); !editor_field.empty()) {
+      if (!present) continue;
+      const auto* doc = F::GetFieldT(table, *field);
+      namespace D = Tsugumi::Document;
+      auto file_text = key == "card" ? document_text::print(reinterpret_cast<const D::Card&>(*doc))
+                     : key == "comments" ? document_text::print(reinterpret_cast<const D::Comments&>(*doc))
+                                         : document_text::print(reinterpret_cast<const D::Project&>(*doc));
+      values[std::string(editor_field)] = json::Quote(file_text);
+    } else if (F::IsScalar(type.base_type())) {
       if (!present && field->deprecated()) continue;
       values[key] = !present && field->optional()
                         ? "null"

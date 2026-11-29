@@ -203,8 +203,10 @@ final class UIScript {
         // Another client changes a Card's settings (its _card.json) while this window holds edits.
         if let s = session, let rpc = s.rpc, var card = s.confirmedDefinitions[w[1]] {
           card[w[2]] = .string(w.dropFirst(3).joined(separator: " "))
+          let definition = Tsugumi_Document_CardT(fileValue: card)
+          guard definition.fileValue[w[2]] == card[w[2]] else { break }
           _ = try? await rpc.save(baseRev: s.rev, opId: UUID(), origin: "script:other",
-                                  changes: [Change.putDefinition(id: w[1], cardJSON: card.serialized(), keepNotes: true)])
+                                  changes: [Change.putDefinition(id: w[1], card: definition, keepNotes: true)])
         }
       case "marquee":
         // The items a Shift + drag over these world coordinates selects (the script cannot hold Shift).

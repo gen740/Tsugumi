@@ -72,10 +72,10 @@ func fixtureProjectJSON(_ fields: String = "{}") -> String {
   session.prepareLayout = { _, layout, _ in layout }
   let snapshot = Tsugumi_RPC_ProjectSnapshotT()
   let ids = cards.map { #"{"id":"\#($0.id)"}"# }.joined(separator: ",")
-  snapshot.rev = 0; snapshot.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[\#(ids)],"connections":[]}}"#)
+  snapshot.rev = 0; snapshot.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[\#(ids)],"connections":[]}}"#))
   snapshot.layout = fixtureLayout(layout)
   snapshot.definitions = cards.map { card in
-    let definition = Tsugumi_RPC_DefinitionT(); definition.id = card.id; definition.cardJson = card.card
+    let definition = Tsugumi_RPC_DefinitionT(); definition.id = card.id; definition.card = wireCard(card.card)
     definition.readme = Documents.printReadme(title: card.id, description: "", body: "")
     return definition
   }
@@ -129,4 +129,16 @@ func fixtureLayout(_ text: String) -> [UInt8] {
   let root = Tsugumi_Layout_Layout.pack(&builder, obj: &layout)
   Tsugumi_Layout_Layout.finish(&builder, end: root)
   return builder.sizedByteArray
+}
+
+func wireProject(_ text: String) -> Tsugumi_Document_ProjectT {
+  Tsugumi_Document_ProjectT(fileValue: try! JSONValue.parse(text))
+}
+
+func wireCard(_ text: String) -> Tsugumi_Document_CardT {
+  Tsugumi_Document_CardT(fileValue: try! JSONValue.parse(text))
+}
+
+func wireComments(_ text: String) -> Tsugumi_Document_CommentsT {
+  Tsugumi_Document_CommentsT(fileValue: try! JSONValue.parse(text))
 }

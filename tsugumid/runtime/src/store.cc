@@ -683,12 +683,14 @@ Store::Staged Store::stage(const std::vector<ChangeIn>& changes,
           } else if (c.keep_readme && was) {
             d.readme = was->readme;
           }
-          if (c.comments_json)
-            d.comments_json =
-                parse_comments_json(dir + "_comments.json", *c.comments_json)
-                    .text;
-          else if (c.keep_comments && was)
+          if (c.comments_json) {
+            auto comments = parse_comments_json(dir + "_comments.json", *c.comments_json);
+            d.comments_json = std::move(comments.text);
+            d.comments_buffer = std::move(comments.buffer);
+          } else if (c.keep_comments && was) {
             d.comments_json = was->comments_json;
+            d.comments_buffer = was->comments_buffer;
+          }
         });
         doc->definitions[c.id] = std::move(d);
         break;

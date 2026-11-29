@@ -11,10 +11,10 @@ import pytest
 
 import flatbuffers
 
+from harness.document import card_readme, card_table, document_fields, project_table
 from harness.definition_evaluation import (
     EMPTY_OUTPUTS, completed_definition, edit_json, reload_project, synthetic_run, synthetic_sources,
 )
-from harness.document import card_readme
 from harness.host import Host
 from harness.nix_path import test_lock_entries as fixture_locks, write_lock
 from harness.real_cards import nix_string
@@ -57,13 +57,13 @@ def definition(**extra):
 def test_minimal_card_saves_and_runs_with_default_settings(core_factory):
     client = core_factory().connect()
     before = client.call("ProjectInspectRequest")
-    project = json.loads(text(before.projectJson))
+    project = document_fields(before.project)
     project["canvas"]["cards"].append({"id": "work"})
     files = sources(expression('"minimal Card ran"'))
     files["_outputs.fbs"] = EMPTY_OUTPUTS
     saved = client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
-                        changes=[change("SetProject", json=json.dumps(project)),
-                                 change("PutDefinition", id="work", cardJson='{"type":"code"}',
+                        changes=[change("SetProject", project=project_table(project)),
+                                 change("PutDefinition", id="work", card=card_table({"type": "code"}),
                                         readme=card_readme("Work")),
                                  *(change("PutSource", path=f"definitions/work/{name}",
                                           bytes=content.encode()) for name, content in files.items())])

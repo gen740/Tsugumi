@@ -3,9 +3,12 @@
 #include <flatbuffers/idl.h>
 
 #include <algorithm>
+#include <cmath>
+#include <format>
 #include <memory>
 
 #include "tsugumi/document/document.hh"
+#include "tsugumi/util/json_object.hh"
 
 extern const unsigned char tsugumi_project_document_fbs[];
 extern const unsigned long tsugumi_project_document_fbs_size;
@@ -134,15 +137,48 @@ auto parse(Schema schema, std::string_view path, std::string_view text)
   return out;
 }
 
-auto print(Schema schema, std::string_view buffer) -> std::string {
+namespace {
+auto print_table(Schema schema, const void* table) -> std::string {
+  auto& p = parser(schema);
   std::string text;
-  if (const char* error = flatbuffers::GenText(parser(schema), buffer.data(),
-                                               &text))
-    throw DocumentError("invalid_document",
-                        std::string("cannot print document: ") + error);
+  if (const auto* error = flatbuffers::GenTextFromTable(
+          p, table, p.root_struct_def_->defined_namespace->GetFullyQualifiedName(
+                        p.root_struct_def_->name), &text))
+    throw DocumentError("invalid_document", std::string("cannot print document: ") + error);
   text = collapse_empty(text);
   if (text.empty() || text.back() != '\n') text += '\n';
   return text;
+}
+}  // namespace
+
+auto print(Schema schema, std::string_view buffer) -> std::string {
+  return print_table(schema, flatbuffers::GetRoot<flatbuffers::Table>(buffer.data()));
+}
+
+auto print(const D::Project& project) -> std::string {
+  return print_table(Schema::Project, &project);
+}
+auto print(const D::Card& card) -> std::string {
+  return print_table(Schema::Card, &card);
+}
+auto print(const D::Comments& comments) -> std::string {
+  return print_table(Schema::Comments, &comments);
+}
+
+auto card_input(const D::Card& card) -> std::string {
+  auto text = print(card);
+  const auto* sandbox = card.sandbox();
+  const auto cpu = sandbox && sandbox->limits() ? sandbox->limits()->cpu() : std::nullopt;
+  if (!cpu || !std::isfinite(*cpu)) return text;
+  // FlatBuffers' file format prints doubles to twelve decimal places. Validate
+  // and apply the original value, even when rounding would put it in range.
+  auto record = json::Object(text);
+  auto settings = json::Object(record.at("sandbox"));
+  auto limits = json::Object(settings.at("limits"));
+  limits["cpu"] = std::format("{}", *cpu);
+  settings["limits"] = json::Encode(limits);
+  record["sandbox"] = json::Encode(settings);
+  return json::Encode(record);
 }
 
 auto canonical(Schema schema, std::string_view path, std::string_view text)

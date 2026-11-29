@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.document import card_document, card_readme
 from projects import SINK, card, conn, put, write
+from harness.document import card_document, card_readme, card_table
 from tsugumi_client import RpcFailure, change, new_id, path, text
 
 EVENTS_FBS = "table Events { value:string; }\ntable Outputs { events:Events (required); }\nroot_type Outputs;\n"
@@ -61,7 +61,7 @@ def test_put_definition_can_keep_the_readme(tmp_path, core_factory):
     snap = c.call("ProjectInspectRequest")
     card = {"type": "code", "maxRuns": 2}
     c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t",
-           changes=[change("PutDefinition", id="load", cardJson=json.dumps(card_document(card)), keepReadme=True, keepComments=True)])
+           changes=[change("PutDefinition", id="load", card=card_table(card_document(card)), keepReadme=True, keepComments=True)])
     assert bytes(c.call("ProjectFileReadRequest", path="definitions/load/README.md").bytes).decode() == readme
     assert json.loads(bytes(c.call("ProjectFileReadRequest", path="definitions/load/_card.json").bytes))["maxRuns"] == 2
 

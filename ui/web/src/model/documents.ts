@@ -8,7 +8,7 @@
 //   _comments.json are one note object: {title, description, content, comments}.
 import { ByteBuffer } from 'flatbuffers'
 import { Layout } from '../../shared/gen/tsugumi/layout/layout'
-import { arr, get, isObj, J, JObj, num, obj, str, tryParse } from '../../shared/json'
+import { arr, get, isObj, J, JObj, num, obj, str } from '../../shared/json'
 
 const placeKeys = ['x', 'y', 'inputOrder', 'outputOrder'] as const
 const noteKeys = ['id', 'scope', 'color', 'x', 'y', 'width', 'height', 'fontSize'] as const
@@ -110,7 +110,7 @@ export function printReadme(r: Readme): string {
 // ---- A Card's note object --------------------------------------------------------------
 
 /** {title, description, content, comments} from a Card's README.md and _comments.json. */
-export function cardNotes(readme: string | null | undefined, commentsJson: string | null | undefined): J | undefined {
+export function cardNotes(readme: string | null | undefined, document: J | undefined): J | undefined {
   const out = obj()
   if (readme != null) out.set('readmeText', readme)
   const r = readme ? parseReadme(readme) : undefined
@@ -119,7 +119,7 @@ export function cardNotes(readme: string | null | undefined, commentsJson: strin
     out.set('description', r.description)
     if (r.body) out.set('content', r.body)
   }
-  const comments = arr(get(commentsJson ? tryParse(commentsJson) : undefined, 'comments'))
+  const comments = arr(get(document, 'comments'))
   if (comments?.length) out.set('comments', comments)
   return out.size ? out : undefined
 }

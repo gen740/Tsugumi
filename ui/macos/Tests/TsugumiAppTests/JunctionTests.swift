@@ -31,10 +31,10 @@ import TsugumiTestSupport
     let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager(image: nil))
     session.prepareLayout = { _, layout, _ in layout }
     let snapshot = Tsugumi_RPC_ProjectSnapshotT()
-    snapshot.rev = 0; snapshot.projectJson = Self.project
+    snapshot.rev = 0; snapshot.project = wireProject(Self.project)
     snapshot.layout = fixtureLayout(layout)
     snapshot.definitions = ["s", "a", "b", "c", "p", "q", "r"].map { id in
-      let definition = Tsugumi_RPC_DefinitionT(); definition.id = id; definition.cardJson = fixtureCardJSON(.collect)
+      let definition = Tsugumi_RPC_DefinitionT(); definition.id = id; definition.card = wireCard(fixtureCardJSON(.collect))
       definition.readme = Documents.printReadme(title: id, description: "", body: "")
       return definition
     }

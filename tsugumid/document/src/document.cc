@@ -831,8 +831,9 @@ std::shared_ptr<Document> load_from_disk(const stdfs::path& root) {
       }
       if (auto comments = fs::read_file(entry.path() / "_comments.json")) {
         consume(prefix + "_comments.json", comments->size());
-        d.comments_json =
-            parse_comments_json(prefix + "_comments.json", *comments).text;
+        auto parsed = parse_comments_json(prefix + "_comments.json", *comments);
+        d.comments_json = std::move(parsed.text);
+        d.comments_buffer = std::move(parsed.buffer);
         doc->disk_hashes[prefix + "_comments.json"] =
             crypto::sha256_hex(*comments);
       }

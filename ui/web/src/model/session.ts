@@ -1,3 +1,4 @@
+import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
 import { validName } from './names'
 import { DocumentRevisions } from './documentRevisions'
 import { projectOperation, operationInverse } from './projectOperation'
@@ -1115,9 +1116,9 @@ export class ProjectSession extends Observable {
   private readDefinitions(defs: R.DefinitionT[]) {
     for (const d of defs) {
       const id = s(d.id)
-      const c = tryParse(s(d.cardJson))
+      const c = d.card ? fileCard(d.card) : undefined
       if (c !== undefined) this.confirmedDefinitions.set(id, c)
-      const m = cardNotes(sOpt(d.readme), sOpt(d.commentsJson))
+      const m = cardNotes(sOpt(d.readme), d.comments ? fileComments(d.comments) : undefined)
       if (m !== undefined) this.confirmedDefinitionMeta.set(id, m)
       else this.confirmedDefinitionMeta.delete(id)
     }
@@ -1129,7 +1130,7 @@ export class ProjectSession extends Observable {
     this.rev = snap.rev ?? 0n
     this.documentRevisions.reset(this.rev)
     this.executionRev = snap.executionRev ?? 0n
-    this.confirmedProject = tryParse(s(snap.projectJson)) ?? obj()
+    this.confirmedProject = snap.project ? fileProject(snap.project) : obj()
     this.confirmedLayoutBytes = Uint8Array.from(snap.layout)
     this.confirmedDefinitions = new Map()
     this.confirmedDefinitionMeta = new Map()
@@ -1200,10 +1201,7 @@ export class ProjectSession extends Observable {
     this.presence.finish()
     this.rev = d.rev ?? this.rev
     this.executionRev = d.executionRev ?? this.executionRev
-    if (d.projectJson !== null) {
-      const v = tryParse(s(d.projectJson))
-      if (v !== undefined) this.confirmedProject = v
-    }
+    if (d.project) this.confirmedProject = fileProject(d.project)
     if (d.layoutChanged) this.confirmedLayoutBytes = Uint8Array.from(d.layout)
     for (const id of d.definitionsRemoved) {
       this.confirmedDefinitions.delete(s(id))
@@ -1898,7 +1896,7 @@ export class ProjectSession extends Observable {
       const id = dir.slice(split, -1)
       const prefix = dir.slice(0, split - 'definitions/'.length)
       found.get(prefix)?.definitions.set(id, {
-        card, meta: cardNotes(this.carriedText(dir + 'README.md'), this.carriedText(dir + '_comments.json')),
+        card, meta: cardNotes(this.carriedText(dir + 'README.md'), tryParse(this.carriedText(dir + '_comments.json') ?? '')),
       })
     }
     const previous = this.externals

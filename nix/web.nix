@@ -39,6 +39,8 @@ buildNpmPackage {
         ../hostd/agent/Shared/agent.json
         ../ui/shared/i18n/en.json
         ../ui/shared/dawn
+        ../protocol/document_bindings.py
+        ../protocol/document_values.py
         ../protocol/include/tsugumi/tsugumi_view.h
         ../ui/shared/modules
         (lib.fileset.fileFilter (file: file.hasExt "fbs") ../protocol)

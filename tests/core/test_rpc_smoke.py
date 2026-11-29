@@ -1,8 +1,8 @@
-import json
 
 import pytest
 
 from Tsugumi.Trace.Client import Client
+from harness.document import document_fields, project_table
 from tsugumi_client import change, new_id, text
 
 
@@ -14,10 +14,10 @@ def test_hello_open_save(daemon, transport):
     assert snap_open.seq == 1
     rev = snap_open.snapshot.rev
     assert rev == 0
-    doc = json.loads(text(snap_open.snapshot.projectJson))
+    doc = document_fields(snap_open.snapshot.project)
     doc["name"] = "renamed"
     res = client.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="test",
-                      changes=[change("SetProject", json=json.dumps(doc))])
+                      changes=[change("SetProject", project=project_table(doc))])
     assert res.rev == 1 and res.delta.baseRev == 0
 
 

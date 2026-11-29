@@ -6,7 +6,7 @@ import json
 
 import pytest
 from projects import builtin_project, card, card_in_card, write
-from harness.document import card_document
+from harness.document import card_document, card_table, document_fields
 from harness.permissions import permissions, save
 from tsugumi_client import RpcFailure, change, new_id, text
 
@@ -15,12 +15,12 @@ def card_json(c, cid: str) -> dict:
     snap = c.call("ProjectInspectRequest")
     for d in snap.definitions:
         if text(d.id) == cid:
-            return json.loads(text(d.cardJson))
+            return document_fields(d.card)
     raise KeyError(cid)
 
 
 def put(cid: str, body: dict):
-    return change("PutDefinition", id=cid, cardJson=json.dumps(card_document(body)), keepReadme=True, keepComments=True)
+    return change("PutDefinition", id=cid, card=card_table(card_document(body)), keepReadme=True, keepComments=True)
 
 
 def test_checked_save_widening_permissions_needs_approval(tmp_path, core_factory):

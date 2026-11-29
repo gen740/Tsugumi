@@ -126,3 +126,38 @@ def set_param(client, card, name, value):
     client.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="ui:test",
                 changes=[change("PutSource", path=text(rewritten.path),
                                 baseHash=text(rewritten.baseHash), bytes=rewritten.text)])
+
+
+def _document_table(table, schema, fields):
+    data = build_buffer(schema, "Tsugumi.Document." + table.__name__[:-1], fields)
+    return table.InitFromPackedBuf(data, 0)
+
+
+def project_table(fields):
+    from Tsugumi.Document.Project import ProjectT
+    return _document_table(ProjectT, "project_document", fields)
+
+
+def card_table(fields):
+    from Tsugumi.Document.Card import CardT
+    return _document_table(CardT, "card_document", fields)
+
+
+def comments_table(fields):
+    from Tsugumi.Document.Comments import CommentsT
+    return _document_table(CommentsT, "comments_document", fields)
+
+
+def document_fields(table):
+    import flatbuffers
+    builder = flatbuffers.Builder(128)
+    builder.Finish(table.Pack(builder))
+    name = type(table).__name__[:-1].lower()
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "document.bin"
+        source.write_bytes(builder.Output())
+        subprocess.run([os.environ.get("TSUGUMI_FLATC", "flatc"), "--json", "--raw-binary",
+                        "--strict-json", "--no-warnings", "-o", directory,
+                        PROTOCOL / f"{name}_document.fbs", "--", source],
+                       check=True, capture_output=True)
+        return json.loads(source.with_suffix(".json").read_text())

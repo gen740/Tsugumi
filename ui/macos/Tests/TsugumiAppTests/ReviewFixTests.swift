@@ -136,7 +136,7 @@ extension SyncTests {
       let snapshot = try await agent.inspect()
       let readme = Documents.printReadme(title: "a", description: description, body: content)
       _ = try await agent.save(baseRev: snapshot.rev ?? 0, opId: UUID(), origin: "agent", changes: [
-        Change.putDefinition(id: "a", cardJSON: fixtureCardJSON(.draft), readme: readme),
+        Change.putDefinition(id: "a", card: wireCard(fixtureCardJSON(.draft)), readme: readme),
       ])
       try await waitForModel { !(session.rev <= (snapshot.rev ?? 0)) }
       #expect(session.rev > (snapshot.rev ?? 0))

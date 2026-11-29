@@ -57,6 +57,13 @@ public indirect enum JSONValue: Equatable, Sendable {
     return .number(s)
   }
 
+  // The document writer uses FlatBuffers' fixed, twelve-place double spelling.
+  static func documentDouble(_ value: Double) -> JSONValue {
+    var text = String(format: "%.12f", value)
+    while text.hasSuffix("0") && !text.hasSuffix(".0") { text.removeLast() }
+    return .number(text)
+  }
+
   // MARK: - Parsing
 
   public struct ParseError: LocalizedError, CustomStringConvertible {

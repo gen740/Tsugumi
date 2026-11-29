@@ -1,3 +1,5 @@
+import { wireProject, wireCard, wireComments } from '../shared/gen/document-values'
+import { parse } from '../shared/json'
 import { implementedCard } from '../src/model/cardFields'
 import { serialize } from '../shared/json'
 import { Builder } from 'flatbuffers'
@@ -39,6 +41,8 @@ export function projectFixture(fields: object = {}): string {
     outputLimitEntries: 1000, canvas: { cards: [], connections: [] }, ...fields })
 }
 
+export const wireProjectFixture = (fields: object) => wireProject(parse(projectFixture(fields)))
+
 export function cardFixture(kind: string, fields: object = {}): string {
   return JSON.stringify({ ...JSON.parse(serialize(implementedCard(kind, 'none', ['aarch64-linux']))), ...fields })
 }
@@ -46,6 +50,6 @@ export function cardFixture(kind: string, fields: object = {}): string {
 export function definitionFixture(id: string, cardJson: string, notesJson?: string) {
   const notes = notesJson ? JSON.parse(notesJson) : {}
   const readme = printReadme({ title: notes.title ?? id, description: notes.description ?? '', body: notes.content ?? '' })
-  return new R.DefinitionT(id, cardJson, readme,
-    notes.comments ? JSON.stringify({ comments: notes.comments }) : null)
+  return new R.DefinitionT(id, wireCard(parse(cardJson)), readme,
+    notes.comments ? wireComments(parse(JSON.stringify({ comments: notes.comments }))) : null)
 }

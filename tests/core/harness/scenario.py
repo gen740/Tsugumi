@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from projects import wait_run as wait_run
+from harness.document import card_table, document_fields, project_table
 from tsugumi_client import RpcFailure, change, new_id, path, text
 
 from .daemon import BUILD, ROOT
@@ -71,12 +72,12 @@ class Project:
 
     def save(self, client):
         snap = client.call("ProjectInspectRequest")
-        doc = json.loads(text(snap.projectJson))
+        doc = document_fields(snap.project)
         doc["canvas"] = {"cards": [{"id": name} for name in self.cards], "connections": self.connections}
-        changes = [change("SetProject", json=json.dumps(doc))]
+        changes = [change("SetProject", project=project_table(doc))]
         for name, (definition, files) in self.cards.items():
             readme = files.get("README.md", card_readme(name))
-            changes.append(change("PutDefinition", id=name, cardJson=json.dumps(card_document(definition)),
+            changes.append(change("PutDefinition", id=name, card=card_table(card_document(definition)),
                                   readme=readme, keepComments=True))
             for filename, content in files.items():
                 if filename == "README.md":

@@ -294,7 +294,7 @@ class Client:
 
 
 def change(kind: str, **fields: Any):
-    """A DocumentChange of the given variant, e.g. change("SetProject", json=...)."""
+    """A DocumentChange of the given variant, e.g. change("SetProject", project=...)."""
     module = __import__(f"Tsugumi.RPC.{kind}", fromlist=[kind])
     inner = getattr(module, f"{kind}T")()
     for k, v in fields.items():

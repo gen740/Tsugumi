@@ -11,6 +11,9 @@
 
 include "data.fbs";
 include "card_parameters.fbs";
+include "project_document.fbs";
+include "card_document.fbs";
+include "comments_document.fbs";
 
 include "rpc_trace.fbs";
 namespace Tsugumi.RPC;
@@ -35,9 +38,9 @@ table SourceInfo {
 /// Card), and its optional README.md and _comments.json.
 table Definition {
   id:string (id: 0, required);
-  card_json:string (id: 1, required);
+  card:Tsugumi.Document.Card (id: 1, required);
   readme:string (id: 2);
-  comments_json:string (id: 3);
+  comments:Tsugumi.Document.Comments (id: 3);
 }
 
 /// An authorized Nix input derived from the project wiring. The target path
@@ -140,7 +143,7 @@ table ProjectSnapshot {
   project_id:string (id: 0, required);
   rev:uint64 = null (id: 1);
   execution_rev:uint64 = null (id: 2);
-  project_json:string (id: 3, required);
+  project:Tsugumi.Document.Project (id: 3, required);
   /// layout.bin (protocol/layout_document.fbs); empty when there is none.
   layout:[ubyte] (id: 4, required);
   definitions:[Definition] (id: 5, required);
@@ -175,7 +178,7 @@ table ProjectHostRequirementsRequest {}
 
 // ---- Document changes --------------------------------------------------------
 
-table SetProject { json:string (id: 0, required); }
+table SetProject { project:Tsugumi.Document.Project (id: 0, required); }
 /// A lock update or an explicit copy of a project's lock document.
 /// Omitted JSON removes the document. Existing locks require base_hash.
 table SetProjectLock {
@@ -187,13 +190,12 @@ table SetProjectLock {
 table SetLayout { layout:[ubyte] (id: 0, required); }
 table PutDefinition {
   id:string (id: 0, required);
-  card_json:string (id: 1, required);
+  card:Tsugumi.Document.Card (id: 1, required);
   /// The new README.md; omitted removes it unless keep_readme. Empty keeps it.
   readme:string (id: 2);
   keep_readme:bool = false (id: 3);
-  /// The new _comments.json; omitted removes it unless keep_comments. Empty
-  /// keeps it.
-  comments_json:string (id: 4);
+  /// The new _comments.json; omitted removes it unless keep_comments.
+  comments:Tsugumi.Document.Comments (id: 4);
   keep_comments:bool = false (id: 5);
 }
 table RemoveDefinition { id:string (id: 0, required); }
@@ -236,7 +238,7 @@ table DocumentDelta {
   execution_rev:uint64 = null (id: 2);
   op_id:string (id: 3, required);
   origin:string (id: 4, required);
-  project_json:string (id: 5);
+  project:Tsugumi.Document.Project (id: 5);
   /// The new layout.bin when layout_changed; empty when it was removed.
   layout:[ubyte] (id: 6);
   definitions_upsert:[Definition] (id: 7, required);

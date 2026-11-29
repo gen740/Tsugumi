@@ -2,7 +2,6 @@
 
 import copy
 import hashlib
-import json
 import os
 import secrets
 import signal
@@ -18,6 +17,7 @@ from pathlib import Path
 import flatbuffers
 import pytest
 from harness import remote_worker as R
+from harness.document import document_fields, project_table
 from harness.fixtures import add_worker, worker_project
 from harness.scenario import Project
 from harness.scenario import FILE_OUTPUT
@@ -398,10 +398,10 @@ def running_job(project, remote_gateway, core_factory, tmp_path, request):
     limit = getattr(request, "param", 128 << 20)
     if hasattr(request, "param"):
         snapshot = client.call("ProjectInspectRequest")
-        config = json.loads(text(snapshot.projectJson))
+        config = document_fields(snapshot.project)
         config["logLimitBytes"] = limit
         client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                    changes=[change("SetProject", json=json.dumps(config))])
+                    changes=[change("SetProject", project=project_table(config))])
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     job_id = text(live.executionJobId)
@@ -596,10 +596,10 @@ def test_remote_result_cannot_exceed_the_project_output_budget(project, remote_g
     client = core_factory(mocked_builds=True).connect()
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={}, systems=[Gateway.system])
     snapshot = client.call("ProjectInspectRequest")
-    config = json.loads(text(snapshot.projectJson))
+    config = document_fields(snapshot.project)
     config[field] = 0
     client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(config))])
+                changes=[change("SetProject", project=project_table(config))])
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     job_id = text(live.executionJobId)

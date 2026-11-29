@@ -1,29 +1,28 @@
 """Every settings writer shares ProjectSave's revision exclusion."""
-import json
 
 import pytest
 
-from harness.document import card_readme
+from harness.document import card_readme, card_table, document_fields, project_table
 from tsugumi_client import RpcFailure, change, new_id, text
 
 
 def edit(snapshot, target, value):
     if target == "definition":
-        project = json.loads(text(snapshot.projectJson))
+        project = document_fields(snapshot.project)
         project["canvas"]["cards"] = [{"id": "settings"}]
-        return [change("SetProject", json=json.dumps(project)),
+        return [change("SetProject", project=project_table(project)),
                 change("PutDefinition", id="settings", readme=card_readme("Settings"),
-                       cardJson=json.dumps({"type": "draft", "symbol": value}))]
-    project = json.loads(text(snapshot.projectJson))
+                       card=card_table({"type": "draft", "symbol": value}))]
+    project = document_fields(snapshot.project)
     project["name"] = value
-    return [change("SetProject", json=json.dumps(project))]
+    return [change("SetProject", project=project_table(project))]
 
 
 def saved_value(snapshot, target):
     if target == "definition":
         definition = next(d for d in snapshot.definitions if text(d.id) == "settings")
-        return json.loads(text(definition.cardJson))["symbol"]
-    return json.loads(text(snapshot.projectJson))["name"]
+        return document_fields(definition.card)["symbol"]
+    return document_fields(snapshot.project)["name"]
 
 
 @pytest.mark.parametrize("target", ["definition", "project"])

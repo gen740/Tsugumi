@@ -1,3 +1,4 @@
+import FlatBuffers
 import Foundation
 import Testing
 import TsugumiAgentClient
@@ -40,7 +41,7 @@ import TsugumiTestSupport
   #expect(Documents.splitCardNotes(note).readme == readme)
   let definition = Tsugumi_RPC_DefinitionT()
   definition.id = "aggregate"
-  definition.cardJson = fixtureCardJSON(.draft)
+  definition.card = wireCard(fixtureCardJSON(.draft))
   definition.readme = readme
   let delta = Tsugumi_RPC_DocumentDeltaT()
   delta.baseRev = 0; delta.rev = 1; delta.definitionsUpsert = [definition]
@@ -65,4 +66,18 @@ import TsugumiTestSupport
   #expect(parsed?.title == "plot")
   #expect(parsed?.description == "")
   #expect(Documents.parseReadme("---\ntitle: plot\ndescription:x\n---\n") == nil)
+}
+
+@Test func documentTablesPreserveEditableFields() throws {
+  let raw = #"{"type":"code","inputs":[],"maxRuns":18446744073709551615,"recordIO":"off","sandbox":{"limits":{"cpu":0.0001220703125}},"grants":{"hostPaths":[]}}"#
+  let card = wireCard(raw)
+  var bytes = card.serialize()
+  let root: Tsugumi_Document_Card = try getCheckedRoot(byteBuffer: &bytes)
+  let value = root.unpack().fileValue
+  #expect(value["maxRuns"]?.uint64 == UInt64.max)
+  #expect(value["recordIO"]?.string == "off")
+  #expect(value["sandbox"]?["limits"]?["cpu"]?.numberText == "0.000122070312")
+  #expect(value["inputs"]?.array == [])
+  #expect(value["grants"]?["hostPaths"]?.array == [])
+  #expect(value["secrets"] == nil)
 }

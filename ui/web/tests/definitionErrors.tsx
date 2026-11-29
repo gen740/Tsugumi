@@ -1,4 +1,7 @@
-import { cardFixture, projectFixture } from './documentFixture'
+import { cardFixture, wireProjectFixture } from './documentFixture'
+import { Builder, ByteBuffer } from 'flatbuffers'
+import { Card } from '../shared/gen/tsugumi/document'
+import { wireCard, fileCard } from '../shared/gen/document-values'
 // A Card whose _card.json has no type or an unknown one is drawn as a failure with
 // the core's diagnostic, no ports and no run. The Mac app checks the same
 // (UILogicTests: cardsWithoutAKnownTypeAreDefinitionErrors).
@@ -16,7 +19,21 @@ const { ProjectSession, cardKindNamed, definitionKind } = await import('../src/m
 const { CardGeometry } = await import('../src/model/canvasKit')
 const { CardNodeView, idleText } = await import('../src/ui/cardNode')
 const { miniMapLayout } = await import('../src/ui/versions')
-const { parse } = await import('../shared/json')
+const { parse, get, numText } = await import('../shared/json')
+
+// Round-trip the same document edge cases as the macOS editor.
+{
+  const card = wireCard(parse('{"type":"code","inputs":[],"maxRuns":18446744073709551615,"recordIO":"off","sandbox":{"limits":{"cpu":0.0001220703125}},"grants":{"hostPaths":[]}}'))
+  const builder = new Builder()
+  builder.finish(card.pack(builder))
+  const file = fileCard(Card.getRootAsCard(new ByteBuffer(builder.asUint8Array())).unpack())
+  assert.equal(numText(get(file, 'maxRuns')), '18446744073709551615')
+  assert.equal(get(file, 'recordIO'), 'off')
+  assert.equal(numText(get(file, 'sandbox', 'limits', 'cpu')), '0.000122070312')
+  assert.deepEqual(get(file, 'inputs'), [])
+  assert.deepEqual(get(file, 'grants', 'hostPaths'), [])
+  assert.equal(get(file, 'secrets'), undefined)
+}
 
 const missing = 'definitions/old/_card.json: "type" is required (one of code, draft, trigger, merge, collect, subgraph)'
 const diagnostic = (id: string, message: string) => Object.assign(new DT.DiagnosticT(), {
@@ -25,13 +42,13 @@ const diagnostic = (id: string, message: string) => Object.assign(new DT.Diagnos
 })
 const resolved = (id: string, diagnostics: DT.DiagnosticT[] = []) =>
   ({ card: { segments: [id] }, inputs: [], outputs: [Object.assign(new DT.PortT(), { name: 'out' })], diagnostics, nixReferences: [] }) as unknown as R.ResolvedCardT
-const definition = (id: string, card: string) => Object.assign(new R.DefinitionT(), { id, cardJson: card })
+const definition = (id: string, card: string) => Object.assign(new R.DefinitionT(), { id, card: wireCard(parse(card)) })
 
 const s = new ProjectSession('/p', 'k', 'p')
 const inner = s as unknown as { apply(snapshot: R.ProjectSnapshotT, reset: boolean): void }
 inner.apply(Object.assign(new R.ProjectSnapshotT(), {
   rev: 1n, layout: [],
-  projectJson: projectFixture({"name":"t","canvas":{"cards":[{"id":"old"},{"id":"future"},{"id":"plan"},{"id":"step"}],"connections":[]}}),
+  project: wireProjectFixture({"name":"t","canvas":{"cards":[{"id":"old"},{"id":"future"},{"id":"plan"},{"id":"step"}],"connections":[]}}),
   definitions: [
     definition('old', '{"inputs":[{"name":"in"}]}'),
     definition('future', '{"type":"something new","inputs":[{"name":"in"}]}'),

@@ -28,6 +28,7 @@ Off<R::SourceInfo> source_info(FBB& b, const std::string& path,
                                const std::optional<std::string>& hash,
                                std::optional<uint64_t> size,
                                const std::string* document = nullptr);
+auto project(FBB& b, const Document& doc) -> Off<Tsugumi::Document::Project>;
 Off<R::Definition> definition(FBB& b, const std::string& id,
                               const DefinitionDoc& d);
 Off<R::RunStatus> run_status(

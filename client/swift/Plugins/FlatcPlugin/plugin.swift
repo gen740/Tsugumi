@@ -26,11 +26,20 @@ struct FlatcPlugin: BuildToolPlugin {
     // The layout a project keeps (layout.bin); its fields keep the documents'
     // camelCase names, which flatc warns about.
     let layout = protocolDir.appending(path: "layout_document.fbs")
+    let documents = ["project_document", "card_document", "comments_document"]
+    let documentInputs = documents.map { protocolDir.appending(path: "\($0).fbs") }
+    let documentBindings = protocolDir.appending(path: "document_bindings.py")
     return [.buildCommand(
+      displayName: "flatc Swift document bindings",
+      executable: URL(fileURLWithPath: "/usr/bin/python3"),
+      arguments: [documentBindings.path(), "swift", out.path(), flatc.path(), "--no-warnings", "--swift", "--gen-object-api", "-o", out.path()] + documentInputs.map { $0.path() },
+      inputFiles: documentInputs + [documentBindings, protocolDir.appending(path: "document_values.py")],
+      outputFiles: documents.map { out.appending(path: "\($0)_generated.swift") }),
+    .buildCommand(
       displayName: "flatc Swift protocol bindings",
       executable: flatc,
       arguments: ["--swift", "--gen-object-api", "-I", protocolDir.path(), "-o", out.path()] + inputs.map { $0.path() },
-      inputFiles: inputs,
+      inputFiles: inputs + documentInputs,
       outputFiles: schemas.map { out.appending(path: "\($0)_generated.swift") }),
     .buildCommand(
       displayName: "flatc Swift layout bindings",

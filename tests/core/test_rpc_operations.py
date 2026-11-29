@@ -1,14 +1,13 @@
 """Save, recovery and subscription contracts through real public RPC."""
 
 from concurrent.futures import ThreadPoolExecutor
-import json
 import threading
 
 import pytest
 
+from harness.document import document_fields, layout_bytes, project_table
 from harness.proxy import ReplyProxy
 from tsugumi_client import RpcFailure, change, make, new_id, text
-from harness.document import layout_bytes
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.OperationState import OperationState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
@@ -16,15 +15,15 @@ from Tsugumi.RPC.ReceiptValue import ReceiptValue
 
 
 def save_request(snapshot, name, op_id=None):
-    document = json.loads(text(snapshot.projectJson))
+    document = document_fields(snapshot.project)
     document["name"] = name
     return dict(baseRev=snapshot.rev, opId=op_id or new_id(), origin="test",
-                changes=[change("SetProject", json=json.dumps(document))])
+                changes=[change("SetProject", project=project_table(document))])
 
 
 def project_name(client):
     snapshot = client.call("ProjectInspectRequest")
-    return snapshot.rev, json.loads(text(snapshot.projectJson))["name"]
+    return snapshot.rev, document_fields(snapshot.project)["name"]
 
 
 def test_concurrent_saves_commit_one_winner(daemon):
@@ -160,7 +159,7 @@ def test_restart_recovers_the_whole_save_and_its_receipt(core_factory, fault):
     recovered = daemon.connect()
     current = recovered.call("ProjectInspectRequest")
     assert current.rev == snapshot.rev + 1
-    assert json.loads(text(current.projectJson))["name"] == "recovered"
+    assert document_fields(current.project)["name"] == "recovered"
     assert bytes(current.layout) == layout_bytes(layout)
     operation = recovered.call("OperationGetRequest", opId=request["opId"])
     assert operation.state == OperationState.completed

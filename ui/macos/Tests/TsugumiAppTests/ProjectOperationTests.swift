@@ -25,7 +25,7 @@ import TsugumiTestSupport
     let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager(image: nil))
     session.prepareLayout = { _, layout, _ in layout }
     let snapshot = Tsugumi_RPC_ProjectSnapshotT()
-    snapshot.rev = 0; snapshot.projectJson = fixtureProjectJSON(#"{"name":"old","canvas":{"cards":[],"connections":[]}}"#)
+    snapshot.rev = 0; snapshot.project = wireProject(fixtureProjectJSON(#"{"name":"old","canvas":{"cards":[],"connections":[]}}"#))
     snapshot.layout = []
     snapshot.run = Tsugumi_RPC_RunStatusT()
     session.receiveProjectSnapshot(snapshot, projectId: "p")
@@ -35,7 +35,7 @@ import TsugumiTestSupport
   private func delta(_ base: UInt64, _ id: String, _ name: String) -> Tsugumi_RPC_DocumentDeltaT {
     let delta = Tsugumi_RPC_DocumentDeltaT()
     delta.baseRev = base; delta.rev = base + 1; delta.opId = id; delta.origin = "ui"
-    delta.projectJson = fixtureProjectJSON(#"{"name":"\#(name)","canvas":{"cards":[],"connections":[]}}"#)
+    delta.project = wireProject(fixtureProjectJSON(#"{"name":"\#(name)","canvas":{"cards":[],"connections":[]}}"#))
     return delta
   }
 
@@ -119,8 +119,8 @@ import TsugumiTestSupport
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }
     let snapshot = Tsugumi_RPC_ProjectSnapshotT()
-    snapshot.rev = 0; snapshot.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#); snapshot.layout = []
-    let definition = Tsugumi_RPC_DefinitionT(); definition.id = "a"; definition.cardJson = fixtureCardJSON(.draft)
+    snapshot.rev = 0; snapshot.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#)); snapshot.layout = []
+    let definition = Tsugumi_RPC_DefinitionT(); definition.id = "a"; definition.card = wireCard(fixtureCardJSON(.draft))
     snapshot.definitions = [definition]
     let source = Tsugumi_RPC_SourceInfoT(); source.path = "definitions/a/data.bin"; source.hash = "selected-hash"; source.sizeBytes = 3
     snapshot.sources = [source]
@@ -141,7 +141,7 @@ import TsugumiTestSupport
     #expect(move.filePath == "definitions/a/data.bin" && move.to == "definitions/a/renamed.bin")
     #expect(move.expectedHash == "selected-hash" && move.destinationMissing)
     #expect(!body.edits.contains { $0?.value?.type == .projectfileput || $0?.value?.type == .projectfileremove })
-    let saved = delta(0, call.request.opId, "saved"); saved.projectJson = snapshot.projectJson
+    let saved = delta(0, call.request.opId, "saved"); saved.project = snapshot.project
     call.reply.resume(returning: result(saved))
     #expect(await action.value)
     calls.continuation.finish()
@@ -151,9 +151,9 @@ import TsugumiTestSupport
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }
     let snapshot = Tsugumi_RPC_ProjectSnapshotT()
-    snapshot.rev = 0; snapshot.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#); snapshot.layout = []
+    snapshot.rev = 0; snapshot.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#)); snapshot.layout = []
     let definition = Tsugumi_RPC_DefinitionT(); definition.id = "a"
-    definition.cardJson = fixtureCardJSON(.code)
+    definition.card = wireCard(fixtureCardJSON(.code))
     snapshot.resolution = [resolvedParameter(["a"], 1)]
     definition.readme = Documents.printReadme(title: "a", description: "", body: "before")
     snapshot.definitions = [definition]
@@ -162,15 +162,15 @@ import TsugumiTestSupport
 
     await session.startDraftEdit("a")
     session.inlineDraft?.content = "mine"
-    let other = delta(0, "agent", "old"); other.projectJson = nil; other.origin = "agent"
+    let other = delta(0, "agent", "old"); other.project = nil; other.origin = "agent"
     let changed = Tsugumi_RPC_DefinitionT(); changed.id = "a"
-    changed.cardJson = fixtureCardJSON(.code)
+    changed.card = wireCard(fixtureCardJSON(.code))
     other.resolution = [resolvedParameter(["a"], 2)]
     changed.readme = "---\ntitle: a\ndescription: unrelated\n---\n\nagent"
     other.definitionsUpsert = [changed]; session.applyDelta(other)
     // The replies keep the documents: the Card under edit stays on the canvas.
     func unchanged(_ id: String) -> Tsugumi_RPC_DocumentDeltaT {
-      let d = self.delta(session.rev, id, "saved"); d.projectJson = nil
+      let d = self.delta(session.rev, id, "saved"); d.project = nil
       return d
     }
     var guards: [UInt64?] = []
@@ -299,7 +299,7 @@ import TsugumiTestSupport
       lock.document = Array(bytes.utf8)
       calls += 1
       let delta = self.delta(session.rev, request.opId, "old")
-      delta.projectJson = nil
+      delta.project = nil
       delta.sourcesUpsert = [lock]
       let result = self.result(delta)
       result.operationData = []
@@ -332,8 +332,8 @@ import TsugumiTestSupport
       let prefix = "externals/sub/"
       let project = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#)
       let snapshot = Tsugumi_RPC_ProjectSnapshotT(); snapshot.rev = 0
-      snapshot.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"sub"}],"connections":[]}}"#); snapshot.layout = []
-      let link = Tsugumi_RPC_DefinitionT(); link.id = "sub"; link.cardJson = #"{"type":"subgraph","symbol":"link"}"#
+      snapshot.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"sub"}],"connections":[]}}"#)); snapshot.layout = []
+      let link = Tsugumi_RPC_DefinitionT(); link.id = "sub"; link.card = wireCard(#"{"type":"subgraph","symbol":"link"}"#)
       snapshot.definitions = [link]
       func source(_ file: String, _ text: String) -> Tsugumi_RPC_SourceInfoT {
         let value = Tsugumi_RPC_SourceInfoT(); value.path = prefix + file; value.document = Array(text.utf8)
@@ -348,7 +348,7 @@ import TsugumiTestSupport
         #expect(body.card.segments == ["sub", "a"])
         #expect(body.expectedRev == session.rev)
         #expect(body.literal == (calls == 1 ? "2" : "3"))
-        let d = self.delta(session.rev, request.opId, "old"); d.projectJson = nil
+        let d = self.delta(session.rev, request.opId, "old"); d.project = nil
         d.resolution = [self.resolvedParameter(["sub", "a"], calls == 1 ? 2 : 3)]
         if echoFirst { session.applyDelta(d) }
         return self.result(d)
@@ -392,7 +392,7 @@ extension ProjectOperationTests {
         kind == "name" ? .object([("name", .string(text))]) : .object([(field, .array([value(text)]))])
       }
       func changed(_ text: String, _ id: String) -> Tsugumi_RPC_DocumentDeltaT {
-        let d = delta(s.rev, id, "old"); d.projectJson = nil
+        let d = delta(s.rev, id, "old"); d.project = nil
         if isLayout {
           d.layoutChanged = true; d.layout = fixtureLayout(document(text).serialized())
           if kind == "note" {
@@ -401,7 +401,7 @@ extension ProjectOperationTests {
             d.sourcesUpsert = [note]
           }
         } else {
-          let def = Tsugumi_RPC_DefinitionT(); def.id = "a"; def.cardJson = fixtureCardJSON(.draft); def.commentsJson = document(text).serialized()
+          let def = Tsugumi_RPC_DefinitionT(); def.id = "a"; def.card = wireCard(fixtureCardJSON(.draft)); def.comments = Tsugumi_Document_CommentsT(fileValue: document(text))
           d.definitionsUpsert = [def]
         }
         return d
@@ -446,8 +446,8 @@ extension ProjectOperationTests {
       let (s, dir) = try session()
       defer { try? FileManager.default.removeItem(at: dir) }
       let snapshot = Tsugumi_RPC_ProjectSnapshotT()
-      snapshot.rev = 0; snapshot.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#); snapshot.layout = []
-      let definition = Tsugumi_RPC_DefinitionT(); definition.id = "a"; definition.cardJson = #"{"type":"draft","symbol":"before"}"#
+      snapshot.rev = 0; snapshot.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#)); snapshot.layout = []
+      let definition = Tsugumi_RPC_DefinitionT(); definition.id = "a"; definition.card = wireCard(#"{"type":"draft","symbol":"before"}"#)
       let file = "definitions/a/data.bin"
       let info = Tsugumi_RPC_SourceInfoT(); info.path = file; info.hash = "before"; info.sizeBytes = 1
       snapshot.definitions = [definition]; snapshot.sources = [info]
@@ -456,8 +456,8 @@ extension ProjectOperationTests {
       if source { #expect(await editor.rename(file, to: "renamed.bin")) }
       else { editor.definition?["symbol"] = .string("mine") }
       func changed(_ text: String, _ id: String) -> Tsugumi_RPC_DocumentDeltaT {
-        let d = delta(s.rev, id, "old"); d.projectJson = nil
-        let def = Tsugumi_RPC_DefinitionT(); def.id = "a"; def.cardJson = #"{"type":"draft","symbol":"\#(text)"}"#
+        let d = delta(s.rev, id, "old"); d.project = nil
+        let def = Tsugumi_RPC_DefinitionT(); def.id = "a"; def.card = wireCard(#"{"type":"draft","symbol":"\#(text)"}"#)
         let info = Tsugumi_RPC_SourceInfoT(); info.path = file; info.hash = text; info.sizeBytes = 1
         d.definitionsUpsert = [def]; d.sourcesUpsert = [info]
         return d
@@ -505,7 +505,7 @@ extension ProjectOperationTests {
       if body.expectedRev != s.rev { throw RPCFailure(kind: .revisionConflict, diagnostic: "") }
       #expect(body.documents.first??.path == "definitions/a/_card.json")
       let d = self.delta(s.rev, request.opId, "saved")
-      let def = Tsugumi_RPC_DefinitionT(); def.id = "a"; def.cardJson = fixtureCardJSON(.draft)
+      let def = Tsugumi_RPC_DefinitionT(); def.id = "a"; def.card = wireCard(fixtureCardJSON(.draft))
       d.definitionsUpsert = [def]
       return self.result(d)
     }
@@ -531,9 +531,9 @@ extension ProjectOperationTests {
       defer { try? FileManager.default.removeItem(at: dir) }
       func changed(_ n: Int, _ id: String) -> Tsugumi_RPC_DocumentDeltaT {
         let d = delta(s.rev, id, "old")
-        d.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#)
+        d.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"a"}],"connections":[]}}"#))
         let def = Tsugumi_RPC_DefinitionT(); def.id = "a"
-        def.cardJson = fixtureCardJSON(.code)
+        def.card = wireCard(fixtureCardJSON(.code))
         d.resolution = [resolvedParameter(["a"], n)]
         def.readme = "---\ntitle: a\ndescription: unrelated\n---\n\n\(n)"
         d.definitionsUpsert = [def]
@@ -603,7 +603,7 @@ extension ProjectOperationTests {
     inverse.edits = [s.jsonEdit("layout.bin", old: moved, new: old)]
     s.operateProject = { request in
       let reply = self.delta(s.rev, request.opId, "unused")
-      reply.projectJson = nil
+      reply.project = nil
       if let move = request.body?.value as? Tsugumi_Host_ProjectMoveT {
         #expect(move.cards == ["a"] && move.notes == ["note"])
         #expect(move.dx == 30 && move.dy == 0)
@@ -628,7 +628,7 @@ extension ProjectOperationTests {
       #expect(delete.action == .delete)
       #expect(delete.cards == ["a"] && delete.notes == ["note"])
       let d = self.delta(s.rev, request.opId, "unused")
-      d.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"b"},{"id":"c"}],"connections":[]}}"#)
+      d.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"b"},{"id":"c"}],"connections":[]}}"#))
       d.layoutChanged = true; d.layout = fixtureLayout(#"{"cards":{"b":{"x":3000,"y":0}}}"#)
       d.definitionsRemoved = ["a"]
       return self.result(d, inverse: Tsugumi_Host_ProjectEditsT())
@@ -654,11 +654,11 @@ extension ProjectOperationTests {
     let layout = #"{"cards":{"a":{"x":700,"y":500}},"groups":[{"id":"group","cards":["a","b"]}]}"#
     let s = try offlineSession(dir, cards: [("a", fixtureCardJSON(.code)), ("b", fixtureCardJSON(.draft))], layout: layout)
     let renamed = delta(0, "rename", "unused")
-    renamed.projectJson = nil; renamed.origin = "agent"
+    renamed.project = nil; renamed.origin = "agent"
     let definition = Tsugumi_RPC_DefinitionT()
-    definition.id = "a"; definition.cardJson = fixtureCardJSON(.code); definition.readme = "---\ntitle: a\ndescription: same description\n---\n"
+    definition.id = "a"; definition.card = wireCard(fixtureCardJSON(.code)); definition.readme = "---\ntitle: a\ndescription: same description\n---\n"
     let other = Tsugumi_RPC_DefinitionT()
-    other.id = "b"; other.cardJson = fixtureCardJSON(.draft); other.readme = Documents.printReadme(title: "b", description: "same description", body: "")
+    other.id = "b"; other.card = wireCard(fixtureCardJSON(.draft)); other.readme = Documents.printReadme(title: "b", description: "same description", body: "")
     renamed.definitionsUpsert = [definition, other]
     let resolved = Tsugumi_RPC_ResolvedCardT()
     resolved.card = cardPath(["a"])
@@ -675,10 +675,10 @@ extension ProjectOperationTests {
     let s = try offlineSession(dir, cards: ["a", "b", "c"].map { ($0, fixtureCardJSON(.code)) })
     s.startHelpers([(name: "first", cards: ["a"]), (name: "second", cards: ["b"])])
     let saved = delta(0, "helper save", "unused")
-    saved.origin = "agent"; saved.projectJson = nil
+    saved.origin = "agent"; saved.project = nil
     saved.definitionsUpsert = ["b", "c"].map { id in
       let definition = Tsugumi_RPC_DefinitionT()
-      definition.id = id; definition.cardJson = fixtureCardJSON(.code, [("maxRuns", .int(3))])
+      definition.id = id; definition.card = wireCard(fixtureCardJSON(.code, [("maxRuns", .int(3))]))
       return definition
     }
     s.applyDelta(saved)
@@ -700,9 +700,9 @@ extension ProjectOperationTests {
       let edit = try #require(edits.edits.first??.value?.value as? Tsugumi_Host_ProjectJSONEditT)
       #expect(edit.filePath == "definitions/plan/_comments.json")
       let definition = Tsugumi_RPC_DefinitionT()
-      definition.id = "plan"; definition.cardJson = fixtureCardJSON(.draft); definition.commentsJson = edit.newValue.json
+      definition.id = "plan"; definition.card = wireCard(fixtureCardJSON(.draft)); definition.comments = edit.newValue.json.map(wireComments)
       let d = self.delta(s.rev, request.opId, "unused")
-      d.projectJson = nil; d.definitionsUpsert = [definition]
+      d.project = nil; d.definitionsUpsert = [definition]
       return self.result(d, inverse: Tsugumi_Host_ProjectEditsT())
     }
     try await s.addComment("plan", "  \n ")
@@ -713,10 +713,10 @@ extension ProjectOperationTests {
     #expect(comment.text == "Check units" && comment.author == "user")
 
     let resolved = delta(s.rev, "agent", "unused")
-    resolved.projectJson = nil; resolved.origin = "agent"
+    resolved.project = nil; resolved.origin = "agent"
     let definition = Tsugumi_RPC_DefinitionT()
-    definition.id = "plan"; definition.cardJson = fixtureCardJSON(.draft)
-    definition.commentsJson = #"{"comments":[{"id":"comment","author":"user","text":"Check units","resolved":true,"state_by":"agent","resolution":"Checked","cards":["a"]}]}"#
+    definition.id = "plan"; definition.card = wireCard(fixtureCardJSON(.draft))
+    definition.comments = wireComments(#"{"comments":[{"id":"comment","author":"user","text":"Check units","resolved":true,"state_by":"agent","resolution":"Checked","cards":["a"]}]}"#)
     resolved.definitionsUpsert = [definition]
     s.applyDelta(resolved)
     #expect(s.openComments("plan").isEmpty)
@@ -743,7 +743,7 @@ extension ProjectOperationTests {
     s.cardIdProvider = { name, _ in name }
     s.operateProject = { request in
       let d = self.delta(s.rev, request.opId, "draft")
-      d.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"draft"}],"connections":[]}}"#)
+      d.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"draft"}],"connections":[]}}"#))
       return self.result(d, inverse: Tsugumi_Host_ProjectEditsT())
     }
     let tab = WorkflowTab(scope: [])
@@ -777,7 +777,7 @@ extension ProjectOperationTests {
       placements.append(add.automaticPlacement)
       let d = self.delta(s.rev, request.opId, "unused")
       let cards = add.automaticPlacement ? #"{"id":"auto"}"# : #"{"id":"auto"},{"id":"drop"}"#
-      d.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[\#(cards)],"connections":[]}}"#)
+      d.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[\#(cards)],"connections":[]}}"#))
       if !add.automaticPlacement {
         d.layoutChanged = true; d.layout = fixtureLayout(#"{"cards":{"drop":{"x":4000,"y":4000}}}"#)
       }

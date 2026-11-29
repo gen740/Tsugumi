@@ -1,4 +1,4 @@
-import { layoutBytes, cardFixture, projectFixture } from './documentFixture'
+import { cardFixture, layoutBytes, projectFixture, wireProjectFixture } from './documentFixture'
 // Run this file alone with esbuild; the transport is advanced explicitly.
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
@@ -22,7 +22,7 @@ function deferred<T>() {
 }
 function delta(baseRev: bigint, opId: string, name: string) {
   return Object.assign(new R.DocumentDeltaT(), { baseRev, rev: baseRev + 1n, opId, origin: 'ui',
-    projectJson: projectFixture({ name }) })
+    project: wireProjectFixture({ name }) })
 }
 function result(d: R.DocumentDeltaT) {
   const inverse = new H.ProjectEditsT([new H.ProjectEditT(H.ProjectEditValue.ProjectFieldEdit,
@@ -39,7 +39,7 @@ for (const echoFirst of [false, true]) {
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
   }))
   const entered = deferred<H.ProjectOperateRequestT>(), reply = deferred<R.SaveResultT>()
   s.operateProject = (request: H.ProjectOperateRequestT) => { entered.resolve(request); return reply.promise }
@@ -112,7 +112,7 @@ for (const echoFirst of [false, true]) {
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: layoutBytes('{"boundary":{"inputs":{"x":0,"y":0}}}'),
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: layoutBytes('{"boundary":{"inputs":{"x":0,"y":0}}}'),
   }))
   const first = deferred<H.ProjectOperateRequestT>(), second = deferred<H.ProjectOperateRequestT>()
   const firstReply = deferred<R.SaveResultT>(), secondReply = deferred<R.SaveResultT>()
@@ -147,7 +147,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.refreshDerivedLayout = () => {}
   s.cardIdProvider = async () => 'new_card'
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: layoutBytes('{"cards":{"a":{"x":0,"y":0}}}'),
+    rev: 0n, project: wireProjectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: layoutBytes('{"cards":{"a":{"x":0,"y":0}}}'),
     definitions: [new R.DefinitionT('a', cardFixture('draft'))],
   }))
   const requests: H.ProjectOperateRequestT[] = []
@@ -186,7 +186,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.layoutHost = { ...s.layoutHost, complete: () => placement.promise }
   fake.operateProject = async (request: H.ProjectOperateRequestT) => {
     const d = delta(0n, String(request.opId), 'draft')
-    d.projectJson = projectFixture({"canvas":{"cards":[{"id":"draft"}],"connections":[]},"name":"t"})
+    d.project = wireProjectFixture({"canvas":{"cards":[{"id":"draft"}],"connections":[]},"name":"t"})
     return result(d)
   }
   const canvas = new CanvasController(s, new WorkflowTab([]))
@@ -209,7 +209,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
   }))
   const entered = deferred<H.ProjectOperateRequestT>(), undoEntered = deferred<H.ProjectOperateRequestT>()
   const reply = deferred<R.SaveResultT>(), undoReply = deferred<R.SaveResultT>()
@@ -241,7 +241,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[{"id":"a"}],"connections":[]}}), layout: [],
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[{"id":"a"}],"connections":[]}}), layout: [],
     definitions: [new R.DefinitionT('a', cardFixture('draft'), '---\ntitle: A\ndescription: old\n---\n')],
   }))
   const requests: H.ProjectOperateRequestT[] = []

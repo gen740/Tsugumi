@@ -1783,7 +1783,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
   auto diags = wire::diagnostics(b, diagnostics);
   auto run = wire::run_status(b, current_run_status());
   auto pid = b.CreateString(store_->project_id());
-  auto pj = b.CreateString(doc.project_json);
+  auto pj = wire::project(b, doc);
   auto lj = b.CreateVector(reinterpret_cast<const uint8_t*>(doc.layout.data()),
                            doc.layout.size());
   std::vector<flatbuffers::Offset<R::ExecutionService>> services;
@@ -1833,7 +1833,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
   sb.add_project_id(pid);
   sb.add_rev(doc.rev);
   sb.add_execution_rev(doc.execution_rev);
-  sb.add_project_json(pj);
+  sb.add_project(pj);
   sb.add_layout(lj);
   sb.add_definitions(defs_v);
   sb.add_sources(src);
@@ -1886,8 +1886,8 @@ flatbuffers::Offset<R::DocumentDelta> delta_offset(FBB& b, const Delta& d) {
   auto diags = wire::diagnostics(b, doc.resolution->diags);
   auto op = b.CreateString(d.op_id);
   auto origin = b.CreateString(d.origin);
-  auto pj = d.project_changed ? b.CreateString(doc.project_json)
-                              : flatbuffers::Offset<flatbuffers::String>();
+  auto pj = d.project_changed ? wire::project(b, doc)
+                              : flatbuffers::Offset<Tsugumi::Document::Project>();
   auto lj = d.layout_changed
                 ? b.CreateVector(
                       reinterpret_cast<const uint8_t*>(doc.layout.data()),
@@ -1899,7 +1899,7 @@ flatbuffers::Offset<R::DocumentDelta> delta_offset(FBB& b, const Delta& d) {
   db.add_execution_rev(d.execution_rev);
   db.add_op_id(op);
   db.add_origin(origin);
-  if (d.project_changed) db.add_project_json(pj);
+  if (d.project_changed) db.add_project(pj);
   if (d.layout_changed) {
     db.add_layout(lj);
     db.add_layout_changed(true);
@@ -2034,7 +2034,7 @@ std::vector<ChangeIn> decode_changes(
     switch (c->value_type()) {
       case R::DocumentChangeValue::SetProject:
         ch.kind = ChangeIn::Kind::SetProject;
-        ch.json = c->value_as_SetProject()->json()->str();
+        ch.json = document_text::print(*c->value_as_SetProject()->project());
         break;
       case R::DocumentChangeValue::SetProjectLock: {
         const auto* lock = c->value_as_SetProjectLock();
@@ -2054,7 +2054,7 @@ std::vector<ChangeIn> decode_changes(
         const auto* p = c->value_as_PutDefinition();
         ch.kind = ChangeIn::Kind::PutDefinition;
         ch.id = p->id()->str();
-        ch.json = p->card_json()->str();
+        ch.json = document_text::card_input(*p->card());
         // An empty optional document is one not given (a model fills in every
         // field). Neither file is ever empty. The README and comments stay:
         // they may hold the user's intent, and leaving a field blank must not
@@ -2063,10 +2063,8 @@ std::vector<ChangeIn> decode_changes(
           ch.readme = p->readme()->str();
         ch.keep_readme =
             p->keep_readme() || (p->readme() && p->readme()->size() == 0);
-        if (p->comments_json() && p->comments_json()->size() > 0)
-          ch.comments_json = p->comments_json()->str();
-        ch.keep_comments = p->keep_comments() ||
-                           (p->comments_json() && p->comments_json()->size() == 0);
+        if (p->comments()) ch.comments_json = document_text::print(*p->comments());
+        ch.keep_comments = p->keep_comments();
         break;
       }
       case R::DocumentChangeValue::RemoveDefinition:

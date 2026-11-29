@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from harness.document import card_document, set_param
+from harness.document import card_document, card_table, comments_table, document_fields, set_param
 from harness.fixtures import add_worker
 from harness.scenario import Gate, Project, run, wait_run
 from tsugumi_client import RpcFailure, change, new_id, path, text
@@ -30,10 +30,10 @@ def build(project, tmp_path, gate):
 def put_settings(client, card, **settings):
     snap = client.call("ProjectInspectRequest")
     definition = next(d for d in snap.definitions if text(d.id) == card)
-    document = json.loads(text(definition.cardJson))
+    document = document_fields(definition.card)
     document.update(settings)
     return client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="agent", changes=[
-        change("PutDefinition", id=card, cardJson=json.dumps(card_document(document)),
+        change("PutDefinition", id=card, card=card_table(card_document(document)),
                keepReadme=True, keepComments=True)])
 
 
@@ -118,9 +118,9 @@ def test_description_and_comment_edits_do_not_disturb_a_later_card(core_factory,
         snap = client.call("ProjectInspectRequest")
         definition = next(d for d in snap.definitions if text(d.id) == "second")
         client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test", changes=[
-            change("PutDefinition", id="second", cardJson=text(definition.cardJson),
+            change("PutDefinition", id="second", card=definition.card,
                    readme="---\ntitle: second\ndescription: Changed during the run\n---\n",
-                   commentsJson=json.dumps({"comments": [{"text": "Look at this", "author": "user"}]}))])
+                   comments=comments_table({"comments": [{"text": "Look at this", "author": "user"}]}))])
     finally:
         gate.release()
     assert wait_run(client, active).state == RunState.succeeded

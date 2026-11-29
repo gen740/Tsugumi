@@ -1,14 +1,15 @@
 """Document schemas exercised by saving and inspecting public RPC documents."""
 
-import json
 
 import pytest
 
+from harness.document import (
+    card_document, card_readme, card_table, document_fields, layout_bytes, project_table,
+)
 from tsugumi_client import RpcFailure, change, new_id, text
-from harness.document import card_document, card_readme, layout_bytes
 
 
-def test_invalid_card_documents_are_rejected_without_a_save(client):
+def test_invalid_card_documents_are_rejected_without_a_save(client, project):
     """Invalid card fields are rejected without changing the saved project."""
     before = client.call("ProjectInspectRequest")
     invalid_documents = (
@@ -31,28 +32,40 @@ def test_invalid_card_documents_are_rejected_without_a_save(client):
         '{}',
         '{"type":"none"}',
     )
+    path = project / "definitions/work/_card.json"
+    path.parent.mkdir(parents=True)
     for raw in invalid_documents:
+        path.write_bytes(raw if isinstance(raw, bytes) else raw.encode())
         with pytest.raises(RpcFailure) as failure:
-            client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
-                        changes=[change("PutDefinition", id="work", cardJson=raw)])
+            client.call("ProjectReloadRequest", baseRev=before.rev, opId=new_id(), origin="ui:test")
         assert failure.value.kind == "invalid_document", raw
+    path.unlink()
+    path.parent.rmdir()
     after = client.call("ProjectInspectRequest")
     assert after.rev == before.rev
     assert all(text(definition.id) != "work" for definition in after.definitions)
 
     # A valid document keeps exact integer values and writes canonical text.
     settings = card_document({"type": "code", "symbol": "é", "maxRuns": (1 << 64) - 1})
-    project = json.loads(text(before.projectJson))
+    project = document_fields(before.project)
     project["canvas"]["cards"].append({"id": "work"})
+    card = card_table(settings)
+    for invalid in (-1e-15, 256.00000000000006, float("nan"), float("inf")):
+        card.sandbox.limits.cpu = invalid
+        with pytest.raises(RpcFailure) as failure:
+            client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
+                        changes=[change("SetProject", project=project_table(project)),
+                                 change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
+        assert failure.value.kind == "invalid_document"
     client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(project)),
-                         change("PutDefinition", id="work", cardJson=json.dumps(settings),
+                changes=[change("SetProject", project=project_table(project)),
+                         change("PutDefinition", id="work", card=card_table(settings),
                                 readme=card_readme("Work"))])
     after = client.call("ProjectInspectRequest")
     saved = next(definition for definition in after.definitions if text(definition.id) == "work")
-    parsed = json.loads(text(saved.cardJson))
+    parsed = document_fields(saved.card)
     assert parsed["maxRuns"] == (1 << 64) - 1
-    assert text(saved.cardJson).endswith("\n")
+    assert path.read_text().endswith("\n")
 
 
 
@@ -81,16 +94,16 @@ def test_card_settings_round_trip(client):
         "reuseWorker": False,
     }
     before = client.call("ProjectInspectRequest")
-    project = json.loads(text(before.projectJson))
+    project = document_fields(before.project)
     project["canvas"]["cards"].append({"id": "work"})
     saved = client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
-                        changes=[change("SetProject", json=json.dumps(project)),
-                                 change("PutDefinition", id="work", cardJson=json.dumps(settings),
+                        changes=[change("SetProject", project=project_table(project)),
+                                 change("PutDefinition", id="work", card=card_table(settings),
                                         readme=card_readme("Work"))])
     assert saved.rev == before.rev + 1
     after = client.call("ProjectInspectRequest")
     definition = next(item for item in after.definitions if text(item.id) == "work")
-    parsed = json.loads(text(definition.cardJson))
+    parsed = document_fields(definition.card)
     assert parsed == {
         **settings,
         "symbol": "none", "recordLogs": "project",

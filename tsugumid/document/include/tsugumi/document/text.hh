@@ -26,6 +26,12 @@ auto parse(Schema schema, std::string_view path, std::string_view text)
 // order, empty vectors and tables as [] and {}, and a final newline. Equal
 // buffers give equal text, so saved files diff by field.
 auto print(Schema schema, std::string_view buffer) -> std::string;
+// Canonical file text from a table embedded in a verified RPC.
+auto print(const D::Project& project) -> std::string;
+auto print(const D::Card& card) -> std::string;
+auto print(const D::Comments& comments) -> std::string;
+// Text for the Card validator, retaining the incoming double before file rounding.
+auto card_input(const D::Card& card) -> std::string;
 // Parses and prints: the canonical text of a document.
 auto canonical(Schema schema, std::string_view path, std::string_view text)
     -> std::string;

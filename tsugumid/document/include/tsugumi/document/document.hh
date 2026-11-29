@@ -65,6 +65,7 @@ struct DefinitionDoc {
   std::string card_json;    // its canonical text
   std::optional<std::string> readme;
   std::optional<std::string> comments_json;  // canonical text
+  std::string comments_buffer;
   auto card() const -> const Tsugumi::Document::Card& {
     return document_text::root<Tsugumi::Document::Card>(card_buffer);
   }

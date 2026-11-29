@@ -912,13 +912,13 @@ final class ProjectSession {
     documentRevisions.reset(rev)
     executionRev = s.executionRev ?? 0
     executionServices = s.executionServices.compactMap { $0 }
-    confirmedProject = (try? JSONValue.parse(s.projectJson)) ?? .object([])
+    confirmedProject = s.project.fileValue
     confirmedLayoutBytes = s.layout
     confirmedDefinitions = [:]
     confirmedDefinitionMeta = [:]
     for d in s.definitions.compactMap({ $0 }) {
-      confirmedDefinitions[d.id] = try? JSONValue.parse(d.cardJson)
-      confirmedDefinitionMeta[d.id] = Documents.cardNotes(readme: d.readme, comments: d.commentsJson)
+      confirmedDefinitions[d.id] = d.card.fileValue
+      confirmedDefinitionMeta[d.id] = Documents.cardNotes(readme: d.readme, comments: d.comments?.fileValue)
     }
     sources = [:]
     sourceDocuments = [:]
@@ -1076,15 +1076,15 @@ final class ProjectSession {
     let presenceBefore = d.origin == "agent" ? presenceSnapshot() : nil
     rev = d.rev ?? rev
     executionRev = d.executionRev ?? executionRev
-    if let pj = d.projectJson, let v = try? JSONValue.parse(pj) { confirmedProject = v }
+    if let project = d.project { confirmedProject = project.fileValue }
     if d.layoutChanged { confirmedLayoutBytes = d.layout }
     for def in d.definitionsRemoved.compactMap({ $0 }) {
       confirmedDefinitions[def] = nil
       confirmedDefinitionMeta[def] = nil
     }
     for def in d.definitionsUpsert.compactMap({ $0 }) {
-      confirmedDefinitions[def.id] = try? JSONValue.parse(def.cardJson)
-      confirmedDefinitionMeta[def.id] = Documents.cardNotes(readme: def.readme, comments: def.commentsJson)
+      confirmedDefinitions[def.id] = def.card.fileValue
+      confirmedDefinitionMeta[def.id] = Documents.cardNotes(readme: def.readme, comments: def.comments?.fileValue)
     }
     applySources(d.sourcesUpsert.compactMap { $0 }, removed: d.sourcesRemoved.compactMap { $0 })
     confirmedLayout = layout(at: "")
@@ -1818,7 +1818,7 @@ final class ProjectSession {
       let id = String(parent[parent.index(after: split)...])
       let prefix = String(parent[...split].dropLast("definitions/".count))
       found[prefix]?.definitions[id] = DefinitionDraft(
-        card: card, meta: Documents.cardNotes(readme: carriedText(String(dir) + "README.md"), comments: carriedText(String(dir) + "_comments.json")))
+        card: card, meta: Documents.cardNotes(readme: carriedText(String(dir) + "README.md"), comments: carriedText(String(dir) + "_comments.json").flatMap { try? JSONValue.parse($0) }))
     }
     let previous = externals
     externals = found

@@ -602,7 +602,7 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   // Once the Card is implemented, endpoint styling becomes solid.
   let implemented = Tsugumi_RPC_DocumentDeltaT()
   implemented.baseRev = 0; implemented.rev = 1; implemented.origin = "agent"
-  let definition = Tsugumi_RPC_DefinitionT(); definition.id = draft; definition.cardJson = fixtureCardJSON(.code)
+  let definition = Tsugumi_RPC_DefinitionT(); definition.id = draft; definition.card = wireCard(fixtureCardJSON(.code))
   implemented.definitionsUpsert = [definition]
   s.applyDelta(implemented)
   #expect(s.kind(draft) == .code)
@@ -1315,10 +1315,10 @@ private final class CountingRuler: LineNumberRuler {
   let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager(image: nil))
   let document = try JSONValue.parse(fixtureProjectJSON(#"{"canvas":{"cards":[{"id":"plan"},{"id":"start"},{"id":"next"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"plan"}},{"from":{"card":"plan"},"to":{"card":"next"}}]}}"#))
   let snapshot = Tsugumi_RPC_ProjectSnapshotT()
-  snapshot.projectJson = document.serialized(); snapshot.layout = []
+  snapshot.project = Tsugumi_Document_ProjectT(fileValue: document); snapshot.layout = []
   snapshot.definitions = ["plan", "start", "next"].map { id in
     let definition = Tsugumi_RPC_DefinitionT(); definition.id = id
-    definition.cardJson = fixtureCardJSON(id == "start" ? .trigger : .draft)
+    definition.card = wireCard(fixtureCardJSON(id == "start" ? .trigger : .draft))
     return definition
   }
   session.prepareLayout = { _, layout, _ in layout }

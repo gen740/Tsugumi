@@ -6,13 +6,15 @@ import json
 
 import pytest
 
+from harness.document import (
+    build_buffer, card_document, card_readme, card_table, document_fields, layout_bytes, project_table,
+)
 from harness.fixtures import mock_plan, worker_project
 from harness.native_card import native_card
 from harness.proxy import ReplyProxy
 from harness.scenario import Project, STRING_OUTPUT, wait_run
 from projects import builtin_project, start_run, wait_for_log
 from tsugumi_client import Client, RpcFailure, change, make, new_id, path, text
-from harness.document import build_buffer, card_document, card_readme, layout_bytes
 from Tsugumi.Data.OperationState import OperationState
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
@@ -34,14 +36,14 @@ def builtin_client(builtin_daemon):
 
 
 def project_json(snapshot) -> dict:
-    return json.loads(text(snapshot.projectJson))
+    return document_fields(snapshot.project)
 
 
 def save_name(c: Client, rev: int, name: str, op: str | None = None, base_doc: dict | None = None):
     doc = dict(base_doc if base_doc is not None else project_json(c.call("ProjectInspectRequest")))
     doc["name"] = name
     return c.call("ProjectSaveRequest", baseRev=rev, opId=op or new_id(), origin="test",
-                  changes=[change("SetProject", json=json.dumps(doc))])
+                  changes=[change("SetProject", project=project_table(doc))])
 
 
 def test_lost_run_reply_can_be_recovered_without_starting_another_run(builtin_daemon):
@@ -181,7 +183,7 @@ def test_many_large_saves_keep_their_content_and_recent_receipts_after_restart(d
             source_hash = hashlib.sha256(expected).hexdigest()
         else:
             document["name"] = "x" * 200000 + str(index)
-            changes = [change("SetProject", json=json.dumps(document))]
+            changes = [change("SetProject", project=project_table(document))]
         operation = new_id()
         operations.append(operation)
         latest = dict(baseRev=revision, opId=operation, origin="ui:test", changes=changes)
@@ -229,7 +231,7 @@ def test_oversized_latest_save_receipt_can_be_replayed_after_restart(daemon):
     previous = new_id()
     save_name(client, saved.rev, "large receipt", previous)
     request = dict(baseRev=saved.rev, opId=new_id(), origin="ui:test",
-                   changes=[change("SetProject", json=json.dumps(project_json(
+                   changes=[change("SetProject", project=project_table(project_json(
                        client.call("ProjectInspectRequest"))))],
                    operationData=b"x" * (3 << 20))
     client.call("ProjectSaveRequest", **request)
@@ -259,23 +261,28 @@ def test_operation_conflict_and_required_fields(client):
     assert e.value.kind == "invalid_request"
 
 
-def test_document_validation(client):
+def test_document_validation(client, project):
     """Invalid document fields, card paths and connections cannot be saved."""
     snap = client.open().snapshot
     doc = project_json(snap)
-    bad = [
-        json.dumps(doc)[:-1] + ', "name": "duplicate"}',
-        json.dumps(dict(doc, typo=1)),
-        json.dumps(dict(doc, canvas={"cards": [{"id": "a/b"}], "connections": []})),
-        json.dumps(dict(doc, canvas={"cards": [{"id": "x", "definition": "nope"}], "connections": []})),
-        json.dumps(dict(doc, canvas={"cards": [], "connections": [
-            {"from": {"card": "q", "port": "o"}, "to": {"card": "r", "port": "i"}}]})),
-    ]
-    for j in bad:
-        with pytest.raises(RpcFailure) as e:
+    path = project / "tsugumi.json"
+    original = path.read_bytes()
+    for invalid in [json.dumps(doc)[:-1] + ', "name": "duplicate"}',
+                    json.dumps(dict(doc, typo=1)),
+                    json.dumps(dict(doc, logLimitBytes=-1)),
+                    json.dumps(dict(doc, canvas={"cards": [{"id": "x", "definition": "nope"}], "connections": []}))]:
+        path.write_text(invalid)
+        with pytest.raises(RpcFailure) as error:
+            client.call("ProjectReloadRequest", baseRev=snap.rev, opId=new_id(), origin="t")
+        assert error.value.kind == "invalid_document"
+    path.write_bytes(original)
+    for canvas in [{"cards": [{"id": "a/b"}], "connections": []},
+                   {"cards": [], "connections": [{"from": {"card": "q", "port": "o"},
+                                                  "to": {"card": "r", "port": "i"}}]}]:
+        with pytest.raises(RpcFailure) as error:
             client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t",
-                        changes=[change("SetProject", json=j)])
-        assert e.value.kind == "invalid_document", j
+                        changes=[change("SetProject", project=project_table(dict(doc, canvas=canvas)))])
+        assert error.value.kind == "invalid_document"
 
 
 
@@ -377,10 +384,10 @@ def test_ui_layout_fields_and_draft_outputs(client):
     doc["canvas"]["cards"].append({"id": "plan"})
     fbs = 'namespace d;\ntable SummaryValue { value:string; }\ntable Outputs { summary:SummaryValue; }\nroot_type Outputs;\n'
     res2 = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=json.dumps(card_document({"type": "draft"})),
+        change("PutDefinition", id="plan", card=card_table(card_document({"type": "draft"})),
                readme=card_readme("Plan", "d", "p")),
         change("PutSource", path="definitions/plan/_outputs.fbs", bytes=list(fbs.encode())),
-        change("SetProject", json=json.dumps(doc)),
+        change("SetProject", project=project_table(doc)),
     ])
     plan = next(r for r in res2.delta.resolution if [text(s) for s in r.card.segments] == ["plan"])
     assert [text(p.name) for p in plan.outputs] == [], [(text(d.code), text(d.message)) for d in plan.diagnostics]
@@ -399,8 +406,8 @@ def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
     raw = b"{ n = 9223372036854775807; }"
     source = "definitions/b/params.nix"
     res = c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t",
-                 changes=[change("SetProject", json=json.dumps(doc)),
-                          change("PutDefinition", id="b", cardJson=json.dumps(card_document({"type": "code"})), readme=card_readme("B")),
+                 changes=[change("SetProject", project=project_table(doc)),
+                          change("PutDefinition", id="b", card=card_table(card_document({"type": "code"})), readme=card_readme("B")),
                           change("PutSource", path=source, bytes=raw)])
     node = next(r for r in res.delta.resolution if text(r.card.segments[0]) == "b")
     assert "invalid_param" not in [text(x.code) for x in node.diagnostics]
@@ -512,7 +519,7 @@ def test_live_log_truncation_reaches_record(project, tmp_path, core_factory):
     config = project_json(snap)
     config["logLimitBytes"] = 7
     client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(config))])
+                changes=[change("SetProject", project=project_table(config))])
     run_id = start_run(client, "work", propagate=False)
     args = dict(runId=run_id, card=path("work"), invocation=1)
     limit = 7
@@ -555,13 +562,12 @@ def test_recording_switch_and_zero_limit_leave_live_output(project, tmp_path, co
     ], recordIO="off", **settings)
     snap = client.call("ProjectInspectRequest")
     config = project_json(snap)
-    for invalid in (-1, (1 << 30) + 1):
-        with pytest.raises(RpcFailure) as failure:
-            client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
-                        changes=[change("SetProject", json=json.dumps(dict(config, logLimitBytes=invalid)))])
-        assert failure.value.kind == "invalid_document"
+    with pytest.raises(RpcFailure) as failure:
+        client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
+                        changes=[change("SetProject", project=project_table(dict(config, logLimitBytes=(1 << 30) + 1)))])
+    assert failure.value.kind == "invalid_document"
     client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(dict(config, recordLogs=project_logs,
+                changes=[change("SetProject", project=project_table(dict(config, recordLogs=project_logs,
                                                                    logLimitBytes=limit)))])
     run_id = start_run(client, "work", propagate=False)
     args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.output)
@@ -736,21 +742,21 @@ def test_empty_readme_keeps_the_file(client):
     readme = card_readme("Plan", "d", "the user's intent")
     card = card_document({"type": "draft"})
     res = client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=json.dumps(card), readme=readme),
-        change("SetProject", json=json.dumps(doc)),
+        change("PutDefinition", id="plan", card=card_table(card), readme=readme),
+        change("SetProject", project=project_table(doc)),
     ])
     card["symbol"] = "more"
-    blank = change("PutDefinition", id="plan", cardJson=json.dumps(card), readme="")
+    blank = change("PutDefinition", id="plan", card=card_table(card), readme="")
     # The same in a check and in a save.
     v = client.call("ProjectValidateRequest", changes=[blank])
     assert "invalid_document" not in [text(d.code) for d in v.diagnostics]
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[blank])
     saved = next(d for d in res.delta.definitionsUpsert if text(d.id) == "plan")
-    assert json.loads(text(saved.cardJson))["symbol"] == "more"
+    assert document_fields(saved.card)["symbol"] == "more"
     assert text(saved.readme) == readme
     with pytest.raises(RpcFailure) as rejected:
         client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[
-            change("PutDefinition", id="plan", cardJson=json.dumps(card))])
+            change("PutDefinition", id="plan", card=card_table(card))])
     assert rejected.value.kind == "invalid_document"
 
 
@@ -763,16 +769,16 @@ def test_draft_resolution_ignores_meta_schema_and_layout(client):
     snap = client.call("ProjectInspectRequest")
     doc = project_json(snap)
     doc["canvas"]["cards"].append({"id": "plan"})
-    draft = json.dumps(card_document({"type": "draft"}))
+    draft = card_table(card_document({"type": "draft"}))
     res = client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=draft, readme=card_readme("Plan", body="A planned port called first.")),
-        change("SetProject", json=json.dumps(doc))])
+        change("PutDefinition", id="plan", card=draft, readme=card_readme("Plan", body="A planned port called first.")),
+        change("SetProject", project=project_table(doc))])
     assert ports(res, "plan") == []
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t",
                       changes=[change("SetLayout", layout=layout_bytes({"cards": {"plan": {"x": 5, "y": 5}}}))])
     assert ports(res, "plan") == []
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=draft, readme=card_readme("Plan", body="A planned port called second."))])
+        change("PutDefinition", id="plan", card=draft, readme=card_readme("Plan", body="A planned port called second."))])
     assert ports(res, "plan") == []
     fbs = "namespace d;\ntable {t} {{ value:string; }}\ntable Outputs {{ summary:{t}; }}\nroot_type Outputs;\n"
     prev = None

@@ -1,8 +1,8 @@
 """The host reads accepted requirements through the project RPC, not Card JSON."""
 import json
 
-from harness.document import card_document, card_readme, project_document
 from projects import put
+from harness.document import card_document, card_readme, card_table, project_document
 from tsugumi_client import change, new_id, text
 
 
@@ -31,5 +31,5 @@ def test_host_requirements_follow_acceptance_and_keep_card_identity(tmp_path, co
     revision, folders = requirements()
     assert folders == [(["a"], "data", True)]
     client.call("ProjectSaveRequest", opId=new_id(), origin="test", baseRev=revision,
-                changes=[change("PutDefinition", id="a", cardJson=json.dumps(card_document({"type": "code"})), keepReadme=True)])
+                changes=[change("PutDefinition", id="a", card=card_table(card_document({"type": "code"})), keepReadme=True)])
     assert requirements()[1] == []

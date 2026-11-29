@@ -346,12 +346,12 @@ public enum Change {
     return wrap(v, .setlayout)
   }
 
-  public static func putDefinition(id: String, cardJSON: String, readme: String? = nil, commentsJSON: String? = nil, keepNotes: Bool = false) -> Tsugumi_RPC_DocumentChangeT {
+  public static func putDefinition(id: String, card: Tsugumi_Document_CardT, readme: String? = nil, comments: Tsugumi_Document_CommentsT? = nil, keepNotes: Bool = false) -> Tsugumi_RPC_DocumentChangeT {
     let v = Tsugumi_RPC_PutDefinitionT()
     v.id = id
-    v.cardJson = cardJSON
+    v.card = card
     v.readme = readme
-    v.commentsJson = commentsJSON
+    v.comments = comments
     v.keepReadme = keepNotes
     v.keepComments = keepNotes
     return wrap(v, .putdefinition)

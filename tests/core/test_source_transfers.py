@@ -8,9 +8,11 @@ import sys
 
 import pytest
 
+from harness.document import (
+    build_buffer, card_document, card_readme, document_fields, layout_bytes, project_table,
+)
 from tsugumi_client import RpcFailure, change, make, new_id, text
 from harness.control import read_startup_error
-from harness.document import build_buffer, card_document, card_readme, layout_bytes
 
 
 def setup(project):
@@ -294,15 +296,15 @@ def test_store_manifest_limit_rejects_the_save(project, core_factory):
 def test_store_document_limit_rejects_the_save(project, core_factory):
     client = core_factory().connect()
     original = client.call("ProjectInspectRequest")
-    document = json.loads(text(original.projectJson))
-    encoded = json.dumps({**document, "name": "x" * (8 << 20)})
+    document = document_fields(original.project)
+    large = project_table({**document, "name": "x" * (8 << 20)})
     with pytest.raises(RpcFailure) as error:
         client.call("ProjectSaveRequest", baseRev=original.rev, opId=new_id(), origin="agent",
-                    changes=[change("SetProject", json=encoded)])
+                    changes=[change("SetProject", project=large)])
     assert error.value.kind == "resource_limit"
     snapshot = client.call("ProjectInspectRequest")
     assert snapshot.rev == original.rev
-    assert json.loads(text(snapshot.projectJson)) == document
+    assert document_fields(snapshot.project) == document
 
 
 def test_replaced_attached_root_is_not_followed(project, core_factory, tmp_path):

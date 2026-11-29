@@ -102,7 +102,7 @@ enum Documents {
   // MARK: - A Card's note object
 
   /// {title, description, content, comments} from a Card's README.md and _comments.json.
-  static func cardNotes(readme: String?, comments: String?) -> JSONValue? {
+  static func cardNotes(readme: String?, comments: JSONValue?) -> JSONValue? {
     var out: [(String, JSONValue)] = []
     if let readme { out.append(("readmeText", .string(readme))) }
     if let readme, let r = parseReadme(readme) {
@@ -110,7 +110,7 @@ enum Documents {
       out.append(("description", .string(r.description)))
       if !r.body.isEmpty { out.append(("content", .string(r.body))) }
     }
-    if let comments, let list = (try? JSONValue.parse(comments))?["comments"]?.array, !list.isEmpty {
+    if let list = comments?["comments"]?.array, !list.isEmpty {
       out.append(("comments", .array(list)))
     }
     return out.isEmpty ? nil : .object(out)

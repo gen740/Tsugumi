@@ -117,13 +117,30 @@ Off<R::SourceInfo> source_info(FBB& b, const std::string& p, D::SourceKind kind,
   return sb.Finish();
 }
 
+namespace {
+// Copy the table as stored. Unpacking to the native object API would collapse
+// absent and explicitly empty document vectors, changing the editor's file.
+template <class T>
+auto copy_document(FBB& b, const char* name, const T& table) -> Off<T> {
+  return Off<T>(copy_table(b, name, reinterpret_cast<const flatbuffers::Table*>(&table)).o);
+}
+}  // namespace
+
+auto project(FBB& b, const Document& doc) -> Off<Tsugumi::Document::Project> {
+  return copy_document(b, "Tsugumi.Document.Project", doc.project());
+}
+
 Off<R::Definition> definition(FBB& b, const std::string& id,
                               const DefinitionDoc& d) {
-  return R::CreateDefinition(
-      b, b.CreateString(id), b.CreateString(d.card_json),
-      d.readme ? b.CreateString(*d.readme) : Off<flatbuffers::String>(),
-      d.comments_json ? b.CreateString(*d.comments_json)
-                      : Off<flatbuffers::String>());
+  namespace Doc = Tsugumi::Document;
+  Off<Doc::Comments> comments;
+  if (d.comments_json) {
+    comments = copy_document(b, "Tsugumi.Document.Comments",
+                             document_text::root<Doc::Comments>(d.comments_buffer));
+  }
+  return R::CreateDefinition(b, b.CreateString(id),
+      copy_document(b, "Tsugumi.Document.Card", d.card()),
+      d.readme ? b.CreateString(*d.readme) : Off<flatbuffers::String>(), comments);
 }
 
 Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,

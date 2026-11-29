@@ -1,4 +1,4 @@
-import { definitionFixture, layoutFixture, textBytes, cardFixture, projectFixture } from './documentFixture'
+import { cardFixture, definitionFixture, layoutFixture, projectFixture, textBytes, wireProjectFixture } from './documentFixture'
 // Focused regressions: advance replies and external reads explicitly, without timers.
 import assert from 'node:assert/strict'
 import { Builder } from 'flatbuffers'
@@ -30,7 +30,7 @@ function session() {
   s.projectId = 'p'; s.connected = true; s.client = {}
   s.refreshDerivedLayout = () => {}; s.refreshVisibleDisplays = async () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), { rev: 0n,
-    projectJson: projectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: [],
+    project: wireProjectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: [],
     definitions: [definitionFixture('a', cardFixture('input'), '{"content":"before"}')], resolution: [resolved(['a'], 1)],
   }))
   return s

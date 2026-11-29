@@ -17,7 +17,7 @@ TEST(AgentCatalog, DraftSaveKeepsPortLessEnds) {
   ASSERT_NE(tool, nullptr);
   const auto request = catalog.Request(
       "project_save",
-      R"({"base_rev":0,"op_id":"save","origin":"agent","changes":[{"value_type":"SetProject","value":{"json":"{\"canvas\":{\"connections\":[{\"from\":{\"card\":\"plan\"},\"to\":{\"card\":\"next\",\"port\":\"in\"}}]}}"}}]})",
+      R"({"base_rev":0,"op_id":"save","origin":"agent","changes":[{"value_type":"SetProject","value":{"json":"{\"name\":\"test\",\"nixPath\":[],\"agentExclude\":[],\"trackedPaths\":[],\"recordLogs\":true,\"recordIO\":false,\"logLimitBytes\":1,\"outputLimitBytes\":1,\"outputLimitEntries\":1,\"canvas\":{\"cards\":[],\"connections\":[{\"from\":{\"card\":\"plan\"},\"to\":{\"card\":\"next\",\"port\":\"in\"}}]}}"}}]})",
       1);
   const auto* save = Tsugumi::RPC::GetMessage(request.data())
                          ->payload_as_Request()
@@ -25,12 +25,9 @@ TEST(AgentCatalog, DraftSaveKeepsPortLessEnds) {
   ASSERT_NE(save, nullptr);
   const auto* project = save->changes()->Get(0)->value_as_SetProject();
   ASSERT_NE(project, nullptr);
-  const auto canvas =
-      json::Object(json::Get(json::Object(project->json()->str()), "canvas"));
-  const auto wire =
-      json::Object(json::Array(json::Get(canvas, "connections")).front());
-  const auto from = json::Object(json::Get(wire, "from"));
-  EXPECT_FALSE(from.contains("port"));
+  const auto* edge = project->project()->canvas()->connections()->Get(0);
+  EXPECT_EQ(edge->from()->port(), nullptr);
+  EXPECT_EQ(edge->to()->port()->str(), "in");
 }
 
 TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {

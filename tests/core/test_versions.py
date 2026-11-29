@@ -12,15 +12,16 @@ import subprocess
 
 import pytest
 
+from harness.document import (
+    build_buffer, card_document, document_fields, params_nix, positions, project_table, set_param, write_layout,
+)
 from harness.demos import copy_demo
 from harness.file_events import wait_for_file
 from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn, run_and_wait, write, write_nix_project
-from harness.document import card_document, params_nix, set_param
 from tsugumi_client import RpcFailure, _request_class, change, new_id, path, text
 from Tsugumi.Version.CheckoutJournal import CheckoutJournal
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
-from harness.document import build_buffer, positions, write_layout
 
 
 def git(root, *args) -> str:
@@ -356,10 +357,10 @@ def test_runs_version_definitions_and_explicit_paths_only(tmp_path, core_factory
     assert unchanged.state == RunState.succeeded and text(unchanged.commit) == first
     assert not graph(c).dirty
     snap = c.call("ProjectInspectRequest")
-    document = json.loads(text(snap.projectJson))
+    document = document_fields(snap.project)
     document["trackedPaths"] = ["reference.csv"]
     c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="test",
-           changes=[change("SetProject", json=json.dumps(document))])
+           changes=[change("SetProject", project=project_table(document))])
     set_text(c, "changed definition")
     _, changed = run_and_wait(c, "start")
     second = text(changed.commit)
@@ -450,7 +451,7 @@ def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     rev = c.call("ProjectInspectRequest").rev
     c.call("VersionCheckoutRequest", baseRev=rev, opId=new_id(), origin="test", commit=text(plan.id))
     snap = c.call("ProjectInspectRequest")
-    drafts = {text(d.id) for d in snap.definitions if json.loads(text(d.cardJson)).get("type") == "draft"}
+    drafts = {text(d.id) for d in snap.definitions if document_fields(d.card).get("type") == "draft"}
     assert drafts == {"load", "bands", "rgb"}
     for card in snap.resolution:
         if text(card.card.segments[0]) in drafts:
@@ -475,7 +476,7 @@ def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     # Returning to the implemented tip restores its real ports and exact document.
     c.call("VersionCheckoutRequest", baseRev=snap.rev, opId=new_id(), origin="test", commit=head)
     restored = c.call("ProjectInspectRequest")
-    assert json.loads(text(restored.projectJson)) == expected
+    assert document_fields(restored.project) == expected
     assert not graph(c).dirty
 
 
