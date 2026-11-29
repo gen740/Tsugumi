@@ -28,7 +28,7 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
         auto selector = std::make_unique<H::ProjectSelectorT>();
         selector->field = json::Text(step, "field");
         if (step.contains("match"))
-          selector->match = host::ParseMatch(step.at("match"));
+          selector->match = host::ParseStructuredValue(step.at("match"));
         field.selector.push_back(std::move(selector));
       }
       auto value = [&](const char* key) {

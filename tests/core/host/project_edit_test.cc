@@ -309,7 +309,7 @@ auto WirePort(const std::string& from, const std::string& to,
     return json::Encode(members);
   };
   auto match = std::make_unique<H::ProjectSelectorT>();
-  match->match = ParseMatch(json::Encode(
+  match->match = ParseStructuredValue(json::Encode(
       json::Members{{"from", end(from, from_port)}, {"to", end(to, to_port)}}));
   edit.selector.push_back(std::move(match));
   for (const auto& key : {side, std::string("port")}) {
@@ -326,7 +326,7 @@ auto Add(H::ProjectEditsT& edits, H::ProjectFieldEditT field) -> void {
 }
 TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
   SaveBase base;
-  base.snapshot["rev"] = "7";
+  base.revision = 7;
   const std::string before =
       test::FixtureProjectDocument(
           R"({"canvas":{"cards":[{"id":"knn"},{"id":"compare"}],"connections":[{"from":{"card":"knn"},"to":{"card":"compare"}}]}})");
@@ -457,7 +457,7 @@ TEST(ProjectEdit, BindsOnlyAnUnambiguousUnmentionedInputOnDraftImplementation) {
     const std::string prefix =
         std::string(variant) == "nested" ? "externals/work/" : "";
     SaveBase base;
-    base.snapshot["rev"] = "7";
+    base.revision = 7;
     base.files[prefix + "tsugumi.json"] =
         R"({ "canvas": {"cards":[{"id":"knn"},{"id":"compare"}],"connections":[{"from":{"card":"knn","port":"out"},"to":{"card":"compare"}}]} })";
     const auto definition = prefix + "definitions/compare/_card.json";
@@ -578,7 +578,7 @@ TEST(ProjectEdit, PolicyNormalizationKeepsUntouchedArrayElementsAndFields) {
 TEST(ProjectEdit, KeyedSelectorsIgnoreArrayPositionsAndRefuseAmbiguity) {
   auto edit = Field({"cards"}, "1", "2");
   auto key = std::make_unique<H::ProjectSelectorT>();
-  key->match = ParseMatch(R"({"id":"b"})");
+  key->match = ParseStructuredValue(R"({"id":"b"})");
   edit.selector.push_back(std::move(key));
   auto field = std::make_unique<H::ProjectSelectorT>();
   field->field = "value";
@@ -617,7 +617,7 @@ TEST(ProjectEdit, SourceReplacementRequiresTheExactMatchCountAndIsOnePlan) {
   entry->value.Set(text);
   edits.edits.push_back(std::move(entry));
   SaveBase base;
-  base.snapshot["rev"] = "\"7\"";
+  base.revision = 7;
   auto read = [](const auto&) -> std::optional<std::string> {
     return "old old";
   };
@@ -643,7 +643,7 @@ TEST(ProjectEdit, FileMoveGuardsBothEndsAndPreservesBinaryBytes) {
   entry->value.Set(move);
   edits.edits.push_back(std::move(entry));
   SaveBase base;
-  base.snapshot["rev"] = "\"0\"";
+  base.revision = 0;
   auto read = [&](const std::string& path) -> std::optional<std::string> {
     return path == move.file_path ? std::optional(bytes) : std::nullopt;
   };
@@ -693,7 +693,7 @@ TEST(ProjectEdit, FirstCommentUndoAndRedoAddressItsId) {
     return json::Array(json::Object(text).at("comments"));
   };
   SaveBase base;
-  base.snapshot["rev"] = "0";
+  base.revision = 0;
   base.files["definitions/a/_card.json"] =
       R"({"type":"draft","symbol":"pencil.and.outline"})";
   const auto read = [](const auto&) -> std::optional<std::string> {
@@ -743,7 +743,7 @@ TEST(ProjectEdit, LastCommentDeletesMetadataWithAFileGuard) {
   const std::string path = "definitions/a/_comments.json";
   const std::string meta = R"({"comments":[{"id":"c","text":"last"}]})";
   SaveBase base;
-  base.snapshot["rev"] = "0";
+  base.revision = 0;
   base.files["definitions/a/_card.json"] =
       R"({"type":"draft","symbol":"pencil.and.outline"})";
   base.files[path] = "\n  " + meta + "\n";

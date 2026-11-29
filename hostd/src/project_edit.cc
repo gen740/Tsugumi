@@ -1,8 +1,5 @@
 #include "host/project_edit.hh"
 
-#include "host/layout_file.hh"
-#include "host/save.hh"
-
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -11,160 +8,19 @@
 
 #include "host/document_edits.hh"
 #include "host/failure.hh"
+#include "host/layout_file.hh"
 #include "host/layout_saving.hh"
+#include "host/save.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
 namespace {
 namespace H = Tsugumi::Host;
 namespace json = ::tsugumi::json;
-struct Span {
-  size_t start = 0, end = 0, member_start = 0;
-  std::string key;
-  char kind = 0;
-  std::vector<Span> children;
-};
-// Grammar and UTF-8 have already been validated by schema::decode. The scanner
-// only locates spans; it never converts a JSON number to a machine number.
-class Spans {
- public:
-  explicit Spans(const std::string& text) : text_(text) {}
-  auto Value() -> Span {
-    Space();
-    Span node;
-    node.start = pos_;
-    node.member_start = pos_;
-    node.kind = text_.at(pos_);
-    if (node.kind == '{' || node.kind == '[') {
-      const auto end = node.kind == '{' ? '}' : ']';
-      ++pos_;
-      Space();
-      while (text_.at(pos_) != end) {
-        const auto start = pos_;
-        std::string key;
-        if (node.kind == '{') {
-          const auto key_start = pos_;
-          String();
-          key = json::String(text_.substr(key_start, pos_ - key_start));
-          Space();
-          ++pos_;
-        }
-        auto child = Value();
-        child.key = std::move(key);
-        child.member_start = start;
-        node.children.push_back(std::move(child));
-        Space();
-        if (text_.at(pos_) == end) break;
-        ++pos_;
-        Space();
-      }
-      ++pos_;
-    } else if (node.kind == '"') {
-      String();
-    } else {
-      while (pos_ < text_.size() &&
-             !std::isspace(static_cast<unsigned char>(text_[pos_])) &&
-             text_[pos_] != ',' && text_[pos_] != ']' && text_[pos_] != '}')
-        ++pos_;
-    }
-    node.end = pos_;
-    return node;
-  }
-
- private:
-  auto Space() -> void {
-    while (pos_ < text_.size() &&
-           std::isspace(static_cast<unsigned char>(text_[pos_])))
-      ++pos_;
-  }
-  auto String() -> void {
-    ++pos_;
-    while (text_.at(pos_) != '"') {
-      if (text_[pos_] == '\\') ++pos_;
-      ++pos_;
-    }
-    ++pos_;
-  }
-  const std::string& text_;
-  size_t pos_ = 0;
-};
-auto ValidJson(const std::string& value) -> void {
-  schema::Json parsed;
-  if (auto error = schema::decode(value, parsed))
-    throw Failure("validation_failed", error->message);
-}
-auto ReadMatch(const std::string& text, const Span& span)
-    -> std::unique_ptr<H::MatchValueT> {
-  auto node = std::make_unique<H::MatchValueT>();
-  node->key = span.key;
-  switch (span.kind) {
-    case '{':
-      node->kind = H::MatchKind::Object;
-      break;
-    case '[':
-      node->kind = H::MatchKind::Array;
-      break;
-    case 'n':
-      node->kind = H::MatchKind::Null;
-      break;
-    case 't':
-      node->kind = H::MatchKind::BooleanTrue;
-      break;
-    case 'f':
-      node->kind = H::MatchKind::BooleanFalse;
-      break;
-    case '"':
-      node->kind = H::MatchKind::String;
-      node->text = json::String(text.substr(span.start, span.end - span.start));
-      break;
-    default:
-      node->kind = H::MatchKind::Number;
-      node->text = text.substr(span.start, span.end - span.start);
-  }
-  for (const auto& child : span.children)
-    node->children.push_back(ReadMatch(text, child));
-  return node;
-}
-
-auto MatchText(const H::MatchValueT& node) -> std::string;
-auto MatchMembers(const H::MatchValueT& node) -> json::Members {
-  if (node.kind != H::MatchKind::Object)
-    throw Failure("invalid_request", "selector match must be an object");
-  json::Members members;
-  for (const auto& child : node.children)
-    if (!members.emplace(child->key, MatchText(*child)).second)
-      throw Failure("invalid_request", "duplicate selector match member");
-  return members;
-}
-auto MatchText(const H::MatchValueT& node) -> std::string {
-  switch (node.kind) {
-    case H::MatchKind::Object:
-      return json::Encode(MatchMembers(node));
-    case H::MatchKind::Array: {
-      std::vector<std::string> values;
-      for (const auto& child : node.children)
-        values.push_back(MatchText(*child));
-      return json::Encode(values);
-    }
-    case H::MatchKind::Null:
-      return "null";
-    case H::MatchKind::BooleanTrue:
-      return "true";
-    case H::MatchKind::BooleanFalse:
-      return "false";
-    case H::MatchKind::String:
-      return json::Quote(node.text);
-    case H::MatchKind::Number:
-      if (node.text.find_first_of("-0123456789") != 0)
-        throw Failure("invalid_request", "invalid selector number");
-      ValidJson(node.text);
-      return node.text;
-  }
-  throw Failure("invalid_request", "unknown selector match kind");
-}
 auto Matches(const std::string& document, const Span& child,
              const json::Members& keys) -> bool {
   if (child.kind != '{') return false;
@@ -191,8 +47,9 @@ auto MentionedInputs(const std::string& document,
     if (!step) return {};
     const Span* next = nullptr;
     for (const auto& child : target->children)
-      if (!step->match ? child.key == step->field
-                       : Matches(document, child, MatchMembers(*step->match))) {
+      if (!step->match
+              ? child.key == step->field
+              : Matches(document, child, StructuredMembers(*step->match))) {
         next = &child;
         break;
       }
@@ -257,18 +114,13 @@ auto DefinitionRoot(const std::string& path) -> std::string {
 }
 }  // namespace
 
-auto ParseMatch(const std::string& text) -> std::unique_ptr<H::MatchValueT> {
-  ValidJson(text);
-  return ReadMatch(text, Spans(text).Value());
-}
-
 auto EditProjectField(const std::string& document,
                       const H::ProjectFieldEditT& edit) -> std::string {
   ValidJson(document);
   std::string target_name = edit.file_path;
   for (const auto& step : edit.selector) {
-    target_name +=
-        !step->match ? "." + step->field : "[" + MatchText(*step->match) + "]";
+    target_name += !step->match ? "." + step->field
+                                : "[" + StructuredText(*step->match) + "]";
   }
   if (edit.old_value->present) ValidJson(edit.old_value->json);
   if (edit.new_value->present) ValidJson(edit.new_value->json);
@@ -284,7 +136,7 @@ auto EditProjectField(const std::string& document,
           target_name + ": selector requires exactly one field or keyed match");
     json::Members keys;
     if (step->match) {
-      keys = MatchMembers(*step->match);
+      keys = StructuredMembers(*step->match);
       if (keys.empty() || target->kind != '[')
         throw Failure(
             "invalid_request",
@@ -326,7 +178,7 @@ auto EditProjectField(const std::string& document,
             value = json::Encode(json::Members{{child->field, value}});
           else {
             if (!Matches(value, Spans(value).Value(),
-                         MatchMembers(*child->match)))
+                         StructuredMembers(*child->match)))
               throw Failure(
                   "invalid_request",
                   target_name +
@@ -372,7 +224,7 @@ auto EditProjectField(const std::string& document,
     // Replacing a keyed entity must preserve the identity used to select it.
     if (!edit.selector.empty() && edit.selector.back()->match &&
         !Matches(edit.new_value->json, Spans(edit.new_value->json).Value(),
-                 MatchMembers(*edit.selector.back()->match)))
+                 StructuredMembers(*edit.selector.back()->match)))
       throw Failure(
           "invalid_request",
           target_name +
@@ -563,9 +415,9 @@ auto ReverseFields(const std::string& path,
         for (const auto& id : ids) {
           auto steps = selector;
           H::ProjectSelectorT step;
-          step.match = std::make_unique<H::MatchValueT>();
-          step.match->kind = H::MatchKind::Object;
-          auto member = ParseMatch(id);
+          step.match = std::make_unique<H::StructuredValueT>();
+          step.match->kind = H::ValueKind::Object;
+          auto member = ParseStructuredValue(id);
           member->key = identity;
           step.match->children.push_back(std::move(member));
           steps.push_back(std::move(step));
@@ -867,8 +719,7 @@ auto PrepareProjectEdits(
     }
   }
   if (has_json) {
-    if (expanded.edits.empty())
-      return NewSavePlan(json::Get(base.snapshot, "rev"));
+    if (expanded.edits.empty()) return NewSavePlan(base.revision);
     return PrepareProjectEdits(expanded, base, read, authorize);
   }
   if (edits.edits.empty())
@@ -1131,16 +982,13 @@ auto ProjectPaths(const SaveBase& base) -> std::set<std::string> {
     (void)ignored;
     paths.insert(path);
   }
-  for (const auto& raw : json::Array(json::Get(base.snapshot, "sources", "[]")))
-    paths.insert(json::Text(json::Object(raw), "path"));
+  for (const auto& [path, _] : base.sources) paths.insert(path);
   return paths;
 }
 namespace {
 auto SourceHash(const SaveBase& base, const std::string& path) -> std::string {
-  for (const auto& raw : json::Array(json::Get(base.snapshot, "sources", "[]")))
-    if (const auto source = json::Object(raw); json::Text(source, "path") == path)
-      return json::Text(source, "hash");
-  return {};
+  const auto found = base.sources.find(path);
+  return found == base.sources.end() ? std::string{} : found->second.hash;
 }
 
 // The changes that save a project's layout view: its layout.bin and the
@@ -1188,7 +1036,7 @@ auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
     -> SavePlan {
   namespace R = Tsugumi::RPC;
   namespace S = Tsugumi::HostSave;
-  auto plan = NewSavePlan(json::Get(base.snapshot, "rev"));
+  auto plan = NewSavePlan(base.revision);
   std::set<std::string> definitions;
   for (const auto& [path, content] : files) {
     const auto& original = originals.at(path);

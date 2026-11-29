@@ -35,7 +35,7 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "scope TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, "
         "PRIMARY KEY(project,scope,name));"
         "CREATE TABLE IF NOT EXISTS setting_values(scope TEXT NOT NULL, "
-        "key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope,key));"
+        "key TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY(scope,key));"
         "CREATE TABLE IF NOT EXISTS settings_revision(revision INTEGER NOT "
         "NULL,"
         "store TEXT NOT NULL);"

@@ -125,7 +125,7 @@ namespace tsugumi::host {
 namespace {
 TEST(ProjectOperationUndo, UnrelatedWriterChangesSurviveAndConflictsBlockUndo) {
   SaveBase before;
-  before.snapshot["rev"] = "1";
+  before.revision = 1;
   before.files["tsugumi.json"] =
       R"({"name":"old","canvas":{"cards":[],"connections":[]}})";
   const json::Members forward{
@@ -166,7 +166,7 @@ auto LayoutChange(const std::string& view) -> json::Members {
 
 TEST(ProjectOperationUndo, RenameDoesNotResurrectAnotherWritersDeletedGroup) {
   SaveBase before;
-  before.snapshot["rev"] = "1";
+  before.revision = 1;
   before.files["layout.bin"] = R"({"groups":[{"id":"g","name":"old"}]})";
   const auto forward = LayoutChange(
       R"({"groups":[{"id":"g","name":"new"},{"id":"other"}]})");
@@ -195,7 +195,7 @@ TEST(ProjectOperationUndo, RenameDoesNotResurrectAnotherWritersDeletedGroup) {
 
 TEST(ProjectOperationUndo, MoveUndoPreservesThePreviouslyAcceptedPortOrder) {
   SaveBase before;
-  before.snapshot["rev"] = "1";
+  before.revision = 1;
   before.files["layout.bin"] =
       R"({"cards":{"a":{"x":10,"y":20,"inputOrder":["second","first"]}}})";
   const auto move = LayoutChange(
@@ -619,7 +619,9 @@ class TransformationProject {
     } else {
       EXPECT_EQ(method, "project_save");
       std::map<std::string, std::string> layouts;
-      EXPECT_EQ(json::UInt(args.at("base_rev")), saves);
+      EXPECT_EQ(
+          json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))),
+          saves);
       for (const auto& raw : json::Array(args.at("changes"))) {
         const auto change = json::Object(raw),
                    v = json::Object(change.at("value"));
@@ -1074,8 +1076,8 @@ TEST(ProjectOperationTransform, FirstNotesAndGroupsUseIndependentEntityEdits) {
     step->field = field;
     edit.selector.push_back(std::move(step));
     auto match = std::make_unique<H::ProjectSelectorT>();
-    match->match =
-        ParseMatch(json::Encode(json::Members{{"id", json::Quote(id)}}));
+    match->match = ParseStructuredValue(
+        json::Encode(json::Members{{"id", json::Quote(id)}}));
     edit.selector.push_back(std::move(match));
     edit.old_value = std::make_unique<H::ProjectValueT>();
     edit.new_value = std::make_unique<H::ProjectValueT>();

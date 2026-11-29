@@ -1,4 +1,5 @@
 import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
+import { structuredValue } from "../../shared/structuredValue"
 import { validName } from './names'
 import { DocumentRevisions } from './documentRevisions'
 import { projectOperation, operationInverse } from './projectOperation'
@@ -372,23 +373,6 @@ export const errorText = (e: unknown): string => {
 }
 
 /** A failure to reach the tsugumid, as opposed to one while reading the project. */
-function matchValue(value: J, key: string | null = null): H.MatchValueT {
-  const node = new H.MatchValueT()
-  node.key = key
-  if (value === null) node.kind = H.MatchKind.Null
-  else if (typeof value === 'boolean') node.kind = value ? H.MatchKind.BooleanTrue : H.MatchKind.BooleanFalse
-  else if (typeof value === 'string') { node.kind = H.MatchKind.String; node.text = value }
-  else if (value instanceof JNum) { node.kind = H.MatchKind.Number; node.text = value.text }
-  else if (Array.isArray(value)) {
-    node.kind = H.MatchKind.Array
-    node.children = value.map(child => matchValue(child))
-  } else {
-    node.kind = H.MatchKind.Object_
-    node.children = value.entries().map(([name, child]) => matchValue(child, name))
-  }
-  return node
-}
-
 class Unreached extends Error {
   constructor(readonly cause: unknown) {
     super(errorText(cause))
@@ -1440,7 +1424,7 @@ export class ProjectSession extends Observable {
   fieldEdit(file: string, selector: (string | JObj)[], oldValue: J | undefined, newValue: J | undefined): H.ProjectEditT {
     return new H.ProjectEditT(H.ProjectEditValue.ProjectFieldEdit,
       new H.ProjectFieldEditT(file, selector.map(step => typeof step === 'string'
-        ? new H.ProjectSelectorT(step) : new H.ProjectSelectorT(null, matchValue(step))),
+        ? new H.ProjectSelectorT(step) : new H.ProjectSelectorT(null, structuredValue(step))),
       new H.ProjectValueT(oldValue !== undefined, oldValue === undefined ? null : serialize(oldValue)),
       new H.ProjectValueT(newValue !== undefined, newValue === undefined ? null : serialize(newValue))))
   }
@@ -1957,7 +1941,7 @@ export class ProjectSession extends Observable {
     if (prefix === undefined) return
     void this.operate(H.ProjectOperationBody.ProjectSelection, new H.ProjectSelectionT(prefix.replace(/\/$/, ''), action,
       [...cards].map(k => this.layoutKey(k)).sort(), [...notes].sort(),
-      connections ? serialize(connections) : null, at.x, at.y)).catch(e => this.cardEditFailed(e))
+      (connections ?? []).map(w => structuredValue(w)), at.x, at.y)).catch(e => this.cardEditFailed(e))
   }
 
   deleteSelection(cards: Set<CardKey>, notes: Set<string>, scope: string[]) {

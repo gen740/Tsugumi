@@ -165,6 +165,19 @@ auto Helpers::RunHelper(const std::string& conversation,
       instruction.resource_ids = conversations->Resources(conversation);
       messages.push_back(
           {"user", {instruction}, {}, {}, ProviderAPI::AnthropicMessages});
+      auto stored_task = task;
+      const auto secrets = dependencies.redaction_strings();
+      const auto redact = [&](std::string& text) {
+        text = host::Settings::Redact(std::move(text), secrets);
+      };
+      for (auto field : {&stored_task.name, &stored_task.instruction,
+                         &stored_task.skill_path})
+        redact(*field);
+      for (auto cards :
+           {stored_task.read_cards.get(), stored_task.write_cards.get(),
+            stored_task.run_cards.get()})
+        if (cards)
+          for (auto& card : cards->cards) redact(card);
       auto insert = store.prepare(
           "INSERT INTO helpers "
           "VALUES(?,?,?,?,?,'','running',?,?,'[]')");
@@ -173,9 +186,7 @@ auto Helpers::RunHelper(const std::string& conversation,
           .bind(3, static_cast<int>(index))
           .bind(4, digest)
           .bind(5, dependencies.scrub(SerializeMessages(messages)))
-          .bind_blob(
-              6, flat::encode<Tsugumi::Agent::HelperTask>(ReadHelperTask(
-                     json::Object(dependencies.scrub(HelperTaskText(task))))))
+          .bind_blob(6, flat::encode<Tsugumi::Agent::HelperTask>(stored_task))
           .bind(
               7,
               static_cast<int>(

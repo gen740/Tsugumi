@@ -7,10 +7,9 @@ namespace tsugumi::host {
 namespace R = Tsugumi::RPC;
 namespace S = Tsugumi::HostSave;
 
-auto NewSavePlan(const std::string& revision) -> SavePlan {
+auto NewSavePlan(uint64_t revision) -> SavePlan {
   SavePlan plan;
-  if (!revision.empty() && revision != "null")
-    plan.base_rev = json::UInt(json::String(revision, revision));
+  plan.base_rev = revision;
   return plan;
 }
 
@@ -37,7 +36,10 @@ auto EditSource(SavePlan& plan, const std::string& path, std::string hash,
 }
 
 auto ReadSavePlan(const json::Members& args) -> SavePlan {
-  auto plan = NewSavePlan(json::Get(args, "base_rev"));
+  SavePlan plan;
+  const auto revision = json::Get(args, "base_rev");
+  if (!revision.empty() && revision != "null")
+    plan.base_rev = json::UInt(json::String(revision, revision));
   auto changes = json::Array(json::Get(args, "changes", "[]"));
   std::map<size_t, std::string> descriptions;
   for (size_t i = 0; i < changes.size(); ++i) {
@@ -119,8 +121,8 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
   return plan;
 }
 
-auto SaveMessage(const SavePlan& plan, uint64_t id) -> std::string {
-  flatbuffers::FlatBufferBuilder b;
+namespace {
+auto PackChanges(flatbuffers::FlatBufferBuilder& b, const SavePlan& plan) {
   std::vector<flatbuffers::Offset<R::DocumentChange>> changes;
   const auto add = [&]<class T>(flatbuffers::Offset<T> body) {
     changes.push_back(R::CreateDocumentChange(
@@ -158,15 +160,43 @@ auto SaveMessage(const SavePlan& plan, uint64_t id) -> std::string {
     else
       throw std::logic_error("Missing save change");
   }
+  return b.CreateVector(changes);
+}
+}  // namespace
+
+auto ValidateMessage(const SavePlan& plan,
+                     const R::ProjectValidateRequest& options, uint64_t id)
+    -> std::string {
+  flatbuffers::FlatBufferBuilder b;
+  std::vector<flatbuffers::Offset<Tsugumi::Data::CardPath>> targets;
+  if (options.targets()) {
+    for (const auto* t : *options.targets()) {
+      Tsugumi::Data::CardPathT path;
+      t->UnPackTo(&path);
+      targets.push_back(Tsugumi::Data::CardPath::Pack(b, &path));
+    }
+  }
+  const auto validate = R::CreateProjectValidateRequest(
+      b, options.at_rev(), b.CreateVector(targets), options.mode(),
+      PackChanges(b, plan));
+  const auto request = R::CreateRequest(
+      b, R::RequestPayload::ProjectValidateRequest, validate.Union());
+  R::FinishMessageBuffer(
+      b, R::CreateMessage(b, id, R::Payload::Request, request.Union()));
+  return {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()};
+}
+
+auto SaveMessage(const SavePlan& plan, uint64_t id) -> std::string {
+  flatbuffers::FlatBufferBuilder b;
   std::vector<flatbuffers::Offset<R::SourceTransfer>> transfers;
   for (const auto& t : plan.transfers)
     transfers.push_back(R::SourceTransfer::Pack(b, t.get()));
   const auto save = R::CreateProjectSaveRequest(
       b, plan.base_rev, b.CreateString(plan.op_id), b.CreateString(plan.origin),
-      b.CreateVector(changes),
-      b.CreateVectorOfStrings(plan.approved_permissions),
+      PackChanges(b, plan), b.CreateVectorOfStrings(plan.approved_permissions),
       plan.check_permissions, b.CreateVector(transfers),
-      optional(plan.save_intent), b.CreateVector(plan.operation_data));
+      plan.save_intent.empty() ? 0 : b.CreateString(plan.save_intent),
+      b.CreateVector(plan.operation_data));
   const auto request =
       R::CreateRequest(b, R::RequestPayload::ProjectSaveRequest, save.Union());
   R::FinishMessageBuffer(
@@ -174,77 +204,4 @@ auto SaveMessage(const SavePlan& plan, uint64_t id) -> std::string {
   return {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()};
 }
 
-auto SaveArguments(const SavePlan& plan) -> json::Members {
-  std::vector<std::string> changes;
-  const auto bytes = [](const auto& data) {
-    return json::Encode(json::Members{
-        {"base64",
-         json::Quote(crypto::base64(std::string(data.begin(), data.end())))}});
-  };
-  for (const auto& change : plan.changes) {
-    const auto& value = change->value;
-    json::Members fields;
-    if (auto v = value.AsSetProject())
-      fields["json"] = json::Quote(v->json);
-    else if (auto v = value.AsSetLayout())
-      fields["layout"] = bytes(v->layout);
-    else if (auto v = value.AsPutDefinition()) {
-      fields = {{"id", json::Quote(v->id)},
-                {"card_json", json::Quote(v->card_json)}};
-      if (v->readme) fields["readme"] = json::Quote(v->readme->text);
-      if (v->comments) fields["comments_json"] = json::Quote(v->comments->text);
-      if (v->fill_description)
-        fields["fill_description"] = json::Quote(v->fill_description->text);
-      if (v->keep_readme) fields["keep_readme"] = "true";
-      if (v->keep_comments) fields["keep_comments"] = "true";
-    } else if (auto v = value.AsRemoveDefinition())
-      fields["id"] = json::Quote(v->id);
-    else if (auto v = value.AsSetProjectLock()) {
-      fields["path"] = json::Quote(v->path);
-      if (v->document) fields["json"] = json::Quote(v->document->text);
-      if (!v->base_hash.empty())
-        fields["base_hash"] = json::Quote(v->base_hash);
-    } else if (auto v = value.AsPutSource()) {
-      fields = {{"path", json::Quote(v->path)}, {"bytes", bytes(v->bytes)}};
-      if (!v->base_hash.empty())
-        fields["base_hash"] = json::Quote(v->base_hash);
-    } else if (auto v = value.AsRemoveSource()) {
-      fields = {{"path", json::Quote(v->path)},
-                {"base_hash", json::Quote(v->base_hash)}};
-    } else if (auto v = value.AsPatchSource()) {
-      std::vector<std::string> patches;
-      for (const auto& patch : v->patches) {
-        json::Members p{{"text", json::Quote(patch->text)}};
-        if (patch->offset) p["offset"] = std::to_string(*patch->offset);
-        if (patch->remove) p["remove"] = std::to_string(*patch->remove);
-        patches.push_back(json::Encode(p));
-      }
-      fields = {{"path", json::Quote(v->path)},
-                {"base_hash", json::Quote(v->base_hash)},
-                {"patches", json::Encode(patches)}};
-    } else
-      throw std::logic_error("Missing save change");
-    changes.push_back(json::Encode(json::Members{
-        {"value_type", json::Quote(S::EnumNameSaveValue(value.type))},
-        {"value", json::Encode(fields)}}));
-  }
-  json::Members result{
-      {"base_rev",
-       plan.base_rev ? json::Quote(std::to_string(*plan.base_rev)) : "null"},
-      {"changes", json::Encode(changes)}};
-  result["op_id"] = json::Quote(plan.op_id);
-  result["origin"] = json::Quote(plan.origin);
-  result["check_permissions"] = plan.check_permissions ? "true" : "false";
-  if (!plan.save_intent.empty())
-    result["save_intent"] = json::Quote(plan.save_intent);
-  if (!plan.operation_data.empty())
-    result["operation_data"] = bytes(plan.operation_data);
-  if (!plan.approved_permissions.empty()) {
-    std::vector<std::string> permissions;
-    for (const auto& p : plan.approved_permissions)
-      permissions.push_back(json::Quote(p));
-    result["approved_permissions"] = json::Encode(permissions);
-  }
-  return result;
-}
 }  // namespace tsugumi::host

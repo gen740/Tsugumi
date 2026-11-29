@@ -102,7 +102,9 @@ table CachePushTarget {
 
 table ProviderChanged { profile:string (required); }
 
-table Setting { key:string (required); value_json:string (required, trace_secret); }
+/// One StructuredValue FlatBuffer. Its bytes are redacted together in traces,
+/// including scalar values and the keys of objects.
+table Setting { key:string (required); value:[ubyte] (required, trace_secret); }
 // The profile identifies the presentation surface. hostd routes each key to
 // host-wide or surface storage. Revisions are store-bound strings ordered
 // within that store.
@@ -352,17 +354,17 @@ table HostRecentForgetRequest { paths:[string]; }
 
 // Intent editing, shared by all clients. Object fields and keyed array entities
 // are selected by identity; numeric array offsets are never entity identities.
-enum MatchKind:ubyte { Null, BooleanFalse, BooleanTrue, Number, String, Array, Object }
-/// A document value used as an entity identity. Number text retains exact precision.
-table MatchValue {
-  kind:MatchKind;
+enum ValueKind:ubyte { Null, BooleanFalse, BooleanTrue, Number, String, Array, Object }
+/// A structured document value. Number literals retain their exact precision.
+table StructuredValue {
+  kind:ValueKind;
   key:string; // object member name
   text:string; // string contents or a number literal
-  children:[MatchValue];
+  children:[StructuredValue];
 }
 table ProjectSelector {
   field:string;
-  match:MatchValue; // nonempty object whose members identify an array entity
+  match:StructuredValue; // nonempty object whose members identify an array entity
 }
 table ProjectValue { present:bool; json:string; }
 table ProjectFieldEdit {
@@ -436,7 +438,7 @@ table ProjectDocument { path:string (required); present:bool = true; json:string
 // Raw editors refuse every stale revision, including unrelated changes.
 table ProjectReplaceDocuments { expected_rev:ulong; documents:[ProjectDocument]; }
 enum ProjectSelectionAction:ubyte { Place, Delete, DeleteDefinitions, DisconnectInputs, DisconnectOutputs, RemoveConnections }
-table ProjectSelection { project_path:string; action:ProjectSelectionAction; cards:[string]; notes:[string]; connections_json:string; x:double; y:double; }
+table ProjectSelection { project_path:string; action:ProjectSelectionAction; cards:[string]; notes:[string]; connections:[StructuredValue]; x:double; y:double; }
 table ProjectReload { expected_rev:ulong; approved_permissions:[string]; }
 enum TemplateStore:ubyte { Unspecified, Project, Host }
 table TemplateEntry { store:TemplateStore; name:string (required); }

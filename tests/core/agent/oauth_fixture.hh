@@ -3,6 +3,7 @@
 #include <mutex>
 
 #include "fixture.hh"
+#include "host/structured_value.hh"
 #include "oauth_provider.hh"
 
 namespace tsugumi::test {
@@ -21,8 +22,8 @@ inline auto SettingsPatch(client::Connection& host, const std::string& profile,
   return Call(host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
     std::vector<flatbuffers::Offset<H::Setting>> changes;
     for (const auto& [k, v] : change)
-      changes.push_back(
-          H::CreateSetting(b, b.CreateString(k), b.CreateString(v)));
+      changes.push_back(H::CreateSetting(
+          b, b.CreateString(k), b.CreateVector(host::SettingBytes(v))));
     return H::CreateSettingsUpdateRequest(b, b.CreateString(profile),
                                           b.CreateString(revision),
                                           b.CreateVector(changes))

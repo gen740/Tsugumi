@@ -348,7 +348,7 @@ final class ServiceWireTests: XCTestCase {
   func testSettingsAndAuthenticationRepliesExposeTheirTypedFields() throws {
     let setting = Tsugumi_Host_SettingT()
     setting.key = "agent.model.openai"
-    setting.valueJson = #""from-the-app""#
+    setting.setDocument(.string("from-the-app"))
     let settings = Tsugumi_Host_SettingsT()
     settings.revision = "host:0000000000000000042"
     settings.values = [setting]

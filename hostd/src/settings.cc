@@ -23,12 +23,13 @@
 #include "agent/shared_catalog.hh"
 #include "agent/wire.hh"
 #include "host/credentials.hh"
-#include "tsugumi/util/flat_file.hh"
 #include "host/descriptor.hh"
 #include "host/models.hh"
 #include "host/skills.hh"
+#include "host/structured_value.hh"
 #include "tsugumi/util/c_handle.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
@@ -474,11 +475,7 @@ struct Settings::State {
         "SELECT value FROM setting_values WHERE scope='' AND key=?");
     query.bind(1, kCachePushTarget);
     if (query.step()) {
-      const auto config = j::Object(query.text(0));
-      target.kind =
-          static_cast<H::CachePushKind>(j::UInt(j::Get(config, "kind")));
-      target.endpoint = j::Text(config, "endpoint");
-      target.cache_name = j::Text(config, "cacheName");
+      target = flat::decode<H::CachePushTarget>(query.blob(0)).value();
     }
     target.has_credentials = !secrets->Get(kCachePushSecret).empty();
     return target;
@@ -512,11 +509,7 @@ struct Settings::State {
     }
     db.prepare("INSERT OR REPLACE INTO setting_values VALUES('',?,?)")
         .bind(1, kCachePushTarget)
-        .bind(2, j::Encode(j::Members{
-                     {"kind",
-                      std::to_string(static_cast<unsigned>(target.kind))},
-                     {"endpoint", j::Quote(target.endpoint)},
-                     {"cacheName", j::Quote(target.cache_name)}}))
+        .bind_blob(2, flat::encode<H::CachePushTarget>(target))
         .run();
     transaction.commit();
     target.has_credentials =
@@ -532,7 +525,8 @@ struct Settings::State {
     const auto defaults = Defaults();
     while (query.step())
       if (IsSetting(defaults, query.text(0)))
-        values[query.text(0)] = query.text(1);
+        values[query.text(0)] = StructuredText(
+            flat::decode<H::StructuredValue>(query.blob(1)).value());
     return values;
   }
   auto Get(const std::string& surface) -> H::SettingsT {
@@ -546,7 +540,7 @@ struct Settings::State {
     for (const auto& [k, v] : values) {
       auto item = std::make_unique<H::SettingT>();
       item->key = k;
-      item->value_json = v;
+      item->value = SettingBytes(v);
       out.values.push_back(std::move(item));
     }
     return out;
@@ -1027,7 +1021,8 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         if (p.changes())
           for (const auto* item : *p.changes()) {
             const auto key = item->key()->str();
-            auto value = item->value_json()->str();
+            auto value =
+                SettingText({item->value()->data(), item->value()->size()});
             if (value.size() > 65536 || key == "agent.oauthHostID" ||
                 !(key.starts_with("agent.") || key.starts_with("vm.") ||
                   key == "app.language"))
@@ -1107,7 +1102,8 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                 "INSERT OR REPLACE INTO setting_values VALUES(?,?,?)");
             write.bind(1, key == "agent.skillFolders" ? surface : "")
                 .bind(2, key)
-                .bind(3, value)
+                .bind_blob(3, flat::encode<H::StructuredValue>(
+                                  *ParseStructuredValue(value)))
                 .run();
             values[key] = value;
           }

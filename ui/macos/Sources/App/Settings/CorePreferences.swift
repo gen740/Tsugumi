@@ -104,7 +104,7 @@ final class CorePreferences {
                             account: Tsugumi_Host_ExpectedAccountT? = nil) async throws {
     let change = Tsugumi_Host_SettingT()
     change.key = key
-    change.valueJson = json
+    change.setDocument(try JSONValue.parse(json))
     let update = Tsugumi_Host_SettingsUpdateRequestT()
     update.profile = "desktop"
     update.revision = revision

@@ -9,8 +9,8 @@
 #include "host/demo_references.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"
-#include "host/project_operations.hh"
 #include "host/projects.hh"
+#include "operation_fixture.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/util/crypto.hh"
 
@@ -389,12 +389,12 @@ TEST_F(AgentExcludeTest,
                                  {"value", j::Encode(value)}}),
             {}};
   };
-  EXPECT_NO_THROW(ProjectOperations().Execute(operation, context, call));
+  EXPECT_NO_THROW(ExecuteTestOperation(operation, context, call));
   EXPECT_TRUE(saved.contains("externals/copied/definitions/leaf/src/main.py"));
   EXPECT_TRUE(saved.contains(crypto::base64("COMPLETE_SOURCE")));
   EXPECT_TRUE(saved.contains("copied"));
   operation.body.AsProjectCopy()->items[0]->from = "";
-  EXPECT_THROW(ProjectOperations().Execute(operation, context, call), Failure);
+  EXPECT_THROW(ExecuteTestOperation(operation, context, call), Failure);
 }
 TEST_F(AgentExcludeTest, PatchSourceOnRootDocumentsChecksExcludedRules) {
   const std::string project =

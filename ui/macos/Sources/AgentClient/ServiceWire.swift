@@ -64,7 +64,12 @@ enum ServiceWire {
         let v = Tsugumi_Host_SettingsUpdateRequestT()
         v.profile = fields["profile"] as? String ?? "desktop"
         v.revision = fields["revision"] as? String ?? ""
-        v.changes = (fields["changes"] as? [[String: String]] ?? []).map { item in let s = Tsugumi_Host_SettingT(); s.key = item["key"] ?? ""; s.valueJson = item["value_json"] ?? "null"; return s }
+        v.changes = try (fields["changes"] as? [[String: String]] ?? []).map { item in
+          let setting = Tsugumi_Host_SettingT()
+          setting.key = item["key"] ?? ""
+          setting.setDocument(try JSONValue.parse(item["value_json"] ?? "null"))
+          return setting
+        }
         // The object API starts with an empty account guard; only onboarding sends one.
         v.chatgptAccount = nil
         return (Tsugumi_Host_RequestPayload.settingsupdaterequest.rawValue, v)
@@ -596,7 +601,7 @@ enum ServiceWire {
     case let v as Tsugumi_Host_SettingT:
       var out: [String: Any] = [:]
       out["key"] = v.key
-      out["value_json"] = v.valueJson
+      out["value_json"] = try v.document().serialized(pretty: false)
       return out
     case let v as Tsugumi_Host_SettingsT:
       var out: [String: Any] = [:]

@@ -1,3 +1,4 @@
+#include "../host/operation_fixture.hh"
 // These policies moved from the project's comment/Draft RPC suites to hostd.
 #include "agent/save_policy.hh"
 
@@ -25,14 +26,16 @@ class AgentSavePolicy : public ::testing::Test {
       {"definitions/plan/_comments.json",
        R"({"comments":[{"id":"c1","text":"Use a log scale","author":"user"},{"id":"c2","text":"Name the axis","author":"user"}]})"}};
   auto Base() -> SaveBase {
-    std::vector<std::string> sources;
-    for (const auto& [path, text] : files)
-      if (path.starts_with("externals/"))
-        sources.push_back(json::Encode(
-            json::Members{{"path", json::Quote(path)},
-                          {"hash", json::Quote(crypto::sha256_hex(text))}}));
-    return {{{"rev", json::Quote("7")}, {"sources", json::Encode(sources)}},
-            files};
+    SaveBase base;
+    base.revision = 7;
+    base.files = files;
+    for (const auto& [path, text] : files) {
+      if (!path.starts_with("externals/")) continue;
+      auto& source = base.sources[path];
+      source.path = path;
+      source.hash = crypto::sha256_hex(text);
+    }
+    return base;
   }
   auto Put(const std::string& meta,
            const std::string& body = ::tsugumi::test::FixtureCodeCard(),

@@ -182,7 +182,8 @@ auto Tools::FileOperation(const std::string& conversation,
   const auto inspected = host::CaptureSaveBase(InspectProject(project, stop));
   const auto policy = ExclusionsFor(project, inspected);
   policy.Check("tsugumi.json");
-  const auto snapshot = json::Object(policy.Filter(json::Encode(inspected.snapshot)));
+  const auto snapshot =
+      json::Object(policy.Filter(json::Encode(inspected.tool_view)));
   const auto revision = json::Get(snapshot, "rev");
   if (args.contains("base_rev") &&
       json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))) !=
@@ -232,20 +233,18 @@ auto Tools::FileOperation(const std::string& conversation,
     host::OperationContext context;
     context.origin = "agent";
     context.authorize_file = [&](const auto& path, const auto& base) {
-      host::AgentExclude(root, json::Text(base.snapshot, "project_json"))
-          .Check(path);
+      host::AgentExclude(root, base.files.at("tsugumi.json")).Check(path);
     };
     context.authorize = [&](auto& plan, const auto& base) {
-      host::AgentExclude(root, json::Text(base.snapshot, "project_json"))
+      host::AgentExclude(root, base.files.at("tsugumi.json"))
           .CheckSave(plan, base);
       if (args.contains("approved_permissions"))
         for (const auto& p : json::Array(args.at("approved_permissions")))
           plan.approved_permissions.push_back(json::String(p));
       if (boundary && boundary->scoped())
         boundary->CheckCurrentSave(
-            plan,
-            HelperReader(conversation, stop, json::Get(base.snapshot, "rev"),
-                         &base));
+            plan, HelperReader(conversation, stop,
+                               std::to_string(base.revision), &base));
     };
     return OperateProject(request, context, stop).json;
   }

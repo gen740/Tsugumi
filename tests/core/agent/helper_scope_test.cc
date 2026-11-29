@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../host/operation_fixture.hh"
+
 namespace tsugumi::agent {
 namespace {
 auto Scope(const json::Members& args, bool direct = false,

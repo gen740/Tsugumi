@@ -5,7 +5,7 @@
 
 namespace tsugumi::host {
 using SavePlan = Tsugumi::HostSave::SavePlanT;
-auto NewSavePlan(const std::string& revision) -> SavePlan;
+auto NewSavePlan(uint64_t revision) -> SavePlan;
 auto AuthoredText(std::string text)
     -> std::unique_ptr<Tsugumi::HostSave::AuthoredTextT>;
 template <class T>
@@ -18,5 +18,7 @@ auto EditSource(SavePlan& plan, const std::string& path, std::string hash,
                 const std::optional<std::string>& content) -> void;
 auto ReadSavePlan(const json::Members& arguments) -> SavePlan;
 auto SaveMessage(const SavePlan& plan, uint64_t id) -> std::string;
-auto SaveArguments(const SavePlan& plan) -> json::Members;
+auto ValidateMessage(const SavePlan& plan,
+                     const Tsugumi::RPC::ProjectValidateRequest& options,
+                     uint64_t id) -> std::string;
 }  // namespace tsugumi::host

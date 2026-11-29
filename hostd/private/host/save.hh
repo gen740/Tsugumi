@@ -29,8 +29,11 @@ auto FilterProjectGraph(::tsugumi::json::Members project,
 auto CardStem(const std::string& name) -> std::string;
 // Only definition documents and source hashes; never execution records.
 struct SaveBase {
-  ::tsugumi::json::Members snapshot;
-  ::tsugumi::json::Members files;  // path -> JSON document value
+  uint64_t revision{};
+  std::map<std::string, Tsugumi::RPC::SourceInfoT> sources;
+  std::map<std::string, std::string> files;
+  // Project inspection as exposed to model tools, including resolution.
+  ::tsugumi::json::Members tool_view;
 };
 using SaveRead = std::function<::tsugumi::json::Members(
     const std::string&, const ::tsugumi::json::Members&)>;

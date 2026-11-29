@@ -188,7 +188,13 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
   settings.revision = "host:0";
   auto change = std::make_unique<H::SettingT>();
   change->key = "credential";
-  change->value_json = "\"opaque-secret\"";
+  H::StructuredValueT secret;
+  secret.kind = H::ValueKind::String;
+  secret.text = "opaque-secret";
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(H::StructuredValue::Pack(builder, &secret));
+  change->value.assign(builder.GetBufferPointer(),
+                       builder.GetBufferPointer() + builder.GetSize());
   settings.changes.push_back(std::move(change));
   ObserveFrame(Request(settings));
 

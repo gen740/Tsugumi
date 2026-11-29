@@ -1,5 +1,7 @@
 #include <atomic>
 #include <future>
+
+#include "host/structured_value.hh"
 // Scenarios exercise only the public Agent RPC through the shipped client.
 #include <regex>
 #include <set>
@@ -177,9 +179,9 @@ TEST_F(AgentFixture,
   ASSERT_TRUE(
       Call(*host, H::RequestPayload::SettingsUpdateRequest,
            [&](Builder& b) {
-             const auto item =
-                 H::CreateSetting(b, b.CreateString("agent.model.chatgpt"),
-                                  b.CreateString(Quote("gpt-6.1-terra")));
+             const auto item = H::CreateSetting(
+                 b, b.CreateString("agent.model.chatgpt"),
+                 b.CreateVector(host::SettingBytes(Quote("gpt-6.1-terra"))));
              return H::CreateSettingsUpdateRequest(
                         b, b.CreateString("desktop"),
                         b.CreateString(selected.HostValue()

@@ -1,5 +1,6 @@
 #include <algorithm>
 
+#include "host/structured_value.hh"
 #include "oauth_fixture.hh"
 #include "tsugumi/util/sqlite.hh"
 
@@ -11,7 +12,9 @@ auto Bytes(const Reply& reply) -> std::string {
 TEST_F(AgentFixture, HelperSettingsAreValidatedSharedAndPersisted) {
   const auto value = [](const Reply& reply, const std::string& key) {
     for (const auto* entry : *reply.HostValue()->value_as_Settings()->values())
-      if (entry->key()->str() == key) return entry->value_json()->str();
+      if (entry->key()->str() == key)
+        return host::SettingText(
+            {entry->value()->data(), entry->value()->size()});
     return std::string{};
   };
   EXPECT_EQ(value(SettingsGet(*host), "agent.allowUnscopedHelpers"), "false");
@@ -38,8 +41,13 @@ TEST_F(AgentFixture, RetiredPermissionSettingCannotBeReadOrWritten) {
   constexpr auto key = "agent.permissions.allowed";
   {
     sql::Db db((directory.path / "state/host.sqlite").string());
-    db.exec(R"(INSERT INTO setting_values VALUES
-               ('', 'agent.permissions.allowed', '["network"]'))");
+    const auto bytes = host::SettingBytes(R"(["network"])");
+    db.prepare(
+          "INSERT INTO setting_values VALUES('', 'agent.permissions.allowed', "
+          "?)")
+        .bind_blob(1,
+                   {reinterpret_cast<const char*>(bytes.data()), bytes.size()})
+        .run();
   }
   const auto expect_absent = [&] {
     const auto reply = SettingsGet(*host);
@@ -63,8 +71,8 @@ TEST_F(AgentFixture,
   auto update = [&](client::Connection& c, const std::string& key,
                     const std::string& value) {
     return Call(c, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
-      const auto entry =
-          H::CreateSetting(b, b.CreateString(key), b.CreateString(value));
+      const auto entry = H::CreateSetting(
+          b, b.CreateString(key), b.CreateVector(host::SettingBytes(value)));
       return H::CreateSettingsUpdateRequest(
                  b,
                  b.CreateString(key == "agent.model" ? "desktop" : "web:test"),
@@ -105,7 +113,9 @@ TEST_F(AgentFixture, MixedSettingsPatchSharesHostValuesAndIsolatesSkillFolders) 
   const auto web = SettingsGet(*host, "web:test");
   const auto value = [](const Reply& reply, const std::string& key) {
     for (const auto* entry : *reply.HostValue()->value_as_Settings()->values())
-      if (entry->key()->str() == key) return entry->value_json()->str();
+      if (entry->key()->str() == key)
+        return host::SettingText(
+            {entry->value()->data(), entry->value()->size()});
     return std::string{};
   };
   const auto updated =
@@ -367,9 +377,9 @@ TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
                 [&](Builder& b) {
                   const auto guard = H::CreateExpectedAccount(
                       b, b.CreateString(profile), b.CreateString(account));
-                  const auto change =
-                      H::CreateSetting(b, b.CreateString("agent.provider"),
-                                       b.CreateString(Quote("chatgpt")));
+                  const auto change = H::CreateSetting(
+                      b, b.CreateString("agent.provider"),
+                      b.CreateVector(host::SettingBytes(Quote("chatgpt"))));
                   return H::CreateSettingsUpdateRequest(
                              b, b.CreateString("desktop"),
                              b.CreateString(revision),

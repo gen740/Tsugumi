@@ -124,8 +124,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
   if (const auto* edits = body.AsProjectEdits())
     return PrepareProjectEdits(*edits, base, read, authorize);
   if (const auto* replacement = body.AsProjectReplaceDocuments()) {
-    if (replacement->expected_rev !=
-        json::UInt(json::Get(base.snapshot, "rev")))
+    if (replacement->expected_rev != base.revision)
       throw Failure("revision_conflict",
                     "Raw document revision changed; reload before applying");
     H::ProjectEditsT edits;
@@ -155,8 +154,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
         continue;
       edits.edits.push_back(std::move(entry));
     }
-    if (edits.edits.empty())
-      return NewSavePlan(json::Get(base.snapshot, "rev"));
+    if (edits.edits.empty()) return NewSavePlan(base.revision);
     return PrepareProjectEdits(edits, base, read, authorize);
   }
   EditFiles staged, originals;
@@ -215,9 +213,8 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
   else if (const auto* update = body.AsProjectUpdateNixPathLock())
     prefix = Prefix(update->project_path);
   else if (const auto* parameter = body.AsProjectRewriteParamLiteral()) {
-    const auto at_rev = json::Get(base.snapshot, "rev");
-    const auto rev = json::UInt(json::String(at_rev, at_rev));
-    if (!parameter->expected_rev || *parameter->expected_rev != rev)
+    const auto at_rev = std::to_string(base.revision);
+    if (!parameter->expected_rev || *parameter->expected_rev != base.revision)
       throw Failure("revision_conflict", "Card settings revision changed");
     if (!parameter->card || parameter->card->segments.empty())
       throw Failure("invalid_request", "Choose a Card");
@@ -237,17 +234,12 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     const auto file = json::Text(rewritten, "path");
     if (authorize) authorize(file);
     const auto hash = json::Text(rewritten, "base_hash");
-    const auto same_source = [&](const std::string& raw) {
-      const auto source = json::Object(raw);
-      return json::Text(source, "path") == file &&
-             json::Text(source, "hash") == hash;
-    };
-    if (hash.empty() || !std::ranges::any_of(
-                            json::Array(json::Get(base.snapshot, "sources", "[]")),
-                            same_source))
+    const auto found = base.sources.find(file);
+    if (hash.empty() || found == base.sources.end() ||
+        found->second.hash != hash)
       throw Failure("source_changed", file + " changed during the edit");
     const auto replacement = json::Text(rewritten, "text");
-    auto plan = NewSavePlan(at_rev);
+    auto plan = NewSavePlan(base.revision);
     if (crypto::sha256_hex(replacement) != hash)
       EditSource(plan, file, hash, replacement);
     return plan;
@@ -462,10 +454,9 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
         }
         auto wires = json::Array(json::Get(graph, "connections", "[]"),
                                  prefix + "tsugumi.json.canvas.connections");
-        const auto selected_wires = json::Array(
-            selection->connections_json.empty() ? "[]"
-                                                : selection->connections_json,
-            "connections_json");
+        std::vector<std::string> selected_wires;
+        for (const auto& wire : selection->connections)
+          selected_wires.push_back(StructuredText(*wire));
         for (const auto& raw : selected_wires) {
           const auto wire = json::Object(raw);
           for (const auto* side : {"from", "to"}) {
@@ -604,12 +595,9 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
       if (authorize) authorize(source);
       size_t count = 0;
       uint64_t size = 0;
-      for (const auto& raw :
-           json::Array(json::Get(base.snapshot, "sources", "[]"))) {
-        const auto entry = json::Object(raw);
-        if (!json::Text(entry, "path").starts_with(source)) continue;
-        const auto bytes = json::Get(entry, "size_bytes");
-        const auto length = json::UInt(json::String(bytes, bytes));
+      for (const auto& [path, info] : base.sources) {
+        if (!path.starts_with(source)) continue;
+        const auto length = info.size_bytes.value_or(0);
         if (length > kTemplateBytes - size || ++count > kTemplateEntries)
           throw Failure("resource_limit", "Template exceeds the copy limit");
         size += length;
@@ -985,12 +973,9 @@ auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
       [&](const std::string& path) -> std::optional<LayoutFile> {
         const auto file = base.files.find(path);
         if (file == base.files.end()) return std::nullopt;
-        for (const auto& raw :
-             json::Array(json::Get(base.snapshot, "sources", "[]"))) {
-          const auto source = json::Object(raw);
-          if (json::Text(source, "path") == path)
-            return LayoutFile{file->second, json::Text(source, "hash")};
-        }
+        if (const auto found = base.sources.find(path);
+            found != base.sources.end())
+          return LayoutFile{file->second, found->second.hash};
         return LayoutFile{file->second, std::nullopt};
       },
       patches);
@@ -1022,7 +1007,7 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
       Value(call("operation_get", {{"op_id", json::Quote(operation.op_id)},
                                    {"save_intent", json::Quote(intent)}}));
   if (json::Text(status, "state") == "completed") {
-    auto replay = NewSavePlan("0");
+    auto replay = NewSavePlan(0);
     replay.op_id = operation.op_id;
     replay.save_intent = intent;
     replay.origin = context.origin;
@@ -1032,13 +1017,9 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
     const auto snapshot = Value(call("project_inspect", {}));
     const auto base = CaptureSaveBase(snapshot);
     auto read = [&](const std::string& path) -> std::optional<std::string> {
-      std::string hash;
-      for (const auto& raw :
-           json::Array(json::Get(snapshot, "sources", "[]"))) {
-        const auto source = json::Object(raw);
-        if (json::Text(source, "path") == path)
-          hash = json::Text(source, "hash");
-      }
+      const auto info = base.sources.find(path);
+      if (info == base.sources.end()) return std::nullopt;
+      const auto& hash = info->second.hash;
       if (hash.empty()) return std::nullopt;
       std::string bytes;
       uint64_t offset = 0;

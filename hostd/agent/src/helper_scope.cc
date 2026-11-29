@@ -129,24 +129,6 @@ auto ReadHelperTask(const json::Members& args) -> Task {
   return task;
 }
 
-auto HelperTaskText(const Task& task) -> std::string {
-  json::Members fields{{"name", json::Quote(task.name)},
-                       {"instruction", json::Quote(task.instruction)}};
-  if (!task.skill_path.empty())
-    fields["skill_path"] = json::Quote(task.skill_path);
-  if (task.depth) fields["depth"] = std::to_string(*task.depth);
-  if (task.count) fields["count"] = std::to_string(*task.count);
-  const auto add = [&](const char* key, const std::unique_ptr<Cards>& cards) {
-    if (cards)
-      fields[key] =
-          json::Encode(cards->cards | std::views::transform(json::Quote));
-  };
-  add("read_cards", task.read_cards);
-  add("write_cards", task.write_cards);
-  add("run_cards", task.run_cards);
-  return json::Encode(fields);
-}
-
 HelperScope::HelperScope(const Task& task, bool direct,
                          std::string scratch_identity)
     : depth_(task.depth.value_or(0)),

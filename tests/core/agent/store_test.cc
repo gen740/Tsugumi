@@ -159,6 +159,7 @@ TEST_F(ConversationStoreTest,
   helpers = std::make_unique<agent::Helpers>(
       gate, *store, providers, settings, tools, turns,
       agent::Helpers::Dependencies{[](std::string text) { return text; },
+                                   [] { return std::vector<std::string>{}; },
                                    [](const auto&, const auto&) {}});
   const auto parent = ::tsugumi::json::Object(
       R"({"read_cards":[],"write_cards":[],"run_cards":[],"depth":1,"count":1})");
@@ -198,6 +199,7 @@ TEST_F(ConversationStoreTest,
   helpers = std::make_unique<agent::Helpers>(
       gate, *store, providers, settings, tools, turns,
       agent::Helpers::Dependencies{[](std::string text) { return text; },
+                                   [] { return std::vector<std::string>{}; },
                                    [](const auto&, const auto&) {}});
   messages = agent::ParseMessages(store->GetConversation("nested").messages);
   model.Queue(AnthropicTool("over-budget", "delegate", task));

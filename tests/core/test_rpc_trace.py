@@ -22,6 +22,8 @@ from Tsugumi.Host.EnvironmentAction import EnvironmentAction
 from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
 from Tsugumi.Host.EventPayload import EventPayload
 from Tsugumi.Host.Setting import SettingT
+from Tsugumi.Host.StructuredValue import StructuredValueT
+from Tsugumi.Host.ValueKind import ValueKind
 from Tsugumi.RPC.Message import MessageT
 from Tsugumi.RPC.Payload import Payload
 from Tsugumi.RPC.RequestPayload import RequestPayload
@@ -235,7 +237,12 @@ def test_trace_connection_does_not_duplicate_host_events(tmp_path):
         viewer.call("HostTraceRequest", source="")
         setting = SettingT()
         setting.key = "app.language"
-        setting.valueJson = '"en"'
+        value = StructuredValueT()
+        value.kind = ValueKind.String
+        value.text = "en"
+        builder = flatbuffers.Builder(64)
+        builder.Finish(value.Pack(builder))
+        setting.value = builder.Output()
         revision = host.call("SettingsGetRequest", profile="trace-test").revision
         host.call("SettingsUpdateRequest", profile="trace-test", revision=revision,
                   changes=[setting])

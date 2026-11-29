@@ -111,7 +111,8 @@ class ProjectFixture {
                {"eof", "true"}};
     } else {
       if (method != "project_save") throw std::runtime_error(method);
-      if (json::UInt(args.at("base_rev")) != saves)
+      if (json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))) !=
+          saves)
         throw std::runtime_error("stale fixture revision");
       for (const auto& raw : json::Array(args.at("changes"))) {
         const auto change = json::Object(raw),

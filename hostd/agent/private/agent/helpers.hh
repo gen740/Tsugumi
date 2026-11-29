@@ -28,6 +28,7 @@ struct Turns;
 struct Helpers {
   struct Dependencies {
     std::function<std::string(std::string)> scrub;
+    std::function<std::vector<std::string>()> redaction_strings;
     std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
   };
   Helpers(host::StateGate& gate, ConversationStore& conversations,

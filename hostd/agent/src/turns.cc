@@ -166,9 +166,9 @@ auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
 auto Turns::RunWake(const std::string& id) -> bool {
   std::lock_guard lock(mutex);
   auto q = db.prepare(
-      "SELECT value FROM setting_values WHERE scope=? AND key='runWake'");
+      "SELECT 1 FROM setting_values WHERE scope=? AND key='runWake'");
   q.bind(1, "conversation:" + id);
-  return !q.step() || q.text(0) != "false";
+  return !q.step();
 }
 
 auto Turns::SetRunWake(const std::string& id, bool on) -> void {
@@ -179,8 +179,11 @@ auto Turns::SetRunWake(const std::string& id, bool on) -> void {
         .run();
     return;
   }
-  db.prepare("INSERT OR REPLACE INTO setting_values VALUES(?,'runWake','false')")
+  Tsugumi::Host::StructuredValueT flag;
+  flag.kind = Tsugumi::Host::ValueKind::BooleanFalse;
+  db.prepare("INSERT OR REPLACE INTO setting_values VALUES(?,'runWake',?)")
       .bind(1, "conversation:" + id)
+      .bind_blob(2, flat::encode<Tsugumi::Host::StructuredValue>(flag))
       .run();
 }
 

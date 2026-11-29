@@ -114,9 +114,8 @@ auto Tools::Specs(bool guide) -> std::vector<ToolSpec> {
 }
 
 // Read the exact revision being saved; never clean up a newer client's layout.
-auto Tools::PrepareLayoutSave(const std::string& project,
-                              const std::string& args, std::stop_token stop)
-    -> std::string {
+auto Tools::ValidationFrame(const std::string& project, const std::string& args,
+                            std::stop_token stop) -> std::string {
   std::optional<host::SaveBase> base;
   const auto fields = json::Object(args);
   const auto expected =
@@ -142,11 +141,16 @@ auto Tools::PrepareLayoutSave(const std::string& project,
   try {
     auto plan = host::ReadSavePlan({{"changes", fields.at("changes")}});
     host::PrepareLayoutSave(plan, read);
-    auto request = fields;
-    request["changes"] = host::SaveArguments(plan).at("changes");
-    return json::Encode(request);
+    auto options = fields;
+    options.erase("changes");
+    const auto message =
+        EncodeProjectRequest("project_validate", json::Encode(options), 1);
+    const auto* request = R::GetMessage(message.data())
+                              ->payload_as_Request()
+                              ->value_as_ProjectValidateRequest();
+    return host::ValidateMessage(plan, *request, 1);
   } catch (const StaleRevision&) {
-    return args;
+    return EncodeProjectRequest("project_validate", args, 1);
   }  // Let the core issue its normal CAS receipt.
 }
 
@@ -262,8 +266,7 @@ auto Tools::SaveProject(const std::string& project, host::SavePlan plan,
     // A whole-document save keeps its original revision and input. Never merge
     // or issue another operation id when another writer has moved the document.
     const auto latest = host::CaptureSaveBase(InspectProject(project, stop));
-    if (!plan.base_rev ||
-        std::to_string(*plan.base_rev) != json::Text(latest.snapshot, "rev"))
+    if (!plan.base_rev || *plan.base_rev != latest.revision)
       return LayoutToolFailure("revision_conflict",
                                "The project changed; read the project again "
                                "and re-apply your input.");
@@ -506,8 +509,7 @@ auto CheckEvaluationSources(const host::AgentExclude& policy,
       prefix += "externals/" + json::String(segments[i]) + '/';
     }
   }
-  for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]"))) {
-    const auto path = json::Text(json::Object(raw), "path");
+  for (const auto& [path, _] : base.sources) {
     if (std::ranges::any_of(definitions, [&](const std::string& def) {
           return path.starts_with(def) && path != def + "_card.json" &&
                  path != def + "README.md" && path != def + "_comments.json";
@@ -527,7 +529,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     owned = host::CaptureSaveBase(snapshot);
   }
   const auto& base = confirmed ? *confirmed : *owned;
-  const auto& inspected = confirmed ? base.snapshot : snapshot;
+  const auto& inspected = confirmed ? base.tool_view : snapshot;
   const auto policy = ExclusionsFor(project, base);
   auto args = json::Object(arguments);
   if (name == "log_range") args.erase("live");
@@ -931,17 +933,19 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
       throw Failure("unavailable",
                     "Could not subscribe to project run changes");
   }
-  if (name == "project_validate" &&
-      json::Object(arguments).contains("changes")) {
+  // A nonzero ID reserves the scalar the connection replaces on submission.
+  std::string frame;
+  if (save)
+    frame = host::SaveMessage(*save, 1);
+  else if (name == "project_validate" &&
+           json::Object(arguments).contains("changes")) {
     try {
-      prepared = PrepareLayoutSave(project, arguments, stop);
+      frame = ValidationFrame(project, arguments, stop);
     } catch (const host::LayoutFailure& error) {
       return LayoutToolFailure("invalid_document", error.what());
     }
-  }
-  // Validate before submission. A nonzero ID reserves the scalar in the frame.
-  auto frame = save ? host::SaveMessage(*save, 1)
-                    : EncodeProjectRequest(name, prepared, 1);
+  } else
+    frame = EncodeProjectRequest(name, prepared, 1);
   std::promise<client::Result> response;
   auto future = response.get_future();
   const auto submitted = connection.Call(
@@ -1086,7 +1090,7 @@ auto Tools::HelperReader(
     if (!inspected && !context->inspected)
       context->inspected = host::CaptureSaveBase(InspectProject(project, stop));
     const auto& base = inspected ? *inspected : *context->inspected;
-    const auto at_rev = json::Get(base.snapshot, "rev");
+    const auto at_rev = std::to_string(base.revision);
     if (!revision.empty() && json::UInt(json::String(revision, revision)) !=
                                  json::UInt(json::String(at_rev, at_rev)))
       throw Failure("revision_conflict",

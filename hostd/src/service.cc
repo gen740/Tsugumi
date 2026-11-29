@@ -195,6 +195,7 @@ struct Service::State {
         state_gate, *conversations, *providers, *host_settings, *tools, *turns,
         Helpers::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
+            .redaction_strings = [this] { return RedactionStrings(); },
             .event = [this](const auto& id,
                             A::EventT event) { Event(id, std::move(event)); },
         });

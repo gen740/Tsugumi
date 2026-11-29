@@ -14,6 +14,7 @@
 #include "host/settings.hh"
 #include "host/skills.hh"
 #include "host/store.hh"
+#include "host/structured_value.hh"
 #include "oauth_provider.hh"
 #include "tsugumi/util/json_object.hh"
 
@@ -266,7 +267,8 @@ TEST(HostSettingsStore, AgentAnimationIsValidatedAndSurvivesReopening) {
                                  ->value_as_Settings()
                                  ->values())
       if (item->key()->str() == "agent.animateWork")
-        return item->value_json()->str();
+        return host::SettingText(
+            {item->value()->data(), item->value()->size()});
     return std::string{};
   };
   auto update = [&](const std::string& raw) {
@@ -280,7 +282,7 @@ TEST(HostSettingsStore, AgentAnimationIsValidatedAndSurvivesReopening) {
                          ->str();
     auto item = std::make_unique<H::SettingT>();
     item->key = "agent.animateWork";
-    item->value_json = raw;
+    item->value = host::SettingBytes(raw);
     value.changes.push_back(std::move(item));
     H::RequestT request;
     request.value.Set(std::move(value));
@@ -374,7 +376,7 @@ TEST(HostSettingsStore, VMSizeFollowsTheDefaultsUntilSetWithinLimits) {
                          ->str();
     auto item = std::make_unique<H::SettingT>();
     item->key = key;
-    item->value_json = raw;
+    item->value = host::SettingBytes(raw);
     value.changes.push_back(std::move(item));
     H::RequestT request;
     request.value.Set(std::move(value));
@@ -449,7 +451,7 @@ class HostPolicyTest : public ::testing::Test {
     request.revision = revision;
     auto change = std::make_unique<H::SettingT>();
     change->key = key;
-    change->value_json = Quote(value);
+    change->value = host::SettingBytes(Quote(value));
     request.changes.push_back(std::move(change));
     const auto reply = Call(std::move(request));
     ASSERT_NE(reply->value.AsSettings(), nullptr);
@@ -1156,7 +1158,7 @@ TEST(HostSettingsStore,
     value.revision = revision;
     auto item = std::make_unique<H::SettingT>();
     item->key = "agent.trustedFolders";
-    item->value_json = raw;
+    item->value = host::SettingBytes(raw);
     value.changes.push_back(std::move(item));
     request.value.Set(std::move(value));
     flatbuffers::FlatBufferBuilder builder;

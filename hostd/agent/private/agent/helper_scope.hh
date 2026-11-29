@@ -12,7 +12,6 @@
 namespace tsugumi::agent {
 
 auto ReadHelperTask(const json::Members& args) -> Tsugumi::Agent::HelperTaskT;
-auto HelperTaskText(const Tsugumi::Agent::HelperTaskT& task) -> std::string;
 // An exact set of permanent Card paths. A container never grants its children.
 // Cards wired upstream of any assigned Card are readable too (never writable
 // or runnable), so a helper can follow what goes into its Cards.

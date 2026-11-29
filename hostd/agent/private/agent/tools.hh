@@ -84,8 +84,8 @@ struct Tools {
                        std::stop_token stop,
                        const host::TemplatePathCheck& check = {}) -> void;
   auto Specs(bool guide = false) -> std::vector<ToolSpec>;
-  auto PrepareLayoutSave(const std::string& project, const std::string& args,
-                         std::stop_token stop) -> std::string;
+  auto ValidationFrame(const std::string& project, const std::string& args,
+                       std::stop_token stop) -> std::string;
   auto InspectProject(const std::string& project, std::stop_token stop)
       -> json::Members;
   auto OutsideProjectFiles(const std::string& project, const std::string& path,

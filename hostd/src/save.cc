@@ -94,9 +94,11 @@ auto SourcePatches::Project(std::string_view source,
 
 auto CaptureSaveBase(const json::Members& snapshot) -> SaveBase {
   SaveBase base;
+  const auto revision = json::Get(snapshot, "rev");
+  base.revision = json::UInt(json::String(revision, revision));
   for (const auto* key : {"rev", "project_json", "layout", "definitions",
                           "sources", "resolution"})
-    if (snapshot.contains(key)) base.snapshot[key] = snapshot.at(key);
+    if (snapshot.contains(key)) base.tool_view[key] = snapshot.at(key);
   base.files["tsugumi.json"] = json::Text(snapshot, "project_json", "{}");
   for (const auto& raw :
        json::Array(json::Get(snapshot, "definitions", "[]"))) {
@@ -118,6 +120,12 @@ auto CaptureSaveBase(const json::Members& snapshot) -> SaveBase {
   for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]"))) {
     const auto source = json::Object(raw);
     const auto path = json::Text(source, "path");
+    auto& info = base.sources[path];
+    info.path = path;
+    info.hash = json::Text(source, "hash");
+    const auto length = json::Get(source, "size_bytes");
+    if (!length.empty())
+      info.size_bytes = json::UInt(json::String(length, length));
     if (!source.contains("document")) continue;
     const auto bytes = DecodeSourceBytes(source.at("document"));
     const auto notes_at = path.rfind("notes/");

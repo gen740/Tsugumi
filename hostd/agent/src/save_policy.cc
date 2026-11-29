@@ -44,14 +44,8 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
                       const host::SaveRead& read,
                       const comments::ReserveComment& reserve,
                       const host::SourcePatches& patches) -> AgentSave {
-  const auto rev = json::Get(base.snapshot, "rev");
+  const auto rev = std::to_string(base.revision);
   auto before = base.files;
-  std::map<std::string, std::string> hashes;
-  for (const auto& raw :
-       json::Array(json::Get(base.snapshot, "sources", "[]"))) {
-    const auto source = json::Object(raw);
-    hashes[json::Text(source, "path")] = json::Text(source, "hash");
-  }
   auto after = before;
   std::set<std::string> changed;
   for (auto& change : plan.changes) {
@@ -104,8 +98,9 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
         continue;
       if (!comments::is_comments(path))
         if (auto card = comments::card_of(path);
-            card && (value.AsRemoveSource() || !hashes.contains(path) ||
-                     hashes.at(path) != crypto::sha256_hex(after.at(path))))
+            card &&
+            (value.AsRemoveSource() || !base.sources.contains(path) ||
+             base.sources.at(path).hash != crypto::sha256_hex(after.at(path))))
           changed.insert(*card);
     }
   }

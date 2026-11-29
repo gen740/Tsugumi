@@ -1,4 +1,3 @@
-#include "host/layout_file.hh"
 #include "host/layout_service.hh"
 
 #include <gtest/gtest.h>
@@ -9,7 +8,9 @@
 #include <memory>
 #include <set>
 
+#include "../host/operation_fixture.hh"
 #include "agent/catalog.hh"
+#include "host/layout_file.hh"
 #include "host/layout_saving.hh"
 #include "host/save.hh"
 #include "tsugumi/util/fs.hh"
