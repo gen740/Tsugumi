@@ -103,6 +103,8 @@ def main():
     parser.add_argument("--model", default="gpt-6.1-sol")
     parser.add_argument("--codex", default=os.environ.get("CODEX_BIN", "codex"))
     args = parser.parse_args()
+    fixture_data = json.dumps([TOOLS, SUMMARY, SNAPSHOT, PARAM_PATH, list(PARAM_BYTES)], sort_keys=True).encode()
+    fixture_hash = hashlib.sha256(fixture_data).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp) / "empty"
         cwd.mkdir()
@@ -131,9 +133,8 @@ def main():
             report = summarize(args.case, partial, "CLI timed out")
         except (OSError, subprocess.CalledProcessError) as e:
             report = summarize(args.case, "", str(e))
-    fixture_data = json.dumps([TOOLS, SUMMARY, SNAPSHOT, PARAM_PATH, list(PARAM_BYTES)], sort_keys=True).encode()
     print(json.dumps({"case": args.case, "model": args.model, "effort": "low", "codex_version": version,
-                      "instructions_sha256": prompt_hash, "fixture_sha256": hashlib.sha256(fixture_data).hexdigest(),
+                      "instructions_sha256": prompt_hash, "fixture_sha256": fixture_hash,
                       **report}, ensure_ascii=False, indent=2))
     return {"needs_review": 0, "fail": 1, "invalid": 2}[report["outcome"]]
 
