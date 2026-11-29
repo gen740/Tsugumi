@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <set>
 #include <thread>
 
@@ -448,7 +449,7 @@ class VMProcess final : public EnvironmentProcess {
             }
           } catch (const std::exception& error) {
             if (!stop.stop_requested())
-              std::fprintf(stderr, "VM helper watch: %s\n", error.what());
+              std::println(stderr, "VM helper watch: {}", error.what());
           }
           SetWatchConnected(false);
           {

@@ -6,7 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <string>
@@ -59,14 +59,9 @@ inline auto format_bytes(uint64_t bytes) -> std::string {
     value /= 1000;
     ++unit;
   }
-  char text[32];
-  if (unit == 0)
-    std::snprintf(text, sizeof text, "%llu B",
-                  static_cast<unsigned long long>(bytes));
-  else
-    std::snprintf(text, sizeof text, value < 10 ? "%.1f %s" : "%.0f %s", value,
-                  kUnits[unit]);
-  return text;
+  if (unit == 0) return std::format("{} B", bytes);
+  return value < 10 ? std::format("{:.1f} {}", value, kUnits[unit])
+                    : std::format("{:.0f} {}", value, kUnits[unit]);
 }
 
 // "12/340 · 1.2 GB / 4.0 GB": a transfer's progress for activity details.

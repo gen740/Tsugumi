@@ -420,7 +420,7 @@ auto diff_text_blob(git_repository* repo, const git_diff_file& file) -> bool {
   const std::string_view prefix(
       static_cast<const char*>(git_blob_rawcontent(blob.get())),
       std::min<size_t>(size, kBinaryProbeSize));
-  return prefix.find('\0') == std::string_view::npos;
+  return !prefix.contains('\0');
 }
 
 // Every file supplied through a Card's src/ counts as a source input in

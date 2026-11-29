@@ -20,11 +20,9 @@ auto Invalid(const std::function<void()>& load, std::string_view message,
     ADD_FAILURE() << "accepted invalid document";
   } catch (const DocumentError& error) {
     EXPECT_EQ(error.code, "invalid_document");
-    EXPECT_NE(std::string_view(error.what()).find(message),
-              std::string_view::npos)
+    EXPECT_TRUE(std::string_view(error.what()).contains(message))
         << error.what();
-    EXPECT_NE(std::string_view(error.what()).find(file), std::string_view::npos)
-        << error.what();
+    EXPECT_TRUE(std::string_view(error.what()).contains(file)) << error.what();
   }
 }
 
@@ -213,7 +211,7 @@ TEST(ProjectDocument, RejectsInvalidValuesAndNames) {
       "table Val {} table Outputs { Out:Val; } root_type Outputs;",
       "_outputs.fbs");
   ASSERT_EQ(catalog.errors.size(), 1u);
-  EXPECT_NE(catalog.errors.front().find("output port Out"), std::string::npos);
+  EXPECT_TRUE(catalog.errors.front().contains("output port Out"));
 }
 
 class ProjectStructure : public ::testing::Test {

@@ -1,10 +1,11 @@
-// Run, Nix evaluation, history, value, artifact, declared view file and log handlers.
-#include <sys/stat.h>
-
+// Run, Nix evaluation, history, value, artifact, declared view file and log
+// handlers.
 #include <flatbuffers/reflection.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <mutex>
 #include <set>
 #include <stop_token>
@@ -1357,13 +1358,9 @@ void Service::artifact_list(RequestIn& req) {
   flatbuffers::Offset<flatbuffers::String> cur;
   if (more) {
     const auto& l = rows.back();
-    char inv_buf[32], counter_buf[32];
-    std::snprintf(inv_buf, sizeof inv_buf, "%020llu",
-                  static_cast<unsigned long long>(l.invocation));
-    std::snprintf(counter_buf, sizeof counter_buf, "%020llu",
-                  static_cast<unsigned long long>(l.counter));
     cur = b.CreateString(history_->make_cursor(
-        0, path_key(l.card) + "\x1f" + inv_buf + "\x1f" + counter_buf));
+        0, std::format("{}\x1f{:020}\x1f{:020}", path_key(l.card), l.invocation,
+                       l.counter)));
   }
   R::ArtifactPageBuilder pb(b);
   pb.add_artifacts(v);

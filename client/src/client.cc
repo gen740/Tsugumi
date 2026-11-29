@@ -175,7 +175,7 @@ struct Connection::State {
   auto Deadline() -> std::optional<std::chrono::steady_clock::time_point> {
     std::lock_guard lock(mutex);
     std::optional<std::chrono::steady_clock::time_point> deadline;
-    for (const auto& [id, request] : pending)
+    for (const auto& [_, request] : pending)
       if (request.deadline && (!deadline || *request.deadline < *deadline))
         deadline = request.deadline;
     return deadline;

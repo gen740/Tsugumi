@@ -554,8 +554,7 @@ auto Service::project_shell(RequestIn& req, const std::atomic<bool>& cancelled)
   if (timeout == 0 || timeout > 30000)
     throw Failed(FailureKind::invalid_request,
                  "timeout_ms must be between 1 and 30000");
-  if (command.empty() || command.size() > 65536 ||
-      command.find('\0') != std::string::npos)
+  if (command.empty() || command.size() > 65536 || command.contains('\0'))
     throw Failed(FailureKind::invalid_request,
                  "command must contain 1 to 65536 bytes without NUL");
   const auto operation = request->op_id()->str();

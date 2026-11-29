@@ -74,7 +74,7 @@ class DefinitionEvaluation : public ::testing::Test {
   auto put_source(const std::string& name, std::string_view bytes) -> void {
     fs::write_atomic(call.definition_dir / name, bytes);
     auto& files = call.definitions.front().files;
-    if (std::ranges::find(files, name) == files.end()) files.push_back(name);
+    if (!std::ranges::contains(files, name)) files.push_back(name);
   }
   auto evaluator(const std::string& body) -> std::unique_ptr<NixEvaluator> {
     return std::make_unique<NixEvaluator>(
@@ -240,10 +240,10 @@ TEST_F(DefinitionEvaluation, SearchPathIsCatchableAndHostPathIsEmpty) {
     eval->evaluate(call);
     FAIL() << "undeclared name was accepted";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(
+    EXPECT_TRUE(
         std::string(error.what())
-            .find("undeclared nixPath name 'misspelled' (declared: local)"),
-        std::string::npos);
+            .contains(
+                "undeclared nixPath name 'misspelled' (declared: local)"));
   }
 }
 
@@ -257,9 +257,9 @@ TEST_F(DefinitionEvaluation, FetchPrimopsAndImportFromDerivationAreDenied) {
     fetch->evaluate(call);
     FAIL() << "fetchTarball was accepted";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(std::string(error.what())
-                  .find("fetchTarball is forbidden during Card evaluation"),
-              std::string::npos);
+    EXPECT_TRUE(
+        std::string(error.what())
+            .contains("fetchTarball is forbidden during Card evaluation"));
   }
   auto ifd = evaluator(R"(
     builtins.readFile (builtins.derivation {
@@ -272,8 +272,8 @@ TEST_F(DefinitionEvaluation, FetchPrimopsAndImportFromDerivationAreDenied) {
     ifd->evaluate(call);
     FAIL() << "import from derivation was accepted";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(std::string(error.what()).find("allow-import-from-derivation"),
-              std::string::npos);
+    EXPECT_TRUE(
+        std::string(error.what()).contains("allow-import-from-derivation"));
   }
 }
 
@@ -336,7 +336,7 @@ TEST_F(DefinitionEvaluation, ExpressionBuildReturnsFilesAndFailureLog) {
   )",
                                 true);
   EXPECT_TRUE(failed.build_error);
-  EXPECT_NE(failed.log_tail.find("expected-build-failure"), std::string::npos);
+  EXPECT_TRUE(failed.log_tail.contains("expected-build-failure"));
 }
 
 TEST_F(DefinitionEvaluation, ExpressionBuildBoundsDirectoryEntriesAndBytes) {

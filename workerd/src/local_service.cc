@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <map>
+#include <print>
 #include <stdexcept>
 #include <thread>
 
@@ -141,7 +142,7 @@ auto serve_local(std::span<const int> fds, const std::filesystem::path& scratch)
       try {
         serve_connection(fd, pool, channel);
       } catch (const std::exception& error) {
-        std::fprintf(stderr, "tsugumi-workerd: %s\n", error.what());
+        std::println(stderr, "tsugumi-workerd: {}", error.what());
       }
       disconnect();
     });

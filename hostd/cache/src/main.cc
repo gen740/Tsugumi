@@ -221,7 +221,7 @@ auto Serve(Config config) -> int {
   // connection arrives on a worker.
   auto names = config.names;
   for (const std::string_view name : {"localhost", "127.0.0.1", "[::1]"})
-    if (std::ranges::find(names, name) == names.end()) names.emplace_back(name);
+    if (!std::ranges::contains(names, name)) names.emplace_back(name);
   auto [secret, identity] = Keys(layout, names);
   if (config.authorized_keys.empty())
     config.authorized_keys = layout.state / "authorized_keys";

@@ -264,10 +264,9 @@ TEST(UnixSocketAddress, NamesThePathAndTheLimitWhenANameCannotBeShortened) {
     FAIL() << "a 120-byte name cannot fit in sun_path";
   } catch (const std::runtime_error& error) {
     const std::string message = error.what();
-    EXPECT_NE(message.find(path), std::string::npos) << message;
-    EXPECT_NE(message.find("this system allows " +
-                           std::to_string(unix_socket::kMaxPath)),
-              std::string::npos)
+    EXPECT_TRUE(message.contains(path)) << message;
+    EXPECT_TRUE(message.contains("this system allows " +
+                                 std::to_string(unix_socket::kMaxPath)))
         << message;
   }
 }

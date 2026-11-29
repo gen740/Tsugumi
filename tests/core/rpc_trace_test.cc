@@ -133,8 +133,7 @@ TEST_F(RpcTrace, CaptureDecodesAndClearsContentOnModeChange) {
   ObserveFrame(Request(settings));
   auto entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_NE(Text(entries[0].content).find("\"profile\": \"desktop\""),
-            std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("\"profile\": \"desktop\""));
   const auto captured = entries.back().sequence;
   SetMode(Mode::Trace);
   const auto delta = Read({}, captured);
@@ -166,8 +165,7 @@ TEST_F(RpcTrace, CaptureDecodesSparseProjectUnionTags) {
 
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_NE(Text(entries[0].content).find("ProjectActivityRequest"),
-            std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("ProjectActivityRequest"));
 }
 
 TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
@@ -196,14 +194,12 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
 
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 3);
-  EXPECT_NE(Text(entries[0].content).find("MacOS"), std::string::npos);
-  EXPECT_NE(Text(entries[1].content).find("test-model"), std::string::npos);
-  EXPECT_NE(Text(entries[2].content).find("credential"), std::string::npos);
-  EXPECT_EQ(entries[0].content.bytes.find("private-host-token"),
-            std::string::npos);
-  EXPECT_EQ(entries[1].content.bytes.find("private-api-key"),
-            std::string::npos);
-  EXPECT_EQ(entries[2].content.bytes.find("opaque-secret"), std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("MacOS"));
+  EXPECT_TRUE(Text(entries[1].content).contains("test-model"));
+  EXPECT_TRUE(Text(entries[2].content).contains("credential"));
+  EXPECT_FALSE(entries[0].content.bytes.contains("private-host-token"));
+  EXPECT_FALSE(entries[1].content.bytes.contains("private-api-key"));
+  EXPECT_FALSE(entries[2].content.bytes.contains("opaque-secret"));
   for (const auto& entry : entries)
     EXPECT_STREQ(entry.content.omission, "redacted");
 }
@@ -227,8 +223,8 @@ TEST_F(RpcTrace, RemoteBrokerCapabilityIsRedacted) {
   ASSERT_EQ(entries.size(), 1);
   EXPECT_EQ(entries[0].type, "ProbeRequest");
   EXPECT_FALSE(entries[0].request_id);
-  EXPECT_NE(Text(entries[0].content).find("ProbeRequest"), std::string::npos);
-  EXPECT_EQ(entries[0].content.bytes.find("private-"), std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("ProbeRequest"));
+  EXPECT_FALSE(entries[0].content.bytes.contains("private-"));
   EXPECT_STREQ(entries[0].content.omission, "redacted");
 }
 

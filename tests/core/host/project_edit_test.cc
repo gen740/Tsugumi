@@ -171,15 +171,15 @@ TEST(NixPathOperation, RootAndExternalLocksUpdateOneAndAllAtomically) {
   EXPECT_EQ(json::Text(change, "path"), "tsugumi.lock");
   EXPECT_EQ(json::Text(change, "base_hash"), crypto::sha256_hex(old));
   EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/repo"}));
-  EXPECT_EQ(json::Text(change, "json").find("stale"), std::string::npos);
+  EXPECT_FALSE(json::Text(change, "json").contains("stale"));
   update.project_path = "externals/sub";
   update.name.clear();
   operation.body.Set(update);
   core.Execute(operation);
   change = core.ReadChange("SetProjectLock");
   EXPECT_EQ(json::Text(change, "path"), "externals/sub/tsugumi.lock");
-  EXPECT_EQ(json::Text(change, "json").find("stale"), std::string::npos);
-  EXPECT_NE(json::Text(change, "json").find("sha256-new"), std::string::npos);
+  EXPECT_FALSE(json::Text(change, "json").contains("stale"));
+  EXPECT_TRUE(json::Text(change, "json").contains("sha256-new"));
   core.fail_lock = true;
   EXPECT_THROW(core.Execute(operation), Failure);
   EXPECT_TRUE(core.save.empty());
@@ -205,9 +205,9 @@ TEST(NixPathOperation, KeepsMatchingEntriesAndResolvesChangedURLs) {
                             "github:org/repo/new-ref",
                             "git+https://example.com/repo"}));
   const auto text = json::Text(core.ReadChange("SetProjectLock"), "json");
-  EXPECT_NE(text.find("sha256-keep"), std::string::npos);
-  EXPECT_EQ(text.find("sha256-outdated"), std::string::npos);
-  EXPECT_NE(text.find("github:org/repo/new-ref"), std::string::npos);
+  EXPECT_TRUE(text.contains("sha256-keep"));
+  EXPECT_FALSE(text.contains("sha256-outdated"));
+  EXPECT_TRUE(text.contains("github:org/repo/new-ref"));
 }
 
 TEST(NixPathOperation, ParamRewriteUsesTheConfirmedSourceAndRevision) {

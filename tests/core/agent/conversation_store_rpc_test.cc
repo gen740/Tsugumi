@@ -148,8 +148,8 @@ TEST_F(ConversationStoreFixture,
   EXPECT_EQ(Scalar(local,
                    "SELECT count(*) FROM conversations WHERE id='home-record'"),
             0);
-  EXPECT_EQ(Read(local).find("FIXTURE_API_KEY"), std::string::npos);
-  EXPECT_NE(List(project_id).View().find(conversation), std::string::npos);
+  EXPECT_FALSE(Read(local).contains("FIXTURE_API_KEY"));
+  EXPECT_TRUE(List(project_id).View().contains(conversation));
   ASSERT_TRUE(Delete(conversation).Code().empty());
   EXPECT_EQ(Get(conversation, true).Code(), "not_found");
   EXPECT_EQ(List(project_id).View(), "[]");
@@ -162,7 +162,7 @@ TEST_F(ConversationStoreFixture,
                    "SELECT count(*) FROM decisions WHERE "
                    "conversation='project-record'"),
             0);
-  EXPECT_NE(Get(home).View().find("HOME_RECORD"), std::string::npos);
+  EXPECT_TRUE(Get(home).View().contains("HOME_RECORD"));
   EXPECT_EQ(Conversation("project-record"), conversation);
   EXPECT_TRUE(Inspect(conversation).Code().empty());
 }
@@ -301,10 +301,9 @@ TEST_F(ConversationStoreFixture,
   ASSERT_NE(owner->application(), nullptr);
   EXPECT_EQ(owner->application()->str(), "Tsugumi RPC fixture");
   EXPECT_EQ(owner->pid(), static_cast<uint32_t>(service.Pid()));
-  EXPECT_NE(failure->message()->str().find(
-                "Tsugumi RPC fixture (PID " + std::to_string(owner->pid()) +
-                ") has this project's conversations open. Quit it"),
-            std::string::npos);
+  EXPECT_TRUE(failure->message()->str().contains(
+      "Tsugumi RPC fixture (PID " + std::to_string(owner->pid()) +
+      ") has this project's conversations open. Quit it"));
   const auto list = Call(
       *other_human, A::RequestPayload::ConversationListRequest,
       [&](Builder& b) {
@@ -353,13 +352,12 @@ TEST_F(ConversationStoreFixture,
   // The healthy database is initially unopened after the restart.
   const auto conversation = Conversation("created-healthy");
   ASSERT_EQ(conversation, "created-healthy");
-  EXPECT_NE(List(project_id).View().find(conversation), std::string::npos);
+  EXPECT_TRUE(List(project_id).View().contains(conversation));
   ASSERT_TRUE(
       Send(conversation, "Answer in the healthy project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
-  EXPECT_NE(WaitUntilIdle(conversation).find("HEALTHY_PROJECT_REPLY"),
-            std::string::npos);
-  EXPECT_NE(List().View().find(conversation), std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("HEALTHY_PROJECT_REPLY"));
+  EXPECT_TRUE(List().View().contains(conversation));
   const auto failure = List("broken");
   ASSERT_EQ(failure.Code(), "conversation_identity_mismatch");
   EXPECT_EQ(Scalar(broken / ".tsugumi/agent.sqlite",
@@ -367,7 +365,7 @@ TEST_F(ConversationStoreFixture,
             1);
   EXPECT_TRUE(List("stale").Code().empty());
   const auto log = Read(directory.path / "host.log");
-  EXPECT_NE(log.find("broken"), std::string::npos);
+  EXPECT_TRUE(log.contains("broken"));
 }
 
 TEST_F(ConversationStoreFixture,
@@ -384,7 +382,7 @@ TEST_F(ConversationStoreFixture,
   StartProject();
   ASSERT_NE(project_id, old);
   EXPECT_EQ(Conversation("new-record", true), "new-record");
-  EXPECT_NE(List(project_id).View().find("new-record"), std::string::npos);
+  EXPECT_TRUE(List(project_id).View().contains("new-record"));
   EXPECT_EQ(Scalar(directory.path / "state/host.sqlite",
                    "SELECT count(*) FROM project_paths"),
             1);

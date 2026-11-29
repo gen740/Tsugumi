@@ -90,7 +90,7 @@ auto CacheUsage::measure() -> R::ProjectCacheUsageResultT {
       result.projects[i]->build_bytes = bytes;
     }
     uint64_t total = 0;
-    for (const auto& [path, size] : all) total += size;
+    for (const auto& [_, size] : all) total += size;
     result.build_bytes = total;
   } catch (const std::exception& e) {
     result.error = e.what();

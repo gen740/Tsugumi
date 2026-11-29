@@ -27,9 +27,7 @@ auto Strings(const std::string& raw) -> std::vector<std::string> {
 }
 
 auto Quoted(const std::vector<std::string>& values) -> std::string {
-  std::vector<std::string> out;
-  for (const auto& value : values) out.push_back(json::Quote(value));
-  return json::Encode(out);
+  return json::Encode(values | std::views::transform(json::Quote));
 }
 
 auto CardPath(const std::string& key) -> std::string {

@@ -19,9 +19,9 @@ TEST(FileResults, PartialImagePagesExplainHowToReadTheWholeImage) {
                       {"offset", Quote("0")}, {"eof", "false"}})}});
     const auto result = agent::SplitToolImages(page);
     EXPECT_TRUE(result.images.empty());
-    EXPECT_NE(result.text.find(size == 1048576 ? "offset=0 and limit_bytes=1048576"
-                                               : "1 MiB single-read limit"),
-              std::string::npos);
+    EXPECT_TRUE(result.text.contains(size == 1048576
+                                         ? "offset=0 and limit_bytes=1048576"
+                                         : "1 MiB single-read limit"));
   }
 }
 
@@ -105,11 +105,10 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   const auto model_shell =
       JsonString(requests[1], "/messages/2/content/0/content");
   ASSERT_LE(model_shell.size(), agent::kShellResultBytes);
-  EXPECT_EQ(model_shell.find("Omitted bytes"), std::string::npos);
-  EXPECT_NE(JsonString(model_shell, "/value/hint").find("tool_result_read"),
-            std::string::npos);
-  EXPECT_NE(JsonString(model_shell, "/value/hint").find("shell"),
-            std::string::npos);
+  EXPECT_FALSE(model_shell.contains("Omitted bytes"));
+  EXPECT_TRUE(
+      JsonString(model_shell, "/value/hint").contains("tool_result_read"));
+  EXPECT_TRUE(JsonString(model_shell, "/value/hint").contains("shell"));
   EXPECT_EQ(messages[2].content[0].text, shell);
   EXPECT_EQ(JsonString(model_shell, "/reply"), "ProjectShellResult");
   EXPECT_EQ(JsonUInt(model_shell, "/value/changed_files_count"), 3000u);
@@ -137,7 +136,7 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
     for (size_t i : {2u, 4u, 6u}) {
       const auto& shaped = view[i].content[0].text;
       ASSERT_LE(shaped.size(), cap);
-      EXPECT_EQ(shaped.find("Omitted bytes"), std::string::npos);
+      EXPECT_FALSE(shaped.contains("Omitted bytes"));
       EXPECT_FALSE(JsonString(shaped, "/reply").empty());
     }
   }
@@ -146,9 +145,8 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
         JsonString(requests[i + 1], "/messages/" + std::to_string(2 * (i + 1)) +
                                         "/content/0/content");
     ASSERT_LE(page.size(), agent::kToolResultBytes);
-    EXPECT_EQ(page.find("Omitted bytes"), std::string::npos);
-    EXPECT_NE(JsonString(page, "/value/hint").find("next_offset"),
-              std::string::npos);
+    EXPECT_FALSE(page.contains("Omitted bytes"));
+    EXPECT_TRUE(JsonString(page, "/value/hint").contains("next_offset"));
     EXPECT_EQ(JsonString(page, "/reply"), "FileContent");
     const auto value = json::Object(json::Get(json::Object(page), "value"));
     auto data = json::Text(value, "bytes");

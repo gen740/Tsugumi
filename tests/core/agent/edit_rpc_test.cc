@@ -58,7 +58,7 @@ TEST_F(AgentProjectFixture, MalformedEditReportsTheFieldWithoutWriting) {
   ASSERT_TRUE(reply.Code().empty());
   EXPECT_TRUE(JsonBool(reply.View(), "/isError"));
   const auto failure = JsonString(reply.View(), "/text");
-  EXPECT_NE(failure.find("edits[0].selector[0]"), std::string::npos) << failure;
+  EXPECT_TRUE(failure.contains("edits[0].selector[0]")) << failure;
   EXPECT_EQ(Read(project), before);
 }
 
@@ -91,7 +91,7 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(reply.Code().empty()) << reply.View();
   ASSERT_FALSE(JsonBool(reply.View(), "/isError")) << reply.View();
   const auto project = Read(root / "tsugumi.json");
-  EXPECT_NE(project.find(R"("nixPath": [])"), std::string::npos);
+  EXPECT_TRUE(project.contains(R"("nixPath": [])"));
   EXPECT_EQ(JsonString(project, "/canvas/connections/0/to/port"), "start");
   EXPECT_EQ(JsonString(project, "/canvas/connections/1/from/port"), "result");
   // next stays a Draft, so its end keeps no port.
@@ -253,14 +253,14 @@ TEST_F(AgentProjectFixture,
            "connect");
   ASSERT_TRUE(connected.Code().empty()) << connected.View();
   ASSERT_FALSE(JsonBool(connected.View(), "/isError")) << connected.View();
-  EXPECT_NE(Read(directory.path / "project/tsugumi.json").find("\"from\""),
-            std::string::npos);
+  EXPECT_TRUE(
+      Read(directory.path / "project/tsugumi.json").contains("\"from\""));
   const auto laid_out =
       Tool(conversation, "project_layout", R"({"action":"arrange"})", "layout");
   ASSERT_TRUE(laid_out.Code().empty()) << laid_out.View();
   ASSERT_FALSE(JsonBool(laid_out.View(), "/isError")) << laid_out.View();
-  EXPECT_NE(FixtureLayoutText(Read(directory.path / "project/layout.bin")).find("\"a\""),
-            std::string::npos);
+  EXPECT_TRUE(FixtureLayoutText(Read(directory.path / "project/layout.bin"))
+                  .contains("\"a\""));
   const auto untangled = Tool(conversation, "project_layout",
                               R"({"action":"untangle"})", "untangle");
   ASSERT_FALSE(JsonBool(untangled.View(), "/isError")) << untangled.View();
@@ -276,11 +276,11 @@ TEST_F(AgentProjectFixture,
       readme);
   EXPECT_FALSE(
       std::filesystem::exists(directory.path / "project/definitions/a"));
-  EXPECT_NE(FixtureLayoutText(Read(directory.path / "project/layout.bin")).find("\"group\""),
-            std::string::npos);
-  EXPECT_NE(FixtureLayoutText(Read(directory.path / "project/externals/group/layout.bin"))
-                .find("\"a\""),
-            std::string::npos);
+  EXPECT_TRUE(FixtureLayoutText(Read(directory.path / "project/layout.bin"))
+                  .contains("\"group\""));
+  EXPECT_TRUE(FixtureLayoutText(
+                  Read(directory.path / "project/externals/group/layout.bin"))
+                  .contains("\"a\""));
 }
 TEST_F(AgentProjectFixture, NarrowEditRequiresWriteAndPermissionApproval) {
   Write(directory.path / "project/definitions/a/_card.json", FixtureCodeCard());

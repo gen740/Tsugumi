@@ -140,7 +140,8 @@ auto Uninstall(const std::vector<std::string>& args) -> int {
     if (Stat(data))
       for (const auto& entry : f::directory_iterator(data)) {
         const auto name = entry.path().filename().string();
-        if (std::find(targets.begin(), targets.end(), entry.path()) == targets.end() && owned(entry.path(), name))
+        if (!std::ranges::contains(targets, entry.path()) &&
+            owned(entry.path(), name))
           targets.push_back(entry.path());
       }
     if (launcher) targets.push_back(command);

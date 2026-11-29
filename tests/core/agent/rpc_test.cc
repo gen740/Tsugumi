@@ -74,8 +74,7 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
                     .Code()
                     .empty());
     const auto state = WaitUntilIdle(conversation);
-    ASSERT_NE(state.find("Desktop answer " + std::to_string(turn)),
-              std::string::npos)
+    ASSERT_TRUE(state.contains("Desktop answer " + std::to_string(turn)))
         << Events(conversation, true).View();
   }
   model.Queue(AnthropicText("Earlier desktop messages were answered."));
@@ -89,8 +88,7 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
                   .Code()
                   .empty());
   const auto state = WaitUntilIdle(conversation);
-  EXPECT_NE(state.find("Earlier desktop messages were answered."),
-            std::string::npos);
+  EXPECT_TRUE(state.contains("Earlier desktop messages were answered."));
   EXPECT_EQ(JsonString(state, "/conversation/archive/0/content/0/text"),
             "hello 1");
   const auto snapshot = Get(conversation, true);
@@ -103,8 +101,8 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
         if (!message->context_summary()) ++visible;
   EXPECT_EQ(visible, 8u);
   const auto events = Events(conversation, true).View();
-  EXPECT_NE(events.find("compacted"), std::string::npos);
-  EXPECT_EQ(events.find("\"kind\":\"error\""), std::string::npos) << events;
+  EXPECT_TRUE(events.contains("compacted"));
+  EXPECT_FALSE(events.contains("\"kind\":\"error\"")) << events;
   EXPECT_EQ(model.Requests().size(), 5u);
 }
 
@@ -135,8 +133,7 @@ TEST_F(DesktopChatFixture,
   const auto fresh = DesktopConversation("desktop-fresh");
   model.Queue(AnthropicText("A fresh conversation can answer."));
   ASSERT_TRUE(DesktopSend(fresh, "hello", "fresh-turn").Code().empty());
-  EXPECT_NE(WaitUntilIdle(fresh).find("A fresh conversation can answer."),
-            std::string::npos)
+  EXPECT_TRUE(WaitUntilIdle(fresh).contains("A fresh conversation can answer."))
       << Events(fresh, true).View();
   EXPECT_EQ(model.Requests().size(), 1u);
 }
@@ -230,7 +227,7 @@ TEST_F(AgentFixture, MainAndHelperContinueUsingToolsUntilCancelled) {
                     .Code()
                     .empty());
     const auto stopped = WaitUntilIdle(conversation);
-    EXPECT_EQ(stopped.find("Must be cancelled"), std::string::npos);
+    EXPECT_FALSE(stopped.contains("Must be cancelled"));
     EXPECT_FALSE(JsonBool(stopped, "/busy"));
     model.Release();
   }
@@ -302,7 +299,7 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
                             R"({"say":"Choose a demo.","highlight":"demos"})"));
   model.Queue(AnthropicText("Guide answer"));
   ASSERT_TRUE(Send(guide, "Show the demos.").Code().empty());
-  EXPECT_NE(WaitUntilIdle(guide).find("Guide answer"), std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(guide).contains("Guide answer"));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 4u);
   const auto main_tools = names(J::Get(J::Object(requests[0]), "tools"));
@@ -389,14 +386,13 @@ TEST_F(AgentProjectFixture, ModelCallsIndexedActionsThroughTheProjectPath) {
                     R"({"family":"files","action":"stat","arguments":{"path":"tsugumi.json"}})"));
   model.Queue(AnthropicText("File described."));
   ASSERT_TRUE(Send(conversation, "Describe tsugumi.json.").Code().empty());
-  EXPECT_NE(WaitUntilIdle(conversation).find("File described."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("File described."));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 2u);
   const auto reply = J::Text(
       J::Object(direct.Value()->value_as_ToolResult()->text()->str()), "reply");
   ASSERT_FALSE(reply.empty());
-  EXPECT_NE(requests[1].find(reply), std::string::npos) << reply;
+  EXPECT_TRUE(requests[1].contains(reply)) << reply;
 }
 
 TEST_F(AgentFixture, ModelDemoListIsBoundedAndTheUICatalogKeepsItsMetadata) {
@@ -565,7 +561,7 @@ TEST_F(AgentFixture, ExternalAgentsCannotReadOrReplaceHumanConversations) {
              return A::CreateConversationListRequest(b).Union();
            })
           .View();
-  EXPECT_EQ(visible.find(conversation), std::string::npos);
+  EXPECT_FALSE(visible.contains(conversation));
   EXPECT_TRUE(Get(conversation, true).Code().empty());
 }
 
@@ -627,20 +623,19 @@ TEST_F(AgentFixture, BundledDemosAreReadableButSymlinksAndTraversalAreNot) {
   const auto tool =
       Tool(conversation, "demo_read", R"({"path":"ja/example.json"})");
   ASSERT_TRUE(tool.Code().empty());
-  EXPECT_NE(
-      tool.Value()->value_as_ToolResult()->text()->str().find("BUNDLED_DEMO"),
-      std::string::npos);
+  EXPECT_TRUE(tool.Value()->value_as_ToolResult()->text()->str().contains(
+      "BUNDLED_DEMO"));
   const auto paths =
       Call(*host, H::RequestPayload::DemoListRequest,
            [](Builder& b) { return H::CreateDemoListRequest(b).Union(); });
   ASSERT_NE(paths.HostValue()->value_as_DemoPaths(), nullptr);
-  EXPECT_NE(paths.View().find("ja/example.json"), std::string::npos);
+  EXPECT_TRUE(paths.View().contains("ja/example.json"));
   const auto good =
       Call(*host, H::RequestPayload::DemoReadRequest, [](Builder& b) {
         return H::CreateDemoReadRequest(b, b.CreateString("ja/example.json"))
             .Union();
       });
-  EXPECT_NE(good.View().find("BUNDLED_DEMO"), std::string::npos);
+  EXPECT_TRUE(good.View().contains("BUNDLED_DEMO"));
   for (const auto* path : {"../private.json", "escape.json", "/private.json"}) {
     SCOPED_TRACE(path);
     const auto reply =
@@ -648,10 +643,9 @@ TEST_F(AgentFixture, BundledDemosAreReadableButSymlinksAndTraversalAreNot) {
           return H::CreateDemoReadRequest(b, b.CreateString(path)).Union();
         });
     EXPECT_FALSE(reply.Code().empty());
-    EXPECT_EQ(std::string(reinterpret_cast<const char*>(reply.bytes.data()),
-                          reply.bytes.size())
-                  .find("PRIVATE_OUTSIDE_DEMO"),
-              std::string::npos);
+    EXPECT_FALSE(std::string(reinterpret_cast<const char*>(reply.bytes.data()),
+                             reply.bytes.size())
+                     .contains("PRIVATE_OUTSIDE_DEMO"));
   }
 }
 
@@ -668,8 +662,8 @@ TEST_F(AgentFixture, ConversationContinuesAfterTheClientDisconnects) {
   model.Release();
   external = Connect(false, true);
   const auto state = WaitUntilIdle(conversation);
-  EXPECT_NE(state.find("The core kept working."), std::string::npos);
-  EXPECT_NE(Events(conversation).View().find("finished"), std::string::npos);
+  EXPECT_TRUE(state.contains("The core kept working."));
+  EXPECT_TRUE(Events(conversation).View().contains("finished"));
 }
 
 TEST_F(AgentFixture, RestartAndObservationLeaveTheTurnInterruptedUntilResume) {
@@ -714,8 +708,7 @@ TEST_F(AgentFixture, RestartAndObservationLeaveTheTurnInterruptedUntilResume) {
                    })
                   .Code()
                   .empty());
-  EXPECT_NE(WaitUntilIdle(conversation).find("Explicitly resumed"),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("Explicitly resumed"));
   EXPECT_EQ(model.Requests().size(), 2u);
   EXPECT_FALSE(JsonBool(Get(conversation).View(), "/resumable"));
 }
@@ -738,10 +731,10 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(Send(conversation, "Give the Card the network").Code().empty());
   // A pending decision is exposed through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("decision") == std::string::npos &&
+  while (!Events(conversation).View().contains("decision") &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("decision"), std::string::npos);
+  ASSERT_TRUE(Events(conversation).View().contains("decision"));
   host.reset();
   external.reset();
   human.reset();
@@ -768,8 +761,7 @@ TEST_F(AgentProjectFixture,
             .Union();
       });
   ASSERT_TRUE(sent.Code().empty()) << sent.Code();
-  EXPECT_NE(WaitUntilIdle(conversation).find("Followed the new message"),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("Followed the new message"));
   ASSERT_TRUE(model.WaitForRequests(2));
   ASSERT_EQ(model.Requests().size(), 2u);
   EXPECT_EQ(JsonString(model.Requests()[1], "/messages/2/content/0/type"),
@@ -780,12 +772,10 @@ TEST_F(AgentProjectFixture,
   EXPECT_TRUE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"));
   EXPECT_EQ(JsonString(model.Requests()[1], "/messages/3/content/0/text"),
             "Do something else instead");
-  EXPECT_NE(model.Requests()[1].find("Do something else instead"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[1].contains("Do something else instead"));
   // The edit was never saved: the project still denies the Card the network.
-  EXPECT_NE(Read(directory.path / "project/definitions/a/_card.json")
-                .find("\"network\":false"),
-            std::string::npos);
+  EXPECT_TRUE(Read(directory.path / "project/definitions/a/_card.json")
+                  .contains("\"network\":false"));
   const auto recorded = Get(conversation).View();
   EXPECT_EQ(JsonString(recorded, "/conversation/messages/3/display"),
             "Do something else instead");
@@ -822,16 +812,15 @@ TEST_F(AgentFixture, DisplaySurvivesPreparationAndTheCompletedSnapshot) {
   EXPECT_TRUE(JsonBool(preparing, "/busy"));
   EXPECT_EQ(JsonString(preparing, "/conversation/messages/2/display"),
             "A short request");
-  EXPECT_NE(JsonString(preparing, "/conversation/messages/2/content/0/text")
-                .find("[Skill demo]"),
-            std::string::npos);
+  EXPECT_TRUE(JsonString(preparing, "/conversation/messages/2/content/0/text")
+                  .contains("[Skill demo]"));
   const auto during = Get(conversation);
   EXPECT_EQ(ListSize(during.Value()
                          ->value_as_ConversationResult()
                          ->conversation()
                          ->archive()),
             archive_size);
-  EXPECT_EQ(model.Requests()[1].find("A short request"), std::string::npos);
+  EXPECT_FALSE(model.Requests()[1].contains("A short request"));
   model.Release();
   const auto completed = WaitUntilIdle(conversation);
   EXPECT_EQ(JsonString(completed, "/conversation/messages/0/content/0/text"),
@@ -882,11 +871,10 @@ TEST_F(AgentFixture, PublicCancellationStopsAnInFlightModelRequest) {
   changed.get();
   host->OnEvent({});
   const auto state = WaitUntilIdle(conversation);
-  EXPECT_EQ(state.find("This must never become a completed answer."),
-            std::string::npos);
+  EXPECT_FALSE(state.contains("This must never become a completed answer."));
   EXPECT_FALSE(JsonBool(state, "/resumable"));
   EXPECT_TRUE(JsonBool(state, "/continuable"));
-  EXPECT_NE(Events(conversation).View().find("cancelled"), std::string::npos);
+  EXPECT_TRUE(Events(conversation).View().contains("cancelled"));
 }
 
 TEST_F(AgentFixture, OpenAIResponsesUsesTheSameCoreConversationService) {
@@ -898,8 +886,8 @@ TEST_F(AgentFixture, OpenAIResponsesUsesTheSameCoreConversationService) {
                   .Code()
                   .empty());
   ASSERT_TRUE(model.WaitForRequests(1));
-  EXPECT_NE(WaitUntilIdle(conversation).find("Responses also run inside core."),
-            std::string::npos);
+  EXPECT_TRUE(
+      WaitUntilIdle(conversation).contains("Responses also run inside core."));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 1u);
   EXPECT_FALSE(JsonBool(requests[0], "/store"));
@@ -918,12 +906,11 @@ TEST_F(AgentFixture, AnInterruptedModelStreamNeverExecutesItsToolCall) {
   ASSERT_TRUE(
       Send(conversation, "Use complete model responses only.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_NE(WaitUntilIdle(conversation)
-                .find("Recovered from the interrupted response."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("Recovered from the interrupted response."));
   const auto events = Events(conversation).View();
-  EXPECT_EQ(events.find("\"kind\":\"toolStarted\""), std::string::npos);
-  EXPECT_NE(events.find("retrying"), std::string::npos);
+  EXPECT_FALSE(events.contains("\"kind\":\"toolStarted\""));
+  EXPECT_TRUE(events.contains("retrying"));
 }
 
 TEST_F(AgentFixture, OutputLimitDoesNotExecuteEvenAnOtherwiseCompleteToolCall) {
@@ -940,13 +927,11 @@ TEST_F(AgentFixture, OutputLimitDoesNotExecuteEvenAnOtherwiseCompleteToolCall) {
   const auto conversation = Conversation("cut-output");
   ASSERT_TRUE(Send(conversation, "Handle the output limit.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_NE(WaitUntilIdle(conversation)
-                .find("The oversized response was replaced safely."),
-            std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find("\"kind\":\"toolStarted\""),
-            std::string::npos);
-  EXPECT_EQ(model.Requests()[1].find("\"type\":\"tool_use\""),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("The oversized response was replaced safely."));
+  EXPECT_FALSE(
+      Events(conversation).View().contains("\"kind\":\"toolStarted\""));
+  EXPECT_FALSE(model.Requests()[1].contains("\"type\":\"tool_use\""));
 }
 
 TEST_F(AgentFixture, InvalidToolArgumentsReturnAnErrorWithoutReadingTheDemo) {
@@ -960,14 +945,13 @@ TEST_F(AgentFixture, InvalidToolArgumentsReturnAnErrorWithoutReadingTheDemo) {
   const auto conversation = Conversation("invalid-arguments");
   ASSERT_TRUE(Send(conversation, "Read the demo.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(4));
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("The corrected call read the demo."),
-      std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("The corrected call read the demo."));
   const auto requests = model.Requests();
-  EXPECT_NE(requests[1].find("Nothing was executed"), std::string::npos);
-  EXPECT_EQ(requests[1].find("BUNDLED_DEMO"), std::string::npos);
-  EXPECT_EQ(requests[2].find("BUNDLED_DEMO"), std::string::npos);
-  EXPECT_NE(requests[3].find("BUNDLED_DEMO"), std::string::npos);
+  EXPECT_TRUE(requests[1].contains("Nothing was executed"));
+  EXPECT_FALSE(requests[1].contains("BUNDLED_DEMO"));
+  EXPECT_FALSE(requests[2].contains("BUNDLED_DEMO"));
+  EXPECT_TRUE(requests[3].contains("BUNDLED_DEMO"));
 }
 
 TEST_F(AgentFixture, AnEmptyModelReplyDoesNotPreventTheNextConversationTurn) {
@@ -984,14 +968,13 @@ TEST_F(AgentFixture, AnEmptyModelReplyDoesNotPreventTheNextConversationTurn) {
       Send(conversation, "A request without a model answer.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(conversation);
-  EXPECT_NE(Events(conversation).View().find("empty reply"), std::string::npos);
+  EXPECT_TRUE(Events(conversation).View().contains("empty reply"));
   ASSERT_TRUE(
       Send(conversation, "Try another request.", "turn-2").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_NE(WaitUntilIdle(conversation)
-                .find("A later request can still be answered."),
-            std::string::npos);
-  EXPECT_EQ(model.Requests()[1].find("\"content\":[]"), std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("A later request can still be answered."));
+  EXPECT_FALSE(model.Requests()[1].contains("\"content\":[]"));
 }
 
 TEST_F(AgentFixture, LargeSerializedConversationUsesReportedTokensAcrossTurns) {
@@ -1011,10 +994,10 @@ TEST_F(AgentFixture, LargeSerializedConversationUsesReportedTokensAcrossTurns) {
   }
   ASSERT_GT(Get(conversation).View().size(), 180000u);
   ASSERT_TRUE(Send(conversation, "Keep working.", "turn-4").Code().empty());
-  EXPECT_NE(WaitUntilIdle(conversation).find("continued without compaction"),
-            std::string::npos);
+  EXPECT_TRUE(
+      WaitUntilIdle(conversation).contains("continued without compaction"));
   EXPECT_EQ(model.Requests().size(), 4u);
-  EXPECT_EQ(Events(conversation).View().find("compacted"), std::string::npos);
+  EXPECT_FALSE(Events(conversation).View().contains("compacted"));
 }
 
 TEST_F(AgentFixture,
@@ -1044,17 +1027,15 @@ TEST_F(AgentFixture,
   ASSERT_TRUE(Send(conversation, "Keep working.", "turn-4").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(5));
   const auto state = WaitUntilIdle(conversation);
-  EXPECT_NE(state.find("The fourth turn continued after compaction."),
-            std::string::npos);
-  EXPECT_NE(JsonString(state, "/conversation/summary")
-                .find("Earlier decisions were retained"),
-            std::string::npos);
+  EXPECT_TRUE(state.contains("The fourth turn continued after compaction."));
+  EXPECT_TRUE(JsonString(state, "/conversation/summary")
+                  .contains("Earlier decisions were retained"));
   EXPECT_EQ(JsonString(state, "/conversation/archive/1/content/0/text"),
             earlier);
-  EXPECT_EQ(Events(conversation)
-                .View()
-                .find("Earlier decisions were retained in a brief summary."),
-            std::string::npos);
+  EXPECT_FALSE(
+      Events(conversation)
+          .View()
+          .contains("Earlier decisions were retained in a brief summary."));
   int retained_answers = 0;
   for (const auto* field : {"archive", "messages"}) {
     for (size_t index = 0;; ++index) {
@@ -1070,10 +1051,9 @@ TEST_F(AgentFixture,
   }
   EXPECT_EQ(retained_answers, 1);
   const auto requests = model.Requests();
-  EXPECT_EQ(requests[4].find(earlier), std::string::npos);
-  EXPECT_NE(requests[4].find("Earlier decisions were retained"),
-            std::string::npos);
-  EXPECT_NE(Events(conversation).View().find("compacted"), std::string::npos);
+  EXPECT_FALSE(requests[4].contains(earlier));
+  EXPECT_TRUE(requests[4].contains("Earlier decisions were retained"));
+  EXPECT_TRUE(Events(conversation).View().contains("compacted"));
   EXPECT_EQ(model.Requests().size(), 5u);
 }
 
@@ -1104,7 +1084,7 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   const auto state = WaitUntilIdle(conversation);
   ASSERT_EQ(model.Requests().size(), 8u) << state;
   // The model went on without the first call ...
-  EXPECT_EQ(model.Requests()[6].find("inspect-0"), std::string::npos);
+  EXPECT_FALSE(model.Requests()[6].contains("inspect-0"));
   EXPECT_EQ(JsonString(state, "/conversation/helpers/0/state"), "completed");
   // ... and a person still reads every operation of the helper, in order,
   // from the messages the chat's rows are built from.
@@ -1175,12 +1155,10 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   ASSERT_NE(helper, nullptr);
   EXPECT_EQ(helper->name()->str(), "long");
   EXPECT_EQ(helper->text()->str(), "The helper inspected three times.");
-  EXPECT_EQ(Events(conversation).View().find("FIRST_HELPER_SUMMARY"),
-            std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find("SECOND_HELPER_SUMMARY"),
-            std::string::npos);
-  EXPECT_NE(model.Requests()[7].find("The helper inspected three times."),
-            std::string::npos);
+  EXPECT_FALSE(Events(conversation).View().contains("FIRST_HELPER_SUMMARY"));
+  EXPECT_FALSE(Events(conversation).View().contains("SECOND_HELPER_SUMMARY"));
+  EXPECT_TRUE(
+      model.Requests()[7].contains("The helper inspected three times."));
 }
 
 TEST_F(AgentFixture, MainAgentMaySpawnMoreThanEightTasksWithAnyDepth) {
@@ -1233,9 +1211,9 @@ TEST_F(AgentFixture,
   EXPECT_TRUE(JsonBool(stopped, "/continuable"));
   EXPECT_EQ(JsonString(stopped, "/conversation/helpers/0/state"),
             "interrupted");
-  EXPECT_NE(stopped.find("Prepare a bounded review."), std::string::npos);
-  EXPECT_EQ(stopped.find("This cancelled helper answer must not be saved."),
-            std::string::npos);
+  EXPECT_TRUE(stopped.contains("Prepare a bounded review."));
+  EXPECT_FALSE(
+      stopped.contains("This cancelled helper answer must not be saved."));
   model.Release();
   external.reset();
   human.reset();
@@ -1254,9 +1232,8 @@ TEST_F(AgentFixture,
                   .Code()
                   .empty());
   ASSERT_TRUE(model.WaitForRequests(3));
-  EXPECT_NE(WaitUntilIdle(conversation)
-                .find("The parent acknowledged the interrupted helper."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("The parent acknowledged the interrupted helper."));
   EXPECT_EQ(model.Requests().size(), 3u);
   EXPECT_EQ(
       JsonString(Get(conversation).View(), "/conversation/helpers/0/state"),
@@ -1320,8 +1297,7 @@ TEST_F(AgentFixture, RevokingUnscopedPermissionAlsoBlocksScopedChildren) {
   ASSERT_TRUE(pending.get().Code().empty());
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 2u);
-  EXPECT_NE(requests.back().find("Unscoped helpers are disabled"),
-            std::string::npos);
+  EXPECT_TRUE(requests.back().contains("Unscoped helpers are disabled"));
   EXPECT_EQ(ListSize(Get(conversation)
                          .Value()
                          ->value_as_ConversationResult()
@@ -1443,8 +1419,7 @@ TEST_F(AgentFixture,
   ASSERT_TRUE(reply.Code().empty()) << reply.View();
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 4u);
-  EXPECT_NE(requests.back().find("lifetime child count exhausted"),
-            std::string::npos);
+  EXPECT_TRUE(requests.back().contains("lifetime child count exhausted"));
   const auto saved = Get(conversation);
   const auto* value =
       saved.Value()->value_as_ConversationResult()->conversation();
@@ -1531,12 +1506,12 @@ TEST_F(AgentFixture, ShortenedHelperResultsPointToFullTraceAndSumUsageOnce) {
   EXPECT_TRUE(JsonBool(result, "/0/shortened"));
   EXPECT_EQ(JsonString(result, "/0/conversation_id"), conversation);
   EXPECT_EQ(JsonString(result, "/0/call_id"), "1");
-  EXPECT_NE(JsonString(result, "/0/notice").find("full"), std::string::npos);
+  EXPECT_TRUE(JsonString(result, "/0/notice").contains("full"));
   EXPECT_LE(JsonString(result, "/0/report").size(), 8192u);
   EXPECT_TRUE(
       JsonString(result, "/0/report").starts_with(std::string(1000, 'x')));
-  EXPECT_EQ(result.find("FULL_HELPER_TRACE_END"), std::string::npos);
-  EXPECT_NE(state.find("FULL_HELPER_TRACE_END"), std::string::npos);
+  EXPECT_FALSE(result.contains("FULL_HELPER_TRACE_END"));
+  EXPECT_TRUE(state.contains("FULL_HELPER_TRACE_END"));
   EXPECT_EQ(
       JsonString(state,
                  "/conversation/helpers/0/result/messages/1/content/0/text"),
@@ -1586,7 +1561,7 @@ TEST_F(AgentFixture,
   EXPECT_EQ(
       JsonString(model.Requests()[1], "/messages/2/content/0/tool_use_id"),
       "1");
-  EXPECT_EQ(first.find(provider_id), std::string::npos);
+  EXPECT_FALSE(first.contains(provider_id));
   human.reset();
   external.reset();
   host.reset();
@@ -1601,7 +1576,7 @@ TEST_F(AgentFixture,
   EXPECT_EQ(
       JsonString(model.Requests()[3], "/messages/6/content/0/tool_use_id"),
       "2");
-  EXPECT_EQ(second.find(provider_id), std::string::npos);
+  EXPECT_FALSE(second.contains(provider_id));
   const auto reserved =
       Call(*external, A::RequestPayload::CallIdRequest, [&](Builder& b) {
         return A::CreateCallIdRequest(b, b.CreateString(conversation)).Union();
@@ -1641,7 +1616,7 @@ TEST_F(AgentProjectFixture,
   EXPECT_EQ(JsonString(body, "/value/project_id").size(), 6u);
   EXPECT_FALSE(std::regex_search(
       body, std::regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")));
-  EXPECT_EQ(body.find("call_"), std::string::npos);
+  EXPECT_FALSE(body.contains("call_"));
   EXPECT_EQ(JsonString(requests[1], "/messages/2/content/0/tool_use_id"), "1");
 }
 

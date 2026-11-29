@@ -80,9 +80,9 @@ TEST_F(AgentExcludeTest, FileFamiliesAndSnapshotOmitHiddenContent) {
     });
   const auto filtered = policy.Filter(
       R"({"entries":[{"path":"definitions/hidden/src/main.py"},{"path":"definitions/public/main.py"}],"definitions":[{"id":"hidden","card_json":"SECRET"},{"id":"public","card_json":"{\"type\":\"code\"}","readme":"SECRET"}],"project_json":"{\"canvas\":{\"cards\":[{\"id\":\"hidden\"},{\"id\":\"public\"}],\"connections\":[]}}"})");
-  EXPECT_EQ(filtered.find("SECRET"), std::string::npos);
-  EXPECT_EQ(filtered.find("hidden"), std::string::npos);
-  EXPECT_NE(filtered.find("public"), std::string::npos);
+  EXPECT_FALSE(filtered.contains("SECRET"));
+  EXPECT_FALSE(filtered.contains("hidden"));
+  EXPECT_TRUE(filtered.contains("public"));
   // RPC Card selectors and helper calls use the same host policy.
   Refused([&] {
     policy.CheckRequest("run_record", {{"card", R"({"segments":["hidden"]})"}});
@@ -106,8 +106,8 @@ TEST_F(AgentExcludeTest, AttachmentsAndDemoToolsShareTheRealPathBoundary) {
   std::filesystem::create_directory_symlink(root / "hidden", root / "alias");
   AgentExclude policy(root, R"({"agentExclude":["hidden"]})");
   const auto listing = ReadAttachedFolder(root, {{"path", "\"\""}}, &policy);
-  EXPECT_EQ(listing.find("hidden"), std::string::npos);
-  EXPECT_EQ(listing.find("alias"), std::string::npos);
+  EXPECT_FALSE(listing.contains("hidden"));
+  EXPECT_FALSE(listing.contains("alias"));
   Refused([&] {
     ReadAttachedFolder(root, {{"path", R"("alias/secret.txt")"}}, &policy);
   });
@@ -124,14 +124,13 @@ TEST_F(AgentExcludeTest, AttachmentsAndDemoToolsShareTheRealPathBoundary) {
                                std::filesystem::canonical(demos / "en/finished")
                                    .string())})}}));
   DemoReferences references(demos);
-  EXPECT_EQ(references.List(&demo_policy).find("Finished"), std::string::npos);
-  EXPECT_EQ(references.Read("en/index.json", &demo_policy).find("finished"),
-            std::string::npos);
+  EXPECT_FALSE(references.List(&demo_policy).contains("Finished"));
+  EXPECT_FALSE(
+      references.Read("en/index.json", &demo_policy).contains("finished"));
   Refused([&] { references.Read("en/finished/tsugumi.json", &demo_policy); });
   Refused([&] { references.Project("en/finished", &demo_policy); });
   EXPECT_NO_THROW(references.Read("en/draft/tsugumi.json", &demo_policy));
-  EXPECT_NE(references.List().find("Finished"),
-            std::string::npos);  // Human view.
+  EXPECT_TRUE(references.List().contains("Finished"));  // Human view.
 }
 TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   const std::string project =
@@ -317,14 +316,10 @@ TEST_F(AgentExcludeTest,
     const auto entries = AgentExclude::Entries(
         Read(temporary.path / language / "finished-draft/tsugumi.json"));
     EXPECT_EQ(entries.size(), AgentExclude::Defaults().size() + 2);
-    EXPECT_NE(
-        std::find(entries.begin(), entries.end(),
-                  std::filesystem::canonical(demos / "ja/finished").string()),
-        entries.end());
-    EXPECT_NE(
-        std::find(entries.begin(), entries.end(),
-                  std::filesystem::canonical(demos / "en/finished").string()),
-        entries.end());
+    EXPECT_TRUE(std::ranges::contains(
+        entries, std::filesystem::canonical(demos / "ja/finished").string()));
+    EXPECT_TRUE(std::ranges::contains(
+        entries, std::filesystem::canonical(demos / "en/finished").string()));
   }
 }
 TEST_F(AgentExcludeTest,
@@ -384,10 +379,9 @@ TEST_F(AgentExcludeTest,
             {}};
   };
   EXPECT_NO_THROW(ProjectOperations().Execute(operation, context, call));
-  EXPECT_NE(saved.find("externals/copied/definitions/leaf/src/main.py"),
-            std::string::npos);
-  EXPECT_NE(saved.find(crypto::base64("COMPLETE_SOURCE")), std::string::npos);
-  EXPECT_NE(saved.find("copied"), std::string::npos);
+  EXPECT_TRUE(saved.contains("externals/copied/definitions/leaf/src/main.py"));
+  EXPECT_TRUE(saved.contains(crypto::base64("COMPLETE_SOURCE")));
+  EXPECT_TRUE(saved.contains("copied"));
   operation.body.AsProjectCopy()->items[0]->from = "";
   EXPECT_THROW(ProjectOperations().Execute(operation, context, call), Failure);
 }

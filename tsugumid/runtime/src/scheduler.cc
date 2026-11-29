@@ -771,8 +771,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           if (!last) throw missing_saved_inputs(*n.node);
           if (n.node->kind != CardType::Merge)
             for (const auto& [port, _] : n.queues)
-              if (std::ranges::find(last->groups, port, &SavedInputGroup::port) ==
-                  last->groups.end())
+              if (!std::ranges::contains(last->groups, port,
+                                         &SavedInputGroup::port))
                 throw Failed(FailureKind::input_missing,
                              "the saved inputs have no value for " + port);
           for (const auto& group : last->groups)
@@ -1481,8 +1481,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       for (const auto& port : node.outputs) {
         uint32_t sent = 0;
         for (const auto& member : members)
-          if (std::ranges::find(member.outputs, port.name, &Value::name) !=
-              member.outputs.end())
+          if (std::ranges::contains(member.outputs, port.name, &Value::name))
             ++sent;
         batch.outputs.push_back({port.name, sent, batch.execution_list});
       }
@@ -2420,7 +2419,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   auto plan = Scheduler::plan(*doc->resolution, p.card, p.propagate);
   if (p.injected_inputs)
     for (const auto& input : *p.injected_inputs)
-      if (std::ranges::find(plan.targets, input.card) == plan.targets.end())
+      if (!std::ranges::contains(plan.targets, input.card))
         throw Failed(FailureKind::input_invalid,
                      "starting input would not reach " + path_key(input.card));
   if (!svc_.packed_builds()) {

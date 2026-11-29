@@ -80,7 +80,7 @@ class JsonOrder {
     if (!parser.ParseFlexBuffer(quoted.c_str(), nullptr, &builder))
       Fail(parser.error_);
     auto key = flexbuffers::GetRoot(builder.GetBuffer()).AsString().str();
-    if (key.find('\0') != std::string::npos) Fail("NUL byte in object key");
+    if (key.contains('\0')) Fail("NUL byte in object key");
     return key;
   }
 

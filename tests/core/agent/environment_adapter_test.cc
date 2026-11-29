@@ -293,13 +293,13 @@ TEST(EnvironmentAdapterTest, FailureAndTimeoutIncludeBoundedDaemonTail) {
   const auto failed = service.Handle(input);
   EXPECT_EQ(failed.phase, H::EnvironmentPhase::Failed);
   EXPECT_EQ(failed.failure_code, H::EnvironmentFailureCode::ProcessExit);
-  EXPECT_NE(failed.message.find("final stderr diagnosis"), std::string::npos);
-  EXPECT_EQ(failed.message.find("discarded beginning"), std::string::npos);
+  EXPECT_TRUE(failed.message.contains("final stderr diagnosis"));
+  EXPECT_FALSE(failed.message.contains("discarded beginning"));
   EXPECT_TRUE(failed.endpoint.empty());
   EXPECT_TRUE(failed.token.empty());
-  EXPECT_EQ(failed.message.find("fixture-capability"), std::string::npos);
-  EXPECT_NE(failed.log.find("final stderr diagnosis"), std::string::npos);
-  EXPECT_EQ(failed.log.find("fixture-capability"), std::string::npos);
+  EXPECT_FALSE(failed.message.contains("fixture-capability"));
+  EXPECT_TRUE(failed.log.contains("final stderr diagnosis"));
+  EXPECT_FALSE(failed.log.contains("fixture-capability"));
   EXPECT_LE(failed.log.size(), 65536u);
   EXPECT_FALSE(authorization.active);
   EXPECT_FALSE(helper->running);
@@ -740,7 +740,7 @@ TEST(EnvironmentAdapterTest, AFullVMStopsAnIdleUnheldProjectForANewOne) {
   EXPECT_TRUE(full.message.starts_with(
       "The shared VM runs at most 2 projects at once, and every slot is held"))
       << full.message;
-  EXPECT_NE(full.message.find("tsugumi_close"), std::string::npos);
+  EXPECT_TRUE(full.message.contains("tsugumi_close"));
 
   // Closing: a held or running project keeps its environment.
   EXPECT_FALSE(service.StopUnused((directory.path / "shown").string()));

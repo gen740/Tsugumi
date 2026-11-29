@@ -310,9 +310,8 @@ class BrokerFixture : public AgentFixture {
                   ->str(),
               JsonString(ready, "/execution_broker"));
     const auto capability = Read(control / "execution-broker-capability");
-    EXPECT_EQ(std::string(response.bytes.begin(), response.bytes.end())
-                  .find(capability),
-              std::string::npos);
+    EXPECT_FALSE(std::string(response.bytes.begin(), response.bytes.end())
+                     .contains(capability));
     struct stat st{};
     ::stat((control / "execution-broker-capability").c_str(), &st);
     EXPECT_EQ(st.st_mode & 0077, 0);
@@ -373,9 +372,8 @@ TEST_F(BrokerFixture, RegistrationProbesPersistsAndNeverReturnsCredentials) {
   ASSERT_EQ(ListSize(values), 2u);
   EXPECT_EQ(values->Get(1)->capabilities()->server_id()->str(),
             std::string(64, 'b'));
-  EXPECT_EQ(std::string(response.bytes.begin(), response.bytes.end())
-                .find("PRIVATE KEY"),
-            std::string::npos);
+  EXPECT_FALSE(std::string(response.bytes.begin(), response.bytes.end())
+                   .contains("PRIVATE KEY"));
   auto requests = worker->Requests();
   ASSERT_EQ(requests.size(), 1u);
   EXPECT_TRUE(requests[0].project_scope.empty());
@@ -547,7 +545,7 @@ TEST_F(BrokerFixture, AWorkerWithAnotherContractIsOutOfDateUntilRebuilt) {
   const auto [available, reason] = catalog();
   EXPECT_FALSE(available);
   EXPECT_TRUE(reason.starts_with(sentence)) << reason;
-  EXPECT_NE(reason.find("Update a worker"), std::string::npos);
+  EXPECT_TRUE(reason.contains("Update a worker"));
 
   // Rebuilt and verified again, it is usable.
   worker->SetBuild(W::kContract, "new0rev");
@@ -622,8 +620,7 @@ TEST_F(BrokerFixture, RelayAndProbeDoNotDecodeUnrelatedRegistrations) {
   EXPECT_TRUE(CatalogService(*services, "worker").available);
   const auto& unrelated = CatalogService(*services, "unrelated");
   EXPECT_FALSE(unrelated.available);
-  EXPECT_NE(unrelated.unavailable_reason.find("cannot be read"),
-            std::string::npos)
+  EXPECT_TRUE(unrelated.unavailable_reason.contains("cannot be read"))
       << unrelated.unavailable_reason;
 }
 TEST_F(BrokerFixture, AnUnreadableRecordStaysOnItsOwnRow) {
@@ -649,9 +646,8 @@ TEST_F(BrokerFixture, AnUnreadableRecordStaysOnItsOwnRow) {
   EXPECT_EQ(broken->name()->str(), "Broken");
   EXPECT_TRUE(broken->capabilities()->server_id()->str().empty());
   ASSERT_TRUE(broken->record_error());
-  EXPECT_NE(broken->record_error()->str().find(
-                "invalid remote worker FlatBuffer"),
-            std::string::npos)
+  EXPECT_TRUE(broken->record_error()->str().contains(
+      "invalid remote worker FlatBuffer"))
       << broken->record_error()->str();
 
   // Verifying it again records it anew.
@@ -952,14 +948,13 @@ TEST_F(BrokerFixture, CardSecretsAreWriteOnlyAndBoundToTheProject) {
   const auto saved = set("a2b3c4", "database_password", sentinel, false);
   ASSERT_TRUE(saved.Code().empty()) << saved.View();
   EXPECT_EQ(names(saved), std::vector<std::string>{"database_password"});
-  EXPECT_EQ(std::string(saved.bytes.begin(), saved.bytes.end()).find(sentinel),
-            std::string::npos);
+  EXPECT_FALSE(
+      std::string(saved.bytes.begin(), saved.bytes.end()).contains(sentinel));
   ASSERT_TRUE(set("d5e6f7", "database_password", other, false).Code().empty());
   const auto listed = list("a2b3c4");
   EXPECT_EQ(names(listed), std::vector<std::string>{"database_password"});
-  EXPECT_EQ(
-      std::string(listed.bytes.begin(), listed.bytes.end()).find(sentinel),
-      std::string::npos);
+  EXPECT_FALSE(
+      std::string(listed.bytes.begin(), listed.bytes.end()).contains(sentinel));
   EXPECT_TRUE(names(list("z9y8x7")).empty());
   // Names follow the Card definition's rule; a value and a project id are
   // required.

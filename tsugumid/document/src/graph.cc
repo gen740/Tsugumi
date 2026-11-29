@@ -135,7 +135,7 @@ const Node* Resolution::find(const CardPath& p) const {
 auto run_system(const Settings& settings, std::string_view native)
     -> std::string {
   if (settings.systems.empty()) return std::string(native);
-  if (std::ranges::find(settings.systems, native) != settings.systems.end())
+  if (std::ranges::contains(settings.systems, native))
     return std::string(native);
   return settings.systems.front();
 }
@@ -575,11 +575,11 @@ class Builder {
     const types::PortType draft{.name = "", .type = types::empty_type()};
     for (auto& node : res_->nodes) {
       if (node.kind != CardType::Collect) continue;
-      std::string error;
-      node.outputs.front().type = collect_output_type(error);
-      if (!node.outputs.front().type)
+      if (auto type = collect_output_type())
+        node.outputs.front().type = *std::move(type);
+      else
         node.diags.push_back(
-            diag(node.path, "invalid_type", "collect type: " + error));
+            diag(node.path, "invalid_type", "collect type: " + type.error()));
     }
     for (size_t i = 0; i < res_->nodes.size(); ++i) {
       auto& node = res_->nodes[i];

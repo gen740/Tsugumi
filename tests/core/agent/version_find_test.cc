@@ -109,8 +109,7 @@ TEST(VersionFind, ComparesEachChangeWithTheRunBeforeIt) {
   const auto& first = candidates[1];
   EXPECT_EQ(json::Text(first, "commit"), "c1");
   EXPECT_FALSE(first.contains("before"));
-  EXPECT_NE(json::Get(first, "unverified").find("nothing to compare"),
-            std::string::npos);
+  EXPECT_TRUE(json::Get(first, "unverified").contains("nothing to compare"));
   const auto first_run = json::Object(
       json::Object(json::Array(first.at("runs")).at(0)).at("observed"));
   EXPECT_FALSE(first_run.contains("compared"));

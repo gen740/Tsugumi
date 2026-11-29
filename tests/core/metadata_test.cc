@@ -249,8 +249,7 @@ TEST_F(DocumentStorage,
     store.open();
     FAIL() << "a port-less end on a Code Card must not load";
   } catch (const std::exception& error) {
-    EXPECT_NE(std::string_view(error.what()).find("needs a port"),
-              std::string_view::npos)
+    EXPECT_TRUE(std::string_view(error.what()).contains("needs a port"))
         << error.what();
   }
 }
@@ -383,7 +382,7 @@ TEST_F(DocumentStorage, ASecondWireSuggestsMerge) {
   const auto& diagnostics = graph.find({"sink"})->diags;
   ASSERT_EQ(diagnostics.size(), 1u);
   EXPECT_EQ(diagnostics.front().code, "input_already_connected");
-  EXPECT_NE(diagnostics.front().message.find("Merge"), std::string::npos);
+  EXPECT_TRUE(diagnostics.front().message.contains("Merge"));
 }
 
 TEST_F(DocumentStorage,
@@ -457,8 +456,7 @@ TEST_F(DocumentStorage, ADraftCannotBeOnABoundary) {
     store.open();
     FAIL() << "a boundary on a Draft must not load";
   } catch (const std::exception& error) {
-    EXPECT_NE(std::string_view(error.what()).find("which has no ports"),
-              std::string_view::npos)
+    EXPECT_TRUE(std::string_view(error.what()).contains("which has no ports"))
         << error.what();
   }
 }

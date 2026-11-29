@@ -314,11 +314,10 @@ auto Output(const reflection::Object& object, std::string_view raw)
         std::string bytes;
         for (const auto& element : elements)
           bytes += static_cast<char>(std::stoi(element));
-        it->second =
-            text::valid_utf8(bytes) && bytes.find('\0') == std::string::npos
-                ? json::Quote(bytes)
-                : json::Encode(json::Members{
-                      {"base64", json::Quote(crypto::base64(bytes))}});
+        it->second = text::valid_utf8(bytes) && !bytes.contains('\0')
+                         ? json::Quote(bytes)
+                         : json::Encode(json::Members{
+                               {"base64", json::Quote(crypto::base64(bytes))}});
       } else {
         for (auto& element : elements) {
           if (type.element() == reflection::Obj)
@@ -680,7 +679,7 @@ auto IsReadOnlyProjectRequest(std::string_view name) -> bool {
       "project_cache_usage", "project_host_requirements", "project_activity",
       "run_definition_paths", "card_view_read", "run_view_pictures",
       "run_view_picture_read"};
-  return std::ranges::find(reads, name) != std::end(reads);
+  return std::ranges::contains(reads, name);
 }
 
 auto EncodeProjectRequest(std::string_view name, std::string_view arguments,

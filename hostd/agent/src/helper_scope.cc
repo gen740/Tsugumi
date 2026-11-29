@@ -317,7 +317,7 @@ auto HelperScope::File(const std::string& path, bool writing,
 auto HelperScope::Created(const std::string& id,
                           const std::string& project_path, const Reader& read)
     -> void {
-  if (!scoped_ || !ValidCard(id) || id.find('/') != std::string::npos) return;
+  if (!scoped_ || !ValidCard(id) || id.contains('/')) return;
   std::string parent;
   if (!project_path.empty()) {
     for (const auto& card : writes_) {
@@ -423,7 +423,7 @@ auto HelperScope::FailureResult(const std::string& result,
           decoded != "_card.json" && decoded != "README.md" &&
           decoded != "_comments.json" &&
           decoded != "_outputs.fbs" && decoded != "tsugumi.json";
-      const bool path = decoded.find('/') != std::string::npos || filename;
+      const bool path = decoded.contains('/') || filename;
       bool visible_pointer = false;
       for (const auto& card : reads_) {
         const auto root = Root(card, read);
@@ -652,7 +652,7 @@ auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
     for (const auto& [id, c] : ac)
       if (!bc.contains(id)) cards.push_back(c);
     for (const auto& w : json::Array(json::Get(graph, "connections", "[]")))
-      if (std::find(bw.begin(), bw.end(), w) == bw.end()) wires.push_back(w);
+      if (!std::ranges::contains(bw, w)) wires.push_back(w);
     wires.insert(wires.end(), aw.begin(), aw.end());
     graph["cards"] = json::Encode(cards);
     graph["connections"] = json::Encode(wires);

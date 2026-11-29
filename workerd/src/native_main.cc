@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <set>
 #include <span>
 #include <string>
@@ -895,7 +896,7 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
       else if (call->shared_inputs())
         std::_Exit(2);
     } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
+      std::println(stderr, "{}", error.what());
       std::_Exit(2);
     }
     last_call = *message->call_id();

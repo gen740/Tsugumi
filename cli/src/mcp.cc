@@ -208,7 +208,8 @@ class Server {
                                             "agent_conversation_get"};
     std::vector<std::string> tools = {OpenTool(), CloseTool()};
     for (const auto& tool : tools_.Catalog())
-      if (!tool.name.starts_with("agent_") || std::ranges::find(kListed, tool.name) != std::end(kListed))
+      if (!tool.name.starts_with("agent_") ||
+          std::ranges::contains(kListed, tool.name))
         tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
                                                  {"description", json::Quote(tool.description)},
                                                  {"inputSchema", tool.input_schema}}));

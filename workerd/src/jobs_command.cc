@@ -11,7 +11,9 @@
 #include <cctype>
 #include <cstdio>
 #include <ctime>
+#include <format>
 #include <iostream>
+#include <print>
 #include <span>
 #include <utility>
 
@@ -151,10 +153,8 @@ auto human(uint64_t bytes) -> std::string {
     value /= 1024;
     ++unit;
   }
-  char text[32];
-  std::snprintf(text, sizeof text, unit ? "%.1f %s" : "%.0f %s", value,
-                units[unit]);
-  return text;
+  return unit ? std::format("{:.1f} {}", value, units[unit])
+              : std::format("{:.0f} {}", value, units[unit]);
 }
 
 auto reason(const Record& record, bool supervised, bool scratch)
@@ -222,16 +222,15 @@ auto print_jobs(const stdfs::path& root, const ListJson& output) -> int {
     return 0;
   }
   // Prefixes are enough to name a job to `jobs remove`; --json has full IDs.
-  std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %s\n", "PROJECT",
-              "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE", "WHY");
+  constexpr auto kRow = "{:<13} {:<13} {:<12} {:>10}  {:<20}  {:<13} {}";
+  std::println(kRow, "PROJECT", "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE",
+               "WHY");
   for (const auto& row : *output.jobs) {
     const auto core =
         row.core_life_id->empty() ? "-" : row.core_life_id->substr(0, 12);
-    std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %s\n",
-                row.project_scope->substr(0, 12).c_str(),
-                row.job_id->substr(0, 12).c_str(), row.state->c_str(),
-                human(*row.bytes).c_str(), row.last_written->c_str(),
-                core.c_str(), row.reason->c_str());
+    std::println(kRow, row.project_scope->substr(0, 12),
+                 row.job_id->substr(0, 12), *row.state, human(*row.bytes),
+                 *row.last_written, core, *row.reason);
   }
   return 0;
 }

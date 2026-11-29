@@ -29,7 +29,7 @@ auto bundled_path(const stdfs::path& root, const std::string& relative)
                             return element.empty() || element == "." ||
                                    element == "..";
                           }) ||
-      relative.find('\0') != std::string::npos)
+      relative.contains('\0'))
     throw invalid("invalid bundle-relative path " + relative);
   std::error_code error;
   const auto resolved = stdfs::canonical(root / path, error);
@@ -109,9 +109,8 @@ auto PackedBuilds::read(const stdfs::path& manifest,
   result.fast = fields->mode == Tsugumi::Pack::Mode::Fast;
   result.debug = fields->debug;
   for (auto& name : fields->host_paths) {
-    if (name.empty() || name.starts_with('.') ||
-        name.find('/') != std::string::npos ||
-        name.find('\0') != std::string::npos)
+    if (name.empty() || name.starts_with('.') || name.contains('/') ||
+        name.contains('\0'))
       throw invalid("invalid host path name");
     result.host_paths.insert(std::move(name));
   }

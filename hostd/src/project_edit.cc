@@ -1031,7 +1031,7 @@ auto PrepareProjectEdits(
     const auto at = path.rfind("definitions/");
     if (at == std::string::npos) continue;
     const auto id = path.substr(at + 12, path.size() - at - 23);
-    if (id.find('/') != std::string::npos) continue;
+    if (id.contains('/')) continue;
     const auto project_path = path.substr(0, at) + "tsugumi.json";
     if (replaced_projects.contains(project_path) ||
         mentioned_inputs[project_path].contains(id))
@@ -1130,7 +1130,7 @@ void LayoutChanges(const SaveBase& base, const std::string& path,
       value["base_hash"] = json::Quote(hash);
     changes.push_back(Change("PutSource", std::move(value)));
   }
-  for (const auto& [id, text] : before.notes) {
+  for (const auto& [id, _] : before.notes) {
     if (after.notes.contains(id)) continue;
     const auto note = NotePath(prefix, id);
     if (files.contains(note)) continue;

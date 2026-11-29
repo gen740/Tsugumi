@@ -54,8 +54,7 @@ std::vector<std::string> widenings(const Resolution* before,
     }
     // A declared name receives the value the host keeps for the project.
     for (const auto& name : s.secrets)
-      if (!b || std::ranges::find(b->settings.secrets, name) ==
-                    b->settings.secrets.end())
+      if (!b || !std::ranges::contains(b->settings.secrets, name))
         out.push_back("secret " + key + " " + name);
   }
   return out;

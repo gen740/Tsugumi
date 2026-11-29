@@ -43,7 +43,7 @@ auto Number(const json::Members& args, const char* key, uint64_t fallback)
 auto ReadAttachedFolder(const std::filesystem::path& root,
                         const json::Members& arguments,
                         const AgentExclude* policy) -> std::string {
-  if (!root.is_absolute() || root.string().find('\0') != std::string::npos)
+  if (!root.is_absolute() || root.string().contains('\0'))
     throw Failure("invalid_path", "Attached folder must be an absolute path");
   const auto path = json::Text(arguments, "path");
   if (!path.empty() && !fs::valid_relative_path(path))
@@ -125,7 +125,7 @@ auto ReadAttachedFolder(const std::filesystem::path& root,
   const auto page =
       S_ISREG(status.st_mode) ? bytes : bytes.substr(begin, limit);
   const auto encoded =
-      text::valid_utf8(page) && page.find('\0') == std::string::npos
+      text::valid_utf8(page) && !page.contains('\0')
           ? json::Quote(page)
           : json::Encode(
                 json::Members{{"base64", json::Quote(crypto::base64(page))}});

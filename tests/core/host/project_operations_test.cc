@@ -212,7 +212,7 @@ TEST(ProjectOperationUndo, MoveUndoPreservesThePreviouslyAcceptedPortOrder) {
   const auto place = json::Object(json::Object(json::Object(raw).at("cards")).at("a"));
   EXPECT_EQ(json::Array(place.at("inputOrder")), json::Array(R"(["second","first"])"));
   EXPECT_DOUBLE_EQ(std::stod(place.at("x")), 10);
-  EXPECT_NE(raw.find(R"("id":"other")"), std::string::npos);
+  EXPECT_TRUE(raw.contains(R"("id":"other")"));
 }
 }  // namespace
 }  // namespace tsugumi::host

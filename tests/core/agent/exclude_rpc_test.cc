@@ -146,10 +146,8 @@ TEST_F(AgentExclusionRPC,
   ExpectPlaced(Read(destination / "layout.bin"), "imported", 120, 240);
   const auto inspected = Inspect(c);
   ASSERT_EQ(Error(inspected), "") << Diagnostic(inspected);
-  EXPECT_NE(
-      inspected.View().find(
-          "externals/imported/externals/sub/definitions/data/src/raw.bin"),
-      std::string::npos);
+  EXPECT_TRUE(inspected.View().contains(
+      "externals/imported/externals/sub/definitions/data/src/raw.bin"));
   const auto copied = Tool(
       c, "project_copy",
       R"({"source":"card","base_rev":"1","files":[{"from":"externals/imported/externals/sub/definitions/data/src/raw.bin","to":"definitions/public/raw.bin"}]})");
@@ -201,10 +199,8 @@ TEST_F(AgentExclusionRPC,
       c, "project_copy",
       R"({"source":"scratch","base_rev":"0","files":[{"from":"missing","to":"definitions/public/copied.bin"}]})");
   EXPECT_EQ(Error(missing), "invalid_path") << Diagnostic(missing);
-  EXPECT_EQ(Diagnostic(missing).find(directory.path.string()),
-            std::string::npos);
-  EXPECT_EQ(Diagnostic(missing).find(".tsugumi/agent-files"),
-            std::string::npos);
+  EXPECT_FALSE(Diagnostic(missing).contains(directory.path.string()));
+  EXPECT_FALSE(Diagnostic(missing).contains(".tsugumi/agent-files"));
   const auto private_root = directory.path / "project/.tsugumi/agent-files";
   const auto scratch =
       std::filesystem::directory_iterator(private_root)->path() / "scratch";
@@ -235,11 +231,9 @@ TEST_F(AgentExclusionRPC,
                                    : "invalid_path")
           << Diagnostic(result);
       const auto message = Diagnostic(result);
-      EXPECT_NE(message.find(path), std::string::npos) << message;
-      EXPECT_EQ(message.find(directory.path.string()), std::string::npos)
-          << message;
-      EXPECT_EQ(message.find(".tsugumi/agent-files"), std::string::npos)
-          << message;
+      EXPECT_TRUE(message.contains(path)) << message;
+      EXPECT_FALSE(message.contains(directory.path.string())) << message;
+      EXPECT_FALSE(message.contains(".tsugumi/agent-files")) << message;
     }
   }
   EXPECT_FALSE(std::filesystem::exists(
@@ -315,7 +309,7 @@ TEST_F(AgentExclusionRPC, AttachedCardCopyRefusesExcludedClosureBeforeSaving) {
   Attach(c, folder);
   const auto result = CopyAttached(c, folder);
   EXPECT_EQ(Error(result), "not_found") << Diagnostic(result);
-  EXPECT_EQ(Diagnostic(result).find("EXCLUDED_ATTACHMENT"), std::string::npos);
+  EXPECT_FALSE(Diagnostic(result).contains("EXCLUDED_ATTACHMENT"));
   EXPECT_FALSE(
       std::filesystem::exists(directory.path / "project/definitions/copied"));
   EXPECT_FALSE(
@@ -359,9 +353,8 @@ TEST_F(AgentExclusionRPC, FileReadListWriteAndPolicyChangesAreEnforcedByHost) {
   const auto listed =
       Tool(c, "project_file_list", R"({"path":"definitions","depth":8})");
   ASSERT_TRUE(listed.Code().empty());
-  EXPECT_EQ(listed.View().find("hidden"), std::string::npos);
-  EXPECT_EQ(Inspect(c).View().find("EXCLUDED_CONTENT_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(listed.View().contains("hidden"));
+  EXPECT_FALSE(Inspect(c).View().contains("EXCLUDED_CONTENT_SENTINEL"));
   EXPECT_EQ(Error(Tool(c, "project_file_read",
                        R"({"path":"definitions/hidden/src/secret.txt"})")),
             "not_found");
@@ -396,8 +389,8 @@ TEST_F(AgentExclusionRPC, ProjectFileOffsetsAddressTheVisibleGraph) {
   };
   const auto whole = read(R"({"path":"tsugumi.json"})");
   const auto text = j::Text(whole, "bytes");
-  ASSERT_NE(text.find("public"), std::string::npos);
-  ASSERT_EQ(text.find(R"("id":"hidden")"), std::string::npos);
+  ASSERT_TRUE(text.contains("public"));
+  ASSERT_FALSE(text.contains(R"("id":"hidden")"));
   const auto first = read(R"({"path":"tsugumi.json","limit_bytes":12})");
   ASSERT_FALSE(j::Bool(j::Get(first, "eof")));
   const auto second = read(j::Encode(j::Members{
@@ -418,12 +411,10 @@ TEST_F(AgentExclusionRPC, FilesOutsideTheProjectFilesAreNamedAsSuch) {
       const auto result =
           Tool(c, name, j::Encode(j::Members{{"path", Quote(path)}}));
       EXPECT_EQ(Error(result), "invalid_path") << name << " " << path;
-      EXPECT_NE(Diagnostic(result).find(
-                    "is in the project folder but outside the files"),
-                std::string::npos)
+      EXPECT_TRUE(Diagnostic(result).contains(
+          "is in the project folder but outside the files"))
           << Diagnostic(result);
-      EXPECT_NE(Diagnostic(result).find("attach its folder"),
-                std::string::npos);
+      EXPECT_TRUE(Diagnostic(result).contains("attach its folder"));
     }
   }
   // Paths the person hid from the Agent and absent paths stay missing.
@@ -446,14 +437,12 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
                              j::Encode(j::Members{{"path", Quote(path)}}));
     EXPECT_EQ(Error(result), "invalid_path") << path;
     const auto diagnostic = Diagnostic(result);
-    EXPECT_NE(diagnostic.find("already allowed you to read"),
-              std::string::npos)
+    EXPECT_TRUE(diagnostic.contains("already allowed you to read"))
         << diagnostic;
-    EXPECT_EQ(diagnostic.find(" and path notes/flow.md;") != std::string::npos,
+    EXPECT_EQ(diagnostic.contains(" and path notes/flow.md;"),
               !relative.empty())
         << diagnostic;
-    EXPECT_EQ(diagnostic.find("ask the person"), std::string::npos)
-        << diagnostic;
+    EXPECT_FALSE(diagnostic.contains("ask the person")) << diagnostic;
   }
   // The read it points to needs no further permission.
   const auto read =
@@ -461,14 +450,13 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
            j::Encode(j::Members{{"folder", Quote(folder.string())},
                                 {"path", Quote("notes/flow.md")}}));
   EXPECT_TRUE(read.Code().empty()) << read.View();
-  EXPECT_NE(read.View().find("ATTACHED_REFERENCE"), std::string::npos);
+  EXPECT_TRUE(read.View().contains("ATTACHED_REFERENCE"));
   // A project folder that is not attached still says to attach it.
   Write(directory.path / "project/reference/other/a.md", "other");
-  EXPECT_NE(Diagnostic(Tool(c, "project_file_read",
-                            j::Encode(j::Members{
-                                {"path", Quote("reference/other/a.md")}})))
-                .find("ask the person to attach its folder"),
-            std::string::npos);
+  EXPECT_TRUE(Diagnostic(Tool(c, "project_file_read",
+                              j::Encode(j::Members{
+                                  {"path", Quote("reference/other/a.md")}})))
+                  .contains("ask the person to attach its folder"));
 }
 TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
   const auto demo = directory.path / "demos/ja/finished";
@@ -482,8 +470,7 @@ TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
       directory.path / "demos/ja/index.json",
       R"({"demos":[{"id":"finished","path":"finished","title":"EXCLUDED_TITLE"}]})");
   const auto c = Open({demo.string()});
-  EXPECT_EQ(Tool(c, "demo_list", "{}").View().find("EXCLUDED_TITLE"),
-            std::string::npos);
+  EXPECT_FALSE(Tool(c, "demo_list", "{}").View().contains("EXCLUDED_TITLE"));
   EXPECT_EQ(
       Error(Tool(c, "demo_read",
                  R"({"path":"ja/finished/definitions/step/src/note.txt"})")),
@@ -506,9 +493,9 @@ TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
   ASSERT_TRUE(result.Code().empty()) << result.Code();
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
-  EXPECT_EQ(requests.back().find("EXCLUDED_DEMO_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests.back().find("EXCLUDED_TITLE"), std::string::npos);
-  EXPECT_NE(requests.back().find("not_found"), std::string::npos);
+  EXPECT_FALSE(requests.back().contains("EXCLUDED_DEMO_SENTINEL"));
+  EXPECT_FALSE(requests.back().contains("EXCLUDED_TITLE"));
+  EXPECT_TRUE(requests.back().contains("not_found"));
 }
 TEST_F(AgentExclusionRPC, DemoCardCopySavesItsDefinitionAndSources) {
   const auto demo = directory.path / "demos/en/source";
@@ -529,9 +516,8 @@ TEST_F(AgentExclusionRPC, DemoCardCopySavesItsDefinitionAndSources) {
   ASSERT_EQ(Error(result), "") << result.View();
   EXPECT_EQ(Read(directory.path / "project/definitions/copied/src/note.txt"),
             "COPIED_COMPLETE_SOURCE");
-  EXPECT_NE(Read(directory.path / "project/definitions/copied/README.md")
-                .find("Keep description"),
-            std::string::npos);
+  EXPECT_TRUE(Read(directory.path / "project/definitions/copied/README.md")
+                  .contains("Keep description"));
 }
 TEST_F(AgentExclusionRPC, AttachedAliasesCannotReadOrCopyExcludedSources) {
   const auto attached = directory.path / "attached";
@@ -549,8 +535,8 @@ TEST_F(AgentExclusionRPC, AttachedAliasesCannotReadOrCopyExcludedSources) {
                   .empty());
   const auto args = j::Encode(
       j::Members{{"folder", Quote(attached.string())}, {"path", Quote("")}});
-  EXPECT_EQ(Tool(c, "attached_folder_read", args).View().find("secret.txt"),
-            std::string::npos);
+  EXPECT_FALSE(
+      Tool(c, "attached_folder_read", args).View().contains("secret.txt"));
   EXPECT_EQ(
       Error(Tool(c, "attached_folder_read",
                  j::Encode(j::Members{{"folder", Quote(attached.string())},
@@ -597,7 +583,7 @@ TEST_F(AgentExclusionRPC,
   ASSERT_EQ(Error(result), "") << result.View();
   const auto output =
       JsonString(JsonString(result.View(), "/text"), "/value/stdout_bytes");
-  EXPECT_EQ(output.find("EXCLUDED_"), std::string::npos);
+  EXPECT_FALSE(output.contains("EXCLUDED_"));
 }
 }  // namespace
 }  // namespace tsugumi::test

@@ -38,9 +38,7 @@ bool valid_relative_path(std::string_view p, bool allow_root) {
   if (p.empty()) return false;
   if (p == ".") return allow_root;
   if (!text::valid_utf8(p)) return false;
-  if (p.find('\0') != std::string_view::npos ||
-      p.find('\\') != std::string_view::npos)
-    return false;
+  if (p.contains('\0') || p.contains('\\')) return false;
   if (p.front() == '/' || p.back() == '/') return false;
   size_t start = 0;
   while (start <= p.size()) {
@@ -296,8 +294,7 @@ Listing list_tree(const stdfs::path& root) {
       it.disable_recursion_pending();  // a project's own state (an external's),
                                        // never a source
     } else if (it->is_regular_file()) {
-      if (rel.find(".tsugumi-tmp-") == std::string::npos)
-        out.files.push_back(rel);
+      if (!rel.contains(".tsugumi-tmp-")) out.files.push_back(rel);
     }
   }
   std::sort(out.files.begin(), out.files.end());

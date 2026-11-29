@@ -1676,7 +1676,7 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
     if (!st.is_null(1)) m.bfbs = st.blob(1);
     m.root_type = st.text(2);
     m.size_bytes = st.u64(3);
-    const bool inspect = m.bfbs.find("tsugumi.ArtifactId") != std::string::npos;
+    const bool inspect = m.bfbs.contains("tsugumi.ArtifactId");
     const bool fits = m.size_bytes <= inline_budget;
     std::optional<std::string> bytes;
     if ((inspect || fits) && !st.is_null(4)) bytes = st.blob(4);

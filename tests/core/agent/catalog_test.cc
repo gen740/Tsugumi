@@ -41,9 +41,8 @@ TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {
     ADD_FAILURE() << "accepted an unknown stream";
   } catch (const host::Failure& error) {
     EXPECT_EQ(error.code, "invalid_request");
-    EXPECT_NE(std::string(error.what()).find(
-                  "stream must be one of output, journal, build"),
-              std::string::npos)
+    EXPECT_TRUE(std::string(error.what())
+                    .contains("stream must be one of output, journal, build"))
         << error.what();
   }
   EXPECT_NO_THROW(EncodeProjectRequest(
@@ -52,11 +51,11 @@ TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {
       1));
   // The tool description names the streams and how to find an invocation.
   const Catalog catalog;
-  EXPECT_NE(catalog.Find("log_range")->spec.input_schema.find("output (a Card's "
-                                                         "stdout and stderr"),
-            std::string::npos);
-  EXPECT_NE(catalog.Find("run_value_read")->spec.input_schema.find("invocations"),
-            std::string::npos);
+  EXPECT_TRUE(catalog.Find("log_range")
+                  ->spec.input_schema.contains("output (a Card's "
+                                               "stdout and stderr"));
+  EXPECT_TRUE(catalog.Find("run_value_read")
+                  ->spec.input_schema.contains("invocations"));
 }
 
 TEST(AgentCatalog, MinimalRecordedReadsSupplyEveryRequiredArgument) {

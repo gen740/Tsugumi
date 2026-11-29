@@ -219,7 +219,7 @@ auto ResolveSearchDomains(const ProviderConfig& config) -> SearchDomains {
   if (!config.web_search || config.auth == ProviderAuth::None) return result;
   const auto& blocked = config.search_blocked_domains;
   for (const auto& domain : config.search_allowed_domains)
-    if (std::find(blocked.begin(), blocked.end(), domain) == blocked.end())
+    if (!std::ranges::contains(blocked, domain))
       result.allowed.push_back(domain);
   if (!config.search_allowed_domains.empty()) {
     result.offered = !result.allowed.empty();
@@ -231,9 +231,7 @@ auto ResolveSearchDomains(const ProviderConfig& config) -> SearchDomains {
 }
 
 auto QuotedList(const std::vector<std::string>& values) -> std::string {
-  std::vector<std::string> quoted;
-  for (const auto& value : values) quoted.push_back(Quote(value));
-  return json::Encode(quoted);
+  return json::Encode(values | std::views::transform(Quote));
 }
 
 auto AnthropicBlock(const ContentBlock& block) -> std::string {

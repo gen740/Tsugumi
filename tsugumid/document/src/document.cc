@@ -182,7 +182,7 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
   if (!fs::valid_relative_path(rel)) return SourcePath::Invalid;
   if (is_document_file(rel) || is_lock_file(rel) ||
       rel.starts_with(".tsugumi/") || rel == ".tsugumi" ||
-      rel.find(".tsugumi-tmp-") != std::string::npos)
+      rel.contains(".tsugumi-tmp-"))
     return SourcePath::Protected;
   if (rel.starts_with("definitions/")) {
     auto rest = rel.substr(12);
@@ -192,8 +192,7 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
       return SourcePath::Source;
   }
   // Nested projects are sources, excluding their runtime state.
-  if (rel.starts_with("externals/") &&
-      rel.find("/.tsugumi/") == std::string::npos &&
+  if (rel.starts_with("externals/") && !rel.contains("/.tsugumi/") &&
       !rel.ends_with("/.tsugumi"))
     return SourcePath::Source;
   if (rel.starts_with("templates/") && valid_version_path(rel))
@@ -303,8 +302,7 @@ auto check_nix_path(const Entries* entries, const std::string& path) -> void {
       invalid(path + ": duplicate nixPath name " + name);
     const auto url = entry->url()->string_view();
     if (url.empty() || url.find_first_of(" \t\r\n") != std::string_view::npos ||
-        url.find('\0') != std::string_view::npos ||
-        url.find(':') == std::string_view::npos)
+        url.contains('\0') || !url.contains(':'))
       invalid(path + ": nixPath \"" + name + "\" needs a fetchTree URL");
   }
 }
@@ -558,9 +556,8 @@ void check_readme(const std::string& rel, const std::string& text) {
   if (text.size() > (1u << 20)) invalid(rel + " exceeds 1 MiB", {{"path", rel}});
   if (!text::valid_utf8(text))
     invalid(rel + ": expected UTF-8 text", {{"path", rel}});
-  std::string error;
-  if (!readme::parse(text, &error))
-    invalid(rel + ": " + error, {{"path", rel}});
+  if (const auto readme = readme::parse(text); !readme)
+    invalid(rel + ": " + readme.error(), {{"path", rel}});
 }
 
 void check_layout(const std::string& rel, const std::string& bytes) {

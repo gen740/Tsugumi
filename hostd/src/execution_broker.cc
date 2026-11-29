@@ -248,8 +248,7 @@ auto ReadKey(const std::filesystem::path& path) -> std::string {
 // A filesystem without birth time can still run local Cards; it gets no remote
 // capability. Both clients use this single host-side interpretation.
 auto ProjectIdentity(const std::string& path) -> std::string {
-  Require(!path.empty() && path.front() == '/' &&
-              path.find('\0') == std::string::npos,
+  Require(!path.empty() && path.front() == '/' && !path.contains('\0'),
           "Invalid project path");
   struct stat st{};
   Require(::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode),

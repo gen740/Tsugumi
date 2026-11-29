@@ -37,8 +37,8 @@ TEST_F(AgentProjectFixture,
   EXPECT_EQ(JsonString(refused, "/value/run/state"), "failed") << refused;
   EXPECT_EQ(JsonString(refused, "/value/run/failure/kind"), "input_missing")
       << refused;
-  EXPECT_NE(refused.find("load"), std::string::npos) << refused;
-  EXPECT_NE(refused.find("nested/inner_load"), std::string::npos) << refused;
+  EXPECT_TRUE(refused.contains("load")) << refused;
+  EXPECT_TRUE(refused.contains("nested/inner_load")) << refused;
   const auto whole = run("load", "trigger");
   EXPECT_EQ(JsonString(whole, "/value/run/state"), "succeeded") << whole;
   const auto single = run("knn", "saved-inputs");
@@ -214,8 +214,7 @@ TEST_F(AgentRunWaitFixture, DeletingAConversationStopsAndUnregistersItsWait) {
   EXPECT_EQ(Conversation("run-wait"), conversation);
   // Reusing the deleted ID/call must not find a leaked registration or old
   // toolFinished event, and stopping a wait must leave the run active.
-  EXPECT_EQ(Events(conversation).View().find("deleted-wait"),
-            std::string::npos);
+  EXPECT_FALSE(Events(conversation).View().contains("deleted-wait"));
   const auto current =
       Tool(conversation, "run_status", WaitArguments(run, 0), "deleted-wait");
   ASSERT_TRUE(current.Code().empty());
@@ -368,7 +367,7 @@ TEST_F(AgentRunWaitFixture, StopInterruptsAModelWaitWithoutAnotherModelStep) {
   ASSERT_TRUE(Stop(conversation).Code().empty());
   WaitUntilIdle(conversation);
   EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(Events(conversation).View().find("cancelled"), std::string::npos);
+  EXPECT_TRUE(Events(conversation).View().contains("cancelled"));
   Release();
 }
 
@@ -466,10 +465,9 @@ TEST_F(AgentRunWakeFixture, ARunEndingAfterTheTurnBringsTheAgentBackOnce) {
   ASSERT_TRUE(model.WaitForRequests(3, 10s));
   WaitUntilIdle(conversation);
   const auto note = LastUserText(model.Requests()[2]);
-  EXPECT_NE(note.find("[Tsugumi, not the person] Run "), std::string::npos)
-      << note;
-  EXPECT_NE(note.find("failed"), std::string::npos) << note;
-  EXPECT_NE(note.find("fixture completion"), std::string::npos) << note;
+  EXPECT_TRUE(note.contains("[Tsugumi, not the person] Run ")) << note;
+  EXPECT_TRUE(note.contains("failed")) << note;
+  EXPECT_TRUE(note.contains("fixture completion")) << note;
   // Shown as a note row, not as the person's message.
   const auto reply = Get(conversation, true);
   const auto* rows =
@@ -479,15 +477,13 @@ TEST_F(AgentRunWakeFixture, ARunEndingAfterTheTurnBringsTheAgentBackOnce) {
   for (const auto* row : *rows) {
     if (row->kind()->string_view() == "note") {
       ++notes;
-      EXPECT_NE(row->summary_ja()->string_view().find(
-                    "が終わりました（失敗）— 続けています"),
-                std::string::npos);
-      EXPECT_NE(row->summary_en()->string_view().find("ended (failed)"),
-                std::string::npos);
+      EXPECT_TRUE(row->summary_ja()->string_view().contains(
+          "が終わりました（失敗）— 続けています"));
+      EXPECT_TRUE(row->summary_en()->string_view().contains("ended (failed)"));
     }
     if (row->text())
-      EXPECT_EQ(row->text()->string_view().find("[Tsugumi, not the person]"),
-                std::string_view::npos);
+      EXPECT_FALSE(
+          row->text()->string_view().contains("[Tsugumi, not the person]"));
   }
   EXPECT_EQ(notes, 1u);
   EXPECT_FALSE(model.WaitForRequests(4, 1500ms));
@@ -542,8 +538,8 @@ TEST_F(AgentRunWakeFixture, ARunEndingDuringATurnWaitsForThatTurnToEnd) {
   model.Release();
   ASSERT_TRUE(model.WaitForRequests(3, 10s));
   WaitUntilIdle(conversation);
-  EXPECT_NE(LastUserText(model.Requests()[2]).find("ended after your reply"),
-            std::string::npos);
+  EXPECT_TRUE(
+      LastUserText(model.Requests()[2]).contains("ended after your reply"));
 }
 
 TEST_F(AgentRunWakeFixture, ThePersonCanTurnRunWakesOffForAConversation) {
@@ -601,7 +597,7 @@ TEST_F(AgentRunWaitFixture, AHelperSavesACardOutsideTheActiveRun) {
   const auto refused =
       JsonString(model.Requests()[2], "/messages/4/content/0/content");
   EXPECT_TRUE(JsonBool(model.Requests()[2], "/messages/4/content/0/is_error"));
-  EXPECT_NE(refused.find("after the run ends"), std::string::npos) << refused;
+  EXPECT_TRUE(refused.contains("after the run ends")) << refused;
   const auto status = JsonString(
       Tool(conversation, "run_status", WaitArguments(run, 0)).View(), "/text");
   EXPECT_EQ(JsonString(status, "/value/state"), "preparing");
@@ -622,9 +618,8 @@ TEST_F(AgentRunWaitFixture, HelperCannotWaitOnAnUnownedRun) {
   ASSERT_TRUE(delegated.Code().empty()) << delegated.View();
   ASSERT_EQ(model.Requests().size(), 2u);
   EXPECT_TRUE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"));
-  EXPECT_NE(JsonString(model.Requests()[1], "/messages/2/content/0/content")
-                .find("unowned run"),
-            std::string::npos);
+  EXPECT_TRUE(JsonString(model.Requests()[1], "/messages/2/content/0/content")
+                  .contains("unowned run"));
   Release();
 }
 }  // namespace

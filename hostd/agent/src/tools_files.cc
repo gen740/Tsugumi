@@ -75,7 +75,7 @@ auto FileResultForModel(std::string_view raw, size_t limit,
     return decoded;
   };
   auto encode = [](const std::string& data) {
-    return text::valid_utf8(data) && data.find('\0') == std::string::npos
+    return text::valid_utf8(data) && !data.contains('\0')
                ? json::Quote(data)
                : json::Encode(json::Members{
                      {"base64", json::Quote(crypto::base64(data))}});

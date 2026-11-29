@@ -61,8 +61,8 @@ TEST_F(AgentProjectFixture,
     EXPECT_EQ(JsonString(value, "/reply"), "VersionDiff");
     return JsonString(value, "/value/text");
   };
-  EXPECT_NE(diff(R"({"commit":")" + first + R"("})").find("tsugumi.json"),
-            std::string::npos);
+  EXPECT_TRUE(
+      diff(R"({"commit":")" + first + R"("})").contains("tsugumi.json"));
   // layout.bin says where Cards sit, not what they do.
   EXPECT_EQ(diff(R"({"commit":")" + commit + R"("})"), "");
   EXPECT_EQ(diff(R"({"commit":")" + commit + R"(","from_commit":")" + first +

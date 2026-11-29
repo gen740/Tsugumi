@@ -29,13 +29,12 @@ TEST(AgentContext, ResultCapKeepsBothEndsAndLeavesTheRecordUntouched) {
   EXPECT_TRUE(clipped.starts_with("HEAD"));
   EXPECT_TRUE(clipped.ends_with("TAIL"));
   EXPECT_TRUE(text::valid_utf8(clipped));
-  EXPECT_NE(clipped.find("Omitted bytes ["), std::string::npos);
-  EXPECT_NE(clipped.find("tool_result_read"), std::string::npos);
-  EXPECT_NE(clipped.find("inspect-1"), std::string::npos);
+  EXPECT_TRUE(clipped.contains("Omitted bytes ["));
+  EXPECT_TRUE(clipped.contains("tool_result_read"));
+  EXPECT_TRUE(clipped.contains("inspect-1"));
   EXPECT_EQ(messages.back().content[0].text, text);
   const auto omitted = RequestMessages(messages, 2);
-  EXPECT_NE(omitted.back().content[0].text.find("project_inspect {}"),
-            std::string::npos);
+  EXPECT_TRUE(omitted.back().content[0].text.contains("project_inspect {}"));
   EXPECT_EQ(omitted.front().content[0].input, call.input);
 }
 
@@ -101,8 +100,8 @@ TEST(AgentContext, HelperAlwaysReturnsItsLastReportWithoutTheTranscript) {
       "conversation", "delegation", 2));
   EXPECT_TRUE(json::Bool(json::Get(result, "shortened")));
   EXPECT_LE(json::Text(result, "report").size(), 8192u);
-  EXPECT_NE(json::Text(result, "report").find("conversation/delegation/2"),
-            std::string::npos);
+  EXPECT_TRUE(
+      json::Text(result, "report").contains("conversation/delegation/2"));
 }
 }  // namespace
 }  // namespace tsugumi::agent

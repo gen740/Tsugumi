@@ -56,8 +56,7 @@ auto Read(const f::path& root, const f::path& relative,
   for (const auto& path : listing.files) {
     if (f::path(path).filename() == ".DS_Store") continue;
     const auto source = relative / path;
-    if (!Document::valid_version_path(path) ||
-        path.find(".tsugumi-tmp-") != std::string::npos)
+    if (!Document::valid_version_path(path) || path.contains(".tsugumi-tmp-"))
       throw Failure("invalid_path", "Invalid template file path: " + path);
     if (check) check((root / source).string());
     std::string bytes;
@@ -83,7 +82,7 @@ auto GitTemplate(const H::TemplateGitT& source, std::stop_token stop)
                   "Use a public HTTPS Git URL without credentials");
   if (source.ref.empty() || source.ref.starts_with('-') ||
       source.ref.find_first_of(":*") != std::string::npos ||
-      source.ref.find('\0') != std::string::npos)
+      source.ref.contains('\0'))
     throw Failure("invalid_request", "Choose a Git branch, tag or commit");
   if (!Document::valid_version_path(source.subdirectory))
     throw Failure("invalid_path",
@@ -185,8 +184,7 @@ auto CheckTemplate(TemplateFiles files) -> DocumentTemplate {
   std::set<std::string> cards;
   size_t used = 0;
   for (const auto& [path, bytes] : files) {
-    if (!Document::valid_version_path(path) ||
-        path.find(".tsugumi-tmp-") != std::string::npos)
+    if (!Document::valid_version_path(path) || path.contains(".tsugumi-tmp-"))
       throw Failure("invalid_path", "Invalid template file path: " + path);
     if (bytes.size() > kTemplateBytes - used || files.size() > kTemplateEntries)
       throw Failure("resource_limit", "Template exceeds the import limit");
@@ -275,7 +273,7 @@ auto ReadTemplateSource(const H::TemplateAddT& request, std::stop_token stop,
     throw Failure("invalid_request", "Choose a valid template name");
   if (const auto* folder = request.source.AsTemplateFolder()) {
     const f::path path(folder->path);
-    if (!path.is_absolute() || folder->path.find('\0') != std::string::npos)
+    if (!path.is_absolute() || folder->path.contains('\0'))
       throw Failure("invalid_path", "Choose an absolute host folder path");
     // Canonicalize the parent (including system aliases such as /tmp on macOS).
     const auto normalized = path.lexically_normal();

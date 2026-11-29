@@ -772,7 +772,7 @@ auto RemoteExecutionService::prepare(const RemoteTarget& target,
   if (settings.sandbox.limits.limited() && !probe.resource_limits)
     throw Failed(FailureKind::unsupported,
                  "the remote execution daemon cannot enforce resource limits");
-  if (std::ranges::find(probe.systems, system) == probe.systems.end())
+  if (!std::ranges::contains(probe.systems, system))
     throw Failed(
         FailureKind::unsupported,
         "external execution service no longer supports system " + system);

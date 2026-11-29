@@ -537,8 +537,7 @@ auto Prepare(
                   json::Object(raw, prefix + "layout.bin.notes[" +
                                         std::to_string(note_index++) + "]"),
                   "id");
-              return std::find(selection->notes.begin(), selection->notes.end(),
-                               id) != selection->notes.end();
+              return std::ranges::contains(selection->notes, id);
             });
             layout["notes"] = json::Encode(notes);
           }
@@ -844,8 +843,7 @@ auto Prepare(
     put(destination + "layout.bin",
         json::Encode(json::Members{{"cards", json::Encode(inner_positions)}}));
     auto selected = [&](const std::string& id) {
-      return std::find(subgraph->cards.begin(), subgraph->cards.end(), id) !=
-             subgraph->cards.end();
+      return std::ranges::contains(subgraph->cards, id);
     };
     for (const auto& field : {"cards", "boundaries"}) {
       auto entries = json::Object(json::Get(outer_layout, field, "{}"),

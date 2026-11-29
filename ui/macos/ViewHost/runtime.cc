@@ -697,7 +697,7 @@ auto tsugumi_view_host::call(const char* name, const wasmtime_func_t& func,
 }
 
 auto tsugumi_view_host::release_handles() -> void {
-  for (const auto& [id, entry] : handles.drain()) {
+  for (const auto& [_, entry] : handles.drain()) {
     switch (entry.kind) {
       // Device and queue are owned by Gpu.
       case Kind::Device:

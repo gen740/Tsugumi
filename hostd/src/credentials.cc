@@ -60,7 +60,7 @@ auto Credentials::AccessToken(
     throw failure;
   }
   const auto scopes = ' ' + json::Text(value, "scope") + ' ';
-  if (scopes.find(" chatgpt.tokens.use.direct ") == std::string::npos)
+  if (!scopes.contains(" chatgpt.tokens.use.direct "))
     throw agent::ProviderError(
         "The ChatGPT plan is not enabled for this registration", false, 0, {},
         "chatgpt_plan_disabled");
@@ -107,8 +107,7 @@ auto Credentials::AccessToken(
   // A successful refresh consumes the old token even if permission narrowed.
   // Persist its replacement before deciding whether inference is allowed.
   const auto granted = ' ' + json::Text(value, "scope") + ' ';
-  const bool enabled =
-      granted.find(" chatgpt.tokens.use.direct ") != std::string::npos;
+  const bool enabled = granted.contains(" chatgpt.tokens.use.direct ");
   save(enabled ? nullptr : "$.plan_enabled");
   if (!enabled)
     throw agent::ProviderError(

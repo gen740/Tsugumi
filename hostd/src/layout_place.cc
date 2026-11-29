@@ -948,8 +948,7 @@ auto place(const Scene& scene) -> Proposal {
   for (auto& list : members) {
     std::vector<Edge> graph_edges;
     for (const auto& e : edges)
-      if (std::find(list.begin(), list.end(), e.from) != list.end())
-        graph_edges.push_back(e);
+      if (std::ranges::contains(list, e.from)) graph_edges.push_back(e);
     Block b;
     b.lines =
         Layered(nodes, std::move(graph_edges), list, grid, scene.snap).run();
@@ -1032,7 +1031,7 @@ auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
     return FlowRect{x, y, w, h};
   };
   auto wanted = [&](const std::string& id) {
-    return std::find(missing.begin(), missing.end(), id) != missing.end();
+    return std::ranges::contains(missing, id);
   };
   std::vector<FlowRect> room;
   std::vector<std::pair<std::string, FlowRect>> placed;
@@ -1092,8 +1091,7 @@ auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
       const auto& inside = upstream ? w.to : w.from;
       const auto& outside = upstream ? w.from : w.to;
       const int i = fresh_index(inside);
-      if (i < 0 || std::find(group.begin(), group.end(), i) == group.end())
-        continue;
+      if (i < 0 || !std::ranges::contains(group, i)) continue;
       for (const auto& [id, r] : placed)
         if (id == outside) box = box ? union_rect(*box, r) : r;
     }
@@ -1121,8 +1119,7 @@ auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
     for (const int i : block) sub.cards.push_back(*fresh[i]);
     for (const auto& w : scene.wires)
       if (fresh_index(w.from) >= 0 && fresh_index(w.to) >= 0 &&
-          std::find(block.begin(), block.end(), fresh_index(w.from)) !=
-              block.end())
+          std::ranges::contains(block, fresh_index(w.from)))
         sub.wires.push_back(w);
     const auto laid = place(sub).cards;
     std::vector<std::pair<std::string, FlowRect>> rects;

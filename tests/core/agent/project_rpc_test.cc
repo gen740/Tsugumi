@@ -194,7 +194,7 @@ TEST_F(AgentProjectFixture, AgentTemplateWritesRespectExclusions) {
   const auto listing = JsonString(listed.View(), "/text");
   EXPECT_EQ(JsonString(listing, "/value/entries/0/store"), "project");
   EXPECT_EQ(JsonString(listing, "/value/entries/0/name"), "chosen");
-  EXPECT_EQ(listing.find("private"), std::string::npos);
+  EXPECT_FALSE(listing.contains("private"));
   const auto copied = Tool(
       conversation, "tools",
       R"({"family":"templates","action":"copy","arguments":{"store":"project","name":"chosen"}})");
@@ -398,9 +398,8 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
             std::to_string(32 + data.size()));
   EXPECT_EQ(JsonString(result, "/value/size_bytes"), "300000");
   EXPECT_FALSE(JsonBool(result, "/value/eof"));
-  EXPECT_EQ(result.find("Omitted bytes"), std::string::npos);
-  EXPECT_NE(JsonString(result, "/value/hint").find("next_offset"),
-            std::string::npos);
+  EXPECT_FALSE(result.contains("Omitted bytes"));
+  EXPECT_TRUE(JsonString(result, "/value/hint").contains("next_offset"));
   const auto next = JsonString(result, "/value/next_offset");
   model.Queue(AnthropicTool(
       "next-page", "project_file_read",
@@ -453,8 +452,8 @@ TEST_F(AgentProjectFixture,
   ASSERT_EQ(requests.size(), 2u);
   const auto result = JsonString(requests[1], "/messages/2/content/0/content");
   EXPECT_EQ(JsonString(result, "/reply"), "ProjectShellResult") << result;
-  EXPECT_EQ(requests[1].find("PARENT_SCRATCH_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests[1].find("SIBLING_SCRATCH_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(requests[1].contains("PARENT_SCRATCH_SENTINEL"));
+  EXPECT_FALSE(requests[1].contains("SIBLING_SCRATCH_SENTINEL"));
   EXPECT_EQ(JsonString(result, "/value/stdout_bytes"), "HELPER_SHELL_STARTED");
   EXPECT_EQ(JsonUInt(result, "/value/exit_code"), 1u);
 }
@@ -776,8 +775,8 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
   const auto copied = Tool(conversation, "project_copy", arguments);
   ASSERT_TRUE(copied.Code().empty()) << copied.View();
   const auto result = JsonString(copied.View(), "/text");
-  EXPECT_EQ(result.find(marker), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find(marker), std::string::npos);
+  EXPECT_FALSE(result.contains(marker));
+  EXPECT_FALSE(Events(conversation).View().contains(marker));
   EXPECT_EQ(Read(directory.path / "project/definitions/data/large.csv"),
             content);
   EXPECT_EQ(JsonString(result, "/value/origin"), "agent");
@@ -813,8 +812,8 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
                   .empty());
   WaitUntilIdle(conversation);
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_EQ(model.Requests().at(1).find(marker), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find(marker), std::string::npos);
+  EXPECT_FALSE(model.Requests().at(1).contains(marker));
+  EXPECT_FALSE(Events(conversation).View().contains(marker));
   EXPECT_EQ(Read(directory.path / "project/definitions/data/model-copy.csv"),
             content);
   std::filesystem::create_symlink(folder / "large.csv", folder / "link");
@@ -946,8 +945,7 @@ TEST_F(AgentProjectFixture,
       EXPECT_EQ(result.Code(), "cancelled");
       EXPECT_EQ(Read(source), "original");
     } else {
-      EXPECT_NE(result.View().find("external_change"), std::string::npos)
-          << result.View();
+      EXPECT_TRUE(result.View().contains("external_change")) << result.View();
       EXPECT_EQ(Read(source), "person's concurrent external edit");
     }
     std::filesystem::remove(marker);
@@ -976,7 +974,7 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
   const auto absent = Tool(conversation, "project_shell",
                            R"({"command":"find attached -type f"})");
   ASSERT_TRUE(absent.Code().empty()) << absent.View();
-  EXPECT_EQ(absent.View().find("attached-original"), std::string::npos);
+  EXPECT_FALSE(absent.View().contains("attached-original"));
   const auto read_args =
       "{\"folder\":" + Quote(folder.string()) + ",\"path\":\"note.txt\"}";
   const auto read = Tool(conversation, "attached_folder_read", read_args);
@@ -986,14 +984,12 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
   const auto examined =
       Tool(conversation, "project_shell",
            "{\"command\":" + Quote("cat " + mount + "note.txt") + "}");
-  EXPECT_NE(examined.View().find("attached-original"), std::string::npos)
-      << examined.View();
+  EXPECT_TRUE(examined.View().contains("attached-original")) << examined.View();
   const auto denied =
       Tool(conversation, "project_shell",
            "{\"command\":" + Quote("printf forbidden > " + mount + "note.txt") +
                "}");
-  EXPECT_EQ(denied.View().find("\\\"exit_code\\\":0"), std::string::npos)
-      << denied.View();
+  EXPECT_FALSE(denied.View().contains("\\\"exit_code\\\":0")) << denied.View();
   EXPECT_EQ(Read(folder / "note.txt"), "attached-original");
 }
 
@@ -1070,9 +1066,8 @@ auto NestedHelperFiles::CheckFileScope(bool shell) -> void {
         "/messages/" + std::to_string(2 * (i + 1)) + "/content/0/is_error"));
   }
   if (shell) {
-    EXPECT_EQ(requests[leaf + 5].find("other-original"), std::string::npos);
-    EXPECT_EQ(requests[leaf + 5].find("WRITE_ONLY_SENTINEL"),
-              std::string::npos);
+    EXPECT_FALSE(requests[leaf + 5].contains("other-original"));
+    EXPECT_FALSE(requests[leaf + 5].contains("WRITE_ONLY_SENTINEL"));
     EXPECT_EQ(Read(directory.path / "project/definitions/writer/new.txt"),
               "created");
   }
@@ -1240,7 +1235,7 @@ TEST_F(AgentProjectFixture, ProjectToolsReadChangeAndRunWithoutADecision) {
   const auto conversation = Conversation("no-decision");
   const auto read = Inspect(conversation);
   ASSERT_TRUE(read.Code().empty()) << read.View();
-  EXPECT_NE(read.View().find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(read.View().contains("PRIVATE_PROJECT_SENTINEL"));
   const auto id = Tool(conversation, "card_id", R"({"name":"Reserved"})");
   ASSERT_TRUE(id.Code().empty()) << id.View();
   EXPECT_FALSE(JsonBool(id.View(), "/isError")) << id.View();
@@ -1312,10 +1307,10 @@ TEST_F(AgentProjectFixture,
   human.reset();
   service.Stop();
   StartHost();
-  EXPECT_NE(Get(conversation).View().find("This conversation is durable."),
-            std::string::npos);
-  EXPECT_NE(Inspect(conversation).View().find("PRIVATE_PROJECT_SENTINEL"),
-            std::string::npos);
+  EXPECT_TRUE(
+      Get(conversation).View().contains("This conversation is durable."));
+  EXPECT_TRUE(
+      Inspect(conversation).View().contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1337,20 +1332,18 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(
       Send(conversation, "Inspect the long metadata result.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("The smaller context was accepted."),
-      std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("The smaller context was accepted."));
   const auto requests = model.Requests();
   EXPECT_LE(JsonString(requests[1], "/messages/2/content/0/content").size(),
             20480u);
   EXPECT_LE(JsonString(requests[2], "/messages/2/content/0/content").size(),
             10240u);
   EXPECT_LT(requests[2].size(), requests[1].size() - 9000);
-  EXPECT_NE(requests[2].find("Omitted bytes"), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find("compacted"), std::string::npos);
+  EXPECT_TRUE(requests[2].contains("Omitted bytes"));
+  EXPECT_FALSE(Events(conversation).View().contains("compacted"));
   // The full public receipt stays available even when the model sees a page.
-  EXPECT_NE(Get(conversation).View().find(std::string(50000, 'x')),
-            std::string::npos);
+  EXPECT_TRUE(Get(conversation).View().contains(std::string(50000, 'x')));
   const auto page =
       Tool(conversation, "tool_result_read",
            R"({"call_id":"1","offset":"24000","limit_bytes":1024})");
@@ -1385,17 +1378,15 @@ TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 7u);
   EXPECT_TRUE(JsonBool(requests[3], "/messages/2/content/0/is_error"));
-  EXPECT_NE(JsonString(requests[3], "/messages/2/content/0/content")
-                .find("No saved tool result"),
-            std::string::npos);
+  EXPECT_TRUE(JsonString(requests[3], "/messages/2/content/0/content")
+                  .contains("No saved tool result"));
   EXPECT_FALSE(JsonBool(requests[5], "/messages/6/content/0/is_error"));
   const auto page = JsonString(requests[5], "/messages/6/content/0/content");
   const auto own = JsonString(requests[4], "/messages/4/content/0/content");
   EXPECT_EQ(JsonString(page, "/text"), own.substr(0, 100));
   for (size_t i = 2; i <= 5; ++i)
-    EXPECT_EQ(requests[i].find("PARENT_ONLY_PRIVATE_RESULT"),
-              std::string::npos);
-  EXPECT_NE(state.find("PARENT_ONLY_PRIVATE_RESULT"), std::string::npos);
+    EXPECT_FALSE(requests[i].contains("PARENT_ONLY_PRIVATE_RESULT"));
+  EXPECT_TRUE(state.contains("PARENT_ONLY_PRIVATE_RESULT"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1436,18 +1427,17 @@ TEST_F(AgentProjectFixture,
   const auto state = WaitUntilIdle(conversation);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 7u);
-  EXPECT_EQ(Events(conversation).View().find("INTERNAL_HELPER_HANDOFF"),
-            std::string::npos);
-  EXPECT_NE(state.find(one), std::string::npos);
-  EXPECT_NE(state.find(two), std::string::npos);
+  EXPECT_FALSE(Events(conversation).View().contains("INTERNAL_HELPER_HANDOFF"));
+  EXPECT_TRUE(state.contains(one));
+  EXPECT_TRUE(state.contains(two));
   const auto visible =
       JsonString(state, "/conversation/helpers/0/messages/2/content/0/content");
-  EXPECT_NE(visible.find(one), std::string::npos);
-  EXPECT_EQ(visible.find("INTERNAL_HELPER_HANDOFF"), std::string::npos);
+  EXPECT_TRUE(visible.contains(one));
+  EXPECT_FALSE(visible.contains("INTERNAL_HELPER_HANDOFF"));
 
   // The old first exchange is absent from the active model context. Reading
   // it must use this helper's archived, filtered result, with the same grant.
-  EXPECT_EQ(requests[4].find("helper-read-one"), std::string::npos);
+  EXPECT_FALSE(requests[4].contains("helper-read-one"));
   const auto page = JsonString(requests[5], "/messages/4/content/0/content");
   EXPECT_EQ(JsonString(page, "/text"), visible.substr(0, 100));
   EXPECT_EQ(JsonString(page, "/next_offset"), "100");
@@ -1455,8 +1445,8 @@ TEST_F(AgentProjectFixture,
   EXPECT_FALSE(JsonBool(page, "/eof"));
   const auto report = JsonString(requests[6], "/messages/2/content/0/content");
   EXPECT_EQ(JsonString(report, "/0/report"), "Both records inspected.");
-  EXPECT_EQ(report.find("FIRST_HELPER_RECORD"), std::string::npos);
-  EXPECT_EQ(report.find("INTERNAL_HELPER_HANDOFF"), std::string::npos);
+  EXPECT_FALSE(report.contains("FIRST_HELPER_RECORD"));
+  EXPECT_FALSE(report.contains("INTERNAL_HELPER_HANDOFF"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1476,14 +1466,13 @@ TEST_F(AgentProjectFixture,
                   .Code()
                   .empty());
   ASSERT_TRUE(model.WaitForRequests(4));
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("The helper completed the review."),
-      std::string::npos);
+  EXPECT_TRUE(
+      WaitUntilIdle(conversation).contains("The helper completed the review."));
   const auto requests = model.Requests();
-  EXPECT_EQ(requests[1].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests[1].find("\"name\":\"delegate\""), std::string::npos);
-  EXPECT_NE(requests[2].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  EXPECT_NE(requests[3].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(requests[1].contains("PRIVATE_PROJECT_SENTINEL"));
+  EXPECT_FALSE(requests[1].contains("\"name\":\"delegate\""));
+  EXPECT_TRUE(requests[2].contains("PRIVATE_PROJECT_SENTINEL"));
+  EXPECT_TRUE(requests[3].contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture, AProjectIsNotSilentlyAddedToTheModelPrompt) {
@@ -1500,7 +1489,7 @@ TEST_F(AgentProjectFixture, AProjectIsNotSilentlyAddedToTheModelPrompt) {
   WaitUntilIdle(conversation);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 1u);
-  EXPECT_EQ(requests[0].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1523,8 +1512,8 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(conversation);
   const auto request = model.Requests()[0];
-  EXPECT_NE(request.find("[Skill demo]"), std::string::npos);
-  EXPECT_EQ(request.find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(request.contains("[Skill demo]"));
+  EXPECT_FALSE(request.contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 auto AnthropicReadResult(std::string_view request) -> json::Members {
@@ -1556,7 +1545,7 @@ TEST_F(AgentProjectFixture, AuthorizedProjectImagesReachTheModelAsImages) {
   ASSERT_TRUE(Send(conversation, "Read the picture.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   const auto state = WaitUntilIdle(conversation);
-  ASSERT_NE(state.find("I received the project image."), std::string::npos);
+  ASSERT_TRUE(state.contains("I received the project image."));
   const auto requests = model.Requests();
   EXPECT_TRUE(AnthropicReadResult(requests[0]).empty());
   const auto result = AnthropicReadResult(requests[1]);
@@ -1598,7 +1587,7 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(conversation);
   const auto saved = JsonString(Inspect(conversation).View(), "/text");
-  ASSERT_NE(saved.find("RENAMED_BY_MODEL"), std::string::npos);
+  ASSERT_TRUE(saved.contains("RENAMED_BY_MODEL"));
   const auto revision = JsonString(saved, "/value/rev");
   EXPECT_EQ(std::stoull(revision), std::stoull(initial_revision) + 1);
   const auto call_id =
@@ -1646,7 +1635,7 @@ TEST_F(AgentProjectFixture,
   EXPECT_FALSE(json::Bool(json::Get(result, "is_error")));
   const auto summary = json::Text(result, "content");
   EXPECT_EQ(json::Text(json::Object(summary), "reply"), "FileContent");
-  EXPECT_EQ(summary.find("iVBORw0KGgo"), std::string::npos);
+  EXPECT_FALSE(summary.contains("iVBORw0KGgo"));
 }
 
 TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
@@ -1661,9 +1650,8 @@ TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
   const auto conversation = Conversation("model-rejects-image");
   ASSERT_TRUE(Send(conversation, "Read the picture.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
-  EXPECT_NE(WaitUntilIdle(conversation)
-                .find("I continued with the image description."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("I continued with the image description."));
   const auto requests = model.Requests();
   const auto initial = AnthropicReadResult(requests[1]);
   const auto replay = AnthropicReadResult(requests[2]);
@@ -1700,13 +1688,10 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("model-permission");
   ASSERT_TRUE(Send(conversation, "Inspect the project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_EQ(model.Requests().front().find("PRIVATE_PROJECT_SENTINEL"),
-            std::string::npos);
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("I inspected the authorized project."),
-      std::string::npos);
-  EXPECT_NE(model.Requests()[1].find("PRIVATE_PROJECT_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(model.Requests().front().contains("PRIVATE_PROJECT_SENTINEL"));
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("I inspected the authorized project."));
+  EXPECT_TRUE(model.Requests()[1].contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture, ShellCommandsNeedNoDecision) {
@@ -1752,14 +1737,13 @@ TEST_F(AgentProjectFixture, ModelShellCommandsAndResultsAppearInToolHistory) {
   model.Queue(AnthropicText("The command finished."));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Run the command.").Code().empty());
-  EXPECT_NE(WaitUntilIdle(conversation).find("The command finished."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("The command finished."));
   const auto events = Events(conversation).View();
-  EXPECT_NE(events.find("toolStarted"), std::string::npos);
-  EXPECT_NE(events.find("printf shell-history-output"), std::string::npos);
-  EXPECT_NE(events.find("shell-history-output"), std::string::npos);
+  EXPECT_TRUE(events.contains("toolStarted"));
+  EXPECT_TRUE(events.contains("printf shell-history-output"));
+  EXPECT_TRUE(events.contains("shell-history-output"));
   ASSERT_EQ(model.Requests().size(), 2u);
-  EXPECT_NE(model.Requests()[1].find("ProjectShellResult"), std::string::npos);
+  EXPECT_TRUE(model.Requests()[1].contains("ProjectShellResult"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1788,7 +1772,7 @@ TEST_F(AgentProjectFixture,
   const auto shell = JsonString(requests[1], "/messages/2/content/0/content");
   ASSERT_LE(shell.size(), agent::kShellResultBytes);
   ASSERT_EQ(JsonString(shell, "/reply"), "ProjectShellResult") << shell;
-  EXPECT_EQ(shell.find("Omitted bytes"), std::string::npos);
+  EXPECT_FALSE(shell.contains("Omitted bytes"));
   const auto output = JsonString(shell, "/value/stdout_bytes");
   EXPECT_TRUE(output.starts_with("SHELL_HEAD"));
   EXPECT_TRUE(output.ends_with("SHELL_TAIL"));
@@ -1797,8 +1781,8 @@ TEST_F(AgentProjectFixture,
                 JsonUInt(shell, "/value/stdout_tail_bytes"),
             output.size());
   const auto hint = JsonString(shell, "/value/hint");
-  EXPECT_NE(hint.find("tool_result_read"), std::string::npos);
-  EXPECT_NE(hint.find(call_id), std::string::npos);
+  EXPECT_TRUE(hint.contains("tool_result_read"));
+  EXPECT_TRUE(hint.contains(call_id));
   EXPECT_FALSE(JsonString(shell, "/value/full_output_path").empty());
   const auto continuation =
       JsonString(requests[2], "/messages/4/content/0/content");
@@ -1823,10 +1807,10 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
   // marker into a shared host temporary directory.
   // Agent exposes toolStarted through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("toolStarted") == std::string::npos &&
+  while (!Events(conversation).View().contains("toolStarted") &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("toolStarted"), std::string::npos);
+  ASSERT_TRUE(Events(conversation).View().contains("toolStarted"));
   ASSERT_TRUE(Call(*external, A::RequestPayload::ConversationCancelRequest,
                    [&](Builder& b) {
                      return A::CreateConversationCancelRequest(
@@ -1836,7 +1820,7 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
                   .Code()
                   .empty());
   WaitUntilIdle(conversation);
-  EXPECT_NE(Events(conversation).View().find("cancelled"), std::string::npos);
+  EXPECT_TRUE(Events(conversation).View().contains("cancelled"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1851,10 +1835,10 @@ TEST_F(AgentProjectFixture,
   });
   // Agent exposes toolStarted through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("toolStarted") == std::string::npos &&
+  while (!Events(conversation).View().contains("toolStarted") &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("toolStarted"), std::string::npos);
+  ASSERT_TRUE(Events(conversation).View().contains("toolStarted"));
   ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationCancelRequest,
                    [&](Builder& b) {
                      return A::CreateConversationCancelRequest(
@@ -1866,9 +1850,9 @@ TEST_F(AgentProjectFixture,
 
   EXPECT_EQ(pending.get().Code(), "cancelled");
   const auto events = Events(conversation).View();
-  EXPECT_NE(events.find("toolStarted"), std::string::npos);
-  EXPECT_NE(events.find("toolFinished"), std::string::npos);
-  EXPECT_NE(events.find("sleep 20"), std::string::npos);
+  EXPECT_TRUE(events.contains("toolStarted"));
+  EXPECT_TRUE(events.contains("toolFinished"));
+  EXPECT_TRUE(events.contains("sleep 20"));
 }
 
 TEST_F(AgentProjectFixture, ShellOriginAndApprovalsFromTheModelHaveNoEffect) {
@@ -1951,9 +1935,8 @@ TEST_F(AgentProjectFixture,
           quote(probe.filename().string()) +
           " --gtest_filter=AgentShellProbe.DirectProjectRequest");
   EXPECT_EQ(JsonUInt(result, "/value/exit_code"), 0u);
-  EXPECT_NE(
-      JsonString(result, "/value/stdout_bytes").find("DIRECT_RPC_BLOCKED"),
-      std::string::npos);
+  EXPECT_TRUE(
+      JsonString(result, "/value/stdout_bytes").contains("DIRECT_RPC_BLOCKED"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -2020,7 +2003,7 @@ TEST_F(AgentProjectFixture,
   const auto settings =
       Read(directory.path / "project/definitions/work/_card.json");
   EXPECT_TRUE(JsonBool(settings, "/grants/network"));
-  EXPECT_EQ(settings.find("\"filesystem\":false"), std::string::npos);
+  EXPECT_FALSE(settings.contains("\"filesystem\":false"));
 }
 
 TEST_F(AgentProjectFixture, DiagnosticShellSupportsPythonAsyncioWhenAvailable) {
@@ -2282,9 +2265,9 @@ TEST_F(AgentProjectFixture,
     EXPECT_EQ(JsonBool(requests[i + 1], pointer + "/is_error"), denied)
         << calls[i].first << ' ' << calls[i].second << '\n'
         << JsonString(requests[i + 1], pointer + "/content");
-    EXPECT_EQ(requests[i + 1].find("HIDDEN_CARD_SENTINEL"), std::string::npos);
+    EXPECT_FALSE(requests[i + 1].contains("HIDDEN_CARD_SENTINEL"));
   }
-  EXPECT_NE(requests[1].find("VISIBLE_CARD_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(requests[1].contains("VISIBLE_CARD_SENTINEL"));
   EXPECT_EQ(Read(directory.path / "project/definitions/secret/_card.json"),
             before);
 }

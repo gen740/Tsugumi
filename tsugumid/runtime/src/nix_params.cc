@@ -48,7 +48,7 @@ auto position(std::string_view before) -> std::pair<uint32_t, uint32_t> {
 // dynamic keys to symbols and lower subtraction to the same builtin.
 auto scan_literals(std::string_view text, const std::string& origin,
                    std::vector<Token>* tokens = nullptr) -> void {
-  if (text.find('\0') != std::string_view::npos)
+  if (text.contains('\0'))
     throw std::runtime_error(origin + ": NUL byte in params.nix");
   constexpr auto interpolation =
       "$"
@@ -128,12 +128,10 @@ auto scan_literals(std::string_view text, const std::string& origin,
       if (token == '-' && previous != '=' && previous != '(' &&
           previous != '[' && previous != '\0')
         throw error("only unary minus on a number literal is allowed");
-      if (std::string_view(" \t\r\n").find(token) == std::string_view::npos)
-        previous = token;
+      if (!std::string_view(" \t\r\n").contains(token)) previous = token;
       advance(cursor + 1);
     }
-    if (tokens &&
-        std::string_view(" \t\r\n").find(token) == std::string_view::npos)
+    if (tokens && !std::string_view(" \t\r\n").contains(token))
       tokens->push_back({begin, cursor, comment});
   }
 }

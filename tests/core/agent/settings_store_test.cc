@@ -64,7 +64,7 @@ TEST(HostSettingsStore, CachePushTargetKeepsCredentialsWriteOnly) {
     b.Finish(H::Request::Pack(b, &request));
     auto reply = settings.Handle(
         *flatbuffers::GetRoot<H::Request>(b.GetBufferPointer()), 1);
-    EXPECT_EQ(reply.find(token), std::string::npos);
+    EXPECT_FALSE(reply.contains(token));
     return std::unique_ptr<H::ReplyT>(
         H::GetMessage(reply.data())->payload_as_Reply()->UnPack());
   };
@@ -596,7 +596,7 @@ class ContextBudget : public testing::Test {
     ASSERT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
   }
   auto Compacted() -> bool {
-    return std::find(events.begin(), events.end(), "compacted") != events.end();
+    return std::ranges::contains(events, "compacted");
   }
 };
 
@@ -619,7 +619,7 @@ TEST_F(ContextBudget,
   EXPECT_EQ(result.outcome, agent::RunOutcome::Failed);
   EXPECT_EQ(calls, 1);
   EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(result.error.find("HOST_IDENTITY_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(result.error.contains("HOST_IDENTITY_SENTINEL"));
   EXPECT_FALSE(messages.back().content.size());
 }
 
@@ -875,8 +875,8 @@ TEST_F(ContextBudget,
   EXPECT_LT(rewrites, 7u);  // Rewriting each step would defeat prefix caching.
   const auto omitted =
       JsonString(requests.back(), "/messages/2/content/0/content");
-  EXPECT_NE(omitted.find("inspect {\"card\":\"a\"}"), std::string::npos);
-  EXPECT_NE(omitted.find("tool_result_read"), std::string::npos);
+  EXPECT_TRUE(omitted.contains("inspect {\"card\":\"a\"}"));
+  EXPECT_TRUE(omitted.contains("tool_result_read"));
   for (const auto& message : messages)
     for (const auto& block : message.content)
       if (block.type == "tool_result") EXPECT_GT(block.text.size(), 40000u);
@@ -911,9 +911,9 @@ TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
   EXPECT_EQ(messages.back().content[0].text, std::string(180, 'r'));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 1u);
-  EXPECT_NE(requests[0].find("signed-block"), std::string::npos);
-  EXPECT_NE(requests[0].find("unchanged system"), std::string::npos);
-  EXPECT_NE(requests[0].find("\"name\":\"inspect\""), std::string::npos);
+  EXPECT_TRUE(requests[0].contains("signed-block"));
+  EXPECT_TRUE(requests[0].contains("unchanged system"));
+  EXPECT_TRUE(requests[0].contains("\"name\":\"inspect\""));
   EXPECT_EQ(JsonString(requests[0], "/output_config/effort"), "max");
   // A failed continuation leaves the durable transcript untouched.
   const auto saved = agent::SerializeMessages(messages);
@@ -923,7 +923,7 @@ TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
                                {{"inspect", "Inspect", "{}"}}, {}, hooks),
       agent::ProviderError);
   EXPECT_EQ(agent::SerializeMessages(messages), saved);
-  EXPECT_NE(original.find("signed-block"), std::string::npos);
+  EXPECT_TRUE(original.contains("signed-block"));
 }
 
 TEST_F(ContextBudget, OverLimitConversationSummarizesOnlyTheFittingPast) {
@@ -969,8 +969,8 @@ TEST_F(ContextBudget, OverLimitConversationSummarizesOnlyTheFittingPast) {
   ASSERT_EQ(requests.size(), 2u);
   EXPECT_LT(requests[0].size(), config.context_limit_tokens);
   EXPECT_LT(requests[1].size(), config.context_limit_tokens);
-  EXPECT_EQ(requests[0].find("LATEST_REQUEST"), std::string::npos);
-  EXPECT_NE(requests[0].find("past-signature"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("LATEST_REQUEST"));
+  EXPECT_TRUE(requests[0].contains("past-signature"));
   EXPECT_EQ(JsonString(requests[0], "/messages/3/content/1/id"), "past-call");
   EXPECT_EQ(JsonString(requests[0], "/messages/4/content/0/tool_use_id"),
             "past-call");
@@ -1006,8 +1006,8 @@ TEST_F(ContextBudget, BoundedSummariesKeepParallelResultsWithSignedThinking) {
   Run("system", {{"inspect", "Inspect", "{}"}});
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
-  EXPECT_EQ(requests[0].find("parallel-signature"), std::string::npos);
-  EXPECT_NE(requests[1].find("parallel-signature"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("parallel-signature"));
+  EXPECT_TRUE(requests[1].contains("parallel-signature"));
   EXPECT_EQ(JsonString(requests[1], "/messages/1/content/1/id"), "first");
   EXPECT_EQ(JsonString(requests[1], "/messages/1/content/2/id"), "second");
   EXPECT_EQ(JsonString(requests[1], "/messages/2/content/0/tool_use_id"),

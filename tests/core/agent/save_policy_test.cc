@@ -220,9 +220,8 @@ TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStampedAndDraftIntentChecked) {
   EXPECT_EQ(json::Text(wrapper, "value_type"), "PutSource");
   EXPECT_EQ(json::Text(json::Object(json::Array(saved.comments)[0]), "card"),
             "outer/plan");
-  EXPECT_NE(json::Text(json::Object(json::Get(wrapper, "value")), "bytes")
-                .find("state_by"),
-            std::string::npos);
+  EXPECT_TRUE(json::Text(json::Object(json::Get(wrapper, "value")), "bytes")
+                  .contains("state_by"));
 }
 TEST(AgentPresentation, StemDerivationIsOwnedByTheCaller) {
   EXPECT_EQ(CardStem("Aggregate Results!"), "aggregate_results");

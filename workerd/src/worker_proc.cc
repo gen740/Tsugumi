@@ -362,8 +362,7 @@ auto gui_socket() -> std::optional<GuiSocket> {
   }
   if (const auto* display = ::getenv("DISPLAY"); display && display[0] == ':') {
     std::string number = display + 1;
-    number.erase(number.find('.') == std::string::npos ? number.size()
-                                                       : number.find('.'));
+    number.erase(!number.contains('.') ? number.size() : number.find('.'));
     std::error_code error;
     if (!number.empty() &&
         number.find_first_not_of("0123456789") == std::string::npos &&
@@ -377,7 +376,7 @@ auto gui_socket() -> std::optional<GuiSocket> {
 }  // namespace
 
 WorkerSecrets::~WorkerSecrets() {
-  for (auto& [name, value] : values) workerd::clear_secret(value);
+  for (auto& [_, value] : values) workerd::clear_secret(value);
 }
 
 auto worker_has_bwrap() -> bool {
@@ -1279,8 +1278,8 @@ auto WorkerProc::write_display() -> void {
     std::lock_guard lock(display_mutex_);
     discarded.swap(control_views_);
   }
-  for (auto& [address, route] : discarded)
-    for (auto& [event, done] : route.pending)
+  for (auto& [_, route] : discarded)
+    for (auto& [_, done] : route.pending)
       if (done) done();
 }
 
@@ -1417,9 +1416,8 @@ auto WorkerProc::read_data() -> void {
       }
       if (const auto* open = message->value_as_WorkerArtifactOpen()) {
         const auto key = wire::artifact_id(*open->id());
-        const bool unsealed =
-            std::ranges::find(created_artifacts_, key, &CreatedArtifact::id) !=
-            created_artifacts_.end();
+        const bool unsealed = std::ranges::contains(created_artifacts_, key,
+                                                    &CreatedArtifact::id);
         const auto open_artifact = open_artifact_;
         const auto call_id = *message->call_id();
         lock.unlock();

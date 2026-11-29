@@ -98,7 +98,7 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
     const auto text = id + " HEAD " + std::string(48000, 'x') + " TAIL " + id;
     const auto contains = [&](const auto& messages) {
       return std::ranges::any_of(messages, [&](const auto& message) {
-        return message->content_json.find(text) != std::string::npos;
+        return message->content_json.contains(text);
       });
     };
     EXPECT_TRUE(contains(human.messages) || contains(human.archive)) << id;

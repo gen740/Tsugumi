@@ -547,8 +547,7 @@ struct Environments::Impl {
       ::chmod(entry.state.control_dir.c_str(), 0755);
     if (options.process->Guest()) {
       for (const auto& origin : request.origins)
-        if (std::find(entry.origins.begin(), entry.origins.end(), origin) ==
-            entry.origins.end())
+        if (!std::ranges::contains(entry.origins, origin))
           entry.origins.push_back(origin);
       std::sort(entry.origins.begin(), entry.origins.end());
     } else
@@ -1029,8 +1028,7 @@ auto Environments::Attach(
     if (!path.is_absolute() || !std::filesystem::is_directory(path))
       throw std::runtime_error("Folder not found: " + value);
     const auto folder = path.string();
-    if (std::find(selected.begin(), selected.end(), folder) == selected.end())
-      selected.push_back(folder);
+    if (!std::ranges::contains(selected, folder)) selected.push_back(folder);
   }
   if (selected.empty()) throw std::runtime_error("Select at least one folder");
   auto operation = impl_->BeginOperation();
@@ -1048,8 +1046,7 @@ auto Environments::Attach(
       entry->mounted.empty() ? impl_->Plan(*entry).mounts : entry->mounted;
   auto folders = original;
   for (const auto& folder : selected)
-    if (std::find(folders.begin(), folders.end(), folder) == folders.end())
-      folders.push_back(folder);
+    if (!std::ranges::contains(folders, folder)) folders.push_back(folder);
   PrivateDirectory(
       std::filesystem::path(entry->state.control_dir).parent_path());
   PrivateDirectory(entry->state.control_dir);

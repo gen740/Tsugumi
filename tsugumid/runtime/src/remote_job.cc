@@ -663,7 +663,7 @@ auto RemoteJobClient::card_secrets(const std::vector<std::string>& names,
   if (!secrets) throw BrokerDisconnected("expected Card secrets");
   std::vector<std::pair<std::string, std::string>> out;
   for (auto& secret : secrets->secrets)
-    if (std::ranges::find(names, secret->name) != names.end())
+    if (std::ranges::contains(names, secret->name))
       out.emplace_back(std::move(secret->name), std::move(secret->value));
   return out;
 }

@@ -114,8 +114,7 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
   }
   for (const auto& node : graph.nodes) {
     if (code_card(node) &&
-        std::ranges::find(node.settings.systems, kNativeExportSystem) ==
-            node.settings.systems.end()) {
+        !std::ranges::contains(node.settings.systems, kNativeExportSystem)) {
       log::error("Card " + path_key(node.path) + " must declare " +
                  std::string(kNativeExportSystem) + " in systems");
       valid = false;

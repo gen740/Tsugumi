@@ -85,8 +85,7 @@ auto ViewRelay::Report(ConnId owner, const H::ViewPresentationRequest& report)
     return;
   }
   if (existing != windows_.end()) {
-    if (std::ranges::find(existing->second.owners, owner) ==
-        existing->second.owners.end())
+    if (!std::ranges::contains(existing->second.owners, owner))
       existing->second.owners.push_back(owner);
     return;
   }

@@ -42,7 +42,7 @@ auto AgentExclude::Entries(const std::string& document)
   std::vector<std::string> entries;
   for (const auto& raw : j::Array(fields.at("agentExclude"))) {
     const auto path = j::String(raw);
-    if (path.empty() || path.find('\0') != std::string::npos)
+    if (path.empty() || path.contains('\0'))
       throw Failure("invalid_document",
                     "agentExclude requires non-empty paths");
     entries.push_back(path);

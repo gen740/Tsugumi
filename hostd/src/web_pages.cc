@@ -195,7 +195,7 @@ auto WebPages::Shows(const std::string& project) -> bool {
   std::error_code error;
   const auto folder = std::filesystem::weakly_canonical(project, error);
   std::lock_guard lock(mutex_);
-  for (const auto& [id, page] : pages_)
+  for (const auto& [_, page] : pages_)
     if (!page.project.empty() &&
         std::filesystem::weakly_canonical(page.project, error) == folder)
       return true;
@@ -305,7 +305,7 @@ auto WebPages::Handle(const RequestIn& request, const H::Request& r)
       page.detached = report->detached();
     }
     if (!closed.empty())
-      for (const auto& [other_id, other] : pages_)
+      for (const auto& [_, other] : pages_)
         if (!other.detached && other.project == closed) closed.clear();
   }
   // A child workflow's page closes with its project.

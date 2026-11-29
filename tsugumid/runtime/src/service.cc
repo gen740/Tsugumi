@@ -231,8 +231,7 @@ std::vector<std::string> configured_substituters(const stdfs::path& file) {
   std::vector<std::string> urls;
   for (auto url : raw) {
     url = text::public_cache_endpoint(std::move(url));
-    if (!url.empty() && urls.size() < 64 &&
-        std::find(urls.begin(), urls.end(), url) == urls.end())
+    if (!url.empty() && urls.size() < 64 && !std::ranges::contains(urls, url))
       urls.push_back(url);
   }
   return urls;
@@ -1194,7 +1193,7 @@ void Service::shutdown() {
     shell_stopping_ = true;
     // Accepted saves drain with the mutation lane. Only a peer disconnect
     // cancels its save; stopping the service must not discard accepted edits.
-    for (const auto& [key, cancelled] : shell_cancellations_)
+    for (const auto& [_, cancelled] : shell_cancellations_)
       cancelled->store(true);
   }
   if (shell_lane_) shell_lane_->stop();
@@ -3209,22 +3208,26 @@ void Service::input_types(RequestIn& req) {
 void Service::output_types(RequestIn& req) {
   const auto* r = project_request(req)->value_as_OutputTypesRequest();
   std::string text = r->text()->str();
-  std::string root;
   std::string err;
-  auto bfbs = types::schema_bfbs(text, &root, &err);
+  auto schema = types::schema_bfbs(text);
   std::optional<std::string> changed;
-  if (bfbs && r->port() && r->type_name()) {
-    changed = types::set_catalog_port(
-        text, r->port()->str(), r->type_name()->str(),
-        &err);
-    if (changed) bfbs = types::schema_bfbs(*changed, &root, &err);
+  if (schema && r->port() && r->type_name()) {
+    if (auto set = types::set_catalog_port(text, r->port()->str(),
+                                           r->type_name()->str())) {
+      changed = *std::move(set);
+      schema = types::schema_bfbs(*changed);
+    } else {
+      err = std::move(set).error();
+    }
   }
+  if (!schema && err.empty()) err = schema.error();
+  const std::string_view bfbs = schema ? std::string_view(schema->bfbs) : "";
   FBB b;
-  auto bv =
-      b.CreateVector(reinterpret_cast<const uint8_t*>(bfbs ? bfbs->data() : ""),
-                     bfbs ? bfbs->size() : 0);
-  auto rt = root.empty() ? flatbuffers::Offset<flatbuffers::String>()
-                         : b.CreateString(root);
+  auto bv = b.CreateVector(reinterpret_cast<const uint8_t*>(bfbs.data()),
+                           bfbs.size());
+  auto rt = !schema || schema->root.empty()
+                ? flatbuffers::Offset<flatbuffers::String>()
+                : b.CreateString(schema->root);
   auto tx = changed ? b.CreateString(*changed)
                     : flatbuffers::Offset<flatbuffers::String>();
   auto er = err.empty() ? flatbuffers::Offset<flatbuffers::String>()

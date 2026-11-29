@@ -140,7 +140,7 @@ auto ContextOverflow(std::string reason) -> bool {
        {"prompt is too long", "input is too long", "exceed context limit",
         "request_too_large", "context_length_exceeded",
         "exceeds the context window", "maximum context length"})
-    if (reason.find(phrase) != std::string::npos) return true;
+    if (reason.contains(phrase)) return true;
   return false;
 }
 
@@ -320,7 +320,7 @@ auto ModelTurn(const ProviderConfig& config, std::string_view system,
       std::string reason = error.what();
       std::transform(reason.begin(), reason.end(), reason.begin(),
                      [](unsigned char c) { return std::tolower(c); });
-      if (error.status == 400 && reason.find("image") != std::string::npos) {
+      if (error.status == 400 && reason.contains("image")) {
         bool removed = false;
         for (auto& message : messages) {
           for (auto& block : message.content) {

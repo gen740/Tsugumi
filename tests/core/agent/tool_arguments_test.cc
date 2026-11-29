@@ -52,8 +52,8 @@ TEST_F(ToolArguments, RetryTextPreservesTheActualProviderError) {
   const auto result =
       agent::Runtime().Run(config, "system", messages, {}, {}, hooks);
   EXPECT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
-  EXPECT_NE(retry.find("Capacity exhausted"), std::string::npos);
-  EXPECT_NE(retry.find("overloaded_error"), std::string::npos);
+  EXPECT_TRUE(retry.contains("Capacity exhausted"));
+  EXPECT_TRUE(retry.contains("overloaded_error"));
   EXPECT_EQ(messages.back().content.front().text, "Recovered.");
 }
 TEST_F(ToolArguments, HttpErrorsLogTheReasonWithoutEchoedContextOrCredentials) {
@@ -87,16 +87,15 @@ TEST_F(ToolArguments, HttpErrorsLogTheReasonWithoutEchoedContextOrCredentials) {
   } catch (const agent::ProviderError& error) {
     EXPECT_EQ(error.status, 403);
     EXPECT_FALSE(error.retryable);
-    EXPECT_NE(std::string(error.what()).find("Region unavailable"),
-              std::string::npos);
+    EXPECT_TRUE(std::string(error.what()).contains("Region unavailable"));
   }
   const auto log = testing::internal::GetCapturedStderr();
-  EXPECT_NE(log.find("Region unavailable"), std::string::npos);
+  EXPECT_TRUE(log.contains("Region unavailable"));
 
   for (const auto* secret :
        {"API_KEY_SENTINEL", "INSTRUCTION_SENTINEL", "MESSAGE_SENTINEL",
         "RESULT_SENTINEL", "ARGUMENT_SENTINEL"})
-    EXPECT_EQ(log.find(secret), std::string::npos) << log;
+    EXPECT_FALSE(log.contains(secret)) << log;
 }
 TEST_F(ToolArguments, NullableErrorCodeKeepsTheActualReason) {
   model.QueueHTTP(
@@ -107,8 +106,8 @@ TEST_F(ToolArguments, NullableErrorCodeKeepsTheActualReason) {
     FAIL() << "Refused model call was accepted";
   } catch (const agent::ProviderError& error) {
     EXPECT_EQ(error.code, "invalid_request_error");
-    EXPECT_NE(std::string(error.what()).find("This model is unavailable"),
-              std::string::npos);
+    EXPECT_TRUE(
+        std::string(error.what()).contains("This model is unavailable"));
   }
 }
 TEST_F(ToolArguments, EmptyTerminalOutputKeepsTheStreamedCall) {
@@ -168,7 +167,7 @@ TEST_F(ToolArguments, MalformedToolArgumentsReportReceivedBytesAndOutputLimit) {
   for (const auto& expected : std::vector<std::string>{
            "project_edit", std::to_string(arguments.size()), "4321",
            "tool_use"})
-    EXPECT_NE(retry.find(expected), std::string::npos) << retry;
+    EXPECT_TRUE(retry.contains(expected)) << retry;
   EXPECT_NE(messages[1].content[0].input, "{}");
   EXPECT_EQ(messages[1].content[0].input, arguments);
 }
@@ -197,8 +196,8 @@ TEST_F(ToolArguments, OutputLimitReportsArgumentsWithoutExecutingAnyCall) {
   for (const auto& expected :
        {std::string("2345"),
         "project_edit=" + std::to_string(arguments.size())})
-    EXPECT_NE(retry.find(expected), std::string::npos) << retry;
-  EXPECT_EQ(retry.find("\"type\":\"tool_use\""), std::string::npos);
+    EXPECT_TRUE(retry.contains(expected)) << retry;
+  EXPECT_FALSE(retry.contains("\"type\":\"tool_use\""));
 }
 
 }  // namespace

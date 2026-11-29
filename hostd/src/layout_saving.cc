@@ -193,13 +193,13 @@ static auto TransformLayout(
         std::vector<std::string> names;
         for (const auto& raw : json::Array(entry.at(key))) {
           const auto name = json::String(raw);
-          if (std::find(names.begin(), names.end(), name) == names.end() &&
+          if (!std::ranges::contains(names, name) &&
               std::any_of(ports.begin(), ports.end(),
                           [&](const auto& p) { return p.name == name; }))
             names.push_back(name);
         }
         for (const auto& port : ports)
-          if (std::find(names.begin(), names.end(), port.name) == names.end())
+          if (!std::ranges::contains(names, port.name))
             names.push_back(port.name);
         for (size_t i = 0; i < ports.size(); ++i) ports[i].name = names[i];
       };
@@ -235,7 +235,7 @@ static auto TransformLayout(
         !std::isfinite(move->snap) || move->snap < 0)
       throw LayoutFailure("move coordinates and grid must be finite");
     auto has = [](const auto& ids, const std::string& id) {
-      return std::find(ids.begin(), ids.end(), id) != ids.end();
+      return std::ranges::contains(ids, id);
     };
     auto snap = [&](double value) {
       return move->snap > 0 ? std::floor(value / move->snap + 0.5) * move->snap

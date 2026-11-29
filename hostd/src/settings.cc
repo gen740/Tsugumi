@@ -1185,7 +1185,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
               .run();
         } else {
           const auto input = Text(p.path());
-          if (input.find('\0') != std::string::npos ||
+          if (input.contains('\0') ||
               !std::filesystem::path(input).is_absolute())
             throw std::runtime_error("Choose an absolute folder on this host");
           std::error_code ec;
@@ -1486,8 +1486,7 @@ auto Settings::ModelSelection(const std::string& profile,
         if (model.find("luna") != model.npos &&
             (newest.empty() || version(newest) < version(model)))
           newest = model;
-      if (std::find(offered.begin(), offered.end(), "gpt-6.1-luna") !=
-          offered.end())
+      if (std::ranges::contains(offered, "gpt-6.1-luna"))
         out.model = "gpt-6.1-luna";
       else if (!newest.empty())
         out.model = newest;

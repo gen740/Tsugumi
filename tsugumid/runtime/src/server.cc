@@ -162,7 +162,7 @@ void Server::stop() {
   state_->transport.stop();
   {
     std::lock_guard lock(state_->relay_mutex);
-    for (const auto& [key, credit] : state_->credits) State::discard(credit);
+    for (const auto& [_, credit] : state_->credits) State::discard(credit);
     state_->credits.clear();
   }
 }

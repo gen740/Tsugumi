@@ -80,9 +80,7 @@ auto record_json(const std::vector<Change>& changes) -> std::string {
                         {"change", json::Quote(c.change)}};
     if (!c.by.empty()) value["by"] = json::Quote(c.by);
     if (!c.resolution.empty()) value["resolution"] = json::Quote(c.resolution);
-    std::vector<std::string> cards;
-    for (const auto& id : c.cards) cards.push_back(json::Quote(id));
-    value["cards"] = json::Encode(cards);
+    value["cards"] = json::Encode(c.cards | std::views::transform(json::Quote));
     out.push_back(json::Encode(value));
   }
   return json::Encode(out);

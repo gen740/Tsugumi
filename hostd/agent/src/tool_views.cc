@@ -4,6 +4,7 @@
 #include <flatbuffers/reflection.h>
 
 #include <algorithm>
+#include <expected>
 #include <map>
 #include <optional>
 #include <set>
@@ -49,39 +50,29 @@ auto CardName(const std::string& card) -> std::string {
 }
 
 auto DecodeValue(const std::string& schema, const std::string& root,
-                 const std::string& bytes, std::string& error)
-    -> std::optional<std::string> {
+                 const std::string& bytes)
+    -> std::expected<std::string, std::string> {
   const auto* schema_data = reinterpret_cast<const uint8_t*>(schema.data());
   flatbuffers::Verifier verifier(schema_data, schema.size());
-  if (!reflection::VerifySchemaBuffer(verifier)) {
-    error = "invalid schema";
-    return std::nullopt;
-  }
+  if (!reflection::VerifySchemaBuffer(verifier))
+    return std::unexpected("invalid schema");
   const auto* reflected = reflection::GetSchema(schema_data);
   const auto* object = reflected->objects()->LookupByKey(root.c_str());
-  if (!object) {
-    error = "the schema has no " + root;
-    return std::nullopt;
-  }
+  if (!object) return std::unexpected("the schema has no " + root);
   const auto* data = reinterpret_cast<const uint8_t*>(bytes.data());
-  if (!flatbuffers::Verify(*reflected, *object, data, bytes.size())) {
-    error = "the bytes are not a valid " + root;
-    return std::nullopt;
-  }
+  if (!flatbuffers::Verify(*reflected, *object, data, bytes.size()))
+    return std::unexpected("the bytes are not a valid " + root);
   flatbuffers::Parser parser;
   parser.opts.strict_json = true;
   parser.opts.output_default_scalars_in_json = true;
   parser.opts.indent_step = -1;
   if (!parser.Deserialize(schema_data, schema.size()) ||
-      !parser.SetRootType(root.c_str())) {
-    error = parser.error_.empty() ? "cannot load the schema" : parser.error_;
-    return std::nullopt;
-  }
+      !parser.SetRootType(root.c_str()))
+    return std::unexpected(parser.error_.empty() ? "cannot load the schema"
+                                                 : parser.error_);
   std::string text;
-  if (const auto* failed = flatbuffers::GenerateText(parser, data, &text)) {
-    error = failed;
-    return std::nullopt;
-  }
+  if (const auto* failed = flatbuffers::GenerateText(parser, data, &text))
+    return std::unexpected(failed);
   return text;
 }
 
@@ -90,20 +81,20 @@ auto DecodeValue(const std::string& schema, const std::string& root,
 auto ReadableValue(json::Members value) -> std::string {
   const auto inline_bytes = json::Get(value, "inline_bytes");
   if (inline_bytes != "null") {
-    std::string error;
-    std::optional<std::string> decoded;
+    std::expected<std::string, std::string> decoded;
     try {
       decoded = DecodeValue(host::DecodeSourceBytes(value.at("schema_bfbs")),
                             json::Text(value, "root_type"),
-                            host::DecodeSourceBytes(inline_bytes), error);
+                            host::DecodeSourceBytes(inline_bytes));
     } catch (const std::exception& e) {
-      error = e.what();
+      decoded = std::unexpected(e.what());
     }
     if (decoded && IsJson(*decoded)) {
-      value["value"] = *decoded;
+      value["value"] = *std::move(decoded);
       value.erase("inline_bytes");
     } else {
-      value["decode_error"] = json::Quote(error.empty() ? "not JSON" : error);
+      value["decode_error"] =
+          json::Quote(decoded ? "not JSON" : decoded.error());
     }
   } else if (json::Get(value, "content_hash") != "null" &&
              !value.contains("value_note") && !value.contains("read")) {
@@ -205,7 +196,7 @@ auto RunSummary(const std::string& raw) -> std::string {
 }  // namespace
 
 auto DecodeRecordedValues(std::string reply) -> std::string {
-  if (reply.find("\"schema_bfbs\"") == std::string::npos) return reply;
+  if (!reply.contains("\"schema_bfbs\"")) return reply;
   return Walk(reply);
 }
 

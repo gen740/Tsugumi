@@ -246,7 +246,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
     const auto end =
         sp.worker_binary.find('/', std::string_view("/nix/store/").size());
     const auto root = sp.worker_binary.substr(0, end);
-    if (std::ranges::find(sp.closure, root) == sp.closure.end()) {
+    if (!std::ranges::contains(sp.closure, root)) {
       std::unique_lock lock(closure_mutex_);
       auto found = worker_closures_.find(root);
       if (found == worker_closures_.end()) {

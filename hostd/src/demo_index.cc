@@ -38,7 +38,7 @@ auto Parser() -> flatbuffers::Parser& {
 auto Parse(std::string_view path, std::string_view text) -> D::IndexT {
   auto& parser = Parser();
   const std::string owned(text);
-  if (owned.find('\0') != std::string::npos || !parser.ParseJson(owned.c_str()))
+  if (owned.contains('\0') || !parser.ParseJson(owned.c_str()))
     throw std::runtime_error(std::string(path) +
                              ": not a demo catalog: " + parser.error_);
   D::IndexT index;

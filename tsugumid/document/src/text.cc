@@ -120,7 +120,7 @@ auto parse(Schema schema, std::string_view path, std::string_view text)
     -> std::string {
   auto& p = parser(schema);
   std::string owned(text);
-  if (owned.find('\0') != std::string::npos)
+  if (owned.contains('\0'))
     throw DocumentError("invalid_document",
                         std::string(path) + ": JSON contains a NUL byte",
                         {{"path", std::string(path)}});

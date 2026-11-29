@@ -4,8 +4,8 @@
 // The rest of the file is the Markdown body.
 #pragma once
 
+#include <expected>
 #include <map>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -19,10 +19,9 @@ struct Readme {
 // The keys a front matter may hold.
 auto known_key(std::string_view key) -> bool;
 
-// Parses a README.md; nullopt with `error` set when the front matter is not
+// Parses a README.md; the error says why when the front matter is not
 // one-line `key: value` strings of known keys.
-auto parse(std::string_view text, std::string* error = nullptr)
-    -> std::optional<Readme>;
+auto parse(std::string_view text) -> std::expected<Readme, std::string>;
 // The text of a README: the front matter, then the body.
 auto print(const Readme& readme) -> std::string;
 

@@ -22,8 +22,7 @@ auto Models::StoredChatGPTModels(sql::Db& db) -> std::vector<std::string> {
   while (q.step())
     for (const auto& row : json::Array(q.text(0))) {
       const auto id = json::Text(json::Object(row), "id");
-      if (std::find(models.begin(), models.end(), id) == models.end())
-        models.push_back(id);
+      if (!std::ranges::contains(models, id)) models.push_back(id);
     }
   return models;
 }

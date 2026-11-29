@@ -45,8 +45,8 @@ TEST(ToolViews, RecordedValuesReadAsJsonWithoutTheirBinarySchema) {
                                    {"outputs", "[" + RecordedValue(R"({"region":"West","total":98322,"share":0.2906})") + "]"},
                                    {"inputs", "[]"}})}})}});
   const auto text = ModelView("run_record", {}, record);
-  EXPECT_EQ(text.find("schema_bfbs"), std::string::npos) << text;
-  EXPECT_EQ(text.find("inline_bytes"), std::string::npos) << text;
+  EXPECT_FALSE(text.contains("schema_bfbs")) << text;
+  EXPECT_FALSE(text.contains("inline_bytes")) << text;
   const auto value = json::Object(json::Get(
       json::Object(json::Array(json::Get(
           json::Object(json::Get(json::Object(json::Get(json::Object(text), "value")), "record")),
@@ -77,8 +77,8 @@ TEST(ToolViews, AValueThatDoesNotMatchItsSchemaSaysSo) {
   auto value = json::Object(RecordedValue(R"({"region":"West"})"));
   value["inline_bytes"] = Base64("not a flatbuffer");
   const auto text = DecodeRecordedValues(json::Encode(value));
-  EXPECT_NE(text.find("decode_error"), std::string::npos) << text;
-  EXPECT_EQ(text.find("schema_bfbs"), std::string::npos) << text;
+  EXPECT_TRUE(text.contains("decode_error")) << text;
+  EXPECT_FALSE(text.contains("schema_bfbs")) << text;
 }
 
 TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
@@ -105,7 +105,7 @@ TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
   const auto run = json::Object(json::Get(summary, "run"));
   EXPECT_EQ(json::Text(run, "state"), "failed");
   EXPECT_FALSE(run.contains("started_at"));
-  EXPECT_EQ(json::Encode(summary).find("schema_bfbs"), std::string::npos);
+  EXPECT_FALSE(json::Encode(summary).contains("schema_bfbs"));
 }
 
 TEST(ToolViews, DetailKeepsTheSnapshot) {

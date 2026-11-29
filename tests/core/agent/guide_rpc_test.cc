@@ -120,8 +120,7 @@ TEST(GuideScript, BothLanguagesHaveCompleteTransitionsAndRealDemoTargets) {
         std::set<std::string> choices(show.choices.begin(), show.choices.end()),
             next;
         auto resolve = [&](const std::string& target) {
-          return target.find('/') == std::string::npos ? demo + "/" + target
-                                                       : target;
+          return !target.contains('/') ? demo + "/" + target : target;
         };
         for (const auto& n : step->next) {
           next.insert(n->choice);

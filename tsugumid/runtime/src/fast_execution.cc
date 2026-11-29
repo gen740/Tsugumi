@@ -10,6 +10,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <print>
 #include <string>
 #include <thread>
 #include <utility>
@@ -56,7 +57,7 @@ struct ActiveCall {
       fs::clear_staging(artifacts);
       fsys::remove(artifacts);
     } catch (const std::exception& error) {
-      std::fprintf(stderr, "Cannot clear packed artifact staging: %s\n",
+      std::println(stderr, "Cannot clear packed artifact staging: {}",
                    error.what());
     }
   }

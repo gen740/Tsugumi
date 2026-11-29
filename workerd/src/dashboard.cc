@@ -109,7 +109,7 @@ auto Text(const typename T::NativeTableType& value) -> std::string {
 template <class T>
 auto Read(std::string_view body) -> std::optional<typename T::NativeTableType> {
   const std::string owned(body);
-  if (owned.find('\0') != std::string::npos) return std::nullopt;
+  if (owned.contains('\0')) return std::nullopt;
   const auto parser = Schema(kName<T>);
   if (!parser->ParseJson(owned.c_str())) return std::nullopt;
   typename T::NativeTableType value;
@@ -381,7 +381,7 @@ auto Dashboard::state(const Viewer& viewer) -> std::string {
   worker.uptime_seconds = static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - began_)
           .count());
-  const auto bracket = started.listen_address.find(':') != std::string::npos;
+  const auto bracket = started.listen_address.contains(':');
   worker.listen = "tls://" + std::string(bracket ? "[" : "") +
                   started.listen_address + (bracket ? "]" : "") + ":" +
                   std::to_string(port_);

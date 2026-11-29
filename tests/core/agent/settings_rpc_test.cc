@@ -90,7 +90,7 @@ TEST_F(AgentFixture,
   const auto after = SettingsGet(*host);
   EXPECT_NE(after.HostValue()->value_as_Settings()->revision()->str(),
             revision);
-  EXPECT_NE(Bytes(after).find("retry after reading"), std::string::npos);
+  EXPECT_TRUE(Bytes(after).contains("retry after reading"));
 }
 TEST_F(AgentFixture, MixedSettingsPatchSharesHostValuesAndIsolatesSkillFolders) {
   constexpr auto folders = R"([{"path":"/skills","enabled":true}])";
@@ -132,8 +132,8 @@ TEST_F(AgentFixture,
       });
   ASSERT_TRUE(set.Code().empty());
   EXPECT_TRUE(set.HostValue()->value_as_ProviderStatus()->configured());
-  EXPECT_EQ(Bytes(set).find(key), std::string::npos);
-  EXPECT_EQ(Bytes(SettingsGet(*host)).find(key), std::string::npos);
+  EXPECT_FALSE(Bytes(set).contains(key));
+  EXPECT_FALSE(Bytes(SettingsGet(*host)).contains(key));
   host.reset();
   human.reset();
   external.reset();
@@ -146,8 +146,8 @@ TEST_F(AgentFixture,
             .Union();
       });
   EXPECT_TRUE(status.HostValue()->value_as_ProviderStatus()->configured());
-  EXPECT_EQ(Bytes(status).find(key), std::string::npos);
-  EXPECT_EQ(Read(directory.path / "host.log").find(key), std::string::npos);
+  EXPECT_FALSE(Bytes(status).contains(key));
+  EXPECT_FALSE(Read(directory.path / "host.log").contains(key));
   EXPECT_FALSE(SettingsPatch(*host, "desktop", {{"agent.secret", Quote(key)}})
                    .Code()
                    .empty());
@@ -167,7 +167,7 @@ TEST_F(
       revision);
   for (const auto* secret :
        {"ACCESS_SENTINEL", "REFRESH_SENTINEL", "CODE_SENTINEL"})
-    EXPECT_EQ(Bytes(signed_in).find(secret), std::string::npos);
+    EXPECT_FALSE(Bytes(signed_in).contains(secret));
   ASSERT_TRUE(
       SettingsPatch(*host, "desktop", {{"agent.provider", Quote("chatgpt")}})
           .Code()
@@ -186,7 +186,7 @@ TEST_F(
   EXPECT_EQ(oauth.server.Requests().size(),
             3u);  // code exchange, JWKS, one refresh
   for (const auto& header : model.Headers())
-    EXPECT_NE(header.find("NEW_ACCESS_SENTINEL"), std::string::npos);
+    EXPECT_TRUE(header.contains("NEW_ACCESS_SENTINEL"));
   oauth.server.QueueHTTP("", 204);
   const auto signout =
       Call(*host, H::RequestPayload::SignInActionRequest, [](Builder& b) {
@@ -198,17 +198,14 @@ TEST_F(
   ASSERT_TRUE(signout.Code().empty());
   EXPECT_TRUE(signout.HostValue()->value_as_SignInStatus()->revoked());
   ASSERT_TRUE(oauth.server.WaitForRequests(4));
-  EXPECT_NE(oauth.server.Requests()[3].find("NEW_REFRESH_SENTINEL"),
-            std::string::npos);
-  EXPECT_EQ(oauth.server.Requests()[3].find("token=REFRESH_SENTINEL"),
-            std::string::npos);
+  EXPECT_TRUE(oauth.server.Requests()[3].contains("NEW_REFRESH_SENTINEL"));
+  EXPECT_FALSE(oauth.server.Requests()[3].contains("token=REFRESH_SENTINEL"));
   for (const auto* secret :
        {"ACCESS_SENTINEL", "REFRESH_SENTINEL", "NEW_ACCESS_SENTINEL",
         "NEW_REFRESH_SENTINEL", "CODE_SENTINEL"}) {
-    EXPECT_EQ(Bytes(signout).find(secret), std::string::npos);
-    EXPECT_EQ(Events(one).View().find(secret), std::string::npos);
-    EXPECT_EQ(Read(directory.path / "host.log").find(secret),
-              std::string::npos);
+    EXPECT_FALSE(Bytes(signout).contains(secret));
+    EXPECT_FALSE(Events(one).View().contains(secret));
+    EXPECT_FALSE(Read(directory.path / "host.log").contains(secret));
   }
 }
 TEST_F(AgentFixture, InvalidOAuthNonceDoesNotInstallAnAccount) {
@@ -220,7 +217,7 @@ TEST_F(AgentFixture, InvalidOAuthNonceDoesNotInstallAnAccount) {
             "failed");
   EXPECT_EQ(ListSize(result.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
-  EXPECT_EQ(Bytes(result).find("ACCESS_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(Bytes(result).contains("ACCESS_SENTINEL"));
 }
 TEST_F(AgentFixture, InvalidJWKSSignatureDoesNotInstallAnAccount) {
   OAuthServer oauth;
@@ -251,11 +248,9 @@ TEST_F(AgentFixture, RefreshErrorsCannotEchoCredentialsToRepliesEventsOrLogs) {
   ASSERT_TRUE(Send(conversation, "Respond").Code().empty());
   const auto result = WaitUntilIdle(conversation);
   EXPECT_EQ(model.Requests().size(), 0u);
-  EXPECT_EQ(result.find("REFRESH_SENTINEL"), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find("REFRESH_SENTINEL"),
-            std::string::npos);
-  EXPECT_EQ(Read(directory.path / "host.log").find("REFRESH_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(result.contains("REFRESH_SENTINEL"));
+  EXPECT_FALSE(Events(conversation).View().contains("REFRESH_SENTINEL"));
+  EXPECT_FALSE(Read(directory.path / "host.log").contains("REFRESH_SENTINEL"));
 }
 TEST_F(AgentFixture, FailedRemoteRevocationStillDeletesTheLocalCredential) {
   OAuthServer oauth;
@@ -279,9 +274,8 @@ TEST_F(AgentFixture, FailedRemoteRevocationStillDeletesTheLocalCredential) {
   EXPECT_FALSE(status->revoked());
   ASSERT_EQ(ListSize(status->accounts()), 1u);
   EXPECT_FALSE(status->accounts()->Get(0)->signed_in());
-  EXPECT_EQ(Bytes(signout).find("REFRESH_SENTINEL"), std::string::npos);
-  EXPECT_EQ(Read(directory.path / "host.log").find("REFRESH_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(Bytes(signout).contains("REFRESH_SENTINEL"));
+  EXPECT_FALSE(Read(directory.path / "host.log").contains("REFRESH_SENTINEL"));
 }
 TEST_F(AgentFixture, AppAndWebAccountProfilesRemainSeparate) {
   OAuthServer oauth;
@@ -317,7 +311,7 @@ TEST_F(AgentFixture, CancelledSignInDoesNotGrantOrExposeCredentials) {
   const auto begin = oauth.Begin(*host);
   ASSERT_TRUE(begin.Code().empty());
   const auto* value = begin.HostValue()->value_as_SignInBegin();
-  EXPECT_EQ(value->url()->str().find("id_token_hint"), std::string::npos);
+  EXPECT_FALSE(value->url()->str().contains("id_token_hint"));
   const auto cancel =
       Call(*host, H::RequestPayload::SignInActionRequest, [&](Builder& b) {
         return H::CreateSignInActionRequest(

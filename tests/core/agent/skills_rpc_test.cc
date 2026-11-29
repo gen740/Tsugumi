@@ -218,8 +218,7 @@ TEST_F(SkillsFixture, FolderTrustIsAppliedAndRevokedAtTheModelBoundary) {
   ASSERT_TRUE(Send(next, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(next);
-  EXPECT_EQ(model.Requests()[1].find("FOLDER_SKILL_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(model.Requests()[1].contains("FOLDER_SKILL_SENTINEL"));
 }
 
 TEST_F(SkillsFixture, TrustIsUnknownUntilAnsweredAndPersistsAcrossHostRestart) {
@@ -307,11 +306,9 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
   ASSERT_TRUE(Send(untrusted, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(untrusted);
-  EXPECT_NE(model.Requests()[0].find("[Skill helpers]"), std::string::npos);
-  EXPECT_EQ(model.Requests()[0].find("PROJECT_HELPERS_POLICY"),
-            std::string::npos);
-  EXPECT_EQ(model.Requests()[0].find("PROJECT_AUTOMATIC_POLICY"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[0].contains("[Skill helpers]"));
+  EXPECT_FALSE(model.Requests()[0].contains("PROJECT_HELPERS_POLICY"));
+  EXPECT_FALSE(model.Requests()[0].contains("PROJECT_AUTOMATIC_POLICY"));
   model.Queue(AnthropicText("The explicitly named Skill applied."));
   ASSERT_TRUE(
       Call(*external, A::RequestPayload::ConversationSendRequest,
@@ -327,8 +324,7 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
           .empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(untrusted);
-  EXPECT_NE(model.Requests()[1].find("PROJECT_HELPERS_POLICY"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[1].contains("PROJECT_HELPERS_POLICY"));
 
   ASSERT_TRUE(
       Call(*host, H::RequestPayload::ProjectTrustRequest,
@@ -347,10 +343,8 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
   ASSERT_TRUE(model.WaitForRequests(3));
   WaitUntilIdle(trusted);
 
-  EXPECT_NE(model.Requests()[2].find("PROJECT_HELPERS_POLICY"),
-            std::string::npos);
-  EXPECT_NE(model.Requests()[2].find("PROJECT_AUTOMATIC_POLICY"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[2].contains("PROJECT_HELPERS_POLICY"));
+  EXPECT_TRUE(model.Requests()[2].contains("PROJECT_AUTOMATIC_POLICY"));
 }
 
 TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
@@ -459,9 +453,8 @@ TEST_F(SkillsFixture, FrontMatterAndFallbackNamesAreAssociatedWithTheirFiles) {
             "Review outputs");
   EXPECT_EQ(Named(list, "c")->path()->str(), (root / "c.MD").string());
   EXPECT_EQ(Named(list, "c")->status()->str(), "invalid_scope");
-  EXPECT_EQ(
-      std::string(reply.bytes.begin(), reply.bytes.end()).find("BODY_SENTINEL"),
-      std::string::npos);
+  EXPECT_FALSE(std::string(reply.bytes.begin(), reply.bytes.end())
+                   .contains("BODY_SENTINEL"));
 }
 TEST_F(SkillsFixture, SwiftUnicodeNamesWhitespaceAndCRLFBehavior) {
   const auto root = directory.path / "project/skills";
@@ -571,12 +564,12 @@ TEST_F(SkillsFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(two);
   const auto requests = model.Requests();
-  EXPECT_NE(requests[0].find("FIRST_A_SENTINEL"), std::string::npos);
-  EXPECT_NE(requests[0].find("FIRST_B_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(requests[0].contains("FIRST_A_SENTINEL"));
+  EXPECT_TRUE(requests[0].contains("FIRST_B_SENTINEL"));
 
-  EXPECT_EQ(requests[0].find("SECOND_SENTINEL"), std::string::npos);
-  EXPECT_NE(requests[1].find("SECOND_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests[1].find("FIRST_A_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("SECOND_SENTINEL"));
+  EXPECT_TRUE(requests[1].contains("SECOND_SENTINEL"));
+  EXPECT_FALSE(requests[1].contains("FIRST_A_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture, SelectedCustomSkillContentsEnterTheModelPrompt) {
@@ -611,8 +604,7 @@ TEST_F(AgentProjectFixture, SelectedCustomSkillContentsEnterTheModelPrompt) {
   const auto completed = WaitUntilIdle(conversation);
   EXPECT_FALSE(JsonBool(completed, "/resumable"));
   EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(model.Requests()[0].find("PRIVATE_SKILL_SENTINEL"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[0].contains("PRIVATE_SKILL_SENTINEL"));
 }
 TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   ModelServer model;
@@ -642,10 +634,9 @@ TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   EXPECT_NE(helpers->Get(0)->result_json(), nullptr);
   EXPECT_EQ(model.Requests().size(),
             2u);  // Only the helper; no parent model turn.
-  EXPECT_NE(model.Requests()[0].find("INSPECT_SKILL_SENTINEL"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[0].contains("INSPECT_SKILL_SENTINEL"));
   // The scope, not a decision, keeps the helper from writing.
-  EXPECT_NE(model.Requests()[1].find(R"("is_error":true)"), std::string::npos);
+  EXPECT_TRUE(model.Requests()[1].contains(R"("is_error":true)"));
   EXPECT_EQ(ListSize(Decisions(conversation)
                          .Value()
                          ->value_as_DecisionList()
@@ -655,7 +646,7 @@ TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   ASSERT_TRUE(ScopedSend(conversation, "second-turn").Code().empty());
   WaitUntilIdle(conversation);
   ASSERT_EQ(model.Requests().size(), 3u);
-  EXPECT_EQ(model.Requests().back().find("uses a clock"), std::string::npos);
+  EXPECT_FALSE(model.Requests().back().contains("uses a clock"));
 }
 TEST_F(SkillsFixture, CancellingARunningSkillTurnInvalidatesIt) {
   ModelServer model;
@@ -732,8 +723,7 @@ TEST_F(SkillsFixture, RetryingFailedAttachmentPreparationRestoresTheSend) {
   ASSERT_TRUE(Resume(conversation).Code().empty());
   WaitUntilIdle(conversation);
   ASSERT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(model.Requests().front().find(folder.filename().string()),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests().front().contains(folder.filename().string()));
 }
 
 TEST_F(SkillsFixture, InterruptedSkillCommitsItsAnswerOnce) {

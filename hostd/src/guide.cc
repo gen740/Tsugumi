@@ -57,8 +57,7 @@ struct Script {
     auto add = [&](const std::string& id, const G::StepT& r,
                    const std::string& demo, bool home) {
       auto resolve = [&](std::string target) {
-        return target.empty() || demo.empty() ||
-                       target.find('/') != std::string::npos
+        return target.empty() || demo.empty() || target.contains('/')
                    ? target
                    : demo + "/" + target;
       };
@@ -105,7 +104,7 @@ struct Script {
     const auto text = Lower(interest);
     for (const auto& [demo, keywords] : tours)
       for (const auto& k : keywords)
-        if (text.find(k) != std::string::npos) return demo;
+        if (text.contains(k)) return demo;
     return tours.front().first;
   }
 };

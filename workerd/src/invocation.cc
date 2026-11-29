@@ -564,9 +564,9 @@ class InvocationDisplay {
     lock.unlock();
     if (request_id)
       if (auto worker = target_.lock()) worker->reply({request_id, false});
-    for (auto& [name, view] : in_flight)
-      for (auto& [cost, complete] : view) complete();
-    for (auto& [display, complete] : pending) complete();
+    for (auto& [_, view] : in_flight)
+      for (auto& [_, complete] : view) complete();
+    for (auto& [_, complete] : pending) complete();
   }
 
   std::weak_ptr<WorkerProc::ViewReceiver> target_;
@@ -735,7 +735,7 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
   const auto& output = job->output;
   const auto accepted = parse_input_blobs(*job);
   const auto blob = [&](const Sha256Hex& digest) -> stdfs::path {
-    if (std::ranges::find(accepted, digest) == accepted.end())
+    if (!std::ranges::contains(accepted, digest))
       throw std::runtime_error("remote input blob was not submitted");
     return blobs / digest.view();
   };

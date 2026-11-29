@@ -6,10 +6,9 @@ auto known_key(std::string_view key) -> bool {
   return key == "title" || key == "description";
 }
 
-auto parse(std::string_view text, std::string* error) -> std::optional<Readme> {
-  auto fail = [&](std::string message) -> std::optional<Readme> {
-    if (error) *error = std::move(message);
-    return std::nullopt;
+auto parse(std::string_view text) -> std::expected<Readme, std::string> {
+  auto fail = [](std::string message) {
+    return std::unexpected(std::move(message));
   };
   Readme out;
   constexpr std::string_view fence = "---\n";
@@ -56,8 +55,7 @@ auto parse(std::string_view text, std::string* error) -> std::optional<Readme> {
         return fail(where + ": expected a space after the colon");
       value.remove_prefix(1);
     }
-    if (value.find('\r') != std::string_view::npos)
-      return fail(where + ": a value is one line");
+    if (value.contains('\r')) return fail(where + ": a value is one line");
     if (!out.fields.emplace(std::string(key), std::string(value)).second)
       return fail(where + ": duplicate key \"" + std::string(key) + "\"");
   }

@@ -66,11 +66,11 @@ TEST(HelperScope, FailureRedactsUnreadableCardsAndFilesOnly) {
                           {"message", json::Quote(diagnostic)},
                           {"args", R"([{"key":"card","value":"secret"}])"}})}}),
         read);
-    EXPECT_EQ(result.find("secret"), std::string::npos);
-    EXPECT_EQ(result.find("hidden.csv"), std::string::npos);
-    EXPECT_NE(result.find("[redacted]"), std::string::npos);
+    EXPECT_FALSE(result.contains("secret"));
+    EXPECT_FALSE(result.contains("hidden.csv"));
+    EXPECT_TRUE(result.contains("[redacted]"));
     if (std::string(diagnostic).starts_with("definitions/mine"))
-      EXPECT_NE(result.find("definitions/mine/main.py"), std::string::npos);
+      EXPECT_TRUE(result.contains("definitions/mine/main.py"));
     const auto value = json::Object(json::Get(json::Object(result), "value"));
     EXPECT_EQ(json::Text(value, "kind"), "validation_failed");
   }
@@ -256,10 +256,9 @@ TEST(HelperScope, FullGraphDenialNamesTheUnassignedField) {
       FAIL() << "Unassigned edit was accepted";
     } catch (const std::runtime_error& error) {
       const std::string message = error.what();
-      EXPECT_NE(message.find(after.find("changed") != std::string::npos
-                                 ? "tsugumi.json/name"
-                                 : "tsugumi.json/canvas/cards/1/extra"),
-                std::string::npos)
+      EXPECT_TRUE(message.contains(after.contains("changed")
+                                       ? "tsugumi.json/name"
+                                       : "tsugumi.json/canvas/cards/1/extra"))
           << message;
     }
   }
@@ -293,8 +292,7 @@ TEST(HelperScope, ChangedWiresRequireAssignedEndsAndOneWritableEnd) {
       check(after);
       FAIL() << "Out-of-scope wire edit was accepted";
     } catch (const std::runtime_error& error) {
-      EXPECT_NE(std::string(error.what()).find("canvas/connections"),
-                std::string::npos);
+      EXPECT_TRUE(std::string(error.what()).contains("canvas/connections"));
     }
   }
 }
@@ -388,8 +386,8 @@ TEST(HelperScope, InspectionDoesNotLeakOtherCardsOrProjectWideState) {
            {"run", R"({"failure":"SECRET"})"},
            {"diagnostics", R"([{"message":"SECRET"}])"}})}});
   const auto filtered = scope.Inspect(result, kRead);
-  EXPECT_EQ(filtered.find("SECRET"), std::string::npos);
-  EXPECT_NE(filtered.find("VISIBLE"), std::string::npos);
+  EXPECT_FALSE(filtered.contains("SECRET"));
+  EXPECT_TRUE(filtered.contains("VISIBLE"));
 }
 TEST(HelperScope,
      UnscopedWorkRequiresTheUsersSettingAndCompleteSetsAreValidated) {
@@ -540,7 +538,7 @@ TEST(HelperScope, UpstreamCardsAreReadableButNeverWritableOrRunnable) {
                   read);
       FAIL() << "Upstream write was accepted: " << change;
     } catch (const std::runtime_error& error) {
-      EXPECT_NE(std::string(error.what()).find("regions"), std::string::npos);
+      EXPECT_TRUE(std::string(error.what()).contains("regions"));
     }
   }
   const auto inspected = scope.Inspect(
@@ -552,9 +550,9 @@ TEST(HelperScope, UpstreamCardsAreReadableButNeverWritableOrRunnable) {
                {"definitions",
                 R"([{"id":"regions","card_json":"UP"},{"id":"fit","card_json":"DOWN"}])"}})}}),
       read);
-  EXPECT_NE(inspected.find("UP"), std::string::npos);
-  EXPECT_EQ(inspected.find("DOWN"), std::string::npos);
-  EXPECT_EQ(inspected.find("unrelated"), std::string::npos);
+  EXPECT_TRUE(inspected.contains("UP"));
+  EXPECT_FALSE(inspected.contains("DOWN"));
+  EXPECT_FALSE(inspected.contains("unrelated"));
 }
 TEST(HelperScope, FileDenialsNameThePathAndTheUsableFolders) {
   HelperScope scope(json::Object(
@@ -569,17 +567,15 @@ TEST(HelperScope, FileDenialsNameThePathAndTheUsableFolders) {
   };
   for (const auto* path : {"", "/", "definitions/spectra/", "../secret"}) {
     const auto text = denial("project_file_list", path);
-    EXPECT_NE(text.find(std::string("file path \"") + path + "\""),
-              std::string::npos)
+    EXPECT_TRUE(text.contains(std::string("file path \"") + path + "\""))
         << text;
-    EXPECT_NE(text.find("not a relative project path"), std::string::npos);
-    EXPECT_NE(text.find("definitions/spectra/"), std::string::npos) << text;
-    EXPECT_EQ(text.find("delegate"), std::string::npos) << text;
+    EXPECT_TRUE(text.contains("not a relative project path"));
+    EXPECT_TRUE(text.contains("definitions/spectra/")) << text;
+    EXPECT_FALSE(text.contains("delegate")) << text;
   }
   const auto outside = denial("project_file_read", "definitions/fit/a.py");
-  EXPECT_NE(outside.find("definitions/fit/a.py"), std::string::npos);
-  EXPECT_NE(outside.find("readable Card folders (definitions/spectra/)"),
-            std::string::npos)
+  EXPECT_TRUE(outside.contains("definitions/fit/a.py"));
+  EXPECT_TRUE(outside.contains("readable Card folders (definitions/spectra/)"))
       << outside;
 }
 }  // namespace
@@ -668,7 +664,7 @@ TEST(HelperGraphScope, NestedGraphAndBoundaryRebindingKeepOtherEndpoints) {
       {{"path", json::Quote("externals/outer/tsugumi.json")}}, read));
   auto graph =
       json::Object(scope.Graph(read("externals/outer/tsugumi.json"), "outer/"));
-  EXPECT_EQ(json::Encode(graph).find("secret"), std::string::npos);
+  EXPECT_FALSE(json::Encode(graph).contains("secret"));
   graph["boundary"] =
       R"({"inputs":[{"name":"visible","card":"draft","port":"real"}],"outputs":[]})";
   auto canvas = json::Object(graph.at("canvas"));
@@ -685,7 +681,7 @@ TEST(HelperGraphScope, NestedGraphAndBoundaryRebindingKeepOtherEndpoints) {
   const auto saved = scope.ExpandSave(args, read);
   const auto value = json::Object(
       json::Get(json::Object(json::Array(saved.at("changes"))[0]), "value"));
-  EXPECT_NE(json::Text(value, "bytes").find("secret"), std::string::npos);
+  EXPECT_TRUE(json::Text(value, "bytes").contains("secret"));
   const HelperScope::Reader changed =
       [&](const std::string& path) -> std::string {
     return path == "definitions/outer/_card.json"
@@ -705,8 +701,8 @@ TEST(HelperGraphScope, SaveReceiptFiltersOtherHelpersCards) {
   const auto result =
       R"({"reply":"SaveResult","value":{"rev":"2","delta":{"project_json":"{\"canvas\":{\"cards\":[{\"id\":\"mine\"},{\"id\":\"SECRET\"}],\"connections\":[]}}","layout":"SECRET","definitions_upsert":[],"sources_upsert":[],"resolution":[{"card":{"segments":["mine"]},"diagnostics":[]},{"card":{"segments":["SECRET"]}}],"diagnostics":[{"message":"SECRET"}]}}})";
   const auto filtered = scope.SaveResult(result, kRead);
-  EXPECT_EQ(filtered.find("SECRET"), std::string::npos);
-  EXPECT_NE(filtered.find("mine"), std::string::npos);
+  EXPECT_FALSE(filtered.contains("SECRET"));
+  EXPECT_TRUE(filtered.contains("mine"));
 }
 TEST(HelperCapability, NarrowedChildrenCannotRegainAnAncestorsSets) {
   const auto ancestor = json::Object(

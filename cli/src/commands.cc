@@ -70,7 +70,7 @@ auto Help(const ToolInfo& tool) -> void {
     const auto property = json::Object(raw);
     auto type = json::Text(property, "type");
     if (type.empty()) type = "json";
-    const bool needed = std::find(required.begin(), required.end(), name) != required.end();
+    const bool needed = std::ranges::contains(required, name);
     std::cout << "  " << Option(name) << " <" << type << ">" << (needed ? " (required)" : "") << '\n';
     if (const auto text = json::Text(property, "description"); !text.empty()) std::cout << "      " << text << '\n';
   }
@@ -215,7 +215,7 @@ auto RunTool(const f::path& executable, const std::vector<std::string>& args) ->
       executable, args.empty() ? "tsugumi" : "tsugumi " + args.front()));
   const auto catalog = tools.Catalog();
   const auto families = Families(catalog);
-  if (!args.empty() && std::find(families.begin(), families.end(), args[0]) != families.end()) {
+  if (!args.empty() && std::ranges::contains(families, args[0])) {
     // A family action (`tsugumi runs status ...`): its schema comes from the
     // project's `tools` listing, and the call goes through `tools`.
     const auto& family = args[0];

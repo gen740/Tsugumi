@@ -172,8 +172,8 @@ TEST(HostLayout, ScenesPreserveLayoutConstraints) {
     }
     std::set<std::string> affected(around.begin(), around.end());
     for (const auto& wire : scene.wires)
-      if (std::ranges::find(around, wire.from) != around.end() ||
-          std::ranges::find(around, wire.to) != around.end()) {
+      if (std::ranges::contains(around, wire.from) ||
+          std::ranges::contains(around, wire.to)) {
         affected.insert(wire.from);
         affected.insert(wire.to);
       }
@@ -647,8 +647,8 @@ TEST(HostCardPlacement, NewWiredCardsAreDrawnByDataFlowBesideTheOthers) {
   EXPECT_GT(at("d").second, at("a").second);
   EXPECT_EQ(at("b").second, at("d").second);
   EXPECT_GT(at("f").second, at("e").second);
-  for (const auto& [id, a] : positions)
-    for (const auto& [other, b] : positions) {
+  for (const auto& [id, _] : positions)
+    for (const auto& [other, _] : positions) {
       if (id >= other) continue;
       const auto [ax, ay] = at(id);
       const auto [bx, by] = at(other);

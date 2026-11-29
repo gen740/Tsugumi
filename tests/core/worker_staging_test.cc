@@ -225,10 +225,8 @@ auto failure_details(const stdfs::path& root) -> void {
     clear_staging(link);
   } catch (const std::system_error& error) {
     const std::string message = error.what();
-    expect(message.find(link.string()) != std::string::npos,
-           "error lacks path");
-    expect(message.find("errno " + std::to_string(error.code().value())) !=
-               std::string::npos,
+    expect(message.contains(link.string()), "error lacks path");
+    expect(message.contains("errno " + std::to_string(error.code().value())),
            "error lacks errno");
     expect(error.code().value() == ENOTDIR || error.code().value() == ELOOP,
            "unexpected symlink error");
@@ -303,10 +301,8 @@ auto install_outputs(const stdfs::path& root) -> void {
       install(fd, "report", root / "rejected");
     } catch (const std::exception& error) {
       const std::string message = error.what();
-      expect(message.find("report/bad") != std::string::npos,
-             "refusal lacks entry path");
-      expect(message.find(kind) != std::string::npos,
-             "refusal lacks entry kind");
+      expect(message.contains("report/bad"), "refusal lacks entry path");
+      expect(message.contains(kind), "refusal lacks entry kind");
       rejected = true;
     }
     expect(rejected, "unsafe output was accepted");
@@ -387,9 +383,8 @@ auto install_link_race(const stdfs::path& root) -> void {
         // A live worker can still change its staging during cloning.
         install_clone(fd, "report", destination);
       } catch (const std::runtime_error& error) {
-        expect(
-            std::string(error.what()).find("report/link") != std::string::npos,
-            "race error lacks path");
+        expect(std::string_view(error.what()).contains("report/link"),
+               "race error lacks path");
       }
       if (!stdfs::exists(destination)) continue;
       if (stdfs::exists(destination / "link"))
@@ -525,9 +520,8 @@ auto clone_unsupported_filesystem(const stdfs::path& root) -> void {
     message = error.what();
   }
   ::close(fd);
-  expect(message.find("report/data") != std::string::npos &&
-             message.find("cannot clone") != std::string::npos &&
-             message.find("APFS") != std::string::npos,
+  expect(message.contains("report/data") && message.contains("cannot clone") &&
+             message.contains("APFS"),
          "unsupported filesystem lacks a clear error");
   expect(!stdfs::exists(mount / "clone"), "a failed clone left a copy");
 }

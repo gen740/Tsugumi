@@ -64,12 +64,10 @@ auto serialize_schema(flatbuffers::Parser& parser) -> void {
   parser.Serialize();
 }
 
-std::string serialize_with_root(flatbuffers::Parser& parser,
-                                const std::string& root, std::string* error) {
-  if (!parser.SetRootType(root.c_str())) {
-    *error = "unknown root type " + root;
-    return {};
-  }
+auto serialize_with_root(flatbuffers::Parser& parser, const std::string& root)
+    -> std::expected<std::string, std::string> {
+  if (!parser.SetRootType(root.c_str()))
+    return std::unexpected("unknown root type " + root);
   serialize_schema(parser);
   return std::string(
       reinterpret_cast<const char*>(parser.builder_.GetBufferPointer()),
@@ -194,8 +192,7 @@ class Renderer {
     static const flatbuffers::Parser parser;
     for (const auto* attr : *attributes) {
       const auto key = attr->key()->str();
-      if (key == "tsugumi_schema" ||
-          handled.find(" " + key + " ") != std::string_view::npos)
+      if (key == "tsugumi_schema" || handled.contains(" " + key + " "))
         continue;
       const bool known = parser.known_attributes_.contains(key);
       if (!known) declarations_->attributes.insert(key);
@@ -354,9 +351,8 @@ class Renderer {
 };
 
 TypeRef make_builtin(const char* text, const char* root) {
-  std::string err;
-  auto t = compile(text, root, &err);
-  if (!t) throw std::logic_error("builtin type failed: " + err);
+  auto t = compile(text, root);
+  if (!t) throw std::logic_error("builtin type failed: " + t.error());
   return *t;
 }
 
@@ -368,41 +364,35 @@ const reflection::Schema* Type::schema() const {
 
 const reflection::Object* Type::root() const { return schema()->root_table(); }
 
-std::optional<TypeRef> compile(const std::string& fbs_text,
-                               const std::string& root, std::string* error) {
+auto compile(const std::string& fbs_text, const std::string& root)
+    -> std::expected<TypeRef, std::string> {
   auto parser = make_parser();
-  if (!parse_schema(*parser, fbs_text, "schema.fbs", {})) {
-    *error = parser->error_;
-    return std::nullopt;
-  }
-  auto bfbs = serialize_with_root(*parser, root, error);
-  if (bfbs.empty()) return std::nullopt;
+  if (!parse_schema(*parser, fbs_text, "schema.fbs", {}))
+    return std::unexpected(parser->error_);
+  auto bfbs = serialize_with_root(*parser, root);
+  if (!bfbs) return std::unexpected(std::move(bfbs).error());
   auto t = std::make_shared<Type>();
-  t->bfbs = std::move(bfbs);
+  t->bfbs = *std::move(bfbs);
   t->hash = crypto::sha256_hex(t->bfbs);
   t->root_type = t->root() ? t->root()->name()->str() : root;
-  if (!t->root() || t->root()->is_struct()) {
-    *error = "root " + root + " must be a table";
-    return std::nullopt;
-  }
+  if (!t->root() || t->root()->is_struct())
+    return std::unexpected("root " + root + " must be a table");
   return t;
 }
 
-std::optional<std::string> schema_bfbs(const std::string& fbs_text,
-                                       std::string* root, std::string* error) {
+auto schema_bfbs(const std::string& fbs_text)
+    -> std::expected<CatalogSchema, std::string> {
   auto parser = make_parser();
-  if (!parse_schema(*parser, fbs_text, "_outputs.fbs", {})) {
-    *error = parser->error_;
-    return std::nullopt;
-  }
-  if (parser->root_struct_def_) {
-    const auto* sd = parser->root_struct_def_;
-    *root = sd->defined_namespace->GetFullyQualifiedName(sd->name);
-  }
+  if (!parse_schema(*parser, fbs_text, "_outputs.fbs", {}))
+    return std::unexpected(parser->error_);
+  CatalogSchema out;
+  if (const auto* sd = parser->root_struct_def_)
+    out.root = sd->defined_namespace->GetFullyQualifiedName(sd->name);
   serialize_schema(*parser);
-  return std::string(
+  out.bfbs.assign(
       reinterpret_cast<const char*>(parser->builder_.GetBufferPointer()),
       parser->builder_.GetSize());
+  return out;
 }
 
 namespace {
@@ -505,20 +495,15 @@ auto catalog_fields(std::string_view text, const std::vector<Tok>& tok,
 
 }  // namespace
 
-std::optional<std::string> set_catalog_port(const std::string& fbs_text,
-                                            const std::string& port,
-                                            const std::string& type_name,
-                                            std::string* error) {
+auto set_catalog_port(const std::string& fbs_text, const std::string& port,
+                      const std::string& type_name)
+    -> std::expected<std::string, std::string> {
   auto parser = make_parser();
-  if (!parse_schema(*parser, fbs_text, "_outputs.fbs", {})) {
-    *error = parser->error_;
-    return std::nullopt;
-  }
+  if (!parse_schema(*parser, fbs_text, "_outputs.fbs", {}))
+    return std::unexpected(parser->error_);
   const auto* catalog = parser->root_struct_def_;
-  if (!catalog) {
-    *error = "root_type (the port catalog) is required";
-    return std::nullopt;
-  }
+  if (!catalog)
+    return std::unexpected("root_type (the port catalog) is required");
   // Use the short name for a type in the catalog's namespace.
   const flatbuffers::StructDef* type = nullptr;
   for (const auto* sd : parser->structs_.vec) {
@@ -529,10 +514,7 @@ std::optional<std::string> set_catalog_port(const std::string& fbs_text,
       if (full == type_name) break;
     }
   }
-  if (!type) {
-    *error = "no table " + type_name + " in the schema";
-    return std::nullopt;
-  }
+  if (!type) return std::unexpected("no table " + type_name + " in the schema");
   const auto written = type->defined_namespace == catalog->defined_namespace
                 ? type->name
                 : type->defined_namespace->GetFullyQualifiedName(type->name);
@@ -541,10 +523,9 @@ std::optional<std::string> set_catalog_port(const std::string& fbs_text,
   const auto fields = catalog_fields(s, t, *catalog);
   const auto declaration =
       std::ranges::find(fields, port, &CatalogFieldDecl::name);
-  if (declaration == fields.end()) {
-    *error = "port " + port + " not found in table " + catalog->name;
-    return std::nullopt;
-  }
+  if (declaration == fields.end())
+    return std::unexpected("port " + port + " not found in table " +
+                           catalog->name);
   const auto field = declaration->field;
   const auto semi = declaration->semi;
   // Preserve the field attributes as written.
@@ -573,10 +554,7 @@ std::optional<std::string> set_catalog_port(const std::string& fbs_text,
   std::string out =
       s.substr(0, t[field].begin) + decl + s.substr(t[semi].begin);
   auto check = parse_catalog(out, "_outputs.fbs");
-  if (!check.errors.empty()) {
-    *error = check.errors.front();
-    return std::nullopt;
-  }
+  if (!check.errors.empty()) return std::unexpected(check.errors.front());
   return out;
 }
 
@@ -632,15 +610,14 @@ CatalogResult parse_catalog(const std::string& fbs_text,
       r.ports.push_back(std::move(port));
       continue;
     }
-    std::string err;
     const auto* sd = field->value.type.struct_def;
     auto bfbs = serialize_with_root(
-        *parser, sd->defined_namespace->GetFullyQualifiedName(sd->name), &err);
-    if (bfbs.empty()) {
-      r.errors.push_back(filename + ": " + err);
+        *parser, sd->defined_namespace->GetFullyQualifiedName(sd->name));
+    if (!bfbs) {
+      r.errors.push_back(filename + ": " + bfbs.error());
     } else {
       auto t = std::make_shared<Type>();
-      t->bfbs = std::move(bfbs);
+      t->bfbs = *std::move(bfbs);
       t->hash = crypto::sha256_hex(t->bfbs);
       t->root_type = t->root()->name()->str();
       port.type = t;

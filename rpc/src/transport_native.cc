@@ -327,7 +327,7 @@ class NativeTransport final : public Transport {
         if (offset < request.size()) Wait(POLLOUT);
       }
       std::string response;
-      while (response.find("\r\n\r\n") == std::string::npos) {
+      while (!response.contains("\r\n\r\n")) {
         CheckOpen();
         std::array<uint8_t, 4096> block{};
         const auto count = Read(block.data(), block.size());

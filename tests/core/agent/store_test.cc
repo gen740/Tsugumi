@@ -146,13 +146,13 @@ TEST_F(ConversationStoreTest,
   EXPECT_EQ(first.outcome, agent::RunOutcome::Cancelled);
   EXPECT_EQ(children_started, 1u);
   const auto saved = store->GetConversation("nested").messages;
-  EXPECT_EQ(saved.find("tool_result"), std::string::npos);
+  EXPECT_FALSE(saved.contains("tool_result"));
   auto child = home.db.prepare(
       "SELECT state,result,parent_call FROM helpers "
       "WHERE conversation='nested'");
   ASSERT_TRUE(child.step());
   EXPECT_EQ(child.text(0), "completed");
-  EXPECT_NE(child.text(1).find("RECOVERED_CHILD_EVIDENCE"), std::string::npos);
+  EXPECT_TRUE(child.text(1).contains("RECOVERED_CHILD_EVIDENCE"));
   const auto child_call = child.text(2);
   // Reopen the store and reconstruct the boundary as on a host restart.
   helpers.reset();
@@ -174,9 +174,8 @@ TEST_F(ConversationStoreTest,
   EXPECT_EQ(children_started, 1u);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 4u);
-  EXPECT_NE(requests[2].find("RECOVERED_CHILD_EVIDENCE"), std::string::npos);
-  EXPECT_NE(requests[3].find("lifetime child count exhausted"),
-            std::string::npos);
+  EXPECT_TRUE(requests[2].contains("RECOVERED_CHILD_EVIDENCE"));
+  EXPECT_TRUE(requests[3].contains("lifetime child count exhausted"));
   auto count = home.db.prepare(
       "SELECT SUM(count) FROM helper_delegations WHERE conversation='nested'");
   ASSERT_TRUE(count.step());
@@ -323,8 +322,8 @@ TEST_F(ConversationStoreTest, TurnPreparationLoadsExclusionsWithoutTheGate) {
   });
   EXPECT_EQ(inspections, 1);
   EXPECT_EQ(block.resource_ids, request.attached_resources);
-  EXPECT_NE(block.text.find("/folder-a"), std::string::npos);
-  EXPECT_NE(block.text.find("/folder-b"), std::string::npos);
+  EXPECT_TRUE(block.text.contains("/folder-a"));
+  EXPECT_TRUE(block.text.contains("/folder-b"));
 }
 
 TEST_F(ConversationStoreTest,
@@ -392,7 +391,7 @@ TEST_F(ConversationStoreTest,
       store->ConversationData(store->GetConversation("conversation"));
   for (const auto* text : {"FULL_RESULT_BEFORE_SHORTENING", "original request"})
     EXPECT_TRUE(std::ranges::any_of(human.archive, [&](const auto& m) {
-      return m->content_json.find(text) != std::string::npos;
+      return m->content_json.contains(text);
     }));
   auto archives =
       home.db.prepare("SELECT messages FROM archives ORDER BY rowid");
@@ -745,8 +744,8 @@ TEST(AgentPresentation, PlainToolErrorsKeepTheirDiagnosticInTheSummary) {
   const auto& row = *conversation.rows[0]->children[0];
   EXPECT_EQ(row.state, "failed");
   EXPECT_EQ(row.result, "PLAIN_DIAGNOSTIC");
-  EXPECT_NE(row.summary_en.find("PLAIN_DIAGNOSTIC"), std::string::npos);
-  EXPECT_NE(row.summary_ja.find("PLAIN_DIAGNOSTIC"), std::string::npos);
+  EXPECT_TRUE(row.summary_en.contains("PLAIN_DIAGNOSTIC"));
+  EXPECT_TRUE(row.summary_ja.contains("PLAIN_DIAGNOSTIC"));
 }
 
 TEST(AgentPresentation, LongToolErrorsShowAShortReason) {
@@ -955,13 +954,10 @@ TEST(AgentPresentation,
   std::vector<std::string> run_links, log_links;
   for (const auto& link : calls[0]->links) run_links.push_back(link->url);
   for (const auto& link : calls[1]->links) log_links.push_back(link->url);
-  EXPECT_NE(std::find(run_links.begin(), run_links.end(), "card:outer/a"),
-            run_links.end());
-  EXPECT_NE(std::find(run_links.begin(), run_links.end(), "run:12"),
-            run_links.end());
-  EXPECT_NE(std::find(log_links.begin(), log_links.end(),
-                      "log:12/outer/a?invocation=2&stream=output&offset=16"),
-            log_links.end());
+  EXPECT_TRUE(std::ranges::contains(run_links, "card:outer/a"));
+  EXPECT_TRUE(std::ranges::contains(run_links, "run:12"));
+  EXPECT_TRUE(std::ranges::contains(
+      log_links, "log:12/outer/a?invocation=2&stream=output&offset=16"));
 }
 TEST(AgentPresentation,
      InvalidToolArgumentsRemainVisibleInsteadOfBreakingTheSnapshot) {

@@ -64,6 +64,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -108,7 +109,7 @@ auto send_control(T value, uint64_t request_id = 0) -> bool {
   std::lock_guard lock(control_write);
   if (!control_writable) return false;
   if (control_wire::Send(control_fd, std::move(value), request_id)) return true;
-  std::fprintf(stderr, "vmd: cannot write the control stream: %s\n",
+  std::println(stderr, "vmd: cannot write the control stream: {}",
                std::strerror(errno));
   control_writable = false;
   ::shutdown(control_fd, SHUT_RDWR);
@@ -124,7 +125,7 @@ void logf(const char* fmt, ...) {
   va_end(ap);
   G::ConsoleLineT line;
   line.text = std::string("vmd: ") + buf;
-  if (!send_control(line)) std::fprintf(stderr, "%s\n", line.text.c_str());
+  if (!send_control(line)) std::println(stderr, "{}", line.text);
 }
 
 auto failure(std::string error) -> G::ReplyT {
@@ -1443,7 +1444,7 @@ int main(int argc, char** argv) {
     else if (k == "--state")
       opt.state = v;
     else {
-      std::fprintf(stderr, "tsugumi-vmd: unknown option %s\n", k.c_str());
+      std::println(stderr, "tsugumi-vmd: unknown option {}", k);
       return 2;
     }
   }

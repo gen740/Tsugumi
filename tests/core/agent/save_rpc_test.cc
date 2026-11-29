@@ -366,7 +366,7 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorSavesGraphWithoutWritingLayout) {
     EXPECT_TRUE(std::any_of(cards.begin(), cards.end(), [&](const auto& card) {
       return json::Text(json::Object(card), "id") == expected;
     }));
-  EXPECT_EQ(response.find("secret"), std::string::npos);
+  EXPECT_FALSE(response.contains("secret"));
 }
 }  // namespace
 }  // namespace tsugumi::test

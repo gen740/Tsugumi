@@ -106,8 +106,7 @@ TEST_F(HostProjectsFixture,
       });
   EXPECT_EQ(trust.HostValue()->value_as_ProjectTrust()->decision(),
             H::ProjectTrustDecision::Trusted);
-  EXPECT_NE(Read(folder / "tsugumi.json").find(R"("nixPath": [])"),
-            std::string::npos);
+  EXPECT_TRUE(Read(folder / "tsugumi.json").contains(R"("nixPath": [])"));
   EXPECT_EQ(
       ::tsugumi::json::Object(FixtureLayoutText(Read(folder / "layout.bin")))
           .size(),

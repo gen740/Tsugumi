@@ -43,7 +43,7 @@ auto Name(const std::string& name) -> void {
 }
 
 auto Path(const std::string& value) -> f::path {
-  if (value.empty() || value.find('\0') != std::string::npos)
+  if (value.empty() || value.contains('\0'))
     throw ProjectFailure("project_io_error", "A host folder path is required");
   return f::absolute(value).lexically_normal();
 }
@@ -366,10 +366,8 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
                                        "Invalid demo counterpart");
                 entries.push_back(f::canonical(demos_ / relative).string());
               }
-              std::vector<std::string> encoded;
-              for (const auto& entry : entries)
-                encoded.push_back(json::Quote(entry));
-              document["agentExclude"] = json::Encode(encoded);
+              document["agentExclude"] =
+                  json::Encode(entries | std::views::transform(json::Quote));
               fs::write_atomic(destination / "tsugumi.json",
                                json::Encode(document) + '\n');
             }
@@ -412,8 +410,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
                 f::weakly_canonical(Path(path->str())).string());
         if (paths)
           std::erase_if(entries, [&](const auto& entry) {
-            return std::ranges::find(canonical_paths, entry->path) !=
-                   canonical_paths.end();
+            return std::ranges::contains(canonical_paths, entry->path);
           });
         Store(std::move(entries));
         return reply(Tsugumi::Service::AcknowledgementT{});

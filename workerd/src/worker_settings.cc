@@ -159,7 +159,7 @@ auto WorkerSettings::parse(std::string_view text) -> WS::SettingsT {
   if (!parser.Parse(schema.c_str()))
     throw std::logic_error("worker settings schema: " + parser.error_);
   const std::string owned(text);
-  if (owned.find('\0') != std::string::npos)
+  if (owned.contains('\0'))
     throw std::runtime_error("the file contains a NUL byte");
   if (!parser.ParseJson(owned.c_str()))
     throw std::runtime_error(Describe(parser.error_));

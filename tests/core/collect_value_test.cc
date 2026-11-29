@@ -14,10 +14,9 @@ namespace tsugumi {
 namespace {
 
 auto output_port() -> types::PortType {
-  std::string error;
-  auto type = collect_output_type(error);
-  EXPECT_TRUE(type) << error;
-  return {.name = "out", .type = std::move(type)};
+  auto type = collect_output_type();
+  EXPECT_TRUE(type) << type.error();
+  return {.name = "out", .type = type.value_or(nullptr)};
 }
 
 TEST(CollectValue, EmptyListHasEmptyItems) {

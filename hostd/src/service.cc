@@ -639,7 +639,7 @@ struct Service::State {
   auto Holder(const std::string& project) -> std::string {
     if (web && web->Shows(project)) return "page";
     std::lock_guard guard(holds_mutex);
-    for (const auto& [connection, held] : agent_holds)
+    for (const auto& [_, held] : agent_holds)
       if (SameFolder(held, project)) return "session";
     return "";
   }

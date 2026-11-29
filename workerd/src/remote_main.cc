@@ -439,8 +439,7 @@ auto check_cgroups(const stdfs::path& root) -> void {
         "--cgroup-root must be an owned delegated cgroup v2 subtree");
   cgroup_write(root / "cgroup.subtree_control", "+cpu +memory");
   const auto enabled = fs::read_file_or_throw(root / "cgroup.subtree_control");
-  if (enabled.find("cpu") == std::string::npos ||
-      enabled.find("memory") == std::string::npos)
+  if (!enabled.contains("cpu") || !enabled.contains("memory"))
     throw std::runtime_error(
         "cgroup CPU and memory controllers were not enabled");
 }
@@ -1390,7 +1389,7 @@ auto unix_listener(const stdfs::path& path) -> int {
 // Binds `address` (an IP literal) and `port`, 0 for any free port, which is
 // replaced with the bound one.
 auto tcp_listener(const std::string& address, uint16_t& port) -> int {
-  const bool v6 = address.find(':') != std::string::npos;
+  const bool v6 = address.contains(':');
   int fd = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   const int one = 1;
   ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -1547,7 +1546,7 @@ auto run(Config config) -> bool {
     std::shared_ptr<std::atomic<bool>> done;
   };
   std::vector<Client> clients;
-  const auto host = started.listen_address.find(':') == std::string::npos
+  const auto host = !started.listen_address.contains(':')
                         ? started.listen_address
                         : "[" + started.listen_address + "]";
   std::string fingerprint;

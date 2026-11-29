@@ -536,9 +536,7 @@ bool TransportServer::handle_ws_handshake(Conn& c) {
   if (origin == h.end()) {
     if (!opts_.allow_missing_origin) return reject("403 Forbidden");
   } else {
-    bool allowed =
-        std::find(opts_.allowed_origins.begin(), opts_.allowed_origins.end(),
-                  origin->second) != opts_.allowed_origins.end();
+    bool allowed = std::ranges::contains(opts_.allowed_origins, origin->second);
     if (!allowed && opts_.origin_allowed)
       allowed = opts_.origin_allowed(origin->second);
     if (!allowed) return reject("403 Forbidden");

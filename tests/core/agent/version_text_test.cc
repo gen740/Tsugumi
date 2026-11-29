@@ -58,7 +58,7 @@ TEST_F(VersionNote,
   const auto neutral = versions.note(params).facts;
   ExpectChanges(neutral, {}, {}, {{"a", {"parameters"}}});
   EXPECT_EQ(versions.note(params).facts, neutral);
-  EXPECT_EQ(neutral.find("PRIVATE_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(neutral.contains("PRIVATE_SENTINEL"));
   Put("definitions/a/_card.json", " " + ::tsugumi::test::FixtureCodeCard() + "\n");
   const auto formatting = versions.commit_all("Formatting");
   ExpectChanges(versions.note(formatting).facts, {}, {}, {});
@@ -76,10 +76,9 @@ TEST_F(VersionNote,
   EXPECT_TRUE(versions.diff(change).truncated);
   ExpectChanges(versions.note(change).facts, {"c"}, {"b"},
                 {{"a", {"definition", "source", "wiring"}}});
-  EXPECT_EQ(host::ChangeText(
-                version_facts::changes(versions.note(change).facts), true)
-                .find("SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(host::ChangeText(
+                   version_facts::changes(versions.note(change).facts), true)
+                   .contains("SENTINEL"));
   Put("layout.bin", document_text::parse(
       document_text::Schema::Layout, "layout.bin",
       R"({"cards":[{"key":"a","x":42,"y":1}]})"));
@@ -93,8 +92,8 @@ TEST_F(VersionNote,
   change = versions.commit_all("Source inputs");
   ExpectChanges(versions.note(change).facts, {}, {}, {{"a", {"source"}}});
   const auto diff = versions.diff(change).text;
-  EXPECT_NE(diff.find("fn main() {}"), std::string::npos);
-  EXPECT_NE(diff.find("nested source"), std::string::npos);
+  EXPECT_TRUE(diff.contains("fn main() {}"));
+  EXPECT_TRUE(diff.contains("nested source"));
 }
 TEST_F(VersionNote, NestedCardsAndTheEntryLimitUseTheFullDiff) {
   Put("tsugumi.json",
@@ -154,13 +153,13 @@ TEST_F(VersionNote, DiffIncludesTextAcrossTheDefinitionAndExcludesData) {
   Put("otherwise.txt", "outside sentinel\n");
   std::filesystem::create_symlink("README", root / "definitions/a/link");
   const auto diff = versions.diff(versions.commit_all("Change")).text;
-  EXPECT_NE(diff.find("threshold = 3"), std::string::npos);
-  EXPECT_NE(diff.find("definition text"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/binary"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/added.bin"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/large"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/link"), std::string::npos);
-  EXPECT_EQ(diff.find("sentinel"), std::string::npos);
+  EXPECT_TRUE(diff.contains("threshold = 3"));
+  EXPECT_TRUE(diff.contains("definition text"));
+  EXPECT_FALSE(diff.contains("definitions/a/binary"));
+  EXPECT_FALSE(diff.contains("definitions/a/added.bin"));
+  EXPECT_FALSE(diff.contains("definitions/a/large"));
+  EXPECT_FALSE(diff.contains("definitions/a/link"));
+  EXPECT_FALSE(diff.contains("sentinel"));
 }
 TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
   Put("tsugumi.json", initial_project_json("test", {".git", ".DS_Store"}));
@@ -173,11 +172,10 @@ TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
   Put("definitions/a/src/main.py", "# third\n");
   const auto third = versions.commit_all("Third");
   const auto diff = versions.diff(third, first);
-  EXPECT_NE(diff.text.find("first"), std::string::npos);
-  EXPECT_NE(diff.text.find("third"), std::string::npos);
-  EXPECT_EQ(diff.text.find("intermediate"), std::string::npos);
-  EXPECT_EQ(versions.diff(first).text.find("PRIVATE_DATA"),
-            std::string::npos);
+  EXPECT_TRUE(diff.text.contains("first"));
+  EXPECT_TRUE(diff.text.contains("third"));
+  EXPECT_FALSE(diff.text.contains("intermediate"));
+  EXPECT_FALSE(versions.diff(first).text.contains("PRIVATE_DATA"));
   EXPECT_TRUE(versions.diff(third, third).text.empty());
   EXPECT_EQ(versions.graph(1).head, third);
   EXPECT_FALSE(versions.graph(1).dirty);

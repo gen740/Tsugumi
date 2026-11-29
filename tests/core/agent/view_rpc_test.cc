@@ -114,13 +114,12 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   ASSERT_TRUE(crypto::base64_decode(kPng, png));
   ASSERT_TRUE(Complete(*renderer, screenshot, png).Code().empty());
 
-  EXPECT_NE(WaitUntilIdle(conversation).find("View checked."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("View checked."));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 4u);
-  EXPECT_NE(requests[1].find(kViewSession), std::string::npos);
-  EXPECT_NE(requests.back().find("image/png"), std::string::npos);
-  EXPECT_NE(requests.back().find(kPng), std::string::npos);
+  EXPECT_TRUE(requests[1].contains(kViewSession));
+  EXPECT_TRUE(requests.back().contains("image/png"));
+  EXPECT_TRUE(requests.back().contains(kPng));
 
   ASSERT_TRUE(Report(*renderer, true).Code().empty());
   const auto kept = List();

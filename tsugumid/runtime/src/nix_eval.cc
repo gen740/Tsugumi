@@ -1,6 +1,6 @@
 #include "tsugumi/workerd/nix_log.hh"
-// Built as C++23 (the Nix headers require it); the rest of the core is C++20
-// and never includes a Nix header.
+// The Nix headers are confined to the Nix-linked targets; the rest of the core
+// never includes a Nix header.
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -47,6 +47,7 @@
 #include <nix/util/signals.hh>
 #include <nix/util/terminal.hh>
 #include <nlohmann/json.hpp>
+#include <print>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -1704,7 +1705,7 @@ auto NixEvaluator::run_subprocess_if_requested(int argc, char** argv) -> void {
           evaluator_main();
           std::_Exit(0);
         } catch (const std::exception& e) {
-          std::fprintf(stderr, "Nix evaluator: %s\n", e.what());
+          std::println(stderr, "Nix evaluator: {}", e.what());
           std::_Exit(1);
         }
       },

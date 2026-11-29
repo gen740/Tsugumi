@@ -94,7 +94,7 @@ auto PercentDecode(std::string_view s) -> std::optional<std::string> {
     out += static_cast<char>(std::stoi(std::string(s.substr(i + 1, 2)), nullptr, 16));
     i += 2;
   }
-  if (out.find('\0') != std::string::npos) return std::nullopt;
+  if (out.contains('\0')) return std::nullopt;
   return out;
 }
 
@@ -320,7 +320,7 @@ auto WebEdge::loop() -> void {
 auto WebEdge::serve(int fd) -> void {
   std::string head;
   char buf[4096];
-  while (head.find("\r\n\r\n") == std::string::npos) {
+  while (!head.contains("\r\n\r\n")) {
     const auto n = ::recv(fd, buf, sizeof buf, 0);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0 || head.size() > 16384) return void(Release(fd));

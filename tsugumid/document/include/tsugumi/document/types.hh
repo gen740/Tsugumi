@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -55,21 +56,24 @@ CatalogResult parse_catalog(const std::string& fbs_text,
                             const std::string& filename,
                             const SchemaSourceReader& read = {});
 
-// The whole schema of an _outputs.fbs text, rooted at its catalog (`root`).
-std::optional<std::string> schema_bfbs(const std::string& fbs_text,
-                                       std::string* root, std::string* error);
+// The whole schema of an _outputs.fbs text, rooted at its catalog.
+struct CatalogSchema {
+  std::string bfbs;
+  std::string root;  // the catalog's fully qualified name; empty without one
+};
+auto schema_bfbs(const std::string& fbs_text)
+    -> std::expected<CatalogSchema, std::string>;
 
 // The text with one catalog field (port) set to `type_name` (a table of the
 // schema, fully qualified or not). Only that field's
 // declaration changes.
-std::optional<std::string> set_catalog_port(const std::string& fbs_text,
-                                            const std::string& port,
-                                            const std::string& type_name,
-                                            std::string* error);
+auto set_catalog_port(const std::string& fbs_text, const std::string& port,
+                      const std::string& type_name)
+    -> std::expected<std::string, std::string>;
 
 // Compiles a schema text and returns the type rooted at `root`.
-std::optional<TypeRef> compile(const std::string& fbs_text,
-                               const std::string& root, std::string* error);
+auto compile(const std::string& fbs_text, const std::string& root)
+    -> std::expected<TypeRef, std::string>;
 
 // Renders the closure of `t` into fbs declarations under namespace `prefix`
 // and returns the new fully qualified root name.

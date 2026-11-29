@@ -98,15 +98,14 @@ TEST_F(BinaryCaches, StoresPrivateSettingsAndFreezesBootSnapshot) {
   const std::string_view bytes(
       reinterpret_cast<const char*>(builder.GetBufferPointer()),
       builder.GetSize());
-  EXPECT_EQ(bytes.find("secret-for-test"), std::string_view::npos);
+  EXPECT_FALSE(bytes.contains("secret-for-test"));
   const auto file = fs::read_file_or_throw(root / "binary-caches.bin");
   EXPECT_TRUE(Tsugumi::BinaryCaches::CachesBufferHasIdentifier(file.data()));
   const auto snapshot = PrepareBinaryCaches(root);
   EXPECT_TRUE(snapshot.problem.empty());
-  EXPECT_NE(snapshot.configuration.find(
-                "extra-substituters = https://cache.example.org/team"),
-            std::string::npos);
-  EXPECT_EQ(snapshot.configuration.find("secret-for-test"), std::string::npos);
+  EXPECT_TRUE(snapshot.configuration.contains(
+      "extra-substituters = https://cache.example.org/team"));
+  EXPECT_FALSE(snapshot.configuration.contains("secret-for-test"));
   EXPECT_EQ(snapshot.netrc,
             "machine cache.example.org login token password secret-for-test\n");
   EXPECT_EQ(
@@ -182,7 +181,7 @@ TEST_F(BinaryCaches, InvalidSettingsApplyNothingAndNeverEchoCredentials) {
     EXPECT_TRUE(snapshot.configuration.empty());
     EXPECT_TRUE(snapshot.netrc.empty());
     EXPECT_FALSE(snapshot.problem.empty());
-    EXPECT_EQ(snapshot.problem.find("secret-for-test"), std::string::npos);
+    EXPECT_FALSE(snapshot.problem.contains("secret-for-test"));
   }
   // Saving again replaces the unreadable file; its passwords are not kept.
   auto cache = Cache();

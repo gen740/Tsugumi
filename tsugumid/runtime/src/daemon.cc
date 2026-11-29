@@ -12,16 +12,17 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <print>
 #include <string>
 #include <vector>
 
 #include "service.hh"
-#include "versions.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "versions.hh"
 
 namespace tsugumi::core {
 
@@ -200,7 +201,7 @@ int run_daemon(int argc, char** argv) {
     }
     opt = *parsed;
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "tsugumid: %s\n", e.what());
+    std::println(stderr, "tsugumid: {}", e.what());
     usage();
     return 2;
   }
@@ -363,8 +364,7 @@ int run_daemon(int argc, char** argv) {
       const auto bytes = fs::read_file(file);
       const auto list =
           bytes ? flat::decode<S::Origins>(*bytes) : std::nullopt;
-      return list && std::find(list->origins.begin(), list->origins.end(),
-                               origin) != list->origins.end();
+      return list && std::ranges::contains(list->origins, origin);
     };
   sv.allow_missing_origin = opt.allow_missing_origin;
   ProjectEndpoint(sv);

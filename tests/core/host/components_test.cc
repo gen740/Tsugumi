@@ -164,8 +164,8 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   } catch (const host::Failure& failure) {
     EXPECT_EQ(failure.code, "decision_required");
     EXPECT_EQ(failure.request_id, recent.id);
-    EXPECT_NE(std::string(failure.what()).find("approval in Tsugumi: preview"),
-              std::string::npos)
+    EXPECT_TRUE(
+        std::string(failure.what()).contains("approval in Tsugumi: preview"))
         << failure.what();
   }
 }
@@ -306,8 +306,7 @@ TEST_F(CredentialRefreshTest,
   endpoint.QueueHTTP(R"({"access_token":"latest-access","expires_in":3600})");
   EXPECT_EQ(access_token(""), "latest-access");
   ASSERT_EQ(endpoint.Requests().size(), 2u);
-  EXPECT_NE(endpoint.Requests()[1].find("refresh_token=rotated-refresh"),
-            std::string::npos);
+  EXPECT_TRUE(endpoint.Requests()[1].contains("refresh_token=rotated-refresh"));
   EXPECT_EQ(::tsugumi::json::Text(credentials.Get("account"), "id_token"),
             "old-id");
   EXPECT_TRUE(Status()->configured);
@@ -344,8 +343,8 @@ TEST_F(CredentialRefreshTest,
       EXPECT_FALSE(error.retryable);
     }
     const auto log = testing::internal::GetCapturedStderr();
-    EXPECT_EQ(log.find("old-refresh"), std::string::npos);
-    EXPECT_NE(log.find(code), std::string::npos);
+    EXPECT_FALSE(log.contains("old-refresh"));
+    EXPECT_TRUE(log.contains(code));
     EXPECT_FALSE(
         ::tsugumi::json::Bool(::tsugumi::json::Get(Account(), "signed_in")));
     EXPECT_FALSE(Status()->configured);
@@ -581,9 +580,8 @@ TEST(HostComponents,
     ADD_FAILURE() << "a second folder for one identity was accepted";
   } catch (const host::Failure& failure) {
     EXPECT_EQ(failure.code, "conflict");
-    EXPECT_NE(std::string_view(failure.what())
-                  .find(std::filesystem::canonical(root).string()),
-              std::string_view::npos);
+    EXPECT_TRUE(std::string_view(failure.what())
+                    .contains(std::filesystem::canonical(root).string()));
   }
   const auto register_folder = [&](const H::RegisterFolderRequestT& input) {
     flatbuffers::FlatBufferBuilder builder;
