@@ -26,6 +26,19 @@ def project_name(client):
     return snapshot.rev, document_fields(snapshot.project)["name"]
 
 
+def test_replay_distinguishes_absent_and_empty_document_vectors(client):
+    snapshot = client.call("ProjectInspectRequest")
+    request = save_request(snapshot, "renamed")
+    saved = client.call("ProjectSaveRequest", **request)
+    assert client.call("ProjectSaveRequest", **request).replayed
+    document = document_fields(saved.delta.project)
+    assert "hostPaths" not in document
+    request["changes"] = [change("SetProject", project=project_table(dict(document, hostPaths=[])))]
+    with pytest.raises(RpcFailure) as failure:
+        client.call("ProjectSaveRequest", **request)
+    assert failure.value.kind == "operation_conflict"
+
+
 def test_concurrent_saves_commit_one_winner(daemon):
     """Only one writer can save against the same project revision."""
     clients = [daemon.connect() for _ in range(6)]

@@ -63,7 +63,8 @@ def test_invalid_card_documents_are_rejected_without_a_save(client, project):
     card.symbol = b"bad\xff"
     with pytest.raises(RpcFailure) as failure:
         client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
-                    changes=[change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
+                    changes=[change("SetProject", project=project_table(project)),
+                             change("PutDefinition", id="work", card=card, readme=card_readme("Work"))])
     assert failure.value.kind == "invalid_document"
     client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
                 changes=[change("SetProject", project=project_table(project)),

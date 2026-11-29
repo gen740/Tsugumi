@@ -110,6 +110,16 @@ void digest_scalar(const reflection::Field& f, const flatbuffers::Table& t,
 
 void digest_table(const reflection::Schema& s, const reflection::Object& obj,
                   const flatbuffers::Table& t, crypto::Sha256& h) {
+  if (obj.name()->string_view().starts_with("Tsugumi.Document.")) {
+    // A document distinguishes absent vectors from empty ones. Rebuild in
+    // schema order so retries depend on its values, not the sender's layout.
+    FBB document;
+    document.ForceDefaults(true);
+    document.Finish(flatbuffers::CopyTable(document, s, obj, t));
+    put_len(h, {reinterpret_cast<const char*>(document.GetBufferPointer()),
+                document.GetSize()});
+    return;
+  }
   std::vector<const reflection::Field*> fields(obj.fields()->begin(),
                                                obj.fields()->end());
   std::sort(fields.begin(), fields.end(),
