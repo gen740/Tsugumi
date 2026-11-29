@@ -200,7 +200,7 @@ def select(paths=None):
         # Web consumers parallel to the cold C++ test build and RPC suites.
         "x86_64-linux": {"native-checks": NATIVE_TESTS | {"view-abi"}, "host-and-web": host_checks,
                          "kit-and-demos": {"kit", "demos"}, "remote-execution": {"remote-execution"}},
-        "aarch64-darwin": {"native-checks": NATIVE_TESTS | {"host", "view-abi"}, "swift": {"swift"},
+        "aarch64-darwin": {"native-checks": NATIVE_TESTS | {"host"}, "swift": {"swift"},
                            "kit": {"kit"}, "demos": {"demos"}},
     }.items():
         selected = set().union(*(jobs for path, jobs in changes if system in systems_for(path)))
