@@ -141,19 +141,20 @@ def test_silent_cpu_bound_local_card_reports_growing_cpu_time(core_factory, proj
     remote job does."""
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
+    release = tmp_path / "release"
     Project(project).card(
         "work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX},
         outputs="table Outputs {} root_type Outputs;", plan=mock_plan([str(project / "definitions/work")]),
         sources={"scenario.json": json.dumps({"actions": [
-            {"op": "log", "text": "computing"}, {"op": "spin", "seconds": 12, "child": child}]})},
+            {"op": "log", "text": "computing"}, {"op": "spin", "release": str(release), "child": child}]})},
     ).save(client)
     run_id = run(client)
-    first = active_row(client, run_id, lambda r: r.cpuMs is not None and r.outputIdleMs is not None)
-    time.sleep(5)
-    later = active_row(client, run_id, lambda r: True)
-    assert later.cpuMs is not None and later.outputIdleMs > first.outputIdleMs
-    # Sampled every two seconds: the busy Card added at least two of the five.
-    assert later.cpuMs - first.cpuMs >= 2000, (first.cpuMs, later.cpuMs)
+    try:
+        first = active_row(client, run_id, lambda r: r.cpuMs is not None and r.outputIdleMs is not None)
+        active_row(client, run_id, lambda r: r.cpuMs is not None and r.cpuMs >= first.cpuMs + 1000
+                   and r.outputIdleMs is not None and r.outputIdleMs > first.outputIdleMs)
+    finally:
+        release.touch()
     assert wait_run(client, run_id).state == RunState.succeeded
 
 

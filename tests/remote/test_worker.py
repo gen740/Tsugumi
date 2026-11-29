@@ -945,20 +945,24 @@ def test_worker_nix_build_log_reaches_the_job_log_while_it_builds(worker):
 def test_silent_cpu_bound_step_reports_growing_cpu_time(worker):
     job = "f" * 64
     spec = card_spec(worker, job, r"""
-        // Computes for about eight seconds and prints nothing.
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-        volatile unsigned long spin = 0;
-        while (std::chrono::steady_clock::now() < until) ++spin;
+        std::ofstream("computing").close();
+        while (!fs::exists("release")) {
+            if (call.effects->cancelled(call.host)) return 1;
+        }
     """)
     reply = worker.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=job)
     assert reply.bodyType == R.ReplyBody.JobStatus, vars(reply.body)
-    first = wait_status(worker, job, lambda s: s.state == R.JobState.Running and
-                        s.activity == R.JobActivity.Card and s.cpuMs is not None)
-    time.sleep(4)
-    later = job_status(worker, job)
-    assert later.state == R.JobState.Running and later.activity == R.JobActivity.Card
-    # Sampled every two seconds: the busy Card added at least two of the four.
-    assert later.cpuMs - first.cpuMs >= 2000, (first.cpuMs, later.cpuMs)
+    scratch = worker.journal(job).parent / "work/scratch/work"
+    try:
+        first = wait_status(worker, job, lambda s: s.state == R.JobState.Running and
+                            s.activity == R.JobActivity.Card and s.cpuMs is not None
+                            and (scratch / "computing").exists())
+        wait_status(worker, job, lambda s: s.state == R.JobState.Running and
+                    s.activity == R.JobActivity.Card and s.cpuMs is not None
+                    and s.cpuMs >= first.cpuMs + 1000)
+    finally:
+        if scratch.is_dir():
+            (scratch / "release").touch()
     record = worker.wait_state(job, R.JobState.Succeeded)
     assert not [text for stream, text in result_logs(worker, job, record) if stream == LogStream.output]
 

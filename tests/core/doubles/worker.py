@@ -42,8 +42,8 @@ from Tsugumi.Worker.WorkerResult import WorkerResultT
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.file_events import wait_for_file  # noqa: E402
 
-# A busy child process: python3 -c SPIN SECONDS.
-SPIN = "import sys, time\nuntil = time.monotonic() + float(sys.argv[1])\nwhile time.monotonic() < until: sum(range(10000))\n"
+# Keep the child silent until the accounting test releases it.
+SPIN = "import os, sys\nwhile not os.path.exists(sys.argv[1]): sum(range(10000))"
 
 
 MAX_FRAME = (16 << 20) + 65536
@@ -199,9 +199,9 @@ class Worker:
             operation = action["op"]
             if operation == "spin":
                 # Busy for a while without output, here or in a child process.
-                seconds = float(action["seconds"])
+                release = action.get("release")
                 if action.get("child", False):
-                    child = subprocess.Popen([sys.executable, "-c", SPIN, str(seconds)])
+                    child = subprocess.Popen([sys.executable, "-c", SPIN, release])
                     try:
                         while child.poll() is None:
                             self.check_cancel()
@@ -210,8 +210,8 @@ class Worker:
                         child.kill()
                         child.wait()
                 else:
-                    until = time.monotonic() + seconds
-                    while time.monotonic() < until:
+                    until = time.monotonic() + float(action["seconds"]) if not release else float("inf")
+                    while time.monotonic() < until and not (release and os.path.exists(release)):
                         self.check_cancel()
                         sum(range(10000))
             elif operation == "gate":

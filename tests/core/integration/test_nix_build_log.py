@@ -320,7 +320,7 @@ in
 @pytest.mark.skipif(sys.platform != "linux", reason="a Mac's nix-daemon processes are not readable to the core")
 def test_local_cpu_time_includes_the_nix_build(core_factory, tmp_path):
     """A local invocation's CPU time counts the derivations Nix built for it
-    (here a dependency of the Card's package that computes for four seconds),
+    (here a dependency of the Card's package that uses four CPU seconds),
     whether the core's own store builds them or a nix-daemon does, and its last
     value stays with the finished invocation."""
     root = tmp_path / "project"
@@ -332,8 +332,12 @@ def test_local_cpu_time_includes_the_nix_build(core_factory, tmp_path):
 let
   pkgs = import <nixpkgs> { };
   probe = pkgs.runCommand "tsugumi-build-cpu-@id@" {} ''
-    end=$((SECONDS + 4))
-    while [ "$SECONDS" -lt "$end" ]; do :; done
+    ${pkgs.python3}/bin/python3 - <<'PYTHON'
+import time
+end = time.process_time() + 4
+while time.process_time() < end:
+    sum(range(10000))
+PYTHON
     touch "$out"
   '';
 in
