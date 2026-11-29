@@ -382,7 +382,7 @@ function matchValue(value: J, key: string | null = null): H.MatchValueT {
     node.kind = H.MatchKind.Array
     node.children = value.map(child => matchValue(child))
   } else {
-    node.kind = H.MatchKind.Object
+    node.kind = H.MatchKind.Object_
     node.children = value.entries().map(([name, child]) => matchValue(child, name))
   }
   return node
