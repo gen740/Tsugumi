@@ -57,6 +57,8 @@ class Transport {
   virtual ~Transport() = default;
   virtual auto Start(TransportEvents events) -> void = 0;
   virtual auto Send(Bytes bytes) -> Error = 0;
+  // Called outside the client lock when a submission adds a deadline.
+  virtual auto DeadlineChanged() -> void {}
   virtual auto Close() -> void = 0;
 };
 

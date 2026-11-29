@@ -285,6 +285,9 @@ struct Connection::State {
       Invoke(completion, {{}, std::move(error)});
       return 0;
     }
+    if (timeout.count() > 0) {
+      if (auto current = transport.lock()) current->DeadlineChanged();
+    }
     return id;
   }
 };
