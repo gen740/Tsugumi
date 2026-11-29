@@ -39,35 +39,9 @@ Start with the [design index](docs/design/README.md) or [architecture](docs/desi
 
 Instructions for Claude Code, Codex and others (`CLAUDE.md` is a link to this file).
 
-### Language
-
-Write documents, code comments, commit messages and pull requests in English. The UI's text is in Japanese and English: the English strings are in `ui/shared/i18n/en.json`.
-
-### Running the Mac app
-
-Someone is doing other work on the same Mac, so the app opens in the background.
-
-- **Launching:** use [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (it opens the app in the background with `open -g`, and capturing works as it is). To launch directly, use `open -g -n --env TSUGUMI_UI_SCRIPT=<absolute path> <Tsugumi.app>`.
-- **Building:** sign with `TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh`. An ad hoc signed build is treated as a different app on every rebuild, and reading the API key shows a password dialog ("Signing development builds" in [RELEASING.md](RELEASING.md)). Where there is no certificate (`security find-identity -v -p codesigning`), build as it is.
-
-### Where commands live
-
-- What is built from a definition (programs, the guest, packages) is built by CMake or Nix.
-- Commands for working on the repository are flake apps: `nix run .#guest-image` (the guest image from its CI artifact; `--build` builds it here), `nix run .#dev` (on a Mac: build Tsugumi Dev from the working tree and open it; agents pass `--no-open` and launch through `run-ui.sh`), `nix run .#release`, and the documentation's `.#dev-doc` / `.#build-doc` / `.#test-doc`. CI steps call the same commands, so `tests/ci-local.sh` can run them too.
-- Shell scripts remain only where the host is needed: Apple's toolchain, `codesign`, `xcrun` (`ui/macos/build-app.sh`, `hostd/tools/build-macos.sh`, `vm/macos/tools/build-vmctl.sh`, `cli/package-*.sh`, `ui/macos/tools/run-ui.sh`).
-
-### Branches
-
-Development happens on `dev`, without pull requests: commit small changes and fixes directly onto `dev` (rebase onto `origin/dev` and push as a fast-forward). `dev`'s work goes back to `main` through a pull request from `dev` to `main`. CI runs on every push to `dev` and on the pull request to `main`.
-
-### Checks before merging
-
-CI runs on GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml) calls [.github/workflows/ci-platform.yml](.github/workflows/ci-platform.yml)). To run the same checks locally, use [tests/ci-local.sh](tests/ci-local.sh). On a Mac it runs the macOS job as it is, and the Linux job in a Docker (OrbStack) container.
-
-Run [tests/check-fast.sh](tests/check-fast.sh) before every push: it runs the static tests (`tests/static`, which CI runs first, in about a minute) and builds the Web UI checks, including the demo player.
-Use `--no-nix` for only the static tests (seconds). See [tests/README.md](tests/README.md) for suite details and manual tools.
-
-### Compatibility
-
-- **Until v1.0.0, formats change freely.** Project documents (`tsugumi.json`, `layout.bin` and so on), settings, the RPC protocol, storage formats and the contents of the VM and support folders change without migration code or compatibility layers. When something changes, delete the old one.
-- The version number is in `VERSION`. This policy holds for the versions before v1.0.0 (0.x).
+- **Language:** documents, code comments, commit messages and pull requests are in English. UI text is Japanese, with the English strings in `ui/shared/i18n/en.json`.
+- **Mac app:** someone else works on the same Mac, so launch the app in the background with [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (`open -g`), and sign builds with `TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh`; an ad hoc signed build is a different app on every rebuild and asks for the keychain password ("Signing development builds" in [RELEASING.md](RELEASING.md)).
+- **Commands:** repository commands are flake apps: `nix run .#guest-image` (the guest image from its CI artifact), `nix run .#dev` (build Tsugumi Dev; agents pass `--no-open` and launch through `run-ui.sh`), `nix run .#release`, `.#dev-doc` / `.#build-doc` / `.#test-doc`.
+- **Branches:** commit straight onto `dev` (rebase onto `origin/dev`, push as a fast-forward). `dev` goes to `main` through one pull request.
+- **Checks:** run [tests/check-fast.sh](tests/check-fast.sh) before every push (`--no-nix` for the static tests only). [tests/ci-local.sh](tests/ci-local.sh) runs CI's jobs locally; suites are in [tests/README.md](tests/README.md).
+- **Compatibility:** until v1.0.0 (`VERSION`), documents, settings, the RPC protocol and storage formats change freely, without migration code; when something changes, delete the old one.
