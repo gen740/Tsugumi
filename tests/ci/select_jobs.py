@@ -29,7 +29,7 @@ ADAPTER_TESTS = {
     "tests/python/test_cli.py",
 }
 WEB_AGENT_ASSETS = {
-    "agent.json", "demo-skill.md", "generate.py", "mcp-transport.md", "system-prompt.md",
+    "agent.json", "generate.py",
 }
 
 
@@ -148,7 +148,7 @@ def path_consumers(path):
             asset = path.rsplit("/", 1)[1]
             if asset in WEB_AGENT_ASSETS:
                 jobs.add("web-contracts")
-            if asset in {"agent.json", "demo-skill.md"}:
+            if asset == "agent.json":
                 jobs.add("web-typecheck")
             if asset == "helpers-skill.md":
                 jobs.add("prompt")

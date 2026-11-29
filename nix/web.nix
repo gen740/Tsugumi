@@ -37,7 +37,6 @@ buildNpmPackage {
         ../ui/web/tsconfig.shared.json
         ../ui/web/tsconfig.browser.json
         ../hostd/agent/Shared/agent.json
-        ../hostd/agent/Shared/demo-skill.md
         ../ui/shared/i18n/en.json
         ../ui/shared/dawn
         ../protocol/include/tsugumi/tsugumi_view.h

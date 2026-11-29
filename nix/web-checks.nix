@@ -37,8 +37,6 @@ runCommand "tsugumi-web-checks"
         ../ui/web/tests
         ../tests/bench/wire-frames.ts
         ../tests/fixtures
-        ../hostd/agent/Shared/system-prompt.md
-        ../hostd/agent/Shared/mcp-transport.md
       ];
     };
   }
