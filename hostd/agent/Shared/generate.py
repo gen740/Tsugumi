@@ -40,7 +40,8 @@ def mcp_cpp() -> str:
             "namespace tsugumi::cli {\n"
             "// Claude Code keeps only 4096 characters of initialize.instructions. The\n"
             "// first open carries the complete shared rules without that truncation.\n"
-            f"inline constexpr const char* kInitialInstructions = {raw(transport)};\n"
+            'inline constexpr const char* kInitialInstructions = "Call tsugumi_open with the project folder. '
+            'For a new project pass create: true. The first open returns the working rules.";\n'
             f"inline constexpr const char* kInstructions = {raw(transport + chr(10) + rules)};\n"
             "}  // namespace tsugumi::cli\n")
 
