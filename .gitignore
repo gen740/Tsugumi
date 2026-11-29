@@ -29,3 +29,6 @@ __pycache__/
 /vm/macos/runtime/.swiftpm/
 /cli/vmctl/.build/
 /cli/vmctl/.swiftpm/
+
+# Claude Code: local instructions, worktrees and runtime state
+.claude/
