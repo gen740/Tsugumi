@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server.browser'
 import type { DemoData } from '../src/ui/demoPlayer'
 
-const { framesOf, recordedTime, IDLE, DONE } = await import('../src/ui/demoPlayer')
+const { framesOf, recordedTime, IDLE, DONE, RunControl } = await import('../src/ui/demoPlayer')
 const dataDir = path.join(process.env.TSUGUMI_SITE_PLAYER_DIR!, 'player-data')
 
 // Recorded runs include instantaneous steps, parallel Cards, and repeated loop invocations.
@@ -37,4 +39,14 @@ for (const file of fs.readdirSync(dataDir).filter((file) => file.endsWith('.json
 assert.equal(recordedTime(IDLE, 100), undefined)
 assert.equal(recordedTime(DONE, 100), undefined)
 assert.equal(recordedTime({ mode: 'playing', step: 0, sub: 0, tick: 0, ms: 500 }, 250), undefined)
+
+const failed: DemoData = {
+  id: 'failed', title: 'Failed demo', draftOnly: false, cards: [], wires: [], notes: [], steps: [], final: {}, intro: '', finale: '',
+  run: { id: 'run', state: 'failed', date: '', host: '', sandbox: '', commit: '', totalMs: 1000, realOrder: true },
+}
+const control = (frame: typeof DONE) => renderToStaticMarkup(createElement(RunControl, {
+  data: failed, frame, playing: false, onRun() {}, onStop() {},
+}))
+assert.match(control(DONE), /class="nowrap" style="color:var\(--stage-failed\)"/)
+assert.doesNotMatch(control(IDLE), /var\(--stage-failed\)/)
 console.log('demo replay clock: passed')

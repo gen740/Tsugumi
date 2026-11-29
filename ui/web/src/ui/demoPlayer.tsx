@@ -447,10 +447,12 @@ function ReplayElapsed({ frame, totalMs }: { frame: Frame; totalMs?: number }) {
 
 export function RunControl({ data, frame, playing, onRun, onStop }: { data: DemoData; frame: Frame; playing: boolean; onRun: () => void; onStop: () => void }) {
   const real = data.run?.realOrder
-  const completed = real ? (data.run?.state === 'failed' ? L('失敗') : L('成功')) : L('完了')
+  const failed = real && data.run?.state === 'failed'
+  const completed = real ? (failed ? L('失敗') : L('成功')) : L('完了')
   const label = frame.mode === 'playing' ? L('再生中') : frame.mode === 'done' ? completed : L('待機中')
-  const icon = frame.mode === 'playing' ? 'play.circle.fill' : frame.mode === 'done' ? 'checkmark.circle.fill' : 'circle'
-  const color = frame.mode === 'playing' ? 'orange' : frame.mode === 'done' ? 'green' : 'secondary'
+  const showFailure = frame.mode === 'done' && failed
+  const icon = showFailure ? 'xmark.circle.fill' : frame.mode === 'playing' ? 'play.circle.fill' : frame.mode === 'done' ? 'checkmark.circle.fill' : 'circle'
+  const color = showFailure ? 'stage-failed' : frame.mode === 'playing' ? 'orange' : frame.mode === 'done' ? 'green' : 'secondary'
   const start = real || data.draftOnly ? L('実行') : L('プレビュー')
   const help = real ? L('記録した実行を再生する') : L('配線の順にプレビューする')
   return (
@@ -461,7 +463,7 @@ export function RunControl({ data, frame, playing, onRun, onStop }: { data: Demo
       </Button>
       <span className="cv-run-state">
         <Icon name={icon} style={{ color: `var(--${color})` }} />
-        <span className="nowrap">{label}</span>
+        <span className="nowrap" style={{ color: showFailure ? 'var(--stage-failed)' : undefined }}>{label}</span>
         {real && <ReplayElapsed frame={frame} totalMs={data.run?.totalMs} />}
       </span>
     </div>

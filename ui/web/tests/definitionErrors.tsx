@@ -67,7 +67,7 @@ assert.equal(s.nodeData('future').summary, 'Card の定義を読めません', '
 // Drawn as a failure, not as a Draft's dashed outline.
 const html = renderToStaticMarkup(<CardNodeView data={old} />)
 assert.ok(html.includes('定義エラー') && html.includes(missing.replace(/"/g, '&quot;')))
-assert.ok(html.includes('var(--red)'))
+assert.match(html, /style="[^"]*color:var\(--stage-failed\)/)
 assert.ok(!html.includes('stroke-dasharray'))
 assert.ok(!html.includes('cv-port'))
 
