@@ -153,6 +153,7 @@ struct RunTimelineView: View {
   let onSelect: (CardKey) -> Void
   @State private var entries: [TimelineEntry] = []
   @State private var loading = false
+  @State private var readError: String?
   /// Shown time range in ms from the start of the run (nil: the whole run).
   @State private var window: ClosedRange<Double>?
   @State private var dragFrom: CGFloat?
@@ -163,12 +164,12 @@ struct RunTimelineView: View {
   private static let rowHeight: CGFloat = 18
 
   var body: some View {
-    let list = runId == session.currentRunId && !session.timeline.isEmpty ? session.timeline : entries
+    let live = runId == session.currentRunId && session.runActive
+    let list = live ? session.timeline : entries
     let rows = Array(Set(list.map(\.card))).sorted()
     // The axis starts when the run was accepted and ends when it ended (or
     // now, on the core's clock), like the elapsed time of the run control.
     let status = runId == session.currentRunId ? session.runStatus : run
-    let live = runId == session.currentRunId && session.runActive
     let now = session.coreNow()
     let start = status?.acceptedAt ?? list.compactMap(\.startedAt).min() ?? 0
     let lastEnd = list.map { $0.endedAt ?? (live ? now : ($0.startedAt ?? start)) }.max() ?? start
@@ -176,7 +177,8 @@ struct RunTimelineView: View {
     let total = Double(end - start)
     let shown = window ?? 0...total
     Group {
-      if list.isEmpty {
+      if let readError { Text(readError).foregroundStyle(.red) }
+      else if list.isEmpty {
         if loading { ProgressView() } else {
           ContentUnavailableView("実行状況はありません", systemImage: "chart.bar.xaxis", description: Text("実行を選ぶか、実行してください。"))
         }
@@ -219,7 +221,7 @@ struct RunTimelineView: View {
         }
       }
     }
-    .task(id: runId) { window = nil; await load() }
+    .task(id: live ? nil : runId) { window = nil; await load() }
   }
 
   private func chart(list: [TimelineEntry], rows: [CardKey], start: Int64, live: Bool, now: Int64,
@@ -319,18 +321,30 @@ struct RunTimelineView: View {
   /// A past run's invocations, read per Card with RunInvocations.
   private func load() async {
     entries = []
-    guard let runId, runId != session.currentRunId || session.timeline.isEmpty, let rpc = session.rpc else { return }
+    readError = nil
+    loading = false
+    guard let runId, !(runId == session.currentRunId && session.runActive), let rpc = session.rpc else { return }
     loading = true
-    defer { loading = false }
-    var out: [TimelineEntry] = []
-    for k in session.resolution.keys.sorted().prefix(300) {
-      guard let page = try? await rpc.invocations(runId: runId, card: path(k)) else { continue }
-      for r in page.records.compactMap({ $0 }) {
-        out.append(TimelineEntry(card: k, invocation: r.invocation ?? 0, state: r.state, startedAt: r.startedAt, endedAt: r.endedAt,
-                                 stages: TimelineEntry.stages(r.stages)))
+    defer { if !Task.isCancelled { loading = false } }
+    do {
+      let latest = try await rpc.latestInvocations(runId: runId)
+      for summary in latest.records.compactMap({ $0 }) {
+        let card = summary.card.path
+        var cursor: String?
+        repeat {
+          try Task.checkCancellation()
+          let page = try await rpc.invocations(runId: runId, card: card, cursor: cursor)
+          try Task.checkCancellation()
+          entries += page.records.compactMap { $0 }.map { r in
+            TimelineEntry(card: key(card), invocation: r.invocation ?? 0, state: r.state,
+                          startedAt: r.startedAt, endedAt: r.endedAt, stages: TimelineEntry.stages(r.stages))
+          }
+          cursor = page.nextCursor
+        } while cursor != nil
       }
+    } catch {
+      if !Task.isCancelled { readError = error.localizedDescription }
     }
-    entries = out
   }
 }
 

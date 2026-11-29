@@ -147,3 +147,18 @@ for (let line = 3; line >= 1; line--) {
 }
 assert.ok(sparse.end < anchorPage.offset)
 assert.deepEqual(sparse.blocks.flatMap((b) => b.lines), ['save · stored: anchor'])
+
+const { timelinePages } = await import('../src/ui/logs')
+const summary = Object.assign(new R.InvocationSummaryT(), { card: Object.assign(new D.CardPathT(), { segments: ['removed'] }) })
+const latestInvocations = async () => Object.assign(new R.InvocationPageT(), { records: [summary] })
+const invocations = async (_run: string, card: string[], cursor?: string | null) => {
+  assert.deepEqual(card, ['removed'])
+  return Object.assign(new R.InvocationPageT(), {
+    records: [Object.assign(new R.InvocationSummaryT(), { invocation: cursor ? 501n : 1n })],
+    nextCursor: cursor ? null : 'next',
+  })
+}
+const numbers = []
+for await (const page of timelinePages({ latestInvocations, invocations }, 'past'))
+  numbers.push(...page.map(row => row.invocation))
+assert.deepEqual(numbers, [1n, 501n])

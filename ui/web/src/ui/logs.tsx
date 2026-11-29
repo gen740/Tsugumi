@@ -7,7 +7,7 @@ import { pipelineSection, PipelineStep, StagePipeline, stagePipeline } from '../
 import { useObserve } from '../model/observable'
 import { CardKey, cardState, errorText, executionActivityText, formatDuration, formatMillis, formatShortDuration, key, path, ProjectSession, runState, StageRecord, stageRecords, TimelineEntry } from '../model/session'
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
-import { D, R, RPCFailure, s } from '../wire/rpc'
+import { D, R, RPCClient, RPCFailure, s, segs } from '../wire/rpc'
 import { failureText } from '../model/workerSelection'
 import { Button, download, Empty, Segmented, Select, Sheet, Spinner } from './controls'
 import { RunComparisonView } from './runComparison'
@@ -456,6 +456,23 @@ const STAGE_COLORS: Partial<Record<Stage, string>> = {
  *  split into its stages. Drag over a time range to zoom into it, scroll
  *  sideways to move along time, "All" to see the whole run again. Hover a bar
  *  for its Card, invocation, stage and times; click it to show the Card. */
+export async function* timelinePages(rpc: Pick<RPCClient, 'latestInvocations' | 'invocations'>, run: string) {
+  const latest = await rpc.latestInvocations(run)
+  for (const summary of latest.records) {
+    const card = segs(summary.card)
+    let cursor: string | null = null
+    do {
+      const page: R.InvocationPageT = await rpc.invocations(run, card, cursor)
+      yield page.records.map(r => ({
+        card: key(card), invocation: r.invocation ?? 0n, state: r.state,
+        startedAt: r.startedAt !== null ? Number(r.startedAt) : undefined,
+        endedAt: r.endedAt !== null ? Number(r.endedAt) : undefined, stages: stageRecords(r.stages),
+      }))
+      cursor = s(page.nextCursor) || null
+    } while (cursor)
+  }
+}
+
 function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSession; runId?: string; run?: R.RunStatusT; onSelect: (k: CardKey) => void }) {
   const [entries, setEntries] = useState<TimelineEntry[]>([])
   const [loading, setLoading] = useState(false)
@@ -478,34 +495,35 @@ function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSe
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  // A past run's invocations, read per Card with RunInvocations.
+  const current = runId !== undefined && runId === session.currentRunId
+  const live = current && session.runActive
+  const rpc = session.rpc
+  const [readError, setReadError] = useState<string>()
   useEffect(() => {
     setRange(undefined)
     setEntries([])
-    const rpc = session.rpc
-    if (!runId || !rpc || (runId === session.currentRunId && session.timeline.length)) return
+    setReadError(undefined)
+    setLoading(false)
+    if (!runId || !rpc || live) return
     let alive = true
     setLoading(true)
     void (async () => {
-      const out: TimelineEntry[] = []
-      for (const k of [...session.resolution.keys()].sort().slice(0, 300)) {
-        const page = await rpc.invocations(runId, path(k)).catch(() => undefined)
-        for (const r of page?.records ?? []) {
-          out.push({ card: k, invocation: r.invocation ?? 0n, state: r.state, startedAt: r.startedAt !== null ? Number(r.startedAt) : undefined,
-            endedAt: r.endedAt !== null ? Number(r.endedAt) : undefined, stages: stageRecords(r.stages) })
+      try {
+        for await (const page of timelinePages(rpc, runId)) {
+          if (!alive) return
+          setEntries(entries => entries.concat(page))
         }
+      } catch (error) {
+        if (alive) setReadError(errorText(error))
+      } finally {
+        if (alive) setLoading(false)
       }
-      if (!alive) return
-      setEntries(out)
-      setLoading(false)
     })()
-    return () => {
-      alive = false
-    }
-  }, [runId])
+    return () => { alive = false }
+  }, [runId, rpc, live])
 
-  const current = runId !== undefined && runId === session.currentRunId
-  const list = current && session.timeline.length ? session.timeline : entries
+  const list = live ? session.timeline : entries
+  if (readError) return <div role="alert">{readError}</div>
   if (!list.length) {
     return loading ? <div className="center-fill"><Spinner /></div>
       : <Empty title={L('実行状況はありません')} icon="chart.bar.xaxis" description={L('実行を選ぶか、実行してください。')} />
@@ -515,7 +533,6 @@ function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSe
   // The axis starts when the run was accepted and ends when it ended (or
   // now, on the core's clock), like the elapsed time of the run control.
   const status = current ? session.runStatus : run
-  const live = current && session.runActive
   const now = session.coreNow()
   const starts = list.map((e) => e.startedAt).filter((x): x is number => x !== undefined)
   const start = status?.acceptedAt !== null && status?.acceptedAt !== undefined ? Number(status.acceptedAt) : starts.length ? Math.min(...starts) : 0
