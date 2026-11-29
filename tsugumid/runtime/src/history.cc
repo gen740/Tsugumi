@@ -542,7 +542,7 @@ History::History(const std::filesystem::path& db_path, std::string fault)
   writer_db_ = std::make_unique<sql::Db>(path_.string());
   // Single process owns the database (guarded by the project lock).
   writer_db_->exec("PRAGMA journal_mode=WAL");
-  writer_db_->exec("PRAGMA synchronous=FULL");
+  writer_db_->exec("PRAGMA synchronous=NORMAL");
   writer_db_->exec("PRAGMA foreign_keys=ON");
   writer_db_->initialize([&] {
     const bool first = !writer_db_->prepare(
@@ -688,10 +688,10 @@ void History::release_reader(std::unique_ptr<sql::Db> db) {
   }
 }
 
-void History::submit(Work work, std::function<void(bool)> done) {
+void History::submit(Work work, std::function<void(bool)> done, Sync sync) {
   std::unique_lock<std::mutex> l(wmu_);
   wspace_.wait(l, [&] { return wq_.size() < 1024 || stopping_; });
-  wq_.emplace_back(std::move(work), std::move(done));
+  wq_.push_back({std::move(work), std::move(done), sync});
   wcv_.notify_one();
 }
 
@@ -718,17 +718,20 @@ auto History::allocate_invocation_sequence(
   return sequence;
 }
 
-void History::write_sync(const Work& work) {
+void History::write_sync(const Work& work, Sync sync) {
   std::mutex m;
   std::condition_variable cv;
   bool finished = false;
   bool ok = false;
-  submit(work, [&](bool r) {
-    std::lock_guard<std::mutex> l(m);
-    ok = r;
-    finished = true;
-    cv.notify_one();
-  });
+  submit(
+      work,
+      [&](bool r) {
+        std::lock_guard<std::mutex> l(m);
+        ok = r;
+        finished = true;
+        cv.notify_one();
+      },
+      sync);
   std::unique_lock<std::mutex> l(m);
   cv.wait(l, [&] { return finished; });
   if (!ok)
@@ -737,7 +740,7 @@ void History::write_sync(const Work& work) {
 
 void History::writer_loop() {
   while (true) {
-    std::vector<std::pair<Work, std::function<void(bool)>>> batch;
+    std::vector<Queued> batch;
     {
       std::unique_lock<std::mutex> l(wmu_);
       wcv_.wait(l, [&] { return stopping_ || !wq_.empty(); });
@@ -749,10 +752,28 @@ void History::writer_loop() {
       }
       wspace_.notify_all();
     }
+    // The safety level can only change between transactions.
+    const bool durable = std::ranges::contains(batch, Sync::durable, &Queued::sync);
+    struct Level {
+      sql::Db& db;
+      bool durable;
+      Level(sql::Db& d, bool on) : db(d), durable(on) {
+        if (durable) db.exec("PRAGMA synchronous=FULL");
+      }
+      ~Level() {
+        if (!durable) return;
+        try {
+          db.exec("PRAGMA synchronous=NORMAL");
+        } catch (const std::exception& e) {
+          log::error(std::string("cannot restore history sync level: ") +
+                     e.what());
+        }
+      }
+    } level(*writer_db_, durable);
     bool ok = true;
     try {
       sql::Transaction t(*writer_db_);
-      for (auto& [work, _] : batch) work(*writer_db_);
+      for (auto& queued : batch) queued.work(*writer_db_);
       t.commit();
     } catch (const std::exception& e) {
       log::error(std::string("history batch failed, retrying individually: ") +
@@ -761,7 +782,7 @@ void History::writer_loop() {
     }
     if (!ok) {
       // Retry one by one so a single bad write does not lose the others.
-      for (auto& [work, done] : batch) {
+      for (auto& [work, done, _] : batch) {
         bool one = true;
         try {
           sql::Transaction t(*writer_db_);
@@ -775,8 +796,8 @@ void History::writer_loop() {
       }
       continue;
     }
-    for (auto& [_, done] : batch)
-      if (done) done(true);
+    for (auto& queued : batch)
+      if (queued.done) queued.done(true);
   }
 }
 

@@ -1662,7 +1662,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             History::mark_log_truncated(db, s.run_id, s.card, s.invocation,
                                         kInvocationLogLimitBytes, true);
           h.complete_invocation(db, rec);
-        });
+        }, rec.summary.execution_job_id.empty() ? History::Sync::normal
+                                                : History::Sync::durable);
         for (const auto& [_, ends] : logs)
           for (const auto& end : ends) svc_.server()->broadcast(log_note(end));
         // The record holds the save stage as closed just before its commit.
@@ -2204,7 +2205,7 @@ void Scheduler::recover_interrupted() {
         }
         for (const auto& rec : recs)
           svc_.history().complete_invocation(db, rec);
-      });
+      }, History::Sync::durable);
     } catch (...) {
       svc_.finish_artifact_expiry(detached, false);
       throw;

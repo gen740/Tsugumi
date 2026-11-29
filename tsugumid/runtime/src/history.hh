@@ -87,10 +87,17 @@ class History {
   History(const std::filesystem::path& db_path, std::string fault = {});
   ~History();
   using Work = std::function<void(sql::Db&)>;
+  // Commits reach the operating system before `done` (WAL, synchronous
+  // NORMAL): a core that crashes keeps them, a machine that loses power may
+  // lose the last ones. `durable` also waits for the disk, for a commit that
+  // something outside the core acts on (a remote job released after its
+  // result is recorded).
+  enum class Sync { normal, durable };
   // Ordered async write. Blocks while the queue is full (backpressure).
-  void submit(Work work, std::function<void(bool ok)> done = {});
+  void submit(Work work, std::function<void(bool ok)> done = {},
+              Sync sync = Sync::normal);
   // Synchronous write; throws Failed(persistence_failed) on error.
-  void write_sync(const Work& work);
+  void write_sync(const Work& work, Sync sync = Sync::normal);
   auto allocate_invocation_sequence(const InvocationSummaryData& invocation)
       -> uint64_t;
   // Consistent read transaction on a dedicated reader connection.
@@ -311,7 +318,12 @@ class History {
   std::mutex wmu_;
   std::condition_variable wcv_;
   std::condition_variable wspace_;
-  std::deque<std::pair<Work, std::function<void(bool)>>> wq_;
+  struct Queued {
+    Work work;
+    std::function<void(bool)> done;
+    Sync sync;
+  };
+  std::deque<Queued> wq_;
   bool stopping_ = false;
   std::thread writer_;
   std::mutex rmu_;
