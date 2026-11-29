@@ -45,9 +45,9 @@ Write documents, code comments, commit messages and pull requests in English. Th
 
 ### Running the Mac app
 
-Someone is doing other work on the same Mac. Do not take the foreground, and do not show dialogs.
+Someone is doing other work on the same Mac, so the app opens in the background.
 
-- **Launching:** use [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (it opens the app in the background with `open -g`, and capturing works as it is). To launch directly, use `open -g -n --env TSUGUMI_UI_SCRIPT=<absolute path> <Tsugumi.app>`; never run the executable directly.
+- **Launching:** use [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (it opens the app in the background with `open -g`, and capturing works as it is). To launch directly, use `open -g -n --env TSUGUMI_UI_SCRIPT=<absolute path> <Tsugumi.app>`.
 - **Building:** sign with `TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh`. An ad hoc signed build is treated as a different app on every rebuild, and reading the API key shows a password dialog ("Signing development builds" in [RELEASING.md](RELEASING.md)). Where there is no certificate (`security find-identity -v -p codesigning`), build as it is.
 
 ### Where commands live
@@ -58,7 +58,7 @@ Someone is doing other work on the same Mac. Do not take the foreground, and do 
 
 ### Branches
 
-Development happens on `dev`, without pull requests: commit small changes and fixes directly onto `dev` (rebase onto `origin/dev` and push as a fast-forward). `dev`'s work goes back to `main` through a pull request from `dev` to `main`; `main` changes in no other way. CI runs on every push to `dev` and on the pull request to `main`.
+Development happens on `dev`, without pull requests: commit small changes and fixes directly onto `dev` (rebase onto `origin/dev` and push as a fast-forward). `dev`'s work goes back to `main` through a pull request from `dev` to `main`. CI runs on every push to `dev` and on the pull request to `main`.
 
 ### Checks before merging
 
@@ -69,6 +69,5 @@ Use `--no-nix` for only the static tests (seconds). See [tests/README.md](tests/
 
 ### Compatibility
 
-- **Do not worry about compatibility until v1.0.0.** Project documents (`tsugumi.json`, `layout.bin` and so on), settings, the RPC protocol, storage formats and the contents of the VM and support folders may change without migration code or compatibility layers.
-- Do not add code that reads old formats, migrations or deprecated aliases. When something changes, delete the old one.
+- **Until v1.0.0, formats change freely.** Project documents (`tsugumi.json`, `layout.bin` and so on), settings, the RPC protocol, storage formats and the contents of the VM and support folders change without migration code or compatibility layers. When something changes, delete the old one.
 - The version number is in `VERSION`. This policy holds for the versions before v1.0.0 (0.x).
