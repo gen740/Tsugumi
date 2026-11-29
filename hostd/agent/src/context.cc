@@ -80,12 +80,13 @@ auto RequestMessages(const std::vector<Message>& messages,
         block.images.clear();
       } else {
         const auto name = ResultTool(calls[block.id]);
+        const auto limit = std::min(result_limit, name == "project_shell" ? kShellResultBytes : kToolResultBytes);
         if (!block.is_error &&
             (name == "project_shell" || name == "project_file_read" ||
              name == "attached_folder_read"))
-          block.text = FileResultForModel(block.text, result_limit, reference);
+          block.text = FileResultForModel(block.text, limit, reference);
         else if (name != "input_types")
-          block.text = ClipMiddle(block.text, result_limit, reference);
+          block.text = ClipMiddle(block.text, limit, reference);
       }
     }
   }

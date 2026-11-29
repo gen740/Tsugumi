@@ -104,7 +104,7 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   ASSERT_EQ(requests.size(), 4u);
   const auto model_shell =
       JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(model_shell.size(), agent::kToolResultBytes);
+  ASSERT_LE(model_shell.size(), agent::kShellResultBytes);
   EXPECT_EQ(model_shell.find("Omitted bytes"), std::string::npos);
   EXPECT_NE(JsonString(model_shell, "/value/hint").find("tool_result_read"),
             std::string::npos);

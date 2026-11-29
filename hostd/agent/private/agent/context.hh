@@ -7,9 +7,10 @@
 
 namespace tsugumi::agent {
 inline constexpr size_t kToolResultBytes = 20 * 1024;
+inline constexpr size_t kShellResultBytes = 60000;
 inline constexpr size_t kResultPageBytes = kToolResultBytes / 10;
 
-// File pages and shell head/tail budgets share the general send-time cap.
+// Limit the encoded model view while retaining both ends of shell streams.
 auto FileResultForModel(std::string_view raw, size_t limit,
                         std::string_view reference) -> std::string;
 
@@ -18,7 +19,7 @@ auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
     -> std::string;
 auto RequestMessages(const std::vector<Message>& messages,
                      size_t omitted_before,
-                     size_t result_limit = kToolResultBytes)
+                     size_t result_limit = kShellResultBytes)
     -> std::vector<Message>;
 auto Resources(const std::vector<Message>& messages)
     -> std::vector<std::string>;

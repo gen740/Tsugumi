@@ -80,7 +80,7 @@ struct ContextUsage {
   std::string prefix_hash;
   std::string request_hash;
   size_t omitted_before = 0;
-  size_t result_limit = kToolResultBytes;
+  size_t result_limit = kShellResultBytes;
 };
 
 auto EstimateTextTokens(std::string_view text) -> uint64_t;

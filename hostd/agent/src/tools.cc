@@ -2308,7 +2308,12 @@ auto Tools::Handle(const RequestIn& request, bool human,
       };
       auto result = ForModel(role, call, execute());
       A::ToolResultT reply;
-      reply.text = result.text;
+      reply.text = call.name == "project_shell" && !result.is_error
+          ? FileResultForModel(result.text, kShellResultBytes,
+                               "read the saved toolFinished event for call " +
+                                   json::Quote(call.id) + " with agent_events in conversation " +
+                                   json::Quote(id))
+          : std::move(result.text);
       reply.is_error = result.is_error;
       for (const auto& image : result.images) {
         auto item = std::make_unique<A::ImageT>();

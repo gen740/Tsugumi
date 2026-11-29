@@ -1725,6 +1725,21 @@ TEST_F(AgentProjectFixture, ShellCommandsNeedNoDecision) {
   EXPECT_EQ(JsonUInt(text, "/value/exit_code"), 3u);
 }
 
+TEST_F(AgentProjectFixture, ExternalShellBoundsTheReplyAndKeepsBothEnds) {
+  if (::geteuid() == 0) GTEST_SKIP();
+  StartProject(true);
+  const auto result = Tool(Conversation("external-shell-budget"), "project_shell",
+                           R"({"command":"printf 'HEAD%0100000dTAIL' 0"})");
+  ASSERT_TRUE(result.Code().empty()) << result.View();
+  const auto reply = JsonString(result.View(), "/text");
+  ASSERT_LE(reply.size(), agent::kShellResultBytes);
+  const auto output = JsonString(reply, "/value/stdout_bytes");
+  EXPECT_TRUE(output.starts_with("HEAD"));
+  EXPECT_TRUE(output.ends_with("TAIL"));
+  EXPECT_TRUE(JsonBool(reply, "/value/stdout_truncated"));
+  EXPECT_EQ(JsonString(reply, "/value/stdout_size"), "100008");
+}
+
 TEST_F(AgentProjectFixture, ModelShellCommandsAndResultsAppearInToolHistory) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
@@ -1771,7 +1786,7 @@ TEST_F(AgentProjectFixture,
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
   const auto shell = JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(shell.size(), agent::kToolResultBytes);
+  ASSERT_LE(shell.size(), agent::kShellResultBytes);
   ASSERT_EQ(JsonString(shell, "/reply"), "ProjectShellResult") << shell;
   EXPECT_EQ(shell.find("Omitted bytes"), std::string::npos);
   const auto output = JsonString(shell, "/value/stdout_bytes");
