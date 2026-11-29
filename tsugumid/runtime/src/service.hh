@@ -1,6 +1,5 @@
 // Request handling for one project. Owns the lanes, the document store, the
-// history and the run scheduler. Implements every request of tsugumi.fbs that
-// is listed in capabilities(); anything else answers `unsupported`.
+// history and the run scheduler.
 #pragma once
 
 #include <atomic>
@@ -101,8 +100,6 @@ class Service : public RequestSink {
   void dispatch(RequestIn req) override;
   void disconnected(ConnId conn) override;
   // Whether the connection's SessionHello asked for English.
-
-  static std::vector<std::string> capabilities();
 
   // Used by the scheduler.
   Server* server() const { return server_; }

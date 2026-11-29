@@ -18,6 +18,7 @@ from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.ReceiptValue import ReceiptValue
+from Tsugumi.RPC.RequestPayload import RequestPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
 
 
@@ -141,10 +142,10 @@ def test_session_requires_hello_and_matching_project(daemon):
         assert error.value.kind == "invalid_request"
         negotiated = connect().call("SessionHelloRequest")
         capabilities = {text(capability) for capability in negotiated.capabilities}
-        assert {"ViewSend", "ViewCredit", "CardViewRead"} <= capabilities
-        assert "ViewClose" not in capabilities
-        assert not any(cap.startswith("display:") for cap in capabilities)
-        assert not any(cap.startswith("format:") for cap in capabilities)
+        assert capabilities == {
+            name.removesuffix("Request") for name in vars(RequestPayload)
+            if name.endswith("Request") and name != "CoreTraceRequest"
+        }
         with pytest.raises(RpcFailure) as error:
             connect().hello(project=new_id())
         assert error.value.kind == "permission_denied"

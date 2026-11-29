@@ -1205,65 +1205,6 @@ void Service::shutdown() {
   cache_usage_.reset();
 }
 
-std::vector<std::string> Service::capabilities() {
-  std::vector<std::string> caps = {"SessionHello",
-                                   "ProjectActivity",
-                                   "CardId",
-                                   "ProjectHostRequirements",
-                                   "ProjectOpen",
-                                   "ProjectInspect",
-                                   "ProjectSave",
-                                   "ProjectReload",
-                                   "ProjectValidate",
-                                   "ProjectCacheClear",
-                                   "ProjectCacheUsage",
-                                   "RunHistoryDelete",
-                                   "RunCategoryDelete",
-                                   "RunViewPictures",
-                                   "RunViewPictureRead",
-                                   "ViewPicture",
-                                   "OperationGet",
-                                   "ProjectFileList",
-                                   "ProjectFileStat",
-                                   "ProjectFileRead",
-                                   "OutputTypes",
-                                   "InputTypes",
-                                   "EvaluateNix",
-                                   "RunPlan",
-                                   "Run",
-                                   "RunCancel",
-                                   "RunStatus",
-                                   "ProjectShell",
-                                   "RunEnvironments",
-                                   "RunEnvironmentPaths",
-                                   "RunEnvironmentUses",
-                                   "RunHistory",
-                                   "RunInvocations",
-                                   "RunLatestInvocations",
-                                   "RunDefinitionPaths",
-                                   "WorkerProbeMeasure",
-                                   "RunRecord",
-                                   "RunValueRead",
-                                   "ArtifactList",
-                                   "ArtifactRead",
-                                   "LogRange",
-                                   "ViewSend",
-                                   "ViewCredit",
-                                   "ViewSave",
-                                   "CardViewRead",
-                                   "NixPathLockSource",
-                                   "RewriteParamLiteral",
-                                   "VersionInit",
-                                   "VersionMark",
-                                   "VersionCheckout",
-                                   "VersionGraph",
-                                   "VersionCanvas",
-                                   "VersionNote",
-                                   "VersionDiff",
-                                   "VersionComments"};
-  return caps;
-}
-
 void Service::reply(const RequestIn& req, std::string bytes) {
   server_->reply(req.conn, std::move(bytes));
 }
@@ -1292,12 +1233,18 @@ std::pair<std::string, bool> Service::hello(const RequestIn& in) {
     return failure(FailureKind::permission_denied,
                    "this endpoint serves a different project");
   FBB b;
-  auto caps = capabilities();
-  std::vector<flatbuffers::Offset<flatbuffers::String>> cv;
-  for (const auto& c : caps) cv.push_back(b.CreateString(c));
+  std::vector<flatbuffers::Offset<flatbuffers::String>> capabilities;
+  for (const auto request : R::EnumValuesRequestPayload()) {
+    if (request == R::RequestPayload::NONE ||
+        request == R::RequestPayload::CoreTraceRequest)
+      continue;
+    std::string_view name = R::EnumNameRequestPayload(request);
+    name.remove_suffix(std::string_view("Request").size());
+    capabilities.push_back(b.CreateString(name));
+  }
   auto r = R::CreateHelloResult(b, b.CreateString(store_->project_id()),
                                 b.CreateString(opts_.server_instance_id),
-                                b.CreateVector(cv));
+                                b.CreateVector(capabilities));
   auto response = wire::reply(b, in.request_id, R::ReplyPayload::HelloResult,
                               r.Union());
   if (h->client() == Tsugumi::Trace::Client::MacOS ||
