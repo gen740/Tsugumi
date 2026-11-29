@@ -30,6 +30,9 @@ struct HostOptions {
   // does (the process signals itself; unset: it stays).
   std::chrono::milliseconds release_poll{2000};
   std::function<void()> request_exit;
+  // Runs one eligibility check synchronously after the release delay.
+  std::function<void(const std::function<void()>&)> check_release =
+      [](const auto& check) { check(); };
 };
 
 // Owns component lifetime, shared-gate wiring and both authenticated dispatch

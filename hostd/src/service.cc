@@ -475,14 +475,20 @@ struct Service::State {
           stop.stop_requested())
         continue;
       lock.unlock();
-      const bool used = InUse();
+      bool exit = false;
+      options.check_release([&] {
+        const bool used = InUse();
+        {
+          std::lock_guard guard(release_mutex);
+          if (used || !stop_when_unused) return;
+          stop_when_unused = false;
+        }
+        exit = true;
+        log::info("No client uses the host after the app released it; stopping");
+        if (options.request_exit) options.request_exit();
+      });
+      if (exit) return;
       lock.lock();
-      if (used || !stop_when_unused) continue;
-      stop_when_unused = false;
-      lock.unlock();
-      log::info("No client uses the host after the app released it; stopping");
-      if (options.request_exit) options.request_exit();
-      return;
     }
   }
   auto Release(ConnId connection) -> void {

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -96,7 +97,12 @@ class RuntimeDouble final : public host::EnvironmentProcess {
 class VMLifetime : public ::testing::Test {
  protected:
   std::shared_ptr<RuntimeDouble> runtime = std::make_shared<RuntimeDouble>();
-  std::atomic<bool> exited = false;
+  std::promise<void> exit_signal;
+  std::future<void> exited = exit_signal.get_future();
+  std::mutex check_mutex;
+  std::condition_variable check_changed;
+  bool checking = false, allow_check = false;
+  unsigned checks = 0;
   std::unique_ptr<host::Service> service;
   std::unique_ptr<HostSink> sink;
   std::unique_ptr<TransportServer> server, agent_server;
@@ -125,7 +131,16 @@ class VMLifetime : public ::testing::Test {
     config.environment.run_scratch_directory = directory / "scratch";
     config.environment.process = runtime;
     config.release_poll = 20ms;
-    config.request_exit = [this] { exited = true; };
+    config.check_release = [this](const auto& check) {
+      std::unique_lock lock(check_mutex);
+      checking = true;
+      check_changed.notify_all();
+      check_changed.wait(lock, [&] { return allow_check; });
+      check();
+      ++checks;
+      check_changed.notify_all();
+    };
+    config.request_exit = [this] { exit_signal.set_value(); };
     service = std::make_unique<host::Service>(config);
     sink = std::make_unique<HostSink>(*service);
     ServerOptions listen;
@@ -146,6 +161,11 @@ class VMLifetime : public ::testing::Test {
     agent_server->start();
   }
   auto TearDown() -> void override {
+    {
+      std::lock_guard lock(check_mutex);
+      allow_check = true;
+    }
+    check_changed.notify_all();
     if (service) service->Shutdown();
     if (server) server->stop();
     if (agent_server) agent_server->stop();
@@ -233,12 +253,14 @@ class VMLifetime : public ::testing::Test {
   auto Release(client::Connection& connection) -> void {
     Call(connection, H::HostReleaseRequestT{});
   }
-  // Long enough for many release polls.
-  auto Settle() -> void { std::this_thread::sleep_for(300ms); }
+  auto AllowChecks() -> void {
+    std::unique_lock lock(check_mutex);
+    allow_check = true;
+    check_changed.notify_all();
+    ASSERT_TRUE(check_changed.wait_for(lock, 5s, [&] { return checks > 0; }));
+  }
   auto WaitForExit() -> bool {
-    for (int i = 0; i < 250 && !exited; ++i)
-      std::this_thread::sleep_for(20ms);
-    return exited;
+    return exited.wait_for(5s) == std::future_status::ready;
   }
   auto Busy(client::Connection& connection) -> bool {
     const auto bytes = Call(connection, H::HostActivityRequestT{});
@@ -309,8 +331,8 @@ TEST_F(VMLifetime, ReleaseKeepsAnotherClientsRunningWork) {
   Page(*app, "window");
   Release(*app);
   app.reset();
-  Settle();
-  EXPECT_FALSE(exited);
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
   EXPECT_TRUE(runtime->running);
   EXPECT_FALSE(runtime->stopped);
   runtime->busy = false;
@@ -322,8 +344,8 @@ TEST_F(VMLifetime, ReleaseKeepsAProjectAnAgentHolds) {
   Start(*app);
   Release(*app);
   app.reset();
-  Settle();
-  EXPECT_FALSE(exited);
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
   EXPECT_TRUE(runtime->running);
   agent.reset();
   EXPECT_TRUE(WaitForExit());
@@ -334,8 +356,8 @@ TEST_F(VMLifetime, ReleaseKeepsAnotherClientsPage) {
   Page(*app, "window");
   Page(*other, "tab");
   Release(*app);
-  Settle();
-  EXPECT_FALSE(exited);
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
   other.reset();
   EXPECT_TRUE(WaitForExit());
   EXPECT_FALSE(runtime->stopped);  // main's Shutdown stops it afterwards
@@ -345,15 +367,20 @@ TEST_F(VMLifetime, ReleaseOfAnUnusedHostEndsIt) {
   Start(*app);
   Page(*app, "window");
   Release(*app);
+  AllowChecks();
   EXPECT_TRUE(WaitForExit());
 }
 TEST_F(VMLifetime, HostClientArrivingAfterReleaseKeepsIt) {
   auto app = Connect();
   Release(*app);
+  {
+    std::unique_lock lock(check_mutex);
+    ASSERT_TRUE(check_changed.wait_for(lock, 5s, [&] { return checking; }));
+  }
   auto relaunched = Connect();
   app.reset();
-  Settle();
-  EXPECT_FALSE(exited);
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
 }
 TEST(VMLifetimeLane, QueuedAndRunningTasksCountAsWork) {
   Lane lane(1);
