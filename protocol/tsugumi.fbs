@@ -123,8 +123,6 @@ table SandboxCapabilities {
   network:IsolationGuarantee;
   gui:bool;
   host_paths:bool;
-  requires_filesystem:bool;
-  requires_pid:bool;
 }
 
 /// An execution service registered with this project's host.

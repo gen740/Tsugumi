@@ -1798,7 +1798,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
 #endif
     const auto sandbox = R::CreateSandboxCapabilities(
         b, filesystem, isolation, isolation, isolation, network, target.gui,
-        host_paths, remote, remote);
+        host_paths);
     services.push_back(R::CreateExecutionService(
         b, b.CreateString(target.id), b.CreateString(target.native_system),
         b.CreateVectorOfStrings(target.systems),
