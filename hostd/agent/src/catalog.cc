@@ -1,10 +1,12 @@
 #include "agent/catalog.hh"
 
 #include <flatbuffers/idl.h>
-#include <flatbuffers/reflection_generated.h>
+#include <flatbuffers/reflection.h>
+#include <flatbuffers/util.h>
 
 #include <algorithm>
 #include <cctype>
+#include <concepts>
 #include <map>
 #include <optional>
 #include <set>
@@ -290,48 +292,143 @@ auto Normalize(const reflection::Object& object, std::string_view raw)
   return json::Encode(values);
 }
 
-auto Output(const reflection::Object& object, std::string_view raw)
+namespace F = flatbuffers;
+
+template <class Visit>
+auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
+  switch (type) {
+    case reflection::Bool:
+    case reflection::UType:
+    case reflection::UByte:
+      return visit.template operator()<uint8_t>();
+    case reflection::Byte:
+      return visit.template operator()<int8_t>();
+    case reflection::Short:
+      return visit.template operator()<int16_t>();
+    case reflection::UShort:
+      return visit.template operator()<uint16_t>();
+    case reflection::Int:
+      return visit.template operator()<int32_t>();
+    case reflection::UInt:
+      return visit.template operator()<uint32_t>();
+    case reflection::Long:
+      return visit.template operator()<int64_t>();
+    case reflection::ULong:
+      return visit.template operator()<uint64_t>();
+    case reflection::Float:
+      return visit.template operator()<float>();
+    case reflection::Double:
+      return visit.template operator()<double>();
+    default:
+      throw std::logic_error("Expected a FlatBuffers scalar");
+  }
+}
+
+template <class T>
+auto ScalarText(T number, reflection::BaseType type, int enum_index)
     -> std::string {
-  auto values = json::Object(raw);
+  if (type == reflection::Bool) return number ? "true" : "false";
+  if (enum_index >= 0)
+    if (const auto* value = Schema()
+                                .enums()
+                                ->Get(enum_index)
+                                ->values()
+                                ->LookupByKey(static_cast<int64_t>(number)))
+      return json::Quote(value->name()->string_view());
+  const auto text = F::NumToString(number);
+  return type == reflection::Long || type == reflection::ULong
+             ? json::Quote(text)
+             : text;
+}
+
+auto ReadTable(const reflection::Object& object, const F::Table& table)
+    -> std::string;
+
+auto ReadVector(const reflection::Type& type, const F::VectorOfAny& items)
+    -> std::string {
+  if (type.element() == reflection::Byte ||
+      type.element() == reflection::UByte) {
+    const std::string_view bytes(reinterpret_cast<const char*>(items.Data()),
+                                 items.size());
+    return text::valid_utf8(bytes) && !bytes.contains('\0')
+               ? json::Quote(bytes)
+               : json::Encode(json::Members{
+                     {"base64", json::Quote(crypto::base64(bytes))}});
+  }
+  std::vector<std::string> values;
+  for (F::uoffset_t i = 0; i < items.size(); ++i) {
+    if (type.element() == reflection::String)
+      values.push_back(
+          json::Quote(F::GetAnyVectorElemPointer<const F::String>(&items, i)
+                          ->string_view()));
+    else if (type.element() == reflection::Obj)
+      values.push_back(
+          ReadTable(*Schema().objects()->Get(type.index()),
+                    *F::GetAnyVectorElemPointer<const F::Table>(&items, i)));
+    else
+      values.push_back(Scalar(type.element(), [&]<class T> {
+        return ScalarText(F::ReadScalar<T>(items.Data() + i * sizeof(T)),
+                          type.element(), type.index());
+      }));
+  }
+  return json::Encode(values);
+}
+
+auto ReadTable(const reflection::Object& object, const F::Table& table)
+    -> std::string {
+  json::Members values;
   for (const auto* field : *object.fields()) {
-    auto it = values.find(field->name()->str());
-    if (it == values.end() || it->second == "null") continue;
     const auto& type = *field->type();
-    if (type.base_type() == reflection::Obj)
-      it->second = Output(*Schema().objects()->Get(type.index()), it->second);
-    else if (type.base_type() == reflection::Union) {
-      const auto tag = json::Text(values, field->name()->str() + "_type");
-      for (const auto* value : *Schema().enums()->Get(type.index())->values())
-        if (value->name()->str() == tag &&
-            value->union_type()->base_type() == reflection::Obj)
-          it->second =
-              Output(*Schema().objects()->Get(value->union_type()->index()),
-                     it->second);
-    } else if (type.base_type() == reflection::Vector) {
-      auto elements = json::Array(it->second);
-      if (type.element() == reflection::UByte ||
-          type.element() == reflection::Byte) {
-        std::string bytes;
-        for (const auto& element : elements)
-          bytes += static_cast<char>(std::stoi(element));
-        it->second = text::valid_utf8(bytes) && !bytes.contains('\0')
-                         ? json::Quote(bytes)
-                         : json::Encode(json::Members{
-                               {"base64", json::Quote(crypto::base64(bytes))}});
-      } else {
-        for (auto& element : elements) {
-          if (type.element() == reflection::Obj)
-            element = Output(*Schema().objects()->Get(type.index()), element);
-          else if (type.element() == reflection::Long ||
-                   type.element() == reflection::ULong)
-            element = json::Quote(element);
+    const auto key = field->name()->str();
+    const auto present = table.CheckField(field->offset());
+    if (F::IsScalar(type.base_type())) {
+      if (!present && field->deprecated()) continue;
+      values[key] = !present && field->optional()
+                        ? "null"
+                        : Scalar(type.base_type(), [&]<class T> {
+                            T fallback;
+                            if constexpr (std::floating_point<T>)
+                              fallback = static_cast<T>(field->default_real());
+                            else
+                              fallback =
+                                  static_cast<T>(field->default_integer());
+                            return ScalarText(
+                                table.GetField<T>(field->offset(), fallback),
+                                type.base_type(), type.index());
+                          });
+    } else if (present) {
+      switch (type.base_type()) {
+        case reflection::String:
+          values[key] = json::Quote(F::GetFieldS(table, *field)->string_view());
+          break;
+        case reflection::Vector:
+          values[key] = ReadVector(type, *F::GetFieldAnyV(table, *field));
+          break;
+        case reflection::Obj:
+          values[key] = ReadTable(*Schema().objects()->Get(type.index()),
+                                  *F::GetFieldT(table, *field));
+          break;
+        case reflection::Union: {
+          const auto* tag =
+              object.fields()->LookupByKey((key + "_type").c_str());
+          const auto* member =
+              Schema()
+                  .enums()
+                  ->Get(type.index())
+                  ->values()
+                  ->LookupByKey(F::GetFieldI<uint8_t>(table, *tag));
+          if (!member || !member->union_type() ||
+              member->union_type()->index() < 0)
+            throw std::runtime_error("Unknown RPC union value");
+          values[key] =
+              ReadTable(*Schema().objects()->Get(member->union_type()->index()),
+                        *F::GetFieldT(table, *field));
+          break;
         }
-        it->second = json::Encode(elements);
+        default:
+          throw std::logic_error("Unsupported RPC field type");
       }
-    } else if ((type.base_type() == reflection::Long ||
-                type.base_type() == reflection::ULong) &&
-               type.index() < 0)
-      it->second = json::Quote(it->second);
+    }
   }
   return json::Encode(values);
 }
@@ -725,15 +822,29 @@ auto Catalog::HostReply(std::string_view bytes) const -> std::string {
   return Reply(bytes);
 }
 auto Catalog::Reply(std::string_view bytes) const -> std::string {
-  auto parser = Parser();
-  std::string raw;
-  if (auto error = flatbuffers::GenerateText(*parser, bytes.data(), &raw))
-    throw std::runtime_error(error);
-  auto envelope = json::Object(Output(*Schema().root_table(), raw));
-  auto payload = json::Object(json::Get(envelope, "payload"));
-  return json::Encode(
-      json::Members{{"reply", json::Get(payload, "value_type")},
-                    {"value", json::Get(payload, "value", "{}")}});
+  namespace H = Tsugumi::Host;
+  namespace R = Tsugumi::RPC;
+  const auto encode = [&](const auto* reply) {
+    if (!reply || !reply->value())
+      throw std::runtime_error("Missing RPC reply");
+    const auto* tags =
+        Schema().enums()->LookupByKey((Namespace() + "ReplyPayload").c_str());
+    const auto* tag =
+        tags->values()->LookupByKey(static_cast<int64_t>(reply->value_type()));
+    if (!tag) throw std::runtime_error("Unknown RPC reply");
+    return json::Encode(json::Members{
+        {"reply", json::Quote(tag->name()->string_view())},
+        {"value",
+         ReadTable(*Schema().objects()->Get(tag->union_type()->index()),
+                   *static_cast<const F::Table*>(reply->value()))}});
+  };
+  F::Verifier verifier(reinterpret_cast<const uint8_t*>(bytes.data()),
+                       bytes.size());
+  if (host_schema && H::VerifyMessageBuffer(verifier))
+    return encode(H::GetMessage(bytes.data())->payload_as_Reply());
+  if (!host_schema && R::VerifyMessageBuffer(verifier))
+    return encode(R::GetMessage(bytes.data())->payload_as_Reply());
+  throw std::runtime_error("Invalid RPC reply");
 }
 
 }  // namespace tsugumi::agent

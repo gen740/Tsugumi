@@ -101,6 +101,44 @@ TEST(AgentCatalog, BrokenArtifactReadsExposeTheChoiceAndCurrentIntegrity) {
   }
 }
 
+TEST(AgentCatalog, BinaryArgumentsAndRepliesKeepFullWidthIntegersAndBytes) {
+  namespace R = Tsugumi::RPC;
+  const Catalog catalog;
+  const auto frame = catalog.Request(
+      "project_save",
+      R"({"base_rev":"18446744073709551615","op_id":"save","origin":"agent","changes":[{"value_type":"PutSource","value":{"path":"source","bytes":{"base64":"AP8="}}}]})",
+      9);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(R::VerifyMessageBuffer(verifier));
+  const auto* save = R::GetMessage(frame.data())
+                         ->payload_as_Request()
+                         ->value_as_ProjectSaveRequest();
+  ASSERT_EQ(save->base_rev(), UINT64_MAX);
+  const auto* bytes = save->changes()->Get(0)->value_as_PutSource()->bytes();
+  ASSERT_EQ(bytes->size(), 2u);
+  EXPECT_EQ(bytes->Get(0), 0u);
+  EXPECT_EQ(bytes->Get(1), 255u);
+
+  flatbuffers::FlatBufferBuilder builder;
+  const auto file = R::CreateFileContent(
+      builder, builder.CreateString("source"), builder.CreateString("digest"),
+      UINT64_MAX, 0, flatbuffers::nullopt,
+      builder.CreateVector(bytes->data(), bytes->size()));
+  const auto reply =
+      R::CreateReply(builder, R::ReplyPayload::FileContent, file.Union());
+  R::FinishMessageBuffer(
+      builder, R::CreateMessage(builder, 9, R::Payload::Reply, reply.Union()));
+  const auto model = json::Object(
+      catalog.Reply({reinterpret_cast<const char*>(builder.GetBufferPointer()),
+                     builder.GetSize()}));
+  const auto value = json::Object(model.at("value"));
+  EXPECT_EQ(json::Text(value, "size_bytes"), "18446744073709551615");
+  EXPECT_EQ(json::Text(value, "offset"), "0");
+  EXPECT_EQ(value.at("next_offset"), "null");
+  EXPECT_EQ(value.at("bytes"), R"({"base64":"AP8="})");
+}
+
 TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
   const Catalog catalog;
   for (const auto* name : {"version_note", "version_comments"}) {
