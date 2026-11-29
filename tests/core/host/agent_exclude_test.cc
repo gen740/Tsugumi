@@ -154,8 +154,9 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
       "permission_denied");
   Refused([&] {
     policy.CheckSave(
-        ReadSavePlan(
-            plan("PutSource", {{"path", R"("definitions/hidden/new.txt")"}})),
+        ReadSavePlan(plan(
+            "PutSource",
+            {{"path", R"("definitions/hidden/new.txt")"}, {"bytes", "[]"}})),
         base);
   });
   Refused([&] {
@@ -164,7 +165,8 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   });
   EXPECT_NO_THROW(policy.CheckSave(
       ReadSavePlan(
-          plan("PutSource", {{"path", R"("definitions/public/new.txt")"}})),
+          plan("PutSource",
+               {{"path", R"("definitions/public/new.txt")"}, {"bytes", "[]"}})),
       base));
   auto named = j::Object(project);
   named["name"] = "\"New name\"";
@@ -293,7 +295,7 @@ TEST_F(AgentExcludeTest,
   Refused([&] {
     policy.CheckSave(
         ReadSavePlan(j::Object(
-            R"({"changes":[{"value_type":"RemoveSource","value":{"path":"definitions/group/_card.json"}}]})")),
+            R"({"changes":[{"value_type":"RemoveSource","value":{"path":"definitions/group/_card.json","base_hash":"existing"}}]})")),
         base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
@@ -411,6 +413,7 @@ TEST_F(AgentExcludeTest, PatchSourceOnRootDocumentsChecksExcludedRules) {
            {"value",
             j::Encode(j::Members{
                 {"path", j::Quote("tsugumi.json")},
+                {"base_hash", j::Quote(crypto::sha256_hex(project))},
                 {"patches",
                  j::Encode(std::vector<std::string>{j::Encode(j::Members{
                      {"offset", j::Quote("0")},

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <set>
 #include <span>
 
 #include "host/document_spans.hh"
@@ -55,8 +56,17 @@ inline auto StructuredMembers(const Tsugumi::Host::StructuredValueT& node)
 inline auto StructuredText(const Tsugumi::Host::StructuredValueT& node)
     -> std::string {
   switch (node.kind) {
-    case Tsugumi::Host::ValueKind::Object:
-      return json::Encode(StructuredMembers(node));
+    case Tsugumi::Host::ValueKind::Object: {
+      std::set<std::string_view> keys;
+      std::string text = "{";
+      for (const auto& child : node.children) {
+        if (!keys.insert(child->key).second)
+          throw Failure("invalid_request", "duplicate object member");
+        if (text.size() > 1) text += ',';
+        text += json::Quote(child->key) + ':' + StructuredText(*child);
+      }
+      return text + '}';
+    }
     case Tsugumi::Host::ValueKind::Array: {
       std::vector<std::string> values;
       for (const auto& child : node.children)

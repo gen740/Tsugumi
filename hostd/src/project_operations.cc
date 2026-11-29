@@ -213,7 +213,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
   else if (const auto* update = body.AsProjectUpdateNixPathLock())
     prefix = Prefix(update->project_path);
   else if (const auto* parameter = body.AsProjectRewriteParamLiteral()) {
-    const auto at_rev = std::to_string(base.revision);
+    const auto at_rev = json::Quote(std::to_string(base.revision));
     if (!parameter->expected_rev || *parameter->expected_rev != base.revision)
       throw Failure("revision_conflict", "Card settings revision changed");
     if (!parameter->card || parameter->card->segments.empty())

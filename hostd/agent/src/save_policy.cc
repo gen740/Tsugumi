@@ -44,7 +44,7 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
                       const host::SaveRead& read,
                       const comments::ReserveComment& reserve,
                       const host::SourcePatches& patches) -> AgentSave {
-  const auto rev = std::to_string(base.revision);
+  const auto rev = json::Quote(std::to_string(base.revision));
   auto before = base.files;
   auto after = before;
   std::set<std::string> changed;

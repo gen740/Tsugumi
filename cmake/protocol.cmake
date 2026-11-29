@@ -40,6 +40,19 @@ foreach(schema ${TSUGUMI_SCHEMAS})
   if(schema IN_LIST TSUGUMI_DOCUMENT_SCHEMAS OR schema STREQUAL "agent_catalog")
     set(_quiet --no-warnings)
   endif()
+  unset(_recursive)
+  if(schema STREQUAL "host")
+    set(_recursive Host/StructuredValue)
+  elseif(schema STREQUAL "agent")
+    set(_recursive Agent/Event)
+  endif()
+  set(_python_fix)
+  if(_recursive)
+    set(_fix_script "${CMAKE_CURRENT_LIST_DIR}/python-recursive-table.cmake")
+    set(_python_fix COMMAND ${CMAKE_COMMAND}
+      "-Dmodule=${TSUGUMI_GEN_DIR}/python/Tsugumi/${_recursive}.py" -P ${_fix_script})
+    list(APPEND _inputs ${_fix_script})
+  endif()
   add_custom_command(
     OUTPUT ${TSUGUMI_GEN_DIR}/cpp/tsugumi/protocol/${schema}_generated.h
     COMMAND ${TSUGUMI_FLATC} ${_quiet} --cpp --scoped-enums --gen-mutable --gen-object-api --gen-compare
@@ -47,6 +60,7 @@ foreach(schema ${TSUGUMI_SCHEMAS})
             -I ${TSUGUMI_PROTOCOL_DIR} -o ${TSUGUMI_GEN_DIR}/cpp/tsugumi/protocol ${_src}
     COMMAND ${TSUGUMI_FLATC} ${_quiet} --python --gen-object-api --python-typing -I ${TSUGUMI_PROTOCOL_DIR}
             -o ${TSUGUMI_GEN_DIR}/python ${_src}
+    ${_python_fix}
     DEPENDS ${_inputs}
     COMMENT "flatc ${schema}.fbs"
     VERBATIM)

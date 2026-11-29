@@ -1427,7 +1427,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
       revision = json::Get(args, "at_rev", "");
       if (revision.empty() || call.name == "evaluate_nix")
         inspected = host::CaptureSaveBase(InspectProject(project, stop));
-      if (revision.empty()) revision = json::Get(inspected->snapshot, "rev");
+      if (revision.empty()) revision = std::to_string(inspected->revision);
       args["at_rev"] = revision;
     }
     // Resolve nested file ownership and read the file at one revision. If
@@ -1443,13 +1443,13 @@ auto Tools::ExecuteTool(const std::string& conversation,
       boundary->Check(call.name, args, read);
     if (boundary->scoped() && call.name == "evaluate_nix") {
       const auto reading = boundary->Reading(read);
-      const auto rev = json::Get(inspected->snapshot, "rev");
+      const auto rev = std::to_string(inspected->revision);
       if (json::UInt(json::String(rev, rev)) !=
           json::UInt(json::String(revision, revision)))
         throw Failure("revision_conflict",
                       "The project changed; read it again");
-      for (const auto& card :
-           EvaluationCards(inspected->snapshot, json::Get(args, "card", "{}"))) {
+      for (const auto& card : EvaluationCards(inspected->tool_view,
+                                              json::Get(args, "card", "{}"))) {
         CardPath segments;
         for (const auto& segment : json::Array(card))
           segments.push_back(json::String(segment));
