@@ -37,7 +37,6 @@ struct JobJson {
   schema::t::Uint64<"bytes"> bytes;
   schema::t::String<"last_written"> last_written;
   schema::t::String<"core_life_id"> core_life_id;
-  schema::t::String<"core_last_seen"> core_last_seen;
   schema::t::String<"reason"> reason;
 };
 struct ListJson {
@@ -197,7 +196,6 @@ auto list_jobs(const stdfs::path& root, bool all) -> ListJson {
     JobJson row;
     *row.project_scope = scope.view();
     *row.job_id = job.view();
-    *row.core_last_seen = "unknown";
     const bool supervised = supervisor_running(*journal, job);
     const auto disk = usage(journal->job_path(job));
     try {
@@ -224,19 +222,17 @@ auto print_jobs(const stdfs::path& root, const ListJson& output) -> int {
     return 0;
   }
   // Prefixes are enough to name a job to `jobs remove`; --json has full IDs.
-  std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %-10s %s\n", "PROJECT",
-              "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE", "CORE SEEN",
-              "WHY");
+  std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %s\n", "PROJECT",
+              "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE", "WHY");
   for (const auto& row : *output.jobs) {
     const auto core =
         row.core_life_id->empty() ? "-" : row.core_life_id->substr(0, 12);
-    std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %-10s %s\n",
+    std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %s\n",
                 row.project_scope->substr(0, 12).c_str(),
                 row.job_id->substr(0, 12).c_str(), row.state->c_str(),
                 human(*row.bytes).c_str(), row.last_written->c_str(),
-                core.c_str(), row.core_last_seen->c_str(), row.reason->c_str());
+                core.c_str(), row.reason->c_str());
   }
-  std::cout << "The worker does not record when a core was last seen.\n";
   return 0;
 }
 

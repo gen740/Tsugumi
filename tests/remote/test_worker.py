@@ -1740,7 +1740,7 @@ def test_jobs_command_lists_and_removes_only_chosen_jobs(worker):
     assert rows[staged]["state"] == "uploading" and "never submitted" in rows[staged]["reason"]
     assert rows[cancelled]["state"] == "cancelled" and "not released" in rows[cancelled]["reason"]
     assert rows[running]["reason"] == "running (supervisor pid 4242)"
-    assert all(row["project_scope"] == worker.scope and row["core_last_seen"] == "unknown"
+    assert all(row["project_scope"] == worker.scope
                and row["core_life_id"] == worker.core_life_id and row["bytes"] > 0
                and row["last_written"].endswith("Z") for row in rows.values())
     assert listed("--all")[released]["state"] == "released"
@@ -1821,7 +1821,7 @@ def test_guest_sees_state_without_secrets(worker):
     assert "core_life_id" not in row
     listing = json.loads(subprocess.check_output(
         [worker.command[0], "jobs", "list", "--json", "--state-dir", str(worker.state)]))
-    assert [{key: value for key, value in job.items() if key not in ("core_life_id", "core_last_seen")}
+    assert [{key: value for key, value in job.items() if key != "core_life_id"}
             for job in listing["jobs"]] == state["jobs"]
     assert set(state["disk"]) == {"measured", "store_bytes", "jobs_bytes", "free_bytes", "total_bytes"}
     assert state["settings"]["max_jobs"] == 1
