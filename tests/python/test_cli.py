@@ -530,8 +530,9 @@ def test_recent_projects_are_owned_by_the_host_core(vm_server):
     with closing(page_host(port, cookie)) as host:
         assert host.call("HostRecentListRequest").projects == []
         host.call("HostRecentRememberRequest", path=str(project))
-        saved = json.loads((tmp / "host-core" / "recent-projects.json").read_text())
-        assert saved[0]["path"] == str(project.resolve())
+        from Tsugumi.HostState.RecentProjects import RecentProjects
+        saved = RecentProjects.GetRootAs((tmp / "host-core" / "recent-projects.bin").read_bytes())
+        assert string(saved.Projects(0).Path()) == str(project.resolve())
         host.call("HostRecentRememberRequest", path=str(other))
         host.call("HostRecentRememberRequest", path=str(project))
         recents = [string(p.path) for p in host.call("HostRecentListRequest").projects]

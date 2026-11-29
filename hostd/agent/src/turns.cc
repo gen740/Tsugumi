@@ -11,7 +11,9 @@
 #include "host/failure.hh"
 #include "host/settings.hh"
 #include "host/skills.hh"
+#include "host/state_file.hh"
 #include "host/wire_helpers.hh"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
@@ -211,10 +213,12 @@ auto Turns::SkillCatalog(const Conversation& c)
     auto catalog = state.db.prepare(
         "SELECT folders FROM skill_catalogs WHERE conversation=? AND path=?");
     catalog.bind(1, c.id).bind(2, path);
-    std::vector<std::string> folders;
-    if (catalog.step())
-      for (const auto& item : json::Array(catalog.text(0)))
-        folders.push_back(json::String(item));
+    auto folders =
+        catalog.step()
+            ? host::state_file::Unpack<Tsugumi::HostState::SkillFolders>(
+                  catalog.blob(0))
+                  .folders
+            : std::vector<std::string>{};
     const bool trusted = host::ProjectTrusted(state.db, path);
     return Sources{std::move(path), std::move(folders), trusted};
   });

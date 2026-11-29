@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "from_commit": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "commit"
+  ],
+  "additionalProperties": false
+}

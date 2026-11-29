@@ -7,9 +7,12 @@
 #include <sstream>
 
 #include "agent/wire.hh"
+#include "host/demo_index.hh"
+#include "host/state_file.hh"
+#include "tsugumi/protocol/guide_script_generated.h"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json_object.hh"
 
 extern const unsigned char tsugumi_guide_script_ja[];
 extern const unsigned long tsugumi_guide_script_ja_size;
@@ -19,7 +22,8 @@ extern const unsigned long tsugumi_guide_script_en_size;
 namespace tsugumi::host {
 namespace {
 namespace H = Tsugumi::Host;
-namespace json = ::tsugumi::json;
+namespace S = Tsugumi::HostState;
+namespace G = Tsugumi::GuideScript;
 auto Text(const flatbuffers::String* s) -> std::string {
   return s ? s->str() : "";
 }
@@ -41,18 +45,17 @@ struct Step {
 struct Script {
   std::map<std::string, Step> steps;
   std::vector<std::pair<std::string, std::vector<std::string>>> tours;
-  explicit Script(std::string raw) {
-    const auto root = json::Object(raw);
-    const auto all = json::Object(json::Get(root, "tours"));
-    std::vector<std::string> order;
-    for (const auto& [demo, tour] : all) order.push_back(demo);
-    std::sort(order.begin(), order.end(), [&](const auto& a, const auto& b) {
-      return raw.find(json::Quote(a) + ":") < raw.find(json::Quote(b) + ":");
-    });
-    auto add = [&](const std::string& id, const std::string& value,
+  // The binary flatc compiled from guide-script{,.en}.json at build time.
+  Script(const unsigned char* data, unsigned long size) {
+    const std::string bytes(reinterpret_cast<const char*>(data), size);
+    flatbuffers::Verifier verifier(
+        reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    if (!G::VerifyScriptBuffer(verifier))
+      throw std::logic_error("the embedded guide script does not verify");
+    const auto script =
+        std::unique_ptr<G::ScriptT>(G::GetScript(bytes.data())->UnPack());
+    auto add = [&](const std::string& id, const G::StepT& r,
                    const std::string& demo, bool home) {
-      const auto r = json::Object(value);
-      const auto show = json::Object(json::Get(r, "show", "{}"));
       auto resolve = [&](std::string target) {
         return target.empty() || demo.empty() ||
                        target.find('/') != std::string::npos
@@ -62,40 +65,38 @@ struct Script {
       Step s;
       s.home = home;
       s.show.step = id;
-      s.show.say = json::Text(show, "say");
-      s.show.text = json::Text(r, "text", s.show.say);
-      s.show.highlight = json::Text(show, "highlight");
-      s.show.open = json::Text(show, "open");
-      s.show.end_tour = json::Bool(json::Get(show, "endTour"));
-      for (const auto& c : json::Array(json::Get(show, "choices", "[]")))
-        s.show.choices.push_back(json::String(c));
-      for (const auto& a : json::Array(json::Get(show, "actions", "[]"))) {
-        const auto v = json::Object(a);
-        auto action = std::make_unique<H::GuideActionT>();
-        action->kind = json::Text(v, "kind");
-        action->label = json::Text(v, "label", action->kind);
-        action->demo = json::Text(v, "demo");
-        action->card = json::Text(v, "card");
-        s.show.actions.push_back(std::move(action));
+      if (r.show) {
+        s.show.say = r.show->say;
+        s.show.highlight = r.show->highlight;
+        s.show.open = r.show->open;
+        s.show.end_tour = r.show->end_tour;
+        s.show.choices = r.show->choices;
+        for (const auto& a : r.show->actions) {
+          auto action = std::make_unique<H::GuideActionT>();
+          action->kind = a->kind;
+          action->label = a->label.empty() ? a->kind : a->label;
+          action->demo = a->demo;
+          action->card = a->card;
+          s.show.actions.push_back(std::move(action));
+        }
       }
-      for (const auto& [choice, target] :
-           json::Object(json::Get(r, "next", "{}")))
-        s.next[choice] = resolve(json::String(target));
-      s.finished = resolve(json::Text(r, "finished"));
+      s.show.text = r.text.empty() ? s.show.say : r.text;
+      for (const auto& next : r.next)
+        s.next[next->choice] = resolve(next->step);
+      s.finished = resolve(r.finished);
       steps.emplace(id, std::move(s));
     };
-    for (const auto& demo : order) {
-      const auto t = json::Object(all.at(demo));
+    for (const auto& tour : script->tours) {
       std::vector<std::string> keywords;
-      for (const auto& k : json::Array(json::Get(t, "keywords")))
-        keywords.push_back(Lower(json::String(k)));
-      tours.emplace_back(demo, std::move(keywords));
-      for (const auto& group : {"home", "steps"})
-        for (const auto& [id, step] : json::Object(json::Get(t, group)))
-          add(demo + "/" + id, step, demo, std::string(group) == "home");
+      for (const auto& k : tour->keywords) keywords.push_back(Lower(k));
+      tours.emplace_back(tour->id, std::move(keywords));
+      for (const auto& step : tour->home)
+        add(tour->id + "/" + step->id, *step, tour->id, true);
+      for (const auto& step : tour->steps)
+        add(tour->id + "/" + step->id, *step, tour->id, false);
     }
-    add("noConnection", json::Get(root, "noConnection"), "", false);
-    add("otherProject", json::Get(root, "otherProject"), "", false);
+    add("noConnection", *script->no_connection, "", false);
+    add("otherProject", *script->other_project, "", false);
   }
   auto Start(const std::string& demo) const -> std::string {
     return steps.contains(demo + "/start") ? demo + "/start" : "otherProject";
@@ -120,33 +121,23 @@ struct Progress {
 
 struct Guide::State {
   std::filesystem::path directory, demos;
-  Script ja{std::string(reinterpret_cast<const char*>(tsugumi_guide_script_ja),
-                        tsugumi_guide_script_ja_size)};
-  Script en{std::string(reinterpret_cast<const char*>(tsugumi_guide_script_en),
-                        tsugumi_guide_script_en_size)};
+  Script ja{tsugumi_guide_script_ja, tsugumi_guide_script_ja_size};
+  Script en{tsugumi_guide_script_en, tsugumi_guide_script_en_size};
   std::map<std::string, Progress> sessions;
   auto File(const std::string& session) const -> std::filesystem::path {
-    return directory / "guides" / (crypto::sha256_hex(session) + ".json");
+    return directory / "guides" / (crypto::sha256_hex(session) + ".bin");
   }
   auto Get(const std::string& session) -> Progress& {
     if (session.empty())
       throw std::runtime_error("A guide session is required");
     auto [it, added] = sessions.try_emplace(session);
-    if (added)
-      if (auto raw = fs::read_file(File(session))) {
-        const auto v = json::Object(*raw);
-        it->second.setup = json::Bool(json::Get(v, "setup"));
-        it->second.offered = json::Bool(json::Get(v, "offered"));
-        if (json::Get(v, "tour") != "null") {
-          const auto t = json::Object(json::Get(v, "tour"));
-          auto tour = std::make_unique<H::GuideTourT>();
-          tour->demo = json::Text(t, "demo");
-          tour->title = json::Text(t, "title");
-          tour->path = json::Text(t, "path");
-          tour->started = json::Bool(json::Get(t, "started"));
-          it->second.tour = std::move(tour);
-        }
-      }
+    if (added) {
+      const auto bytes = fs::read_file(File(session));
+      auto stored = state_file::Unpack<S::GuideProgress>(bytes);
+      it->second.setup = stored.setup;
+      it->second.offered = stored.offered;
+      it->second.tour = std::move(stored.tour);
+    }
     return it->second;
   }
   auto Save(const std::string& session, const Progress& p) -> void {
@@ -154,16 +145,11 @@ struct Guide::State {
     fs::write_atomic(File(session), Persistent(p), 0600);
   }
   static auto Persistent(const Progress& p) -> std::string {
-    const auto tour =
-        p.tour ? json::Encode(json::Members{
-                     {"demo", json::Quote(p.tour->demo)},
-                     {"title", json::Quote(p.tour->title)},
-                     {"path", json::Quote(p.tour->path)},
-                     {"started", p.tour->started ? "true" : "false"}})
-               : "null";
-    return json::Encode(json::Members{{"setup", p.setup ? "true" : "false"},
-                                      {"offered", p.offered ? "true" : "false"},
-                                      {"tour", tour}});
+    S::GuideProgressT stored;
+    stored.setup = p.setup;
+    stored.offered = p.offered;
+    if (p.tour) stored.tour = std::make_unique<H::GuideTourT>(*p.tour);
+    return state_file::Pack<S::GuideProgress>(stored);
   }
   auto Show(const std::string& session, const Progress& p,
             const Script& script) const -> H::GuideStateT {
@@ -259,17 +245,13 @@ struct Guide::State {
         std::string demo;
         const auto index =
             demos / (language == "en" ? "en" : "ja") / "index.json";
-        if (auto raw = fs::read_file(index))
-          for (const auto& entry :
-               json::Array(json::Get(json::Object(*raw), "demos"))) {
-            const auto v = json::Object(entry);
-            const auto id = json::Text(v, "id");
-            if (json::Text(v, "title") == e.title &&
-                script.Start(id) != "otherProject") {
-              demo = id;
+        if (const auto catalog = demo_index::Read(index))
+          for (const auto& entry : catalog->demos)
+            if (entry->title == e.title &&
+                script.Start(entry->id) != "otherProject") {
+              demo = entry->id;
               break;
             }
-          }
         if (demo.empty())
           play("otherProject");
         else {

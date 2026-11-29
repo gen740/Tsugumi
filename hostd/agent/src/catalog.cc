@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <optional>
 #include <set>
 
 #include "agent/runtime.hh"
+#include "agent/shared_catalog.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
 #include "tsugumi/protocol/host_generated.h"
@@ -29,6 +31,7 @@ extern const unsigned long tsugumi_agent_settings_size;
 
 namespace tsugumi::agent {
 namespace {
+namespace C = Tsugumi::AgentCatalog;
 
 thread_local bool host_schema = false;
 struct SchemaScope {
@@ -348,10 +351,28 @@ auto Parser() -> std::unique_ptr<flatbuffers::Parser> {
 
 }  // namespace
 
-auto Catalog::shared() const -> json::Members {
-  return json::Object(
-      std::string_view(reinterpret_cast<const char*>(tsugumi_agent_settings),
-                       tsugumi_agent_settings_size));
+auto SharedCatalog() -> const C::Catalog& {
+  // Copied once: the embedded bytes carry no alignment.
+  static const std::string bytes = [] {
+    std::string out(reinterpret_cast<const char*>(tsugumi_agent_settings),
+                    tsugumi_agent_settings_size);
+    flatbuffers::Verifier verifier(
+        reinterpret_cast<const uint8_t*>(out.data()), out.size());
+    if (!C::VerifyCatalogBuffer(verifier))
+      throw std::logic_error("the embedded Agent catalog does not verify");
+    return out;
+  }();
+  return *C::GetCatalog(bytes.data());
+}
+
+auto SharedToolSchema(std::string_view name) -> std::string {
+  const auto& schemas = SharedToolSchemas();
+  const auto found = schemas.find(name);
+  if (found == schemas.end())
+    throw std::runtime_error(
+        "missing tool schema: hostd/agent/Shared/tool-schemas/" +
+        std::string(name) + ".json");
+  return std::string(found->second);
 }
 
 Catalog::Catalog() {
@@ -363,16 +384,16 @@ Catalog::Catalog() {
        false,
        false,
        false});
-  const auto settings = json::Object(
-      std::string_view(reinterpret_cast<const char*>(tsugumi_agent_settings),
-                       tsugumi_agent_settings_size));
+  const auto& settings = SharedCatalog();
   std::set<std::string> seen;
-  for (const auto* list : {"requests", "hostRequests"}) {
-    SchemaScope scope(std::string_view(list) == "hostRequests");
+  for (const auto host : {false, true}) {
+    SchemaScope scope(host);
     const auto* requests =
         Schema().enums()->LookupByKey((Namespace() + "RequestPayload").c_str());
-    for (const auto& entry : json::Array(json::Get(settings, list, "[]"))) {
-      const auto name = json::String(entry);
+    const auto* list = host ? settings.hostRequests() : settings.requests();
+    if (!list) continue;
+    for (const auto* entry : *list) {
+      const auto name = entry->str();
       const auto found = std::find_if(
           requests->values()->begin(), requests->values()->end(),
           [&](const auto* value) { return value->name()->str() == name; });
@@ -388,16 +409,16 @@ Catalog::Catalog() {
                        false};
       tool.host = host_schema;
       // Client-only RPC fields are not model arguments.
-      const auto hidden =
-          json::Object(json::Get(settings, "notForModels", "{}"));
-      if (hidden.contains(name)) {
-        auto schema = json::Object(tool.spec.input_schema);
-        auto properties = json::Object(json::Get(schema, "properties"));
-        for (const auto& field : json::Array(hidden.at(name)))
-          properties.erase(json::String(field));
-        schema["properties"] = json::Encode(properties);
-        tool.spec.input_schema = json::Encode(schema);
-      }
+      if (settings.notForModels())
+        for (const auto* hidden : *settings.notForModels()) {
+          if (hidden->request()->str() != name || !hidden->fields()) continue;
+          auto schema = json::Object(tool.spec.input_schema);
+          auto properties = json::Object(json::Get(schema, "properties"));
+          for (const auto* field : *hidden->fields())
+            properties.erase(field->str());
+          schema["properties"] = json::Encode(properties);
+          tool.spec.input_schema = json::Encode(schema);
+        }
       if (tool.spec.name == "card_id")
         tool.spec.description =
             "Reserve a permanent Card id from name; returns id. project_path "
@@ -427,33 +448,33 @@ Catalog::Catalog() {
             " Agent pages default to 8; continue with the "
             "returned cursor or next_offset.";
       if (tool.spec.name == "project_save")
-        tool.spec.description += " " + json::Text(settings, "saveNote");
+        tool.spec.description +=
+            " " + (settings.saveNote() ? settings.saveNote()->str() : "");
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
-        const auto wait = json::Object(json::Get(settings, "runWait"));
         auto schema = json::Object(tool.spec.input_schema);
         auto properties = json::Object(json::Get(schema, "properties"));
-        properties["wait_seconds"] = json::Get(wait, "schema");
+        properties["wait_seconds"] = SharedToolSchema("wait_seconds");
         schema["properties"] = json::Encode(properties);
         tool.spec.input_schema = json::Encode(schema);
-        tool.spec.description += " " + json::Text(wait, "description");
+        tool.spec.description +=
+            " " + settings.runWait()->description()->str();
       }
       tool.mutating = OwnOperationId(object);
       tool.has_origin = object.fields()->LookupByKey("origin") != nullptr;
       tools_.push_back(std::move(tool));
     }
   }
-  for (const auto& raw : json::Array(json::Get(settings, "hostTools", "[]"))) {
-    const auto tool = json::Object(raw);
-    const auto name = json::Text(tool, "name");
-    if (Find(name)) throw std::runtime_error("duplicate host tool: " + name);
-    tools_.push_back(
-        {{name, json::Text(tool, "description"),
-          CompactSchema(json::Get(tool, "inputSchema"))},
-         name,
-         false,
-         json::Bool(json::Get(tool, "mutating", "false")),
-         false});
-  }
+  if (settings.hostTools())
+    for (const auto* tool : *settings.hostTools()) {
+      const auto name = tool->name()->str();
+      if (Find(name)) throw std::runtime_error("duplicate host tool: " + name);
+      tools_.push_back({{name, tool->description()->str(),
+                         CompactSchema(SharedToolSchema(name))},
+                        name,
+                        false,
+                        tool->mutating(),
+                        false});
+    }
   for (auto& tool : tools_)
     tool.spec.input_schema = CompactSchema(tool.spec.input_schema);
   const std::vector<std::string> editing{
@@ -487,56 +508,65 @@ auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
        "reference/project-files.md); path is relative to demos/.",
        R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
   {
-    const auto definition = json::Object(
-        json::Get(json::Object(json::Get(shared(), "guide")), "showTool"));
-    specs.push_back({json::Text(definition, "name"),
-                     json::Text(definition, "description"),
-                     json::Get(definition, "inputSchema")});
+    const auto* definition = SharedCatalog().guide()->showTool();
+    specs.push_back({definition->name()->str(),
+                     definition->description()->str(),
+                     SharedToolSchema(definition->name()->str())});
   }
   {
-    const auto definition =
-        json::Object(json::Get(shared(), "delegateTool", "{}"));
-    specs.push_back({"delegate", json::Text(definition, "description"),
-                     json::Get(definition, "inputSchema", "{}")});
+    const auto* definition = SharedCatalog().delegateTool();
+    specs.push_back({"delegate", definition->description()->str(),
+                     SharedToolSchema(definition->name()->str())});
   }
   for (auto& spec : specs) spec.input_schema = CompactSchema(spec.input_schema);
   return specs;
 }
 
 namespace {
-auto ContainsName(const std::string& raw, std::string_view name) -> bool {
-  for (const auto& value : json::Array(raw))
-    if (json::String(value) == name) return true;
+auto ContainsName(
+    const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>* names,
+    std::string_view name) -> bool {
+  if (names)
+    for (const auto* value : *names)
+      if (value->string_view() == name) return true;
   return false;
+}
+// The families by name, as the model sees them: sorted, with their actions
+// sorted.
+auto Families() -> std::map<std::string, std::map<std::string, std::string>> {
+  std::map<std::string, std::map<std::string, std::string>> out;
+  if (const auto* families = SharedCatalog().modelTools()->families())
+    for (const auto* family : *families) {
+      auto& actions = out[family->name()->str()];
+      if (family->actions())
+        for (const auto* action : *family->actions())
+          actions[action->name()->str()] = action->tool()->str();
+    }
+  return out;
 }
 }  // namespace
 
 auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
   if (role == ModelRole::Guide) {
-    const auto guide = json::Object(json::Get(shared(), "guide"));
     return name == "guide_show" || name == "demo_list" || name == "demo_read" ||
            name == "tool_result_read" ||
-           ContainsName(json::Get(guide, "tools"), name);
+           ContainsName(SharedCatalog().guide()->tools(), name);
   }
   if (name == "guide_show") return false;
   if (role == ModelRole::ScopedHelper)
-    return ContainsName(
-        json::Get(json::Object(json::Get(shared(), "modelTools")), "scoped"),
-        name);
+    return ContainsName(SharedCatalog().modelTools()->scoped(), name);
   return true;
 }
 
 auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
     -> std::vector<ToolSpec> {
-  const auto settings = json::Object(json::Get(shared(), "modelTools"));
-  const auto families = json::Object(json::Get(settings, "families"));
+  const auto families = Families();
   const auto found = families.find(std::string(family));
   if (found == families.end())
     throw host::Failure("invalid_request", "Unknown tool family");
   const auto all = AllSpecs();
   std::vector<ToolSpec> result;
-  for (const auto& [action, raw] : json::Object(found->second)) {
-    const auto name = json::String(raw);
+  for (const auto& [action, name] : found->second) {
     if (!Allows(name, role)) continue;
     const auto spec =
         std::find_if(all.begin(), all.end(),
@@ -550,10 +580,13 @@ auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
 
 auto Catalog::FamilyTool(std::string_view family, std::string_view action,
                          ModelRole role) const -> std::string {
-  const auto settings = json::Object(json::Get(shared(), "modelTools"));
-  const auto families = json::Object(json::Get(settings, "families"));
-  const auto actions = json::Object(json::Get(families, family, "{}"));
-  const auto name = json::Text(actions, action);
+  const auto families = Families();
+  std::string name;
+  if (const auto actions = families.find(std::string(family));
+      actions != families.end())
+    if (const auto tool = actions->second.find(std::string(action));
+        tool != actions->second.end())
+      name = tool->second;
   if (name.empty() || !Allows(name, role))
     throw host::Failure("permission_denied",
                         "Tool action unavailable for this role");
@@ -572,11 +605,10 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
 
 auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     -> std::vector<ToolSpec> {
-  const auto settings = json::Object(json::Get(shared(), "modelTools"));
   const auto all = AllSpecs();
   std::vector<ToolSpec> result;
-  for (const auto& raw : json::Array(json::Get(settings, "core"))) {
-    const auto name = json::String(raw);
+  for (const auto* entry : *SharedCatalog().modelTools()->core()) {
+    const auto name = entry->str();
     if (!Allows(name, role) || (name == "delegate" && !can_delegate)) continue;
     const auto found =
         std::find_if(all.begin(), all.end(),
@@ -586,8 +618,7 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     result.push_back(*found);
   }
   std::vector<std::string> families;
-  for (const auto& [family, actions] :
-       json::Object(json::Get(settings, "families"))) {
+  for (const auto& [family, actions] : Families()) {
     (void)actions;
     if (!FamilySpecs(family, role).empty())
       families.push_back(json::Quote(family));

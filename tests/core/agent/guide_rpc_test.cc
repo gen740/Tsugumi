@@ -1,4 +1,6 @@
 // Guide policy is exercised through the public Host socket without a provider.
+#include <flatbuffers/idl.h>
+
 #include <algorithm>
 #include <hosq/hosq.hh>
 #include <hosq/json/dom.hh>
@@ -7,6 +9,7 @@
 #include <set>
 
 #include "fixture.hh"
+#include "tsugumi/protocol/guide_script_generated.h"
 
 namespace tsugumi::test {
 namespace {
@@ -14,20 +17,11 @@ using Dom = hosq::json::GenericDom<>;
 using Json = hosq::Elem<hosq::decode::json_dom<> | hosq::store::assign,
                         hosq::encode::json_dom>;
 namespace v = hosq::types::value;
+namespace G = Tsugumi::GuideScript;
 auto Parse(std::string_view raw) -> Dom {
   Dom d;
   if (auto e = d.assign(raw)) throw std::runtime_error(std::string(e.detail));
   return d;
-}
-auto Members(const Dom& d, std::string_view path = "")
-    -> std::map<std::string, Dom> {
-  v::Mapping<v::String, Json> value;
-  if (!d[path].exists()) return {};
-  if (auto e = d[path].decode_into(value))
-    throw std::runtime_error(std::string(e.detail));
-  std::map<std::string, Dom> out;
-  for (const auto& [k, x] : value.value()) out.emplace(k, x);
-  return out;
 }
 auto Array(const Dom& d, std::string_view path) -> std::vector<Dom> {
   v::Array<Json> value;
@@ -70,8 +64,8 @@ auto Event(std::string kind, std::string text = "") -> H::GuideInputT {
   e.text = std::move(text);
   return e;
 }
-const std::filesystem::path guide =
-    std::filesystem::path(TSUGUMI_GUIDE_TEST_ROOT) / "hostd/agent/Shared";
+const std::filesystem::path root = TSUGUMI_GUIDE_TEST_ROOT;
+const std::filesystem::path guide = root / "hostd/agent/Shared";
 const std::filesystem::path demos = TSUGUMI_DEMOS_DIR;
 auto ReadResource(const std::filesystem::path& path) -> std::string {
   if (!std::filesystem::is_regular_file(path))
@@ -79,21 +73,36 @@ auto ReadResource(const std::filesystem::path& path) -> std::string {
   return Read(path);
 }
 
+// The script as hostd embeds it: its text parsed against guide_script.fbs.
+auto ReadScript(std::string_view language) -> G::ScriptT {
+  flatbuffers::Parser parser;
+  const auto schema = ReadResource(root / "protocol/guide_script.fbs");
+  if (!parser.Parse(schema.c_str()))
+    throw std::runtime_error("guide script schema: " + parser.error_);
+  const auto text =
+      ReadResource(guide / (language == "en" ? "guide-script.en.json"
+                                             : "guide-script.json"));
+  if (!parser.ParseJson(text.c_str()))
+    throw std::runtime_error("guide script: " + parser.error_);
+  G::ScriptT script;
+  G::GetScript(parser.builder_.GetBufferPointer())->UnPackTo(&script);
+  return script;
+}
+
 TEST(GuideScript, BothLanguagesHaveCompleteTransitionsAndRealDemoTargets) {
-  for (const auto& language : {"ja", "en"}) {
-    const auto script = Parse(ReadResource(
-        guide / (std::string(language) == "en" ? "guide-script.en.json"
-                                               : "guide-script.json")));
-    const auto tours = Members(script, "/tours");
-    std::map<std::string, Dom> steps;
-    for (const auto& [demo, tour] : tours) {
-      for (const auto& group : {"home", "steps"})
-        for (const auto& [id, step] : Members(tour, "/" + std::string(group)))
-          steps[demo + "/" + id] = step;
+  for (const std::string language : {"ja", "en"}) {
+    const auto script = ReadScript(language);
+    std::set<std::string> tours;
+    std::map<std::string, const G::StepT*> steps;
+    for (const auto& tour : script.tours) {
+      EXPECT_TRUE(tours.insert(tour->id).second);
+      for (const auto* group : {&tour->home, &tour->steps})
+        for (const auto& step : *group)
+          EXPECT_TRUE(
+              steps.emplace(tour->id + "/" + step->id, step.get()).second);
     }
     const auto index = Parse(ReadResource(demos / language / "index.json"));
-    for (const auto& [demo, tour] : tours) {
-      (void)tour;
+    for (const auto& demo : tours) {
       std::string folder;
       for (const auto& entry : Array(index, "/demos"))
         if (String(entry, "/id") == demo) folder = String(entry, "/path");
@@ -105,54 +114,53 @@ TEST(GuideScript, BothLanguagesHaveCompleteTransitionsAndRealDemoTargets) {
         cards.insert(String(card, "/id"));
       for (const auto& [id, step] : steps) {
         if (!id.starts_with(demo + "/")) continue;
-        SCOPED_TRACE(std::string(language) + ":" + id);
-        std::set<std::string> choices, next;
-        for (const auto& c : Array(step, "/show/choices"))
-          choices.insert(String(c));
+        SCOPED_TRACE(language + ":" + id);
+        const G::ShowT empty;
+        const auto& show = step->show ? *step->show : empty;
+        std::set<std::string> choices(show.choices.begin(), show.choices.end()),
+            next;
         auto resolve = [&](const std::string& target) {
           return target.find('/') == std::string::npos ? demo + "/" + target
                                                        : target;
         };
-        for (const auto& [choice, target] : Members(step, "/next")) {
-          next.insert(choice);
-          EXPECT_TRUE(steps.contains(resolve(String(target))));
+        for (const auto& n : step->next) {
+          next.insert(n->choice);
+          EXPECT_TRUE(steps.contains(resolve(n->step)));
         }
         EXPECT_EQ(choices, next);
-        if (step["/finished"].exists()) {
-          EXPECT_TRUE(steps.contains(resolve(String(step, "/finished"))));
+        if (!step->finished.empty()) {
+          EXPECT_TRUE(steps.contains(resolve(step->finished)));
           EXPECT_TRUE(steps.contains(demo + "/failed"));
-          const auto actions = Array(step, "/show/actions");
-          EXPECT_TRUE(std::ranges::any_of(actions, [](const auto& action) {
-            return String(action, "/kind") == "run";
+          EXPECT_TRUE(std::ranges::any_of(show.actions, [](const auto& action) {
+            return action->kind == "run";
           }));
         }
-        for (const auto& action : Array(step, "/show/actions")) {
-          if (action["/demo"].exists())
-            EXPECT_TRUE(tours.contains(String(action, "/demo")));
-        }
-        const auto h = String(step, "/show/highlight");
+        for (const auto& action : show.actions)
+          if (!action->demo.empty()) EXPECT_TRUE(tours.contains(action->demo));
+        const auto& h = show.highlight;
         if (h.starts_with("card:"))
           EXPECT_TRUE(cards.contains(h.substr(5, h.find('/', 5) - 5)));
         if (h.starts_with("demo:")) EXPECT_EQ(h, "demo:" + demo);
         if (h.starts_with("param:")) {
-          const auto opened = String(step, "/show/open");
-          ASSERT_TRUE(opened.starts_with("card:"));
+          ASSERT_TRUE(show.open.starts_with("card:"));
           const auto params = ReadResource(dir / "definitions" /
-                                           opened.substr(5) / "params.nix");
+                                           show.open.substr(5) / "params.nix");
           const std::regex assignment("(^|[;{])\\s*" + h.substr(6) + "\\s*=");
           EXPECT_TRUE(std::regex_search(params, assignment));
         }
       }
-      EXPECT_TRUE(
-          JsonBool(steps.at(demo + "/farewell").source(), "/show/endTour"));
+      ASSERT_TRUE(steps.contains(demo + "/farewell"));
+      ASSERT_TRUE(steps.at(demo + "/farewell")->show);
+      EXPECT_TRUE(steps.at(demo + "/farewell")->show->end_tour);
     }
-    const auto actions = Array(script, "/noConnection/show/actions");
+    ASSERT_TRUE(script.no_connection->show);
+    const auto& actions = script.no_connection->show->actions;
     for (const std::string_view kind : {"open_settings", "open_demo"})
-      EXPECT_TRUE(std::ranges::any_of(actions, [&](const auto& action) {
-        return String(action, "/kind") == kind;
-      }));
-    for (const auto& action : Array(script, "/otherProject/show/actions"))
-      EXPECT_TRUE(tours.contains(String(action, "/demo")));
+      EXPECT_TRUE(std::ranges::any_of(
+          actions, [&](const auto& action) { return action->kind == kind; }));
+    if (script.other_project->show)
+      for (const auto& action : script.other_project->show->actions)
+        EXPECT_TRUE(tours.contains(action->demo));
   }
 }
 
@@ -211,12 +219,18 @@ TEST_F(GuideFixture,
        TourRunsWithoutConfirmationsThroughFailureRetryChangeAndFarewell) {
   const std::string lang = "ja";
   const std::string demo = "report";
-  const auto script = Parse(ReadResource(guide / "guide-script.json"));
-  const auto next = Members(script, "/tours/report/steps/result/next");
+  const auto script = ReadScript(lang);
+  const auto tour = std::ranges::find_if(
+      script.tours, [&](const auto& t) { return t->id == demo; });
+  ASSERT_NE(tour, script.tours.end());
+  const auto result = std::ranges::find_if(
+      (*tour)->steps, [](const auto& s) { return s->id == "result"; });
+  ASSERT_NE(result, (*tour)->steps.end());
+  const auto& next = (*result)->next;
   const auto choose_destination = [&](const H::GuideStateT& state,
                                       std::string_view destination) {
-    for (const auto& [label, target] : next)
-      if (String(target) == destination) return Choose(state, label, lang);
+    for (const auto& n : next)
+      if (n->step == destination) return Choose(state, n->choice, lang);
     throw std::runtime_error("Missing tour transition");
   };
   auto s = Start(demo, lang);

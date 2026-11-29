@@ -9,10 +9,10 @@ if(APPLE)
   file(WRITE "${TSUGUMI_GEN_DIR}/python/tsugumi.py"
     "from os.path import dirname, join\n__path__ = [join(dirname(__file__), 'tsugumi')]\n")
 endif()
-set(TSUGUMI_SCHEMAS artifact card_enums tsugumi_enums rpc_trace rpc_trace_file worker_types data card worker local_worker remote_worker tsugumi service_common agent host vm_host vm_guest vm_project runtime_state nix_evaluator version_state worker_settings worker_dashboard pack binary_caches)
-# Project document schemas. Their fields keep the documents' camelCase keys,
-# which flatc warns about.
-set(TSUGUMI_DOCUMENT_SCHEMAS project_document project_lock card_document comments_document layout_document)
+set(TSUGUMI_SCHEMAS artifact card_enums tsugumi_enums rpc_trace rpc_trace_file worker_types data card worker local_worker remote_worker tsugumi service_common agent host vm_host vm_guest vm_project runtime_state nix_evaluator version_state worker_settings worker_dashboard pack binary_caches host_state guide_script agent_catalog)
+# Hand-written document schemas. Their fields keep the documents' camelCase keys
+# (as agent_catalog does), which flatc warns about.
+set(TSUGUMI_DOCUMENT_SCHEMAS project_document project_lock card_document comments_document layout_document demo_index)
 list(APPEND TSUGUMI_SCHEMAS ${TSUGUMI_DOCUMENT_SCHEMAS})
 
 function(schema_inputs schema result)
@@ -37,7 +37,7 @@ foreach(schema ${TSUGUMI_SCHEMAS})
   schema_inputs(${schema} _inputs)
   list(APPEND _gen_cpp ${TSUGUMI_GEN_DIR}/cpp/tsugumi/protocol/${schema}_generated.h)
   set(_quiet "")
-  if(schema IN_LIST TSUGUMI_DOCUMENT_SCHEMAS)
+  if(schema IN_LIST TSUGUMI_DOCUMENT_SCHEMAS OR schema STREQUAL "agent_catalog")
     set(_quiet --no-warnings)
   endif()
   add_custom_command(

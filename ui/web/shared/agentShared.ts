@@ -1,4 +1,5 @@
-// What the Swift and the web Agent share (hostd/agent/Shared/agent.json): the RPC
+// What the Swift and the web Agent share (hostd/agent/Shared/agent.json, the
+// FlatBuffers JSON text of protocol/agent_catalog.fbs): the RPC
 // requests offered as tools, the fields the Agent fills itself, its own
 // reference tool and model options.
 import shared from '../../../hostd/agent/Shared/agent.json'
@@ -17,9 +18,10 @@ export interface ModelOptions {
 }
 
 export function modelOptions(connection: string, model: string): ModelOptions {
-  const c = (shared.modelOptions.connections as Record<string, { effort: { default: string | null; levels: string[]; models: string[] }[]; fast: Record<string, number> } | undefined>)[connection]
+  const connections: { name: string; effort: { default?: string; levels: string[]; models: string[] }[]; fast: { model: string; price: number }[] }[] = shared.modelOptions.connections
+  const c = connections.find((entry) => entry.name === connection)
   const group = c?.effort.find((g) => g.models.includes(model))
-  return { efforts: group?.levels ?? [], defaultEffort: group?.default ?? undefined, fastPrice: c?.fast[model] }
+  return { efforts: group?.levels ?? [], defaultEffort: group?.default, fastPrice: c?.fast.find((f) => f.model === model)?.price }
 }
 
 /** What goes into the chat's requests: the chosen level if the model takes it,

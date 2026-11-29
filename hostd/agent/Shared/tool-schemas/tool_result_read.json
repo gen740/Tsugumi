@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "call_id": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "limit_bytes": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "call_id"
+  ],
+  "additionalProperties": false
+}

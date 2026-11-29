@@ -413,7 +413,7 @@ TEST(HostComponents, DemoReferencesKeepTheConfiguredRootAndReadLimit) {
   EXPECT_EQ(demos.ListFiles(), R"(["example.md"])");
   Write(
       directory.path / "ja/index.json",
-      R"({"demos":[{"path":"sample","title":"Sample","description":"One line"}]})");
+      R"({"demos":[{"id":"sample","path":"sample","title":"Sample","description":"One line"}]})");
   EXPECT_EQ(
       demos.List(),
       R"([{"description":"One line","name":"Sample","path":"ja/sample"}])");

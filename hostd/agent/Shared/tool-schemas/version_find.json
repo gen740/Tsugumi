@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "card": {
+      "type": "string"
+    },
+    "observe": {
+      "type": "string"
+    },
+    "kinds": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "source",
+          "parameters",
+          "definition",
+          "wiring",
+          "added",
+          "removed"
+        ]
+      }
+    },
+    "limit": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "card"
+  ],
+  "additionalProperties": false
+}

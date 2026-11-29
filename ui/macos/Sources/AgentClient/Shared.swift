@@ -115,7 +115,6 @@ extension Shared {
           ]
         },
         {
-          "default": null,
           "levels": [
             "low",
             "medium",
@@ -174,7 +173,6 @@ extension Shared {
           ]
         },
         {
-          "default": null,
           "levels": [
             "low",
             "medium",

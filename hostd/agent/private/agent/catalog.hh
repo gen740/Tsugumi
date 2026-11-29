@@ -32,7 +32,6 @@ enum class ModelRole { Main, Helper, ScopedHelper, Guide };
 class Catalog {
  public:
   Catalog();
-  auto shared() const -> json::Members;
   auto tools() const -> const std::vector<CatalogTool>& { return tools_; }
   auto Find(std::string_view name) const -> const CatalogTool*;
   auto AllSpecs() const -> std::vector<ToolSpec>;

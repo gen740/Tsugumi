@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "host/agent_exclude.hh"
+#include "host/demo_index.hh"
 #include "host/failure.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
@@ -20,19 +21,16 @@ auto DemoReferences::List(const AgentExclude* policy) -> std::string {
   for (const auto* language : {"ja", "en"}) {
     if (policy && policy->Contains(directory / language / "index.json"))
       continue;
-    const auto index = fs::read_file(directory / language / "index.json");
+    const auto index = demo_index::Read(directory / language / "index.json");
     if (!index) continue;
-    for (const auto& raw :
-         json::Array(json::Get(json::Object(*index), "demos", "[]"))) {
-      const auto demo = json::Object(raw);
-      if (policy &&
-          policy->Contains(directory / language / json::Text(demo, "path")))
+    for (const auto& demo : index->demos) {
+      if (policy && policy->Contains(directory / language / demo->path))
         continue;
+      // The demo_list tool's reply to the model.
       demos.push_back(json::Encode(json::Members{
-          {"path",
-           json::Quote(std::string(language) + "/" + json::Text(demo, "path"))},
-          {"name", json::Quote(json::Text(demo, "title"))},
-          {"description", json::Quote(json::Text(demo, "description"))}}));
+          {"path", json::Quote(std::string(language) + "/" + demo->path)},
+          {"name", json::Quote(demo->title)},
+          {"description", json::Quote(demo->description)}}));
     }
   }
   return json::Encode(demos);
@@ -53,14 +51,11 @@ auto DemoReferences::Read(const std::string& path, const AgentExclude* policy)
   if (value.size() > (1u << 20))
     throw Failure("limit_exceeded", "Demo reference is too large");
   if (policy && (path == "ja/index.json" || path == "en/index.json")) {
-    auto index = json::Object(value);
-    auto demos = json::Array(json::Get(index, "demos", "[]"));
-    std::erase_if(demos, [&](const auto& raw) {
-      return policy->Contains(directory / path.substr(0, 2) /
-                              json::Text(json::Object(raw), "path"));
+    auto index = demo_index::Parse(path, value);
+    std::erase_if(index.demos, [&](const auto& demo) {
+      return policy->Contains(directory / path.substr(0, 2) / demo->path);
     });
-    index["demos"] = json::Encode(demos);
-    value = json::Encode(index);
+    value = demo_index::Print(index);
   }
   return value;
 }
@@ -73,12 +68,10 @@ auto DemoReferences::Project(const std::string& name,
   for (const auto* language : {"ja", "en"}) {
     if (policy && policy->Contains(directory / language / "index.json"))
       continue;
-    const auto index = fs::read_file(directory / language / "index.json");
+    const auto index = demo_index::Read(directory / language / "index.json");
     if (!index) continue;
-    for (const auto& raw :
-         json::Array(json::Get(json::Object(*index), "demos", "[]"))) {
-      const auto path =
-          std::string(language) + '/' + json::Text(json::Object(raw), "path");
+    for (const auto& demo : index->demos) {
+      const auto path = std::string(language) + '/' + demo->path;
       if (name != path) continue;
       const auto folder = std::filesystem::canonical(directory / path);
       if (!fs::resolves_inside(directory, folder)) break;

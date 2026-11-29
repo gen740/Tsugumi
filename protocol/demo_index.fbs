@@ -1,0 +1,27 @@
+// The bundled demo catalog: ja/index.json and en/index.json in tsugumi-demos,
+// written by hand as FlatBuffers JSON text of this schema and read by
+// tsugumi-hostd with the FlatBuffers parser. Fields keep the file's camelCase
+// keys.
+
+namespace Tsugumi.DemoIndex;
+
+table Demo {
+  /// A single folder name; the guide's tours use it too.
+  id:string (required);
+  title:string (required);
+  /// The group the demo is listed under.
+  field:string;
+  description:string;
+  /// The project folder, relative to the index's folder.
+  path:string (required);
+  tags:[string];
+  /// For a Draft demo: its finished counterparts, relative to the demos
+  /// folder. A copy records them in its agentExclude.
+  agentExclude:[string];
+}
+
+table Index {
+  demos:[Demo];
+}
+
+root_type Index;

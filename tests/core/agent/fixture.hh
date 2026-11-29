@@ -158,7 +158,7 @@ class AgentFixture : public ::testing::Test {
   auto SetUp() -> void override {
     Write(
         directory.path / "demos/ja/index.json",
-        R"({"demos":[{"path":"example","title":"Example","description":"A bundled demo."}]})");
+        R"({"demos":[{"id":"example","path":"example","title":"Example","description":"A bundled demo."}]})");
     Write(directory.path / "demos/ja/example.json",
           R"({"example":"BUNDLED_DEMO"})");
     Write(directory.path / "private.json",

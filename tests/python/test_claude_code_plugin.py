@@ -382,7 +382,8 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert not error, text
     text, error = mcp.call("tools", {"family": "files"})
     assert not error, text
-    assert {tool["action"] for tool in json.loads(text)} == set(shared["modelTools"]["families"]["files"])
+    files = next(f for f in shared["modelTools"]["families"] if f["name"] == "files")
+    assert {tool["action"] for tool in json.loads(text)} == {a["name"] for a in files["actions"]}
     text, error = mcp.call("demo_list", {})
     assert not error, text
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')

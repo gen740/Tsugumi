@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/protocol/demo_index_generated.h"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/sqlite.hh"
 
@@ -37,7 +38,7 @@ class Projects {
   Projects(std::filesystem::path state, std::filesystem::path demos,
            sql::Db* db = nullptr)
       : db_(db),
-        registry_(std::move(state) / "recent-projects.json"),
+        registry_(std::move(state) / "recent-projects.bin"),
         demos_(std::move(demos)) {}
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;
   auto Create(const std::string& parent, const std::string& name)
@@ -47,8 +48,13 @@ class Projects {
       -> std::string;
 
  private:
-  auto Catalog(const std::string& language) const -> std::vector<std::string>;
-  auto Recents() const -> std::vector<std::string>;
+  auto Catalog(const std::string& language) const
+      -> std::vector<std::unique_ptr<Tsugumi::DemoIndex::DemoT>>;
+  auto Recents() const
+      -> std::vector<std::unique_ptr<Tsugumi::Host::RecentProjectT>>;
+  auto Store(
+      std::vector<std::unique_ptr<Tsugumi::Host::RecentProjectT>> entries)
+      -> void;
   sql::Db* db_;
   std::filesystem::path registry_;
   std::filesystem::path demos_;

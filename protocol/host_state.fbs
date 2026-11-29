@@ -1,0 +1,25 @@
+// State that tsugumi-hostd keeps for itself in its state folder. Only hostd
+// reads and writes it; a file that does not verify is treated as absent.
+include "host.fbs";
+
+namespace Tsugumi.HostState;
+
+/// guides/<sha256 of the guide session>.bin: what survives a restart of a
+/// scripted guide session.
+table GuideProgress {
+  setup:bool;
+  offered:bool;
+  tour:Tsugumi.Host.GuideTour;
+}
+
+/// recent-projects.bin: newest first, at most 30. opened_at is in
+/// milliseconds since the epoch and strictly decreasing.
+table RecentProjects {
+  projects:[Tsugumi.Host.RecentProject];
+}
+
+/// The folders column of host.sqlite's skill_catalogs: the Skill folders a
+/// conversation's client registered, in order.
+table SkillFolders {
+  folders:[string];
+}

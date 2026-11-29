@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "properties": {
+    "project_path": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

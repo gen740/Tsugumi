@@ -14,7 +14,12 @@ def swift() -> str:
     texts = {
         "guide": {k: v for k, v in catalog["guide"].items() if isinstance(v, str)},
         "requests": {k: catalog[k] for k in ("draftRequest", "commentRequest")},
-        "connections": catalog["modelOptions"]["connections"],
+        # The Mac app's table: by connection, with Fast prices by model.
+        "connections": {
+            c["name"]: {"effort": c["effort"],
+                        "fast": {f["model"]: f["price"] for f in c["fast"]}}
+            for c in catalog["modelOptions"]["connections"]
+        },
     }
     data = json.dumps(texts, ensure_ascii=False, indent=2)
     assert '\"\"\"#' not in data

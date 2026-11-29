@@ -5,14 +5,13 @@
 #include "agent/wire.hh"
 #include "host/failure.hh"
 #include "host/skills.hh"
+#include "host/state_file.hh"
 #include "host/wire_helpers.hh"
-#include "tsugumi/util/json_object.hh"
+#include "tsugumi/protocol/host_state_generated.h"
 
 namespace tsugumi::host {
 namespace H = Tsugumi::Host;
-namespace json = ::tsugumi::json;
 namespace wire = agent::wire;
-namespace {}  // namespace
 SkillsService::SkillsService(sql::Db& db) : db(db) {}
 
 auto SkillsService::Handle(const RequestIn& request, bool human,
@@ -44,12 +43,13 @@ auto SkillsService::Handle(const RequestIn& request, bool human,
                               .lexically_normal()
                               .string();
   if (!Text(p->conversation_id()).empty()) {
-    std::vector<std::string> encoded;
-    for (const auto& folder : folders) encoded.push_back(json::Quote(folder));
+    Tsugumi::HostState::SkillFoldersT stored;
+    stored.folders = folders;
     auto q = db.prepare("INSERT OR REPLACE INTO skill_catalogs VALUES(?,?,?)");
     q.bind(1, p->conversation_id()->str())
         .bind(2, path)
-        .bind(3, json::Encode(encoded))
+        .bind_blob(3,
+                   state_file::Pack<Tsugumi::HostState::SkillFolders>(stored))
         .run();
   }
   const auto trusted = ProjectTrusted(db, path);

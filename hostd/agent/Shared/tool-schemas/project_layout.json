@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "project_path": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "arrange",
+        "untangle"
+      ]
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "additionalProperties": false
+}

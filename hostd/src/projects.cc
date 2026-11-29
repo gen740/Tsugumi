@@ -6,14 +6,19 @@
 
 #include "agent/wire.hh"
 #include "host/agent_exclude.hh"
+#include "host/demo_index.hh"
 #include "host/skills.hh"
+#include "host/state_file.hh"
 #include "tsugumi/document/document.hh"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::host {
 namespace {
 namespace A = Tsugumi::Host;
+namespace S = Tsugumi::HostState;
+namespace D = Tsugumi::DemoIndex;
 namespace f = std::filesystem;
 namespace json = ::tsugumi::json;
 
@@ -207,47 +212,46 @@ auto Projects::Handles(A::RequestPayload type) -> bool {
 }
 
 auto Projects::Catalog(const std::string& language) const
-    -> std::vector<std::string> {
+    -> std::vector<std::unique_ptr<D::DemoT>> {
   if (language != "ja" && language != "en")
     throw ProjectFailure("invalid_language",
                          "Choose ja or en for the demo catalog");
   if (demos_.empty()) return {};
   const auto root = f::absolute(demos_) / language;
-  const auto raw = fs::read_file(root / "index.json");
-  if (!raw) return {};
-  auto entries = json::Array(json::Get(json::Object(*raw), "demos", "[]"));
-  for (auto& entry : entries) {
-    auto value = json::Object(entry);
-    const auto relative = json::Text(value, "path");
-    Name(json::Text(value, "id"));
-    if (!fs::valid_relative_path(relative) ||
-        !fs::resolves_inside(root, root / relative))
+  std::optional<D::IndexT> index;
+  try {
+    index = demo_index::Read(root / "index.json");
+  } catch (const std::runtime_error& e) {
+    throw ProjectFailure("demo_not_found", e.what());
+  }
+  if (!index) return {};
+  for (auto& demo : index->demos) {
+    Name(demo->id);
+    if (!fs::valid_relative_path(demo->path) ||
+        !fs::resolves_inside(root, root / demo->path))
       throw ProjectFailure("demo_not_found",
                            "The bundled demo path is invalid");
-    value["path"] = json::Quote((root / relative).string());
-    value["description"] = json::Quote(json::Text(value, "description"));
-    const auto tags = json::Array(json::Get(value, "tags", "[]"));
-    for (const auto& tag : tags) {
-      schema::v::String text;
-      if (schema::decode(tag, text))
-        throw ProjectFailure("demo_not_found",
-                             "Bundled demo tags must be strings");
-    }
-    value["tags"] = json::Encode(tags);
-    if (json::Text(value, "field").empty()) value.erase("field");
-    entry = json::Encode(value);
+    demo->path = (root / demo->path).string();
   }
+  return std::move(index->demos);
+}
+
+auto Projects::Recents() const
+    -> std::vector<std::unique_ptr<A::RecentProjectT>> {
+  auto entries =
+      state_file::Unpack<S::RecentProjects>(fs::read_file(registry_)).projects;
+  std::erase_if(entries, [](const auto& entry) {
+    return !f::is_regular_file(f::path(entry->path) / "tsugumi.json");
+  });
   return entries;
 }
 
-auto Projects::Recents() const -> std::vector<std::string> {
-  const auto raw = fs::read_file(registry_);
-  auto entries = raw ? json::Array(*raw) : std::vector<std::string>{};
-  std::erase_if(entries, [](const auto& entry) {
-    return !f::is_regular_file(
-        f::path(json::Text(json::Object(entry), "path")) / "tsugumi.json");
-  });
-  return entries;
+auto Projects::Store(std::vector<std::unique_ptr<A::RecentProjectT>> entries)
+    -> void {
+  S::RecentProjectsT stored;
+  stored.projects = std::move(entries);
+  fs::write_atomic(registry_, state_file::Pack<S::RecentProjects>(stored),
+                   0600);
 }
 
 auto Projects::Create(const std::string& parent, const std::string& name)
@@ -272,28 +276,22 @@ auto Projects::Remember(const std::string& folder) -> A::RecentProjectT {
   return ProjectOperation([&] {
     const auto info = Info(Path(folder));
     auto entries = Recents();
-    std::erase_if(entries, [&](const auto& entry) {
-      return json::Text(json::Object(entry), "path") == info.path;
-    });
+    std::erase_if(entries,
+                  [&](const auto& entry) { return entry->path == info.path; });
     auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::system_clock::now().time_since_epoch())
                    .count();
     // Strictly increasing times preserve order even within one clock tick.
     if (!entries.empty())
-      now = std::max<int64_t>(
-          now,
-          json::UInt(json::Get(json::Object(entries.front()), "openedAt")) + 1);
-    const auto entry =
-        json::Encode(json::Members{{"path", json::Quote(info.path)},
-                                   {"name", json::Quote(info.name)},
-                                   {"openedAt", std::to_string(now)}});
-    entries.insert(entries.begin(), entry);
-    if (entries.size() > 30) entries.resize(30);
-    fs::write_atomic(registry_, json::Encode(entries), 0600);
+      now = std::max<int64_t>(now, entries.front()->opened_at + 1);
     A::RecentProjectT recent;
     recent.path = info.path;
     recent.name = info.name;
     recent.opened_at = now;
+    entries.insert(entries.begin(),
+                   std::make_unique<A::RecentProjectT>(recent));
+    if (entries.size() > 30) entries.resize(30);
+    Store(std::move(entries));
     return recent;
   });
 }
@@ -302,14 +300,6 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
   return ProjectOperation([&]() -> std::string {
     auto reply = [id](auto value) {
       return agent::wire::HostReply(id, std::move(value));
-    };
-    auto recent = [](const std::string& raw) {
-      const auto o = json::Object(raw);
-      auto entry = std::make_unique<A::RecentProjectT>();
-      entry->path = json::Text(o, "path");
-      entry->name = json::Text(o, "name");
-      entry->opened_at = json::UInt(json::Get(o, "openedAt"));
-      return entry;
     };
     switch (request.value_type()) {
       case A::RequestPayload::HostProjectDefaultsRequest: {
@@ -346,13 +336,12 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
         const auto id = p->id()->str();
         const auto entries = Catalog(Text(p->language(), "ja"));
         for (const auto& entry : entries) {
-          const auto value = json::Object(entry);
-          if (json::Text(value, "id") != id) continue;
+          if (entry->id != id) continue;
           const auto parent = Path(p->parent()->str());
           auto destination = parent / id;
           for (int n = 2; f::exists(f::symlink_status(destination)); ++n)
             destination = parent / (id + "-" + std::to_string(n));
-          const auto source = f::path(json::Text(value, "path"));
+          const auto source = f::path(entry->path);
           Info(source);
           if (fs::resolves_inside(source, destination))
             throw ProjectFailure("invalid_project",
@@ -365,14 +354,12 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
             // is absolute, so moving the app after the copy makes the finished
             // version readable again. This assumes the app is not moved; no
             // countermeasure will be added.
-            const auto counterparts =
-                json::Array(json::Get(value, "agentExclude", "[]"));
+            const auto& counterparts = entry->agentExclude;
             if (!counterparts.empty()) {
               auto document = json::Object(
                   fs::read_file_or_throw(destination / "tsugumi.json"));
               auto entries = AgentExclude::Entries(json::Encode(document));
-              for (const auto& counterpart : counterparts) {
-                const auto relative = json::String(counterpart);
+              for (const auto& relative : counterparts) {
                 if (!fs::valid_relative_path(relative) ||
                     !fs::resolves_inside(demos_, demos_ / relative))
                   throw ProjectFailure("demo_not_found",
@@ -397,23 +384,20 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
       }
       case A::RequestPayload::HostRecentListRequest: {
         A::RecentListT value;
-        for (const auto& entry : Recents())
-          value.projects.push_back(recent(entry));
+        value.projects = Recents();
         return reply(std::move(value));
       }
       case A::RequestPayload::HostDemoListRequest: {
         A::DemoListT value;
         for (const auto& entry : Catalog(Text(
                  request.value_as_HostDemoListRequest()->language(), "ja"))) {
-          const auto o = json::Object(entry);
           auto demo = std::make_unique<A::DemoT>();
-          demo->id = json::Text(o, "id");
-          demo->path = json::Text(o, "path");
-          demo->title = json::Text(o, "title");
-          demo->description = json::Text(o, "description");
-          demo->field = json::Text(o, "field");
-          for (const auto& tag : json::Array(json::Get(o, "tags", "[]")))
-            demo->tags.push_back(json::String(tag));
+          demo->id = entry->id;
+          demo->path = entry->path;
+          demo->title = entry->title;
+          demo->description = entry->description;
+          demo->field = entry->field;
+          demo->tags = entry->tags;
           value.demos.push_back(std::move(demo));
         }
         return reply(std::move(value));
@@ -428,11 +412,10 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
                 f::weakly_canonical(Path(path->str())).string());
         if (paths)
           std::erase_if(entries, [&](const auto& entry) {
-            const auto path = json::Text(json::Object(entry), "path");
-            return std::find(canonical_paths.begin(), canonical_paths.end(),
-                             path) != canonical_paths.end();
+            return std::ranges::find(canonical_paths, entry->path) !=
+                   canonical_paths.end();
           });
-        fs::write_atomic(registry_, json::Encode(entries), 0600);
+        Store(std::move(entries));
         return reply(Tsugumi::Service::AcknowledgementT{});
       }
       default:

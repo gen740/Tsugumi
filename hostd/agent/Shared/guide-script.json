@@ -1,7 +1,7 @@
 {
-  "_comment": "Model-free guidance, interpreted by tsugumi-hostd for both clients. Japanese and English share step ids and transitions. 'show' presents a location, text and controls; optional 'text' supplies the panel reply. 'next' maps choices to steps, relative to the tour unless qualified by '/'. 'finished' names the next step after a successful run; other terminal states go to the tour's 'failed' step. Only steps with 'finished' react to run endings. Home interest keywords select a tour's 'pick', falling back to the first tour. Opening a copy or $demo starts at 'start'; resume keeps the live step or returns to 'start'. The guide points to results without reading or interpreting them.",
-  "tours": {
-    "report": {
+  "tours": [
+    {
+      "id": "report",
       "keywords": [
         "集計",
         "レポート",
@@ -11,8 +11,9 @@
         "Python",
         "C++"
       ],
-      "home": {
-        "pick": {
+      "home": [
+        {
+          "id": "pick",
           "show": {
             "highlight": "demo:report",
             "say": "「Data to report」は、表を作って集計し、レポートに残すまでを Card でつないだ定番のデモです。",
@@ -28,11 +29,15 @@
             ]
           },
           "text": "「Data to report」は、表を作って集計し、レポートに残すまでを Card でつないだ定番のデモです。\n\nいまは決まった案内だけできます（通信も料金もかかりません）。初回の準備か設定の「API」で Claude（Anthropic の API キー）か Codex（OpenAI の API キーか ChatGPT のサインイン）とつなぐと、興味に合わせて選んだり、自由な質問に答えたりできます。",
-          "next": {
-            "もっと詳しく": "about"
-          }
+          "next": [
+            {
+              "choice": "もっと詳しく",
+              "step": "about"
+            }
+          ]
         },
-        "about": {
+        {
+          "id": "about",
           "show": {
             "highlight": "demo:report",
             "say": "seed から作った売上の CSV を Python で地域ごとに集計し、Markdown と JSON のレポートを成果物に残します。",
@@ -46,9 +51,10 @@
           },
           "text": "seed から作った売上の CSV を Python で地域ごとに集計し、Markdown と JSON のレポートを成果物に残します。保管には Card in Card（externals/<id>/ に子 Workflow を持つ Card）を使い、わざと失敗させるスイッチもあります。"
         }
-      },
-      "steps": {
-        "start": {
+      ],
+      "steps": [
+        {
+          "id": "start",
           "show": {
             "highlight": "run",
             "say": "このデモは売上 CSV の生成、集計、レポートをつなぎます。実行したら render を開き、表とレポートの成果物を見てみましょう。",
@@ -61,7 +67,8 @@
           },
           "finished": "result"
         },
-        "result": {
+        {
+          "id": "result",
           "show": {
             "highlight": "card:render",
             "say": "render を開き、表と成果物の report.md・summary.json を見てみましょう。同じ設定のまま再実行して比べたり、seed を変えて試したりできます。",
@@ -76,13 +83,20 @@
               "終了する"
             ]
           },
-          "next": {
-            "パラメータを変えてみる": "change",
-            "終了する": "farewell"
-          },
+          "next": [
+            {
+              "choice": "パラメータを変えてみる",
+              "step": "change"
+            },
+            {
+              "choice": "終了する",
+              "step": "farewell"
+            }
+          ],
           "finished": "result"
         },
-        "change": {
+        {
+          "id": "change",
           "show": {
             "open": "card:generate",
             "highlight": "param:seed",
@@ -96,7 +110,8 @@
           },
           "finished": "result"
         },
-        "failed": {
+        {
+          "id": "failed",
           "show": {
             "highlight": "logs",
             "say": "実行は成功せずに終了しました。ログで理由を見て、原因に対処したら再実行できます。",
@@ -110,12 +125,16 @@
               "終了する"
             ]
           },
-          "next": {
-            "終了する": "farewell"
-          },
+          "next": [
+            {
+              "choice": "終了する",
+              "step": "farewell"
+            }
+          ],
           "finished": "result"
         },
-        "farewell": {
+        {
+          "id": "farewell",
           "show": {
             "highlight": "chat",
             "say": "このコピーは自由に編集できます。案内はいつでも $demo で呼べます。 別のワークフローで Card と配線を再利用するには、そのキャンバスで「Card を追加」から「テンプレートから…」を選んでね。",
@@ -129,13 +148,14 @@
                 "label": "新規プロジェクト"
               }
             ],
-            "endTour": true
+            "end_tour": true
           }
         }
-      }
+      ]
     }
-  },
-  "noConnection": {
+  ],
+  "no_connection": {
+    "id": "noConnection",
     "show": {
       "say": "ごめんなさい、いまは自由な質問には答えられません。初回の準備か設定の「API」で Claude（Anthropic の API キー）か Codex（OpenAI の API キーか ChatGPT のサインイン）とつなぐと答えられます。デモのコピーでは、チャットに $demo と送ると案内を始めます。",
       "actions": [
@@ -151,7 +171,8 @@
       ]
     }
   },
-  "otherProject": {
+  "other_project": {
+    "id": "otherProject",
     "show": {
       "say": "「データからレポートへ」には固定のガイドがあります。コピーを開くと始まります。",
       "actions": [

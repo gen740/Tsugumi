@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "store": {
+      "type": "string",
+      "enum": [
+        "project",
+        "host"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string",
+      "description": "Absolute folder path on the host."
+    }
+  },
+  "required": [
+    "store",
+    "name",
+    "path"
+  ]
+}

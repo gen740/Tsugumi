@@ -64,7 +64,7 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "CREATE TABLE IF NOT EXISTS project_paths(id TEXT PRIMARY KEY, path "
         "TEXT NOT NULL);"
         "CREATE TABLE IF NOT EXISTS skill_catalogs(conversation TEXT PRIMARY "
-        "KEY, path TEXT NOT NULL, folders TEXT NOT NULL);"
+        "KEY, path TEXT NOT NULL, folders BLOB NOT NULL);"
         "CREATE TABLE IF NOT EXISTS model_lists(id TEXT NOT NULL, connection "
         "TEXT NOT NULL, models TEXT NOT NULL, PRIMARY KEY(id,connection));");
     agent::CreateConversationTables(db);

@@ -4,6 +4,7 @@
 #include <set>
 
 #include "agent/catalog.hh"
+#include "agent/shared_catalog.hh"
 #include "host/failure.hh"
 
 namespace tsugumi::agent {
@@ -75,8 +76,6 @@ TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
 TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
   const Catalog catalog;
   for (const auto& spec : catalog.AllSpecs()) CheckSchema(spec.input_schema);
-  const auto settings = json::Object(json::Get(catalog.shared(), "modelTools"));
-  const auto families = json::Object(json::Get(settings, "families"));
   for (const auto role : {ModelRole::Main, ModelRole::Helper,
                           ModelRole::ScopedHelper, ModelRole::Guide}) {
     std::set<std::string> reachable;
@@ -85,8 +84,8 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
       CheckSchema(spec.input_schema);
       ASSERT_TRUE(reachable.insert(spec.name).second);
     }
-    for (const auto& [family, ignored] : families) {
-      (void)ignored;
+    for (const auto* entry : *SharedCatalog().modelTools()->families()) {
+      const auto family = entry->name()->str();
       for (const auto& spec : catalog.FamilySpecs(family, role)) {
         CheckSchema(spec.input_schema);
         const auto name = catalog.FamilyTool(family, spec.name, role);

@@ -31,7 +31,7 @@ The installed Mac command uses the release app's support directory by default. A
 | --- | --- |
 | API keys | Stored by the shared hostd, the same keys as the app. [Credential handling](design/security.md#7-the-models-api-keys-agent) |
 | VM, store, project control folders | `~/Library/Application Support/Tsugumi/`; override with `TSUGUMI_SUPPORT_DIR` |
-| Recent projects | `recent-projects.json` under hostd's state directory; shared by clients of that service |
+| Recent projects | `recent-projects.bin` (FlatBuffers, `protocol/host_state.fbs`) under hostd's state directory; shared by clients of that service |
 | Default project destination | `~/Documents/Tsugumi` |
 | Settings, Skill folders, ChatGPT accounts and scripted guide progress | hostd's one `desktop` profile per host, shared by the app and every page |
 

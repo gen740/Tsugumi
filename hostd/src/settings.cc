@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "agent/shared_catalog.hh"
 #include "agent/wire.hh"
 #include "host/credentials.hh"
 #include "host/descriptor.hh"
@@ -28,9 +29,6 @@
 #include "tsugumi/util/c_handle.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/sqlite.hh"
-
-extern const unsigned char tsugumi_agent_settings[];
-extern const unsigned long tsugumi_agent_settings_size;
 
 namespace tsugumi::host {
 namespace H = Tsugumi::Host;
@@ -1570,28 +1568,32 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
        j::Array(j::Get(values, "agent.webSearch.blockedDomains", "[]")))
     c.search_blocked_domains.push_back(j::String(domain));
   if (j::Bool(j::Get(selection, "use_choices"))) {
-    const auto table = j::Object(
-        std::string_view(reinterpret_cast<const char*>(tsugumi_agent_settings),
-                         tsugumi_agent_settings_size));
-    const auto options = j::Object(j::Get(table, "modelOptions"));
-    const auto connections = j::Object(j::Get(options, "connections"));
-    if (connections.contains(id)) {
-      const auto connection = j::Object(connections.at(id));
+    const auto* options = agent::SharedCatalog().modelOptions();
+    const auto contains = [](const auto* names, const std::string& name) {
+      return names && std::ranges::any_of(*names, [&](const auto* value) {
+               return value->string_view() == name;
+             });
+    };
+    const Tsugumi::AgentCatalog::Connection* connection = nullptr;
+    if (options->connections())
+      for (const auto* candidate : *options->connections())
+        if (candidate->name()->string_view() == id) connection = candidate;
+    if (connection) {
       const auto selected = j::Text(values, "agent.effort");
-      for (const auto& raw : j::Array(j::Get(connection, "effort", "[]"))) {
-        const auto group = j::Object(raw);
-        bool offered = false;
-        for (const auto& model : j::Array(j::Get(group, "models", "[]")))
-          offered |= j::String(model) == c.model;
-        if (offered)
-          for (const auto& level : j::Array(j::Get(group, "levels", "[]")))
-            if (j::String(level) == selected) c.effort = selected;
-      }
-      c.fast = j::Object(j::Get(connection, "fast", "{}")).contains(c.model) &&
-               j::Text(values, "agent.fastModel") == c.model;
+      if (connection->effort())
+        for (const auto* group : *connection->effort())
+          if (contains(group->models(), c.model) &&
+              contains(group->levels(), selected))
+            c.effort = selected;
+      const bool fast_offered =
+          connection->fast() &&
+          std::ranges::any_of(*connection->fast(), [&](const auto* price) {
+            return price->model()->string_view() == c.model;
+          });
+      c.fast = fast_offered && j::Text(values, "agent.fastModel") == c.model;
       if (c.effort == "xhigh" || c.effort == "max")
-        c.max_tokens = std::max<uint32_t>(
-            c.max_tokens, j::UInt(j::Get(options, "largeOutputTokens"), 64000));
+        c.max_tokens =
+            std::max<uint32_t>(c.max_tokens, options->largeOutputTokens());
     }
   }
   if (c.auth == agent::ProviderAuth::ApiKey) {
