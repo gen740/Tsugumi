@@ -410,6 +410,8 @@ export class ProjectSession extends Observable {
   connectionMessage?: string
   /** The last connection failed before the project could be read (tsugumid was not reached), not while reading it. */
   connectionFailed = false
+  /** The last connection was refused because another UI has the project open. */
+  projectInUse = false
   /** Opens the transport to a tsugumid (the tests give their own). */
   openTransport: (url: string, signal?: AbortSignal) => Promise<Transport> = webSocketTransport
   private connectionEpoch?: symbol
@@ -755,6 +757,7 @@ export class ProjectSession extends Observable {
       this.connected = false
       this.resetLiveViews()
       this.connectionFailed = e instanceof Unreached
+      this.projectInUse = e instanceof RPCFailure && e.kind === D.FailureKind.project_in_use
       this.connectionMessage = errorText(e instanceof Unreached ? e.cause : e)
       if (this.environment.state === 'starting' || this.environment.state === 'reconnecting') this.environment = { state: 'ready' }
       this.changed()

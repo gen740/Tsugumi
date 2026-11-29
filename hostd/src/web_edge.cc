@@ -429,7 +429,7 @@ auto WebEdge::serve(int fd) -> void {
   if (r.path.rfind("/api/", 0) == 0) {
     if (!authorized()) {
       Respond(fd, "401 Unauthorized", "application/json; charset=utf-8",
-              R"({"error":"This page has no key. Open it again from the URL (?key=...) the host printed when it started."})");
+              R"({"error":"no_key"})");
     } else if (r.method == "POST" && r.path == "/api/host/connect" &&
                r.headers["x-tsugumi"] == "1" && options_.recovery.empty()) {
       Respond(fd, "200 OK", "application/json; charset=utf-8",

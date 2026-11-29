@@ -1,6 +1,6 @@
 // Report connection failures after the host confirms project readiness.
 import assert from 'node:assert/strict'
-import { RPCError } from '../src/wire/rpc'
+import { D, RPCError, RPCFailure } from '../src/wire/rpc'
 import { environmentState } from '../src/wire/environment'
 import * as H from '../shared/gen/tsugumi/host'
 
@@ -42,6 +42,12 @@ const open = async (fail: () => Error) => {
     assert.equal(tries, 1)
     assert.equal(s.connectionFailed, false)
     assert.match(s.connectionMessage ?? '', /bad hello/)
+  }
+  // Another UI has the project: the problem page advises closing it there.
+  {
+    const { s } = await open(() => new RPCFailure({ kind: D.FailureKind.project_in_use }))
+    assert.equal(s.connectionFailed, false)
+    assert.equal(s.projectInUse, true)
   }
   // A failed history open stays failed until the person retries explicitly.
   {

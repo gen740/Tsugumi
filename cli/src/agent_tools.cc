@@ -100,7 +100,7 @@ auto AgentTools::Show(const std::string& path, bool create, bool browser) -> Sho
   const auto reply = AgentCall<A::Shown>(*Agent(), std::move(request));
   const auto* o = reply.view;
   Shown shown{o->path() ? o->path()->str() : "", o->project_id() ? o->project_id()->str() : "",
-              o->url() ? o->url()->str() : "", o->shown(), o->opened()};
+              o->shown(), o->opened()};
   if (browser && !shown.shown && !launch_.app.empty() && !shown.path.empty()) {
     shown.opened = OpenApp(launch_.app, shown.path);
     shown.app = shown.opened;

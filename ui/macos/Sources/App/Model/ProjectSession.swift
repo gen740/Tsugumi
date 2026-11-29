@@ -524,6 +524,8 @@ final class ProjectSession {
   @ObservationIgnored var endpointOverride: Endpoint?
   /// The last connection failed before the project could be read (tsugumid was not reached), not while reading it.
   var connectionFailed = false
+  /// The last connection was refused because another UI has the project open.
+  var projectInUse = false
 
 
   private func connect(endpoint: Endpoint? = nil) async {
@@ -564,7 +566,8 @@ final class ProjectSession {
       setConnected(false)
       staleHostState = error as? HostStateFormatMismatch
       connectionFailed = error is Unreached
-      connectionMessage = (error as? RPCFailure)?.kind == .projectInUse
+      projectInUse = (error as? RPCFailure)?.kind == .projectInUse
+      connectionMessage = projectInUse
         ? String(localized: "別の画面でこのプロジェクトを開いています。")
         : "\(error)"
       if let launcher = error as? LauncherError, case .incompatibleHistory(let issue) = launcher {

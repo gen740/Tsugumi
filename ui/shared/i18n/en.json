@@ -305,6 +305,8 @@
   "store ディスクの空き": "Store disk available",
   "table {0} が閉じていません": {"text": "Table {0} is not closed", "mac": ["@"]},
   "tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。": "Check that tsugumi.json and the other documents are well formed, then try again.",
+  "もう一方のウィンドウまたはタブでこのプロジェクトを閉じてから、再試行を押してください。": "Close this project in the other window or tab, then press Retry.",
+  "このページには接続用の鍵がありません。Tsugumi アプリから開くか、`tsugumi web <プロジェクトのフォルダ>` で開き直してください。": "This page has no key to connect. Open it from the Tsugumi app, or again with `tsugumi web <project folder>`.",
   "tsugumi.json のあるフォルダを選んでください。": "Choose a folder that contains tsugumi.json.",
   "tsugumi.json を含むフォルダを選んでください": "Choose a folder that contains tsugumi.json",
   "tsugumid との接続が切れました": "The connection to tsugumid was lost",

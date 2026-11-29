@@ -491,6 +491,8 @@ def test_open_shows_the_project_without_taking_another_tab_away(plugin):
         # The project of a page: it stays where it is, and that page comes forward.
         text, error = mcp.call("tsugumi_open", {"folder": "a", "browser": False})
         assert not error and "page shows it now" in text, text
+        # A page URL opens nothing without its key: the text names the app and `tsugumi web` instead.
+        assert "http" not in text and f"`tsugumi web {a}`" in text, text
         assert told(on_a) == a
         # Another project: the page on Home takes it.
         text, error = mcp.call("tsugumi_open", {"folder": "b", "browser": False})

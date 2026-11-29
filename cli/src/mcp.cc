@@ -205,18 +205,17 @@ class Server {
         return {std::string(e.what()) + " Pass create: true to make a new project there.", true, {}};
       throw;
     }
-    std::string where = "An open Tsugumi window or page shows it now.";
+    // No page URL: it opens only with the key the host gives the page it opens itself.
+    const auto open_it = "the person can watch it in the Tsugumi app or open it with `tsugumi web " + o.path + "`.";
+    std::string where = "An open Tsugumi window or page shows it now; " + open_it;
     if (!o.shown)
       where = o.app      ? "The Tsugumi app opens it in a window."
-              : o.opened ? "A browser window opens it."
+              : o.opened ? "A browser window opens it; " + open_it
               : !browser ? "No Tsugumi window or page shows it (one on another project keeps that project, "
-                           "and browser: false opens none); the person can open it in the Tsugumi app or with "
-                           "`tsugumi web`. The project tools work on it either way."
+                           "and browser: false opens none); " + open_it + " The project tools work on it either way."
                          : "No Tsugumi window or page is free to show it (one on another project keeps that "
-                           "project); the person can open it in the Tsugumi app or with `tsugumi web`. The "
-                           "project tools work on it either way.";
-    auto text = "Opened " + o.path + " in Tsugumi" + (o.url.empty() ? "" : " (web UI: " + o.url + ")") + ". " +
-                where;
+                           "project); " + open_it + " The project tools work on it either way.";
+    auto text = "Opened " + o.path + " in Tsugumi. " + where;
     if (!rules_sent_.exchange(true)) text += "\n\n" + std::string(kInstructions);
     return {text, false, {}};
   }

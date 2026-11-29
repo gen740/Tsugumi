@@ -41,7 +41,7 @@ class AgentTools {
   auto Catalog() -> std::vector<ToolInfo>;
 
   struct Shown {
-    std::string path, project_id, url;
+    std::string path, project_id;
     bool shown = false, opened = false;
     bool app = false;  // opened in the Mac app (the command bundled in it)
   };

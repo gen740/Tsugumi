@@ -2,7 +2,7 @@ import { Builder, ByteBuffer } from 'flatbuffers'
 import * as H from '../../shared/gen/tsugumi/host'
 import { HelloRequestT } from '../../shared/gen/tsugumi/service/hello-request'
 import { Client } from '../../shared/gen/tsugumi/trace/client'
-import { modelErrorMessage } from '../i18n'
+import { L, modelErrorMessage } from '../i18n'
 import { RPCError, s, webSocketTransport, type Transport } from './rpc'
 
 export class HostConnection {
@@ -36,6 +36,8 @@ export async function openPageRpc(service: 'host' | 'agent') {
   // hostd's origin answers this with the page cookie the key URL set.
   const r = await fetch('/api/host/connect', { method: 'POST', headers: { 'x-tsugumi': '1' } })
   const v = await r.json().catch(() => ({ error: `HTTP ${r.status}` }))
+  // Without the key cookie: the page was opened from a URL without ?key=.
+  if (r.status === 401) throw new Error(L('このページには接続用の鍵がありません。Tsugumi アプリから開くか、`tsugumi web <プロジェクトのフォルダ>` で開き直してください。'))
   if (!r.ok) throw new Error(modelErrorMessage(v.error ?? `HTTP ${r.status}`, v.code))
   const { token } = v as { token: string }
   const transport = await webSocketTransport(`ws://${location.host}/rpc/${service}`, undefined, service === 'host' ? 2 : 1)
