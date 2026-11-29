@@ -6,7 +6,7 @@ from harness.native_card import STATIC_RESULT_ENTRY, native_card
 from harness.scenario import Project
 from harness.values import reference_json
 from projects import run_and_wait, wait_run, wait_run_notification
-from tsugumi_client import new_id, path, text
+from tsugumi_client import make, new_id, path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
@@ -163,16 +163,19 @@ def test_collect_keeps_only_members_that_emit_the_port(core_factory, project, tm
     assert len(item["schema"]) == 64
 
 
-def test_merge_still_enforces_max_runs(core_factory, project, tmp_path):
-    c = core_factory(mocked_builds=True).connect()
-    graph = Project(project)
-    add_code(graph, tmp_path, "source", outputs=NUMBER, values=[("out", b"one")])
+def test_merge_still_enforces_max_runs(core_factory, project):
+    c = core_factory().connect()
+    graph = Project(project).card("source", {"type": "trigger"})
     graph.card("merge", {"type": "merge", "maxRuns": 1,
                          "inputs": [{"name": "a"}, {"name": "b"}]})
     graph.connect("source", "out", "merge", "a")
     graph.connect("source", "out", "merge", "b").save(c)
 
-    run, status = run_and_wait(c, "source")
+    rev = c.open().snapshot.rev
+    request = make("RunRequest", baseRev=rev, opId=new_id(), origin="test",
+                   card=path("source"), propagate=True)
+    run = text(c.wait_reply(c.send("RunRequest", request), timeout=30).run.runId)
+    status = wait_run_notification(c, run, timeout=30)
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.execution_limit
     assert [row.state for row in records(c, run, "merge")] == [CardState.succeeded, CardState.failed]

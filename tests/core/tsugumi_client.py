@@ -247,9 +247,10 @@ class Client:
         with self._cv:
             return rid in self._replies
 
-    def wait_reply(self, rid: int) -> Any:
+    def wait_reply(self, rid: int, *, timeout: float | None = None) -> Any:
         with self._cv:
-            self._cv.wait_for(lambda: rid in self._replies or self.closed)
+            if not self._cv.wait_for(lambda: rid in self._replies or self.closed, timeout):
+                raise TimeoutError(f"reply to request {rid} not received")
             if rid not in self._replies:
                 raise ConnectionError(f"connection closed: {self.reader_error or 'EOF'}") from self.reader_error
             msg = self._replies.pop(rid)
