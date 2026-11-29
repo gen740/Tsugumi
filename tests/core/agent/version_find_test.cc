@@ -148,6 +148,15 @@ TEST(VersionFind, DisabledRecordingCannotEstablishAddedOrRemovedPorts) {
     EXPECT_EQ(json::Text(json::Object(row), "result"), "unknown");
 }
 
+TEST(VersionFind, IncludesWiringChangesRecordedOnTheEnclosingWorkflow) {
+  Fake fake;
+  fake.notes["c0"] = R"({"changes":{"changed":[{"card":"bg","kinds":["wiring"]}]}})";
+  const auto result = Candidates(FindVersions(
+      json::Object(R"({"card":"bg","observe":"peaks","kinds":["wiring"]})"), fake.Reader()));
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(json::Text(result.front(), "commit"), "c0");
+}
+
 TEST(VersionFind, KindsAndLimitNarrowTheCandidates) {
   Fake fake;
   const auto result = FindVersions(

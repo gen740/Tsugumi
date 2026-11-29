@@ -268,13 +268,12 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
   bool more = false;
   for (const auto& commit : commits) {
     bool touched = false;
-    for (const auto& key : Strings(json::Get(commit, "changed", "[]")))
-      touched = touched || Covers(card, key);
-    if (!touched) continue;
-    if (candidates.size() == wanted) {
-      more = true;
-      break;
+    bool enclosing_workflow = false;
+    for (const auto& key : Strings(json::Get(commit, "changed", "[]"))) {
+      touched |= Covers(card, key);
+      enclosing_workflow |= key.empty() || card.starts_with(key + "/");
     }
+    if (!touched && !enclosing_workflow) continue;
     const auto id = json::Text(commit, "id");
     json::Members candidate{{"commit", json::Quote(id)}};
     for (const auto* field : {"message", "summary", "time", "tags"})
@@ -294,6 +293,7 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
         for (const auto& kind : Strings(json::Get(change, "kinds", "[]")))
           found.insert(kind);
       }
+      if (!touched && found.empty()) continue;
       if (!kinds.empty() &&
           std::none_of(found.begin(), found.end(),
                        [&](const auto& kind) { return kinds.contains(kind); }))
@@ -302,9 +302,13 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
     } catch (const Failure& failure) {
       // Only files that are not part of the run definition changed, or the
       // record could not be read: the kinds are not known.
-      if (!kinds.empty()) continue;
+      if (!touched || !kinds.empty()) continue;
       notes.push_back("How it changed is not known: " +
                       std::string(failure.what()));
+    }
+    if (candidates.size() == wanted) {
+      more = true;
+      break;
     }
     const auto earlier = before(commit);
     const Observation* baseline = nullptr;
