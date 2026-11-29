@@ -634,7 +634,7 @@ table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);
   timeout_ms:uint32 = null (id: 2);
-  /// Make the filesystem read-only except private diagnostic scratch.
+  /// Make the filesystem read-only except command scratch, writable_paths and writable mounts.
   read_only:bool (id: 3);
   /// Hide the control directory, home credentials and shared temporary files.
   hide_credentials:bool (id: 4);
@@ -645,7 +645,7 @@ table ProjectShellRequest {
   working_directory:string (id: 6);
   /// Writable subtrees relative to working_directory, with a read-only root.
   writable_paths:[string] (id: 7);
-  /// Read-only mounts at attached/<name>; native paths or VM chat shares.
+  /// Workspace mounts by name. Attached folders are read-only; conversation or helper scratch is writable.
   mounts:[ShellMount] (id: 8);
   /// Persist full stdout/stderr below this project-relative prefix.
   output_prefix:string (id: 9);
