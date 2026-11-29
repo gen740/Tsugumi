@@ -1023,24 +1023,37 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
   }
 
+  // Queued after what came before it: nothing outside the core acts on a
+  // batch record, so a Card in a loop does not wait for it.
   auto publish_batch(const RunBatchData& batch,
                      const std::vector<Produced>& members = {}) -> void {
-    svc_.history().write_sync([&](sql::Db& db) {
-      History::put_batch(db, batch);
-      if (batch.failed) return;
+    std::vector<InvocationSummaryData> details;
+    if (!batch.failed)
       for (const auto& member : members) {
         if (!member.unpublished) continue;
         auto summary = *member.unpublished;
         for (const auto& output : member.outputs)
           summary.outputs_sent.push_back(output.name);
-        History::update_detail(db, summary);
+        details.push_back(std::move(summary));
       }
-    });
-    svc_.server()->broadcast(run_event_note(run_id_, [batch](FBB& b) {
-      const auto data = wire::run_batch(b, batch);
-      return std::make_pair(R::RunEventValue::RunBatchChanged,
-                            R::CreateRunBatchChanged(b, data).Union());
-    }));
+    svc_.history().submit(
+        [batch, details = std::move(details)](sql::Db& db) {
+          History::put_batch(db, batch);
+          for (const auto& summary : details)
+            History::update_detail(db, summary);
+        },
+        [self = shared_from_this(), batch](bool ok) {
+          if (!ok) {
+            self->persistence_lost("batch of " + path_key(batch.card));
+            return;
+          }
+          self->svc_.server()->broadcast(
+              run_event_note(self->run_id_, [batch](FBB& b) {
+                const auto data = wire::run_batch(b, batch);
+                return std::make_pair(R::RunEventValue::RunBatchChanged,
+                                      R::CreateRunBatchChanged(b, data).Union());
+              }));
+        });
   }
 
   auto prepare_build(NodeRt& rt, Work& work, uint32_t max_implementations,
