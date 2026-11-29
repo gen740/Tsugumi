@@ -68,7 +68,7 @@ def path_consumers(path):
     if path.startswith(".github/") and not path.startswith((".github/workflows/", ".github/actions/")):
         return set()
     if path.startswith("tests/core/"):
-        if path in {"tests/core/vm_lifetime_test.cc", "tests/core/cmake/vm.cmake"}:
+        if path in {"tests/core/vm_lifetime_test.cc", "tests/core/vm_guest_wire_test.cc", "tests/core/cmake/vm.cmake"}:
             return {"vm"}
         if path in {"tests/core/doubles/nix_eval.cc", "tests/core/cmake/daemon-double.cmake"}:
             return NATIVE_TESTS | {"swift", "adapters"}

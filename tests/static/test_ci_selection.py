@@ -52,6 +52,7 @@ def test_changed_paths_produce_only_selected_matrix_entries():
     assert not selection.select(["README.md"])["platform"]
     assert checks(["ui/macos/Package.swift"]) == {"aarch64-darwin": {"swift"}}
     assert checks(["tests/remote/test_worker.py"]) == {"x86_64-linux": {"remote-execution"}}
+    assert checks(["tests/core/vm_guest_wire_test.cc"]) == {"aarch64-linux": {"vm"}}
     assert selection.select(["pack/build.sh"])["pack-native"]
     assert not selection.select(["pack/build.sh"])["vm"]
     assert checks(["tests/core/agent/project_rpc_test.cc"])["aarch64-linux"] == {"vm"}
