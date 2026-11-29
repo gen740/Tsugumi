@@ -285,13 +285,17 @@ export class RPCClient {
     }
     return out
   }
-  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number): Promise<Uint8Array> {
+  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false): Promise<Uint8Array> {
     const parts: Uint8Array[] = []
     let offset = 0n
+    let hash: string | undefined
     for (;;) {
-      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, offset, limitBytes: prefixBytes ?? null })
+      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, openAnyway, offset, limitBytes: prefixBytes ?? null })
       const c = await this.call<R.FileContentT>(RequestPayload.ArtifactReadRequest, r)
       if (prefixBytes !== undefined) return Uint8Array.from(c.bytes)
+      if (hash !== undefined && hash !== s(c.hash))
+        throw new RPCFailure({ kind: D.FailureKind.integrity_error, diagnostic: L('読み込み中に成果物が変更されました。') })
+      hash = s(c.hash)
       parts.push(Uint8Array.from(c.bytes))
       offset = c.nextOffset ?? offset
       if (c.eof) break

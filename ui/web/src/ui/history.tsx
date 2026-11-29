@@ -4,10 +4,11 @@ import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
 import { useObserve } from '../model/observable'
 import { CardKey, cardState, errorText, formatBytes, formatDuration, formatMillis, path, ProjectSession, remoteExecutionLabel, runState } from '../model/session'
 import { artifactName, describeNamedValue } from '../wire/flatjson'
-import { D, R, s, segs, sOpt } from '../wire/rpc'
+import { D, R, RPCFailure, s, segs, sOpt } from '../wire/rpc'
 import { Button, Confirm, download, Empty, Form, HSplit, MenuButton, Row, Section, Segmented, Select, Sheet, Spinner, TextField, Value } from './controls'
 import { RunComparisonView } from './runComparison'
 import { useBatchHistoryRevision } from './batchInvocations'
+import { BrokenArtifactPrompt } from './brokenArtifact'
 import { ArtifactHTMLPreview } from './artifactHTMLPreview'
 import { Icon } from './icons'
 import type { CardEditorModel } from './cardSettings'
@@ -324,6 +325,7 @@ const IMAGE_TYPES: Record<string, string> = {
 /** Which call made it, then whether it expires, then its size and files. */
 function artifactCaption(a: R.ArtifactInfoT): string {
   const parts = [`#${String(a.invocation ?? 0n)}`]
+  if (a.broken) parts.push(L('壊れています'))
   if (!a.keep) parts.push(L('残さない（実行の終了時に削除）'))
   return [...parts, `${String(a.sizeBytes ?? 0n)} bytes`, L('{0} 件', a.members.length)].join(' · ')
 }
@@ -341,8 +343,22 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
   const [error, setError] = useState<string>()
   const [loaded, setLoaded] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [approved, setApproved] = useState<R.ArtifactInfoT>()
   const selected = artifacts.find((a) => s(a.artifactId) === artifactId)
 
+  const openAnyway = selected !== undefined && selected === approved
+  const needsChoice = selected?.broken === true && !openAnyway
+  function select(a?: R.ArtifactInfoT) {
+    setApproved(undefined)
+    setArtifactId(a && s(a.artifactId))
+    setMember(a?.members[0] ? s(a.members[0].path) : undefined)
+    setError(undefined)
+  }
+  function readFailed(e: unknown, artifact: R.ArtifactInfoT) {
+    if (e instanceof RPCFailure && e.kind === D.FailureKind.integrity_error && !artifact.broken) {
+      setArtifacts(rows => rows.map(a => a === artifact ? Object.assign(new R.ArtifactInfoT(), a, { broken: true }) : a))
+    } else setError(errorText(e))
+  }
   useEffect(() => {
     const rpc = session.rpc
     if (!rpc) {
@@ -368,18 +384,16 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
     void rpc.artifacts(runId, path(cardKey)).then((a) => {
       if (!alive) return
       setArtifacts(a)
-      setArtifactId(a[0] ? s(a[0].artifactId) : undefined)
-      setMember(a[0]?.members[0] ? s(a[0].members[0].path) : undefined)
+      select(a[0]?.broken ? undefined : a[0])
     }).catch(() => alive && setArtifacts([]))
     return () => {
       alive = false
     }
     // An artifact made without keep is listed while its run runs and is gone when it ends.
-  }, [runId, cardKey, session.recordingRevision, session.lastFinished])
-  const read = (a: R.ArtifactInfoT, m: string) => session.rpc!.readArtifact(s(a.artifactId), m)
+  }, [runId, cardKey, session.recordingRevision, session.lastFinished, attempt])
   useEffect(() => {
     setPreview(undefined)
-    if (!session.rpc || !selected || !member) return
+    if (!session.rpc || !selected || !member || needsChoice) return
     let url: string | undefined
     let alive = true
     const entry = selected.members.find(m => s(m.path) === member)
@@ -388,7 +402,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
     const ext = member.split('.').pop()?.toLowerCase() ?? ''
     const htmlPreview = canPreviewArtifactHTML(member, size)
     const prefix = 256 * 1024
-    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix).then((data) => {
+    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix, openAnyway).then((data) => {
       if (!alive) return
       const html = htmlPreview ? artifactHTML(member, data) : undefined
       if (html !== undefined) {
@@ -405,13 +419,13 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         }
       }
       setError(undefined)
-    }).catch((e) => alive && setError(errorText(e)))
+    }).catch((e) => alive && readFailed(e, selected))
     return () => {
       alive = false
       if (url) URL.revokeObjectURL(url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, member, session.rpc])
+  }, [selected, member, openAnyway, needsChoice, session.rpc])
 
   if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('成果物を読み込んでいます…')}</span></div>
   if (!runs.length && error) {
@@ -433,8 +447,8 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
           options={runs.map((r) => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}${runMark(r) ? ` · ${runMark(r)}` : ''}` }))} />
         <span className="spacer" />
         {mark && <span className="caption">{mark}</span>}
-        {selected && member && (
-          <Button onClick={() => void read(selected, member).then((d) => download(member.split('/').pop() ?? 'artifact', d)).catch((e) => setError(errorText(e)))}>{L('書き出す…')}</Button>
+        {selected && member && !needsChoice && (
+          <Button onClick={() => void session.rpc!.readArtifact(s(selected.artifactId), member, undefined, openAnyway).then((d) => download(member.split('/').pop() ?? 'artifact', d)).catch((e) => readFailed(e, selected))}>{L('書き出す…')}</Button>
         )}
       </div>
       <div className="flex1 min0">
@@ -445,7 +459,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
               {artifacts.map((a) => (
                 <div key={s(a.artifactId)} role="option" aria-selected={s(a.artifactId) === artifactId}
                   className={`list-row clickable col-start${s(a.artifactId) === artifactId ? ' selected' : ''}`}
-                  onClick={() => { setArtifactId(s(a.artifactId)); setMember(a.members[0] ? s(a.members[0].path) : undefined) }}>
+                  onClick={() => select(a)}>
                   <b className="callout selectable">{artifactName(s(a.artifactId), sOpt(a.label))}</b>
                   <span className="caption secondary">{artifactCaption(a)}</span>
                 </div>
@@ -462,12 +476,14 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
                 ))}
               </div>
             </div>,
+            needsChoice && selected ? <BrokenArtifactPrompt key={s(selected.artifactId)} session={session} artifact={selected}
+              onOpen={() => setApproved(selected)} onCancel={() => select()} onDeleted={() => { select(); setAttempt(n => n + 1) }} /> :
             <div key="p" className="fill scroll">
               {preview?.kind === 'html' && <ArtifactHTMLPreview html={preview.html} />}
               {preview?.kind === 'text' && <pre className="pad8 mono selectable small-text wrap-pre">{preview.text}</pre>}
               {preview?.kind === 'image' && (/\.pdf$/i.test(member ?? '') ? <iframe title="preview" src={preview.url} className="fill" /> : <img src={preview.url} alt={member} className="preview-image" />)}
               {preview?.kind === 'binary' && <Empty title={L('プレビューできません')} icon="doc.questionmark" description={L('バイナリ {0} bytes。書き出して確認してください。', preview.size)} />}
-              {!preview && <Empty title={member ? L('読み込み中…') : L('ファイルを選んでください')} icon="eye" />}
+              {!preview && <Empty title={selected && !selected.members.length ? L('ファイルはありません') : member ? L('読み込み中…') : L('ファイルを選んでください')} icon="eye" />}
             </div>,
           ]}
         </HSplit>

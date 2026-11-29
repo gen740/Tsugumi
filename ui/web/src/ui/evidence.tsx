@@ -8,10 +8,11 @@ import { canvasFor } from '../model/canvas'
 import { Evidence, evidenceExists, isEvidence, parseEvidence } from '../model/evidence'
 import { ProjectSession, cardState, key, runState } from '../model/session'
 import { WorkflowTab } from '../model/workspace'
-import { D, R, s, segs, sOpt } from '../wire/rpc'
+import { D, R, RPCFailure, s, segs, sOpt } from '../wire/rpc'
 import { Markdown } from './markdown'
 import { openWorkflowWindow } from './actions'
 import { artifactName, describeNamedValue } from '../wire/flatjson'
+import { BrokenArtifactPrompt } from './brokenArtifact'
 import { Button, download } from './controls'
 
 export const EvidenceContext = createContext<{ session: ProjectSession; tab?: WorkflowTab } | undefined>(undefined)
@@ -28,7 +29,7 @@ export async function resolveEvidence(session: ProjectSession, target: Evidence)
       return invocation === undefined ? true : r.record?.summary?.invocation === invocation
     },
     logExists: async t => { const r = await rpc.logRange(t.run!, t.card ?? null, t.invocation ?? null, streamOf(t), t.offset, false, 4); return r.exists !== false && (t.offset ?? 0n) <= (r.sizeBytes ?? 0n) },
-    artifactExists: async t => { const a = await citedArtifact(rpc, t); return !!a && (!t.member || a.members.some(m => s(m.path) === t.member)) },
+    artifactExists: async t => { const a = await citedArtifact(rpc, t); return !!a && (a.broken || !t.member || a.members.some(m => s(m.path) === t.member)) },
   })
 }
 async function citedArtifact(rpc: NonNullable<ProjectSession['rpc']>, t: Evidence): Promise<R.ArtifactInfoT | undefined> {
@@ -64,17 +65,60 @@ function EvidenceLink({ href, children }: { href: string; children: ReactNode })
   }}>{children}</a>
 }
 
-function EvidenceArtifactExport({ session, target, artifact, member }: { session: ProjectSession; target: Evidence; artifact: R.ArtifactInfoT; member: string }) {
+function EvidenceArtifactExport({ session, target, artifact, member, openAnyway, onBroken }: { session: ProjectSession; target: Evidence; artifact: R.ArtifactInfoT; member: string; openAnyway: boolean; onBroken: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   return <><Button disabled={busy} onClick={() => {
     setBusy(true); setError(undefined)
     void (async () => {
       if (!session.rpc || !await resolveEvidence(session, target)) throw new Error(L('このプロジェクトに根拠の記録がありません'))
-      const data = await session.rpc.readArtifact(s(artifact.artifactId), member)
+      const data = await session.rpc.readArtifact(s(artifact.artifactId), member, undefined, openAnyway)
       download(member.split('/').pop() ?? 'artifact', data)
-    })().catch(e => setError(String(e.message ?? e))).finally(() => setBusy(false))
+    })().catch(e => {
+      if (!openAnyway && e instanceof RPCFailure && e.kind === D.FailureKind.integrity_error) onBroken()
+      else setError(String(e.message ?? e))
+    }).finally(() => setBusy(false))
   }}>{busy ? L('読み込み中…') : L('書き出す…')}</Button>{error && <p role="alert">{error}</p>}</>
+}
+
+function EvidenceArtifact({ session, target, artifact }: { session: ProjectSession; target: Evidence; artifact: R.ArtifactInfoT }) {
+  const [broken, setBroken] = useState(artifact.broken === true)
+  const [choice, setChoice] = useState<'ask' | 'open' | 'cancel'>('ask')
+  const [deleted, setDeleted] = useState(false)
+  const [bytes, setBytes] = useState<R.FileContentT>()
+  const [error, setError] = useState<string>()
+  const member = target.member ?? (artifact.members[0] ? s(artifact.members[0].path) : undefined)
+  const openAnyway = broken && choice === 'open'
+  useEffect(() => {
+    let alive = true
+    if (!session.rpc || !member || deleted || (broken && !openAnyway)) return
+    void session.rpc.call<R.FileContentT>(R.RequestPayload.ArtifactReadRequest, Object.assign(new R.ArtifactReadRequestT(), {
+      artifactId: artifact.artifactId, member, limitBytes: 65536, openAnyway,
+    })).then(page => { if (alive) setBytes(page) }).catch(e => {
+      if (!alive) return
+      if (!openAnyway && e instanceof RPCFailure && e.kind === D.FailureKind.integrity_error) setBroken(true)
+      else setError(String(e.message ?? e))
+    })
+    return () => { alive = false }
+  }, [artifact, member, session.rpc, broken, openAnyway, deleted])
+  if (deleted) return <p>{L('このプロジェクトに根拠の記録がありません')}</p>
+  if (broken && !openAnyway) return choice === 'cancel'
+    ? <p>{L('壊れています')} <Button onClick={() => setChoice('ask')}>{L('開く')}</Button></p>
+    : <BrokenArtifactPrompt session={session} artifact={artifact} onOpen={() => setChoice('open')}
+        onCancel={() => setChoice('cancel')} onDeleted={() => setDeleted(true)} />
+  let preview: ReactNode = member ? L('読み込み中…') : L('ファイルはありません')
+  if (bytes) {
+    preview = L('バイナリの成果物です')
+    const data = Uint8Array.from(bytes.bytes)
+    const mime = /\.png$/i.test(member ?? '') ? 'image/png' : /\.jpe?g$/i.test(member ?? '') ? 'image/jpeg' : undefined
+    if (mime && bytes.eof === true) preview = <img alt={member} style={{ maxWidth: '100%' }} src={`data:${mime};base64,${btoa(Array.from(data, c => String.fromCharCode(c)).join(''))}`} />
+    else { try { preview = <pre className="selectable wrap-pre">{new TextDecoder('utf-8', { fatal: true }).decode(data)}</pre> } catch { /* The binary label remains visible. */ } }
+  }
+  return <><p>{session.displayPath(segs(artifact.card))} · {artifactName(s(artifact.artifactId), sOpt(artifact.label))} · #{String(artifact.invocation)}
+    {broken && ' · ' + L('壊れています')}</p><p>{member}</p>
+    {member && <EvidenceArtifactExport session={session} target={target} artifact={artifact} member={member}
+      openAnyway={openAnyway} onBroken={() => setBroken(true)} />}
+    {error ? <p role="alert">{error}</p> : preview}{bytes && bytes.eof !== true && <p>{L('先頭 64 KiB を表示')}</p>}</>
 }
 
 /** A cited record opens at its exact run, invocation, stream and byte offset. */
@@ -100,16 +144,7 @@ export function EvidenceView({ session, href }: { session: ProjectSession; href:
       if (t.kind === 'artifact') {
         const a = await citedArtifact(rpc, t)
         if (!a) throw new Error(L('このプロジェクトに根拠の記録がありません'))
-        const member = t.member ?? (a.members[0] ? s(a.members[0].path) : undefined)
-        const bytes = member ? await rpc.call<R.FileContentT>(R.RequestPayload.ArtifactReadRequest, Object.assign(new R.ArtifactReadRequestT(), { artifactId: t.artifact, member: member, limitBytes: 65536 })) : undefined
-        let preview: ReactNode = L('バイナリの成果物です')
-        if (bytes) {
-          const data = Uint8Array.from(bytes.bytes)
-          const mime = /\.png$/i.test(member ?? '') ? 'image/png' : /\.jpe?g$/i.test(member ?? '') ? 'image/jpeg' : undefined
-          if (mime && bytes.eof === true) preview = <img alt={member} style={{ maxWidth: '100%' }} src={`data:${mime};base64,${btoa(Array.from(data, c => String.fromCharCode(c)).join(''))}`} />
-          else { try { preview = <pre className="selectable wrap-pre">{new TextDecoder('utf-8', { fatal: true }).decode(data)}</pre> } catch { /* The binary label remains visible. */ } }
-        }
-        return <><p>{session.displayPath(segs(a.card))} · {artifactName(s(a.artifactId), sOpt(a.label))} · #{String(a.invocation)}</p><p>{member}</p>{member && <EvidenceArtifactExport session={session} target={t} artifact={a} member={member} />}{preview}{bytes && bytes.eof !== true && <p>{L('先頭 64 KiB を表示')}</p>}</>
+        return <EvidenceArtifact key={href + session.recordingRevision} session={session} target={t} artifact={a} />
       }
       if (t.card) {
         const r = await rpc.record(t.run!, t.card, t.invocation ?? null)

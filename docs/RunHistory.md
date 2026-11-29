@@ -58,6 +58,11 @@ The UUID gives access to a sealed artifact within the project, including artifac
 created in earlier runs. The label next to it shows the invocation sequence and
 artifact counter. The Artifacts view lists runs with at least one available artifact for the selected Card.
 
+An artifact marked **Broken** has changed since sealing or can no longer be
+inspected. Choose **Open** to inspect the files still available, **Cancel** to
+leave it alone, or **Delete** to remove all artifacts created by that run.
+Opening a file preserves the original seal.
+
 A Card may create an artifact without KEEP for intermediate data. Later Cards
 can open it during the same run. At run end, including recovery of an interrupted
 run, its directory and database row are removed. A recorded value keeps its
