@@ -110,6 +110,7 @@ struct TransportServer::Conn {
   };
   std::deque<Out> outq;
   size_t out_bytes = 0;
+  std::string pending_pong;
   std::string wbuf;
   size_t wpos = 0;
   auto pending_bytes() const -> size_t {
@@ -352,6 +353,10 @@ bool TransportServer::fill_write(Conn& c) {
   if (c.wpos < c.wbuf.size()) return true;
   c.wbuf.clear();
   c.wpos = 0;
+  if (!c.pending_pong.empty()) {
+    c.wbuf.swap(c.pending_pong);
+    return true;
+  }
   if (c.outq.empty()) return false;
   Conn::Out o = std::move(c.outq.front());
   c.outq.pop_front();
@@ -411,6 +416,7 @@ void TransportServer::drop(Conn& c, const char* why) {
   log::info("connection " + std::to_string(c.id) + " closed: " + why);
   c.closing = true;
   c.outq.clear();
+  c.pending_pong.clear();
   c.out_bytes = 0;
   c.wbuf.clear();
   c.wpos = 0;
@@ -591,15 +597,9 @@ void TransportServer::parse_ws(Conn& c) {
         return drop(c, "websocket close");
       }
       if (opcode == 0x9) {
-        std::string pong;
-        pong += static_cast<char>(0x8A);
-        pong += static_cast<char>(payload.size());
-        pong += payload;
-        // Control frames may be interleaved; send directly when idle.
-        if (c.wpos >= c.wbuf.size()) {
-          c.wbuf = pong;
-          c.wpos = 0;
-        }
+        c.pending_pong.assign(1, static_cast<char>(0x8A));
+        c.pending_pong += static_cast<char>(payload.size());
+        c.pending_pong += payload;
       }
       continue;
     }
@@ -728,7 +728,8 @@ void TransportServer::loop() {
       // A pause can leave complete frames in memory. Resume those even if
       // the peer has sent no further bytes to wake poll.
       if (!c.closing && !c.reads_paused() && !c.rbuf.empty()) parse_input(c);
-      if (c.close_after_flush && c.outq.empty() && c.wpos >= c.wbuf.size())
+      if (c.close_after_flush && c.outq.empty() && c.pending_pong.empty() &&
+          c.wpos >= c.wbuf.size())
         c.closing = true;
       if (c.closing && c.wpos >= c.wbuf.size()) {
         ::close(c.fd);
@@ -738,7 +739,8 @@ void TransportServer::loop() {
         continue;
       }
       short ev = c.reads_paused() ? 0 : POLLIN;
-      if (c.wpos < c.wbuf.size() || !c.outq.empty()) ev |= POLLOUT;
+      if (c.wpos < c.wbuf.size() || !c.pending_pong.empty() || !c.outq.empty())
+        ev |= POLLOUT;
       fds.push_back({c.fd, ev, 0});
       ids.push_back(c.id);
       ++it;

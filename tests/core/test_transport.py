@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import struct
 
 import flatbuffers
@@ -136,8 +137,20 @@ def test_pipelined_pages_drain_without_dropping_the_connection(
         pending = set(range(2, 82))
         connection.sendall(b"".join(frame(encode_request(i, method, page))
                                     for i in sorted(pending)))
-        while pending:
-            payload = read(connection)
+        waiting_for_pong = websocket
+        if websocket:
+            assert connection.recv(1, socket.MSG_PEEK)
+            connection.sendall(ws_frame(b"busy", opcode=9))
+        while pending or waiting_for_pong:
+            if websocket:
+                opcode, payload = ws_packet(connection)
+                if opcode == 0xA:
+                    assert waiting_for_pong and payload == b"busy"
+                    waiting_for_pong = False
+                    continue
+                assert opcode == 0x2
+            else:
+                payload = read(connection)
             assert payload is not None, "connection closed with pages pending"
             message = Message.GetRootAs(payload)
             pending.remove(message.RequestId())
