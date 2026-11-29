@@ -263,6 +263,16 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
         assert (root / ".tsugumi/checkout.json").is_file(), step
         daemon.env.pop("TSUGUMI_ENABLE_FAULTS")
         daemon.env.pop("TSUGUMI_FAULT")
+        if step == 1:
+            journal = json.loads((root / ".tsugumi/checkout.json").read_text())
+            backup = root / ".tsugumi" / journal["scratch"] / "index"
+            original_index = backup.read_bytes()
+            backup.unlink()
+            damaged = snapshot()
+            daemon.start(expect_exit=True)
+            assert daemon.proc.returncode != 0
+            assert snapshot() == damaged
+            backup.write_bytes(original_index)
         daemon.restart()
         assert src_text(daemon.connect()) == "unsaved version", step
         assert snapshot() == original, step

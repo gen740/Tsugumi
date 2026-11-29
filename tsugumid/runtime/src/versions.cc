@@ -878,6 +878,14 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
   for (const auto& dir : {scratch, backup, preview})
     if (!stdfs::is_directory(stdfs::symlink_status(dir)))
       throw std::runtime_error("missing checkout recovery directory");
+  std::optional<std::string> index_before;
+  if (data.at("had_index") == "true") {
+    if (!stdfs::is_regular_file(stdfs::symlink_status(scratch / "index")))
+      throw std::runtime_error("missing checkout index backup");
+    index_before = fs::read_file_or_throw(scratch / "index");
+  } else if (data.at("had_index") != "false" || entry_exists(scratch / "index")) {
+    throw std::runtime_error("invalid checkout index backup");
+  }
   const auto moves = json::Array(data.at("moves"));
   for (auto it = moves.rbegin(); it != moves.rend(); ++it) {
     const auto move = json::Object(*it);
@@ -942,7 +950,7 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
     else
       fs::remove_file_durable(path);
   };
-  restore_file(git_index_path(index.get()), fs::read_file(scratch / "index"));
+  restore_file(git_index_path(index.get()), index_before);
   restore_file(stdfs::path(git_repository_path(repo)) / "HEAD",
                fs::read_file_or_throw(scratch / "HEAD"));
   fs::remove_file_durable(journal);
@@ -998,7 +1006,8 @@ auto Versions::checkout(
   Index index;
   check(git_repository_index(GitOut(index), r.get()), "checkout index");
   const stdfs::path index_path = git_index_path(index.get());
-  const auto index_before = fs::read_file(index_path);
+  const auto index_before = entry_exists(index_path)
+      ? std::optional(fs::read_file_or_throw(index_path)) : std::nullopt;
   const stdfs::path head_path =
       stdfs::path(git_repository_path(r.get())) / "HEAD";
   const auto head_before = fs::read_file_or_throw(head_path);
@@ -1131,6 +1140,7 @@ auto Versions::checkout(
       }));
     }
     fs::write_atomic(journal, json::Encode(json::Members{
+        {"had_index", index_before ? "true" : "false"},
         {"op_id", json::Quote(op_id)},
         {"scratch", json::Quote(scratch.path.filename().string())},
         {"from", json::Quote(before ? hex(&*before) : "")},
