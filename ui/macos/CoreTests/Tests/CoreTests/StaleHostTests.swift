@@ -22,17 +22,13 @@ extension AuthenticationTests {
     defer { try? FileManager.default.removeItem(at: root) }
     // After a reboot the recorded PID can belong to an unrelated live process.
     let reused = getpid()
-    let stale: [String: Any] = [
-      "pid": reused, "user_token": "stale", "endpoint": "",
-      "unix_socket": root.appendingPathComponent("gone/agent.sock").path,
-      "host_socket": root.appendingPathComponent("gone/host.sock").path,
-    ]
-    try JSONSerialization.data(withJSONObject: stale).write(to: state.appendingPathComponent("host.ready"))
+    try hostReadyBytes(pid: reused, unixSocket: root.appendingPathComponent("gone/agent.sock").path,
+                       hostSocket: root.appendingPathComponent("gone/host.sock").path, userToken: "stale")
+      .write(to: state.appendingPathComponent("host.ready"))
     try Data().write(to: state.appendingPathComponent("host.starting"))
     try Data().write(to: state.appendingPathComponent("host.lock"))
-    try JSONSerialization.data(withJSONObject: [
-      "application": "Tsugumi Dev", "hostname": ProcessInfo.processInfo.hostName, "pid": reused,
-    ]).write(to: state.appendingPathComponent("host.lock-owner"))
+    try lockOwnerBytes(pid: reused, application: "Tsugumi Dev")
+      .write(to: state.appendingPathComponent("host.lock-owner"))
 
     let client = CoreHostClient(support: root)
     await client.configureRuntime([])
@@ -47,12 +43,11 @@ extension AuthenticationTests {
 
     let activity: Tsugumi_Host_HostActivityT = try await client.hostCall(
       .hostactivityrequest, Tsugumi_Host_HostActivityRequestT())
-    let ready = try #require(try JSONSerialization.jsonObject(
-      with: Data(contentsOf: state.appendingPathComponent("host.ready"))) as? [String: Any])
-    let pid = try #require(ready["pid"] as? Int32)
+    let ready = try #require(CoreHostClient.hostReady(Data(contentsOf: state.appendingPathComponent("host.ready"))))
+    let pid = Int32(ready.pid)
     defer { try? finishFixtureProcess(pid, signal: SIGTERM) }
     #expect(pid != reused)
-    #expect(ready["user_token"] as? String != "stale")
+    #expect(ready.userToken != "stale")
     #expect(!activity.busy)
     #expect(try await client.activityBeforeQuit() == false)
   }

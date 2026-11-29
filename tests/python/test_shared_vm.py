@@ -5,7 +5,6 @@ another's run."""
 
 from __future__ import annotations
 
-import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -13,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import SharedVM, VMEnv, write_project
+from harness.control import read_host_ready
 from harness.host import HostConnection
 from projects import card
 from projects import run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
@@ -298,7 +298,7 @@ def test_host_launches_guest_core_with_its_trace_grant(tmp_path, rpc_trace):
                 return
 
             ready = Path(vm.directory.name) / "host-core/host.ready"
-            with closing(HostConnection(json.loads(ready.read_text()), trace=True)) as viewer:
+            with closing(HostConnection(read_host_ready(ready), trace=True)) as viewer:
                 project_id = env.ready["project_id"]
                 watched = viewer.call("HostTraceRequest", mode=Mode.Trace)
                 assert {r.id.decode() for r in watched.recorders if r.available} == {project_id}

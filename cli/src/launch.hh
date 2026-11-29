@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "tsugumi/client/client.hh"
+#include "tsugumi/protocol/host_generated.h"
 
 namespace tsugumi::cli {
 
@@ -26,13 +27,7 @@ struct Launch {
 };
 
 /** host.ready: what hostd publishes to local clients of this user. */
-struct Ready {
-  std::string unix_socket;  // Agent RPC
-  std::string host_socket;  // Host RPC
-  std::string user_token;
-  std::string external_token;
-  long pid = 0;
-};
+using Ready = Tsugumi::Host::HostReadyT;
 
 auto LaunchFromEnvironment(const std::filesystem::path& executable,
                            std::string application = "tsugumi") -> Launch;

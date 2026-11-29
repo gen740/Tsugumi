@@ -200,9 +200,10 @@ class Remote:
     of calling its process-owning constructor. Only this connection is owned here.
     """
     def __init__(self, ready_file, endpoint, public_key):
+        from harness.control import read_host_ready
         from harness.host import Host
         self.call_wire = Host.call
-        ready = json.loads(ready_file.read_text())
+        ready = read_host_ready(ready_file)
         self.request_id = 0
         self.service = "bench-" + uuid.uuid4().hex
         self.projects = []

@@ -31,17 +31,15 @@ public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable
     return Self(code: "busy", message: message, requestID: requestID)
   }
 
-  static func checkStartup(_ value: [String: Any]) throws {
-    guard value["code"] as? String == "host_state_locked" else { return }
-    let holder = value["lock_holder"] as? [String: Any]
+  static func hostStateLocked(_ locked: Tsugumi_Host_HostStateLockedT) -> Self {
     let message: String
-    if let application = holder?["application"] as? String, !application.isEmpty,
-       let pid = holder?["pid"] as? Int, pid > 1 {
+    if let application = locked.holder?.application, !application.isEmpty,
+       let pid = locked.holder?.pid, pid > 1 {
       message = String(format: String(localized: "%@（PID %@）がホストの状態フォルダを使用しています。そのプロセスを終了してから再試行してください。"), application, String(pid))
     } else {
       message = String(localized: "別の Tsugumi のホストサービスが状態フォルダを使用しています。そのホストサービスを終了してから再試行してください。")
     }
-    throw Self(code: "host_state_locked", message: message, requestID: nil)
+    return Self(code: "host_state_locked", message: message, requestID: nil)
   }
 }
 
@@ -184,7 +182,7 @@ public actor CoreHostClient {
 
   /// Observe the resident service without starting one just to quit it.
   public func activityBeforeQuit() async throws -> Bool {
-    guard Self.liveHost(stateDirectory, "host.ready") != nil else { return false }
+    guard Self.liveHost(stateDirectory) != nil else { return false }
     let activity: Tsugumi_Host_HostActivityT = try await hostCall(
       .hostactivityrequest, Tsugumi_Host_HostActivityRequestT(), existingOnly: true)
     return activity.busy
@@ -195,7 +193,7 @@ public actor CoreHostClient {
   /// external Agent's run) keeps the host, its project daemons and the VM;
   /// hostd ends once nobody uses it. A host that is still starting is stopped.
   public func releaseForQuit() async {
-    if Self.liveHost(stateDirectory, "host.ready") != nil {
+    if Self.liveHost(stateDirectory) != nil {
       let _: Tsugumi_Service_AcknowledgementT? = try? await hostCall(
         .hostreleaserequest, Tsugumi_Host_HostReleaseRequestT(), timeout: .seconds(2), existingOnly: true)
     }
@@ -206,8 +204,8 @@ public actor CoreHostClient {
   public func stopResident() async {
     HostProcessLifetime.shared.end()
     let state = stateDirectory
-    guard let value = Self.liveHost(state, "host.ready"),
-          let pid = value["pid"] as? Int32 else { return }
+    guard let value = Self.liveHost(state) else { return }
+    let pid = Int32(value.pid)
     await withCheckedContinuation { continuation in
       let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
       exit.setEventHandler { exit.cancel() }
@@ -218,7 +216,7 @@ public actor CoreHostClient {
     }
   }
 
-  /// A publication in the state folder, only while the process that wrote it
+  /// host.ready in the state folder, only while the process that wrote it
   /// still holds host.lock. A file left by a crash, a power loss or an unclean
   /// shutdown names a PID that is gone or, after a reboot, belongs to another
   /// process; the socket paths in it lead nowhere.
@@ -228,10 +226,10 @@ public actor CoreHostClient {
   /// F_GETLK only asks who holds it, so this never competes with a starting
   /// hostd. When it answers no, `--ensure` decides: it takes over a free lock
   /// and removes the stale files, or prints the live host's publication.
-  static func liveHost(_ state: URL, _ name: String) -> [String: Any]? {
-    guard let bytes = try? Data(contentsOf: state.appendingPathComponent(name)),
-          let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-          let pid = value["pid"] as? Int32, pid > 1 else { return nil }
+  static func liveHost(_ state: URL) -> Tsugumi_Host_HostReadyT? {
+    guard let bytes = try? Data(contentsOf: state.appendingPathComponent("host.ready")),
+          let value = hostReady(bytes), value.pid > 1, value.pid <= Int64(Int32.max) else { return nil }
+    let pid = Int32(value.pid)
     let fd = open(state.appendingPathComponent("host.lock-owner").path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { return nil }
     defer { Darwin.close(fd) }
@@ -242,15 +240,44 @@ public actor CoreHostClient {
     return value
   }
 
+  /// The readiness a host publishes, or nil when the bytes are not one.
+  public static func hostReady(_ bytes: Data) -> Tsugumi_Host_HostReadyT? {
+    var buffer = ByteBuffer(data: bytes)
+    guard let ready: Tsugumi_Host_HostReady = try? getCheckedRoot(byteBuffer: &buffer) else { return nil }
+    return ready.unpack()
+  }
+
+  /// The size-prefixed EnsureReply that `tsugumi-hostd --ensure` prints, or nil
+  /// when the process ended before it answered.
+  static func ensureReply(_ output: FileHandle) async throws -> Tsugumi_Host_EnsureReplyT? {
+    // The prefix stays in front of the buffer: its tables are aligned
+    // counting the 4 bytes of the size.
+    var bytes = Data()
+    var size: Int?
+    for try await byte in output.bytes {
+      bytes.append(byte)
+      if size == nil, bytes.count == 4 {
+        let length = bytes.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
+        guard length > 0, length <= 1 << 20 else { return nil }
+        size = 4 + length
+      }
+      if let size, bytes.count == size { break }
+    }
+    guard let size, bytes.count == size else { return nil }
+    var buffer = ByteBuffer(data: bytes)
+    guard let reply: Tsugumi_Host_EnsureReply = try? getPrefixedSizeCheckedRoot(byteBuffer: &buffer) else { return nil }
+    return reply.unpack()
+  }
+
   /// The host service was not reached. Callers that wait for a restart treat
   /// the code like a closed connection.
   static var hostUnreachable: CoreHostFailure {
     CoreHostFailure(code: "disconnected", message: String(localized: "ホストサービスに接続できませんでした"), requestID: nil)
   }
 
-  private func ready(existingOnly: Bool = false) async throws -> [String: Any] {
+  private func ready(existingOnly: Bool = false) async throws -> Tsugumi_Host_HostReadyT {
     let state = stateDirectory
-    if let existing = Self.liveHost(state, "host.ready") { return existing }
+    if let existing = Self.liveHost(state) { return existing }
     if existingOnly { throw Self.hostUnreachable }
     let socketRoot = ProcessInfo.processInfo.environment["TSUGUMI_SOCKET_DIR"] ?? "/private/tmp"
     let directory = URL(fileURLWithPath: socketRoot, isDirectory: true).appendingPathComponent("tsugumi-host-\(UUID().uuidString.prefix(8))")
@@ -290,16 +317,14 @@ public actor CoreHostClient {
     HostProcessLifetime.shared.launched(daemon.processIdentifier)
     defer { HostProcessLifetime.shared.becameReady(daemon.processIdentifier) }
     try handle.close()
-    var value: [String: Any]?
-    for try await line in output.fileHandleForReading.bytes.lines {
-      value = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-      break
+    let reply = try await Self.ensureReply(output.fileHandleForReading)
+    if let locked = reply?.outcome?.value as? Tsugumi_Host_HostStateLockedT {
+      throw CoreHostFailure.hostStateLocked(locked)
     }
-    guard let value else {
+    guard let value = reply?.outcome?.value as? Tsugumi_Host_HostReadyT else {
       throw CoreHostFailure(code: "unavailable", message: "The host service exited during startup; see \(log.path)", requestID: nil)
     }
-    try CoreHostFailure.checkStartup(value)
-    if log != stateLog, value["pid"] as? Int32 == daemon.processIdentifier {
+    if log != stateLog, value.pid == Int64(daemon.processIdentifier) {
       if rename(log.path, stateLog.path) != 0 {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
       }
@@ -309,7 +334,7 @@ public actor CoreHostClient {
 
   public func traceConnection() async throws -> HostTraceConnection {
     let ready = try await ready(existingOnly: true)
-    guard let socket = ready["host_socket"] as? String, let token = ready["user_token"] as? String else {
+    guard let socket = ready.hostSocket, let token = ready.userToken else {
       throw CoreHostFailure(code: "protocol", message: "Invalid service endpoints", requestID: nil)
     }
     return await HostTraceConnection(socket: socket, token: token)
@@ -330,11 +355,11 @@ public actor CoreHostClient {
     let ready = try await ready(existingOnly: existingOnly)
     // Quit may have started while the launched process was publishing readiness.
     if HostProcessLifetime.shared.isEnding {
-      if let pid = ready["pid"] as? Int32, pid > 1 { HostProcessLifetime.shared.requestStop(pid) }
+      if ready.pid > 1, ready.pid <= Int64(Int32.max) { HostProcessLifetime.shared.requestStop(Int32(ready.pid)) }
       throw CancellationError()
     }
-    guard let agentSocket = ready["unix_socket"] as? String, let hostSocket = ready["host_socket"] as? String,
-          let token = ready["user_token"] as? String else {
+    guard let agentSocket = ready.unixSocket, let hostSocket = ready.hostSocket,
+          let token = ready.userToken else {
       throw CoreHostFailure(code: "protocol", message: "Invalid service endpoints", requestID: nil)
     }
     let identity = UUID()

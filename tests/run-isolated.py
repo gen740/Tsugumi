@@ -7,10 +7,10 @@ reported, never removed. No application support directory is inspected.
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -62,18 +62,33 @@ def marked_service_process(pid, root):
     return f'TSUGUMI_TEST_RUN_ROOT={root}' in result.stdout.split()
 
 
+def flatbuffer_long(data, field):
+    """A long field of a FlatBuffer's root table, by its index in the schema
+    (0 when absent). The runner reads the pid of hostd's host.ready
+    (Tsugumi.Host.HostReady) and tsugumid's server.ready
+    (Tsugumi.State.ServerReady) before any bindings are built."""
+    table, = struct.unpack_from('<I', data, 0)
+    vtable = table - struct.unpack_from('<i', data, table)[0]
+    size, = struct.unpack_from('<H', data, vtable)
+    slot = 4 + 2 * field
+    offset = struct.unpack_from('<H', data, vtable + slot)[0] if slot + 2 <= size else 0
+    return struct.unpack_from('<q', data, table + offset)[0] if offset else 0
+
+
 def stop_services(root, group=None):
     # Detached UI hosts deliberately survive their UI. Read only this run's
     # discovery records, including hosts whose command has no state argument.
     recorded = set()
     for directory, _, files in os.walk(root, followlinks=False):
         # Project daemons carry the test directory in their arguments.
-        for name in ('host.ready', 'server.json'):
+        for name, field in (('host.ready', 9), ('server.ready', 4)):
             if name in files and not (Path(directory) / name).is_symlink():
                 try:
-                    recorded.add(int(json.loads((Path(directory) / name).read_text())['pid']))
-                except (OSError, ValueError, KeyError, TypeError):
-                    pass
+                    pid = flatbuffer_long((Path(directory) / name).read_bytes(), field)
+                except (OSError, struct.error):
+                    continue
+                if pid > 1:
+                    recorded.add(pid)
     own = str(root) + '/'
     def owned():
         return {pid for pid, command in processes().items()

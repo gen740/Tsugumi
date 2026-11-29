@@ -10,11 +10,11 @@ folder there, a write succeeds and is gone with the sandbox."""
 
 from __future__ import annotations
 
-import json
 import os
 import socket
 
 from projects import card, conn, run_and_wait, start_run, write_nix_project as write
+from harness.control import write_host_path_bindings
 from harness.real_cards import TXT, accept_in_background, python_card, txt_main
 from tsugumi_client import RpcFailure, path, text
 from Tsugumi.Data.RunState import RunState
@@ -131,10 +131,10 @@ def test_linux_switches_and_named_grants(core_factory, tmp_path):
         start_run(client, "enabled")
     assert failure.value.args_map["host_path_name"] == "sample_data"
     assert not client.call("RunHistoryRequest").runs
-    (daemon.control / "host-path-bindings.json").write_text(json.dumps({
+    write_host_path_bindings(daemon.control, {
         "sample_data": {"path": str(shared.resolve()), "write": True},
         "result": {"path": str(writable.resolve()), "write": True},
-    }))
+    })
     for name in scripts:
         run_id, status = run_and_wait(client, name)
         assert status.state == RunState.succeeded, log_of(client, run_id, name, 2)

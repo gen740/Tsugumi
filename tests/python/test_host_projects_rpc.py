@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import importlib
+import io
 import re
 import socket
 import struct
@@ -14,6 +15,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from harness.control import (lock_owner_bytes, host_ready_bytes, read_ensure_reply, read_host_ready,
+                             read_lock_owner)
 from harness.file_events import process_file
 
 import pytest
@@ -56,25 +59,22 @@ def test_ensure_reports_the_live_holder_when_readiness_is_missing(tmp_path):
                                       stderr=subprocess.PIPE, timeout=10)
             assert reopened.returncode == 0
             ready.unlink()
-            blocked = subprocess.run([str(HOST), "--ensure", *args], capture_output=True, text=True, timeout=10)
+            blocked = subprocess.run([str(HOST), "--ensure", *args], capture_output=True, timeout=10)
             assert blocked.returncode == 1
-            error = json.loads(blocked.stdout)
-            assert error["code"] == "host_state_locked"
+            kind, error = read_ensure_reply(io.BytesIO(blocked.stdout))
+            assert kind == "locked"
             assert error["lock_holder"] == {"pid": holder.pid, "application": "Tsugumi Dev"}
             assert "Quit it and retry" in error["message"]
-            assert "pid" not in error
             assert holder.poll() is None
         # A copied or stale record can even name a live PID. Without the
         # record's OS lock it does not identify whoever holds host.lock.
-        (state / "host.lock-owner").write_text(json.dumps({
-            "pid": os.getpid(), "application": "Stale", "hostname": socket.gethostname(),
-        }))
+        (state / "host.lock-owner").write_bytes(lock_owner_bytes(os.getpid(), "Stale", socket.gethostname()))
         with (state / "host.lock").open("r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            blocked = subprocess.run([str(HOST), "--ensure", *args], capture_output=True, text=True, timeout=10)
+            blocked = subprocess.run([str(HOST), "--ensure", *args], capture_output=True, timeout=10)
             assert blocked.returncode == 1
-            error = json.loads(blocked.stdout)
-            assert error["code"] == "host_state_locked"
+            kind, error = read_ensure_reply(io.BytesIO(blocked.stdout))
+            assert kind == "locked"
             assert "lock_holder" not in error
             assert "Stale" not in error["message"]
         with running_host(args, ready, tmp_path / "restarted.log"):
@@ -89,25 +89,24 @@ def test_ensure_takes_over_a_publication_left_without_a_lock_owner(tmp_path):
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
     ready = state / "host.ready"
-    ready.write_text(json.dumps({"pid": os.getpid(), "unix_socket": str(tmp_path / "gone"),
-                                 "host_socket": str(tmp_path / "gone"), "user_token": "stale"}))
+    ready.write_bytes(host_ready_bytes(pid=os.getpid(), unix_socket=str(tmp_path / "gone"),
+                                       host_socket=str(tmp_path / "gone"), user_token="stale"))
     (state / "host.starting").write_text("")
     (state / "host.lock").write_text("")
-    (state / "host.lock-owner").write_text(json.dumps({
-        "pid": os.getpid(), "application": "Tsugumi Dev", "hostname": socket.gethostname(),
-    }))
+    (state / "host.lock-owner").write_bytes(lock_owner_bytes(os.getpid(), "Tsugumi Dev", socket.gethostname()))
     with tempfile.TemporaryDirectory(prefix="tsugumi-host-") as short:
         args = ["--ensure", "--state-dir", str(state), "--unix", short + "/s",
                 "--socket-dir", short + "/b", "--no-websocket"]
         with (tmp_path / "host.log").open("w") as log:
-            proc = subprocess.Popen([str(HOST), *args], stdout=subprocess.PIPE, stderr=log, text=True)
+            proc = subprocess.Popen([str(HOST), *args], stdout=subprocess.PIPE, stderr=log)
         try:
-            published = json.loads(proc.stdout.readline())
+            kind, published = read_ensure_reply(proc.stdout)
+            assert kind == "ready"
             assert published["pid"] == proc.pid
             assert published["user_token"] != "stale"
-            assert published == json.loads(ready.read_text())
-            owner = json.loads((state / "host.lock-owner").read_text())
-            assert owner["pid"] == proc.pid
+            assert published == read_host_ready(ready)
+            owner = read_lock_owner(state / "host.lock-owner")
+            assert owner == {"pid": proc.pid, "application": "tsugumi-hostd", "hostname": socket.gethostname()}
             assert proc.poll() is None
         finally:
             proc.terminate()
@@ -164,7 +163,7 @@ def host(tmp_path):
         try:
             published = process_file(proc, state / "host.ready")
             assert published is not None, (tmp_path / "host.log").read_text()
-            ready = json.loads(published.read_text())
+            ready = read_host_ready(published)
 
             import flatbuffers
             from Tsugumi.Host.Message import Message, MessageT

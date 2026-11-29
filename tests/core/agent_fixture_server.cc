@@ -1,3 +1,4 @@
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
@@ -246,6 +247,22 @@ auto Readiness(ChildProcess& process, const std::filesystem::path& path,
   if (WaitForPath(path, [&] { return std::filesystem::is_regular_file(path); },
                   process.Pid())) {
     const auto bytes = Read(path);
+    if (path.filename() == "host.ready") {
+      const auto host = flat::decode<Tsugumi::Host::HostReady>(bytes);
+      if (!host) throw std::runtime_error("invalid host readiness");
+      return json::Encode(json::Members{
+          {"endpoint", json::Quote(host->endpoint)},
+          {"unix_socket", json::Quote(host->unix_socket)},
+          {"host_endpoint", json::Quote(host->host_endpoint)},
+          {"host_socket", json::Quote(host->host_socket)},
+          {"execution_broker", json::Quote(host->execution_broker)},
+          {"user_token", json::Quote(host->user_token)},
+          {"external_token", json::Quote(host->external_token)},
+          {"server_id", json::Quote(host->server_id)},
+          {"web_url", json::Quote(host->web_url)},
+          {"pid", std::to_string(host->pid)},
+      });
+    }
     if (path.filename() != "server.ready") return bytes;
     const auto ready = flat::decode<Tsugumi::State::ServerReady>(bytes);
     if (!ready) throw std::runtime_error("invalid project readiness");

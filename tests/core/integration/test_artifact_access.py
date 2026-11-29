@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 
+from harness.control import write_host_path_bindings
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
 from projects import card, conn, run_and_wait, write_nix_project
@@ -86,9 +87,9 @@ def test_invocation_can_open_a_sealed_artifact_by_uuid(core_factory, project):
                       host_paths=("project",) if sandboxed_grant else ())
     daemon = core_factory(project_root=project)
     if sandboxed_grant:
-        (daemon.control / "host-path-bindings.json").write_text(json.dumps({
+        write_host_path_bindings(daemon.control, {
             "project": {"path": str(project.resolve()), "write": True},
-        }))
+        })
     client = daemon.connect()
     previous = 0
     for _ in range(2):

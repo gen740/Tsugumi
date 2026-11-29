@@ -7,6 +7,52 @@ namespace Tsugumi.Host;
 attribute "trace_secret";
 // Every optional list in this contract is empty when its vector is omitted.
 
+// ---- The host's state folder ----------------------------------------------------
+
+/// host.ready: how this user's local clients reach the running host. Written
+/// atomically once both listeners accept; mode 0600 (it holds the tokens) in
+/// the 0700 state folder. A client trusts it only while the process in pid
+/// holds the OS record lock on host.lock-owner.
+table HostReady {
+  /// Agent RPC: ws://host:port/rpc, empty without TCP, and the Unix socket.
+  endpoint:string;
+  unix_socket:string;
+  /// Host RPC, the same way.
+  host_endpoint:string;
+  host_socket:string;
+  /// unix:<path> of the execution broker the project daemons reach.
+  execution_broker:string;
+  user_token:string;
+  external_token:string;
+  server_id:string;
+  web_url:string;
+  pid:long;
+}
+
+/// <lock>-owner beside host.lock and agent.lock: who holds the lock. The
+/// holder keeps an OS record lock on the file, so a record left by a process
+/// that ended names nobody.
+table LockOwner {
+  pid:long;
+  application:string;
+  hostname:string;
+}
+
+/// Another process holds the state folder and has published no readiness.
+/// holder is set only when that process could be verified.
+table HostStateLocked {
+  message:string;
+  holder:LockOwner;
+}
+
+union EnsureOutcome { HostReady, HostStateLocked }
+
+/// The stdout of `tsugumi-hostd --ensure`: one size-prefixed buffer, the
+/// running host's readiness or why there is none.
+table EnsureReply {
+  outcome:EnsureOutcome;
+}
+
 // Secret input is accepted only by the human-only Host ProviderSet request.
 // context_limit is an optional input-token budget (0 selects the model budget).
 // The host reserves max_tokens and a margin from the model context window.

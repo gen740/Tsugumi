@@ -26,12 +26,10 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json_object.hh"
 #include "tsugumi/workerd/scratch_policy.hh"
 
 namespace tsugumi::host {
 namespace H = Tsugumi::Host;
-namespace json = ::tsugumi::json;
 namespace {
 using namespace std::chrono_literals;
 
@@ -61,11 +59,6 @@ struct FileIdentity {
   }
 };
 
-auto Strings(const std::vector<std::string>& values) -> std::string {
-  std::vector<std::string> encoded;
-  for (const auto& value : values) encoded.push_back(json::Quote(value));
-  return json::Encode(encoded);
-}
 auto ProjectStatePath(const std::string& project,
                       const std::filesystem::path& name)
     -> std::filesystem::path {
@@ -258,13 +251,9 @@ struct Environments::Impl {
       if (const auto raw = fs::read_file(control / "origins"))
         if (const auto list = flat::decode<Tsugumi::State::Origins>(*raw))
           entry->origins = list->origins;
-      try {
-        if (const auto raw = fs::read_file(control / "attached.json"))
-          for (const auto& value :
-               json::Array(json::Get(json::Object(*raw), "folders", "[]")))
-            entry->folders.push_back(json::String(value));
-      } catch (const std::exception&) {
-      }
+      if (const auto raw = fs::read_file(control / "attached.bin"))
+        if (const auto attached = flat::decode<Tsugumi::State::Attached>(*raw))
+          entry->folders = attached->folders;
       entry->state.folders = entry->folders;
       // A State query may rediscover a resident daemon after hostd restarts.
     }
@@ -423,17 +412,16 @@ struct Environments::Impl {
       if (options.process->Guest() && entry.mounted.empty()) {
         // Restore actual shares after a hostd restart, never guess from paths
         // currently present in either filesystem.
-        const auto saved =
+        const auto raw =
             fs::read_file(std::filesystem::path(entry.state.control_dir) /
-                          "mounted-folders.json");
+                          "mounted-folders.bin");
+        const auto saved =
+            raw ? flat::decode<Tsugumi::State::MountedFolders>(*raw)
+                : std::nullopt;
         if (!saved) return false;
         std::vector<EnvironmentMount> mounted;
-        for (const auto& raw : json::Array(*saved)) {
-          const auto mount = json::Object(raw);
-          mounted.push_back({json::Text(mount, "name"),
-                             json::Text(mount, "path"),
-                             json::Bool(json::Get(mount, "read_only"))});
-        }
+        for (const auto& mount : saved->mounts)
+          mounted.push_back({mount->name, mount->path, mount->read_only});
         entry.mounted = std::move(mounted);
       }
       entry.pid = *handle;
@@ -460,9 +448,11 @@ struct Environments::Impl {
   }
   auto WriteFolders(Entry& entry, const std::vector<std::string>& folders)
       -> void {
+    Tsugumi::State::AttachedT attached;
+    attached.folders = folders;
     fs::write_atomic(
-        std::filesystem::path(entry.state.control_dir) / "attached.json",
-        json::Encode(json::Members{{"folders", Strings(folders)}}), 0600);
+        std::filesystem::path(entry.state.control_dir) / "attached.bin",
+        flat::encode<Tsugumi::State::Attached>(attached), 0600);
     entry.folders = folders;
     entry.state.folders = folders;
   }
@@ -475,8 +465,15 @@ struct Environments::Impl {
     launch.folders = entry.folders;
     launch.mounts = {{"project", launch.project, false},
                      {"control", launch.control, false}};
-    json::Members bindings;
     std::map<std::string, std::string> paths;
+    const auto bind = [&](const std::string& key, std::string path,
+                          bool write) {
+      auto binding = std::make_unique<Tsugumi::State::HostPathBindingT>();
+      binding->key = key;
+      binding->path = std::move(path);
+      binding->write = write;
+      launch.host_path_bindings.bindings.push_back(std::move(binding));
+    };
     if (options.host_paths) {
       const auto id = fs::read_file(std::filesystem::path(launch.project) /
                                     ".tsugumi/project-id");
@@ -501,12 +498,11 @@ struct Environments::Impl {
       // the name with an empty tag until the environment mounts its folder.
       for (const auto& [key, path] : paths) {
         const auto mount = host_folders.find(path);
-        bindings[key] = json::Encode(json::Members{
-            {"path", json::Quote(mount == host_folders.end()
-                                     ? ""
-                                     : crypto::sha256_hex(path).substr(0, 16))},
-            {"write",
-             mount != host_folders.end() && mount->second ? "true" : "false"}});
+        bind(key,
+             mount == host_folders.end()
+                 ? ""
+                 : crypto::sha256_hex(path).substr(0, 16),
+             mount != host_folders.end() && mount->second);
       }
       for (const auto& [path, write] : host_folders)
         launch.mounts.push_back(
@@ -516,11 +512,8 @@ struct Environments::Impl {
           launch.mounts.push_back(
               {"chat-" + crypto::sha256_hex(path).substr(0, 16), path, true});
     } else {
-      for (const auto& [key, path] : paths)
-        bindings[key] = json::Encode(
-            json::Members{{"path", json::Quote(path)}, {"write", "true"}});
+      for (const auto& [key, path] : paths) bind(key, path, true);
     }
-    launch.host_path_bindings = json::Encode(bindings);
     return launch;
   }
   auto Start(Entry& entry, const H::EnvironmentRequestT& request) -> void {
@@ -582,8 +575,9 @@ struct Environments::Impl {
         Stop(entry);
       } else {
         fs::write_atomic(std::filesystem::path(entry.state.control_dir) /
-                             "host-path-bindings.json",
-                         next.host_path_bindings,
+                             "host-path-bindings.bin",
+                         flat::encode<Tsugumi::State::HostPathBindings>(
+                             next.host_path_bindings),
                          options.process->Guest() ? 0644 : 0600);
         entry.mounted = next.mounts;
         Authorize(entry);
@@ -659,18 +653,22 @@ struct Environments::Impl {
       }
       launch.log = control / "server.log";
       launch.authorization = Authorize(entry);
-      std::vector<std::string> mounted;
-      for (const auto& mount : launch.mounts)
-        mounted.push_back(json::Encode(
-            json::Members{{"name", json::Quote(mount.name)},
-                          {"path", json::Quote(mount.path)},
-                          {"read_only", mount.read_only ? "true" : "false"}}));
-      fs::write_atomic(control / "mounted-folders.json", json::Encode(mounted),
+      Tsugumi::State::MountedFoldersT mounted;
+      for (const auto& mount : launch.mounts) {
+        auto folder = std::make_unique<Tsugumi::State::MountedFolderT>();
+        folder->name = mount.name;
+        folder->path = mount.path;
+        folder->read_only = mount.read_only;
+        mounted.mounts.push_back(std::move(folder));
+      }
+      fs::write_atomic(control / "mounted-folders.bin",
+                       flat::encode<Tsugumi::State::MountedFolders>(mounted),
                        0600);
       // Recorded before the launch: a launch that fails after the process has
       // started (its reply was lost) leaves a process holding these mounts.
-      fs::write_atomic(control / "host-path-bindings.json",
-                       launch.host_path_bindings,
+      fs::write_atomic(control / "host-path-bindings.bin",
+                       flat::encode<Tsugumi::State::HostPathBindings>(
+                           launch.host_path_bindings),
                        options.process->Guest() ? 0644 : 0600);
       entry.mounted = launch.mounts;
       launch.stop = start_stop.get_token();

@@ -10,6 +10,8 @@
 #include <optional>
 
 #include "fixture.hh"
+#include "tsugumi/protocol/runtime_state_generated.h"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "tsugumi/workerd/protocol.hh"
@@ -367,12 +369,16 @@ TEST_F(EnvironmentFixture, FoldersCanBeWithdrawnAndOmittedVectorsMeanEmpty) {
   const auto state = Environment(H::EnvironmentAction::Start);
   ASSERT_EQ(state.phase, H::EnvironmentPhase::Ready);
   const auto attached =
-      std::filesystem::path(state.control_dir) / "attached.json";
-  EXPECT_EQ(JsonString(Read(attached), "/folders/0"), folder.string());
+      std::filesystem::path(state.control_dir) / "attached.bin";
+  const auto saved = tsugumi::flat::decode<Tsugumi::State::Attached>(Read(attached));
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->folders, std::vector{folder.string()});
   const auto withdrawn =
       Environment(H::EnvironmentAction::RemoveFolders, {folder.string()});
   EXPECT_EQ(withdrawn.pid, state.pid);
-  EXPECT_EQ(Read(attached), R"({"folders":[]})");
+  const auto emptied = tsugumi::flat::decode<Tsugumi::State::Attached>(Read(attached));
+  ASSERT_TRUE(emptied);
+  EXPECT_TRUE(emptied->folders.empty());
   EXPECT_EQ(LaunchCount(), 1u);
   const auto runtime =
       Call(*host, H::RequestPayload::HostRuntimeRequest,

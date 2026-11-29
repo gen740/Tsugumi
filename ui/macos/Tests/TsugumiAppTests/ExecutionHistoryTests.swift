@@ -31,8 +31,7 @@ extension ChatResumeTests {
     try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
     let holder = try FixtureHostLock(state: state)
     defer { holder.release() }
-    try JSONSerialization.data(withJSONObject: ["protocol": 0, "pid": holder.pid,
-      "unix_socket": socket, "host_socket": socket, "user_token": "fixture"])
+    try hostReadyBytes(pid: holder.pid, unixSocket: socket, hostSocket: socket, userToken: "fixture")
       .write(to: state.appendingPathComponent("host.ready"))
     let host = Task {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in

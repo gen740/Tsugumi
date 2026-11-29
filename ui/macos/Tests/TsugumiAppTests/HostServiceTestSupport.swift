@@ -99,8 +99,8 @@ private actor HostServiceLock {
     // after the fixture's original Process exited. Never inspect real support.
     if let state,
        let data = try? Data(contentsOf: state.appendingPathComponent("host.ready")),
-       let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       let pid = record["pid"] as? Int32, pid > 1, pid != getpid() {
+       let record = CoreHostClient.hostReady(data),
+       let pid = Int32(exactly: record.pid), pid > 1, pid != getpid() {
       try? finishFixtureProcess(pid, signal: SIGTERM)
     }
   }

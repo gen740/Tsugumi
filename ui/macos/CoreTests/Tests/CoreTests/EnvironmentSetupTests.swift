@@ -16,11 +16,12 @@ final class EnvironmentSetupTests: XCTestCase {
 
   func testHostLockStartupFailureShowsTheHolderAndHowToRetry() async {
     let status = await EnvironmentManager.SetupStatus.query {
-      try CoreHostFailure.checkStartup([
-        "code": "host_state_locked", "message": "Internal diagnostic",
-        "lock_holder": ["pid": 2345, "application": "Tsugumi Dev"],
-      ])
-      return Tsugumi_Host_HostRuntimeT()
+      let locked = Tsugumi_Host_HostStateLockedT()
+      locked.message = "Internal diagnostic"
+      locked.holder = Tsugumi_Host_LockOwnerT()
+      locked.holder?.pid = 2345
+      locked.holder?.application = "Tsugumi Dev"
+      throw CoreHostFailure.hostStateLocked(locked)
     }
     let shown = String(format: String(localized: "%@（PID %@）がホストの状態フォルダを使用しています。そのプロセスを終了してから再試行してください。"), "Tsugumi Dev", "2345")
     XCTAssertEqual(status, .failed(shown))

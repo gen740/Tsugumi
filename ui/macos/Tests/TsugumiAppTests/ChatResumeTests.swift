@@ -107,12 +107,12 @@ import TsugumiTestSupport
       // An observing client can win the startup lock. Status 4 means wait for
       // that service, not that the replacement service failed to start.
       let replacement = core
-      func read() -> [String: Any]? {
+      func read() -> Tsugumi_Host_HostReadyT? {
         guard let bytes = try? Data(contentsOf: readyFile),
-              let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              let pid = value["pid"] as? Int32, pid != oldPID, kill(pid, 0) == 0,
-              value["unix_socket"] is String, value["host_socket"] is String,
-              value["user_token"] is String else { return nil }
+              let value = CoreHostClient.hostReady(bytes), value.pid > 1,
+              Int32(exactly: value.pid) != oldPID, kill(Int32(value.pid), 0) == 0,
+              value.unixSocket != nil, value.hostSocket != nil,
+              value.userToken != nil else { return nil }
         return value
       }
       var ready = try fixtureReadiness(readyFile, pid: replacement.processIdentifier, read: read)
@@ -123,7 +123,7 @@ import TsugumiTestSupport
         }
       }
       let value = try #require(ready, "The host service did not become ready")
-      servicePID = try #require(value["pid"] as? Int32)
+      servicePID = Int32(truncatingIfNeeded: value.pid)
     }
 
     func makeSession() throws -> ProjectSession {

@@ -1,6 +1,5 @@
 """A real hostd process and its public, user-authenticated Host socket."""
 import importlib
-import json
 import os
 import socket
 import struct
@@ -11,6 +10,7 @@ from pathlib import Path
 
 import flatbuffers
 
+from .control import read_host_ready
 from .daemon import BUILD
 from .file_events import process_file
 from .remote_worker import exact, string
@@ -127,7 +127,7 @@ class Host(HostConnection):
             ready = process_file(self.process, self.directory / "host.ready")
             if ready is None:
                 raise RuntimeError(self.log_path.read_text())
-            self.ready = json.loads(ready.read_text())
+            self.ready = read_host_ready(ready)
             super().__init__(self.ready)
         except BaseException:
             self._stop()

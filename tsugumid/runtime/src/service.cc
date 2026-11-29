@@ -16,6 +16,7 @@
 #include <sys/sysctl.h>
 #endif
 #include <iterator>
+#include <map>
 #include <set>
 
 #include "execution_service.hh"
@@ -999,11 +1000,14 @@ auto Service::host_path_binds(const Node& node) const
     }
     return result;
   }
-  json::Members bindings;
+  std::map<std::string, Tsugumi::State::HostPathBindingT, std::less<>>
+      bindings;
   if (!opts_.control_dir.empty())
-    if (const auto text =
-            fs::read_file(opts_.control_dir / "host-path-bindings.json"))
-      bindings = json::Object(*text);
+    if (const auto bytes =
+            fs::read_file(opts_.control_dir / "host-path-bindings.bin"))
+      if (auto file = flat::decode<Tsugumi::State::HostPathBindings>(*bytes))
+        for (auto& binding : file->bindings)
+          bindings.emplace(binding->key, std::move(*binding));
   std::vector<WorkerSpawn::Bind> result;
   for (const auto& grant : node.settings.grants.host_paths) {
     const auto key = node.project_dir + grant.name;
@@ -1018,11 +1022,10 @@ auto Service::host_path_binds(const Node& node) const
                        "' is unbound. Choose its folder in Project Settings > "
                        "Host Paths.",
                    hint);
-    const auto binding = json::Object(entry->second);
-    const auto path = json::Text(binding, "path");
+    const auto& path = entry->second.path;
+    const auto write = entry->second.write;
     if (!opts_.host_folders.empty() &&
-        (path.empty() ||
-         (grant.write && json::Get(binding, "write") != "true"))) {
+        (path.empty() || (grant.write && !write))) {
       hint.emplace_back("host_path_refresh", "true");
       throw Failed(FailureKind::not_found,
                    "Host path '" + grant.name +
@@ -1042,7 +1045,7 @@ auto Service::host_path_binds(const Node& node) const
     }
     std::error_code ec;
     if (source.empty() || !stdfs::is_directory(source, ec) ||
-        (grant.write && json::Get(binding, "write") != "true"))
+        (grant.write && !write))
       throw Failed(FailureKind::not_found,
                    "Host path '" + grant.name +
                        "' is unavailable. Choose its folder in Project "

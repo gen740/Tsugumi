@@ -19,7 +19,6 @@
 #include "rpc.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/protocol/host_generated.h"
-#include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::cli {
 namespace f = std::filesystem;
@@ -175,6 +174,38 @@ auto LaunchFromEnvironment(const f::path& executable, std::string application)
   return launch;
 }
 
+namespace {
+// The size-prefixed EnsureReply `tsugumi-hostd --ensure` prints, or nothing
+// when the host ended before it answered.
+auto ReadEnsureReply(int fd) -> std::optional<Tsugumi::Host::EnsureReplyT> {
+  const auto read_exactly = [fd](std::string& bytes, size_t count) {
+    bytes.resize(count);
+    for (size_t done = 0; done < count;) {
+      const auto n = ::read(fd, bytes.data() + done, count - done);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) return false;
+      done += static_cast<size_t>(n);
+    }
+    return true;
+  };
+  constexpr uint32_t kLimit = 1 << 20;
+  std::string bytes;
+  if (!read_exactly(bytes, sizeof(uint32_t))) return std::nullopt;
+  const auto size = flatbuffers::ReadScalar<uint32_t>(bytes.data());
+  if (size == 0 || size > kLimit) return std::nullopt;
+  std::string body;
+  if (!read_exactly(body, size)) return std::nullopt;
+  bytes += body;
+  flatbuffers::Verifier::Options options;
+  options.check_alignment = false;  // bytes in a std::string need not be aligned
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), options);
+  if (!verifier.VerifySizePrefixedBuffer<Tsugumi::Host::EnsureReply>(nullptr)) return std::nullopt;
+  Tsugumi::Host::EnsureReplyT reply;
+  flatbuffers::GetSizePrefixedRoot<Tsugumi::Host::EnsureReply>(bytes.data())->UnPackTo(&reply);
+  return reply;
+}
+}  // namespace
+
 auto EnsureHost(const Launch& launch) -> Ready {
   if (!f::exists(launch.hostd))
     throw std::runtime_error("tsugumi-hostd not found: " + launch.hostd.string() + " (build the core first)");
@@ -228,27 +259,17 @@ auto EnsureHost(const Launch& launch) -> Ready {
   }
   ::close(out[1]);
   ::close(log);
-  std::string line;
-  char c;
-  while (::read(out[0], &c, 1) == 1 && c != '\n') line += c;
+  const auto reply = ReadEnsureReply(out[0]);
   ::close(out[0]);
-  if (line.empty()) {
+  const auto* published = reply ? reply->outcome.AsHostReady() : nullptr;
+  if (!published) {
     ::waitpid(child, nullptr, 0);
     f::remove(sockets);
-    throw std::runtime_error("the Tsugumi host did not start; see " + log_path.string());
+    const auto* locked = reply ? reply->outcome.AsHostStateLocked() : nullptr;
+    throw std::runtime_error(locked ? locked->message
+                                    : "the Tsugumi host did not start; see " + log_path.string());
   }
-  const auto value = json::Object(line);
-  if (const auto message = json::Text(value, "message"); !message.empty()) {
-    ::waitpid(child, nullptr, 0);
-    f::remove(sockets);
-    throw std::runtime_error(message);
-  }
-  Ready ready;
-  ready.unix_socket = json::Text(value, "unix_socket");
-  ready.host_socket = json::Text(value, "host_socket");
-  ready.user_token = json::Text(value, "user_token");
-  ready.external_token = json::Text(value, "external_token");
-  ready.pid = static_cast<long>(json::UInt(json::Get(value, "pid", "0")));
+  Ready ready = *published;
   if (ready.pid == child) {
     if (log_path != state_log) f::rename(log_path, state_log);
   } else {

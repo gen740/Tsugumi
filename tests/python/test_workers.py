@@ -6,7 +6,6 @@ the network grant and granted Mac folders reach the Card as configured."""
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from contextlib import closing
@@ -14,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.control import read_host_ready
 from harness.host import HostConnection
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import NUM, ONE_MAIN, TXT, log, python_card, txt_main
@@ -215,7 +215,7 @@ def test_mac_folders_are_read_only_unless_written(env, tmp_path):
     project = text(c.call("ProjectInspectRequest").projectId)
     c.close()
     host_ready = Path(env.vm.directory.name) / "host-core/host.ready"
-    with closing(HostConnection(json.loads(host_ready.read_text()))) as host:
+    with closing(HostConnection(read_host_ready(host_ready))) as host:
         for name in ("data", "out"):
             host.call("HostPathSetRequest", projectId=project, name=name, path=str(shared))
     env.start()

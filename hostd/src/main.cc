@@ -13,14 +13,26 @@
 #include "host/service.hh"
 #include "host/web_pages.hh"
 #include "host/wire_endpoint.hh"
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 
 namespace tsugumi::host {
-namespace json = ::tsugumi::json;
+namespace H = Tsugumi::Host;
 namespace {
+// The answer of --ensure on stdout: one size-prefixed EnsureReply.
+auto PrintEnsureReply(H::EnsureOutcomeUnion outcome) -> void {
+  H::EnsureReplyT reply;
+  reply.outcome = std::move(outcome);
+  flatbuffers::FlatBufferBuilder b;
+  b.FinishSizePrefixed(H::EnsureReply::Pack(b, &reply));
+  std::cout.write(reinterpret_cast<const char*>(b.GetBufferPointer()),
+                  static_cast<std::streamsize>(b.GetSize()));
+  std::cout.flush();
+}
+
 class HostContract final : public RequestSink {
  public:
   explicit HostContract(Service& host) : host_(host) {}
@@ -171,21 +183,24 @@ auto RunHost(int argc, char** argv) -> int {
                                   : "Another Tsugumi host holds the state "
                                     "directory. Quit that host and retry.";
       if (!ensure) return 4;
-      if (const auto ready = fs::read_file(ready_file))
-        std::cout << *ready << std::endl;
-      else {
-        json::Members diagnostic{{"code", json::Quote("host_state_locked")},
-                                 {"message", json::Quote(message)}};
-        if (holder)
-          diagnostic.emplace(
-              "lock_holder",
-              json::Encode(json::Members{
-                  {"pid", std::to_string(holder->pid)},
-                  {"application", json::Quote(holder->application)}}));
-        std::cout << json::Encode(diagnostic) << std::endl;
-        return 1;
+      const auto raw = fs::read_file(ready_file);
+      if (auto ready = raw ? flat::decode<H::HostReady>(*raw) : std::nullopt) {
+        H::EnsureOutcomeUnion outcome;
+        outcome.Set(std::move(*ready));
+        PrintEnsureReply(std::move(outcome));
+        return 0;
       }
-      return 0;
+      H::HostStateLockedT locked;
+      locked.message = message;
+      if (holder) {
+        locked.holder = std::make_unique<H::LockOwnerT>();
+        locked.holder->pid = holder->pid;
+        locked.holder->application = holder->application;
+      }
+      H::EnsureOutcomeUnion outcome;
+      outcome.Set(std::move(locked));
+      PrintEnsureReply(std::move(outcome));
+      return 1;
     }
     state.Remove(ready_file);
     if (listener.unix_path.empty())
@@ -268,29 +283,28 @@ auto RunHost(int argc, char** argv) -> int {
     if (!state.IsCurrent())
       throw std::runtime_error(
           "The host state directory moved. Retry startup.");
-    fs::write_atomic(
-        ready_file,
-        json::Encode(json::Members{
-            {"endpoint", json::Quote(endpoint)},
-            {"unix_socket", json::Quote(listener.unix_path)},
-            {"host_socket", json::Quote(host_listener.unix_path)},
-            {"execution_broker", json::Quote("unix:" + options.broker_socket)},
-            {"host_endpoint",
-             json::Quote(
-                 host_listener.tcp_port < 0
-                     ? ""
-                     : "ws://" + host_listener.tcp_host + ":" +
-                           std::to_string(host_server.bound_tcp_port()) +
-                           "/rpc")},
-            {"user_token", json::Quote(options.user_token)},
-            {"external_token", json::Quote(options.external_token)},
-            {"server_id", json::Quote(options.server_id)},
-            {"web_url", json::Quote(host.web().Url())},
-            {"pid", std::to_string(::getpid())}}),
-        0600);
+    H::HostReadyT ready;
+    ready.endpoint = endpoint;
+    ready.unix_socket = listener.unix_path;
+    ready.host_socket = host_listener.unix_path;
+    ready.execution_broker = "unix:" + options.broker_socket;
+    ready.host_endpoint =
+        host_listener.tcp_port < 0
+            ? ""
+            : "ws://" + host_listener.tcp_host + ":" +
+                  std::to_string(host_server.bound_tcp_port()) + "/rpc";
+    ready.user_token = options.user_token;
+    ready.external_token = options.external_token;
+    ready.server_id = options.server_id;
+    ready.web_url = host.web().Url();
+    ready.pid = ::getpid();
+    fs::write_atomic(ready_file, flat::encode<H::HostReady>(ready), 0600);
     starting.reset();
-    if (ensure)
-      std::cout << fs::read_file_or_throw(ready_file) << std::endl;
+    if (ensure) {
+      H::EnsureOutcomeUnion outcome;
+      outcome.Set(std::move(ready));
+      PrintEnsureReply(std::move(outcome));
+    }
     int signal = 0;
     sigwait(&signals, &signal);
     state.Remove(ready_file);

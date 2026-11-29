@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/protocol/tsugumi_generated.h"
 
 namespace tsugumi::host {
@@ -43,7 +44,7 @@ struct EnvironmentLaunch {
   std::string key, project, control;
   std::vector<std::string> origins, folders;
   std::vector<EnvironmentMount> mounts;
-  std::string host_path_bindings;
+  Tsugumi::State::HostPathBindingsT host_path_bindings;
   // The VM helper has a separate, named startup environment contract.
   bool vm_helper = false;
   std::vector<std::string> arguments;

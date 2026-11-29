@@ -34,6 +34,42 @@ table Origins {
   origins:[string];
 }
 
+/// control/attached.bin: the folders attached to the project's chats. hostd
+/// writes it and reads it back after it restarts; mode 0600.
+table Attached {
+  folders:[string];
+}
+
+/// A folder shared into the project's environment under a name.
+table MountedFolder {
+  name:string;
+  path:string;
+  read_only:bool;
+}
+/// control/mounted-folders.bin: the folders shared into the environment the
+/// daemon was started in. hostd writes it before the launch and restores the
+/// shares from it after it restarts; mode 0600.
+table MountedFolders {
+  mounts:[MountedFolder];
+}
+
+/// The folder bound to one host path name of the project.
+table HostPathBinding {
+  /// The Card folder's project-relative scope followed by the name.
+  key:string;
+  /// The absolute folder; in the shared VM, the 16 hexadecimal digits of
+  /// its share (empty until the environment shares the folder).
+  path:string;
+  /// Shared writable.
+  write:bool;
+}
+/// control/host-path-bindings.bin: the host paths a run may bind, written by
+/// hostd and read by the daemon when it starts a Card. Mode 0600, or 0644 in
+/// the shared VM, whose daemon runs as another user.
+table HostPathBindings {
+  bindings:[HostPathBinding];
+}
+
 // ---- --prepare-cards ----------------------------------------------------------
 
 /// One Card evaluated and built ahead of its runs (tsugumid --prepare-cards

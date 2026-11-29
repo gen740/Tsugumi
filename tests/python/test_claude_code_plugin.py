@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.control import read_host_ready
 from harness.file_events import terminate_process, wait_for_file
 from conftest import BUILD, CLI, HOSTD, TSUGUMID, WEB_ROOT, write_project, write_card
 
@@ -96,7 +97,7 @@ class UserAgent:
     its cookie): it answers decisions, which the plugin cannot."""
 
     def __init__(self, root: Path):
-        self.ready = json.loads((root / "host-core/host.ready").read_text())
+        self.ready = read_host_ready(root / "host-core/host.ready")
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(60)
         self.socket.connect(self.ready["unix_socket"])
