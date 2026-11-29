@@ -16,6 +16,9 @@ struct ToolCall;
 auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
                           uint64_t id) -> std::string;
 
+// Reads whose lost reply cannot leave a project operation to reconcile.
+auto IsReadOnlyProjectRequest(std::string_view name) -> bool;
+
 struct CatalogTool {
   ToolSpec spec;
   std::string request_name;

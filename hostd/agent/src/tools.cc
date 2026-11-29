@@ -870,19 +870,24 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
   // Arguments the schema refuses are the caller's to correct, before any
   // request is sent (a failure inside the send reads as an unknown outcome).
   EncodeProjectRequest(name, prepared, 0);
-  auto result = connection
-                    .Call([&](uint64_t id) {
-                      auto bytes = EncodeProjectRequest(name, prepared, id);
-                      return client::Bytes(bytes.begin(), bytes.end());
-                    })
-                    .get();
+  std::promise<client::Result> response;
+  auto future = response.get_future();
+  const auto submitted = connection.Call(
+      [&](uint64_t id) {
+        auto bytes = EncodeProjectRequest(name, prepared, id);
+        return client::Bytes(bytes.begin(), bytes.end());
+      },
+      [&](client::Result value) { response.set_value(std::move(value)); });
+  auto result = future.get();
   if (stop.stop_requested()) throw Cancelled();
-  // The inspection preceding a run status read cannot leave a mutation
-  // unconfirmed if the core exits before replying.
-  if (result.error && (name == "run_status" || name == "project_inspect"))
-    throw Failure("unavailable", "Project connection lost during a read: " +
-                                     result.error.message);
-  if (result.error) throw Failure("outcome_unknown", result.error.message);
+  if (result.error) {
+    if (!submitted && result.error.code == client::ErrorCode::InvalidArgument)
+      throw Failure("invalid_request", result.error.message);
+    if (!submitted || IsReadOnlyProjectRequest(name) ||
+        (name == "evaluate_nix" && !json::Bool(json::Get(json::Object(prepared), "build", "false"))))
+      throw Failure("unavailable", result.error.message);
+    throw Failure("outcome_unknown", result.error.message);
+  }
   if (raw)
     raw->assign(reinterpret_cast<const char*>(result.bytes.data()),
                 result.bytes.size());

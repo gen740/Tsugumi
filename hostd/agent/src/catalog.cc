@@ -622,6 +622,23 @@ auto Catalog::Request(std::string_view name, std::string_view arguments,
                     : EncodeProjectRequest(name, arguments, id);
 }
 
+auto IsReadOnlyProjectRequest(std::string_view name) -> bool {
+  // Some internal requests are absent from the catalog, and some mutations
+  // (such as cancelling a run) do not allocate an operation ID.
+  constexpr std::string_view reads[] = {
+      "project_inspect", "project_validate", "operation_get", "project_file_list",
+      "project_file_stat", "project_file_read", "run_plan", "run_status",
+      "run_history", "run_invocations", "run_record", "run_value_read",
+      "artifact_list", "artifact_read", "log_range", "input_types", "output_types",
+      "version_graph", "version_canvas", "version_diff", "version_comments",
+      "version_note", "nix_path_lock_source", "rewrite_param_literal", "run_latest_invocations",
+      "run_environments", "run_environment_paths", "run_environment_uses",
+      "project_cache_usage", "project_host_requirements", "project_activity",
+      "run_definition_paths", "card_view_read", "run_view_pictures",
+      "run_view_picture_read"};
+  return std::ranges::find(reads, name) != std::end(reads);
+}
+
 auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
                           uint64_t id) -> std::string {
   const auto* requests =

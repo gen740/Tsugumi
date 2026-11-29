@@ -37,6 +37,13 @@ auto CheckSchema(const std::string& raw) -> void {
   }
 }
 
+TEST(ModelCatalog, LostRepliesOnlyRequireReconciliationForPossibleMutations) {
+  for (const auto* name : {"project_file_read", "artifact_list", "run_definition_paths"})
+    EXPECT_TRUE(agent::IsReadOnlyProjectRequest(name));
+  for (const auto* name : {"run", "run_cancel", "card_id", "unknown"})
+    EXPECT_FALSE(agent::IsReadOnlyProjectRequest(name));
+}
+
 TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
   const Catalog catalog;
   const auto check = [&](ModelRole role, bool can_delegate) {
