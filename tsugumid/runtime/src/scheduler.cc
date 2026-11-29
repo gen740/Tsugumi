@@ -2492,6 +2492,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
       pending.push_back(doc->resolution->find(ref.target));
   }
   active_reads_ = std::move(reads);
+  svc_.begin_run_views(*s.status.run_id);
   active_ = std::make_shared<RunExec>(svc_, *this, doc, p, s, std::move(plan));
   active_->start();
   return receipt;
@@ -2611,6 +2612,8 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
                                              "saving the run result failed");
     }
   }
+  // The UIs see the run's views close before the run finishes.
+  svc_.end_run_views(*sum.status.run_id);
   svc_.server()->broadcast(status_note(sum.status, false));
   svc_.server()->broadcast(finished_note(sum));
   completions_.push_back(

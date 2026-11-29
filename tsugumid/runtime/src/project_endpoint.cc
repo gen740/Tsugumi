@@ -28,8 +28,7 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
     // reads stay out of it like the live display notifications, and their
     // replies follow the request.
     const auto type = r->value_type();
-    const bool display = type == R::RequestPayload::ViewCloseRequest ||
-                         type == R::RequestPayload::CardViewReadRequest ||
+    const bool display = type == R::RequestPayload::CardViewReadRequest ||
                          type == R::RequestPayload::ViewSendRequest ||
                          type == R::RequestPayload::ViewCreditRequest;
     // Allow for the page content and envelope while the transport counts

@@ -70,7 +70,7 @@ came from. APIs and evidence links use the UUID. See
 | Effect | Contract |
 | --- | --- |
 | `view_open` | Open or reuse a declared view, register the calling process, and return the session and a new route. |
-| `view_close` | Close the window by session UUID. Returns 0 when closed or already gone, and a negative value on error. |
+| `view_close` | End the session by its UUID before its run ends. Returns 0 when closed or already gone, and a negative value on error. |
 | `route_register` | Register the calling process on the session and return a route. Returns 0 on success, `TSUGUMI_VIEW_WINDOW_CLOSED` (−2) when the session is no longer live, and −1 on other errors. |
 | `route_unregister` | Drop a route held by the calling process. |
 | `send` | Send bytes to one window by session. Returns 0 when accepted or dropped, and a negative value on error. |
@@ -96,7 +96,7 @@ receive means the process is stopping. The other effects are scoped to the call.
 The core assigns a random 16-byte UUID to each session and route. A session
 addresses one window and can be passed to other Cards as data. A route addresses
 one process mailbox for that window. The route lasts until it is unregistered or
-the process ends. The user or any Card holding the session UUID can close the window.
+the process ends.
 
 Within a run, a Card path, view name, and run-list entry identify one live
 session. An entry is identified by its label when present or by its index
@@ -105,7 +105,16 @@ in the run list otherwise. Each successful
 The first open sets the mode, flags, and size. Later opens ignore those
 arguments while the session is live. Opening after a close gives the Card a
 new session. Between calls in a resident process, `view_open` uses the last
-invocation's run and variant.
+invocation's run and variant, and fails once that run has ended.
+
+A session lives until a Card holding its UUID calls `view_close` or its run
+ends. The end of a run ends every session it opened, even while processes of
+the run still hold routes (a resident worker between calls, a detached remote
+invocation). The exit of the Card processes and the loss of every route do not
+end a session before then: the window keeps its last state, and input from it
+reaches nobody. A UI never closes a session: it can only fold or minimize a
+view, which changes only what that UI shows. A view module that offers a close
+button sends a message to its Card, and the Card calls `view_close`.
 
 Open with `TSUGUMI_VIEW_PANEL`, `TSUGUMI_VIEW_WINDOW` or
 `TSUGUMI_VIEW_FULLSCREEN`. Pass zero for ordinary cursor behavior or combine
@@ -117,17 +126,28 @@ pixels and applies to `TSUGUMI_VIEW_WINDOW`. Use two positive dimensions or
 or flag, a partial size, or a nonzero size in either of the other modes is an error.
 
 `recv` returns the route, the session, and the event kind. Kind 0 carries
-message bytes. Closing a window sends one kind 1 event with empty data to
-each live route. Later sends to the closed session are dropped.
-Without a presenting UI, opening a view still returns a session and a route.
-Once a UI subscribes, the next `view_open` for that live session presents it
-with the original view and window settings. Sends before presentation succeed
-and drop their messages. A Card can close a headless session and receive the
-close event.
+message bytes. When a session ends, each of its live routes receives one kind 1
+event with empty data, including the routes of the Card that closed it.
+Messages sent before the end still reach the presenting UIs ahead of the
+close. Later sends to the closed session are dropped, and `route_register` on it returns
+`TSUGUMI_VIEW_WINDOW_CLOSED`.
+
+Several UI connections on one project are one UI: Mac app windows and Web
+tabs may open the same project at once, and the Card ABI does not see them.
+A `view_open` presents the session, with its original view and window
+settings, to every UI connection subscribed to the project that does not
+present it yet. Each send then reaches every presenting connection, and input
+from any of them reaches the same routes. The core keeps no messages for later
+connections: a UI that subscribes after a session opened shows nothing of it,
+neither the window nor its earlier messages, until the next `view_open` for
+that live session. Without a presenting UI, opening a view still
+returns a session and a route, and sends succeed and drop their messages. A
+Card can close a headless session and receive the close event.
 
 Messages can carry up to `TSUGUMI_MESSAGE_MAX` (16 MiB). A larger send fails
 immediately. The relay applies backpressure at each hop. A Card send waits
-cancellably when the next hop lacks room for a maximum-size message. View
+cancellably when the next hop lacks room for a maximum-size message; with
+several presenting UIs, the slowest one sets the pace. View
 sends are nonblocking and address Card paths on the window.
 
 View traffic is transient. A Card can record any results it wants to keep in

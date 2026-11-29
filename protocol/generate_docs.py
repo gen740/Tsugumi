@@ -20,7 +20,7 @@ GROUPS = [
     ("Running", ["RunPlan", "Run", "RunCancel", "RunStatus", "WorkerProbeMeasure"]),
     ("History and artifacts", ["RunHistory", "RunInvocations", "RunLatestInvocations", "RunRecord", "RunValueRead", "RunCategoryDelete", "RunHistoryDelete",
                  "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange", "RunEnvironments", "RunEnvironmentPaths", "RunEnvironmentUses"]),
-    ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit", "ViewClose"]),
+    ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit"]),
     ("Versions", ["VersionInit", "VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments"]),
 ]
 
@@ -129,11 +129,13 @@ def render() -> str:
     out += ["## Notifications", "", "Sent from `tsugumid` to connected clients.", ""]
     for n in union_members(text, "NotificationPayload"):
         out.append(f"- `{n}`")
-    out += ["", "Card views open through the Card ABI. The presenting subscription receives",
-            "`ViewOpened` before any `DisplayUpdated` for the session and owns the",
-            "file reads, sends, credits and close. `ViewRecipientChanged` reports when",
+    out += ["", "Card views open through the Card ABI. Every UI subscription of the project",
+            "presents a session from its first `view_open` after the subscription began.",
+            "It receives `ViewOpened` before any `DisplayUpdated` for the session, and makes",
+            "its own file reads, sends and credits. `ViewRecipientChanged` reports when",
             "a Card path gains its first live recipient or loses its last one on a window.",
-            "The presenting subscription receives `ViewClosed` when the window closes.",
+            "The presenting subscriptions receive `ViewClosed` when a Card closes the",
+            "session or its run ends; no UI request closes one.",
             "Session IDs use canonical UUID text. View RPCs",
             "and notifications are excluded from RPC traces."]
     out += ["", "### Run events", "", "The `value` inside a `RunEvent` has one of these types.", ""]

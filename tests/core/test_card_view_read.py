@@ -1,5 +1,7 @@
 """The presenting subscription reads pages from the pinned view blob."""
 
+import json
+
 import pytest
 
 from harness.fixtures import mock_plan
@@ -9,6 +11,7 @@ from harness.views import EMPTY_OUTPUTS, NATIVE_VIEW_SETTINGS, declaration, open
 from projects import wait_run
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.Trace.Client import Client
 from tsugumi_client import RpcFailure, new_id, path, text
 
@@ -26,18 +29,37 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
 """
 
 
+HOLD = """
+#include <unistd.h>
+
+int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
+    tsugumi_route route;
+    tsugumi_view_session session;
+    if (call->effects->view_open(call->host, "page", TSUGUMI_VIEW_PANEL,
+                                 0, 0, 0, &route, &session))
+        return 1;
+    while (access(RELEASE, F_OK)) {
+        if (call->effects->cancelled(call->host)) return 2;
+        usleep(1000);
+    }
+    return write_result(call, result, result_bytes, sizeof(result_bytes));
+}
+"""
+
+
 def rejected(client, kind, session, **fields):
     with pytest.raises(RpcFailure) as failure:
         client.call("CardViewReadRequest", session=session, **fields)
     assert failure.value.kind == kind
 
 
-def test_window_pins_the_declaration_and_blob_after_the_process_ends(project, tmp_path, core_factory):
+def test_window_pins_the_declaration_and_blob_while_its_run_runs(project, tmp_path, core_factory):
     store = tmp_path / "store"
     store.mkdir()
     blob = store / "page.html"
     blob.write_bytes(CONTENT)
-    package = native_card(tmp_path / "card", OPEN)
+    release = tmp_path / "release"
+    package = native_card(tmp_path / "card", f"#define RELEASE {json.dumps(str(release))}\n" + HOLD)
     daemon = core_factory(mocked_builds=True, env={"TSUGUMI_MOCK_STORE": str(store)})
     client = daemon.connect(client=Client.Web)
     graph = Project(project)
@@ -46,7 +68,6 @@ def test_window_pins_the_declaration_and_blob_after_the_process_ends(project, tm
     client.open()
     run_id = run(client)
     session = text(open_view(client).session)
-    assert wait_run(client, run_id).state == RunState.succeeded
 
     other = daemon.connect()
     other.open()
@@ -57,12 +78,8 @@ def test_window_pins_the_declaration_and_blob_after_the_process_ends(project, tm
     rejected(client, "invalid_request", session, limitBytes=(1 << 20) + 1)
     rejected(client, "invalid_range", session, offset=len(CONTENT) + 1)
 
-    # Simulate a definition change and removal of the old store entry. The
-    # session still serves its original bytes through the open descriptor.
-    new_blob = store / "replacement.html"
-    new_blob.write_bytes(b"replacement")
-    graph.card("work", NATIVE_VIEW_SETTINGS, outputs=EMPTY_OUTPUTS,
-               plan=mock_plan([package], views=[declaration(new_blob)])).save(client)
+    # Simulate removal of the store entry. The session still serves its
+    # original bytes through the open descriptor.
     blob.unlink()
     pieces = []
     offset = 0
@@ -80,7 +97,11 @@ def test_window_pins_the_declaration_and_blob_after_the_process_ends(project, tm
     end = client.call("CardViewReadRequest", session=session, offset=len(CONTENT))
     assert bytes(end.bytes) == b"" and end.eof
 
-    client.call("ViewCloseRequest", session=session)
+    # The end of its run ends the session.
+    release.touch()
+    client.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
+                             and text(note.value.session) == session, timeout=15)
+    assert wait_run(client, run_id).state == RunState.succeeded
     rejected(client, "not_found", session)
 
 

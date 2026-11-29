@@ -1,5 +1,6 @@
 #include "host/view_relay.hh"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <string_view>
@@ -79,19 +80,39 @@ auto ViewRelay::Report(ConnId owner, const H::ViewPresentationRequest& report)
     throw Failure("invalid_request", "Invalid Card view session");
   std::lock_guard lock(mutex_);
   const auto existing = windows_.find(address);
-  if (existing != windows_.end() && existing->second.owner != owner)
-    throw Failure("permission_denied", "Another connection presents this view");
   if (report.closed()) {
-    if (existing != windows_.end()) Close(existing);
+    if (existing != windows_.end()) Leave(existing, owner);
     return;
   }
-  if (existing != windows_.end()) return;
+  if (existing != windows_.end()) {
+    if (std::ranges::find(existing->second.owners, owner) ==
+        existing->second.owners.end())
+      existing->second.owners.push_back(owner);
+    return;
+  }
   if ((info.type()->string_view() != "dawn" &&
        info.type()->string_view() != "html") ||
       info.mode() > 2 || info.flags() > 3)
     throw Failure("invalid_request", "Invalid Card view window");
   auto window = std::unique_ptr<H::ViewWindowT>(info.UnPack());
-  windows_.emplace(address, Window{owner, std::move(*window)});
+  windows_.emplace(address, Window{{owner}, std::move(*window)});
+}
+
+// One presenting connection lets go. Its unfinished requests fail; the window
+// stays while another connection presents it.
+auto ViewRelay::Leave(std::map<Address, Window>::iterator window, ConnId owner)
+    -> void {
+  if (!std::erase(window->second.owners, owner)) return;
+  if (window->second.owners.empty()) return Close(window);
+  for (const auto& [_, request] : pending_) {
+    if (request->address != window->first || request->owner != owner ||
+        request->done)
+      continue;
+    request->error = "The UI presenting the Card view let go of it";
+    request->done = true;
+    --window->second.pending;
+  }
+  changed_.notify_all();
 }
 
 auto ViewRelay::Close(std::map<Address, Window>::iterator window) -> void {
@@ -109,7 +130,7 @@ auto ViewRelay::Disconnect(ConnId owner) -> void {
   std::lock_guard lock(mutex_);
   for (auto window = windows_.begin(); window != windows_.end();) {
     auto current = window++;
-    if (current->second.owner == owner) Close(current);
+    Leave(current, owner);
   }
 }
 
@@ -147,7 +168,7 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
   delivery.session = request.session;
   delivery.action = request.action;
   auto pending = std::make_shared<Pending>(
-      Pending{address, window->second.owner, snapshot, false, {}, {}});
+      Pending{address, window->second.owners.front(), snapshot, false, {}, {}});
   const auto id = delivery.request;
   pending_.emplace(id, pending);
   ++window->second.pending;

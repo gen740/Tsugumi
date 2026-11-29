@@ -1430,7 +1430,7 @@ void Service::card_view_read(RequestIn& req) {
   std::string name;
   {
     std::lock_guard lock(subs_mu_);
-    const auto* view = owned_view(req, session);
+    const auto* view = presented_view(req, session);
     if (!view) throw Failed(FailureKind::not_found, "unknown view session");
     blob = view->blob;
     name = view->key->first.name;

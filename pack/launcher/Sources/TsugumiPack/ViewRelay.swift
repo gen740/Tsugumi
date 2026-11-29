@@ -137,8 +137,6 @@ import TsugumiViewPresentation
         _ = try await self?.call("ViewSendRequest", [
           "session": session, "to": to, "bytes": Array(bytes),
         ])
-      }, close: { [weak self] in
-        _ = try await self?.call("ViewCloseRequest", ["session": session])
       })
     case "ViewRecipientChanged":
       guard let session = value.session, let path = value.path else { return }

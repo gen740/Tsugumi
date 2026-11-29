@@ -450,9 +450,7 @@ struct EnvironmentProblemView: View {
       }
       return Problem(symbol: "exclamationmark.triangle.fill", color: .orange, title: String(localized: "プロジェクトを読み込めませんでした"),
                      message: session.connectionMessage ?? "",
-                     recovery: session.projectInUse
-                       ? String(localized: "もう一方のウィンドウまたはタブでこのプロジェクトを閉じてから、再試行を押してください。")
-                       : String(localized: "tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。"), log: "")
+                     recovery: String(localized: "tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。"), log: "")
     }
   }
 

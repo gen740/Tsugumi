@@ -30,9 +30,7 @@ export class RPCFailure extends Error {
   readonly retryAfterMs?: number
 
   constructor(f: { kind: D.FailureKind; args?: D.KeyValueT[]; diagnostic?: string | Uint8Array | null; currentRev?: bigint | null; retryAfterMs?: number | null }) {
-    super(f.kind === D.FailureKind.project_in_use
-      ? L('別の画面でこのプロジェクトを開いています。')
-      : `${D.FailureKind[f.kind] ?? f.kind}: ${s(f.diagnostic)}`)
+    super(`${D.FailureKind[f.kind] ?? f.kind}: ${s(f.diagnostic)}`)
     this.kind = f.kind
     this.permissions = (f.args ?? []).filter(kv => s(kv.key) === 'permission').map(kv => s(kv.value))
     this.args = {}
@@ -334,9 +332,6 @@ export class RPCClient {
     return this.call<R.AckT>(RequestPayload.ViewCreditRequest, new R.ViewCreditRequestT(subscriptionId, session, bytes, creditId))
   }
 
-  closeView(session: string) {
-    return this.call<R.AckT>(RequestPayload.ViewCloseRequest, new R.ViewCloseRequestT(session))
-  }
 
   saveView(viewId: string, baseViewRev: bigint, view: number[]) {
     return this.call<R.ViewSaveResultT>(RequestPayload.ViewSaveRequest, Object.assign(new R.ViewSaveRequestT(), { viewId, baseViewRev, view }))

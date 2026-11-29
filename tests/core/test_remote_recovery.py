@@ -578,14 +578,12 @@ def test_remote_view_messages_do_not_wait_for_another_routes_reply(
     assert remote_gateway.view_stalled.wait(5)
     try:
         ui.call("ViewSendRequest", session=plot, to="work", bytes=payload)
-        ui.call("ViewCloseRequest", session=plot)
         deadline = time.monotonic() + 5
-        while len(remote_gateway.view_messages) < 3 and time.monotonic() < deadline:
+        while len(remote_gateway.view_messages) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert remote_gateway.view_messages[0] == (job, ViewEventKind.Message, notes_route, payload)
-        assert remote_gateway.view_messages[1:] == [
+        assert remote_gateway.view_messages == [
+            (job, ViewEventKind.Message, notes_route, payload),
             (job, ViewEventKind.Message, plot_route, payload),
-            (job, ViewEventKind.Close, plot_route, b""),
         ]
     finally:
         remote_gateway.resume.set()

@@ -140,6 +140,10 @@ class Service : public RequestSink {
     }
     auto operator<=>(const ViewOrigin&) const = default;
   };
+  // A run's view sessions live while it runs: views open only for the active
+  // run, and its end closes every session it opened.
+  auto begin_run_views(const std::string& run_id) -> void;
+  auto end_run_views(const std::string& run_id) -> void;
   auto view_control(const ViewOrigin& origin,
                     const std::vector<schema::CardView>& views,
                     const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
@@ -190,6 +194,7 @@ class Service : public RequestSink {
   // A run finished: its record goes to the project's copy soon.
   // A run ended: its result goes to the note of the version it started from.
   void note_run_end(const RunStatusData& s, const std::string& facts);
+
  private:
   void reply(const RequestIn& req, std::string bytes);
   void fail(const RequestIn& req, const FailureData& f);
@@ -261,7 +266,6 @@ class Service : public RequestSink {
   void artifact_list(RequestIn& req);
   void artifact_read(RequestIn& req);
   void log_range(RequestIn& req);
-  void view_close(RequestIn& req);
   void view_send(RequestIn& req);
   void view_credit(RequestIn& req);
   void card_view_read(RequestIn& req);
@@ -345,7 +349,6 @@ class Service : public RequestSink {
 
   std::mutex subs_mu_;
   std::set<ConnId> ui_connections_;
-  std::optional<ConnId> ui_owner_;
   // Owned by the transport loop, alongside debug dispatch and disconnect.
   std::optional<ConnId> trace_owner_;
   std::map<ConnId, std::string> subscriptions_;  // conn -> subscription id
@@ -360,23 +363,29 @@ class Service : public RequestSink {
     static auto open(const std::string& path, const std::filesystem::path& root)
         -> std::shared_ptr<const ViewBlob>;
   };
+  // Within the active run, a Card path, run-list entry and view name address
+  // one window.
   struct ViewKey {
-    ViewOrigin origin;
+    CardPath card;
+    std::variant<uint32_t, std::string> implementation;
     std::string name;
     auto operator<=>(const ViewKey&) const = default;
   };
   using ViewIndex = std::map<ViewKey, ViewUuid>;
   struct ViewSession {
-    std::optional<ConnId> conn;
-    std::string subscription;
+    std::string run_id;
     ViewIndex::iterator key;
     std::shared_ptr<const ViewBlob> blob;
-    std::optional<Note> pending_open;
-    struct PresentationBoundary {
+    Note opened;
+    // The UI connections presenting the window. Each started at a view_open;
+    // frames that open's worker queued ahead of it stay out of that
+    // connection.
+    struct Presenter {
+      std::string subscription;
       std::weak_ptr<WorkerProc::ViewReceiver> endpoint;
-      uint64_t request_id;
+      uint64_t request_id = 0;
     };
-    std::optional<PresentationBoundary> presentation_boundary;
+    std::map<ConnId, Presenter> presenters;
     struct Route {
       std::string card;
       std::weak_ptr<WorkerProc::ViewReceiver> endpoint;
@@ -386,8 +395,11 @@ class Service : public RequestSink {
   // Subscription selection and session lifecycle share subs_mu_.
   ViewIndex open_views_;
   std::map<ViewUuid, ViewSession> view_sessions_;
-  auto present_view(const ViewUuid& session, ViewSession& view) -> bool;
-  auto owned_view(const RequestIn& req, const ViewUuid& session)
+  std::optional<std::string> view_run_;  // The run whose Cards may open views
+  auto present_view(const ViewUuid& session, ViewSession& view,
+                    const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
+                    uint64_t request_id) -> void;
+  auto presented_view(const RequestIn& req, const ViewUuid& session)
       -> ViewSession*;
   auto add_view_route(const ViewUuid& session, ViewSession& view,
                       const CardPath& card,
@@ -399,7 +411,7 @@ class Service : public RequestSink {
                          std::map<ViewUuid, ViewSession::Route>::iterator route)
       -> void;
   auto end_view(const ViewUuid& session, const ViewSession& view) -> void;
-  auto end_views(ConnId conn) -> void;
+  auto stop_presenting(ConnId conn) -> void;
   static auto view_uuid(const flatbuffers::String& value) -> ViewUuid;
   void reply_view_ack(const RequestIn& req);
 

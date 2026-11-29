@@ -325,9 +325,7 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
       ? { icon: 'exclamationmark.triangle.fill', color: 'orange', title: L('実行環境に接続できませんでした'), message: session.connectionMessage ?? '',
           recovery: L('再試行してください。WSL や SSH 越しに使っているときは、このプロジェクトのポートがブラウザから届くかを確かめてください（Web UI の文書の「SSH 越しに使う」）。'), log: '', canStop: true }
       : { icon: 'exclamationmark.triangle.fill', color: 'orange', title: L('プロジェクトを読み込めませんでした'), message: session.connectionMessage ?? '',
-          recovery: session.projectInUse
-            ? L('もう一方のウィンドウまたはタブでこのプロジェクトを閉じてから、再試行を押してください。')
-            : L('tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。'), log: '', canStop: true }
+          recovery: L('tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。'), log: '', canStop: true }
   }
   return (
     <div className="problem-page scroll">

@@ -1,7 +1,8 @@
 // Card views in in-page windows. Every view of a project stays in one place in
 // this document: docking it as a panel, detaching it into a window, filling
 // the page or minimizing it only changes its position, size and visibility, so
-// an html view's frame and a dawn view's Worker keep running untouched.
+// an html view's frame and a dawn view's Worker keep running untouched. The
+// page never closes a view; its Card does.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { ViewMode, type LiveView } from '../model/liveViews'
@@ -155,7 +156,6 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
   const [fullscreen, setFullscreen] = useState(false)
   const [error, setError] = useState('')
   const title = viewTitle(project, view)
-  const close = useCallback(() => project.closeLiveView(view.session), [project, view])
 
   useEffect(() => {
     const refresh = () => setFullscreen(!!element.current && document.fullscreenElement === element.current)
@@ -220,9 +220,8 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
     onPointerDownCapture={() => viewFrames.focus(frame)} onFocusCapture={() => viewFrames.focus(frame)}>
     <header className="float-title" onPointerDown={event => drag(event, false)}
       onDoubleClick={() => frame.placement !== 'panel' && place(frame.placement === 'page' ? 'window' : 'page')}>
+      {/* Only a Card closes its view: this page can minimize it, never end it. */}
       <div className="traffic">
-        <button type="button" className="traffic-close" aria-label={L('閉じる')} title={L('閉じる')}
-          onPointerDown={event => event.stopPropagation()} onClick={close}><Icon name="xmark" size={8} /></button>
         <button type="button" className="traffic-minimize" aria-label={L('最小化')} title={L('最小化')}
           onPointerDown={event => event.stopPropagation()} onClick={minimize}><Icon name="minus" size={8} /></button>
       </div>

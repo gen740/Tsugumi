@@ -1244,7 +1244,6 @@ std::vector<std::string> Service::capabilities() {
                                    "ArtifactList",
                                    "ArtifactRead",
                                    "LogRange",
-                                   "ViewClose",
                                    "ViewSend",
                                    "ViewCredit",
                                    "ViewSave",
@@ -1321,9 +1320,8 @@ void Service::disconnected(ConnId conn) {
   }
   std::lock_guard<std::mutex> l(subs_mu_);
   subscriptions_.erase(conn);
-  end_views(conn);
+  stop_presenting(conn);
   ui_connections_.erase(conn);
-  if (ui_owner_ == conn) ui_owner_.reset();
 }
 
 void Service::on_lane(Lane& lane, RequestIn req,
@@ -1375,7 +1373,6 @@ void Service::dispatch(RequestIn req) {
       case P::CardViewReadRequest:
       case P::ViewSendRequest:
       case P::ViewCreditRequest:
-      case P::ViewCloseRequest:
         break;
       case P::RunHistoryRequest:
       case P::RunInvocationsRequest:
@@ -1555,8 +1552,6 @@ void Service::dispatch(RequestIn req) {
       return on_lane(r, std::move(req), &Service::view_send);
     case P::ViewCreditRequest:
       return on_lane(r, std::move(req), &Service::view_credit);
-    case P::ViewCloseRequest:
-      return on_lane(r, std::move(req), &Service::view_close);
     case P::ViewSaveRequest:
       return on_lane(r, std::move(req), &Service::view_save);
     case P::CardViewReadRequest:
@@ -2061,13 +2056,7 @@ void Service::open_project(RequestIn& req) {
   {
     std::lock_guard<std::mutex> l(subs_mu_);
     if (req.connection_stop.stop_requested()) return;
-    if (ui_connections_.contains(req.conn)) {
-      if (ui_owner_ && ui_owner_ != req.conn)
-        throw Failed(FailureKind::project_in_use,
-                     "the project is open in another UI connection");
-      ui_owner_ = req.conn;
-    }
-    end_views(req.conn);
+    stop_presenting(req.conn);
     subscriptions_[req.conn] = sub;
     server_->subscribe(req.conn, sub, std::move(bytes));
   }
@@ -3381,20 +3370,17 @@ auto Service::view_control(
   switch (request.kind) {
     case ViewControlKind::open: {
       std::unique_lock lock(subs_mu_);
-      ViewKey key{origin, request.view};
+      ViewKey key{origin.card, origin.implementation, request.view};
       const auto reuse = [&] {
-        if (const auto existing = open_views_.find(key);
-            existing != open_views_.end()) {
-          reply.session = existing->second;
-          auto& view = view_sessions_.at(reply.session);
-          if (present_view(reply.session, view))
-            view.presentation_boundary = {endpoint, request.request_id};
-          reply.route =
-              add_view_route(reply.session, view, origin.card, endpoint);
-          reply.status = 0;
-          return true;
-        }
-        return false;
+        const auto existing = open_views_.find(key);
+        if (existing == open_views_.end()) return false;
+        auto& view = view_sessions_.at(existing->second);
+        reply.session = existing->second;
+        present_view(reply.session, view, endpoint, request.request_id);
+        reply.route =
+            add_view_route(reply.session, view, origin.card, endpoint);
+        reply.status = 0;
+        return true;
       };
       if (reuse()) return reply;
       lock.unlock();
@@ -3418,20 +3404,18 @@ auto Service::view_control(
           *found->blob, packed_builds_ ? packed_builds_->resources
                                        : stdfs::path(NixStore::store_dir()));
       lock.lock();
-      if (reuse() || !blob) return reply;
-
+      if (reuse() || !blob || view_run_ != origin.run_id) return reply;
       do {
         reply.session = parse_view_uuid(crypto::uuid4());
       } while (view_sessions_.contains(reply.session));
       ViewSession opening{
-          std::nullopt,
-          {},
+          origin.run_id,
           open_views_.end(),
           std::move(blob),
           view_opened_note(view_text(reply.session), origin.card, request.view,
                            *found->type, request.mode, request.width,
                            request.height, request.flags),
-          std::nullopt,
+          {},
           {}};
       const auto session_entry =
           view_sessions_.emplace(reply.session, std::move(opening)).first;
@@ -3442,7 +3426,8 @@ auto Service::view_control(
         view_sessions_.erase(session_entry);
         throw;
       }
-      present_view(reply.session, view);
+      // No frame for a new session can precede its open.
+      present_view(reply.session, view, endpoint, 0);
       reply.route = add_view_route(reply.session, view, origin.card, endpoint);
       reply.status = 0;
       return reply;
@@ -3488,23 +3473,26 @@ auto Service::view_control(
   return reply;
 }
 
-auto Service::present_view(const ViewUuid& session, ViewSession& view) -> bool {
-  if (!view.pending_open || !ui_owner_) return false;
-  const auto subscriber = subscriptions_.find(*ui_owner_);
-  if (subscriber == subscriptions_.end()) return false;
+// Every UI connection subscribed to the project presents the window from its
+// first view_open after the connection subscribed. Earlier messages are not
+// replayed.
+auto Service::present_view(
+    const ViewUuid& session, ViewSession& view,
+    const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
+    uint64_t request_id) -> void {
   const auto id = view_text(session);
-  view.subscription = subscriber->second;
-  server_->open_view(subscriber->first, view.subscription, id,
-                     std::move(*view.pending_open));
-  view.conn = subscriber->first;
-  view.pending_open.reset();
-
-  std::set<std::string_view> recipients;
-  for (const auto& [_, route] : view.routes)
-    if (recipients.insert(route.card).second)
-      server_->view_note(*view.conn, view.subscription,
-                         view_recipient_note(id, route.card, true));
-  return true;
+  for (const auto& [conn, subscription] : subscriptions_) {
+    if (!ui_connections_.contains(conn) || view.presenters.contains(conn))
+      continue;
+    view.presenters.emplace(
+        conn, ViewSession::Presenter{subscription, endpoint, request_id});
+    server_->open_view(conn, subscription, id, view.opened);
+    std::set<std::string_view> recipients;
+    for (const auto& [_, route] : view.routes)
+      if (recipients.insert(route.card).second)
+        server_->view_note(conn, subscription,
+                           view_recipient_note(id, route.card, true));
+  }
 }
 
 auto Service::add_view_route(
@@ -3527,9 +3515,11 @@ auto Service::add_view_route(
     return entry.second.card == address;
   });
   view.routes.emplace(route, ViewSession::Route{address, endpoint});
-  if (first && view.conn)
-    server_->view_note(*view.conn, view.subscription,
-                       view_recipient_note(view_text(session), address, true));
+  if (first)
+    for (const auto& [conn, presenter] : view.presenters)
+      server_->view_note(
+          conn, presenter.subscription,
+          view_recipient_note(view_text(session), address, true));
   return route;
 }
 
@@ -3538,11 +3528,13 @@ auto Service::remove_view_route(
     std::map<ViewUuid, ViewSession::Route>::iterator route) -> void {
   const auto address = std::move(route->second.card);
   view.routes.erase(route);
-  if (view.conn && std::ranges::none_of(view.routes, [&](const auto& entry) {
+  if (std::ranges::none_of(view.routes, [&](const auto& entry) {
         return entry.second.card == address;
       }))
-    server_->view_note(*view.conn, view.subscription,
-                       view_recipient_note(view_text(session), address, false));
+    for (const auto& [conn, presenter] : view.presenters)
+      server_->view_note(
+          conn, presenter.subscription,
+          view_recipient_note(view_text(session), address, false));
 }
 
 auto Service::remove_view_routes(
@@ -3562,41 +3554,55 @@ auto Service::display(WorkerDisplayData display,
                       WorkerProc::DisplayCredit credit) -> void {
   std::lock_guard lock(subs_mu_);
   const auto found = view_sessions_.find(display.session);
-  if (found == view_sessions_.end() || !found->second.conn) {
+  if (found == view_sessions_.end()) {
     if (credit) credit();
     return;
   }
-  // The reopening worker can have display frames queued ahead of
-  // presentation. Its view control request may reach the relay first.
-  if (const auto& boundary = found->second.presentation_boundary;
-      boundary && display.view_request_id < boundary->request_id &&
-      !boundary->endpoint.owner_before(display.source) &&
-      !display.source.owner_before(boundary->endpoint)) {
+  // A reopening worker can have frames queued ahead of the view_open that
+  // made a connection present the window; that connection skips them.
+  std::vector<ConnId> targets;
+  for (const auto& [conn, presenter] : found->second.presenters)
+    if (display.view_request_id >= presenter.request_id ||
+        presenter.endpoint.owner_before(display.source) ||
+        display.source.owner_before(presenter.endpoint))
+      targets.push_back(conn);
+  if (targets.empty()) {
     if (credit) credit();
     return;
   }
-  server_->display(*found->second.conn, view_text(display.session),
-                   std::move(display.bytes), std::move(credit));
+  // The worker's credit returns once every presenting connection has taken
+  // the message.
+  auto remaining = std::make_shared<std::atomic<size_t>>(targets.size());
+  auto shared = std::make_shared<WorkerProc::DisplayCredit>(std::move(credit));
+  const auto id = view_text(display.session);
+  for (size_t i = 0; i < targets.size(); ++i) {
+    auto bytes =
+        i + 1 == targets.size() ? std::move(display.bytes) : display.bytes;
+    server_->display(targets[i], id, std::move(bytes), [remaining, shared] {
+      if (remaining->fetch_sub(1) == 1 && *shared) (*shared)();
+    });
+  }
 }
 
-auto Service::owned_view(const RequestIn& req, const ViewUuid& session)
+auto Service::presented_view(const RequestIn& req, const ViewUuid& session)
     -> ViewSession* {
   const auto found = view_sessions_.find(session);
   if (found == view_sessions_.end()) return nullptr;
-  const auto& view = found->second;
+  const auto presenter = found->second.presenters.find(req.conn);
   const auto subscriber = subscriptions_.find(req.conn);
-  if (view.conn != req.conn || subscriber == subscriptions_.end() ||
-      subscriber->second != view.subscription)
+  if (presenter == found->second.presenters.end() ||
+      subscriber == subscriptions_.end() ||
+      subscriber->second != presenter->second.subscription)
     throw Failed(FailureKind::permission_denied,
-                 "the view belongs to another subscription");
+                 "the view is not presented by this subscription");
   return &found->second;
 }
 
 auto Service::end_view(const ViewUuid& session, const ViewSession& view)
     -> void {
-  if (view.conn) {
-    const auto id = view_text(session);
-    server_->close_view(*view.conn, id);
+  const auto id = view_text(session);
+  for (const auto& [conn, presenter] : view.presenters) {
+    server_->close_view(conn, id, true);
     Note note;
     note.kind = Note::Kind::ViewControl;
     note.approx_bytes += id.size();
@@ -3604,7 +3610,7 @@ auto Service::end_view(const ViewUuid& session, const ViewSession& view)
       const auto value = R::CreateViewClosed(b, b.CreateString(id));
       return std::make_pair(R::NotificationPayload::ViewClosed, value.Union());
     });
-    server_->view_note(*view.conn, view.subscription, std::move(note));
+    server_->view_note(conn, presenter.subscription, std::move(note));
   }
   for (const auto& [route, target] : view.routes)
     if (auto receiver = target.endpoint.lock())
@@ -3612,12 +3618,28 @@ auto Service::end_view(const ViewUuid& session, const ViewSession& view)
   open_views_.erase(view.key);
 }
 
-auto Service::end_views(ConnId conn) -> void {
+auto Service::begin_run_views(const std::string& run_id) -> void {
+  std::lock_guard lock(subs_mu_);
+  view_run_ = run_id;
+}
+
+// The end of a run ends its sessions, whatever Cards of it still run.
+auto Service::end_run_views(const std::string& run_id) -> void {
+  std::lock_guard lock(subs_mu_);
+  if (view_run_ == run_id) view_run_.reset();
   std::erase_if(view_sessions_, [&](auto& entry) {
-    if (entry.second.conn != conn) return false;
+    if (entry.second.run_id != run_id) return false;
     end_view(entry.first, entry.second);
     return true;
   });
+}
+
+// A connection that leaves or reopens the project stops presenting its
+// windows. The sessions stay for the Cards and the other UI connections.
+auto Service::stop_presenting(ConnId conn) -> void {
+  for (auto& [session, view] : view_sessions_)
+    if (view.presenters.erase(conn))
+      server_->close_view(conn, view_text(session), false);
 }
 
 void Service::reply_view_ack(const RequestIn& req) {
@@ -3636,12 +3658,14 @@ void Service::view_send(RequestIn& req) {
                  "view message exceeds the size limit");
   {
     std::lock_guard lock(subs_mu_);
-    auto* view = owned_view(req, session);
+    auto* view = presented_view(req, session);
     if (!view) throw Failed(FailureKind::not_found, "unknown view session");
     std::set<std::shared_ptr<WorkerProc::ViewReceiver>> offered;
     bool accepted = false;
     bool full = false;
-    WorkerViewEvent event{ViewEventKind::message, {}, session,
+    WorkerViewEvent event{ViewEventKind::message,
+                          {},
+                          session,
                           std::string(bytes->begin(), bytes->end())};
     for (const auto& [route, target] : view->routes) {
       if (to != "*" && to != target.card) continue;
@@ -3668,25 +3692,13 @@ void Service::view_credit(RequestIn& req) {
     throw Failed(FailureKind::invalid_request, "invalid view credit");
   {
     std::lock_guard lock(subs_mu_);
-    if (const auto* view = owned_view(req, session)) {
-      if (view->subscription != r->subscription_id()->string_view())
+    if (const auto* view = presented_view(req, session)) {
+      if (view->presenters.at(req.conn).subscription !=
+          r->subscription_id()->string_view())
         throw Failed(FailureKind::permission_denied,
                      "invalid presenting subscription");
       server_->return_view_credit(req.conn, view_text(session), *r->credit_id(),
                                   r->bytes());
-    }
-  }
-  reply_view_ack(req);
-}
-
-void Service::view_close(RequestIn& req) {
-  const auto* r = project_request(req)->value_as_ViewCloseRequest();
-  const auto session = view_uuid(*r->session());
-  {
-    std::lock_guard lock(subs_mu_);
-    if (auto* view = owned_view(req, session)) {
-      end_view(session, *view);
-      view_sessions_.erase(session);
     }
   }
   reply_view_ack(req);

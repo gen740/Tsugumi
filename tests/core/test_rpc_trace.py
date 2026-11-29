@@ -151,7 +151,6 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         call("ViewCreditRequest", subscriptionId=text(opened.subscriptionId),
              session=session, bytes=7, creditId=update.creditId)
         call("ViewSendRequest", session=session, to="work", bytes=marker)
-        call("ViewCloseRequest", session=session)
         # A later request is captured, so the recorder was on throughout.
         client.call("ProjectActivityRequest")
 
@@ -159,7 +158,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         assert any(e.messageType == b"ProjectActivityRequest" and e.contentJson for e in entries)
         assert not [e.messageType for e in entries if e.requestId in hidden]
         assert not {e.messageType for e in entries} & {
-            b"ViewCloseRequest", b"ViewSendRequest", b"ViewCreditRequest",
+            b"ViewSendRequest", b"ViewCreditRequest",
             b"CardViewReadRequest", b"FileContent", b"ViewOpened",
             b"ViewRecipientChanged", b"DisplayUpdated"}
         captured = "".join("".join(e.contentJson.decode().split()) for e in entries if e.contentJson)

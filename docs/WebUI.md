@@ -93,7 +93,9 @@ Starting the repository's daemon directly on a Mac uses Seatbelt. Review its [we
 
 ## Several projects
 
-Each browser tab can open a different project. Opening a project in a second UI connection returns `project_in_use` while the first UI is connected. Opening another project, a demo or a duplicate can use a new tab. Returning Home closes project windows and observation. Reopening the project reconnects to the project daemon and active conversations.
+Each browser tab can open a different project, and several tabs and Mac app windows can open the same project at once: the project daemon treats them as one UI. Each of them shows a Card view from the Card's next `view_open` after it opened the project, and no earlier messages are replayed ([display messages](design/CardABI.md#display-messages)). Returning Home closes that tab's project windows and stops its observation; the project's runs and Card view sessions go on for the Cards and the other tabs and windows. Reopening the project reconnects to the project daemon and active conversations.
+
+A view window in the page has no close button. Minimizing it to the strip at the bottom left keeps it receiving messages, sound and input; only drawing pauses. Only a Card closes its view, by calling `view_close`; a view that wants a close button sends a message to its Card.
 
 ## Shortcuts
 

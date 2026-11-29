@@ -112,10 +112,9 @@ enum CardViewFileError: LocalizedError {
   }
 }
 
-/// Holds the renderer and its queued messages for the lifetime of one open session.
+/// Holds the renderer and its queued messages while this UI shows one session.
 @MainActor @Observable final class OpenCardView {
   let opening: CardViewOpening
-  let requestClose: @MainActor () async throws -> Void
   var html: HTMLViewHost?
   var dawn: DawnViewHost?
   var error: String?
@@ -136,10 +135,8 @@ enum CardViewFileError: LocalizedError {
 
   init(_ opening: CardViewOpening, files: CardViewFiles,
        testClock: DawnTestClock?,
-       send: @escaping @MainActor (String, Data) async throws -> Void,
-       close: @escaping @MainActor () async throws -> Void) {
+       send: @escaping @MainActor (String, Data) async throws -> Void) {
     self.opening = opening
-    requestClose = close
     load = Task { [weak self] in
       do {
         guard opening.type == "html" || opening.type == "dawn" else {
@@ -236,9 +233,21 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   func updateNSView(_ view: NSView, context: Context) {}
 }
 
+/// A view's window never ends its session. Its close button docks a detached
+/// panel, or minimizes a view the Card opened as a window (leaving full screen
+/// first).
 @MainActor final class CardViewWindowDelegate: NSObject, NSWindowDelegate {
+  let minimizes: Bool
   let willClose: () -> Void
-  init(willClose: @escaping () -> Void) { self.willClose = willClose }
+  init(minimizes: Bool, willClose: @escaping () -> Void = {}) {
+    self.minimizes = minimizes
+    self.willClose = willClose
+  }
+  func windowShouldClose(_ window: NSWindow) -> Bool {
+    guard minimizes else { return true }
+    if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { window.miniaturize(nil) }
+    return false
+  }
   func windowWillClose(_ notification: Notification) { willClose() }
 }
 
@@ -256,10 +265,11 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
 }
 
 /// Routes each display to the renderer for that session. Route lifetime lives in the project.
+/// Only a Card ends a session: this UI shows a view until the core reports it closed or this
+/// UI lets go of the project.
 @MainActor @Observable public final class CardViewPresentation {
   private var views: [UUID: OpenCardView] = [:]
   private var panelIDs: [UUID] = []
-  private var pendingCloses = 0
   @ObservationIgnored private var packedMainWindow: NSWindow?
   private let packedTitle: String?
   private let testClock: DawnTestClock?
@@ -272,14 +282,12 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   public var hasPanels: Bool { !panelIDs.isEmpty }
   public var panelOpenings: [CardViewOpening] { panels.map(\.opening) }
   public var isEmpty: Bool { views.isEmpty }
-  public var isIdle: Bool { isEmpty && pendingCloses == 0 }
   public var openings: [CardViewOpening] { views.values.map(\.opening) }
 
   public func open(_ opening: CardViewOpening, files: CardViewFiles,
-                   send: @escaping @MainActor (String, Data) async throws -> Void,
-                   close: @escaping @MainActor () async throws -> Void) {
+                   send: @escaping @MainActor (String, Data) async throws -> Void) {
     guard views[opening.id] == nil else { return }
-    let view = OpenCardView(opening, files: files, testClock: testClock, send: send, close: close)
+    let view = OpenCardView(opening, files: files, testClock: testClock, send: send)
     views[opening.id] = view
     switch opening.mode {
     case .panel:
@@ -326,32 +334,23 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     throw DawnViewError.unavailable
   }
 
-  public func close(_ id: UUID) { close(id, windowIsClosing: false) }
-
+  /// A Card closed the session.
   @discardableResult
   public func sessionClosed(_ id: UUID) -> CardViewOpening? {
-    close(id, windowIsClosing: false, notifyCore: false)
-  }
-
-  @discardableResult
-  private func close(_ id: UUID, windowIsClosing: Bool, notifyCore: Bool = true) -> CardViewOpening? {
     guard let view = views.removeValue(forKey: id) else { return nil }
     panelIDs.removeAll { $0 == id }
     let window = view.window
     view.tearDown()
-    if !windowIsClosing { window?.close() }
+    window?.close()
     closeEmptyPackedWindow()
-    guard notifyCore else { return view.opening }
-    pendingCloses += 1
-    Task { [request = view.requestClose] in
-      defer { pendingCloses -= 1 }
-      try? await request()
-    }
     return view.opening
   }
 
-  public func closeAll() {
-    for id in Array(views.keys) { close(id) }
+  /// This UI lets go of the project (its connection ended or its window closed).
+  /// The sessions stay for the Cards and the other UIs.
+  @discardableResult
+  public func closeAll() -> [CardViewOpening] {
+    Array(views.keys).compactMap { sessionClosed($0) }
   }
 
   private func showWindow(_ view: OpenCardView, fullscreen: Bool = false) {
@@ -368,10 +367,9 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     view.content.removeFromSuperview()
     window.contentView = view.content
     window.setContentSize(NSSize(width: width, height: height))
-    let delegate = CardViewWindowDelegate { [weak self] in
-      guard let self else { return }
-      // A panel shown in a window goes back to being a panel; only a view the Card opened as a window closes.
-      if opening.mode == .panel { dock(opening.id) } else { close(opening.id, windowIsClosing: true) }
+    // A panel shown in a window goes back to being a panel; a view the Card opened as a window minimizes.
+    let delegate = CardViewWindowDelegate(minimizes: opening.mode != .panel) { [weak self] in
+      if opening.mode == .panel { self?.dock(opening.id) }
     }
     window.delegate = delegate
     view.windowDelegate = delegate
@@ -390,12 +388,8 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     window.isReleasedWhenClosed = false
     window.title = title
     window.contentView = NSHostingView(rootView: PackedCardViewPanels(presentation: self))
-    let delegate = CardViewWindowDelegate { [weak self] in
-      guard let self else { return }
-      packedMainWindow = nil
-      packedWindowDelegate = nil
-      for id in panelIDs { close(id) }
-    }
+    // The packed app's panels live in this window; its close button minimizes it.
+    let delegate = CardViewWindowDelegate(minimizes: true)
     window.delegate = delegate
     packedWindowDelegate = delegate
     packedMainWindow = window
@@ -426,7 +420,7 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     closeEmptyPackedWindow()
   }
 
-  /// The window a view is shown in, if any (scripted UI checks close it as a person would).
+  /// The window a view is shown in, if any (scripted UI checks press its close button as a person would).
   public func window(of id: UUID) -> NSWindow? { views[id]?.window }
 
   /// A detached panel's window closed: the same session is a panel again.
@@ -466,9 +460,6 @@ private struct PanelButtons: View {
     Button { presentation.detachPanel(id) } label: { Label("別ウインドウで開く", systemImage: "macwindow") }
       .labelStyle(.iconOnly)
       .help("別ウインドウで開く")
-    Button { presentation.close(id) } label: { Label("閉じる", systemImage: "xmark") }
-      .labelStyle(.iconOnly)
-      .help("閉じる")
   }
 }
 

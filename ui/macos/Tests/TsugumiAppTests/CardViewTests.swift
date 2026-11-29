@@ -21,16 +21,15 @@ private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpen
   #expect(box.pending == [.data(Data([2])), .data(Data([3]))])
 }
 
-@MainActor @Test func sameNameSessionsKeepIndependentQueuesUntilClosed() async throws {
+@MainActor @Test func sameNameSessionsKeepIndependentQueuesUntilTheirCardClosesThem() {
   let presentation = CardViewPresentation()
   let first = opening(), second = opening()
   var credits: [Int] = []
-  var closed: [UUID] = []
   for view in [first, second] {
     presentation.open(view, files: CardViewFiles { _, _ in
       try await Task.sleep(for: .seconds(300))
       throw CardViewFileError.unavailable
-    }, send: { _, _ in }, close: { closed.append(view.id) })
+    }, send: { _, _ in })
   }
 
   presentation.receive(first.id, bytes: Data([1])) { credits.append(1) }
@@ -38,16 +37,30 @@ private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpen
   presentation.receive(first.id, bytes: Data([3])) { credits.append(3) }
   #expect(credits.isEmpty)
 
-  presentation.close(first.id)
-  presentation.close(first.id)
+  #expect(presentation.sessionClosed(first.id)?.id == first.id)
+  #expect(presentation.sessionClosed(first.id) == nil)
   #expect(credits == [1, 3])
   #expect(presentation.openings.map(\.id) == [second.id])
   presentation.receive(first.id, bytes: Data([4])) { credits.append(4) }
-  #expect(presentation.sessionClosed(second.id)?.id == second.id)
-  #expect(presentation.sessionClosed(second.id) == nil)
+  #expect(presentation.closeAll().map(\.id) == [second.id])
+  #expect(presentation.isEmpty)
   #expect(credits == [1, 3, 4, 2])
-  try await waitForModel("the user close reached the relay") { presentation.isIdle }
-  #expect(closed == [first.id])
+}
+
+// Only a Card ends a session: the close button of a view the Card opened as a
+// window minimizes it, and the session stays open in this UI.
+@MainActor @Test func aCardViewWindowsCloseButtonKeepsTheSession() throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  let view = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: "html",
+                             mode: .window, width: 320, height: 200)
+  presentation.open(view, files: .unavailable, send: { _, _ in })
+  defer { presentation.closeAll() }
+  let window = try #require(presentation.window(of: view.id))
+  window.performClose(nil)
+  #expect(presentation.openings.map(\.id) == [view.id])
+  #expect(presentation.window(of: view.id) === window)
+  #expect(window.contentView != nil)
 }
 
 @MainActor @Test func viewFilesAreReadPageByPageWithinTheLimit() async throws {
@@ -158,7 +171,7 @@ private func viewDocument(_ out: Outside) -> String {
     requested = true
     throw CardViewFileError.unavailable
   }
-  presentation.open(view, files: files, send: { _, _ in }, close: {})
+  presentation.open(view, files: files, send: { _, _ in })
   defer { presentation.closeAll() }
   let deadline = ContinuousClock.now + .seconds(2)
   while !requested && ContinuousClock.now < deadline {
@@ -175,7 +188,7 @@ private func viewDocument(_ out: Outside) -> String {
                                  type: "html", mode: .panel, width: 400, height: 300)
   let dawn = opening(type: "dawn")
   for panel in [markdown, dawn] {
-    presentation.open(panel, files: .unavailable, send: { _, _ in }, close: {})
+    presentation.open(panel, files: .unavailable, send: { _, _ in })
   }
   defer { presentation.closeAll() }
   #expect(presentation.panelOpenings.map(\.id) == [markdown.id, dawn.id])
@@ -292,7 +305,7 @@ private func viewDocument(_ out: Outside) -> String {
   let elsewhere = CardViewOpening(id: UUID(), card: ["outer", "inner"], name: "log", type: "html",
                                   mode: .panel, width: 0, height: 0)
   for view in [chart, table, elsewhere] {
-    presentation.open(view, files: .unavailable, send: { _, _ in }, close: {})
+    presentation.open(view, files: .unavailable, send: { _, _ in })
   }
   defer { presentation.closeAll() }
   let rects = [chart.id: CGRect(x: 300, y: 0, width: 200, height: 100),
@@ -333,9 +346,8 @@ private func viewDocument(_ out: Outside) -> String {
     await withCheckedContinuation { release = $0 }
     return CardViewFilePage(bytes: Data("<p>ok</p>".utf8), eof: true, nextOffset: nil)
   }
-  var closes = 0
-  presentation.open(placed, files: files, send: { _, _ in }, close: { closes += 1 })
-  presentation.open(never, files: .unavailable, send: { _, _ in }, close: { closes += 1 })
+  presentation.open(placed, files: files, send: { _, _ in })
+  presentation.open(never, files: .unavailable, send: { _, _ in })
   defer { release?.resume(); presentation.closeAll() }
   let card = CGRect(x: 0, y: 0, width: 200, height: 100)
   let none = CardViewPanelPlacer.Obstacles(rects: [card], wires: [])
@@ -362,7 +374,7 @@ private func viewDocument(_ out: Outside) -> String {
   placements = place(placements)
   #expect(links(placements).isEmpty, "folded: no panel and no line")
   #expect(placements[placed.id]?.rect == moved, "its place is kept")
-  #expect(Set(presentation.openings.map(\.id)) == [placed.id, never.id] && closes == 0, "folding closes nothing")
+  #expect(Set(presentation.openings.map(\.id)) == [placed.id, never.id], "folding closes nothing")
 
   // A folded view still takes the Card's data: it is queued for the view, not dropped.
   var delivered = false
@@ -440,8 +452,7 @@ private func viewDocument(_ out: Outside) -> String {
   let presentation = CardViewPresentation()
   let view = CardViewOpening(id: UUID(), card: ["outer", "collect"], name: UUID().uuidString, type: "html",
                              mode: .panel, width: 0, height: 0)
-  var closes = 0
-  presentation.open(view, files: .unavailable, send: { _, _ in }, close: { closes += 1 })
+  presentation.open(view, files: .unavailable, send: { _, _ in })
   defer { presentation.closeAll() }
   let card = CGRect(x: 0, y: 0, width: 200, height: 100)
   let none = CardViewPanelPlacer.Obstacles(rects: [card], wires: [])
@@ -469,7 +480,6 @@ private func viewDocument(_ out: Outside) -> String {
   let links = CardViewLink.links([(id: view.id, card: key(view.card), rect: rect)]) { $0 == "outer/collect" ? card : nil }
   #expect(links.map(\.panel) == [view.id])
 
-  #expect(closes == 0, "the core is not told to close it")
   #expect(NSApp.windows.filter { $0.title == view.name && $0.isVisible }.isEmpty)
 }
 

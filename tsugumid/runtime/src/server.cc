@@ -11,8 +11,8 @@ namespace D = Tsugumi::Data;
 
 namespace {
 
-auto display_note(std::string session, std::string bytes, uint64_t credit)
-    -> Note {
+auto display_note(std::string session, std::string bytes,
+                  flatbuffers::Optional<uint64_t> credit) -> Note {
   Note note;
   note.kind = Note::Kind::Display;
   note.approx_bytes = bytes.size() + session.size() + 1024;
@@ -199,11 +199,28 @@ auto Server::view_note(ConnId conn, const std::string& subscription, Note note)
   });
 }
 
-auto Server::close_view(ConnId conn, const std::string& session) -> void {
+auto Server::close_view(ConnId conn, const std::string& session, bool deliver)
+    -> void {
   std::lock_guard lock(state_->relay_mutex);
   const auto found = state_->credits.find({conn, session});
   if (found == state_->credits.end()) return;
-  State::discard(found->second);
+  auto& credit = found->second;
+  if (deliver) {
+    for (auto* queue : {&credit.pending, &credit.ingress})
+      for (auto& item : *queue) {
+        if (auto complete = std::exchange(item.complete, {})) complete();
+        state_->transport.ordered(
+            conn, [this, conn, subscription = credit.subscription,
+                   note = display_note(session, std::move(item.bytes),
+                                       flatbuffers::nullopt)] {
+              const auto sub = state_->subscriptions.find(conn);
+              if (sub != state_->subscriptions.end() &&
+                  sub->second->id == subscription)
+                state_->send(conn, sub->second, note);
+            });
+      }
+  }
+  State::discard(credit);
   state_->credits.erase(found);
 }
 

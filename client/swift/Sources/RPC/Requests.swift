@@ -212,12 +212,6 @@ public extension RPCClient {
     let _: Tsugumi_RPC_AckT = try await call(.viewcreditrequest, r)
   }
 
-  func closeView(session: UUID) async throws {
-    let r = Tsugumi_RPC_ViewCloseRequestT()
-    r.session = session.uuidString.lowercased()
-    let _: Tsugumi_RPC_AckT = try await call(.viewcloserequest, r)
-  }
-
   func saveView(viewId: UUID, baseRev: UInt64, view: [UInt8]) async throws -> Tsugumi_RPC_ViewSaveResultT {
     let r = Tsugumi_RPC_ViewSaveRequestT()
     r.viewId = viewId.uuidString.lowercased()

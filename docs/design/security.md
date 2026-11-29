@@ -125,7 +125,7 @@ invocation values and effects.
 
 ### Showing Card views
 
-A Card declares its views in `default.nix`. Each is one immutable file in the Nix store. When a Card opens a declared view, the project core pins the file and binds a random session UUID to the presenting subscription. Other Card processes can send opaque bytes to the window if they know its session. The presenting host sends to a Card path or broadcasts to the window. The core delivers only to live Card processes registered on that session and returns an error when the address has no live recipient. See [display messages](CardABI.md#display-messages) for session reuse and lifetime.
+A Card declares its views in `default.nix`. Each is one immutable file in the Nix store. When a Card opens a declared view, the project core pins the file and binds a random session UUID to it. Every UI subscription of the project presents the session from its next `view_open`. Other Card processes can send opaque bytes to the window if they know its session. The presenting host sends to a Card path or broadcasts to the window. The core delivers only to live Card processes registered on that session and returns an error when the address has no live recipient. See [display messages](CardABI.md#display-messages) for session reuse and lifetime.
 
 The host loads an `html` view in an isolated frame and carries its data over a transferred `MessagePort`. A `dawn` view is a Wasm module that imports the listed WebGPU and message functions. The Mac app runs it in its app process on wasmtime with native Dawn. The Web UI runs it in the page with WebGPU. [Views](CoreAndSDK.md#views)
 
@@ -254,7 +254,7 @@ A setting that lets the Agent search the web at its own discretion ("Web search"
 
   | Requests | Why they remain outside the Agent catalog |
   | --- | --- |
-  | `ViewSave`, `ViewSend`, `ViewClose` | A person's selection, camera and open Card views belong to the presenting UI. |
+  | `ViewSave`, `ViewSend` | A person's selection, camera and open Card views belong to the presenting UIs. |
   | `SessionHello`, `ProjectOpen` | Connection and subscription lifecycle belongs to the client, rather than model tools. |
 
 - **External reloads require permission approval.** `project_reload` compares every Card's permissions, including nested Cards and Nix sources, with the accepted document. With `check_permissions: true`, it returns `approval_required` with every unapproved widening and accepts only a request listing all of those in `approved_permissions`, regardless of origin. The host always selects this check for the Agent, and the UIs select it for external reloads. Rejection leaves the accepted revision and externally edited files unchanged.

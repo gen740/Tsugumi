@@ -802,12 +802,6 @@ table LogRangeRequest {
   live:bool = false (id: 10);
 }
 
-/// -> Ack. Close a view owned by this subscription. Each live route receives
-/// one close event. Repeating a completed close has no effect.
-table ViewCloseRequest {
-  session:string (required);
-}
-
 /// -> Ack. Send opaque bytes to live processes of a Card registered on this
 /// window. The address is a project-root Card path or "*" for all registered
 /// Cards. An address without a live recipient returns an error.
@@ -846,7 +840,7 @@ table ViewSaveRequest {
 }
 
 /// -> FileContent. Read a page of the immutable view file pinned by the open
-/// session. Only its presenting subscription may read it. FileContent.name is
+/// session. Only a presenting subscription may read it. FileContent.name is
 /// the declared view name and hash is the Nix store path. offset defaults to 0
 /// and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient.
 table CardViewReadRequest {
@@ -884,7 +878,6 @@ union RequestPayload {
   ArtifactListRequest = 25,
   ArtifactReadRequest = 26,
   LogRangeRequest = 27,
-  ViewCloseRequest = 28,
   ViewSaveRequest = 29,
   RunHistoryDeleteRequest = 30,
   OutputTypesRequest = 31,
@@ -1409,7 +1402,7 @@ table RunEvent {
 
 table DisplayUpdated { display:Tsugumi.Data.Display (id: 0, required); }
 
-/// Sent once to the presenting subscription before any display message.
+/// Sent once to each presenting UI subscription before its first display message.
 table ViewOpened {
   session:string (required);
   card:Tsugumi.Data.CardPath (required);
@@ -1427,8 +1420,9 @@ table ViewRecipientChanged {
   path:string (required);
   registered:bool;
 }
-
-/// Sent to the presenting subscription when the session closes.
+/// Sent to the presenting subscriptions when a Card closes the session or its
+/// run ends.
+/// later run of its Card replaces it.
 table ViewClosed { session:string (required); }
 
 /// An absent end_offset and unspecified stream indicate invocation log

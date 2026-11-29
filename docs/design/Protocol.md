@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 54 requests.
+There are 53 requests.
 
 ## Connection
 
@@ -444,10 +444,9 @@ No fields.
 | Request | Response | Description |
 | --- | --- | --- |
 | [`ViewSave`](#viewsave) | ViewSaveResult | CAS on view_rev only. |
-| [`CardViewRead`](#cardviewread) | FileContent | Read a page of the immutable view file pinned by the open session. Only its presenting subscription may read it. FileContent.name is the declared view name and hash is the Nix store path. offset defaults to 0 and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient. |
+| [`CardViewRead`](#cardviewread) | FileContent | Read a page of the immutable view file pinned by the open session. Only a presenting subscription may read it. FileContent.name is the declared view name and hash is the Nix store path. offset defaults to 0 and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient. |
 | [`ViewSend`](#viewsend) | Ack | Send opaque bytes to live processes of a Card registered on this window. The address is a project-root Card path or "*" for all registered Cards. An address without a live recipient returns an error. |
 | [`ViewCredit`](#viewcredit) | Ack | Return display capacity after the UI forwards or discards a message. |
-| [`ViewClose`](#viewclose) | Ack | Close a view owned by this subscription. Each live route receives one close event. Repeating a completed close has no effect. |
 
 ### ViewSave
 
@@ -481,12 +480,6 @@ No fields.
 | `session` | `string` | yes |  |
 | `bytes` | `uint32` |  |  |
 | `credit_id` | `uint64` |  |  |
-
-### ViewClose
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `session` | `string` | yes |  |
 
 ## Versions
 
@@ -572,11 +565,13 @@ Sent from `tsugumid` to connected clients.
 - `ViewRecipientChanged`
 - `ViewClosed`
 
-Card views open through the Card ABI. The presenting subscription receives
-`ViewOpened` before any `DisplayUpdated` for the session and owns the
-file reads, sends, credits and close. `ViewRecipientChanged` reports when
+Card views open through the Card ABI. Every UI subscription of the project
+presents a session from its first `view_open` after the subscription began.
+It receives `ViewOpened` before any `DisplayUpdated` for the session, and makes
+its own file reads, sends and credits. `ViewRecipientChanged` reports when
 a Card path gains its first live recipient or loses its last one on a window.
-The presenting subscription receives `ViewClosed` when the window closes.
+The presenting subscriptions receive `ViewClosed` when a Card closes the
+session or its run ends; no UI request closes one.
 Session IDs use canonical UUID text. View RPCs
 and notifications are excluded from RPC traces.
 

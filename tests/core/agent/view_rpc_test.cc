@@ -61,7 +61,9 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
 
   auto renderer = ConnectHost(true);
   ASSERT_TRUE(Report(*renderer).Code().empty());
-  EXPECT_EQ(Report(*host).Code(), "permission_denied");
+  // A second UI showing the same session presents it too; the first serves.
+  auto second = ConnectHost(true);
+  ASSERT_TRUE(Report(*second).Code().empty());
   const auto listed = List();
   const auto* windows = listed.HostValue()->value_as_ViewWindows();
   ASSERT_NE(windows, nullptr);
@@ -121,6 +123,12 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   EXPECT_NE(requests.back().find(kPng), std::string::npos);
 
   ASSERT_TRUE(Report(*renderer, true).Code().empty());
+  const auto kept = List();
+  const auto* still = kept.HostValue()->value_as_ViewWindows();
+  ASSERT_NE(still, nullptr);
+  ASSERT_NE(still->windows(), nullptr);
+  EXPECT_EQ(still->windows()->size(), 1u);
+  ASSERT_TRUE(Report(*second, true).Code().empty());
   const auto closed = List();
   const auto* empty = closed.HostValue()->value_as_ViewWindows();
   ASSERT_NE(empty, nullptr);

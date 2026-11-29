@@ -492,7 +492,7 @@ final class ProjectSession {
   private func setConnected(_ value: Bool) {
     if !value {
       documentRevisions.disconnect(RPCError.disconnected)
-      cardViews.closeAll()
+      releaseCardViews()
     }
     connected = value
     terminals.environment(connected: value)
@@ -502,7 +502,7 @@ final class ProjectSession {
   /// host keeps project execution alive. The caller first settles unsaved edits.
   func close() async {
     closed = true
-    cardViews.closeAll()
+    releaseCardViews()
     viewEventsTask?.cancel()
     startTask?.cancel()
     terminals.closeAll()
@@ -524,8 +524,6 @@ final class ProjectSession {
   @ObservationIgnored var endpointOverride: Endpoint?
   /// The last connection failed before the project could be read (tsugumid was not reached), not while reading it.
   var connectionFailed = false
-  /// The last connection was refused because another UI has the project open.
-  var projectInUse = false
 
 
   private func connect(endpoint: Endpoint? = nil) async {
@@ -566,10 +564,7 @@ final class ProjectSession {
       setConnected(false)
       staleHostState = error as? HostStateFormatMismatch
       connectionFailed = error is Unreached
-      projectInUse = (error as? RPCFailure)?.kind == .projectInUse
-      connectionMessage = projectInUse
-        ? String(localized: "別の画面でこのプロジェクトを開いています。")
-        : "\(error)"
+      connectionMessage = "\(error)"
       if let launcher = error as? LauncherError, case .incompatibleHistory(let issue) = launcher {
         environment = .incompatibleHistory(issue)
       } else if let refused = EnvironmentOverlay.refusedStart(environment, error: error) {
@@ -685,7 +680,7 @@ final class ProjectSession {
   /// queued behind that work. Nothing here waits.
   func endForQuit() {
     closed = true
-    cardViews.closeAll()
+    releaseCardViews()
     viewEventsTask?.cancel()
     startTask?.cancel()
     listenTask?.cancel()
@@ -808,6 +803,14 @@ final class ProjectSession {
     }
   }
 
+  /// This window stops showing the project's views. Their sessions stay open
+  /// for the Cards and the other UIs; only a Card closes a session.
+  private func releaseCardViews() {
+    let released = cardViews.closeAll()
+    guard endpointOverride == nil, let projectId else { return }
+    for opening in released { Task { await reportView(opening, project: projectId, closed: true) } }
+  }
+
   private func reportView(_ opening: CardViewOpening, project: String, closed: Bool = false) async {
     let window = Tsugumi_Host_ViewWindowT()
     window.session = opening.id.uuidString.lowercased()
@@ -839,9 +842,6 @@ final class ProjectSession {
       }
       cardViews.open(opening, files: files, send: { to, bytes in
         try await client.sendView(session: id, to: to, bytes: bytes)
-      }, close: { [weak self] in
-        if let hostProject { await self?.reportView(opening, project: hostProject, closed: true) }
-        try await client.closeView(session: id)
       })
       if let hostProject { Task { await reportView(opening, project: hostProject) } }
     case .viewrecipientchanged:

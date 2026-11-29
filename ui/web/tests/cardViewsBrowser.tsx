@@ -20,13 +20,10 @@ const project = Object.assign(new Observable(), { liveViews: new LiveViews(), di
     if (to === 'unregistered') throw new Error('No registered recipient')
     replies.push([session, to, [...bytes]])
   },
-}, closeLiveView(session: string) {
-  if (this.liveViews.close(session)) {
-    closed.push(session)
-    this.changed()
-  }
+}, cardClosed(session: string) {
+  // What a ViewClosed from the core does: only a Card ends a session.
+  if (this.liveViews.close(session)) this.changed()
 } })
-const closed: string[] = []
 const replies: [string, string, number[]][] = []
 const broadcast = '*'
 const addressed = 'screens/a'
@@ -185,18 +182,18 @@ async function test() {
   assert(frameOf('full').classList.contains('view-window-window'), 'A full page view can become a window')
   equal(openCount, 0, 'No view opens a browser popup')
 
-  // Closing the window ends its session.
-  buttonOf('win', '閉じる').click()
+  // The page cannot end a session: a view window has no close button.
+  assert(!buttonOf('win', '閉じる'), 'A view window has no close button')
+  project.cardClosed('win')
   render()
-  equal(closed, ['win'], 'The close button closes the session once')
-  assert(!frameOf('win'), 'The closed window is gone')
+  assert(!frameOf('win'), 'The window its Card closed is gone')
 
   open('waiting', ViewMode.panel)
   render()
   await until(() => !!loadingSignal, 'pending view file read')
-  project.closeLiveView('waiting')
+  project.cardClosed('waiting')
   render()
-  assert(loadingSignal?.aborted, 'Closing the panel cancels a pending file read')
+  assert(loadingSignal?.aborted, 'A Card closing the panel cancels a pending file read')
   flushSync(() => root.unmount())
   assert(!document.querySelector('iframe'), 'Tearing down the project removes frames')
   return null

@@ -22,7 +22,6 @@ inner.subscription = 'sub'
 const reads: R.CardViewReadRequestT[] = []
 const credits: R.ViewCreditRequestT[] = []
 const reverse: R.ViewSendRequestT[] = []
-const closes: R.ViewCloseRequestT[] = []
 const source = new TextEncoder().encode('<!doctype html><p>海</p>')
 const wire: Transport = { close() {}, async call(bytes) {
   const request = R.Message.getRootAsMessage(new ByteBuffer(bytes)).unpack()
@@ -32,7 +31,6 @@ const wire: Transport = { close() {}, async call(bytes) {
   switch (valueType) {
     case RequestPayload.ViewCreditRequest: credits.push(value as R.ViewCreditRequestT); break
     case RequestPayload.ViewSendRequest: reverse.push(value as R.ViewSendRequestT); break
-    case RequestPayload.ViewCloseRequest: closes.push(value as R.ViewCloseRequestT); break
     case RequestPayload.CardViewReadRequest: {
       const read = value as R.CardViewReadRequestT
       reads.push(read)
@@ -123,9 +121,10 @@ assert.deepEqual(reverse.map(r => [r.session, r.to, r.bytes]), [
   [first, recipient, [0, 255]],
   [second, '*', []],
 ])
-live.closeLiveView(first)
-live.closeLiveView(first)
-assert.deepEqual(closes.map(r => r.session), [first])
+// Only a Card closes a session; the UI learns it from ViewClosed.
+notify(R.NotificationPayload.ViewClosed, new R.ViewClosedT(first))
+flush()
+assert.equal(live.liveViews.get(first), undefined)
 send(first, [42], 4n)
 flush()
 assert.equal(credits.at(-1)?.creditId, 4n, 'in-flight data returns credit after a close')
@@ -147,8 +146,7 @@ notify(R.NotificationPayload.ViewClosed, new R.ViewClosedT(unknown))
 flush()
 assert.equal(live.liveViews.get(unknown), undefined)
 assert.equal(live.liveViews.get(second), b)
-assert.deepEqual(closes.map(r => r.session), [first], 'a Card close needs no close request from the UI')
 live.liveViews.reset()
 assert.equal(live.liveViews.size, 0)
 assert.equal(credits.at(-1)?.creditId, 5n)
-console.log('live views: session presentation, FIFO, routes, credits, close and paged reads passed')
+console.log('live views: session presentation, FIFO, routes, credits, Card close and paged reads passed')
