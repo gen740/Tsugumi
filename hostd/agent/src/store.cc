@@ -375,38 +375,40 @@ auto ConversationStore::BuildConversation(const Conversation& c,
              event->kind == "finished")
       tail->clear();
   }
-  std::vector<std::string> helpers;
+  A::ConversationT out;
   auto helper = ConversationDatabase(c.id).prepare(
       "SELECT parent_call,task,messages,result,state,spec,anchor,archive FROM "
       "helpers WHERE conversation=? ORDER BY rowid");
   helper.bind(1, c.id);
   while (helper.step()) {
-    helpers.push_back(json::Encode(json::Members{
-        {"call_id", json::Quote(helper.text(0))},
-        {"task", std::to_string(helper.i64(1))},
-        {"messages", helper.text(2)},
-        {"archive", helper.text(7)},
-        {"result", helper.text(3).empty() ? "null" : helper.text(3)},
-        {"state", json::Quote(helper.text(4))},
-        {"spec", helper.text(5)},
-        {"anchor", std::to_string(helper.i64(6))},
-        {"streaming",
-         json::Quote(helper_streams[{
-             helper.text(0), static_cast<uint32_t>(helper.i64(1))}])}}));
+    auto row = std::make_unique<A::HelperT>();
+    row->call_id = helper.text(0);
+    row->task = helper.u64(1);
+    row->messages = wire::Messages(helper.text(7));
+    for (auto& message : wire::Messages(helper.text(2)))
+      row->messages.push_back(std::move(message));
+    wire::AppendStreaming(row->messages, helper_streams[{row->call_id, row->task}]);
+    row->result_json = helper.text(3);
+    if (row->result_json == "null") row->result_json.clear();
+    row->state = helper.text(4);
+    row->spec_json = helper.text(5);
+    row->anchor = helper.u64(6);
+    out.helpers.push_back(std::move(row));
   }
-  std::vector<std::string> tools;
   auto q = ConversationDatabase(c.id).prepare(
       "SELECT id,result,error,state FROM receipts WHERE "
       "conversation=? ORDER BY rowid");
   q.bind(1, c.id);
-  while (q.step())
-    tools.push_back(
-        json::Encode(json::Members{{"id", json::Quote(q.text(0))},
-                                   {"name", json::Quote("core")},
-                                   {"arguments", json::Quote("{}")},
-                                   {"result", json::Quote(q.text(1))},
-                                   {"isError", q.i64(2) ? "true" : "false"},
-                                   {"state", json::Quote(q.text(3))}}));
+  while (q.step()) {
+    auto row = std::make_unique<A::ToolRecordT>();
+    row->id = q.text(0);
+    row->name = "core";
+    row->arguments_json = "{}";
+    row->result_json = q.text(1);
+    row->is_error = q.i64(2);
+    row->state = q.text(3);
+    out.tools.push_back(std::move(row));
+  }
   auto approvals = db.prepare(
       "SELECT call,preview,state FROM decisions WHERE conversation=? "
       "ORDER BY rowid");
@@ -425,32 +427,27 @@ auto ConversationStore::BuildConversation(const Conversation& c,
             ? "Targets changed; nothing executed. A new approval is required"
         : output.empty() ? "Approved; execution outcome not yet recorded"
                          : "Approved; outcome: " + output;
-    tools.push_back(json::Encode(json::Members{
-        {"id", json::Quote("approval:" + approvals.text(0))},
-        {"name", json::Quote("operation_approval")},
-        {"arguments", json::Quote("{}")},
-        {"result", json::Quote(scrub(approvals.text(1) + "\n" + outcome))},
-        {"isError",
-         approvals.text(2) == "denied" || approvals.text(2) == "stale" || error
-             ? "true"
-             : "false"},
-        {"state", json::Quote(approvals.text(2) == "pending" ? "pending"
-                                                             : "completed")}}));
+    auto row = std::make_unique<A::ToolRecordT>();
+    row->id = "approval:" + approvals.text(0);
+    row->name = "operation_approval";
+    row->arguments_json = "{}";
+    row->result_json = scrub(approvals.text(1) + "\n" + outcome);
+    row->is_error = approvals.text(2) == "denied" || approvals.text(2) == "stale" || error;
+    row->state = approvals.text(2) == "pending" ? "pending" : "completed";
+    out.tools.push_back(std::move(row));
   }
   if (!streaming.empty())
     streaming_id =
         ":" + std::to_string(archive.size() + messages.size()) + ":0";
-  auto out = wire::Conversation(json::Members{
-      {"id", json::Quote(c.id)},
-      {"title", json::Quote(c.title)},
-      {"updatedAt", std::to_string(c.updated)},
-      {"messages", scrub(SerializeMessages(messages))},
-      {"archive", SerializeMessages(archive)},
-      {"summary", summary.empty() ? "null" : json::Quote(summary)},
-      {"tools", json::Encode(tools)},
-      {"helpers", json::Encode(helpers)},
-      {"streaming", json::Quote(streaming)},
-      {"usage", usage_json}});
+  out.id = c.id;
+  out.title = c.title;
+  out.updated_at = c.updated;
+  out.messages = wire::Messages(scrub(SerializeMessages(messages)));
+  wire::AppendStreaming(out.messages, streaming);
+  out.archive = wire::Messages(SerializeMessages(archive));
+  out.summary = std::move(summary);
+  out.usage = std::make_unique<Tsugumi::Service::UsageT>(wire::Usage(usage_json));
+  out.rows = Presentation(out);
   if (!is_running(c.id)) SettleStopped(out.rows);
   return out;
 }

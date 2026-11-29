@@ -14,7 +14,10 @@ namespace tsugumi::agent::wire {
 auto ProviderJson(const Tsugumi::Host::ProviderInput& provider) -> std::string;
 auto SelectionJson(const Tsugumi::Service::ProviderSelection& provider)
     -> std::string;
-auto Conversation(const json::Members& stored) -> Tsugumi::Agent::ConversationT;
+auto Messages(std::string_view stored)
+    -> std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>;
+auto AppendStreaming(std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>& messages,
+                     const std::string& text) -> void;
 auto Event(std::string_view stored) -> Tsugumi::Agent::EventT;
 auto Usage(std::string_view stored) -> Tsugumi::Service::UsageT;
 

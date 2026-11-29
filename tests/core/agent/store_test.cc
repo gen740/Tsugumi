@@ -23,7 +23,38 @@
 namespace tsugumi::test {
 namespace {
 auto Snapshot(std::string_view text) -> Tsugumi::Agent::ConversationT {
-  return agent::wire::Conversation(json::Object(text));
+  namespace A = Tsugumi::Agent;
+  const auto fixture = json::Object(text);
+  A::ConversationT out;
+  out.id = json::Text(fixture, "id");
+  out.messages = agent::wire::Messages(json::Get(fixture, "messages", "[]"));
+  out.archive = agent::wire::Messages(json::Get(fixture, "archive", "[]"));
+  for (const auto& raw : json::Array(json::Get(fixture, "helpers", "[]"))) {
+    const auto fields = json::Object(raw);
+    auto helper = std::make_unique<A::HelperT>();
+    helper->call_id = json::Text(fields, "call_id");
+    helper->task = json::UInt(json::Get(fields, "task"));
+    helper->anchor = json::UInt(json::Get(fields, "anchor"));
+    helper->spec_json = json::Get(fields, "spec");
+    helper->state = json::Text(fields, "state");
+    helper->result_json = json::Get(fields, "result", "");
+    helper->messages = agent::wire::Messages(json::Get(fields, "archive", "[]"));
+    for (auto& message : agent::wire::Messages(json::Get(fields, "messages", "[]")))
+      helper->messages.push_back(std::move(message));
+    out.helpers.push_back(std::move(helper));
+  }
+  for (const auto& raw : json::Array(json::Get(fixture, "tools", "[]"))) {
+    const auto fields = json::Object(raw);
+    auto tool = std::make_unique<A::ToolRecordT>();
+    tool->id = json::Text(fields, "id");
+    tool->name = json::Text(fields, "name");
+    tool->state = json::Text(fields, "state");
+    tool->result_json = json::Text(fields, "result");
+    tool->is_error = json::Bool(json::Get(fields, "isError"));
+    out.tools.push_back(std::move(tool));
+  }
+  out.rows = agent::Presentation(out);
+  return out;
 }
 
 namespace A = Tsugumi::Agent;
