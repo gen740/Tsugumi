@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -56,6 +57,8 @@ class WebPages {
   auto Show(const std::string& project, const std::string& card, bool browser) -> Shown;
   /** Whether a page shows the project folder. */
   auto Shows(const std::string& project) -> bool;
+  /** Whether a connection outside except has a page open (or Home). */
+  auto OpenExcept(const std::set<ConnId>& except) -> bool;
   /** The URL that opens a page with the key: for the user alone. */
   auto PageUrl(const std::string& project = {}) -> std::string;
 

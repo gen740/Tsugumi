@@ -9,37 +9,36 @@ ends hostd before replacing the app. Read observers reconnect across
 host restarts, so an exiting client process also blocks further host connections
 and launches during that update.
 
-On the Mac, Quit requests the same orderly host shutdown even when other clients
-are connected. The app waits at most two seconds for host exit; hostd and vmhost
-finish their bounded shutdown independently. Before quitting, the app observes
-host Agent turns and queued/running requests, and asks each running project core
-about runs and requests (including saves from other connections). Ongoing work
-gets one Quit and Stop / Cancel alert; idle connections alone do not. A failed
-activity query also asks, because it cannot establish that other clients are idle.
-The observation is a snapshot: it does not reserve or transfer run ownership.
-General Settings can make closing the last window quit the app; the default is
-off, so closing all windows keeps the app and VM alive.
+On the Mac, Quit releases the host instead of stopping it (HostReleaseRequest).
+Runs belong to the project, not to the app's windows: while another client
+uses the host, hostd, its project daemons, their runs and the VM go on. A use is
+a project an Agent connection holds (ShowRequest, as for slots below), a page
+of another connection (a Web UI tab, a relaunched app) or work in flight: Agent
+turns, host requests, and runs and requests in a project core. Connections
+alone are not a use. Hostd checks every two seconds and ends itself with the
+same orderly shutdown once nobody uses it. A host client that connects after
+the release (a relaunched app, a Web UI page) cancels the pending end; the host
+then stays until stopped or released again. Quit asks no question about work
+in flight, since it stops none; unsaved editors are still settled first.
+TERM and INT to the app end it the way Quit does. Closing a project window
+releases only its page and leaves the environment running.
+
+An app update is different: it stops the host under every client before the
+app is replaced. Before that, the app observes host Agent turns and
+queued/running requests, and asks each running project core about runs and
+requests (including saves from other connections). Ongoing work gets one
+Quit and Stop / Cancel alert; idle connections alone do not. A failed
+activity query also asks, because it cannot establish that other clients are
+idle. The observation is a snapshot: it does not reserve or transfer run
+ownership. General Settings can make closing the last window quit the app;
+the default is off, so closing all windows keeps the app and VM alive.
 
 A Web UI left open can restart the host during reconnect.
 
-There is no idle self-exit. Without the Mac app, `tsugumi web` starts or
-reuses the resident host on demand. Ending that client only disconnects; the
-host stays until explicitly stopped (TERM/INT/HUP, or the existing update path).
-A pending CLI/plug-in call loses its service connection when the Mac app quits;
-its run is stopped, not handed over. A later client request may start a host
-again.
-
-Vmhost waits for the guest to power off. A repeated stop signal forces it off. Vmd stops project groups concurrently and ends the Nix daemons. Once all writers have stopped, it flushes the backing store disk with `sync -f /persist`, clears `/persist/store-health/running`, and syncs that unlink. The store disk stays writable because its mounted overlay holds the upper/work directories open. A failed flush or a surviving daemon retains the dirty marker for the next boot.
-
-Boot writes and syncs the marker before store registration. A dirty marker,
-a missing health version,
-or a changed boot closure runs root's
-`nix-store --verify --check-contents --repair` before vm-system or projects start.
-An unsuccessful repair blocks startup. The environment status explains the check
-in Japanese and English. The VM console and `/persist/store-health/check.log`
-contain repaired paths and failures. Settings → execution environment data also
-has an explicit check/repair action; it stops project environments first.
-No run history or artifacts are deleted by these checks.
+Apart from the release after Quit there is no idle self-exit. Without the Mac
+app, `tsugumi web` starts or reuses the resident host on demand. Ending that
+client only disconnects; the host stays until explicitly stopped (TERM/INT/HUP,
+or the update path). A later client request may start a host again.
 
 ## Project slots
 
@@ -72,6 +71,8 @@ and [development builds](../INSTALL.md#building-from-source).
 
 `tests/swift/vm_shutdown_test.swift` covers shutdown coalescing and deadlines.
 `tests/swift/app_termination_test.swift` covers quit, cancel and active work.
+`tests/core/vm_lifetime_test.cc` covers what keeps a released host (another
+client's run, an Agent's held project, another page, a later host client).
 `tests/static/test_vm_store_health.py` covers boot decisions, failed sync and
 repair, and shutdown with a busy store filesystem. Use the [VM tests](../../tests/README.md)
 to exercise the supplied image and native helper together.

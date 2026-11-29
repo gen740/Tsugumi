@@ -145,6 +145,12 @@ enum RuntimeAction:ubyte { State, Shutdown, CleanupStore, ForgetProject, Reset, 
 /// -> HostActivity. Agent turns, host requests and project-core activity.
 table HostActivityRequest {}
 table HostActivity { busy:bool; }
+// The Mac app's Quit: this connection no longer uses the host. Hostd stays
+// while another client holds a project or shows a page, or work is in flight
+// (Agent turns, host requests, project-core runs and requests), and ends once
+// nobody uses it. A later host client connecting cancels the pending end.
+/// -> Acknowledgement.
+table HostReleaseRequest {}
 table HostRuntimeRequest { action:RuntimeAction; project_id:string; project:string; command:string; }
 enum TerminalAction:ubyte { Open, Input, Resize, Close }
 table HostTerminalRequest { project:string; action:TerminalAction; session:ulong; rows:uint = 24; cols:uint = 80; data:[ubyte] (trace_secret); }
@@ -654,6 +660,7 @@ union RequestPayload {
   ViewWindowsRequest, ViewActionRequest, ViewPresentationRequest, ViewActionCompleteRequest,
   ExecutionProbeRemeasureRequest,
   CachePushTargetGetRequest, CachePushTargetPutRequest,
+  HostReleaseRequest,
 }
 table Request { value:RequestPayload; }
 union ReplyPayload {

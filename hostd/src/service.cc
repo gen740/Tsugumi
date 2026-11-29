@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
+#include <set>
 #include <stop_token>
 #include <thread>
 #include <vector>
@@ -45,6 +47,7 @@
 #include "host/wire_helpers.hh"
 #include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/log.hh"
 
 namespace tsugumi::host {
 namespace A = Tsugumi::Agent;
@@ -429,6 +432,72 @@ struct Service::State {
   Lane view_requests;
   Lane view_updates;
   std::map<ConnId, std::stop_source> host_connection_stops;
+  // The Mac app's Quit releases the host instead of stopping it: clients that
+  // still use it keep their projects, environments and runs. The released
+  // connections' pages do not count; the watcher ends hostd once nobody else
+  // uses it. Declared last: the watcher uses the members above.
+  std::mutex release_mutex;
+  std::condition_variable_any release_changed;
+  std::set<ConnId> released;
+  bool stop_when_unused = false;
+  std::jthread release_watch;
+
+  // Another client or work in flight. Connections alone are not a use; an
+  // Agent connection's held project (ShowRequest) and a page are.
+  auto InUse() -> bool {
+    {
+      std::lock_guard lock(mutex);
+      if (!turns->running.empty() || !requests.idle() ||
+          !tool_requests.idle() || !wait_requests.idle() ||
+          !terminal_requests.idle())
+        return true;
+    }
+    {
+      std::lock_guard guard(holds_mutex);
+      if (!agent_holds.empty()) return true;
+    }
+    std::set<ConnId> except;
+    {
+      std::lock_guard guard(release_mutex);
+      except = released;
+    }
+    if (web && web->OpenExcept(except)) return true;
+    return environments && environments->Busy();
+  }
+  auto WatchRelease(std::stop_token stop) -> void {
+    std::unique_lock lock(release_mutex);
+    while (!stop.stop_requested()) {
+      if (!release_changed.wait(lock, stop, [&] { return stop_when_unused; }))
+        return;
+      // Let the releasing app finish its requests and disconnect first.
+      if (release_changed.wait_for(lock, stop, options.release_poll,
+                                   [&] { return !stop_when_unused; }) ||
+          stop.stop_requested())
+        continue;
+      lock.unlock();
+      const bool used = InUse();
+      lock.lock();
+      if (used || !stop_when_unused) continue;
+      stop_when_unused = false;
+      lock.unlock();
+      log::info("No client uses the host after the app released it; stopping");
+      if (options.request_exit) options.request_exit();
+      return;
+    }
+  }
+  auto Release(ConnId connection) -> void {
+    {
+      std::lock_guard lock(mutex);
+      if (stopping) throw Failure("unavailable", "Host service is stopping");
+      std::lock_guard guard(release_mutex);
+      released.insert(connection);
+      stop_when_unused = true;
+      if (!release_watch.joinable())
+        release_watch =
+            std::jthread([this](std::stop_token stop) { WatchRelease(stop); });
+    }
+    release_changed.notify_all();
+  }
 
   auto ExecuteViewAction(const H::ViewActionRequestT& request,
                          std::stop_token stop) -> H::ViewActionResultT {
@@ -793,6 +862,11 @@ struct Service::State {
       lock.unlock();
       return web->Handle(request, *r);
     }
+    if (r->value_as_HostReleaseRequest()) {
+      lock.unlock();
+      Release(request.conn);
+      return wire::HostReply(request.request_id, S::AcknowledgementT{});
+    }
     if (r->value_as_HostActivityRequest()) {
       H::HostActivityT activity;
       activity.busy = !turns->running.empty() || requests.pending() > 1 ||
@@ -1147,6 +1221,9 @@ auto Service::Shutdown() -> void {
       jobs.push_back(job.worker);
     }
   }
+  // No Release creates a watcher once stopping is set.
+  state_->release_watch.request_stop();
+  if (state_->release_watch.joinable()) state_->release_watch.join();
   state_->decisions->changed.notify_all();
   if (state_->web) state_->web->Stop();
   if (state_->environments) state_->environments->Shutdown();
@@ -1190,8 +1267,13 @@ auto Service::hello(const RequestIn& request) -> std::pair<std::string, bool> {
   {
     std::lock_guard lock(state_->mutex);
     if (host) {
-      if (p->client() != Tsugumi::Trace::Client::Trace)
+      if (p->client() != Tsugumi::Trace::Client::Trace) {
         state_->events->host_connections.insert(request.conn);
+        // A host client arriving after a release (a relaunched app, a Web UI
+        // page) uses the host: it stays until stopped or released again.
+        std::lock_guard guard(state_->release_mutex);
+        state_->stop_when_unused = false;
+      }
       state_->host_connection_stops.try_emplace(request.conn);
     } else {
       state_->events->principals[request.conn] = human;
@@ -1349,6 +1431,10 @@ auto Service::host_disconnected(ConnId connection) -> void {
     state_->views.Disconnect(connection);
   }
   if (state_->web) state_->web->Disconnected(connection);
+  {
+    std::lock_guard guard(state_->release_mutex);
+    state_->released.erase(connection);
+  }
   if (trace::LaunchEnabled())
     state_->trace_requests.submit(
         [this, connection] { state_->debug_trace.Disconnect(connection); });

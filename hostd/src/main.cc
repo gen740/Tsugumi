@@ -269,6 +269,8 @@ auto RunHost(int argc, char** argv) -> int {
       options.environment.directory = options.vm.support / "environments";
     }
     options.broker_socket = (broker_dir / "s").string();
+    // The stop the main thread waits for below, as TERM from outside does.
+    options.request_exit = [] { ::kill(::getpid(), SIGTERM); };
     if (web_root.empty())
       web_root = binary_dir.parent_path() / "share/tsugumi/ui/web/dist/public";
     const bool have_web = std::filesystem::exists(web_root / "index.html");

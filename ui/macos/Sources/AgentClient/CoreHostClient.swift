@@ -210,15 +210,29 @@ public actor CoreHostClient {
     return activity.busy
   }
 
-  public func stopResident(waitForExit: Bool = true) async {
+  /// Quit: this app no longer uses the host, and hostd decides whether it
+  /// ends. Another client's held project, page or work in flight (an
+  /// external Agent's run) keeps the host, its project daemons and the VM;
+  /// hostd ends once nobody uses it. A host that is still starting, or that
+  /// only offers state recovery, has no other client and is stopped.
+  public func releaseForQuit() async {
+    if Self.liveHost(stateDirectory, "host.ready") != nil {
+      let _: Tsugumi_Service_AcknowledgementT? = try? await hostCall(
+        .hostreleaserequest, Tsugumi_Host_HostReleaseRequestT(), timeout: .seconds(2), existingOnly: true)
+    }
+    HostProcessLifetime.shared.end()
+    if Self.liveHost(stateDirectory, "host.ready") == nil,
+       let failed = Self.liveHost(stateDirectory, "host.startup-error"), let pid = failed["pid"] as? Int32 {
+      HostProcessLifetime.shared.requestStop(pid)
+    }
+  }
+
+  /// An update: the host ends under every client before the app is replaced.
+  public func stopResident() async {
     HostProcessLifetime.shared.end()
     let state = stateDirectory
     guard let value = Self.liveHost(state, "host.ready") ?? Self.liveHost(state, "host.startup-error"),
           let pid = value["pid"] as? Int32 else { return }
-    if !waitForExit {
-      HostProcessLifetime.shared.requestStop(pid)
-      return
-    }
     await withCheckedContinuation { continuation in
       let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
       exit.setEventHandler { exit.cancel() }

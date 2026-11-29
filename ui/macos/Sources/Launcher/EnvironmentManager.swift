@@ -166,7 +166,7 @@ public actor EnvironmentManager {
     try await runtime(.command, command: command).message ?? ""
   }
   public func activityBeforeQuit() async throws -> Bool { try await client.activityBeforeQuit() }
-  public func shutdownForQuit() async { await client.stopResident(waitForExit: false) }
+  public func releaseForQuit() async { await client.releaseForQuit() }
   public func shutdownForUpdate() async { await client.stopResident() }
   /// The shared VM's size: what its next start uses, the defaults and limits
   /// of this Mac (hostd's), and the store disk file now (GiB).

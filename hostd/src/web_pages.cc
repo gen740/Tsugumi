@@ -202,6 +202,13 @@ auto WebPages::Shows(const std::string& project) -> bool {
   return false;
 }
 
+auto WebPages::OpenExcept(const std::set<ConnId>& except) -> bool {
+  std::lock_guard lock(mutex_);
+  return std::ranges::any_of(pages_, [&](const auto& entry) {
+    return !except.contains(entry.first.first);
+  });
+}
+
 auto WebPages::PageUrl(const std::string& project) -> std::string {
   std::lock_guard lock(mutex_);
   return edge_ ? edge_->page_url(project) : "";

@@ -148,18 +148,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @MainActor private var signalled = false
   private var signalSources: [DispatchSourceSignal] = []
   @MainActor var terminationReply: (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
-  @MainActor var activityBeforeQuit: () async throws -> Bool = { try await AppModel.shared.environments.activityBeforeQuit() }
+  /// Only an update stops the host under other clients and asks first. Quit
+  /// releases it: runs, Agent turns and other clients' work go on, and the
+  /// host ends when nobody uses it.
+  @MainActor var activityBeforeQuit: () async throws -> Bool = {
+    guard Updater.shared.installing else { return false }
+    return try await AppModel.shared.environments.activityBeforeQuit()
+  }
   /// The open projects Quit asks about, saves and ends.
   @MainActor var openSessions: () -> [ProjectSession] = { Array(AppModel.shared.sessions.values) }
   @MainActor var localActivityBeforeQuit: () -> Bool = {
-    AppModel.shared.sessions.values.contains { $0.runActive || $0.saving || $0.draftFinishTask != nil }
+    guard Updater.shared.installing else { return false }
+    return AppModel.shared.sessions.values.contains { $0.runActive || $0.saving || $0.draftFinishTask != nil }
       || AppModel.shared.openChats.contains { $0.busy }
   }
   @MainActor var stopRuntime: () async -> Void = {
     if Updater.shared.installing {
       await AppModel.shared.environments.shutdownForUpdate()
     } else {
-      await AppModel.shared.environments.shutdownForQuit()
+      await AppModel.shared.environments.releaseForQuit()
     }
   }
 
@@ -223,8 +230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    // TERM and INT end the app the way Quit does, so the host service and the
-    // VM stop in order with it instead of staying behind.
+    // TERM and INT end the app the way Quit does: the host is released, and
+    // it ends once no other client uses it.
     for number in [SIGTERM, SIGINT] {
       signal(number, SIG_IGN)
       let source = DispatchSource.makeSignalSource(signal: number, queue: .global())

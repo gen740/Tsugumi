@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -23,6 +25,11 @@ struct HostOptions {
   EnvironmentOptions environment;
   VMProcessOptions vm;
   std::filesystem::path cache_executable;
+  // After the Mac app's Quit (HostReleaseRequest): how often hostd checks
+  // whether another client still uses it, and how it ends itself once nobody
+  // does (the process signals itself; unset: it stays).
+  std::chrono::milliseconds release_poll{2000};
+  std::function<void()> request_exit;
 };
 
 // Owns component lifetime, shared-gate wiring and both authenticated dispatch
