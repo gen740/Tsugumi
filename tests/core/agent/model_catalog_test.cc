@@ -52,6 +52,7 @@ TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
     for (const auto* name :
          {"project_inspect", "project_file_read", "run_record"})
       EXPECT_TRUE(unique.contains(name));
+    EXPECT_EQ(unique.contains("tools"), role != ModelRole::Guide);
     if (role == ModelRole::Guide) {
       EXPECT_TRUE(unique.contains("guide_show"));
       for (const auto* name :

@@ -613,7 +613,7 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
   const auto save = std::find_if(
       result.begin(), result.end(),
       [](const auto& tool) { return tool.name == "project_save"; });
-  result.insert(save, index);
+  if (!families.empty()) result.insert(save, index);
   if (role == ModelRole::Guide)
     for (const auto& tool : all)
       if (tool.name == "guide_show") result.push_back(tool);
