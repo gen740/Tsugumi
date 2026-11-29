@@ -105,9 +105,9 @@ auto ReadableValue(json::Members value) -> std::string {
     } else {
       value["decode_error"] = json::Quote(error.empty() ? "not JSON" : error);
     }
-  } else if (json::Get(value, "content_hash") != "null") {
-    value["value_note"] =
-        json::Quote("Not inline; read it with run_value_read.");
+  } else if (json::Get(value, "content_hash") != "null" &&
+             !value.contains("value_note") && !value.contains("read")) {
+    value["value_note"] = json::Quote("Value is not inline.");
   }
   value.erase("schema_bfbs");
   return json::Encode(value);
@@ -331,7 +331,7 @@ auto SaveSummary(const json::Members& save) -> json::Members {
 }
 
 auto ModelView(std::string_view tool, const json::Members& arguments,
-               std::string text) -> std::string {
+               std::string text, bool can_read_values) -> std::string {
   auto envelope = ObjectOr(text);
   if (!envelope || !envelope->contains("reply")) return DecodeRecordedValues(std::move(text));
   const auto reply = json::Text(*envelope, "reply");
@@ -344,6 +344,37 @@ auto ModelView(std::string_view tool, const json::Members& arguments,
       *value = SaveSummary(*value);
     if (const auto save = ObjectOr(json::Get(*value, "save")))
       (*value)["save"] = json::Encode(SaveSummary(*save));
+    if (reply == "RecordResult" && can_read_values && value->contains("record")) {
+      auto record = json::Object(value->at("record"));
+      const auto summary = json::Object(json::Get(record, "summary", "{}"));
+      for (const auto* field : {"inputs", "outputs"}) {
+        if (!record.contains(field)) continue;
+        auto ports = json::Array(record.at(field));
+        for (auto& raw : ports) {
+          auto port = json::Object(raw);
+          if (json::Get(port, "inline_bytes") != "null" ||
+              json::Get(port, "content_hash") == "null") continue;
+          json::Members query{{"run_id", json::Get(summary, "run_id", json::Get(arguments, "run_id"))},
+                              {"card", json::Get(summary, "card", json::Get(arguments, "card"))},
+                              {"side", json::Quote(std::string_view(field) == "inputs" ? "input" : "output")},
+                              {"port", port.at("name")}};
+          const auto invocation = json::Get(summary, "invocation", json::Get(*value, "selected_invocation"));
+          if (invocation == "null") {
+            port["value_note"] = json::Quote("Use run_invocations to find the invocation number.");
+          } else {
+            query["invocation"] = invocation;
+            port["read"] = json::Encode(json::Members{
+                {"tool", json::Quote("tools")},
+                {"arguments", json::Encode(json::Members{
+                    {"family", json::Quote("runs")}, {"action", json::Quote("value")},
+                    {"arguments", json::Encode(query)}})}});
+          }
+          raw = json::Encode(port);
+        }
+        record[field] = json::Encode(ports);
+      }
+      (*value)["record"] = json::Encode(record);
+    }
     // A run accepted without a wait still goes on: say so and how to wait.
     if (tool == "run" && reply == "RunAccepted" &&
         !envelope->contains("still_running")) {

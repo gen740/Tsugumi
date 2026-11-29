@@ -1904,6 +1904,14 @@ auto Tools::AllocateCall(const std::string& conversation,
 
 auto Tools::Hooks(const std::string& id, bool helper,
                   std::shared_ptr<HelperScope> boundary) -> RuntimeHooks {
+  const auto role = [&] {
+    std::lock_guard lock(mutex);
+    return conversations->GetConversation(id).role == "guide"
+                          ? ModelRole::Guide
+                      : boundary && boundary->scoped() ? ModelRole::ScopedHelper
+                      : helper                         ? ModelRole::Helper
+                                                       : ModelRole::Main;
+  }();
   RuntimeHooks hooks;
   hooks.allocate_call = [this, id, boundary] {
     return AllocateCall(id, boundary ? boundary->identity : "");
@@ -1913,7 +1921,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
     conversations->SaveMessages(id, messages);
     dependencies.event(id, R"({"kind":"checkpoint"})");
   };
-  hooks.execute_tool = [this, id, helper, boundary](const ToolCall& call,
+  hooks.execute_tool = [this, id, helper, boundary, role](const ToolCall& call,
                                                     std::stop_token stop) {
     try {
       auto result =
@@ -1923,7 +1931,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
         revision = json::Get(
             json::Object(json::Get(json::Object(result.text), "value", "{}")),
             "rev", "");
-      return ForModel(call,
+      return ForModel(role, call,
                       boundary ? ScopedResult(*boundary, call, std::move(result),
                                               HelperReader(id, stop, revision))
                                : std::move(result));
@@ -1959,14 +1967,8 @@ auto Tools::Hooks(const std::string& id, bool helper,
                                        {"index", std::to_string(e.index)}}));
   };
   hooks.reconcile_tool =
-      [this, id, helper,
-       boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
+      [this, id, role, boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
     std::lock_guard lock(mutex);
-    const auto role = conversations->GetConversation(id).role == "guide"
-                          ? ModelRole::Guide
-                      : boundary && boundary->scoped() ? ModelRole::ScopedHelper
-                      : helper                         ? ModelRole::Helper
-                                                       : ModelRole::Main;
     const auto call = catalog.ResolveCall(requested_call, role);
     if (call.name == "delegate") {
       auto helpers = conversations->ConversationDatabase(id).prepare(
@@ -2016,7 +2018,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
   if (boundary) {
     const auto reconcile = hooks.reconcile_tool;
     hooks.reconcile_tool =
-        [this, id, boundary, reconcile](
+        [this, id, boundary, role, reconcile](
             const ToolCall& requested_call) -> std::optional<ToolResult> {
       try {
         RequireHelperPermission(*boundary);
@@ -2054,7 +2056,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
                 json::Get(json::Object(json::Get(json::Object(result->text),
                                                  "value", "{}")),
                           "rev", "");
-          return ForModel(call, ScopedResult(*boundary, call, std::move(*result),
+          return ForModel(role, call, ScopedResult(*boundary, call, std::move(*result),
                                              HelperReader(id, shutdown.get_token(), revision)));
         }
         return std::nullopt;
@@ -2065,21 +2067,21 @@ auto Tools::Hooks(const std::string& id, bool helper,
   } else {
     const auto reconcile = hooks.reconcile_tool;
     hooks.reconcile_tool =
-        [this, reconcile](
+        [this, role, reconcile](
             const ToolCall& call) -> std::optional<ToolResult> {
       auto result = reconcile(call);
-      if (result) result = ForModel(call, std::move(*result));
+      if (result) result = ForModel(role, call, std::move(*result));
       return result;
     };
   }
   return hooks;
 }
 
-auto Tools::ForModel(const ToolCall& requested, ToolResult result)
+auto Tools::ForModel(ModelRole role, const ToolCall& requested, ToolResult result)
     -> ToolResult {
   auto call = requested;
   try {
-    call = catalog.ResolveCall(requested, ModelRole::Main);
+    call = catalog.ResolveCall(requested, role);
   } catch (const std::exception&) {
   }
   json::Members args;
@@ -2087,7 +2089,8 @@ auto Tools::ForModel(const ToolCall& requested, ToolResult result)
     args = json::Object(call.arguments);
   } catch (const std::exception&) {
   }
-  result.text = ModelView(call.name, args, std::move(result.text));
+  result.text = ModelView(call.name, args, std::move(result.text),
+                          call.name == "run_record" && catalog.Allows("run_value_read", role));
   return result;
 }
 
@@ -2235,10 +2238,10 @@ auto Tools::Handle(const RequestIn& request, bool human,
       const auto id = p->conversation_id()->str(),
                  project = Text(p->project_id());
       conversations->OwnConversation(id, human);
+      const auto role = conversations->GetConversation(id).role == "guide"
+                            ? ModelRole::Guide : ModelRole::Main;
       const auto call = catalog.ResolveCall(
-          {p->op_id()->str(), p->name()->str(), p->arguments_json()->str()},
-          conversations->GetConversation(id).role == "guide" ? ModelRole::Guide
-                                                             : ModelRole::Main);
+          {p->op_id()->str(), p->name()->str(), p->arguments_json()->str()}, role);
       std::shared_ptr<std::stop_source> shell_stop;
       const auto shell_key = std::make_pair(id, call.id);
       if (call.name == "project_shell" || call.name == "project_copy" ||
@@ -2303,7 +2306,7 @@ auto Tools::Handle(const RequestIn& request, bool human,
           throw;
         }
       };
-      auto result = ForModel(call, execute());
+      auto result = ForModel(role, call, execute());
       A::ToolResultT reply;
       reply.text = result.text;
       reply.is_error = result.is_error;

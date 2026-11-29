@@ -56,6 +56,23 @@ TEST(ToolViews, RecordedValuesReadAsJsonWithoutTheirBinarySchema) {
   EXPECT_EQ(json::Get(value, "total"), "98322");
 }
 
+TEST(ToolViews, NonInlineValueNamesItsCallableReadForTheRole) {
+  const auto reply = R"({"reply":"RecordResult","value":{"record":{"summary":{"run_id":"r","card":{"segments":["c"]},"invocation":"2"},"outputs":[{"name":"p","content_hash":"h","schema_bfbs":{},"root_type":"V"}]}}})";
+  const auto port = [&](bool can_read) {
+    const auto view = json::Object(ModelView("run_record", {}, reply, can_read));
+    const auto record = json::Object(json::Object(view.at("value")).at("record"));
+    return json::Object(json::Array(record.at("outputs")).front());
+  };
+  EXPECT_FALSE(port(false).contains("read"));
+  const auto call = json::Object(port(true).at("read"));
+  EXPECT_EQ(json::Text(call, "tool"), "tools");
+  const auto action = json::Object(call.at("arguments"));
+  EXPECT_EQ(json::Text(action, "family"), "runs");
+  EXPECT_EQ(json::Text(action, "action"), "value");
+  EXPECT_EQ(json::Object(action.at("arguments")),
+            json::Object(R"({"run_id":"r","card":{"segments":["c"]},"invocation":"2","side":"output","port":"p"})"));
+}
+
 TEST(ToolViews, AValueThatDoesNotMatchItsSchemaSaysSo) {
   auto value = json::Object(RecordedValue(R"({"region":"West"})"));
   value["inline_bytes"] = Base64("not a flatbuffer");

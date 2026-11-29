@@ -768,8 +768,7 @@ table RunRecordRequest {
 table RunValueReadRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1, required);
-  /// Required: the invocation number; runs action invocations (or latest)
-  /// lists a Card's invocations in a run.
+  /// Required: the invocation number; run_invocations lists a Card's invocations in a run.
   invocation:uint64 = null (id: 2);
   side:Tsugumi.Data.ValueSide (id: 3);
   port:string (id: 4, required);

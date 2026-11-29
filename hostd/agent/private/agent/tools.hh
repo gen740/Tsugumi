@@ -126,7 +126,7 @@ struct Tools {
   auto ScopedResult(HelperScope& scope, const ToolCall& call, ToolResult result,
                     const HelperScope::Reader& read) -> ToolResult;
   /** The model's view of a call's result (tool_views.hh). */
-  auto ForModel(const ToolCall& call, ToolResult result) -> ToolResult;
+  auto ForModel(ModelRole role, const ToolCall& call, ToolResult result) -> ToolResult;
   /** A failed run's result with its failed Cards and their log tails. */
   auto WithRunCards(const std::string& project, std::string result,
                        std::stop_token stop) -> std::string;

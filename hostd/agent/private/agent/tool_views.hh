@@ -24,6 +24,6 @@ auto SaveSummary(const json::Members& save) -> json::Members;
 /** The model's view of a tool's reply text. arguments are the resolved
  *  call's arguments. */
 auto ModelView(std::string_view tool, const json::Members& arguments,
-               std::string text) -> std::string;
+               std::string text, bool can_read_values = true) -> std::string;
 
 }  // namespace tsugumi::agent
