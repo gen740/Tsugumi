@@ -2111,7 +2111,7 @@ auto Tools::WithRunCards(const std::string& project, std::string result,
                      json::Text(status, "state") != "cancelling";
   const bool run_failed = ended && json::Text(status, "state") == "failed";
   std::vector<std::string> finished, failed;
-  size_t more = 0;
+  size_t more = 0, more_failed = 0;
   try {
     const auto base = host::CaptureSaveBase(InspectProject(project, stop));
     const auto page = json::Object(ProjectCall(
@@ -2133,9 +2133,11 @@ auto Tools::WithRunCards(const std::string& project, std::string result,
                           {"state", json::Quote(state)}}));
       else
         ++more;
-      if (!run_failed || state != "failed" ||
-          failed.size() == kFailedCardsShown)
+      if (!run_failed || state != "failed") continue;
+      if (failed.size() == kFailedCardsShown) {
+        ++more_failed;
         continue;
+      }
       json::Members card{{"card", json::Get(record, "card")},
                          {"invocation", json::Get(record, "invocation")},
                          {"failure", json::Get(record, "failure")}};
@@ -2167,6 +2169,7 @@ auto Tools::WithRunCards(const std::string& project, std::string result,
   if (!finished.empty()) envelope["finished_cards"] = json::Encode(finished);
   if (more) envelope["finished_cards_more"] = std::to_string(more);
   if (!failed.empty()) envelope["failed_cards"] = json::Encode(failed);
+  if (more_failed) envelope["failed_cards_more"] = std::to_string(more_failed);
   return json::Encode(envelope);
 }
 
