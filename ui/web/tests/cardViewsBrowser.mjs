@@ -45,6 +45,8 @@ export async function checkDawnWorkerInChromium(browser, web, directory) {
   const result = await runInChromium(browser, html, 'globalThis.dawnWorkerResult', [
     '--enable-unsafe-webgpu', '--allow-file-access-from-files',
     ...(process.platform === 'linux' ? [
+      // The compositor needs Vulkan to share the WebGPU canvas with SwiftShader.
+      '--enable-features=Vulkan',
       '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
       '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader',
     ] : []),
