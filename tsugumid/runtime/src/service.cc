@@ -762,7 +762,7 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
 #endif
     return execution_service_->prepare(node, directory, build);
   }
-  auto targets = remote_targets(build.cancel);
+  auto targets = remote_targets(build.cancel, true);
   auto& measurements = summary.worker_probes;
   std::map<std::string, std::string> remote_lives;
   const auto measure_targets = [&] {
@@ -1103,7 +1103,7 @@ auto Service::card_secrets(const Node& node, std::stop_token stop) const
   return std::move(result.values);
 }
 
-auto Service::remote_targets(std::stop_token stop) const
+auto Service::remote_targets(std::stop_token stop, bool recent) const
     -> std::vector<RemoteTarget> {
   const auto fill_local = [this](RemoteTarget& local) {
     local.available = true;
@@ -1120,7 +1120,7 @@ auto Service::remote_targets(std::stop_token stop) const
     return {std::move(local)};
   }
   try {
-    auto targets = remote_jobs_.catalog(stop);
+    auto targets = remote_jobs_.catalog(stop, recent);
     auto local =
         std::ranges::find(targets, kLocalExecutionService, &RemoteTarget::id);
     if (local == targets.end()) {

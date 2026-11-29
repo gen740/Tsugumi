@@ -181,7 +181,8 @@ class Service : public RequestSink {
       -> std::unique_ptr<PreparedExecution>;
   // The remote backend uses the same core lifetime as local execution.
   auto remote_execution() -> RemoteExecutionService&;
-  auto remote_targets(std::stop_token stop = {}) const
+  // `recent`: worker selection may use a catalog read within the last second.
+  auto remote_targets(std::stop_token stop = {}, bool recent = false) const
       -> std::vector<RemoteTarget>;
   // A new run reads the worker catalog and cache settings from hostd again.
   auto forget_worker_settings() const -> void {

@@ -100,10 +100,13 @@ class RemoteJobClient {
 
   auto enabled() const -> bool { return !endpoint_.empty(); }
   auto stop() -> void { stopped_.request_stop(); }
-  // The catalog and the cache settings are asked of hostd at most once a
-  // second: a Card in a loop selects its worker and publishes its build on
-  // every invocation. A new run forgets them (forget_settings).
-  auto catalog(std::stop_token stop = {}) const -> std::vector<RemoteTarget>;
+  // A Card in a loop selects its worker and publishes its build on every
+  // invocation: with `recent`, a catalog read for that within the last
+  // second is used again, and the cache settings are always kept for a
+  // second. A new run forgets both (forget_settings); other readers of the
+  // catalog always ask hostd.
+  auto catalog(std::stop_token stop = {}, bool recent = false) const
+      -> std::vector<RemoteTarget>;
   auto forget_settings() const -> void;
   auto probe(std::string_view service, std::string_view registered_server,
              std::stop_token stop = {}) const -> RemoteProbe;

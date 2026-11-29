@@ -390,9 +390,10 @@ auto RemoteJobClient::forget_settings() const -> void {
   catalog_.reset();
   cache_settings_.clear();
 }
-auto RemoteJobClient::catalog(std::stop_token stop) const -> std::vector<RemoteTarget> {
+auto RemoteJobClient::catalog(std::stop_token stop, bool recent) const
+    -> std::vector<RemoteTarget> {
   if (!enabled()) return {};
-  {
+  if (recent) {
     std::lock_guard lock(settings_mutex_);
     if (catalog_ && Clock::now() - catalog_->first < kSettingsAge)
       return catalog_->second;
@@ -409,8 +410,10 @@ auto RemoteJobClient::catalog(std::stop_token stop) const -> std::vector<RemoteT
                        t->unavailable_reason, false, false, t->probe_revision,
                        c.worker_contract.value_or(0)});
   }
-  std::lock_guard lock(settings_mutex_);
-  catalog_.emplace(read_at, targets);
+  if (recent) {
+    std::lock_guard lock(settings_mutex_);
+    catalog_.emplace(read_at, targets);
+  }
   return targets;
 }
 auto RemoteJobClient::probe(std::string_view service,
