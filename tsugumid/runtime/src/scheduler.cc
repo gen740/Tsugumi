@@ -1120,20 +1120,23 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       const auto now = now_ms();
       if (published) trace_phase(s.stages.back(), now);
       stage_begin(s, phase, StageOutcome::running, now);
-      if (published) card_status(s);
+      if (published)
+        card_status(s);
+      else
+        svc_.history().set_live(s);
     };
     request.on_build = [&](const std::string& derivation, bool active) {
       std::erase_if(s.building, [&](const BuildActivityData& b) {
         return b.derivation == derivation;
       });
       if (active) s.building.push_back({derivation, now_ms()});
-      if (published) svc_.history().set_live(s);
+      svc_.history().set_live(s);
     };
     // The first member carries the build's CPU time, as it carries its
     // stages; the Card's call adds its own.
     request.on_build_cpu = [&](uint64_t cpu_ms) {
       s.cpu_ms = cpu_ms;
-      if (published) svc_.history().set_live(s);
+      svc_.history().set_live(s);
     };
     request.on_plan = [&](uint32_t implementations) {
       if (implementations == 0) return;
@@ -1146,6 +1149,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         if (stage.end) trace_phase(stage, *stage.end);
     };
     set_state(RunState::preparing);
+    // Its status shows the Card from evaluation on, before a member is
+    // known; an empty batch takes it away again.
+    svc_.history().set_live(s);
     try {
       rt.build = svc_.nix().build(request);
     } catch (...) {
@@ -1156,6 +1162,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     s.building.clear();
     rt.build_target = request.target;
     if (rt.build->implementations.empty()) {
+      svc_.history().clear_live(s);
       if (!pending_logs.empty() || pending_budget.truncated()) {
         std::string diagnostics;
         for (const auto& line : pending_logs) diagnostics += line;

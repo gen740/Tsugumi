@@ -198,6 +198,33 @@ def test_build_wait_can_be_interrupted(core_factory, project, cancel):
         assert status.failure.kind == FailureKind.timeout
 
 
+def test_evaluating_card_is_active_before_its_invocation_is_known(core_factory, project):
+    """A Card still in Nix evaluation is shown among the run's active Cards.
+
+    Given a build paused during evaluation, before the evaluation names an
+    invocation, when the run's status is queried, then it lists the Card with
+    its stage, and the Card leaves the list when its run ends.
+    """
+    daemon = core_factory(mocked_builds=True)
+    client = daemon.connect()
+    gate = Gate(daemon.gates, "evaluation")
+    Project(project).card(
+        "work", {"type": "code", "sandbox": {"filesystem": False}},
+        outputs=STRING_OUTPUT, plan=mock_plan(["/unused"], gate="evaluation"),
+    ).save(client)
+
+    run_id = run(client)
+    gate.wait()
+    try:
+        active = client.call("RunStatusRequest", runId=run_id).active or []
+        assert [list(map(text, row.card.segments)) for row in active] == [["work"]]
+    finally:
+        client.call("RunCancelRequest", runId=run_id)
+        gate.release()
+    wait_run(client, run_id)
+    assert not client.call("RunStatusRequest", runId=run_id).active
+
+
 def test_build_failure_becomes_an_inspectable_card_failure(core_factory, project):
     """A build error remains available in the card's run record.
 
