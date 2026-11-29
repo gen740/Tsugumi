@@ -292,8 +292,10 @@ auto HelperScope::Reading(const Reader& read) const -> HelperScope {
   scope.reads_.insert(upstream.begin(), upstream.end());
   return scope;
 }
-auto HelperScope::File(const std::string& path, bool writing,
-                       const Reader& read) const -> void {
+auto HelperScope::CheckFile(const std::string& path, bool writing,
+                            const Reader& read) const -> void {
+  if (!scoped_) return;
+  if (!writing && !widened_) return Reading(read).CheckFile(path, false, read);
   const auto folders = [&] {
     std::string list;
     for (const auto& card : writing ? writes_ : reads_) {
@@ -457,7 +459,7 @@ auto HelperScope::FailureResult(const std::string& result,
       }
       if (path && !visible_pointer && !reads_.contains(decoded)) {
         try {
-          File(decoded, false, read);
+          CheckFile(decoded, false, read);
         } catch (const std::exception&) {
           secret = true;
         }
@@ -748,7 +750,7 @@ auto HelperScope::CheckSave(const host::SavePlan& plan,
                          : patch ? patch->path
                                  : v.AsRemoveSource()->path;
       if (put && path.ends_with("/tsugumi.json")) continue;
-      File(path, true, read);
+      CheckFile(path, true, read);
       if ((put || patch) && path.ends_with("/_card.json") &&
           comments::is_comments(path.substr(0, path.size() - 10) +
                                 "_comments.json")) {
@@ -788,7 +790,7 @@ auto HelperScope::Check(const std::string& tool, const json::Members& args,
   }
   if (tool == "project_file_read" || tool == "project_file_stat" ||
       tool == "project_file_list") {
-    File(json::Text(args, "path"), false, read);
+    CheckFile(json::Text(args, "path"), false, read);
     return;
   }
   if (tool == "project_save") {
@@ -860,7 +862,7 @@ auto HelperScope::CheckResult(const std::string& result,
       if (key == "path") {
         const auto path = json::String(value);
         if (path.starts_with("definitions/") || path.starts_with("externals/"))
-          File(path, false, read);
+          CheckFile(path, false, read);
       }
       CheckResult(value, read);
     }
@@ -911,7 +913,7 @@ auto HelperScope::SaveResult(const std::string& result,
         const auto id = json::String(raw);
         try {
           if (std::string_view(field) == "sources_removed")
-            File(id, false, read);
+            CheckFile(id, false, read);
           else
             Require(id, false);
           kept.push_back(raw);
@@ -952,7 +954,7 @@ auto HelperScope::Inspect(const std::string& result, const Reader& read) const
       definitions.push_back(raw);
   for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]"))) {
     try {
-      File(json::Text(json::Object(raw), "path"), false, read);
+      CheckFile(json::Text(json::Object(raw), "path"), false, read);
       sources.push_back(raw);
     } catch (const std::exception&) {
     }

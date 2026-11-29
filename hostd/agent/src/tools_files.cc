@@ -252,19 +252,7 @@ auto Tools::FileOperation(const std::string& conversation,
       HelperReader(conversation, stop, revision, &inspected);
   auto check = [&](const std::string& path, bool writing) {
     policy.Check(path);
-    if (!boundary || !boundary->scoped()) return;
-    if (writing)
-      boundary->Check(
-          "project_save",
-          {{"changes",
-            json::Encode(std::vector<std::string>{json::Encode(json::Members{
-                {"value_type", json::Quote("PutSource")},
-                {"value", json::Encode(json::Members{
-                              {"path", json::Quote(path)}})}})})}},
-          read_scope);
-    else
-      boundary->Check("project_file_read", {{"path", json::Quote(path)}},
-                      read_scope);
+    if (boundary) boundary->CheckFile(path, writing, read_scope);
   };
   const auto private_path = ".tsugumi/agent-files/" + conversation +
                             (boundary && !boundary->scratch_identity().empty()

@@ -35,6 +35,8 @@ class HelperScope {
                        bool allow_unscoped) -> void;
   auto Check(const std::string& tool, const json::Members& args,
              const Reader& read) const -> void;
+  auto CheckFile(const std::string& path, bool writing, const Reader& read) const
+      -> void;
   // Check an executor's full current-state plan without rewriting its bytes.
   // Layout entries here have already been computed exclusively by the host;
   // model-authored layout reads/edits must be authorized separately.
@@ -71,8 +73,6 @@ class HelperScope {
   }
 
  private:
-  auto File(const std::string& path, bool writing, const Reader& read) const
-      -> void;
   auto Root(const std::string& card, const Reader& read) const -> std::string;
   uint64_t depth_, count_;
   bool scoped_, widened_ = false;
