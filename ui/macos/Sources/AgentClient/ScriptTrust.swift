@@ -12,12 +12,10 @@ public enum ScriptTrust {
   public static func register(_ folder: String,
                              call: (String, [String: Any]) async throws -> [String: Any]) async throws {
     let settings = try await call("SettingsGetRequest", ["profile": "desktop"])
-    let values = settings["values"] as? [[String: String]] ?? []
-    let raw = values.first { $0["key"] == "agent.trustedFolders" }?["value_json"] ?? "[]"
-    var folders = (try JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String] ?? []
+    let values = settings["values"] as? [[String: Any]] ?? []
+    var folders = values.first { $0["key"] as? String == "agent.trustedFolders" }?["value"] as? [String] ?? []
     folders.append(folder)
-    let value = String(decoding: try JSONSerialization.data(withJSONObject: folders), as: UTF8.self)
     _ = try await call("SettingsUpdateRequest", ["profile": "desktop", "revision": settings["revision"] ?? "",
-      "changes": [["key": "agent.trustedFolders", "value_json": value]]])
+      "changes": [["key": "agent.trustedFolders", "value": folders]]])
   }
 }

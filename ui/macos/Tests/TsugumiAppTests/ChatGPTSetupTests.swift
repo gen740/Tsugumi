@@ -219,9 +219,9 @@ import Testing
       #expect(reopened.welcome == model.welcome)
       await reopened.welcomed()
       let persisted = try await CoreHostClient.shared.call("SettingsGetRequest", ["profile": "desktop"])
-      let entries = persisted["values"] as? [[String: String]]
-      let provider = entries?.first { $0["key"] == "agent.provider" }?["value_json"]
-      try #require(provider == #""chatgpt""#)
+      let entries = persisted["values"] as? [[String: Any]]
+      let provider = entries?.first { $0["key"] as? String == "agent.provider" }?["value"] as? String
+      try #require(provider == "chatgpt")
       let welcomeError = reopened.message
       try #require(welcomeError == nil)
       try await fixtures.until("ChatGPT finishes setup and connects the guide") { guide.setupDone && guide.connected }

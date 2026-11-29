@@ -241,7 +241,7 @@ final class ServiceWireTests: XCTestCase {
   func testSettingsAndSignInUseTheHostContract() throws {
     for (method, fields) in [
       ("SettingsGetRequest", ["profile": "desktop"]),
-      ("SettingsUpdateRequest", ["profile": "desktop", "revision": "host:0000000000000000001", "changes": [["key": "agent.webSearch", "value_json": "true"]]]),
+      ("SettingsUpdateRequest", ["profile": "desktop", "revision": "host:0000000000000000001", "changes": [["key": "agent.webSearch", "value": true]]]),
       ("ProviderSetRequest", ["profile": "desktop", "id": "openai", "remove": true]),
       ("ProviderStatusRequest", ["profile": "desktop", "id": "openai"]),
       ("SignInBeginRequest", ["profile": "desktop"]),
@@ -355,7 +355,7 @@ final class ServiceWireTests: XCTestCase {
     let saved = try ServiceWire.decode(hostReply(settings, type: .settings), host: true)
     XCTAssertEqual(saved["revision"] as? String, "host:0000000000000000042")
     let values = try XCTUnwrap(saved["values"] as? [[String: String]])
-    XCTAssertEqual(values, [["key": "agent.model.openai", "value_json": #""from-the-app""#]])
+    XCTAssertEqual(values, [["key": "agent.model.openai", "value": "from-the-app"]])
 
     let begin = Tsugumi_Host_SignInBeginT()
     begin.attemptId = "attempt-1"

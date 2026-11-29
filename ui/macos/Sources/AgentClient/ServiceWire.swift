@@ -64,10 +64,10 @@ enum ServiceWire {
         let v = Tsugumi_Host_SettingsUpdateRequestT()
         v.profile = fields["profile"] as? String ?? "desktop"
         v.revision = fields["revision"] as? String ?? ""
-        v.changes = try (fields["changes"] as? [[String: String]] ?? []).map { item in
+        v.changes = try (fields["changes"] as? [[String: Any]] ?? []).map { item in
           let setting = Tsugumi_Host_SettingT()
-          setting.key = item["key"] ?? ""
-          setting.setDocument(try JSONValue.parse(item["value_json"] ?? "null"))
+          setting.key = item["key"] as? String ?? ""
+          setting.setDocument(try JSONValue.settingValue(item["value"] ?? NSNull()))
           return setting
         }
         // The object API starts with an empty account guard; only onboarding sends one.
@@ -601,7 +601,7 @@ enum ServiceWire {
     case let v as Tsugumi_Host_SettingT:
       var out: [String: Any] = [:]
       out["key"] = v.key
-      out["value_json"] = try v.document().serialized(pretty: false)
+      out["value"] = try v.document().settingObject
       return out
     case let v as Tsugumi_Host_SettingsT:
       var out: [String: Any] = [:]

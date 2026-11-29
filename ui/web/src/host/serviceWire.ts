@@ -1,4 +1,4 @@
-import { settingBytes, settingText } from '../../shared/structuredValue'
+import { settingBytes, settingValue } from '../../shared/structuredValue'
 import { L } from '../i18n'
 import * as H from '../../shared/gen/tsugumi/host'
 import { ModelSelectionRequestT } from '../../shared/gen/tsugumi/host/model-selection-request'
@@ -108,7 +108,7 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'HostRuntimeRequest': return new HostRuntimeRequestT(enumValue(RuntimeAction, v.action), v.project_id, v.project, v.command)
     case 'SettingsGetRequest': return new HSettingsGetRequest(v.profile)
     case 'SettingsUpdateRequest': return new HSettingsUpdateRequest(v.profile, v.revision ?? '',
-      (v.changes ?? []).map((s: any) => new SettingT(s.key, settingBytes(s.value_json))),
+      (v.changes ?? []).map((s: any) => new SettingT(s.key, settingBytes(s.value))),
       v.chatgpt_account ? new ExpectedAccountT(v.chatgpt_account.profile, v.chatgpt_account.client_id) : null)
     case 'ProviderSetRequest': return new HProviderSetRequest(v.profile, v.id, providerInput(v.provider), v.remove)
     case 'ProviderStatusRequest': return new HProviderStatusRequest(v.profile, v.id)
@@ -184,7 +184,7 @@ export function encodeRequest(method: string, value: unknown, id: bigint, host: 
 // This walks typed fields; it does not parse or generate a JSON envelope.
 function view(value: any): any {
   if (value === null || value === undefined) return undefined
-  if (value instanceof SettingT) return { key: value.key, value_json: settingText(value.value) }
+  if (value instanceof SettingT) return { key: value.key, value: settingValue(value.value) }
   if (Array.isArray(value)) return value.map(view)
   if (typeof value === 'bigint') {
     const n = Number(value)
@@ -195,7 +195,7 @@ function view(value: any): any {
   const names: Record<string, string> = { projectId: 'project_id', resourceId: 'resource_id', conversationId: 'conversation_id', projectPath: 'project_path',
     trustedFolder: 'trusted_folder', sourceFolder: 'source_folder', attachmentFolder: 'attachment_folder', eventSeq: 'event_seq', nextSeq: 'next_seq', callId: 'call_id', contextSummary: 'contextSummary',
     inputJson: 'input', argumentsJson: 'arguments', resultJson: 'result', inputSchemaJson: 'inputSchema',
-    contentJson: 'content', providerContentJson: 'providerContent', providerApi: 'providerApi', mediaType: 'media_type', clientId: 'client_id', attemptId: 'attempt_id', valueJson: 'value_json', capabilityFile: 'capability_file' }
+    contentJson: 'content', providerContentJson: 'providerContent', providerApi: 'providerApi', mediaType: 'media_type', clientId: 'client_id', attemptId: 'attempt_id', capabilityFile: 'capability_file' }
   for (const [key, v] of Object.entries(value)) {
     const name = key === 'clientId' && 'signedIn' in value ? 'clientId' : names[key] ?? key
     if (v === null || v === undefined) {

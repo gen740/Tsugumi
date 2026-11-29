@@ -120,7 +120,7 @@ console.log('Guide UI: core events and presentation, absent lists, no model or l
           throw new Error(`Unexpected request: ${method}`)
         }
         return { revision: 'host:0', values: Object.entries({ 'agent.provider': 'chatgpt', 'agent.model.chatgpt': 'fixture', 'app.language': language })
-          .map(([key, value]) => ({ key, value_json: JSON.stringify(value) })) }
+          .map(([key, value]) => ({ key, value })) }
       }
       const routes = chatRoutes({ envs: {} as never, projectDir: String,
         broadcast: () => {}, httpError: (status, message) => Object.assign(new Error(message), { status }) })

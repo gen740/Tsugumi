@@ -66,7 +66,7 @@ try {
     }
     return { revision: 'host:1', values: Object.entries({ 'agent.provider': 'chatgpt', 'agent.model.chatgpt': model,
       'agent.effort': '', 'agent.fastModel': '', 'agent.skillFolders': [], 'app.language': 'en' })
-      .map(([key, value]) => ({ key, value_json: JSON.stringify(value) })) }
+      .map(([key, value]) => ({ key, value })) }
   }
   const routes = chatRoutes({ envs: {} as never, projectDir: String,
     broadcast(event) { events.push(event) }, httpError: (_status, message) => new Error(message) } as ChatContext)

@@ -242,7 +242,7 @@ import TsugumiTestSupport
       if let expected { revision = expected } else { revision = try await readRevision(client) }
       _ = try await client.call("SettingsUpdateRequest", [
         "profile": "desktop", "revision": revision,
-        "changes": [["key": "agent.webSearch", "value_json": enabled ? "true" : "false"]],
+        "changes": [["key": "agent.webSearch", "value": enabled]],
       ])
     }
     try await withFixture { _ in
@@ -268,8 +268,8 @@ import TsugumiTestSupport
           #expect(failure.code == "conflict")
         }
         let current = try await shared.call("SettingsGetRequest", ["profile": "desktop"])
-        let values = try #require(current["values"] as? [[String: String]])
-        #expect(values.first { $0["key"] == "agent.webSearch" }?["value_json"] == "true")
+        let values = try #require(current["values"] as? [[String: Any]])
+        #expect(values.first { $0["key"] as? String == "agent.webSearch" }?["value"] as? Bool == true)
       }
     }
   }

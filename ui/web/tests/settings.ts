@@ -15,7 +15,7 @@ try {
     const reloaded = new Promise<void>(resolve => { reconnected = resolve })
     const writes: any[] = []
     const values: Record<string, unknown> = { 'agent.model': 'old', 'app.language': 'ja' }
-    const snapshot = () => ({ revision: revision(), values: Object.entries(values).map(([key, v]) => ({ key, value_json: JSON.stringify(v) })) })
+    const snapshot = () => ({ revision: revision(), values: Object.entries(values).map(([key, v]) => ({ key, value: v })) })
     CoreHost.prototype.getSettings = async function (surface: string) {
       host = this
       reads++
@@ -27,7 +27,7 @@ try {
         assert.equal(method, 'SettingsUpdateRequest')
         if (fields.revision !== revision()) throw new Error('conflict')
         writes.push(fields)
-        for (const change of fields.changes) values[change.key] = JSON.parse(change.value_json)
+        for (const change of fields.changes) values[change.key] = change.value
         current++
         return snapshot() as T
       }
@@ -46,7 +46,7 @@ try {
     assert.equal(reads, 1)
     assert.equal(writes.length, 1)
     assert.equal(writes[0].profile, 'desktop')
-    assert.deepEqual(Object.fromEntries(writes[0].changes.map((s: any) => [s.key, JSON.parse(s.value_json)])),
+    assert.deepEqual(Object.fromEntries(writes[0].changes.map((s: any) => [s.key, s.value])),
       { 'agent.model': 'new', 'agent.skillFolders': skillFolders, 'vm.cpus': 2 })
     assert.equal(result.model, 'new')
     assert.deepEqual(result.skillFolders, skillFolders)

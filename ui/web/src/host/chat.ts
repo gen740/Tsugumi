@@ -76,14 +76,14 @@ const SETTINGS_KEYS: Record<string, string> = {
 const PROFILE = 'desktop'
 const localProfile = () => PROFILE
 const providerProfile = () => PROFILE
-type SettingsReply = { revision: string; values: { key: string; value_json: string }[] }
+type SettingsReply = { revision: string; values: { key: string; value: unknown }[] }
 let revision = ''
 let settingsConnection = 0
 let snapshot = {} as Settings
 const settings = (): Settings => snapshot
 function applySettings(reply: SettingsReply) {
   if (reply.revision < revision) return
-  const values = Object.fromEntries(reply.values.map((s) => [s.key, JSON.parse(s.value_json)]))
+  const values = Object.fromEntries(reply.values.map((s) => [s.key, s.value]))
   snapshot = Object.fromEntries(Object.entries(SETTINGS_KEYS).map(([name, key]) => [name, values[key]])) as unknown as Settings
   revision = reply.revision
 }
@@ -97,7 +97,7 @@ async function loadSettings() {
   return { ...snapshot, revision }
 }
 async function patchSettings(change: Partial<Settings>, expected?: string, chatGPTAccount?: string) {
-  const changes = Object.entries(SETTINGS_KEYS).filter(([name]) => name in change).map(([name, key]) => ({ key, value_json: JSON.stringify(change[name as keyof Settings]) }))
+  const changes = Object.entries(SETTINGS_KEYS).filter(([name]) => name in change).map(([name, key]) => ({ key, value: change[name as keyof Settings] }))
   if (!changes.length) return loadSettings()
   const connection = settingsConnection
   const chatgpt_account = chatGPTAccount && changes.some(change => change.key === SETTINGS_KEYS.provider)

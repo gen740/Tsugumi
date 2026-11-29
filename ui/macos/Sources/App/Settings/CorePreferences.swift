@@ -58,10 +58,9 @@ final class CorePreferences {
       let nextRevision = value["revision"] as? String ?? ""
       if let revision, nextRevision <= revision { return }
       revision = nextRevision
-      values = Dictionary(uniqueKeysWithValues: (value["values"] as? [[String: String]] ?? []).compactMap { item in
-        guard let key = item["key"], let raw = item["value_json"], let data = raw.data(using: .utf8),
-          let decoded = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else { return nil }
-        return (key, decoded)
+      values = Dictionary(uniqueKeysWithValues: (value["values"] as? [[String: Any]] ?? []).compactMap { item in
+        guard let key = item["key"] as? String, let setting = item["value"] else { return nil }
+        return (key, setting)
       })
       let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.model") || $0.key.hasPrefix("agent.speechModel") }
       if summarySelection == nil || !NSDictionary(dictionary: modelValues).isEqual(to: newModels) {
@@ -96,15 +95,15 @@ final class CorePreferences {
     let account = Tsugumi_Host_ExpectedAccountT()
     account.profile = get.profile
     account.clientId = clientId
-    try await writeSetting("agent.provider", json: #""chatgpt""#, revision: current.revision, account: account)
+    try await writeSetting("agent.provider", value: .string("chatgpt"), revision: current.revision, account: account)
     await loadSnapshot()
   }
 
-  private func writeSetting(_ key: String, json: String, revision: String,
+  private func writeSetting(_ key: String, value: JSONValue, revision: String,
                             account: Tsugumi_Host_ExpectedAccountT? = nil) async throws {
     let change = Tsugumi_Host_SettingT()
     change.key = key
-    change.setDocument(try JSONValue.parse(json))
+    change.setDocument(value)
     let update = Tsugumi_Host_SettingsUpdateRequestT()
     update.profile = "desktop"
     update.revision = revision
@@ -114,9 +113,8 @@ final class CorePreferences {
   }
 
   func set(_ value: Any?, forKey key: String) {
-    guard let value, let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed), let raw = String(data: data, encoding: .utf8) else { return }
-    if let old = values[key], let before = try? JSONSerialization.data(withJSONObject: old, options: [.fragmentsAllowed, .sortedKeys]),
-      let after = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]), before == after { return }
+    guard let value, let document = try? JSONValue.settingValue(value) else { return }
+    if let previous = values[key], (try? JSONValue.settingValue(previous)) == document { return }
     values[key] = value
     let generation = editGeneration
     let previous = pending
@@ -124,7 +122,7 @@ final class CorePreferences {
       await previous?.value
       guard generation == editGeneration else { return }
       do {
-        try await writeSetting(key, json: raw, revision: revision ?? "")
+        try await writeSetting(key, value: document, revision: revision ?? "")
         error = nil
       } catch {
         editGeneration += 1
