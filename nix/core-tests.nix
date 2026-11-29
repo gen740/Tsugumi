@@ -87,6 +87,7 @@ clangStdenv.mkDerivation {
             ../tests/core/cmake/vm.cmake
             ../tests/core/vm_lifetime_test.cc
             ../tests/core/vm_guest_wire_test.cc
+            ../tests/core/transport_reply_limit_test.cc
             ../vm/guest/src/control_wire.hh
             ../vm/guest/src/build_cpu.hh
           ];
