@@ -594,8 +594,6 @@ CREATE TABLE IF NOT EXISTS )SQL" +
 )SQL";
 }
 
-// Version of the local history's tables (PRAGMA user_version).
-constexpr int kHistoryVersion = 25;
 }  // namespace
 
 auto History::open_live_logs() -> std::unique_ptr<sql::Db> {
@@ -607,15 +605,17 @@ auto History::open_live_logs() -> std::unique_ptr<sql::Db> {
 
 History::History(const std::filesystem::path& db_path, std::string fault)
     : path_(db_path), fault_(std::move(fault)) {
-  writer_db_ = std::make_unique<sql::Db>(path_.string(),
-                                         sql::FormatVersion{kHistoryVersion});
+  writer_db_ = std::make_unique<sql::Db>(path_.string());
   // Single process owns the database (guarded by the project lock).
   writer_db_->exec("PRAGMA journal_mode=WAL");
   writer_db_->exec("PRAGMA synchronous=FULL");
   writer_db_->exec("PRAGMA foreign_keys=ON");
-  writer_db_->initialize_format(kHistoryVersion, [&] {
+  writer_db_->initialize([&] {
+    const bool first = !writer_db_->prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runs'").step();
     init_schema(*writer_db_);
-    // Artifacts may outlive a moved-aside history. Reserve their run numbers
+    if (!first) return;
+    // Artifacts may already exist when history is first created. Reserve their run numbers
     // so a new run cannot overwrite them or remove them through its cleanup.
     uint64_t last_run = 0;
     const auto directory = path_.parent_path() / "artifacts";

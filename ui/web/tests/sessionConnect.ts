@@ -45,18 +45,17 @@ const open = async (fail: () => Error) => {
   }
   // A failed history open stays failed until the person retries explicitly.
   {
-    const mismatch = { kind: 'incompatible_history', found: '2', expected: '3' }
     const session = new ProjectSession('/p', 'k', 'p')
     session.refreshProjectTrust = async () => {}
     session.environmentHost = { ...session.environmentHost, start: async () =>
       environmentState(Object.assign(new H.EnvironmentStateT(), {
-        phase: H.EnvironmentPhase.Failed, startupError: Object.assign(new H.StartupErrorT(), mismatch),
+        phase: H.EnvironmentPhase.Failed, message: 'History open failed',
       })),
     }
     session.openTransport = async () => { assert.fail('Failed environment cannot open a project transport') }
     await (session as unknown as Inner).openConnection()
     assert.equal(session.environment.state, 'failed')
-    assert.equal(session.environment.historyVersionMismatch?.found, '2')
+    assert.equal(session.environment.message, 'History open failed')
     session.dispose()
   }
 }

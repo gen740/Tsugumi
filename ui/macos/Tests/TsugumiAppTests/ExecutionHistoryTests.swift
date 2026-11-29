@@ -13,7 +13,7 @@ import TsugumiTestSupport
 
 // Serialize with the fixtures that temporarily override the core service state directory.
 extension ChatResumeTests {
-  @MainActor @Test(arguments: ["incompatible_history", "invalid_document", "refused"])
+  @MainActor @Test(arguments: ["invalid_document", "refused"])
   func startupFailurePreservesTheDiagnostic(kind: String) async throws {
     let dir = try SyncTests.project()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -95,11 +95,7 @@ extension ChatResumeTests {
                   environment.phase = .failed; environment.message = "cannot open history"
                   let diagnostic = Tsugumi_Host_StartupErrorT()
                   diagnostic.kind = kind
-                  if kind == "incompatible_history" {
-                    diagnostic.found = "2"; diagnostic.expected = "3"
-                  } else {
-                    diagnostic.path = path; diagnostic.message = validationMessage
-                  }
+                  diagnostic.path = path; diagnostic.message = validationMessage
                   environment.startupError = diagnostic
                   latest = environment
                 } else {
@@ -124,14 +120,11 @@ extension ChatResumeTests {
     try await waitForModel {
       guard EnvironmentOverlay.hasProblem(session), session.connectionMessage != nil else { return false }
       switch (kind, session.environment) {
-      case ("incompatible_history", .incompatibleHistory), ("invalid_document", .invalidDocument), ("refused", .failed): return true
+      case ("invalid_document", .invalidDocument), ("refused", .failed): return true
       default: return false
       }
     }
     switch (kind, session.environment) {
-    case ("incompatible_history", .incompatibleHistory(let mismatch)):
-      #expect(mismatch.found == "2")
-      #expect(mismatch.expected == "3")
     case ("invalid_document", .invalidDocument(let file, let message, _)):
       #expect(file == path)
       #expect(message == validationMessage)

@@ -80,15 +80,6 @@ auto ProjectStatePath(const std::string& project,
   return directory / name;
 }
 
-auto FormatNumber(const std::string& text) -> int {
-  int result = 0;
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), result);
-  if (end != text.data() + text.size() || error != std::errc{})
-    throw std::runtime_error("Invalid store version");
-  return result;
-}
-
 auto PrivateDirectory(const std::filesystem::path& path) -> void {
   std::filesystem::create_directories(path);
   struct stat st{};
@@ -359,14 +350,7 @@ struct Environments::Impl {
             std::make_unique<H::SlotHolderT>(holder));
     }
     auto out = std::make_unique<H::StartupErrorT>();
-    if (const auto* mismatch = dynamic_cast<const sql::FormatMismatch*>(cause)) {
-      out->kind = "incompatible_state";
-      out->found = std::to_string(mismatch->found);
-      out->expected = std::to_string(mismatch->expected);
-      out->source = "local";
-      out->message = mismatch->what();
-      out->path = mismatch->path.string();
-    } else if (const auto* document = dynamic_cast<const DocumentError*>(cause);
+    if (const auto* document = dynamic_cast<const DocumentError*>(cause);
                document && document->code == "invalid_document") {
       // The host validates the files while planning the guest's mounts.
       out->kind = document->code;
@@ -379,18 +363,8 @@ struct Environments::Impl {
                    "server.startup-error")) {
       if (const auto error = flat::decode<Tsugumi::State::StartupError>(*raw)) {
         out->kind = error->kind;
-        out->found = error->found;
-        out->expected = error->expected;
-        out->source = error->source;
         out->message = error->message;
-        const auto name = std::filesystem::path(error->path).filename();
-        if (error->kind == "invalid_document") {
-          out->path = error->path;
-        } else if (name == "runs.sqlite" || name == "document.sqlite") {
-          out->path =
-              (std::filesystem::path(entry.state.project) / ".tsugumi" / name)
-                  .string();
-        }
+        out->path = error->path;
       }
     }
     if (!out->kind.empty()) entry.state.startup_error = std::move(out);
@@ -646,12 +620,7 @@ struct Environments::Impl {
       const auto scratch = options.run_scratch_directory.empty()
                                ? run_scratch_root()
                                : options.run_scratch_directory;
-      const auto agent_store =
-          ProjectStatePath(entry.state.project, "agent.sqlite");
-      if (std::filesystem::exists(agent_store)) {
-        sql::Db db(agent_store.string(), true);
-        db.check_format(agent::kAgentFormatVersion);
-      }
+      ProjectStatePath(entry.state.project, "agent.sqlite");
       if (options.process->Guest() && !entry.requirements)
         entry.requirements = load_host_requirements(entry.state.project);
       auto launch = Plan(entry);
@@ -731,9 +700,6 @@ struct Environments::Impl {
       Stop(entry);
       Failed(entry, "Environment start cancelled",
              H::EnvironmentFailureCode::Cancelled);
-    } catch (const sql::FormatMismatch& error) {
-      Failed(entry, error.what(), H::EnvironmentFailureCode::LaunchFailed,
-             &error);
     } catch (const std::exception& error) {
       if (entry.pid) Stop(entry);
       if (start_stop.stop_requested())
@@ -807,49 +773,6 @@ struct Environments::Impl {
     }
     return holders;
   }
-  auto MoveStateAside(Entry& entry, const H::EnvironmentRequestT& request)
-      -> void {
-    const auto* issue = entry.state.startup_error.get();
-    if (entry.pid || entry.state.phase != H::EnvironmentPhase::Failed ||
-        !issue ||
-        (issue->kind != "incompatible_history" &&
-         issue->kind != "incompatible_state") ||
-        issue->path.empty() || request.stale_store != issue->path)
-      throw std::runtime_error(
-          "The project has no matching incompatible state file");
-    const auto name = std::filesystem::path(issue->path).filename();
-    const auto path = ProjectStatePath(entry.state.project, name);
-    if (path != issue->path ||
-        (name != "runs.sqlite" && name != "document.sqlite" &&
-         name != "agent.sqlite"))
-      throw std::runtime_error("Invalid project state file");
-    const auto lock_file =
-        path.parent_path() /
-        (name == "agent.sqlite" ? "agent.lock" : "tsugumid.lock");
-    if (std::filesystem::is_symlink(std::filesystem::symlink_status(lock_file)))
-      throw std::runtime_error(
-          "Project state lock must not be a symbolic link");
-    {
-      auto lock = fs::FileLock::try_acquire(lock_file);
-      if (!lock)
-        throw std::runtime_error("Another process owns this state file");
-      std::filesystem::path companion;
-      if (name == "document.sqlite")
-        companion = path.parent_path() / "document-files";
-      else if (name == "runs.sqlite")
-        companion = path.parent_path() / "artifacts";
-      sql::move_aside(sql::FormatMismatch(path, FormatNumber(issue->found),
-                                          FormatNumber(issue->expected)),
-                      companion);
-    }
-    entry.state.phase = H::EnvironmentPhase::Stopped;
-    entry.state.startup_error.reset();
-    entry.state.message.clear();
-    entry.state.log.clear();
-    entry.state.failure_code = H::EnvironmentFailureCode::None;
-    Notify(entry);
-  }
-
   // A guest launch whose reply was lost may have left a process this entry
   // holds no pid for. Adopt it once it is ready, or learn that nothing runs,
   // so that the caller can judge its mounts and stop it.
@@ -1237,9 +1160,6 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
       if (entry->state.phase != H::EnvironmentPhase::Ready)
         entry->requirements.reset();
       impl_->Start(*entry, request);
-      break;
-    case H::EnvironmentAction::MoveStateAside:
-      impl_->MoveStateAside(*entry, request);
       break;
     case H::EnvironmentAction::Stop:
       impl_->Stop(*entry);

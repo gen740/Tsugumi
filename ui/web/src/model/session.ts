@@ -752,7 +752,7 @@ export class ProjectSession extends Observable {
 
   start() {
     // Shown as starting at once: the loading card, never a "stopped" page.
-    if (this.environment.state === 'stopped' || (this.environment.state === 'failed' && this.environment.historyVersionMismatch)) {
+    if (this.environment.state === 'stopped') {
       this.environment = { state: 'starting', message: '' }
     }
     void this.openConnection()
@@ -906,10 +906,6 @@ export class ProjectSession extends Observable {
     this.resetLiveViews()
   }
 
-  async moveStateAside(path: string) {
-    await this.environmentHost.moveStateAside(this.dir, path)
-    this.start()
-  }
 
   async stopEnvironment() {
     this.connectionEpoch = Symbol()

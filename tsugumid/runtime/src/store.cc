@@ -16,7 +16,6 @@ namespace stdfs = std::filesystem;
 
 namespace {
 
-constexpr int kDocumentFormatVersion = 1;
 
 auto load_document(const stdfs::path& root) -> std::shared_ptr<Document> {
   try {
@@ -364,13 +363,12 @@ auto Store::recover_pending() -> void {
   const auto path = state_dir() / "document.sqlite";
   // Saved bytes and receipts can contain private project data.
   if (!stdfs::exists(path)) fs::write_atomic(path, "", 0600);
-  db_ = std::make_unique<sql::Db>(path.string(),
-                                  sql::FormatVersion{kDocumentFormatVersion});
+  db_ = std::make_unique<sql::Db>(path.string());
   // Return pages freed by the receipt budget to the filesystem on commit.
   db_->exec("PRAGMA auto_vacuum=FULL");
   // Sync the parent directory when deleting SQLite's rollback journal too.
   db_->exec("PRAGMA synchronous=EXTRA");
-  db_->initialize_format(kDocumentFormatVersion, [&] {
+  db_->initialize([&] {
     db_->exec(R"sql(
     CREATE TABLE IF NOT EXISTS document_state(
       id INTEGER PRIMARY KEY CHECK(id=1),

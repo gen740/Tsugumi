@@ -6,11 +6,10 @@
 
 namespace tsugumi::host {
 HostStore::HostStore(const std::filesystem::path& directory)
-    : db((directory / "host.sqlite").string(),
-         sql::FormatVersion{kHostFormatVersion}) {
+    : db((directory / "host.sqlite").string()) {
   ::chmod((directory / "host.sqlite").c_str(), 0600);
   db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-  db.initialize_format(kHostFormatVersion, [&] {
+  db.initialize([&] {
     db.exec(
         "CREATE TABLE IF NOT EXISTS identifiers(scope TEXT NOT NULL, id TEXT "
         "NOT NULL, PRIMARY KEY(scope,id))");

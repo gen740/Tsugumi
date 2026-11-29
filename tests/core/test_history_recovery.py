@@ -1,29 +1,22 @@
-"""An incompatible primary database stays available for the person's judgment."""
-import sqlite3
+"""A database-open failure preserves the existing history and artifacts."""
 
 import pytest
 
 from harness.daemon import Daemon, StartupFailure
 
 
-def test_incompatible_history_is_preserved(project):
+def test_unreadable_history_is_preserved(project):
     folder = project / ".tsugumi"
     folder.mkdir(exist_ok=True)
     database = folder / "runs.sqlite"
-    with sqlite3.connect(database) as connection:
-        connection.executescript("CREATE TABLE evidence(value TEXT); INSERT INTO evidence VALUES('retained'); PRAGMA user_version=999")
+    database.write_bytes(b"invalid SQLite database")
+    artifact = folder / "artifacts/7/recorded"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"result")
 
     with pytest.raises(StartupFailure) as failure:
         with Daemon(project):
             pass
-    assert failure.value.kind == "incompatible_history"
-    assert failure.value.record["found"] == "999"
-    assert int(failure.value.record["expected"]) != 999
-    assert failure.value.record["source"] == "local"
-    assert failure.value.record["path"] == str(database.resolve())
-    assert failure.value.record["message"].startswith(
-        "This state was written by a different Tsugumi version."
-    )
-    with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (999,)
-        assert connection.execute("SELECT value FROM evidence").fetchall() == [("retained",)]
+    assert failure.value.kind == "project_open_failed"
+    assert database.read_bytes() == b"invalid SQLite database"
+    assert artifact.read_bytes() == b"result"

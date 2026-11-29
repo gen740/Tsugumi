@@ -105,7 +105,7 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
         e.connected, e.active, e.run, e.state, e.scripted ?? true, e.expected_step))
     }
     case 'AttachFoldersRequest': return new AttachFoldersRequestT(v.project, v.folders ?? [])
-    case 'EnvironmentRequest': return new EnvironmentRequestT(v.project, enumValue(EnvironmentAction, v.action), v.origins ?? [], v.folders ?? [], v.stale_store ?? null)
+    case 'EnvironmentRequest': return new EnvironmentRequestT(v.project, enumValue(EnvironmentAction, v.action), v.origins ?? [], v.folders ?? [])
     case 'HostRuntimeRequest': return new HostRuntimeRequestT(enumValue(RuntimeAction, v.action), v.project_id, v.project, v.command)
     case 'SettingsGetRequest': return new HSettingsGetRequest(v.profile)
     case 'SettingsUpdateRequest': return new HSettingsUpdateRequest(v.profile, v.revision ?? '',

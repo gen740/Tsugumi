@@ -24,13 +24,7 @@ struct WorkflowTabs: View {
   }
 
   @ViewBuilder private var projectContent: some View {
-    if let issue = session.staleHostState {
-      StateFormatRecoveryView(path: issue.path) {
-        try await CoreHostClient.shared.moveStateAside(issue)
-        session.start()
-      }
-      .id(issue.path)
-    } else if EnvironmentOverlay.hasProblem(session) {
+    if EnvironmentOverlay.hasProblem(session) {
       // Nothing of the canvas stays behind the problem: it replaces the content.
       EnvironmentProblemView(session: session, onSwitchProject: onSwitchProject)
     } else {
@@ -133,7 +127,7 @@ struct WorkflowTabs: View {
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
 
-  private var showsWorkbench: Bool { session.staleHostState == nil && !EnvironmentOverlay.hasProblem(session) }
+  private var showsWorkbench: Bool { !EnvironmentOverlay.hasProblem(session) }
 
   /// The project's name stays in the toolbar, where AppKit places it beside the
   /// traffic lights and the sidebar button; the flexible space after it leaves
@@ -302,10 +296,10 @@ enum EnvironmentOverlay {
   /// What the loading card says while the environment starts or the project
   /// opens; nil once connected or when there is a problem to show instead.
   static func loading(_ session: ProjectSession) -> LoadingContent? {
-    guard !session.connected, !session.restartingEnvironment, session.staleHostState == nil else { return nil }
+    guard !session.connected, !session.restartingEnvironment else { return nil }
     let dirty = session.dirty
     switch session.environment {
-    case .failed, .stopped, .incompatibleHistory, .invalidDocument:
+    case .failed, .stopped, .invalidDocument:
       return nil
     case .reconnecting:
       return LoadingContent(title: String(localized: "再接続しています…"),
@@ -377,7 +371,7 @@ enum EnvironmentOverlay {
   static func hasProblem(_ s: ProjectSession) -> Bool {
     guard !s.connected, !s.restartingEnvironment else { return false }
     switch s.environment {
-    case .failed, .stopped, .incompatibleHistory, .invalidDocument: return true
+    case .failed, .stopped, .invalidDocument: return true
     case .ready: return s.connectionMessage != nil
     case .reconnecting, .preparing, .starting: return false
     }
@@ -426,10 +420,6 @@ struct EnvironmentProblemView: View {
 
   private var problem: Problem {
     switch session.environment {
-    case .incompatibleHistory(let issue):
-      let error = LauncherError.incompatibleHistory(issue)
-      return Problem(symbol: "clock.arrow.circlepath", color: .orange, title: String(localized: "実行履歴の形式が異なります"),
-                     message: error.description, recovery: error.recovery, log: "")
     case .invalidDocument(let path, let message, let log):
       let text = Self.startupFailureText(message: message, documentPath: path)
       return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
@@ -455,18 +445,6 @@ struct EnvironmentProblemView: View {
   }
 
   var body: some View {
-    if case .incompatibleHistory(let issue) = session.environment, let path = issue.path {
-      StateFormatRecoveryView(path: path) {
-        try await session.environments.moveStateAside(session.identity, path: path)
-        session.start()
-      }
-      .id(path)
-    } else {
-      problemView
-    }
-  }
-
-  @ViewBuilder private var problemView: some View {
     let p = problem
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
@@ -676,42 +654,4 @@ func formatDuration(_ seconds: Double) -> String {
   // One form everywhere (run, stages, timeline, history): hh:mm:ss.xx.
   let cs = Int((max(0, seconds) * 100).rounded(.down))
   return String(format: "%02d:%02d:%02d.%02d", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
-}
-
-struct StateFormatRecoveryView: View {
-  let path: String
-  let moveAside: () async throws -> Void
-  @State private var confirming = false
-  @State private var moving = false
-  @State private var errorMessage: String?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label("状態データの形式が異なります", systemImage: "exclamationmark.triangle")
-        .font(.title2.bold())
-      Text("この状態データは別のバージョンの Tsugumi で書き込まれました。")
-      Text(path).font(.callout.monospaced()).textSelection(.enabled)
-      Text("元のファイルを別名で保存し、新しい状態データを作成します。")
-      Button("別名で保存して再作成…") { confirming = true }
-        .buttonStyle(.borderedProminent)
-        .disabled(moving)
-      if let errorMessage {
-        Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
-      }
-    }
-    .padding(24)
-    .confirmationDialog("別名で保存して再作成しますか？", isPresented: $confirming, titleVisibility: .visible) {
-      Button("別名で保存して再作成") {
-        moving = true
-        errorMessage = nil
-        Task {
-          defer { moving = false }
-          do { try await moveAside() }
-          catch { errorMessage = error.localizedDescription }
-        }
-      }
-    } message: {
-      Text(path)
-    }
-  }
 }

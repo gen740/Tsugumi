@@ -17,7 +17,6 @@
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::agent {
-inline constexpr int kAgentFormatVersion = 1;
 // The same tables also form part of the host database's schema.
 auto CreateConversationTables(sql::Db& db) -> void;
 

@@ -20,7 +20,6 @@ def read_ready(path):
 def read_startup_error(path):
     error = StartupError.GetRootAs(path.read_bytes())
     return {
-        "kind": _text(error.Kind()), "found": _text(error.Found()),
-        "expected": _text(error.Expected()), "source": _text(error.Source()),
+        "kind": _text(error.Kind()),
         "message": _text(error.Message()), "path": _text(error.Path()),
     }

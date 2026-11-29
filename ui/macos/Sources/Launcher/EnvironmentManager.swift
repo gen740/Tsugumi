@@ -57,9 +57,7 @@ public actor EnvironmentManager {
     case .failed:
       let diagnostic = value["startup_error"] as? [String: Any] ?? [:]
       let log = value["log"] as? String ?? ""
-      if let issue = HistoryVersionMismatch(diagnostic: diagnostic) {
-        state = .incompatibleHistory(issue)
-      } else if diagnostic["kind"] as? String == "invalid_document" {
+      if diagnostic["kind"] as? String == "invalid_document" {
         state = .invalidDocument(path: diagnostic["path"] as? String ?? "", message: diagnostic["message"] as? String ?? "", log: log)
       } else if let holders = value["slot_holders"] as? [[String: String]] {
         state = .failed(message: Self.noProjectSlot(holders), log: log)
@@ -110,18 +108,10 @@ public actor EnvironmentManager {
   @discardableResult public func start(_ project: ProjectIdentity) async throws -> Endpoint {
     switch try await environment(project, .start) {
     case .ready(let endpoint): return endpoint
-    case .incompatibleHistory(let issue): throw LauncherError.incompatibleHistory(issue)
     case .failed(let message, let log, _), .invalidDocument(_, let message, let log):
       throw LauncherError.startFailed(reason: message, log: log)
     default: throw LauncherError.notReady("the environment is not ready")
     }
-  }
-  public func moveStateAside(_ project: ProjectIdentity, path: String) async throws {
-    await prepare()
-    let reply = try await client.call("EnvironmentRequest", [
-      "project": project.url.path, "action": Tsugumi_Host_EnvironmentAction.movestateaside, "stale_store": path,
-    ])
-    _ = adopt(reply)
   }
   public func stop(_ project: ProjectIdentity) async throws { _ = try await environment(project, .stop) }
   public func attachFolders(_ project: ProjectIdentity, _ paths: [String]) async throws -> (Endpoint, [(folder: String, resource: String)]) {
@@ -194,14 +184,10 @@ public actor EnvironmentManager {
   public enum SetupStatus: Sendable, Equatable {
     case checked(virtualizationSupported: Bool, imageAvailable: Bool, imageVersion: String?)
     case failed(String)
-    /// hostd found host state written by another version. Not a setup problem:
-    /// the project chooser shows the state and lets the person move it aside.
-    case hostStateFormatMismatch
 
     public var ready: Bool {
       switch self {
       case .checked(let supported, let image, _): return supported && image
-      case .hostStateFormatMismatch: return true
       case .failed: return false
       }
     }
@@ -210,8 +196,6 @@ public actor EnvironmentManager {
       do {
         let reply = try await runtime()
         return .checked(virtualizationSupported: reply.virtualizationSupported, imageAvailable: reply.imageAvailable, imageVersion: reply.imageVersion)
-      } catch is HostStateFormatMismatch {
-        return .hostStateFormatMismatch
       } catch {
         return .failed(String(describing: error))
       }

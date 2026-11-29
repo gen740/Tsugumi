@@ -181,7 +181,7 @@ import TsugumiTestSupport
         Agent(id: id, transport: Transport(), provider: provider) { method, _ in
           guard method == "ConversationCreateRequest" else { throw RPCError.unexpectedReply(method) }
           if await host.stale {
-            throw HostStateFormatMismatch(path: "/state/host.sqlite", found: 1, recoveryURL: nil, recoveryToken: "")
+            throw RPCError.disconnected
           }
           return snapshot(id, "Selected transcript")
         }
@@ -190,7 +190,7 @@ import TsugumiTestSupport
     await chat.opening?.value
     #expect(!chat.ready && chat.status != nil)
 
-    // The state is moved aside and the host restarted.
+    // A new host connection can read the conversation.
     await host.recover()
     chat.hostConnected()
     await chat.opening?.value

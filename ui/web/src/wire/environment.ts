@@ -1,5 +1,4 @@
 import * as H from '../../shared/gen/tsugumi/host'
-import { type HistoryVersionMismatch, historyVersionMismatch } from '../../shared/historyVersion'
 import { L } from '../i18n'
 import { hostCall } from './host'
 import { s } from './rpc'
@@ -28,7 +27,6 @@ export interface EnvPublicState {
   stage?: string
   fraction?: number
   log?: string
-  historyVersionMismatch?: HistoryVersionMismatch
   invalidDocument?: { path: string; message: string }
   endpoint?: string
   token?: string
@@ -46,14 +44,11 @@ export function environmentState(value: H.EnvironmentStateT): EnvPublicState {
     case H.EnvironmentPhase.Failed: {
       const message = s(value.message)
       const error = value.startupError
-      const mismatch: HistoryVersionMismatch | undefined = error
-        ? historyVersionMismatch({ kind: s(error.kind), found: s(error.found), expected: s(error.expected), path: s(error.path) })
-        : undefined
       const invalidDocument = error?.kind === 'invalid_document'
         ? { path: s(error.path), message: s(error.message) }
         : undefined
       return { state: 'failed', message: value.failureCode === H.EnvironmentFailureCode.NoProjectSlot ? noProjectSlot(value.slotHolders) : message,
-        log: s(value.log), historyVersionMismatch: mismatch, invalidDocument }
+        log: s(value.log), invalidDocument }
     }
     default:
       return { state: 'stopped' }
@@ -76,16 +71,15 @@ export function environmentProgress(value: H.EnvironmentProgressT): EnvPublicSta
   return { state: 'starting', message: STAGES[stage] ? L(STAGES[stage]) : stage, stage, fraction: value.fraction ?? undefined }
 }
 
-async function request(project: string, action: H.EnvironmentAction, staleStore?: string) {
+async function request(project: string, action: H.EnvironmentAction) {
   return environmentState(await hostCall<H.EnvironmentStateT>(H.RequestPayload.EnvironmentRequest,
-    new H.EnvironmentRequestT(project, action, action === H.EnvironmentAction.Start ? [location.origin] : [], [], staleStore),
+    new H.EnvironmentRequestT(project, action, action === H.EnvironmentAction.Start ? [location.origin] : [], []),
     H.ReplyPayload.EnvironmentState))
 }
 
 export const environmentHost = {
   start: (project: string) => request(project, H.EnvironmentAction.Start),
   stop: (project: string) => request(project, H.EnvironmentAction.Stop),
-  moveStateAside: (project: string, path: string) => request(project, H.EnvironmentAction.MoveStateAside, path),
   async list() {
     const result = await hostCall<H.EnvironmentListT>(H.RequestPayload.EnvironmentListRequest,
       new H.EnvironmentListRequestT(), H.ReplyPayload.EnvironmentList)

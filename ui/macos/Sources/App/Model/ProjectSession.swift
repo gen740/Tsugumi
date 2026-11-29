@@ -253,7 +253,6 @@ final class ProjectSession {
   let terminals: ProjectTerminals
   /// Closed for good (close): it will not connect again.
   private(set) var closed = false
-  private(set) var staleHostState: HostStateFormatMismatch?
   private(set) var connectionMessage: String?
   /// Hostd is restarting the environment to share attached folders: the view
   /// keeps the project and the chat and shows the restart as a status.
@@ -456,11 +455,10 @@ final class ProjectSession {
 
   func start() {
     guard startTask == nil else { return }
-    staleHostState = nil
     // Shown as starting at once: the loading card, never a "stopped" page
     // for the moment before the environment reports its state.
     switch environment {
-    case .stopped, .incompatibleHistory: environment = .starting("")
+    case .stopped: environment = .starting("")
     default: break
     }
     startTask = Task { [weak self] in
@@ -562,12 +560,9 @@ final class ProjectSession {
     } catch {
       guard !Task.isCancelled, !closed else { return }
       setConnected(false)
-      staleHostState = error as? HostStateFormatMismatch
       connectionFailed = error is Unreached
       connectionMessage = "\(error)"
-      if let launcher = error as? LauncherError, case .incompatibleHistory(let issue) = launcher {
-        environment = .incompatibleHistory(issue)
-      } else if let refused = EnvironmentOverlay.refusedStart(environment, error: error) {
+      if let refused = EnvironmentOverlay.refusedStart(environment, error: error) {
         environment = refused
       }
     }
@@ -619,7 +614,6 @@ final class ProjectSession {
       if Task.isCancelled { return }
       await connect()
       if connected || Task.isCancelled { return }
-      if case .incompatibleHistory = environment { return }
       if case .failed = environment { return }
       if case .invalidDocument = environment { return }
       // A completed host start/connection failure remains explicitly retryable.

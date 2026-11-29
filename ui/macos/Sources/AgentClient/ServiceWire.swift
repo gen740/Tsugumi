@@ -46,7 +46,6 @@ enum ServiceWire {
         v.action = fields["action"] as? Tsugumi_Host_EnvironmentAction ?? .state
         v.origins = (fields["origins"] as? [String] ?? []).map(Optional.some)
         v.folders = (fields["folders"] as? [String] ?? []).map(Optional.some)
-        v.staleStore = fields["stale_store"] as? String
         return (Tsugumi_Host_RequestPayload.environmentrequest.rawValue, v)
       case "HostTerminalRequest":
         let v = Tsugumi_Host_HostTerminalRequestT()
@@ -445,9 +444,7 @@ enum ServiceWire {
         "ready_file": v.readyFile ?? "", "message": v.message ?? "", "log": v.log ?? "",
         "folders": v.folders.compactMap { $0 }]
       if let error = v.startupError {
-        result["startup_error"] = ["kind": error.kind ?? "", "found": error.found ?? "",
-                                   "expected": error.expected ?? "", "source": error.source ?? "",
-                                   "message": error.message ?? "", "path": error.path ?? ""]
+        result["startup_error"] = ["kind": error.kind ?? "", "message": error.message ?? "", "path": error.path ?? ""]
       }
       if v.failureCode == .noprojectslot {
         result["slot_holders"] = v.slotHolders.compactMap { $0 }.map { ["name": $0.name ?? "", "reason": $0.reason ?? ""] }

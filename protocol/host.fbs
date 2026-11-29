@@ -89,7 +89,7 @@ table SignInStatus { attempt_id:string; state:string (required); message:string;
 // that a start finding every shared VM slot taken stops an idle project no
 // page or Agent client holds. Start updates origins only; folders change
 // through explicit add/remove operations.
-enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders, MoveStateAside }
+enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders }
 enum EnvironmentPhase:ubyte { Stopped, Starting, Ready, Failed }
 // NoProjectSlot: every shared VM slot is held (slot_holders says by what).
 enum EnvironmentFailureCode:ubyte { None, ProcessExit, Cancelled, LaunchFailed, NoProjectSlot }
@@ -101,13 +101,10 @@ table EnvironmentRequest {
   action:EnvironmentAction;
   origins:[string];
   folders:[string];
-  stale_store:string;
 }
 // Why a project daemon could not open its project (its control folder's
-// server.startup-error). kind: incompatible_history, incompatible_state,
-// invalid_document, resource_limit or project_open_failed. The path is
-// project-relative for invalid_document and host-absolute for state mismatches.
-table StartupError { kind:string; found:string; expected:string; source:string; message:string; path:string; }
+// server.startup-error). Invalid documents carry their project-relative path.
+table StartupError { kind:string; message:string; path:string; }
 // Host-selected attached roots in the running project environment.
 table AttachedRoot { host_path:string (required); execution_path:string (required); }
 table EnvironmentState {

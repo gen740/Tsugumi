@@ -22,13 +22,10 @@ table ServerReady {
 
 /// control/server.startup-error: why the daemon could not open the project.
 table StartupError {
-  /// incompatible_history, incompatible_state, invalid_document, resource_limit or project_open_failed.
+  /// invalid_document, resource_limit or project_open_failed.
   kind:string;
-  found:string;
-  expected:string;
-  source:string;
   message:string;
-  /// Project-relative for invalid_document. State mismatches carry a database path.
+  /// Project-relative for invalid_document.
   path:string;
 }
 

@@ -413,8 +413,7 @@ struct ExecutionBroker::State {
         std::filesystem::path cache_executable)
       : state(std::move(dir)),
         socket(std::move(path)),
-        db((state / "execution.sqlite").string(),
-           sql::FormatVersion{kExecutionFormatVersion}),
+        db((state / "execution.sqlite").string()),
         identity(state / "execution-identity.pem"),
         card_secrets(std::move(secrets)),
         measure_probe(std::move(measure)),
@@ -422,7 +421,7 @@ struct ExecutionBroker::State {
         cache_process(state / "binary-cache", std::move(cache_executable)) {
     ::chmod((state / "execution.sqlite").c_str(), 0600);
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-    db.initialize_format(kExecutionFormatVersion, [&] {
+    db.initialize([&] {
       db.exec(
           "CREATE TABLE IF NOT EXISTS services(id TEXT PRIMARY KEY,name TEXT "
           "NOT "

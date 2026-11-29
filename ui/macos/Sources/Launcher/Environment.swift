@@ -19,7 +19,6 @@ public enum EnvironmentState: Sendable, Equatable {
   case reconnecting
   case failed(message: String, log: String, recovery: String? = nil)
   case invalidDocument(path: String, message: String, log: String)
-  case incompatibleHistory(HistoryVersionMismatch)
 
   public var label: String {
     switch self {
@@ -29,7 +28,6 @@ public enum EnvironmentState: Sendable, Equatable {
     case .ready: return "Ready"
     case .reconnecting: return "Reconnecting"
     case .failed(let m, _, _), .invalidDocument(_, let m, _): return "Failed: \(m)"
-    case .incompatibleHistory(let issue): return "Incompatible history: \(issue.found), expected \(issue.expected)"
     }
   }
 }
