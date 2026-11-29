@@ -591,7 +591,6 @@ CREATE TABLE IF NOT EXISTS runs(
   state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   source_hash TEXT NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
-  local_run INTEGER NOT NULL DEFAULT 0,
   partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS build_environments(
   run_id TEXT NOT NULL, id TEXT NOT NULL, derivation TEXT NOT NULL, manifest TEXT NOT NULL,
@@ -843,9 +842,9 @@ void History::insert_run(sql::Db& db, const RunSummaryData& s,
   db.prepare(
         "INSERT INTO runs(run_id, op_id, state, rev, execution_rev, "
         "accepted_at, started_at, "
-        "ended_at, failure, source_hash, target, propagate, local_run, "
+        "ended_at, failure, source_hash, target, propagate, "
         "partial_run, uses_partial_result) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)")
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .bind(1, *s.status.run_id)
       .bind(2, op_id)
       .bind(3, static_cast<int>(s.status.state))
@@ -1271,10 +1270,9 @@ std::optional<RunSummaryData> History::run(sql::Db& db,
 }
 
 std::optional<RunSummaryData> History::latest_run(sql::Db& db) {
-  // Import sequence and clocks on other machines do not describe local scratch.
   auto st =
       db.prepare(std::string("SELECT ") + kRunCols +
-                 " FROM runs WHERE local_run=1 ORDER BY seq DESC LIMIT 1");
+                 " FROM runs ORDER BY seq DESC LIMIT 1");
   if (!st.step()) return std::nullopt;
   return run_row(st);
 }
