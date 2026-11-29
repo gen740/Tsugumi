@@ -292,10 +292,9 @@ class Service : public RequestSink {
     uint64_t rev = 0;
     std::string view;
   };
-  std::string snapshot_reply(uint64_t request_id, const Document& doc,
-                             const std::optional<std::string>& view_id,
-                             bool open, const std::string& sub_id,
-                             const ViewRecord* view = nullptr);
+  auto finish_open(flatbuffers::FlatBufferBuilder& b, uint64_t request_id,
+                   const Document& doc, const std::optional<std::string>& view_id,
+                   const std::string& sub_id, const ViewRecord* view) -> void;
   flatbuffers::Offset<Tsugumi::RPC::ProjectSnapshot> snapshot(
       flatbuffers::FlatBufferBuilder& b, const Document& doc,
       const std::optional<std::string>& view_id, const ViewRecord* view);

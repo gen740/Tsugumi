@@ -315,14 +315,19 @@ auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch> {
                            b.CreateVector(outputs));
 }
 
-std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
-                  Off<void> value) {
+auto finish_reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
+                  Off<void> value) -> void {
   auto r = R::CreateReply(b, type, value);
   R::MessageBuilder mb(b);
   mb.add_request_id(request_id);
   mb.add_payload_type(R::Payload::Reply);
   mb.add_payload(r.Union());
   R::FinishMessageBuffer(b, mb.Finish());
+}
+
+std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
+                  Off<void> value) {
+  finish_reply(b, request_id, type, value);
   return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
                      b.GetSize());
 }

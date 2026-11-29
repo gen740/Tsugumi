@@ -1847,29 +1847,21 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
   return sb.Finish();
 }
 
-std::string Service::snapshot_reply(uint64_t request_id, const Document& doc,
-                                    const std::optional<std::string>& view_id,
-                                    bool open, const std::string& sub_id,
-                                    const ViewRecord* view) {
-  FBB b(1 << 16);
-  auto snap = snapshot(b, doc, view_id, view);
-  std::string out;
-  if (open) {
-    auto r = R::CreateOpenResult(b, snap, b.CreateString(sub_id), uint64_t(1));
-    out = wire::reply(b, request_id, R::ReplyPayload::OpenResult, r.Union());
-  } else {
-    out = wire::reply(b, request_id, R::ReplyPayload::ProjectSnapshot,
-                      snap.Union());
-  }
-  check_frame(out.size(), "the snapshot");
-  return out;
+auto Service::finish_open(FBB& b, uint64_t request_id, const Document& doc,
+                          const std::optional<std::string>& view_id,
+                          const std::string& sub_id, const ViewRecord* view) -> void {
+  const auto snap = snapshot(b, doc, view_id, view);
+  const auto open = R::CreateOpenResult(b, snap, b.CreateString(sub_id), uint64_t(1));
+  wire::finish_reply(b, request_id, R::ReplyPayload::OpenResult, open.Union());
+  check_frame(b.GetSize(), "the snapshot");
 }
 
 void Service::check_snapshot(const Document& doc) {
   // The open envelope is larger than inspect and a view can grow independently
   // of the document. Reserve the full view payload allowed by ViewSave.
   static const ViewRecord largest_view{1, std::string(kMaxViewBytes, ' ')};
-  snapshot_reply(1, doc, kExampleId, true, kExampleId, &largest_view);
+  FBB b(1 << 16);
+  finish_open(b, 1, doc, kExampleId, kExampleId, &largest_view);
 }
 
 namespace {
@@ -2017,8 +2009,9 @@ void Service::open_project(RequestIn& req) {
   // notification.
   auto doc = store_->current();
   const auto view = view_id ? load_view(*view_id) : std::nullopt;
-  std::string bytes = snapshot_reply(req.request_id, *doc, view_id, true, sub,
-                                     view ? &*view : nullptr);
+  FBB b(1 << 16);
+  finish_open(b, req.request_id, *doc, view_id, sub, view ? &*view : nullptr);
+  std::string bytes(reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize());
   {
     std::lock_guard<std::mutex> l(subs_mu_);
     if (req.connection_stop.stop_requested()) return;
@@ -2818,7 +2811,11 @@ auto Service::project_host_requirements(RequestIn& req) -> void {
 
 void Service::inspect(RequestIn& req) {
   auto doc = store_->current();
-  reply(req, snapshot_reply(req.request_id, *doc, std::nullopt, false, ""));
+  FBB b(1 << 16);
+  const auto snap = snapshot(b, *doc, std::nullopt, nullptr);
+  auto bytes = wire::reply(b, req.request_id, R::ReplyPayload::ProjectSnapshot, snap.Union());
+  check_frame(bytes.size(), "the snapshot");
+  reply(req, std::move(bytes));
 }
 
 void Service::validate(RequestIn& req) {

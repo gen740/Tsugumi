@@ -37,6 +37,8 @@ Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s);
 Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s);
 auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch>;
 // Finishes a reply Message.
+auto finish_reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
+                  Off<void> value) -> void;
 std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
                   Off<void> value);
 std::string failure_reply(uint64_t request_id, const FailureData& f);
