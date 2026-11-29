@@ -3,11 +3,28 @@
 #include "../agent_fixture_server.hh"
 #include "agent/context.hh"
 #include "agent/runtime.hh"
+#include "agent/tool_images.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::test {
 namespace {
+TEST(FileResults, PartialImagePagesExplainHowToReadTheWholeImage) {
+  for (const auto size : {1048576, 1048577}) {
+    const auto page = json::Encode(json::Members{
+        {"reply", Quote("FileContent")},
+        {"value", json::Encode(json::Members{
+                      {"bytes", R"({"base64":"iVBORw0KGgo="})"},
+                      {"size_bytes", Quote(std::to_string(size))},
+                      {"offset", Quote("0")}, {"eof", "false"}})}});
+    const auto result = agent::SplitToolImages(page);
+    EXPECT_TRUE(result.images.empty());
+    EXPECT_NE(result.text.find(size == 1048576 ? "offset=0 and limit_bytes=1048576"
+                                               : "1 MiB single-read limit"),
+              std::string::npos);
+  }
+}
+
 TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   namespace agent = tsugumi::agent;
   namespace json = ::tsugumi::json;
