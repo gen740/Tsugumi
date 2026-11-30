@@ -73,3 +73,21 @@ extension Tsugumi_Data_RemoteExecutionState {
     }
   }
 }
+
+extension CardRunState {
+  /// Whether a running invocation is working: "CPU 12m · 最後の出力 4 分前";
+  /// once it ended, the CPU time it used.
+  func livenessText(now: @autoclosure () -> Int64) -> String? {
+    guard state == .running || state == .preparing else {
+      return cpuMs.map { String(localized: "CPU \(formatDuration(Double($0) / 1000))") }
+    }
+    var parts: [String] = []
+    if let cpu = cpuMs { parts.append(String(localized: "CPU \(formatDuration(Double(cpu) / 1000))")) }
+    if let at = lastOutputAt {
+      parts.append(String(localized: "最後の出力 \(formatDuration(Double(max(0, now() - at)) / 1000)) 前"))
+    } else if stages.contains(where: { $0.stage == .execute }) {
+      parts.append(String(localized: "出力はまだありません"))
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+}

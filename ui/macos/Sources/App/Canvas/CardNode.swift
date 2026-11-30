@@ -159,7 +159,7 @@ extension ProjectSession {
       draftEditing: editing,
       portGrid: AppPreferences.shared.showGrid ? AppPreferences.shared.gridSize : nil,
       openComments: CardComment.list(in: m).filter { !$0.resolved }.count,
-      liveness: state.flatMap(livenessText),
+      liveness: state.flatMap { $0.livenessText(now: coreNow()) },
       activityDetail: state.flatMap(ExecutionActivityText.init)?.text,
       worker: state?.executionService.flatMap { $0.isEmpty ? nil : $0 == "local" ? String(localized: "プロジェクトの実行環境") : $0 })
   }

@@ -1,8 +1,7 @@
 import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
 import { structuredValue } from "../../shared/structuredValue"
 import type { EnvironmentState, InlineDraft, SyncState, UndoEntry } from './sessionState'
-import { formatDuration } from './format'
-import { type CardRunState, cardState, executionActivityText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
+import { type CardRunState, cardState, executionActivityText, livenessText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
 import { parameterFloat } from './cardParameters'
 import { BUILTIN_CARDS, cardIcon, type CardKind, type DefinitionTemplate, definitionKind, templateBaseName } from './cardDefinition'
 import { type CardComment, cardComments } from './cardComments'
@@ -348,18 +347,6 @@ export class ProjectSession extends Observable {
   }
 
   /** The core clock now (ms since 1970), for elapsed times of a running run. */
-  /** Whether a running invocation is working: "CPU 12m · 最後の出力 4 分前";
-   *  once it ended, the CPU time it used. */
-  livenessText(state: CardRunState): string | undefined {
-    if (state.state !== D.CardState.running && state.state !== D.CardState.preparing)
-      return state.cpuMs !== undefined ? L('CPU {0}', formatDuration(state.cpuMs / 1000)) : undefined
-    const parts: string[] = []
-    if (state.cpuMs !== undefined) parts.push(L('CPU {0}', formatDuration(state.cpuMs / 1000)))
-    if (state.lastOutputAt !== undefined) parts.push(L('最後の出力 {0} 前', formatDuration(Math.max(0, this.coreNow() - state.lastOutputAt) / 1000)))
-    else if (state.stages.some((r) => r.stage === Stage.execute)) parts.push(L('出力はまだありません'))
-    return parts.length ? parts.join(' · ') : undefined
-  }
-
   coreNow(): number {
     return Date.now() - (this.coreClockOffset ?? 0)
   }
@@ -2288,7 +2275,7 @@ export class ProjectSession extends Observable {
       errors: diags.filter((x) => x.error).map((x) => x.message), warnings: diags.filter((x) => !x.error).map((x) => x.message),
       permissions: cardPermissions(def),
       draftEditing: editing, openComments: cardComments(m).filter((c) => !c.resolved).length,
-      liveness: state ? this.livenessText(state) : undefined,
+      liveness: state ? livenessText(state, () => this.coreNow()) : undefined,
       activityDetail: executionActivityText(state)?.text,
       worker: state?.executionService ? (state.executionService === 'local' ? L('プロジェクトの実行環境') : state.executionService) : undefined,
       portGrid: prefs.showGrid ? prefs.gridSize : undefined,

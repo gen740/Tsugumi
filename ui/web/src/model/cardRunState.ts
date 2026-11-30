@@ -1,3 +1,4 @@
+import { formatDuration } from './format'
 import { L } from '../i18n'
 import { D, type R } from '../wire/rpc'
 import { Stage, stageOfPhase } from './canvasKit'
@@ -134,3 +135,15 @@ export const CARD_STATE: Record<number, { label: string; icon: string; color: st
   [D.CardState.skipped]: { label: L('スキップ'), icon: 'arrow.uturn.right.circle', color: 'secondary' },
 }
 export const cardState = (st: D.CardState) => CARD_STATE[st] ?? { label: L('不明'), icon: 'circle.dotted', color: 'secondary' }
+
+/** Whether a running invocation is working: "CPU 12m · 最後の出力 4 分前";
+ *  once it ended, the CPU time it used. */
+export function livenessText(state: CardRunState, now: () => number): string | undefined {
+  if (state.state !== D.CardState.running && state.state !== D.CardState.preparing)
+    return state.cpuMs !== undefined ? L('CPU {0}', formatDuration(state.cpuMs / 1000)) : undefined
+  const parts: string[] = []
+  if (state.cpuMs !== undefined) parts.push(L('CPU {0}', formatDuration(state.cpuMs / 1000)))
+  if (state.lastOutputAt !== undefined) parts.push(L('最後の出力 {0} 前', formatDuration(Math.max(0, now() - state.lastOutputAt) / 1000)))
+  else if (state.stages.some((r) => r.stage === Stage.execute)) parts.push(L('出力はまだありません'))
+  return parts.length ? parts.join(' · ') : undefined
+}
