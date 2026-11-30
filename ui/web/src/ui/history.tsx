@@ -204,7 +204,7 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
   const batch = summary?.batchActivation != null ? batches.find((item) => item.activation === summary.batchActivation) : batches.at(-1)
   const executionState = remoteExecutionLabel(summary?.executionState)
   const interruptedRunId = s(record?.run?.status?.runId)
-  const interruptedRun = !!runId && interruptedRunId === runId && !!summary?.executionJobId &&
+  const interruptedRun = !!runId && interruptedRunId === runId && !!summary?.executionService && s(summary.executionService) !== 'local' &&
     record?.run?.status?.failure?.kind === D.FailureKind.interrupted
   const waiting = session.runActive && runId === session.currentRunId && count === 0n
   return <>
@@ -264,14 +264,9 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
                   {summary.cpuMs !== null && <Value label={L('CPU 時間')} value={formatDuration(Number(summary.cpuMs) / 1000)} />}
                   {summary.executionService && <Value label={L('実行サービス')} value={s(summary.executionService) === 'local' ? L('プロジェクトの実行環境') : s(summary.executionService)} />}
                   {executionState && <Value label={L('実行サービスの状態')} value={executionState} />}
-                  {summary.executionJobId && <Value label={L('ジョブ ID')} value={s(summary.executionJobId)} />}
                   {interruptedRun && (
                     <Row><span className="caption secondary">{L('Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。')}</span></Row>
                   )}
-                  {summary.executionResources?.cpuMillis != null && <Value label={L('CPU 使用量の強制上限（コア）')} value={summary.executionResources.cpuMillis ? String(summary.executionResources.cpuMillis / 1000) : L('制限なし')} />}
-                  {summary.executionResources?.memoryBytes != null && <Value label={L('メモリ使用量の強制上限（GiB）')} value={summary.executionResources.memoryBytes ? String(Number(summary.executionResources.memoryBytes) / 2 ** 30) : L('制限なし')} />}
-                  {/* A Card built for another system (its `system` setting): what ran it. */}
-                  {summary.emulator && <Value label={L('エミュレーター')} value={s(summary.emulator)} />}
                   {summary.secrets.length > 0 && <Value label={L('渡したシークレット')} value={summary.secrets.map((n) => s(n)).join(', ')} />}
                   {summary.waitingInputs.length > 0 && <Value label={L('待っていた入力')} value={summary.waitingInputs.map((w) => s(w.port)).join(', ')} />}
                 </>

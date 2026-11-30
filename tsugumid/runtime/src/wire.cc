@@ -241,18 +241,11 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   std::vector<Off<flatbuffers::String>> sent;
   for (const auto& p : s.outputs_sent) sent.push_back(b.CreateString(p));
   auto ov = b.CreateVector(sent);
-  auto em = s.emulator.empty() ? Off<flatbuffers::String>()
-                               : b.CreateString(s.emulator);
   auto execution = s.execution_service.empty()
                        ? Off<flatbuffers::String>()
                        : b.CreateString(s.execution_service);
   auto job = s.execution_job_id.empty() ? Off<flatbuffers::String>()
                                         : b.CreateString(s.execution_job_id);
-  auto resources =
-      s.execution_resources
-          ? R::CreateExecutionResources(b, s.execution_resources->cpu_millis,
-                                        s.execution_resources->memory_bytes)
-          : Off<R::ExecutionResources>();
   auto label = s.implementation_label.empty()
                    ? Off<flatbuffers::String>()
                    : b.CreateString(s.implementation_label);
@@ -289,10 +282,8 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   if (s.worker_reused) ib.add_worker_reused(*s.worker_reused);
   ib.add_outputs_sent(ov);
   if (s.ready_at) ib.add_ready_at(*s.ready_at);
-  if (!s.emulator.empty()) ib.add_emulator(em);
   if (!execution.IsNull()) ib.add_execution_service(execution);
   if (!job.IsNull()) ib.add_execution_job_id(job);
-  if (!resources.IsNull()) ib.add_execution_resources(resources);
   if (s.execution_state) ib.add_execution_state(*s.execution_state);
   ib.add_execution_activity(s.execution_activity);
   ib.add_execution_last_activity(s.execution_last_activity);

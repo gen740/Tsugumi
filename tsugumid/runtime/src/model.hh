@@ -89,16 +89,12 @@ struct InvocationSummaryData {
   std::optional<bool> worker_reused;
   std::vector<std::string> outputs_sent;
   std::optional<int64_t> ready_at;
-  // The program the kernel ran the Card's binaries with, for a Card built for
-  // another system (binfmt_misc); "" when it ran natively.
-  std::string emulator;
   // The invocation's parameters, captured from its immutable document.
   std::optional<std::vector<std::pair<std::string, std::string>>> params;
   std::string execution_service;
   std::string transfer_name, transfer_direction;
   uint64_t transfer_done = 0, transfer_total = 0;
   std::string execution_job_id;
-  std::optional<ExecutionResources> execution_resources;
   std::optional<RemoteExecutionState> execution_state;
   // What the remote job does now, and the derivation it builds (live only).
   ExecutionActivity execution_activity = ExecutionActivity::unspecified;

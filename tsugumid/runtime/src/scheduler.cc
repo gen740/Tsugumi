@@ -1637,7 +1637,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       rec.summary.stages = done.stages;
       rec.summary.outputs_sent = done.outputs_sent;
       rec.summary.worker_reused = done.worker_reused;
-      rec.summary.emulator = done.emulator;
       rec.summary.secrets = done.secrets;
       try {
         History& h = svc_.history();
@@ -2522,16 +2521,17 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     };
     include(p.card);
     for (const auto& target : plan.targets) include(target);
-    auto write = db.prepare(
-        "INSERT INTO run_definition_paths (run_id,card,path) VALUES(?,?,?)");
+    std::vector<RunCardData> run_cards;
     for (const auto& card : cards) {
-      const auto& definition = doc->resolution->find(card)->def_dir;
-      write.reset();
-      write.bind(1, *s.status.run_id)
-          .bind(2, path_key(card))
-          .bind(3, definition + "_card.json")
-          .run();
+      const auto& node = *doc->resolution->find(card);
+      auto& entry = run_cards.emplace_back();
+      entry.card = card;
+      entry.definition = node.def_dir + "_card.json";
+      for (const auto& port : node.inputs) entry.inputs.push_back(port.name);
+      for (const auto& port : node.outputs) entry.outputs.push_back(port.name);
+      entry.params = recorded_params(node.settings.params);
     }
+    History::put_run_cards(db, *s.status.run_id, run_cards);
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);

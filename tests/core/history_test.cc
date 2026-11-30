@@ -138,7 +138,13 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
     S::InvocationDetailT detail;
     detail.worker_reused = false;
     detail.ready_at = 100;
-    detail.outputs_sent = {"next"};
+    // "next" is the first output port the run's Card list learned; the
+    // invocation has no parameters and no batch position.
+    detail.outputs_sent = {0};
+    detail.no_params = true;
+    detail.batch_index = 0;
+    detail.batch_size = 0;
+    detail.implementation_index = 0;
     const auto expected = flat::encode<S::InvocationDetail>(detail);
     auto row = db.prepare("SELECT detail FROM invocations");
     ASSERT_TRUE(row.step());

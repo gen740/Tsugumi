@@ -502,16 +502,13 @@ void Service::run_definition_paths(RequestIn& req) {
   require_run_id(*r->run_id(), "run_id");
   const auto card = r->card() ? path_key(wire::card_arg(r->card())) : "";
   const auto paths = history_->read([&](sql::Db& db) {
-    auto find =
-        db.prepare("SELECT card,path FROM run_definition_paths WHERE run_id=?");
-    find.bind(1, r->run_id()->str());
     std::set<std::string> paths;
     bool found = false;
-    while (find.step()) {
-      const auto logical = find.text(0);
+    for (const auto& [logical, definition] :
+         History::definition_paths(db, r->run_id()->str())) {
       if (logical == card || card.empty()) found = true;
       if (card.empty() || logical == card || card.starts_with(logical + '/'))
-        paths.insert(find.text(1));
+        paths.insert(definition);
     }
     if (!found)
       throw Failed(FailureKind::not_found, "No recorded Card definition");

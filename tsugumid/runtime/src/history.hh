@@ -33,6 +33,16 @@ struct InvocationRecordData {
   bool record_io = false;
 };
 
+// A Card of an accepted run: its definition file and declared ports, which
+// the run's records name by index, and its parameters.
+struct RunCardData {
+  CardPath card;
+  std::string definition;
+  std::vector<std::string> inputs;
+  std::vector<std::string> outputs;
+  std::vector<std::pair<std::string, std::string>> params;
+};
+
 struct RemoteJobRecord {
   InvocationSummaryData invocation;
   std::string instance;
@@ -109,6 +119,12 @@ class History {
   static auto next_run_id(sql::Db& db) -> std::string;
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);
+  // The run's Card list, written when the run is accepted.
+  static auto put_run_cards(sql::Db& db, const std::string& run_id,
+                            const std::vector<RunCardData>& cards) -> void;
+  // The accepted definition file of each of the run's Cards, by Card path key.
+  static auto definition_paths(sql::Db& db, const std::string& run_id)
+      -> std::vector<std::pair<std::string, std::string>>;
   static auto start_execution(sql::Db& db, const InvocationSummaryData& s)
       -> uint64_t;
   static void put_status(sql::Db& db, const InvocationSummaryData& s);

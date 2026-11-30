@@ -538,7 +538,6 @@ def test_remote_job_without_resource_limits(project, remote_gateway, core_factor
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={}, systems=[Gateway.system])
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
-    assert live.executionResources is None
     spec = remote_gateway.specs[text(live.executionJobId)]
     assert spec.cpuMillis == spec.memoryBytes == 0
     remote_gateway.finish(text(live.executionJobId))
@@ -755,9 +754,10 @@ def test_core_restart_interrupts_the_external_job(running_job, outage, completed
     daemon.restart(crash=True)
     client = daemon.connect()
     assert client.call("RunStatusRequest", runId=run_id).state == RunState.failed
-    interrupted = wait_for_state(client, run_id, RemoteExecutionState.interrupted, CardState.failed)
+    # The finished record keeps no job ID or remote state.
+    interrupted = wait_invocation(client, run_id, "work", lambda row: row.state == CardState.failed)
     assert interrupted.endedAt is not None
-    assert text(interrupted.executionJobId) == job_id
+    assert not interrupted.executionJobId and not interrupted.executionState
     assert interrupted.failure.kind == FailureKind.interrupted
     gateway.online = True
     gateway.registered_server = gateway.server_id
@@ -879,9 +879,10 @@ def test_core_shutdown_releases_an_unresponsive_gateway(running_job, mode, opera
     client = daemon.connect()
     run = client.call("RunStatusRequest", runId=run_id)
     assert (run.state, run.endedAt) == terminal
-    interrupted = wait_for_state(client, run_id, RemoteExecutionState.interrupted, CardState.failed)
+    # The finished record keeps no job ID or remote state.
+    interrupted = wait_invocation(client, run_id, "work", lambda row: row.state == CardState.failed)
     assert interrupted.endedAt is not None
-    assert text(interrupted.executionJobId) == job_id
+    assert not interrupted.executionJobId and not interrupted.executionState
     assert interrupted.failure.kind == FailureKind.interrupted
     assert gateway.download_count == 0 and gateway.submit_count == 1
 
@@ -905,13 +906,13 @@ def test_remote_waiting_and_building_reach_the_invocation(running_job):
     gateway.finish(job_id)
     assert wait_run(client, run_id).state == RunState.succeeded
     record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=1).record
+    # The activity is live only; the finished record keeps none.
     assert record.summary.executionActivity == ExecutionActivity.unspecified
-    assert record.summary.executionLastActivity == ExecutionActivity.running
+    assert record.summary.executionLastActivity == ExecutionActivity.unspecified
 
 
-def test_a_job_stopped_while_the_worker_builds_keeps_its_last_activity(running_job):
-    """An invocation stopped before the Card ran says so once it ended, and
-    after a restart: the UIs then show the build stopped, not the run."""
+def test_a_job_stopped_while_the_worker_builds_records_no_activity(running_job):
+    """The remote activity is live only: the finished record keeps none."""
     from Tsugumi.Data.ExecutionActivity import ExecutionActivity
     gateway, daemon, client, run_id, job_id = running_job
     gateway.activities[job_id] = (R.JobActivity.Building, "nupipeline-1.0")
@@ -920,11 +921,7 @@ def test_a_job_stopped_while_the_worker_builds_keeps_its_last_activity(running_j
     assert wait_run(client, run_id).state == RunState.cancelled
     summary = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=1).record.summary
     assert summary.executionActivity == ExecutionActivity.unspecified
-    assert summary.executionLastActivity == ExecutionActivity.building
-    daemon.restart()
-    client = daemon.connect()
-    summary = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=1).record.summary
-    assert summary.executionLastActivity == ExecutionActivity.building
+    assert summary.executionLastActivity == ExecutionActivity.unspecified
 
 
 def test_run_status_tells_a_silent_working_step_from_a_waiting_one(running_job):

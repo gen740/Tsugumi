@@ -409,8 +409,6 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
     throw Failed(FailureKind::cancelled,
                  "run cancelled before external submission");
 
-  if (settings.sandbox.limits.limited())
-    s.execution_resources = settings.sandbox.limits;
   s.execution_state = RemoteExecutionState::queued;
   s.worker_reused = false;
   RemoteJobRecord job{s, instance_, std::move(spec)};

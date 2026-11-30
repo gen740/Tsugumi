@@ -487,7 +487,6 @@
   "インデントガイドを表示": "Show indent guides",
   "インデント幅": "Indent width",
   "エディター": "Editor",
-  "エミュレーター": "Emulator",
   "エラー: {0}": {"text": "Error: {0}", "mac": ["@"]},
   "エンドポイント": "Endpoints",
   "エンドポイント別の件数": "Count by Endpoint Pair",

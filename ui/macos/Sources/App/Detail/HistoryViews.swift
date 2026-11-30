@@ -278,17 +278,12 @@ struct CardExecutionView: View {
           LabeledContent("実行サービス", value: service == "local" ? String(localized: "プロジェクトの実行環境") : service)
         }
         if s.executionState != .unspecified { LabeledContent("実行サービスの状態", value: s.executionState.label) }
-        if let job = s.executionJobId, !job.isEmpty {
-          LabeledContent("ジョブ ID", value: job).textSelection(.enabled)
+        if let service = s.executionService, !service.isEmpty, service != "local" {
           if r.run.status.failure?.kind == .interrupted {
             Text("Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。")
               .font(.caption).foregroundStyle(.secondary)
           }
         }
-        if let cpu = s.executionResources?.cpuMillis { LabeledContent("CPU 使用量の強制上限（コア）", value: cpu == 0 ? String(localized: "制限なし") : (Double(cpu) / 1000).formatted()) }
-        if let memory = s.executionResources?.memoryBytes { LabeledContent("メモリ使用量の強制上限（GiB）", value: memory == 0 ? String(localized: "制限なし") : (Double(memory) / 1073741824).formatted(.number.precision(.fractionLength(0...10)))) }
-        // A Card built for another system (its `system` setting): what ran it.
-        if let e = s.emulator, !e.isEmpty { LabeledContent("エミュレーター", value: e).textSelection(.enabled) }
         // Card secret names handed to the process; their values are never recorded.
         let secrets = s.secrets.compactMap { $0 }
         if !secrets.isEmpty { LabeledContent("渡したシークレット", value: secrets.joined(separator: ", ")).textSelection(.enabled) }

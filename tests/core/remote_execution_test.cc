@@ -138,11 +138,8 @@ TEST(RemoteExecutionLifetime,
       ASSERT_TRUE(record->summary.failure);
       EXPECT_EQ(record->summary.failure->to_bytes(), interrupted.to_bytes());
       EXPECT_TRUE(record->outputs.empty());
-      if (id != local_run)
-        EXPECT_EQ(record->summary.execution_state,
-                  RemoteExecutionState::interrupted);
-      else
-        EXPECT_FALSE(record->summary.execution_state);
+      // A finished record keeps no remote job state.
+      EXPECT_FALSE(record->summary.execution_state);
     }
     EXPECT_FALSE(History::has_remote_jobs(db));
     auto releases =

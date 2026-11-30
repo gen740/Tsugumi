@@ -397,7 +397,7 @@ def check_success(client, run_id, name, system):
     record = client.call("RunRecordRequest", runId=run_id, card=path(name)).record
     summary = record.summary
     assert summary.state == CardState.succeeded, summary.failure and text(summary.failure.diagnostic)
-    assert summary.executionState == RemoteExecutionState.succeeded
+    assert not summary.executionState and not summary.executionJobId
     assert text(summary.executionService) == "remote-test"
     received, = record.inputs
     sent, = record.outputs
@@ -535,7 +535,7 @@ def test_configured_file_push_publishes_remote_output(
             record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
             assert text(record.summary.executionService) == "remote-test"
             specs, _ = remote_traffic
-            spec = specs[text(record.summary.executionJobId)]
+            spec = list(specs.values())[-1]  # the job just run
             derivation, plan = text(spec.derivation), text(spec.output)
 
             def narinfo(store_path):
@@ -624,8 +624,7 @@ def test_remote_card_roundtrip_and_reconnect(project, core_factory, remote_broke
     remote_gates(started, before_release=remote_daemon[2])
     run = wait_run(client, run_id)
     assert run.state == RunState.succeeded, run.failure and text(run.failure.diagnostic)
-    resumed = check_success(client, run_id, "slow", system)
-    assert text(resumed.executionJobId) == text(started.executionJobId)
+    check_success(client, run_id, "slow", system)
 
 
 def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_traffic, remote_gates):
@@ -691,8 +690,7 @@ def test_remote_card_cancels_a_running_job(project, core_factory, remote_broker)
     client.call("RunCancelRequest", runId=run_id)
     assert wait_run(client, run_id).state == RunState.cancelled
     cancelled = client.call("RunRecordRequest", runId=run_id, card=path("slow")).record.summary
-    assert cancelled.state == CardState.cancelled and cancelled.executionState == RemoteExecutionState.cancelled
-    assert text(cancelled.executionJobId) == text(running.executionJobId)
+    assert cancelled.state == CardState.cancelled and not cancelled.executionJobId
     assert not client.call("ArtifactListRequest", runId=run_id, card=path("slow")).artifacts
 
 
@@ -723,9 +721,9 @@ def run(input):
     assert run.state == RunState.succeeded, run.failure and text(run.failure.diagnostic)
 
     page = client.call("RunInvocationsRequest", runId=run_id, card=path("work"))
-    assert all(row.executionState == RemoteExecutionState.succeeded and row.executionJobId
+    assert all(row.state == CardState.succeeded and text(row.executionService) == "remote-test"
                for row in page.records)
-    assert len({text(row.executionJobId) for row in page.records}) == 4
+    assert len(page.records) == 4
 
     assert collected_items(client, tmp_path / "decode", run_id) == [
         {"value": value} for value in (110, 210, 120, 220)]
@@ -763,9 +761,8 @@ def run(input):
     batch, = page.batches
     assert batch.complete and batch.failed and not batch.outputs
     failed, cancelled = page.records
-    assert failed.executionState == RemoteExecutionState.failed
-    assert cancelled.executionState == RemoteExecutionState.cancelled
-    assert text(cancelled.executionJobId) == text(running.executionJobId)
+    assert failed.state == CardState.failed
+    assert cancelled.state == CardState.cancelled
     log = client.call("LogRangeRequest", runId=run_id, card=path("fails"),
                       invocation=failed.invocation, stream=LogStream.output)
     assert "expected-batch-member-failure" in text(log.text)
@@ -862,12 +859,12 @@ def test_remote_card_receives_its_secret_and_no_file_keeps_it(secret_project, pr
     run_id, status = run_and_wait(client, "use")
     assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
     summary = client.call("RunRecordRequest", runId=run_id, card=path("use")).record.summary
-    assert summary.executionState == RemoteExecutionState.succeeded
     assert text(summary.executionService) == "remote-test"
     assert [text(name) for name in summary.secrets] == ["database_password"]
     assert log(client, run_id, "use", LogStream.output) == "remote-card-ran\n"
     specs, _ = remote_traffic
-    derivation = text(specs[text(summary.executionJobId)].derivation)
+    spec = list(specs.values())[-1]  # the job just run
+    derivation = text(spec.derivation)
     core.stop()
     assert not secret_leaks(tmp_path, core, host, [derivation])
 

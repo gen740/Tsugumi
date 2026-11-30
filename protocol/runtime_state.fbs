@@ -107,55 +107,100 @@ table Views {
 }
 
 // ---- Run history values ---------------------------------------------------------
+//
+// A per-invocation value names a Card by its index in the run's run_cards
+// list and a port by its index in that Card's declared input or output order
+// (RunCard.inputs, RunCard.outputs). Times are milliseconds after the
+// invocation's started_at.
 
-table Upstream {
-  card:string;
-  port:string;
+/// run_cards.definition: what every invocation of one Card in a run shares.
+/// Written for the run's Cards when the run is accepted; a Card or port first
+/// seen in a later record is appended then.
+table RunCard {
+  /// The accepted _card.json (RunDefinitionPaths); empty for a Card added
+  /// after acceptance.
+  definition:string;
+  inputs:[string];
+  outputs:[string];
+  /// The invocation parameters, captured from the run's document.
+  params:Tsugumi.Data.InvocationParams;
+  /// Names of the Card secrets handed to its process, once known.
+  secrets:[string];
+  secrets_known:bool;
+  /// The remote execution service its invocations used.
+  execution_service:string;
+  /// Run list entry labels by implementation index - 1 ("" for none).
+  implementation_labels:[string];
+}
+
+/// An upstream output: the Card's index in the run and its output port index.
+struct UpstreamPort {
+  card:uint;
+  port:uint;
 }
 table WaitingInput {
-  port:string;
-  upstream:[Upstream];
+  /// Input port index.
+  port:uint;
+  upstream:[UpstreamPort];
 }
 /// invocations.waiting.
 table WaitingInputs {
   inputs:[WaitingInput];
 }
 
-table Stage {
-  phase:int;
-  outcome:int;
+struct Stage {
+  phase:Tsugumi.Data.Phase;
+  outcome:Tsugumi.Data.StageOutcome;
+  /// Still running; `end` is then 0.
+  open:bool;
   start:long;
-  end:long = null;
-}
-table InvocationArtifactOutput {
-  artifact_id:[ubyte] (required);
-  port:string (required);
-  value_path:string (required);
+  end:long;
 }
 
-/// invocations.detail: stage times, reuse and delivered
-/// outputs of an invocation.
+struct ArtifactKey {
+  bytes:[ubyte:16];
+}
+table InvocationArtifactOutput {
+  artifact_id:ArtifactKey (required);
+  /// Output port index.
+  port:uint;
+  /// Where the ID sits in the output value ("" at its root). Kept because the
+  /// value's bytes are recorded only with recordIO.
+  value_path:string;
+}
+
+/// Where the invocation was executed: none for a built-in Card.
+enum ExecutionKind : ubyte { none = 0, local = 1, remote = 2 }
+
+/// invocations.detail: stage times, reuse and delivered outputs. A field equal
+/// to the Card's RunCard, or to the value its comment names, is left out.
 table InvocationDetail {
   stages:[Stage];
+  /// Prepare, evaluate and build were reused at this time: three 0 ms stages
+  /// before `stages`.
+  reused_build_at:long = null;
   worker_reused:bool = null;
-  outputs_sent:[string];
+  /// Output port indexes.
+  outputs_sent:[uint];
+  /// When the inputs were ready; absent: the first stage's start.
   ready_at:long = null;
-  emulator:string;
-  params:Tsugumi.Data.InvocationParams;
+  no_ready_at:bool;
+  execution:ExecutionKind;
+  /// A remote service other than RunCard.execution_service.
   execution_service:string;
-  execution_job_id:string;
-  execution_cpu_millis:ulong;
-  execution_memory_bytes:ulong;
-  execution_state:int = -1;
-  batch_activation:ulong;
-  batch_index:ulong;
-  batch_size:ulong;
-  implementation_index:ulong;
-  implementation_label:string;
+  /// 0 for none; the defaults are those of a plain activation.
+  batch_index:uint = 1;
+  batch_size:uint = 1;
+  implementation_index:uint = 1;
+  /// Overrides of the RunCard values.
+  params:Tsugumi.Data.InvocationParams;
+  no_params:bool;
   secrets:[string];
+  has_secrets:bool;
+  implementation_label:string;
+  has_implementation_label:bool;
   /// Artifact references are retained independently of recording value bytes.
   artifact_outputs:[InvocationArtifactOutput];
-  execution_last_activity:int;
   /// The invocation's last CPU time (InvocationSummary.cpu_ms).
   cpu_ms:ulong = null;
 }
@@ -166,9 +211,11 @@ table RecordedFailure {
   diagnostic_file:string;
 }
 
-table InputSource {
-  port:string;
-  card:string;
+/// An input's source: the input port index, the upstream Card's index in the
+/// run and its invocation.
+struct InputSource {
+  port:uint;
+  card:uint;
   invocation:ulong;
 }
 /// invocations.input_sources.

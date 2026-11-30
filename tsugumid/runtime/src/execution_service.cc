@@ -208,7 +208,6 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   for (const auto& secret : secrets->values) s.secrets.push_back(secret.first);
 
   s.build_cached = build.cached;
-  s.emulator = build.emulator;
   s.execution_service = kLocalExecutionService;
   try {
     request.start({});
