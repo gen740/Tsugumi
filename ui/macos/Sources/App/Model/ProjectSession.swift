@@ -39,35 +39,35 @@ final class ProjectSession {
   let viewId: UUID
 
   // Connection
-  private(set) var environment: EnvironmentState = .stopped
-  private(set) var connected = false
+  var environment: EnvironmentState = .stopped
+  var connected = false
   /// The project's terminal tabs and their shells (Workbench/ProjectTerminal.swift).
   let terminals: ProjectTerminals
   /// Closed for good (close): it will not connect again.
-  private(set) var closed = false
-  private(set) var connectionMessage: String?
+  var closed = false
+  var connectionMessage: String?
   /// Hostd is restarting the environment to share attached folders: the view
   /// keeps the project and the chat and shows the restart as a status.
-  private(set) var restartingEnvironment = false
-  @ObservationIgnored private var client: RPCClient?
-  @ObservationIgnored private var subscription: String?
-  @ObservationIgnored private var lastSeq: UInt64 = 0
-  @ObservationIgnored private var listenTask: Task<Void, Never>?
+  var restartingEnvironment = false
+  @ObservationIgnored var client: RPCClient?
+  @ObservationIgnored var subscription: String?
+  @ObservationIgnored var lastSeq: UInt64 = 0
+  @ObservationIgnored var listenTask: Task<Void, Never>?
   /// The one reconnection in progress (a gap and a lost connection reported
   /// together start it once).
-  @ObservationIgnored private var reconnectTask: Task<Void, Never>?
-  @ObservationIgnored private var attachmentTask: Task<[(folder: String, resource: String)], Error>?
-  @ObservationIgnored private var attachmentID: UUID?
-  @ObservationIgnored private var observerToken: UUID?
-  private(set) var projectId: String?
+  @ObservationIgnored var reconnectTask: Task<Void, Never>?
+  @ObservationIgnored var attachmentTask: Task<[(folder: String, resource: String)], Error>?
+  @ObservationIgnored var attachmentID: UUID?
+  @ObservationIgnored var observerToken: UUID?
+  var projectId: String?
 
   // Confirmed document (owned by core)
-  private(set) var rev: UInt64 = 0
-  private(set) var executionRev: UInt64 = 0
-  private(set) var confirmedProject: JSONValue = .object([])
-  private(set) var confirmedLayout: JSONValue = .object([])
-  private(set) var confirmedDefinitions: [String: JSONValue] = [:]
-  private(set) var confirmedDefinitionMeta: [String: JSONValue] = [:]
+  var rev: UInt64 = 0
+  var executionRev: UInt64 = 0
+  var confirmedProject: JSONValue = .object([])
+  var confirmedLayout: JSONValue = .object([])
+  var confirmedDefinitions: [String: JSONValue] = [:]
+  var confirmedDefinitionMeta: [String: JSONValue] = [:]
   /// The Agent on the canvas: what it reads, writes and threads.
   let presence = AgentPresence()
   /// The helpers' birds while the Agent has work delegated (one per helper),
@@ -75,25 +75,25 @@ final class ProjectSession {
   var helperPresences: [AgentPresence] = []
   var cardHelper: [String: String] = [:]
   /// Externals by folder ("externals/<name>/", nested "…/externals/<name>/").
-  private(set) var externals: [String: ExternalProject] = [:]
+  var externals: [String: ExternalProject] = [:]
   /// Bytes of the files the core carries: nested projects' documents and the
   /// canvas notes (notes/<id>.md).
-  @ObservationIgnored private var sourceDocuments: [String: [UInt8]] = [:]
+  @ObservationIgnored var sourceDocuments: [String: [UInt8]] = [:]
   /// The confirmed layout.bin; confirmedLayout is its view with the notes.
-  @ObservationIgnored private var confirmedLayoutBytes: [UInt8] = []
-  private(set) var sources: [String: (hash: String, size: UInt64)] = [:]
-  private(set) var resolution: [CardKey: ResolvedCard] = [:]
-  private(set) var diagnostics: [Diagnostic] = []
-  private(set) var executionServices: [Tsugumi_RPC_ExecutionServiceT] = []
+  @ObservationIgnored var confirmedLayoutBytes: [UInt8] = []
+  var sources: [String: (hash: String, size: UInt64)] = [:]
+  var resolution: [CardKey: ResolvedCard] = [:]
+  var diagnostics: [Diagnostic] = []
+  var executionServices: [Tsugumi_RPC_ExecutionServiceT] = []
 
   // Draft: edits not saved yet. Every edit is saved at once (`edit`), so the
   // draft holds only what is on its way to the core, or what could not be
   // saved (a run in progress, a lost connection).
   var project: JSONValue = .object([])
   var layout: JSONValue = .object([])
-  private(set) var undoStack: [UndoEntry] = []
-  private(set) var redoStack: [UndoEntry] = []
-  private(set) var saveError: String?
+  var undoStack: [UndoEntry] = []
+  var redoStack: [UndoEntry] = []
+  var saveError: String?
   /// Last user-facing problem of an action (run refused, import failed, ...).
   var cacheUsage: Tsugumi_RPC_ProjectCacheUsageResultT?
   var notice: WorkbenchNotice?
@@ -104,12 +104,12 @@ final class ProjectSession {
     dirty || draftFinishTask != nil || inlineDraft.map { $0.content != $0.initialContent } == true
   }
 
-  @ObservationIgnored private let documentRevisions = DocumentRevisions()
-  @ObservationIgnored private var operationTask: Task<Tsugumi_RPC_SaveResultT, Error>?
+  @ObservationIgnored let documentRevisions = DocumentRevisions()
+  @ObservationIgnored var operationTask: Task<Tsugumi_RPC_SaveResultT, Error>?
   var operateProject: (Tsugumi_Host_ProjectOperateRequestT) async throws -> Tsugumi_RPC_SaveResultT = {
     try await CoreHostClient.shared.operateProject($0)
   }
-  private var submittedOperations = 0
+  var submittedOperations = 0
   var dirty: Bool { submittedOperations > 0 }
   var syncState: SyncState {
     if !connected { return .offline }
@@ -134,7 +134,7 @@ final class ProjectSession {
   // Versions (git): the graph as last read, and whether this project is new
   // (made or copied by the app), so it becomes a repository when it connects.
   var versionComments: [String: [Tsugumi_RPC_VersionCommentT]] = [:]
-  private(set) var versionGraphRevision = 0
+  var versionGraphRevision = 0
   var versionGraph: Tsugumi_RPC_VersionGraphT?
   /// A version's Cards and wires (a commit never changes: read once).
   var versionCanvases: [String: Tsugumi_Host_VersionCanvasT] = [:]
@@ -145,8 +145,8 @@ final class ProjectSession {
   @ObservationIgnored var makeRepositoryOnConnect = false
 
   // Runs
-  private var stopRunId: String?
-  private(set) var stopError: String?
+  var stopRunId: String?
+  var stopError: String?
   var stopRequested: Bool { stopRunId != nil }
   var canStopRun: Bool { runActive && !stopRequested && runStatus?.state != .cancelling }
   /// Every Card of the run that is under way only waits (for a worker slot or its Nix store).
@@ -154,7 +154,7 @@ final class ProjectSession {
     let live = cardStates.values.filter { $0.state == .running || $0.state == .preparing }
     return !live.isEmpty && live.allSatisfy { ExecutionActivityText($0)?.waiting == true }
   }
-  private(set) var runStatus: Tsugumi_RPC_RunStatusT? {
+  var runStatus: Tsugumi_RPC_RunStatusT? {
     didSet {
       if oldValue?.runId != currentRunId {
         runBatches = [:]
@@ -169,16 +169,16 @@ final class ProjectSession {
       }
     }
   }
-  private(set) var cardStates: [CardKey: CardRunState] = [:]
+  var cardStates: [CardKey: CardRunState] = [:]
   let cardViews = CardViewPresentation()
-  @ObservationIgnored private var viewEventsTask: Task<Void, Never>?
-  private(set) var lastFinished: Date?
-  private(set) var remoteHistoryRevision = 0
+  @ObservationIgnored var viewEventsTask: Task<Void, Never>?
+  var lastFinished: Date?
+  var remoteHistoryRevision = 0
   private(set) var recordingRevision = 0
-  private(set) var batchHistoryRevision = 0
-  private var runBatches: [CardKey: Tsugumi_RPC_RunBatchT] = [:]
+  var batchHistoryRevision = 0
+  var runBatches: [CardKey: Tsugumi_RPC_RunBatchT] = [:]
   /// Invocations of the current (or last) run, for the timeline.
-  private(set) var timeline: [TimelineEntry] = []
+  var timeline: [TimelineEntry] = []
   var runActive: Bool {
     guard let s = runStatus?.state else { return false }
     return [.queued, .preparing, .running, .cancelling].contains(s)
@@ -186,7 +186,7 @@ final class ProjectSession {
   var currentRunId: String? { runStatus?.runId }
   /// Mac clock minus core clock (ms), estimated from event timestamps: the
   /// smallest difference seen (an event is never received before it happened).
-  private(set) var coreClockOffset: Int64?
+  var coreClockOffset: Int64?
   /// The core clock now (ms since 1970), for elapsed times of a running run.
   func coreNow() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) - (coreClockOffset ?? 0) }
   private func sampleClock(_ coreMs: Int64?) {
@@ -194,7 +194,7 @@ final class ProjectSession {
     let d = Int64(Date().timeIntervalSince1970 * 1000) - coreMs
     if coreClockOffset == nil || d < coreClockOffset! { coreClockOffset = d }
   }
-  @ObservationIgnored private var logListeners: [UUID: (Tsugumi_RPC_LogAvailableT?) -> Void] = [:]
+  @ObservationIgnored var logListeners: [UUID: (Tsugumi_RPC_LogAvailableT?) -> Void] = [:]
 
   func subscribeLogs(_ listener: @escaping (Tsugumi_RPC_LogAvailableT?) -> Void) -> () -> Void {
     let id = UUID()
@@ -220,7 +220,7 @@ final class ProjectSession {
 
   // MARK: - Connection
 
-  @ObservationIgnored private var startTask: Task<Void, Never>?
+  @ObservationIgnored var startTask: Task<Void, Never>?
 
   func start(moveAside: Bool = false) {
     guard startTask == nil else { return }
@@ -256,7 +256,7 @@ final class ProjectSession {
     } catch { /* A failed measurement never interrupts execution. */ }
   }
 
-  private func setConnected(_ value: Bool) {
+  func setConnected(_ value: Bool) {
     if !value {
       documentRevisions.disconnect(RPCError.disconnected)
       releaseCardViews()
@@ -499,11 +499,11 @@ final class ProjectSession {
 
   /// How many notifications the UI has taken in, and in how many batches (UI script `state`).
   private(set) var notificationCount = 0
-  private(set) var notificationBatches = 0
+  var notificationBatches = 0
 
   /// False when the state cannot be trusted any more (the caller stops).
   @discardableResult
-  private func handle(_ e: NotificationEvent) async -> Bool {
+  func handle(_ e: NotificationEvent) async -> Bool {
     notificationCount += 1
     guard e.subscriptionId == subscription else { return true }  // stale subscription
     if e.seq != lastSeq + 1 {
@@ -536,7 +536,7 @@ final class ProjectSession {
     return true
   }
 
-  private func applyHostViewEvent(_ event: HostViewEvent) {
+  func applyHostViewEvent(_ event: HostViewEvent) {
     guard !closed, connected, let project = projectId else { return }
     switch event {
     case .connected:
@@ -577,7 +577,7 @@ final class ProjectSession {
 
   /// This window stops showing the project's views. Their sessions stay open
   /// for the Cards and the other UIs; only a Card closes a session.
-  private func releaseCardViews() {
+  func releaseCardViews() {
     let released = cardViews.closeAll()
     guard endpointOverride == nil, let projectId else { return }
     for opening in released { Task { await reportView(opening, project: projectId, closed: true) } }
@@ -599,7 +599,7 @@ final class ProjectSession {
     }
   }
 
-  private func applyViewNotification(_ payload: Tsugumi_RPC_NotificationPayloadUnion) {
+  func applyViewNotification(_ payload: Tsugumi_RPC_NotificationPayloadUnion) {
     guard let client, let subscription else { return }
     switch payload.type {
     case .viewopened:
@@ -709,7 +709,7 @@ final class ProjectSession {
     documentRevisions.drain { delta in applyOrderedDelta(delta) }
   }
 
-  private func applyResolution(_ res: [Tsugumi_RPC_ResolvedCardT], _ diags: [Tsugumi_Data_DiagnosticT]) {
+  func applyResolution(_ res: [Tsugumi_RPC_ResolvedCardT], _ diags: [Tsugumi_Data_DiagnosticT]) {
     var r: [CardKey: ResolvedCard] = [:]
     var all = diags.map(Diagnostic.init)
     for rc in res {
@@ -795,7 +795,7 @@ final class ProjectSession {
   }
 
   /// The Cards of the last run, for a project just opened: their notifications were sent before it was.
-  private func restoreCardStates(_ c: RPCClient) async {
+  func restoreCardStates(_ c: RPCClient) async {
     guard let run = runStatus?.runId, let page = try? await c.latestInvocations(runId: run),
       runStatus?.runId == run  // a run started meanwhile has its own states
     else { return }
@@ -805,7 +805,7 @@ final class ProjectSession {
   }
 
   /// The run whose view pictures stand in the views' places.
-  @ObservationIgnored private(set) var pictureRun: String?
+  @ObservationIgnored var pictureRun: String?
 
   /// Shows the pictures `runId` kept of its views in their places instead of
   /// another run's. Live views stay, and keep the place of their pictures.
@@ -832,7 +832,7 @@ final class ProjectSession {
     }
   }
 
-  private func applyOrderedDelta(_ d: Tsugumi_RPC_DocumentDeltaT) {
+  func applyOrderedDelta(_ d: Tsugumi_RPC_DocumentDeltaT) {
     guard d.baseRev == rev else {
       if let r = d.rev, r <= rev { return }  // already applied (our own save reply)
       reconnect()
@@ -937,7 +937,7 @@ final class ProjectSession {
     }
   }
 
-  @ObservationIgnored private var commandEdits: [Tsugumi_Host_ProjectEditT]?
+  @ObservationIgnored var commandEdits: [Tsugumi_Host_ProjectEditT]?
 
   func jsonEdit(_ file: String, old: JSONValue?, new: JSONValue?) -> Tsugumi_Host_ProjectEditT {
     let value = Tsugumi_Host_ProjectJSONEditT()
@@ -1136,7 +1136,7 @@ final class ProjectSession {
   func save() async { _ = try? await operationTask?.value }
 
   var reloadApproval: ReloadApproval?
-  private(set) var reloadingExternal = false
+  var reloadingExternal = false
 
   func answerReloadApproval(_ allow: Bool, selected: Set<String>) async {
     let request = reloadApproval
@@ -1442,8 +1442,8 @@ final class ProjectSession {
     editComments(k) { $0.filter { $0["id"]?.string != id } }
   }
 
-  private(set) var derivedLayouts: [String: JSONValue] = [:]
-  @ObservationIgnored private var layoutTasks: [String: Task<Void, Never>] = [:]
+  var derivedLayouts: [String: JSONValue] = [:]
+  @ObservationIgnored var layoutTasks: [String: Task<Void, Never>] = [:]
 
   @discardableResult
   func refreshDerivedLayout(prefix: String = "") -> Task<Void, Never> {
@@ -1504,7 +1504,7 @@ final class ProjectSession {
 
   /// The layout view of a project ("" or "externals/<p>/…"): its layout.bin
   /// and the text of its notes.
-  private func layout(at prefix: String) -> JSONValue {
+  func layout(at prefix: String) -> JSONValue {
     var notes: [String: String] = [:]
     for path in sourceDocuments.keys {
       guard let id = Documents.noteId(prefix: prefix, path: path),
@@ -1514,7 +1514,7 @@ final class ProjectSession {
     return Documents.layoutView(prefix.isEmpty ? confirmedLayoutBytes : sourceDocuments[prefix + "layout.bin"] ?? [], notes: notes)
   }
 
-  private func applySources(_ upserts: [Tsugumi_RPC_SourceInfoT], removed: [String]) {
+  func applySources(_ upserts: [Tsugumi_RPC_SourceInfoT], removed: [String]) {
     var changed = false
     for path in removed {
       sources[path] = nil
