@@ -28,7 +28,7 @@ auto EnvironmentProcess::Runtime(const H::HostRuntimeRequestT& request)
 }
 auto EnvironmentProcess::Observe(std::stop_token stop,
                                  const std::function<void()>& check) -> void {
-  // Native process observation retains its existing cadence.
+  // Poll every 100 ms unless the adapter watches its processes itself.
   while (!stop.stop_requested()) {
     check();
     std::this_thread::sleep_for(100ms);
