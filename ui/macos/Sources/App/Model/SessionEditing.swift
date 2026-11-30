@@ -101,8 +101,6 @@ struct NoteColor {
 }
 
 extension ProjectSession {
-  var isEditable: Bool { connected && !runActive }
-
   // MARK: - Saving edits
 
   var hasUnsavedEdits: Bool {
@@ -437,20 +435,5 @@ extension ProjectSession {
       else { inlineDraft?.initialContent = e.content; inlineDraft?.initialReadme = after }
     }
     return nil
-  }
-
-  func deleteRunCategory(_ runId: String, _ category: Tsugumi_RPC_RunRecordCategory) async throws {
-    guard connected, let projectId else { throw RPCError.disconnected }
-    let request = Tsugumi_Host_RunCategoryDeleteRequestT()
-    request.projectId = projectId
-    request.runId = runId
-    request.category = category
-    request.opId = UUID().uuidString.lowercased()
-    let _: Tsugumi_RPC_RunCategoryDeleteResultT = try await CoreHostClient.shared.hostCall(.runcategorydeleterequest, request)
-  }
-
-  func deleteRunHistory(endedBefore: Date?) async throws -> Tsugumi_RPC_RunHistoryDeleteResultT {
-    guard let rpc else { throw RPCError.disconnected }
-    return try await rpc.deleteHistory(opId: UUID(), endedBefore: endedBefore)
   }
 }
