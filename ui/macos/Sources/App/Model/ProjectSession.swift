@@ -12,8 +12,6 @@ import TsugumiRPC
 @MainActor
 @Observable
 final class ProjectSession {
-  var projectTrust: Int?
-  var trustedFolder = ""
   /// Derived layout remains a read-only host query.
   var prepareLayout: (String, String, [String: String]) async throws -> String = {
     try await CoreHostClient.shared.completeLayout(project: $0, layout: $1, definitions: $2)
@@ -25,6 +23,8 @@ final class ProjectSession {
   let viewId: UUID
 
   // Connection
+  var projectTrust: Int?
+  var trustedFolder = ""
   var environment: EnvironmentState = .stopped
   var connected = false
   /// The project's terminal tabs and their shells (Workbench/ProjectTerminal.swift).
@@ -46,6 +46,14 @@ final class ProjectSession {
   @ObservationIgnored var attachmentID: UUID?
   @ObservationIgnored var observerToken: UUID?
   var projectId: String?
+  @ObservationIgnored var startTask: Task<Void, Never>?
+  /// A tsugumid to use instead of starting the environment (tests).
+  @ObservationIgnored var endpointOverride: Endpoint?
+  /// The last connection failed before the project could be read (tsugumid was not reached), not while reading it.
+  var connectionFailed = false
+  /// How many notifications the UI has taken in, and in how many batches (UI script `state`).
+  private(set) var notificationCount = 0
+  var notificationBatches = 0
 
   // Confirmed document (owned by core)
   var rev: UInt64 = 0
@@ -71,6 +79,8 @@ final class ProjectSession {
   var resolution: [CardKey: ResolvedCard] = [:]
   var diagnostics: [Diagnostic] = []
   var executionServices: [Tsugumi_RPC_ExecutionServiceT] = []
+  var derivedLayouts: [String: JSONValue] = [:]
+  @ObservationIgnored var layoutTasks: [String: Task<Void, Never>] = [:]
 
   // Draft: edits not saved yet. Every edit is saved at once (`edit`), so the
   // draft holds only what is on its way to the core, or what could not be
@@ -81,11 +91,13 @@ final class ProjectSession {
   var redoStack: [UndoEntry] = []
   var saveError: String?
   /// Last user-facing problem of an action (run refused, import failed, ...).
-  var cacheUsage: Tsugumi_RPC_ProjectCacheUsageResultT?
   var notice: WorkbenchNotice?
   /// The Draft being written on the canvas (geometry opens its Card up).
   var inlineDraft: InlineDraft?
   @ObservationIgnored var draftFinishTask: Task<CardKey?, Never>?
+  @ObservationIgnored var commandEdits: [Tsugumi_Host_ProjectEditT]?
+  var reloadApproval: ReloadApproval?
+  var reloadingExternal = false
 
   @ObservationIgnored let documentRevisions = DocumentRevisions()
   @ObservationIgnored var operationTask: Task<Tsugumi_RPC_SaveResultT, Error>?
@@ -137,8 +149,7 @@ final class ProjectSession {
     }
   }
   var cardStates: [CardKey: CardRunState] = [:]
-  let cardViews = CardViewPresentation()
-  @ObservationIgnored var viewEventsTask: Task<Void, Never>?
+  var cacheUsage: Tsugumi_RPC_ProjectCacheUsageResultT?
   var lastFinished: Date?
   var remoteHistoryRevision = 0
   private(set) var recordingRevision = 0
@@ -150,6 +161,12 @@ final class ProjectSession {
   /// smallest difference seen (an event is never received before it happened).
   var coreClockOffset: Int64?
   @ObservationIgnored var logListeners: [UUID: (Tsugumi_RPC_LogAvailableT?) -> Void] = [:]
+
+  // Card views
+  let cardViews = CardViewPresentation()
+  @ObservationIgnored var viewEventsTask: Task<Void, Never>?
+  /// The run whose view pictures stand in the views' places.
+  @ObservationIgnored var pictureRun: String?
 
   init(identity: ProjectIdentity, environments: EnvironmentManager) {
     self.identity = identity
@@ -166,19 +183,6 @@ final class ProjectSession {
       UserDefaults.standard.set(viewId.uuidString, forKey: keyName)
     }
   }
-
-  // MARK: - Connection
-
-  @ObservationIgnored var startTask: Task<Void, Never>?
-
-  /// A tsugumid to use instead of starting the environment (tests).
-  @ObservationIgnored var endpointOverride: Endpoint?
-  /// The last connection failed before the project could be read (tsugumid was not reached), not while reading it.
-  var connectionFailed = false
-
-  /// How many notifications the UI has taken in, and in how many batches (UI script `state`).
-  private(set) var notificationCount = 0
-  var notificationBatches = 0
 
   /// False when the state cannot be trusted any more (the caller stops).
   @discardableResult
@@ -260,13 +264,6 @@ final class ProjectSession {
     documentRevisions.drain { delta in applyOrderedDelta(delta) }
   }
 
-  /// The run whose view pictures stand in the views' places.
-  @ObservationIgnored var pictureRun: String?
-
-  @ObservationIgnored var commandEdits: [Tsugumi_Host_ProjectEditT]?
-
-  var reloadApproval: ReloadApproval?
-  var reloadingExternal = false
   // MARK: - View state
 
   func saveViewSoon(scope: [String], selection: Set<CardKey>) {
@@ -285,7 +282,4 @@ final class ProjectSession {
       } catch {}
     }
   }
-
-  var derivedLayouts: [String: JSONValue] = [:]
-  @ObservationIgnored var layoutTasks: [String: Task<Void, Never>] = [:]
 }
