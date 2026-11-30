@@ -30,7 +30,7 @@ auto Value(const OperationReply& reply) -> json::Members {
     throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
   return value;
 }
-auto Bytes(const std::string& value) -> std::string {
+auto DecodeFilePageBytes(const std::string& value) -> std::string {
   if (value.starts_with('"')) return json::String(value);
   std::string decoded;
   if (!crypto::base64_decode(json::Text(json::Object(value), "base64"),
@@ -1030,7 +1030,7 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
                                        {"if_hash", json::Quote(hash)},
                                        {"offset", std::to_string(offset)},
                                        {"limit_bytes", "1048576"}}));
-        const auto chunk = Bytes(json::Get(page, "bytes"));
+        const auto chunk = DecodeFilePageBytes(json::Get(page, "bytes"));
         bytes += chunk;
         if (json::Bool(json::Get(page, "eof"))) break;
         const auto next = json::Get(page, "next_offset");
