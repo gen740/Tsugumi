@@ -14,18 +14,27 @@
 #include <optional>
 
 #include "host/layout.hh"
+#include "host/layout_placement.hh"
 
 namespace tsugumi::layout {
 namespace {
+
+using placement::ceil_to;
+using placement::floor_to;
+using placement::FlowRect;
+using placement::hits;
+using placement::kBoxGap;
+using placement::Line;
+using placement::near_to;
+using placement::place_box;
+using placement::round_near;
+using placement::union_rect;
 
 // Space between Cards side by side, and more than this between layers.
 constexpr double kSideGap = 40;
 constexpr double kLayerGap = 30;
 // Room a wire passing a layer keeps from the Cards and wires beside it.
 constexpr double kLaneGap = 30;
-// Room around notes, and around wires they sit next to.
-constexpr double kBoxGap = 20;
-constexpr double kWireRoom = 12;
 // How much a straight wire counts: a long wire bending is the worst to read.
 constexpr int kWeightFeedback = 1;
 constexpr int kWeightNear = 4;
@@ -36,7 +45,6 @@ constexpr int kOrderSweeps = 24;
 constexpr int kSimplexLimit = 4000;
 // A row of unconnected graphs is at least this wide before it wraps.
 constexpr double kShelfMin = 1200;
-constexpr double kInfinity = std::numeric_limits<double>::infinity();
 
 // A Card, a bar of a Card in Card, or a point of a wire passing a layer.
 struct Node {
@@ -70,22 +78,6 @@ struct Piece {
   int weight = 0;
 };
 
-// In the frame of the flow: `across` it and `along` it.
-struct FlowRect {
-  double across = 0;
-  double along = 0;
-  double across_size = 0;
-  double along_size = 0;
-};
-
-// From (a, b) to (c, d): across, along.
-struct Line {
-  double a = 0;
-  double b = 0;
-  double c = 0;
-  double d = 0;
-};
-
 struct Arc {
   int from = 0;
   int to = 0;
@@ -93,122 +85,7 @@ struct Arc {
   int weight = 0;
 };
 
-auto round_near(double v) -> double { return std::floor(v + 0.5); }
-auto ceil_to(double v, double g) -> double {
-  return std::ceil(v / g - 1e-9) * g;
-}
-auto floor_to(double v, double g) -> double {
-  return std::floor(v / g + 1e-9) * g;
-}
-auto near_to(double v, double g) -> double { return round_near(v / g) * g; }
 auto tenth(double v) -> double { return round_near(v * 10) / 10 + 0; }
-
-auto union_rect(const FlowRect& r, const FlowRect& o) -> FlowRect {
-  const double lo = std::min(r.across, o.across);
-  const double top = std::min(r.along, o.along);
-  return {lo, top,
-          std::max(r.across + r.across_size, o.across + o.across_size) - lo,
-          std::max(r.along + r.along_size, o.along + o.along_size) - top};
-}
-
-auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool {
-  return r.across < o.across + o.across_size + gap &&
-         o.across < r.across + r.across_size + gap &&
-         r.along < o.along + o.along_size + gap &&
-         o.along < r.along + r.along_size + gap;
-}
-
-// Whether a segment comes within `room` of a rectangle.
-auto line_hits(const Line& l, const FlowRect& r, double room) -> bool {
-  const double lo = r.across - room;
-  const double hi = r.across + r.across_size + room;
-  const double top = r.along - room;
-  const double bottom = r.along + r.along_size + room;
-  // Clipped to the rectangle along its length (Liang-Barsky).
-  double t0 = 0;
-  double t1 = 1;
-  const double dx = l.c - l.a;
-  const double dy = l.d - l.b;
-  auto clip = [&](double p, double q) {
-    if (p == 0) return q >= 0;
-    const double t = q / p;
-    if (p < 0) {
-      if (t > t1) return false;
-      if (t > t0) t0 = t;
-    } else {
-      if (t < t0) return false;
-      if (t < t1) t1 = t;
-    }
-    return true;
-  };
-  return clip(-dx, l.a - lo) && clip(dx, hi - l.a) && clip(-dy, l.b - top) &&
-         clip(dy, bottom - l.b);
-}
-
-
-// The free place for a box nearest `near` that grows the drawing the least.
-auto place_box(double across_size, double along_size, const FlowRect& near,
-               const std::vector<FlowRect>& obstacles,
-               const std::vector<Line>& lines, double grid) -> FlowRect {
-  std::vector<double> across_at = {
-      ceil_to(near.across + near.across_size + kBoxGap, grid),
-      floor_to(near.across - across_size - kBoxGap, grid)};
-  std::vector<double> along_at = {
-      near_to(near.along, grid),
-      near_to(near.along + near.along_size - along_size, grid)};
-  for (const auto& o : obstacles) {
-    across_at.push_back(ceil_to(o.across + o.across_size + kBoxGap, grid));
-    across_at.push_back(floor_to(o.across - across_size - kBoxGap, grid));
-    along_at.push_back(near_to(o.along, grid));
-    along_at.push_back(near_to(o.along + o.along_size - along_size, grid));
-    along_at.push_back(ceil_to(o.along + o.along_size + kBoxGap, grid));
-    along_at.push_back(floor_to(o.along - along_size - kBoxGap, grid));
-  }
-  for (const auto& l : lines) {
-    across_at.push_back(ceil_to(std::max(l.a, l.c) + kWireRoom, grid));
-    across_at.push_back(
-        floor_to(std::min(l.a, l.c) - across_size - kWireRoom, grid));
-  }
-  const auto across = sorted_unique(std::move(across_at));
-  const auto along = sorted_unique(std::move(along_at));
-  std::optional<FlowRect> box;
-  for (const auto& o : obstacles) box = box ? union_rect(*box, o) : o;
-  std::optional<FlowRect> best;
-  double best_cost = kInfinity;
-  for (const double a : along) {
-    for (const double c : across) {
-      const FlowRect r{c, a, across_size, along_size};
-      if (std::any_of(
-              obstacles.begin(), obstacles.end(),
-              [&](const FlowRect& o) { return hits(r, o, kBoxGap - 1e-6); }))
-        continue;
-      if (std::any_of(lines.begin(), lines.end(), [&](const Line& l) {
-            return line_hits(l, r, kWireRoom);
-          }))
-        continue;
-      const double gap_across =
-          std::max({0.0, near.across - (c + across_size),
-                    c - (near.across + near.across_size)});
-      const double gap_along = std::max({0.0, near.along - (a + along_size),
-                                         a - (near.along + near.along_size)});
-      double growth = 0;
-      if (box) {
-        const auto u = union_rect(*box, r);
-        growth =
-            u.across_size - box->across_size + (u.along_size - box->along_size);
-      }
-      const double cost =
-          2 * (gap_across + gap_along) + growth - 0.01 * a + 0.001 * c;
-      if (cost < best_cost - 1e-9) {
-        best_cost = cost;
-        best = r;
-      }
-    }
-  }
-  // (Past everything there is always room.)
-  return best ? *best
-              : FlowRect{across.back(), along.front(), across_size, along_size};
-}
 
 // Network simplex: minimises the sum of weight * (x[to] - x[from]) with
 // x[to] - x[from] >= min, over whole numbers.
