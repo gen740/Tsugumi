@@ -40,6 +40,7 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
 ):
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
+    staged = Gate(tmp_path, "staged")
     gate = Gate(tmp_path, "opened")
     key_file = tmp_path / "uuid"
     graph = Project(project)
@@ -50,6 +51,7 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     add_worker(graph, "source", tmp_path / "source", [
         {"op": "file", "port": "doc", "path": "scratch.txt", "text": "scratch",
          "keep": False, "uuid_file": str(key_file)},
+        staged.action(),
         {"op": "output", "port": "ready", "type": "bool", "value": True},
     ], outputs=outputs)
     add_worker(graph, "sink", tmp_path / "sink", [
@@ -59,10 +61,20 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     ], inputs=[{"name": "ready"}])
     graph.connect("source", "ready", "sink", "ready").save(client)
     run_id = run(client, "source", propagate=True)
-    gate.wait()
+    staged.wait()
     artifact_id = key_file.read_text()
+    assert not client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
+    assert not client.call("ArtifactListRequest", runId=run_id).artifacts
+    assert not client.call("RunHistoryRequest", artifactsOnly=True).runs
+    with pytest.raises(RpcFailure) as pending:
+        client.call("ArtifactReadRequest", artifactId=artifact_id, member="scratch.txt")
+    assert pending.value.kind == "not_found"
+    staged.release()
+    gate.wait()
     [artifact] = client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
     assert text(artifact.artifactId) == artifact_id
+    [producing_run] = client.call("RunHistoryRequest", artifactsOnly=True).runs
+    assert text(producing_run.status.runId) == run_id
     [output] = artifact.outputs
     assert (text(output.port), text(output.valuePath)) == ("doc", "")
     assert artifact.invocationCount == 1

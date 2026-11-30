@@ -275,7 +275,6 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
                                  0,
                                  true,
                                  ".tsugumi/artifacts/1/card/@1/example",
-                                 11,
                                  123,
                                  "tree:digest"});
       original.complete_invocation(db, record);
@@ -297,7 +296,7 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
     EXPECT_EQ(saved->groups.at(0).values.at(0).bytes, value.bytes);
     const auto artifact = History::artifact(db, id);
     ASSERT_TRUE(artifact);
-    EXPECT_EQ(artifact->sealed_ms, 11);
+    EXPECT_EQ(artifact->size_bytes, 123u);
     EXPECT_EQ(artifact->tree_hash, "tree:digest");
   });
 }
@@ -339,7 +338,7 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
       History::put_artifact(
           db,
           {crypto::uuid4().substr(0, 16), *input.status.run_id, input.target, 1,
-           1, 0, true, ".tsugumi/artifacts/test", 11, 123, "tree:digest"});
+           1, 0, true, ".tsugumi/artifacts/test", 123, "tree:digest"});
     });
     const auto before = original.read(
         [&](sql::Db& db) { return History::run(db, *input.status.run_id); });

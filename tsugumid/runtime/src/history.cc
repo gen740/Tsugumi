@@ -717,7 +717,7 @@ CREATE TABLE IF NOT EXISTS artifacts(
   id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
   invocation INTEGER NOT NULL, sequence INTEGER NOT NULL, counter INTEGER NOT NULL,
   keep INTEGER NOT NULL, location TEXT NOT NULL,
-  sealed_ms INTEGER, size_bytes INTEGER, tree_hash TEXT,
+  size_bytes INTEGER NOT NULL, tree_hash TEXT NOT NULL,
   PRIMARY KEY (id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id, card, invocation, counter);
 CREATE TABLE IF NOT EXISTS view_pictures(
@@ -1148,8 +1148,8 @@ auto History::put_last_input(sql::Db& db, const CardPath& card,
 void History::put_artifact(sql::Db& db, const ArtifactData& a) {
   auto insert = db.prepare(
       "INSERT INTO artifacts(id, run_id, card, invocation, sequence, counter, "
-      "keep, location, sealed_ms, size_bytes, tree_hash) "
-      "VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+      "keep, location, size_bytes, tree_hash) "
+      "VALUES(?,?,?,?,?,?,?,?,?,?)");
   insert.bind_blob(1, a.id)
       .bind(2, a.run_id)
       .bind(3, key(a.card))
@@ -1158,9 +1158,8 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
       .bind(6, a.counter)
       .bind(7, a.keep)
       .bind(8, a.location)
-      .bind(9, a.sealed_ms)
-      .bind(10, a.size_bytes)
-      .bind(11, a.tree_hash)
+      .bind(9, a.size_bytes)
+      .bind(10, a.tree_hash)
       .run();
 }
 
@@ -1745,14 +1744,13 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
         ids.insert(id);
       for (const auto& id : ids) {
         const auto record = artifact(db, id);
-        const bool available = record && record->sealed_ms;
         m.artifacts.push_back(
-            {id, available ? record->size_bytes : std::nullopt,
+            {id, record ? std::optional(record->size_bytes) : std::nullopt,
              record ? std::to_string(record->sequence) + "." +
                           std::to_string(record->counter)
                     : "",
-             available ? Tsugumi::Data::ArtifactState::available
-                       : Tsugumi::Data::ArtifactState::unavailable});
+             record ? Tsugumi::Data::ArtifactState::available
+                    : Tsugumi::Data::ArtifactState::unavailable});
       }
     }
     if (fits && bytes && bytes->size() <= inline_budget) {
@@ -1916,7 +1914,7 @@ std::optional<History::LastInput> History::last_input(sql::Db& db,
 namespace {
 constexpr char kArtifactSelect[] =
     "SELECT id, run_id, card, invocation, sequence, counter, keep, location, "
-    "sealed_ms, size_bytes, tree_hash FROM artifacts ";
+    "size_bytes, tree_hash FROM artifacts ";
 
 ArtifactData artifact_row(const sql::Stmt& st) {
   ArtifactData a;
@@ -1928,9 +1926,8 @@ ArtifactData artifact_row(const sql::Stmt& st) {
   a.counter = st.u64(5);
   a.keep = st.i64(6) != 0;
   a.location = st.text(7);
-  if (!st.is_null(8)) a.sealed_ms = st.i64(8);
-  if (!st.is_null(9)) a.size_bytes = st.u64(9);
-  if (!st.is_null(10)) a.tree_hash = st.text(10);
+  a.size_bytes = st.u64(8);
+  a.tree_hash = st.text(9);
   return a;
 }
 }  // namespace
@@ -1959,7 +1956,7 @@ std::vector<ArtifactData> History::artifacts(
     uint64_t limit) {
   auto st =
       db.prepare(std::string(kArtifactSelect) +
-                 "WHERE run_id=?1 AND sealed_ms IS NOT NULL "
+                 "WHERE run_id=?1 "
                  "AND (?2 IS NULL OR card=?2) AND (?3 IS NULL "
                  "OR invocation=?3) AND "
                  "(card || '\x1f' || printf('%020d', invocation) || '\x1f' || "
@@ -1989,7 +1986,7 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
   std::string q = std::string("SELECT ") + kRunCols +
                   ", seq FROM runs WHERE seq<=?1 AND seq<?2 AND (?3=0 OR "
                   "EXISTS(SELECT 1 FROM artifacts a WHERE a.run_id=runs.run_id "
-                  "AND a.sealed_ms IS NOT NULL AND (?4 IS NULL OR a.card=?4))) AND "
+                  "AND (?4 IS NULL OR a.card=?4))) AND "
                   "(?4 IS NULL OR target=?4 OR EXISTS(SELECT 1 FROM run_cards "
                   "rc WHERE rc.run_id=runs.run_id AND rc.card=?4)) "
                   "ORDER BY seq DESC LIMIT ?5";

@@ -41,7 +41,11 @@ Sealing publishes the completed frame and retires that generation atomically.
 
 Created artifacts live under
 `.tsugumi/artifacts/<run>/<card path>/@<invocation index>/<counter>/`. The database
-maps UUIDs to their location, KEEP flag, size and sealed tree hash. Run History
+publishes an artifact by inserting its row with the UUID, location, KEEP flag,
+size and tree hash. Until then the invocation tracks the UUID and KEEP flag
+while its files are staged. If the core stops after placing the files but
+before committing the row, startup removes the unrecorded directory during
+interrupted-run recovery. Run History
 can show IDs found by schema reflection in recorded values. IDs hidden in
 opaque data, including Collect members and Any values, can still be opened by UUID.
 

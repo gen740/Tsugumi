@@ -165,9 +165,8 @@ struct ArtifactData {
   uint64_t counter = 0;
   bool keep = true;
   std::string location;
-  std::optional<int64_t> sealed_ms;
-  std::optional<uint64_t> size_bytes;
-  std::optional<std::string> tree_hash;
+  uint64_t size_bytes = 0;
+  std::string tree_hash;
 };
 
 }  // namespace tsugumi

@@ -861,7 +861,7 @@ auto remove_artifact_tree(const stdfs::path& tree, bool measure = true)
 auto Service::resolve_artifact(const ArtifactKey& id) -> stdfs::path {
   return history_->read([&](sql::Db& db) -> stdfs::path {
     const auto record = History::artifact(db, id);
-    if (!record || !record->sealed_ms) return {};
+    if (!record) return {};
     const auto path = artifact_location(store_->state_dir(), *record);
     return stdfs::is_directory(stdfs::symlink_status(path)) ? path
                                                             : stdfs::path{};
@@ -1008,7 +1008,6 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
   if (created.empty()) return;
   const auto destination = artifact_destination(invocation);
   std::vector<ArtifactData> records;
-  const auto sealed = now_ms();
   for (size_t counter = 0; counter < created.size(); ++counter) {
     const auto& artifact = created[counter];
     const auto target = destination / std::to_string(counter);
@@ -1017,7 +1016,7 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
          invocation.artifact_sequence, counter, artifact.keep,
          target.lexically_relative(store_->state_dir().parent_path())
              .generic_string(),
-         sealed, fs::directory_size(target), "tree:" + fs::sha256_tree(target)});
+         fs::directory_size(target), "tree:" + fs::sha256_tree(target)});
   }
   std::vector<stdfs::path> expired;
   history_->write_sync([&](sql::Db& db) {
@@ -1095,8 +1094,7 @@ void Service::artifact_list(RequestIn& req) {
       for (const auto* text : *ids) {
         auto key = artifact_key(text->string_view());
         if (!seen.insert(key).second) continue;
-        if (auto artifact = History::artifact(db, key);
-            artifact && artifact->sealed_ms)
+        if (auto artifact = History::artifact(db, key))
           found.push_back(std::move(*artifact));
       }
       return found;
@@ -1146,7 +1144,7 @@ void Service::artifact_list(RequestIn& req) {
     out.push_back(R::CreateArtifactInfo(
         b, b.CreateString(artifact_id_text(a.id)), b.CreateString(a.run_id),
         wire::path(b, a.card), a.invocation, a.size_bytes,
-        a.tree_hash ? b.CreateString(*a.tree_hash) : 0, b.CreateVector(members),
+        b.CreateString(a.tree_hash), b.CreateVector(members),
         b.CreateString(artifact_label(a)), a.keep, b.CreateVector(outputs),
         calls, b.CreateString(a.location), broken));
   }
@@ -1170,8 +1168,7 @@ void Service::artifact_read(RequestIn& req) {
   const auto* r = project_request(req)->value_as_ArtifactReadRequest();
   const auto id = artifact_key(r->artifact_id()->string_view());
   auto a = history_->read([&](sql::Db& db) { return History::artifact(db, id); });
-  if (!a || !a->sealed_ms)
-    throw Failed(FailureKind::not_found, "unknown artifact");
+  if (!a) throw Failed(FailureKind::not_found, "unknown artifact");
   if (!r->member() || !fs::valid_relative_path(r->member()->string_view()))
     throw Failed(FailureKind::invalid_path, "invalid artifact member");
   const auto root = artifact_location(store_->state_dir(), *a);
