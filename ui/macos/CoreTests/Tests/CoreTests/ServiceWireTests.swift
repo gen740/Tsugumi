@@ -132,18 +132,14 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(root.resource, "folder:project:data")
   }
 
-  func testRuntimeResetConfirmationAndReportSurviveTheAdapter() throws {
+  func testRuntimeResetConfirmationSurvivesTheAdapter() throws {
     let runtime = Tsugumi_Host_HostRuntimeT()
     runtime.vmState = "stopped"
     runtime.resetConfirmationJa = "履歴を保持"
     runtime.resetConfirmationEn = "Keep history"
-    runtime.resetKeptFiles = ["history.img"]
-    runtime.resetDiscardedFiles = ["store.img", ".lock"]
     let reply = try XCTUnwrap(ServiceWire.decodeReply(hostReply(runtime, type: .hostruntime), host: true) as? Tsugumi_Host_HostRuntimeT)
     XCTAssertEqual(reply.resetConfirmationJa, "履歴を保持")
     XCTAssertEqual(reply.resetConfirmationEn, "Keep history")
-    XCTAssertEqual(reply.resetKeptFiles, ["history.img"])
-    XCTAssertEqual(reply.resetDiscardedFiles, ["store.img", ".lock"])
   }
   func testHostOwnsPurposeAndKeyPolicyWire() throws {
     let input = Tsugumi_Host_ProviderInputT(); input.apiKey = "stored-key"

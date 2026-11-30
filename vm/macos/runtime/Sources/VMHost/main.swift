@@ -256,8 +256,6 @@ struct Driver {
                                   keepFiles: request.keepFiles.compactMap { $0 },
                                   discardOtherFiles: request.discardOtherFiles)
     let result = runtime()
-    result.resetKeptFiles = report.kept.map(Optional.some)
-    result.resetDiscardedFiles = report.discarded.map(Optional.some)
     result.vmRemoved = !report.discarded.isEmpty
     return result
   }

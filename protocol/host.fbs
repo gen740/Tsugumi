@@ -228,8 +228,6 @@ table HostRuntime { vm_state:string (required); store_path:string; store_exists:
   environments:uint; vm_removed:bool;
   // Host-authored confirmation of the same policy sent to the VM helper.
   reset_confirmation_ja:string; reset_confirmation_en:string;
-  // Actual VM-directory entries kept and discarded by the helper.
-  reset_kept_files:[string]; reset_discarded_files:[string];
   // The shared VM's size: what its next start uses (Settings, else the
   // defaults), the defaults and the largest values for this Mac. Set by hostd.
   vm_resources:VMResources; vm_default_resources:VMResources; vm_limits:VMResources;

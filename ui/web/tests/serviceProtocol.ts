@@ -253,15 +253,13 @@ const agentRequests = agentSchema.enums.find(e => e.name === 'Tsugumi.Agent.Requ
 assert.deepEqual(new Set(agentRequests), new Set(serviceVectors.agentRequests))
 console.log('Separate Host/Agent contracts: shared goldens and routes passed')
 
-// Reset confirmations and the helper's actual file report survive the host adapter.
+// Reset confirmations survive the host adapter.
 {
   const { HostRuntimeT } = await import('../shared/gen/tsugumi/host/host-runtime')
   const runtime = new HostRuntimeT()
   runtime.vmState = 'stopped'
   runtime.resetConfirmationJa = '履歴を保持'
   runtime.resetConfirmationEn = 'Keep history'
-  runtime.resetKeptFiles = ['history.img']
-  runtime.resetDiscardedFiles = ['store.img', '.lock']
   const b = new fb.Builder()
   const offset = runtime.pack(b)
   const reply = HostReply.createReply(b, HostReplyPayload.HostRuntime, offset)
@@ -270,8 +268,6 @@ console.log('Separate Host/Agent contracts: shared goldens and routes passed')
   assert.equal(decoded.vmState, 'stopped')
   assert.equal(decoded.resetConfirmationJa, '履歴を保持')
   assert.equal(decoded.resetConfirmationEn, 'Keep history')
-  assert.deepEqual(decoded.resetKeptFiles, ['history.img'])
-  assert.deepEqual(decoded.resetDiscardedFiles, ['store.img', '.lock'])
 }
 
 const { ExecutionServiceT } = await import('../shared/gen/tsugumi/host/execution-service')
