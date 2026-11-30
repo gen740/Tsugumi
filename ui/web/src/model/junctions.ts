@@ -1,3 +1,4 @@
+import { snapToGrid } from './canvasKit'
 import type { CardKey } from './documentValues'
 
 /** An output needs this many connected inputs for its wires to branch at a junction (hostd's layout::junction_inputs):
@@ -28,7 +29,7 @@ export function junctionPlace(source: { x: number; y: number }, inputs: { x: num
   }
   let at = nearest > along ? laneLow + (laneHigh - laneLow) / 2 : along + 2 * grid
   if (snap) {
-    const snapped = Math.floor(at / grid + 0.5) * grid
+    const snapped = snapToGrid(at, grid)
     if (snapped > laneLow && (nearest <= along || snapped < laneHigh)) at = snapped
   }
   const middle = Math.floor(sides.length / 2)

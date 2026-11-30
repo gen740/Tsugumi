@@ -755,7 +755,7 @@ extension ProjectSession {
     }
     var at = nearest > along ? laneLow + (laneHigh - laneLow) / 2 : along + 2 * grid
     if snap {
-      let snapped = (at / grid + 0.5).rounded(.down) * grid
+      let snapped = snapToGrid(at, grid)
       if snapped > laneLow && (nearest <= along || snapped < laneHigh) { at = snapped }
     }
     let middle = sides.count / 2
