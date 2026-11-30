@@ -4,6 +4,8 @@ Codex can open a Tsugumi project, make and edit Cards, run them and read the res
 
 The same server is what the Claude Code plugin starts ([Using it from Claude Code](claude-code.md)); everything on this page about the host and the app holds for both.
 
+To connect to a Linux host from either Codex on that host or your Mac, see [Using Tsugumi over HTTP](mcp-http.md).
+
 ## Setup
 
 Register the command of the app you use with Codex:

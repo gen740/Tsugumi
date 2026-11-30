@@ -266,6 +266,14 @@ A setting that lets the Agent search the web at its own discretion ("Web search"
   - `tsugumi_open` is hostd's `ShowRequest`: it opens the project. hostd shows it on a page or opens the browser itself; the external principal gets the Web UI's origin, never the page key (only the user's principal gets the keyed URL).
   - What this boundary protects is **operations through Tsugumi's tools**. Claude Code also has a shell and file operations, so with the same permissions as the user it can rewrite the project's files (`_card.json` and the like) directly and read what the user can read (such as `host.ready`, which holds the user's token, in hostd's state folder). Stopping that is up to Claude Code's own permission settings, not Tsugumi.
 
+### MCP over HTTP
+
+Access to MCP requires person-approved OAuth on every network, including a tailnet. The listener binds to IPv4 loopback behind an HTTPS reverse proxy. Its explicit public base URL fixes the issuer, resource and metadata URLs, including their path prefix. It checks Host and any Origin against configured authorities and ignores forwarded headers when building URLs. An unauthenticated MCP request receives HTTP 401 with the protected resource metadata URL. Discovery, client registration, authorization, browser polling and token exchange are the only public OAuth routes. The person's Web UI, page key and Host socket stay separate. [HTTP setup](../mcp-http.md)
+
+The CLI translates these OAuth endpoints into fixed local Host requests. Only the authenticated person's settings UI can answer or revoke a grant. Registration grants no access. A five-minute pending request has a short display code and a separate random, HttpOnly browser cookie. The person matches the code on both screens. Approval permits a one-use authorization code bound to the registered client, exact callback, MCP resource and S256 challenge. hostd checks each bearer against its owner-only database. Access tokens expire in one hour, refresh tokens after 30 days without rotation. Refresh rotates both tokens. Reuse of a spent refresh token invalidates its grant. The store holds hashes of credentials. Revoking a client removes all its grants, including pending requests.
+
+Each HTTP session belongs to one approved grant. Every request, including termination, requires a valid access token. The authenticated transport dispatches through the same external Agent connection and tool catalog as stdio. Tool calls cannot reach the CLI's Host settings connection or answer a project decision. Revocation prevents subsequent calls; work already accepted by the host follows its normal lifecycle.
+
 ## 8. Where data is kept, and how to delete it
 
 | Data | Where | Deleting and managing |
