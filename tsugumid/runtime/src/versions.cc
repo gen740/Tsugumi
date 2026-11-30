@@ -38,6 +38,7 @@ using version_git::check;
 using version_git::Commit;
 using version_git::commit_tree;
 using version_git::compare_comments;
+using version_git::create_tag;
 using version_git::Diff;
 using version_git::file_at;
 using version_git::GitOut;
@@ -56,8 +57,6 @@ using version_git::Ref;
 using version_git::RefIter;
 using version_git::Repo;
 using version_git::resolve_commit;
-using version_git::Sig;
-using version_git::signature;
 using version_git::stage_project;
 using version_git::Tree;
 using version_git::VersionFiles;
@@ -236,16 +235,8 @@ std::string Versions::init() {
       write_note(r.get(), kNotesRef, oid, encode_runs(runs), when);
     }
     if (!c->tag.empty()) {
-      Object target;
-      check(git_object_lookup(GitOut(target), r.get(), &oid, GIT_OBJECT_COMMIT),
-            "tag target");
-      Sig sig;
-      signature(sig, r.get(), when);
       const auto& msg = c->tag_message.empty() ? c->tag : c->tag_message;
-      git_oid t;
-      check(git_tag_create(&t, r.get(), c->tag.c_str(), target.get(), sig.get(),
-                           msg.c_str(), 0),
-            "tag");
+      check(create_tag(r.get(), oid, c->tag, msg, when), "tag");
     }
   }
   for (const auto& branch : hf->branches) {
@@ -345,14 +336,8 @@ std::string Versions::mark(const std::string& name,
   check(open(r, root_) ? 0 : -1, "open");
   git_oid oid;
   git_oid_fromstr(&oid, id.c_str());
-  Object target;
-  check(git_object_lookup(GitOut(target), r.get(), &oid, GIT_OBJECT_COMMIT),
-        "tag target");
-  Sig sig;
-  signature(sig, r.get());
-  git_oid t;
-  int rc = git_tag_create(&t, r.get(), name.c_str(), target.get(), sig.get(),
-                          (message.empty() ? name : message).c_str(), 0);
+  const int rc =
+      create_tag(r.get(), oid, name, message.empty() ? name : message);
   if (rc == GIT_EEXISTS)
     throw Failed(FailureKind::operation_conflict,
                  "a version named " + name + " exists already");

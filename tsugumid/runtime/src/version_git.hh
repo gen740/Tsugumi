@@ -63,9 +63,6 @@ auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
     -> bool;
 // Opens the repository at `root` itself, never a parent's.
 bool open(Repo& r, const std::filesystem::path& root);
-// The user's git identity when there is one (git config), else Tsugumi's.
-void signature(Sig& s, git_repository* r,
-               std::optional<int64_t> when = std::nullopt);
 std::optional<git_oid> head_oid(git_repository* r);
 
 std::string commit_tree(git_repository* r, const git_oid& tree_id,
@@ -74,6 +71,11 @@ std::string commit_tree(git_repository* r, const git_oid& tree_id,
                         std::optional<int64_t> when = std::nullopt);
 // A branch name for a detached HEAD about to get a commit.
 std::string new_branch_name(git_repository* r, const std::string& from);
+// An annotated tag `name` on `commit`; libgit2's result (GIT_EEXISTS when the
+// name is taken).
+auto create_tag(git_repository* r, const git_oid& commit,
+                const std::string& name, const std::string& message,
+                std::optional<int64_t> when = std::nullopt) -> int;
 
 // A file of a commit's tree as text.
 std::optional<std::string> file_at(git_repository* r, git_tree* tree,

@@ -38,6 +38,18 @@ auto comment_files(git_repository* repo, git_tree* tree) -> comments::Files {
   return files;
 }
 
+// The user's git identity when there is one (git config), else Tsugumi's.
+void signature(Sig& s, git_repository* r, std::optional<int64_t> when) {
+  if (!when && git_signature_default(GitOut(s), r) == 0) return;
+  if (when)
+    check(
+        git_signature_new(GitOut(s), "Tsugumi", "tsugumi@localhost", *when, 0),
+        "signature");
+  else
+    check(git_signature_now(GitOut(s), "Tsugumi", "tsugumi@localhost"),
+          "signature");
+}
+
 }  // namespace
 
 void check(int rc, const std::string& what) {
@@ -80,17 +92,6 @@ bool open(Repo& r, const stdfs::path& root) {
                                  GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0;
 }
 
-void signature(Sig& s, git_repository* r, std::optional<int64_t> when) {
-  if (!when && git_signature_default(GitOut(s), r) == 0) return;
-  if (when)
-    check(
-        git_signature_new(GitOut(s), "Tsugumi", "tsugumi@localhost", *when, 0),
-        "signature");
-  else
-    check(git_signature_now(GitOut(s), "Tsugumi", "tsugumi@localhost"),
-          "signature");
-}
-
 std::optional<git_oid> head_oid(git_repository* r) {
   git_oid id;
   if (git_reference_name_to_id(&id, r, "HEAD") != 0)
@@ -127,6 +128,19 @@ std::string new_branch_name(git_repository* r, const std::string& from) {
     if (git_branch_lookup(GitOut(ref), r, name.c_str(), GIT_BRANCH_LOCAL) != 0)
       return name;
   }
+}
+
+auto create_tag(git_repository* r, const git_oid& commit,
+                const std::string& name, const std::string& message,
+                std::optional<int64_t> when) -> int {
+  Object target;
+  check(git_object_lookup(GitOut(target), r, &commit, GIT_OBJECT_COMMIT),
+        "tag target");
+  Sig sig;
+  signature(sig, r, when);
+  git_oid tag;
+  return git_tag_create(&tag, r, name.c_str(), target.get(), sig.get(),
+                        message.c_str(), 0);
 }
 
 std::optional<std::string> file_at(git_repository* r, git_tree* tree,
