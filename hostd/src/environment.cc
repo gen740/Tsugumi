@@ -159,12 +159,7 @@ struct Environments::Impl {
     PrivateDirectory(options.socket_directory);
     observer = std::jthread([this](std::stop_token stop) {
       options.process->Observe(stop, [&] {
-        std::vector<std::shared_ptr<Entry>> snapshot;
-        {
-          std::lock_guard lock(mutex);
-          for (const auto& [_, entry] : entries) snapshot.push_back(entry);
-        }
-        for (const auto& entry : snapshot) {
+        for (const auto& entry : Snapshot()) {
           std::unique_lock lock(entry->mutex, std::try_to_lock);
           if (options.process->Guest() && !lock.owns_lock()) lock.lock();
           if (lock.owns_lock() &&
@@ -207,12 +202,7 @@ struct Environments::Impl {
     options.process->Shutdown();
     if (observer.joinable()) observer.join();
     if (!options.process->Guest()) {
-      std::vector<std::shared_ptr<Entry>> snapshot;
-      {
-        std::lock_guard lock(mutex);
-        for (const auto& [_, entry] : entries) snapshot.push_back(entry);
-      }
-      for (const auto& entry : snapshot) {
+      for (const auto& entry : Snapshot()) {
         std::lock_guard entry_lock(entry->mutex);
         try {
           Stop(*entry, true);
@@ -832,12 +822,7 @@ Environments::Environments(EnvironmentOptions options,
 Environments::~Environments() = default;
 auto Environments::Shutdown() -> void { impl_->Shutdown(); }
 auto Environments::Busy() -> bool {
-  std::vector<std::shared_ptr<Impl::Entry>> snapshot;
-  {
-    std::lock_guard lock(impl_->mutex);
-    for (const auto& [_, entry] : impl_->entries) snapshot.push_back(entry);
-  }
-  for (const auto& entry : snapshot) {
+  for (const auto& entry : impl_->Snapshot()) {
     std::unique_lock lock(entry->mutex, std::try_to_lock);
     if (!lock || entry->starting) return true;
     if (entry->pid && !impl_->CheckDeath(*entry) &&
@@ -1118,13 +1103,8 @@ auto Environments::ChangeHostPaths(const std::string& project,
   return reply;
 }
 auto Environments::List() -> H::EnvironmentListT {
-  std::vector<std::shared_ptr<Impl::Entry>> entries;
-  {
-    std::lock_guard lock(impl_->mutex);
-    for (const auto& [_, entry] : impl_->entries) entries.push_back(entry);
-  }
   H::EnvironmentListT result;
-  for (const auto& entry : entries) {
+  for (const auto& entry : impl_->Snapshot()) {
     std::lock_guard lock(entry->mutex);
     if (entry->state.phase == H::EnvironmentPhase::Stopped) continue;
     auto item = std::make_unique<H::EnvironmentEntryT>();
