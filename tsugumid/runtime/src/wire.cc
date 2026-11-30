@@ -195,11 +195,9 @@ Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,
 
 Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s) {
   auto st = run_status(b, s.status);
-  auto h = b.CreateString(s.source_hash);
   auto t = path(b, s.target);
   R::RunSummaryBuilder rb(b);
   rb.add_status(st);
-  rb.add_source_hash(h);
   rb.add_target(t);
   rb.add_propagate(s.propagate);
   return rb.Finish();

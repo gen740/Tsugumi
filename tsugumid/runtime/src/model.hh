@@ -37,7 +37,6 @@ struct RunStatusData {
 
 struct RunSummaryData {
   RunStatusData status;
-  std::string source_hash;
   CardPath target;
   bool propagate = true;
 };
@@ -127,6 +126,7 @@ struct CheckpointData {
   int64_t reached_at = 0;  // Unix milliseconds
   std::string title;
   std::string body;
+  // Read from the run's definition: history keeps only the reached text.
   std::string sound;
 };
 
@@ -171,7 +171,6 @@ struct ArtifactData {
   uint64_t counter = 0;
   bool keep = true;
   std::string location;
-  uint64_t size_bytes = 0;
   std::string tree_hash;
 };
 

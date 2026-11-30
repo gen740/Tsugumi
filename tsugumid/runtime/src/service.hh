@@ -197,12 +197,21 @@ class Service : public RequestSink {
   static auto execution_diagnostic(const Node& node,
                                    const std::vector<RemoteTarget>& targets)
       -> std::optional<Diag>;
-  // A run finished: its record goes to the project's copy soon.
   // A run ended: its result goes to the note of the version it started from.
   auto versions() -> Versions& { return *versions_; }
   // The resolved document of a run's commit (cached); null without one.
   auto run_definition(const std::optional<std::string>& commit)
       -> std::shared_ptr<const Resolution>;
+  // The accepted run's commit and document: what its records are written
+  // against, without reading the commit back.
+  void hold_run_definition(const std::string& commit, const Document& doc);
+  // Whether the run's definition is the current one: the execution
+  // fingerprint rebuilt from its commit, or for a run without a commit, the
+  // execution revision it recorded.
+  auto definition_is_current(const RunSummaryData& run) -> bool;
+  // A reached checkpoint's sound, from the run's definition (the current one
+  // for a run without a commit): the record keeps only the reached text.
+  void with_sound(const RunSummaryData& run, std::span<CheckpointData> reached);
   // Fills in what an invocation's definition gives: secret names handed and,
   // with `params`, its parameters.
   void with_definition(const Resolution* definition, InvocationSummaryData& s,
@@ -322,8 +331,15 @@ class Service : public RequestSink {
   ServiceOptions opts_;
   std::unique_ptr<Store> store_;
   std::unique_ptr<History> history_;
+  struct RunDefinition {
+    std::shared_ptr<const Resolution> resolution;
+    std::string fingerprint;  // execution fingerprint
+  };
+  auto load_run_definition(const std::string& commit)
+      -> std::shared_ptr<const RunDefinition>;
   std::mutex run_definitions_mu_;
-  std::map<std::string, std::shared_ptr<const Resolution>> run_definitions_;
+  std::map<std::string, std::shared_ptr<const RunDefinition>> run_definitions_;
+  std::pair<std::string, std::shared_ptr<const RunDefinition>> held_definition_;
   std::unique_ptr<Versions> versions_;
   std::unique_ptr<NixRunner> nix_;
   std::unique_ptr<PackedBuilds> packed_builds_;
@@ -466,9 +482,6 @@ class Service : public RequestSink {
   void reply_view_ack(const RequestIn& req);
 
   std::mutex view_mu_;
-
-  // The project's copy of finished runs (.tsugumi/runs.sqlite), written
-  // shortly after runs end when the project keeps its run history.
 };
 
 // Canonical request digests (all arguments except request_id, defaults

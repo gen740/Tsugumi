@@ -23,11 +23,11 @@ generation is `.log.partial-<uuid>`),
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics live under
 `diagnostics/<sha256>.txt`; the recorded failure keeps the digest.
-The `checkpoints` table holds each checkpoint a run reached, with its expanded text and its sound, a preset's number or a `sounds/` file's path ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. Last saved inputs have independent generations
+The `checkpoints` table holds each checkpoint a run reached, with its expanded text ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. The sound is the definition's: replies read it from the run's commit (from the current definition for a run without one), since it presents the notice and is not part of the trial. Last saved inputs have independent generations
 under `last-inputs/<uuid>`, with reflection schemas under `schemas/<sha256>.bfbs`.
 Large operation replies live under `receipts/<uuid>` until their normal replay
 expiry. Identifiers and digests the core computes are kept as bytes: the
-run's source hash and commit, artifact tree hashes, receipt and deletion
+run's commit, artifact tree hashes, receipt and deletion
 request digests, remote job IDs and fingerprints. Text stays where another
 party chose the value (a remote worker's instance, a client's operation ID)
 and where it names something the history may outlive: saved inputs keep the
@@ -47,16 +47,19 @@ Cards by their path; the core converts at the edge.
   the run is accepted for its target Cards and their enclosing Cards. A Card
   first named by a later record (an input source, for example) is appended
   then. `definition` is a `RunCard` FlatBuffer
-  ([runtime_state.fbs](../../protocol/runtime_state.fbs)) with only the
-  declared input and output port names, which per-invocation values name by
-  index (a port first seen in a record is appended), and what the run learned
-  at run time: the remote execution service and the run list labels from the
-  Card's evaluation. Records come after reproducibility
-  ([principle 5](../Philosophy.md#principles)): a run with a commit is
-  reproduced from it, so its parameters, secret names and `_card.json` path
-  (`RunDefinitionPaths`) are read from the commit when history is read. For a
+  ([runtime_state.fbs](../../protocol/runtime_state.fbs)) with what the run
+  learned at run time: the remote execution service, the run list labels
+  from the Card's evaluation, and the ports its records name that the Card
+  does not declare. Per-invocation values name a port by its index in the
+  declared order, followed by those recorded ports. Records come after
+  reproducibility ([principle 5](../Philosophy.md#principles)): a run with a
+  commit is reproduced from it, so its declared port names, parameters,
+  secret names and `_card.json` path (`RunDefinitionPaths`) are read from the
+  commit when history is read. The accepted run's own records are written
+  against the document it was accepted with, which is that commit. For a
   run without a commit (an unversioned project) nothing else reproduces them,
-  so they are what matters to that trial and are recorded here. A Card counts as recorded in a run once it has an
+  so they are what matters to that trial and are recorded here, with all its
+  port names. A Card counts as recorded in a run once it has an
   invocation or a batch row.
 - `invocations(run, card, invocation, activation, state, started_at,
   ended_at, failure, waiting, record, build_cached, detail)`, a
@@ -127,8 +130,9 @@ Sealing publishes the completed frame and retires that generation atomically.
 
 Created artifacts live under
 `.tsugumi/artifacts/<run>/<card path>/@<invocation index>/<counter>/`. The database
-publishes an artifact by inserting its row with the UUID, location, KEEP flag,
-size and tree hash. Until then the invocation tracks the UUID and KEEP flag
+publishes an artifact by inserting its row with the UUID, location, KEEP flag
+and tree hash. Its size is the sum of its members, taken from the sealed
+tree when a listing or a value's reply asks for it. Until then the invocation tracks the UUID and KEEP flag
 while its files are staged. If the core stops after placing the files but
 before committing the row, startup removes the unrecorded directory during
 interrupted-run recovery. Run History

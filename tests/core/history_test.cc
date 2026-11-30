@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <zstd.h>
 
+#include "tsugumi/document/graph.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -397,7 +398,6 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
                                  0,
                                  true,
                                  ".tsugumi/artifacts/1/card/@1/0",
-                                 123,
                                  "tree:" + std::string(64, 'd')});
       original.complete_invocation(db, record);
       History::put_last_input(db, {"card"}, "1", 1, {{"value", false, {value}}});
@@ -418,7 +418,6 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
     EXPECT_EQ(saved->groups.at(0).values.at(0).bytes, value.bytes);
     const auto artifact = History::artifact(db, id);
     ASSERT_TRUE(artifact);
-    EXPECT_EQ(artifact->size_bytes, 123u);
     EXPECT_EQ(artifact->tree_hash, "tree:" + std::string(64, 'd'));
   });
 }
@@ -452,7 +451,6 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
       input.status.failure->current_rev = 19;
       input.status.failure->retry_after_ms = 50;
     }
-    input.source_hash = std::string(64, 'a');
     input.target = {"scope", "card"};
     input.propagate = false;
     original.write_sync([&](sql::Db& db) {
@@ -462,7 +460,7 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
           {crypto::uuid4().substr(0, 16), *input.status.run_id, input.target, 1,
            1, 0, true,
            History::artifact_location(*input.status.run_id, input.target, 1, 0),
-           123, "tree:" + std::string(64, 'd')});
+           "tree:" + std::string(64, 'd')});
     });
     const auto before = original.read(
         [&](sql::Db& db) { return History::run(db, *input.status.run_id); });
@@ -498,7 +496,6 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
       EXPECT_EQ(after->status.failure->retry_after_ms,
                 before->status.failure->retry_after_ms);
     }
-    EXPECT_EQ(after->source_hash, before->source_hash);
     EXPECT_EQ(after->target, before->target);
     EXPECT_EQ(after->propagate, before->propagate);
     // Both readers use kRunSummaryColumns; the cursor sequence follows the two
@@ -639,19 +636,43 @@ struct TestCard {
   std::vector<std::string> outputs;
 };
 
+// Each run's commit and the definition it resolves to, as the core reads
+// it from Git.
+auto commit_of(const std::string& run_id) -> std::string {
+  return std::string(40 - run_id.size(), 'c') + run_id;
+}
+
+std::map<std::string, std::shared_ptr<const Resolution>> definitions;
+
+auto with_definitions(History& history) -> History& {
+  history.set_definitions([](const std::string& commit) {
+    const auto found = definitions.find(commit);
+    return found == definitions.end() ? nullptr : found->second;
+  });
+  return history;
+}
+
 auto accept_run(sql::Db& db, const std::string& run_id,
                 const std::vector<TestCard>& cards) -> void {
   RunSummaryData run;
   run.status.run_id = run_id;
   run.status.state = RunState::running;
+  run.status.commit = commit_of(run_id);
   History::insert_run(db, run);
+  auto definition = std::make_shared<Resolution>();
   std::vector<RunCardData> list;
   for (const auto& card : cards) {
     auto& entry = list.emplace_back();
     entry.card = card.card;
     entry.inputs = card.inputs;
     entry.outputs = card.outputs;
+    auto& node = definition->nodes.emplace_back();
+    node.path = card.card;
+    for (const auto& name : card.inputs) node.inputs.emplace_back().name = name;
+    for (const auto& name : card.outputs) node.outputs.emplace_back().name = name;
+    definition->index[path_key(card.card)] = definition->nodes.size() - 1;
   }
+  definitions[*run.status.commit] = std::move(definition);
   History::put_run_cards(db, run_id, list, true);
 }
 
@@ -698,6 +719,7 @@ auto expect_batch(const RunBatchData& actual, const RunBatchData& expected) {
 TEST(RunHistory, OnlyExecutionListsAndUnusualActivationsKeepABatchRow) {
   HistoryFolder folder;
   History history(folder.path / "runs.sqlite");
+  with_definitions(history);
   const CardPath step{"step"};
   RunBatchData batch;
   batch.run_id = "1";
@@ -797,6 +819,7 @@ TEST(RunHistory, OnlyExecutionListsAndUnusualActivationsKeepABatchRow) {
 TEST(RunHistory, InputSourcesAndWaitingInputsRoundTripByIndex) {
   HistoryFolder folder;
   History history(folder.path / "runs.sqlite");
+  with_definitions(history);
   const CardPath join{"group", "join"};
   auto record = finished("7", join, 2, 2, CardState::succeeded, {"out"});
   record.input_sources = {{"left", {"a"}, 3},
@@ -834,6 +857,17 @@ TEST(RunHistory, InputSourcesAndWaitingInputsRoundTripByIndex) {
     ASSERT_TRUE(row.step());
     for (const auto* name : {"left", "right", "group", "late", "result"})
       EXPECT_FALSE(row.blob(0).contains(name)) << name;
+    // The commit names the declared ports; the run's Card list keeps only
+    // the ports its records name beyond them.
+    auto cards = db.prepare(
+        "SELECT path, definition FROM run_cards ORDER BY card");
+    std::map<std::string, std::string> recorded;
+    while (cards.step())
+      recorded[cards.text(0)] = cards.is_null(1) ? "" : cards.blob(1);
+    for (const auto* name : {"left", "right", "out", "value"})
+      EXPECT_FALSE(recorded["group/join"].contains(name)) << name;
+    EXPECT_TRUE(recorded["group/b"].contains("result"));
+    EXPECT_TRUE(recorded["late"].contains("extra"));
   });
   // Rewriting the detail of a finished invocation keeps its sources.
   history.write_sync([&](sql::Db& db) {
@@ -854,9 +888,38 @@ TEST(RunHistory, InputSourcesAndWaitingInputsRoundTripByIndex) {
   });
 }
 
+TEST(RunHistory, PortsOfAnUnreadableCommitKeepTheirIndexes) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  with_definitions(history);
+  auto record = finished("8", {"step"}, 1, 1, CardState::succeeded, {"done"});
+  history.write_sync([&](sql::Db& db) {
+    accept_run(db, "8", {{{"step"}, {"x"}, {"next", "done"}}});
+    History::put_status(db, record.summary);
+    history.complete_invocation(db, record);
+  });
+  // The commit is gone: its ports have no names, only their indexes.
+  definitions.erase(commit_of("8"));
+  history.read([&](sql::Db& db) {
+    const auto stored = History::invocation(db, "8", {"step"}, 1);
+    ASSERT_TRUE(stored);
+    EXPECT_EQ(stored->summary.outputs_sent, std::vector<std::string>{"#1"});
+  });
+  // What was read back is written back to the same indexes.
+  history.write_sync([&](sql::Db& db) {
+    auto summary = History::invocation(db, "8", {"step"}, 1)->summary;
+    History::update_detail(db, summary);
+  });
+  history.read([&](sql::Db& db) {
+    EXPECT_EQ(History::invocation(db, "8", {"step"}, 1)->summary.outputs_sent,
+              std::vector<std::string>{"#1"});
+  });
+}
+
 TEST(RunHistory, CardIndexesBelongToTheirRun) {
   HistoryFolder folder;
   History history(folder.path / "runs.sqlite");
+  with_definitions(history);
   history.write_sync([&](sql::Db& db) {
     // The same paths in another order, and a Card that never runs.
     accept_run(db, "1", {{{"a"}, {}, {"out"}}, {{"b"}, {"in"}, {}}});
@@ -900,28 +963,20 @@ TEST(RunHistory, CardIndexesBelongToTheirRun) {
   });
 }
 
-TEST(RunHistory, CheckpointSoundsKeepPresetsAsNumbersAndFilesAsPaths) {
+TEST(RunHistory, CheckpointsKeepTheReachedTextWithoutTheSound) {
   HistoryFolder folder;
   History history(folder.path / "runs.sqlite");
-  const std::vector<std::string> sounds{"dekita", "sounds/bell.wav", ""};
   history.write_sync([&](sql::Db& db) {
     accept_run(db, "1", {});
-    for (size_t i = 0; i < sounds.size(); ++i)
-      History::put_checkpoint(
-          db, {"1", {"gate"}, i + 1, static_cast<int64_t>(i), "t", "b",
-               sounds[i]});
+    History::put_checkpoint(db, {"1", {"gate"}, 1, 5, "t", "b", "dekita"});
   });
   history.read([&](sql::Db& db) {
     const auto stored = History::checkpoints(db, "1");
-    ASSERT_EQ(stored.size(), sounds.size());
-    for (size_t i = 0; i < sounds.size(); ++i)
-      EXPECT_EQ(stored[i].sound, sounds[i]);
-    auto types = db.prepare(
-        "SELECT typeof(sound) FROM checkpoints ORDER BY invocation");
-    ASSERT_TRUE(types.step());
-    EXPECT_EQ(types.text(0), "integer");
-    ASSERT_TRUE(types.step());
-    EXPECT_EQ(types.text(0), "text");
+    ASSERT_EQ(stored.size(), 1u);
+    EXPECT_EQ(stored[0].title, "t");
+    EXPECT_EQ(stored[0].body, "b");
+    // The sound comes from the run's definition.
+    EXPECT_EQ(stored[0].sound, "");
   });
 }
 

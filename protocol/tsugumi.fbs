@@ -1079,9 +1079,8 @@ table RunPlanResult {
 
 table RunSummary {
   status:RunStatus (id: 0, required);
-  source_hash:string (id: 1, required);
-  target:Tsugumi.Data.CardPath (id: 2, required);
-  propagate:bool = null (id: 3);
+  target:Tsugumi.Data.CardPath (id: 1, required);
+  propagate:bool = null (id: 2);
 }
 
 table RunPage {
@@ -1212,7 +1211,8 @@ table CheckpointReached {
   title:string (required);
   body:string (required);
   /// "" for none, a preset sound name or a project-relative path under
-  /// sounds/.
+  /// sounds/. History reads it from the run's definition (the current one
+  /// for a run without a commit).
   sound:string (required);
 }
 
@@ -1261,6 +1261,8 @@ table ArtifactInfo {
   run_id:string (id: 1, required);
   card:Tsugumi.Data.CardPath (id: 2, required);
   invocation:uint64 = null (id: 3);
+  /// The sum of the members' sizes, from the tree as it is now; absent when
+  /// it cannot be inspected.
   size_bytes:uint64 = null (id: 4);
   tree_hash:string (id: 5);
   members:[ArtifactMember] (id: 6, required);

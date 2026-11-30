@@ -20,6 +20,7 @@
 #include "history_terminal.hh"
 #include "history_zstd.hh"
 #include "tsugumi/document/checkpoint.hh"
+#include "tsugumi/document/graph.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -91,7 +92,10 @@ auto put_diagnostic(sql::Db& db, const std::string& run, std::string_view bytes)
 
 // The run's Card list (run_cards), read and extended through one statement
 // or request. A Card is named by its index in the run and a port by its
-// index in the Card's declared order.
+// index in the Card's declared order. A run with a commit takes the declared
+// names from its commit (principle 5: rebuilt from the definition, not
+// recorded) and records only the ports its records name beyond them; a run
+// without a commit records them all.
 class RunCards {
  public:
   explicit RunCards(sql::Db& db) : db_(db) {}
@@ -99,7 +103,13 @@ class RunCards {
 
   struct Entry {
     std::string path;
-    S::RunCardT def;
+    S::RunCardT def;  // inputs and outputs: the recorded names only
+    // The declared names followed by the recorded ones.
+    std::vector<std::string> inputs;
+    std::vector<std::string> outputs;
+    // False when the run's commit could not be read: its indexes have no
+    // names here, and nothing may be recorded against them.
+    bool named = true;
     bool dirty = false;
   };
 
@@ -113,12 +123,28 @@ class RunCards {
         cards_.erase(it);
         throw sql::Error("unknown Card index");
       }
-      it->second.path = row.text(0);
+      auto& entry = it->second;
+      entry.path = row.text(0);
       if (!row.is_null(1)) {
         auto def = flat::decode<S::RunCard>(row.blob(1));
         if (!def) throw sql::Error("broken run Card definition");
-        it->second.def = std::move(*def);
+        entry.def = std::move(*def);
       }
+      if (const auto& commit = committed(run)) {
+        const auto* node =
+            *commit ? (*commit)->find(path_from_key(entry.path)) : nullptr;
+        entry.named = *commit != nullptr;
+        if (node) {
+          for (const auto& port : node->inputs)
+            entry.inputs.push_back(port.name);
+          for (const auto& port : node->outputs)
+            entry.outputs.push_back(port.name);
+        }
+      }
+      entry.inputs.insert(entry.inputs.end(), entry.def.inputs.begin(),
+                          entry.def.inputs.end());
+      entry.outputs.insert(entry.outputs.end(), entry.def.outputs.begin(),
+                           entry.def.outputs.end());
     }
     return it->second;
   }
@@ -132,25 +158,43 @@ class RunCards {
     return path_from_key(get(run, card).path);
   }
 
-  // The port's index, appending a port the Card did not declare.
+  // The port's index, recording a port the Card did not declare.
   auto port(int64_t run, int64_t card, bool output, const std::string& name)
       -> uint32_t {
     auto& entry = get(run, card);
-    auto& names = output ? entry.def.outputs : entry.def.inputs;
+    if (!entry.named) {
+      // Only the placeholders port_name gave go back to their indexes.
+      uint32_t index = 0;
+      const auto* end = name.data() + name.size();
+      if (name.size() > 1 && name.front() == '#' &&
+          std::from_chars(name.data() + 1, end, index).ptr == end)
+        return index;
+      throw sql::Error("the run's commit cannot be read");
+    }
+    auto& names = output ? entry.outputs : entry.inputs;
     const auto found = std::ranges::find(names, name);
     if (found != names.end())
       return static_cast<uint32_t>(found - names.begin());
     names.push_back(name);
+    (output ? entry.def.outputs : entry.def.inputs).push_back(name);
     entry.dirty = true;
     return static_cast<uint32_t>(names.size() - 1);
   }
 
   auto port_name(int64_t run, int64_t card, bool output, uint32_t index)
       -> std::string {
-    const auto& def = get(run, card).def;
-    const auto& names = output ? def.outputs : def.inputs;
+    const auto& entry = get(run, card);
+    if (!entry.named) return "#" + std::to_string(index);
+    const auto& names = output ? entry.outputs : entry.inputs;
     if (index >= names.size()) throw sql::Error("unknown port index");
     return names[index];
+  }
+
+  // The Card's ports in declared order.
+  auto ports(int64_t run, int64_t card, bool output)
+      -> const std::vector<std::string>& {
+    const auto& entry = get(run, card);
+    return output ? entry.outputs : entry.inputs;
   }
 
   auto save() -> void {
@@ -168,8 +212,25 @@ class RunCards {
   }
 
  private:
+  // The resolved commit of a run that has one (null when it cannot be read),
+  // nullopt for a run without a commit.
+  auto committed(int64_t run)
+      -> const std::optional<std::shared_ptr<const Resolution>>& {
+    auto [it, inserted] = commits_.try_emplace(run);
+    if (inserted) {
+      auto row = db_.prepare("SELECT commit_id FROM run_commits WHERE run=?");
+      if (row.bind(1, run).step()) {
+        const auto* history = History::of(db_);
+        it->second = history ? history->definition(bytes_hex(row.blob(0)))
+                             : nullptr;
+      }
+    }
+    return it->second;
+  }
+
   sql::Db& db_;
   std::map<std::pair<int64_t, int64_t>, Entry> cards_;
+  std::map<int64_t, std::optional<std::shared_ptr<const Resolution>>> commits_;
 };
 
 auto waiting_bytes(RunCards& cards, int64_t run, int64_t card,
@@ -498,7 +559,7 @@ auto put_schema(sql::Db& db, const types::Type& t) -> std::string {
 
 constexpr const char* kRunSummaryColumns =
     "run_id, state, rev, execution_rev, accepted_at, started_at, ended_at, "
-    "source_hash, target, propagate, "
+    "target, propagate, "
     "(SELECT commit_id FROM run_commits c WHERE c.run = runs.seq), "
     "partial_run, uses_partial_result";
 
@@ -511,19 +572,18 @@ auto run_row(const sql::Stmt& st) -> RunSummaryData {
   s.status.accepted_at = st.opt_i64(4);
   s.status.started_at = st.opt_i64(5);
   s.status.ended_at = st.opt_i64(6);
-  s.source_hash = bytes_hex(st.blob(7));
-  s.target = path_from_key(st.text(8));
-  s.propagate = st.i64(9) != 0;
-  if (!st.is_null(10)) s.status.commit = bytes_hex(st.blob(10));
-  s.status.partial_run = st.i64(11) != 0;
-  s.status.uses_partial_result = st.i64(12) != 0;
+  s.target = path_from_key(st.text(7));
+  s.propagate = st.i64(8) != 0;
+  if (!st.is_null(9)) s.status.commit = bytes_hex(st.blob(9));
+  s.status.partial_run = st.i64(10) != 0;
+  s.status.uses_partial_result = st.i64(11) != 0;
   return s;
 }
 
 auto read_run(sql::Db& db, sql::Stmt& st) -> std::optional<RunSummaryData> {
   if (!st.step()) return std::nullopt;
   auto row = run_row(st);
-  row.status.failure = col_failure(db, st, 13, *row.status.run_id);
+  row.status.failure = col_failure(db, st, 12, *row.status.run_id);
   return row;
 }
 
@@ -635,6 +695,7 @@ auto History::open_live_logs() -> std::unique_ptr<sql::Db> {
 History::History(const std::filesystem::path& db_path, std::string fault)
     : path_(db_path), fault_(std::move(fault)) {
   writer_db_ = std::make_unique<sql::Db>(path_.string());
+  attach(*writer_db_);
   // Single process owns the database (guarded by the project lock).
   writer_db_->exec("PRAGMA journal_mode=WAL");
   writer_db_->exec("PRAGMA synchronous=NORMAL");
@@ -667,6 +728,18 @@ History::History(const std::filesystem::path& db_path, std::string fault)
   writer_ = std::thread([this] { writer_loop(); });
 }
 
+namespace {
+constexpr char kHistoryClient[] = "tsugumi.history";
+}  // namespace
+
+void History::attach(sql::Db& db) {
+  sqlite3_set_clientdata(db.get(), kHistoryClient, this, nullptr);
+}
+
+auto History::of(sql::Db& db) -> History* {
+  return static_cast<History*>(sqlite3_get_clientdata(db.get(), kHistoryClient));
+}
+
 History::~History() {
   {
     std::lock_guard<std::mutex> l(wmu_);
@@ -687,7 +760,7 @@ CREATE TABLE IF NOT EXISTS runs(
   run_id TEXT NOT NULL UNIQUE,
   state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
-  source_hash BLOB NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
+  target TEXT NOT NULL, propagate INTEGER NOT NULL,
   partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS run_cards(
   run INTEGER NOT NULL, card INTEGER NOT NULL, path TEXT NOT NULL, definition BLOB,
@@ -714,7 +787,7 @@ CREATE TABLE IF NOT EXISTS ivalues(
 CREATE TABLE IF NOT EXISTS artifacts(
   id BLOB NOT NULL, run INTEGER NOT NULL, card INTEGER NOT NULL,
   invocation INTEGER NOT NULL, sequence INTEGER NOT NULL, counter INTEGER NOT NULL,
-  keep INTEGER NOT NULL, size_bytes INTEGER NOT NULL, tree_hash BLOB NOT NULL,
+  keep INTEGER NOT NULL, tree_hash BLOB NOT NULL,
   PRIMARY KEY (id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run, card, invocation, counter);
 CREATE TABLE IF NOT EXISTS view_pictures(
@@ -726,7 +799,6 @@ CREATE TABLE IF NOT EXISTS view_pictures(
 CREATE TABLE IF NOT EXISTS checkpoints(
   run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   reached_at INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-  sound NOT NULL,
   PRIMARY KEY(run, card, invocation));
 CREATE TABLE IF NOT EXISTS invocation_counter(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
@@ -760,6 +832,7 @@ History::ReaderLease History::acquire_reader() {
   if (!db) {
     db = std::make_unique<sql::Db>(path_.string(), true);
     db->exec("PRAGMA query_only=ON");
+    attach(*db);
   }
   return ReaderLease{this, std::move(db)};
 }
@@ -891,9 +964,9 @@ void History::insert_run(sql::Db& db, const RunSummaryData& s) {
   db.prepare(
         "INSERT INTO runs(run_id, state, rev, execution_rev, "
         "accepted_at, started_at, "
-        "ended_at, failure, source_hash, target, propagate, "
+        "ended_at, failure, target, propagate, "
         "partial_run, uses_partial_result) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
       .bind(1, *s.status.run_id)
       .bind(2, static_cast<int>(s.status.state))
       .bind(3, s.status.rev)
@@ -902,11 +975,10 @@ void History::insert_run(sql::Db& db, const RunSummaryData& s) {
       .bind(6, s.status.started_at)
       .bind(7, s.status.ended_at)
       .bind_null(8)
-      .bind_blob(9, hex_bytes(s.source_hash))
-      .bind(10, path_key(s.target))
-      .bind(11, s.propagate)
-      .bind(12, s.status.partial_run)
-      .bind(13, s.status.uses_partial_result)
+      .bind(9, path_key(s.target))
+      .bind(10, s.propagate)
+      .bind(11, s.status.partial_run)
+      .bind(12, s.status.uses_partial_result)
       .run();
   if (s.status.commit)
     db.prepare(
@@ -942,9 +1014,10 @@ auto History::put_run_cards(sql::Db& db, const std::string& run_id,
   for (const auto& card : cards) {
     S::RunCardT def;
     def.accepted = true;
-    def.inputs = card.inputs;
-    def.outputs = card.outputs;
     if (!committed) {
+      // Nothing else reproduces the ports of a run without a commit.
+      def.inputs = card.inputs;
+      def.outputs = card.outputs;
       def.uncommitted = true;
       def.definition = card.definition;
       def.params = std::make_unique<Tsugumi::Data::InvocationParamsT>();
@@ -1063,7 +1136,7 @@ auto plain_batch(RunCards& cards, int64_t run, int64_t card,
   InvocationSummaryData s;
   s.started_at = row.opt_i64(3);
   if (!row.is_null(4)) detail_into(cards, run, card, row.blob(4), s);
-  for (const auto& port : cards.get(run, card).def.outputs)
+  for (const auto& port : cards.ports(run, card, true))
     batch.outputs.push_back(
         {port, std::ranges::contains(s.outputs_sent, port) ? 1u : 0u, false});
   return batch;
@@ -1302,7 +1375,7 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
   const auto run = keys::run(db, a.run_id);
   db.prepare(
         "INSERT INTO artifacts(id, run, card, invocation, sequence, counter, "
-        "keep, size_bytes, tree_hash) VALUES(?,?,?,?,?,?,?,?,?)")
+        "keep, tree_hash) VALUES(?,?,?,?,?,?,?,?)")
       .bind_blob(1, a.id)
       .bind(2, run)
       .bind(3, keys::card(db, run, path_key(a.card)))
@@ -1310,8 +1383,7 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
       .bind(5, a.sequence)
       .bind(6, a.counter)
       .bind(7, a.keep)
-      .bind(8, a.size_bytes)
-      .bind_blob(9, digest_bytes(a.tree_hash.substr(kTreeHashPrefix.size())))
+      .bind_blob(8, digest_bytes(a.tree_hash.substr(kTreeHashPrefix.size())))
       .run();
 }
 
@@ -1942,14 +2014,13 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
       for (const auto& [id, _] : recorded_artifact_paths(m.bfbs, *bytes))
         ids.insert(id);
       for (const auto& id : ids) {
-        const auto record = artifact(db, id);
-        m.artifacts.push_back(
-            {id, record ? std::optional(record->size_bytes) : std::nullopt,
-             record ? std::to_string(record->sequence) + "." +
-                          std::to_string(record->counter)
-                    : "",
-             record ? Tsugumi::Data::ArtifactState::available
-                    : Tsugumi::Data::ArtifactState::unavailable});
+        auto record = artifact(db, id);
+        auto label = record ? std::to_string(record->sequence) + "." +
+                                  std::to_string(record->counter)
+                            : "";
+        const auto state = record ? Tsugumi::Data::ArtifactState::available
+                                  : Tsugumi::Data::ArtifactState::unavailable;
+        m.artifacts.push_back({id, std::move(record), std::move(label), state});
       }
     }
     if (fits && bytes && bytes->size() <= inline_budget) {
@@ -2117,7 +2188,7 @@ std::optional<History::LastInput> History::last_input(sql::Db& db,
 namespace {
 constexpr char kArtifactSelect[] =
     "SELECT a.id, r.run_id, c.path, a.invocation, a.sequence, a.counter, "
-    "a.keep, a.size_bytes, a.tree_hash FROM artifacts a JOIN runs r ON "
+    "a.keep, a.tree_hash FROM artifacts a JOIN runs r ON "
     "r.seq=a.run JOIN run_cards c ON c.run=a.run AND c.card=a.card ";
 
 ArtifactData artifact_row(const sql::Stmt& st) {
@@ -2131,8 +2202,7 @@ ArtifactData artifact_row(const sql::Stmt& st) {
   a.keep = st.i64(6) != 0;
   a.location =
       History::artifact_location(a.run_id, a.card, a.invocation, a.counter);
-  a.size_bytes = st.u64(7);
-  a.tree_hash = std::string(kTreeHashPrefix) + digest_hex(st.blob(8));
+  a.tree_hash = std::string(kTreeHashPrefix) + digest_hex(st.blob(7));
   return a;
 }
 }  // namespace
@@ -2205,7 +2275,7 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
   std::vector<RunSummaryData> out;
   while (st.step()) {
     out.push_back(run_row(st));
-    if (seqs) seqs->push_back(st.i64(13));  // seq follows kRunSummaryColumns
+    if (seqs) seqs->push_back(st.i64(12));  // seq follows kRunSummaryColumns
   }
   return out;
 }
@@ -2424,22 +2494,14 @@ auto History::put_checkpoint(sql::Db& db, const Checkpoint& checkpoint)
     -> void {
   const auto run = keys::run(db, checkpoint.run_id);
   auto insert =
-      db.prepare("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?,?)");
+      db.prepare("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?)");
   insert.bind(1, run)
       .bind(2, keys::card(db, run, path_key(checkpoint.card)))
       .bind(3, static_cast<int64_t>(checkpoint.invocation))
       .bind(4, checkpoint.reached_at)
       .bind(5, checkpoint.title)
-      .bind(6, checkpoint.body);
-  // A preset sound by its number in kPresetSounds, a sound file by its path.
-  const auto preset =
-      std::ranges::find(checkpoint::kPresetSounds, checkpoint.sound);
-  if (preset != std::end(checkpoint::kPresetSounds))
-    insert.bind(7, static_cast<int64_t>(
-                       preset - std::begin(checkpoint::kPresetSounds) + 1));
-  else
-    insert.bind(7, checkpoint.sound);
-  insert.run();
+      .bind(6, checkpoint.body)
+      .run();
 }
 
 namespace {
@@ -2451,16 +2513,14 @@ auto checkpoint_row(sql::Stmt& row, const std::string& run_id)
           row.i64(2),
           row.text(3),
           row.text(4),
-          row.i64(6) ? std::string(checkpoint::kPresetSounds[row.i64(5) - 1])
-                     : row.text(5)};
+          {}};
 }
 }  // namespace
 
 auto History::checkpoints(sql::Db& db, const std::string& run_id)
     -> std::vector<Checkpoint> {
   auto rows = db.prepare(
-      "SELECT c.path, k.invocation, k.reached_at, k.title, k.body, k.sound, "
-      "typeof(k.sound)='integer' "
+      "SELECT c.path, k.invocation, k.reached_at, k.title, k.body "
       "FROM checkpoints k JOIN run_cards c ON c.run=k.run AND c.card=k.card "
       "WHERE k.run=" RUN_KEY(1)
       " ORDER BY k.reached_at, c.path, k.invocation");
@@ -2474,8 +2534,7 @@ auto History::checkpoint(sql::Db& db, const std::string& run_id,
                          const CardPath& card, uint64_t invocation)
     -> std::optional<Checkpoint> {
   auto row = db.prepare(
-      "SELECT ?2, invocation, reached_at, title, body, sound, "
-      "typeof(sound)='integer' FROM "
+      "SELECT ?2, invocation, reached_at, title, body FROM "
       "checkpoints WHERE run=" RUN_KEY(1) " AND card=" CARD_KEY(1, 2)
       " AND invocation=?3");
   row.bind(1, run_id).bind(2, path_key(card)).bind(

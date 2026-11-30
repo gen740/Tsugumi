@@ -285,6 +285,8 @@ void Service::open() {
               run_scratch_.string());
   history_ = std::make_unique<History>(store_->state_dir() / "runs.sqlite",
                                        opts_.fault);
+  history_->set_definitions(
+      [this](const std::string& commit) { return run_definition(commit); });
   execution_service_ =
       std::make_unique<LocalExecutionService>(*this, scratch / "workers");
   remote_execution_ =
@@ -3125,11 +3127,13 @@ void Service::run_view_pictures(RequestIn& req) {
 void Service::run_checkpoints(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunCheckpointsRequest();
   const auto run_id = r->run_id()->str();
-  const auto reached = history_->read([&](sql::Db& db) {
-    if (!History::run(db, run_id))
+  auto [run, reached] = history_->read([&](sql::Db& db) {
+    auto run = History::run(db, run_id);
+    if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
-    return History::checkpoints(db, run_id);
+    return std::pair{std::move(*run), History::checkpoints(db, run_id)};
   });
+  with_sound(run, reached);
   FBB b;
   std::vector<flatbuffers::Offset<R::CheckpointReached>> rows;
   for (const auto& checkpoint : reached)

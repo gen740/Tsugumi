@@ -79,8 +79,8 @@ def test_run_pages_bound_encoded_size_for_large_histories(daemon, project):
     count = 5000
     target = "/".join(["card" * 16] * 56)
     with closing(sqlite3.connect(project / ".tsugumi/runs.sqlite")) as db, db:
-        db.executemany("INSERT INTO runs(run_id,state,source_hash,target,propagate) VALUES(?,?,?,?,1)",
-                       ((str(i), RunState.succeeded, bytes(32), target) for i in range(1, count + 1)))
+        db.executemany("INSERT INTO runs(run_id,state,target,propagate) VALUES(?,?,?,1)",
+                       ((str(i), RunState.succeeded, target) for i in range(1, count + 1)))
         db.execute("UPDATE run_counter SET value=?", (count,))
     client = daemon.start().connect()
     cursor = None

@@ -60,7 +60,8 @@ struct StoredValueMeta {
   uint64_t size_bytes = 0;
   struct Artifact {
     ArtifactKey id;
-    std::optional<uint64_t> size;
+    // Its record while it is available; its size comes from its tree.
+    std::optional<ArtifactData> record;
     std::string label;
     Tsugumi::Data::ArtifactState state;
   };
@@ -96,6 +97,19 @@ struct LogRead {
 class History {
  public:
   static void init_schema(sql::Db& db);
+  // The History that opened a connection (null for one it did not open).
+  static auto of(sql::Db& db) -> History*;
+  // The resolved definition of a commit, which names the declared ports of
+  // a run with that commit. Set once before the first record is written.
+  using Definitions =
+      std::function<std::shared_ptr<const Resolution>(const std::string&)>;
+  void set_definitions(Definitions definitions) {
+    definitions_ = std::move(definitions);
+  }
+  auto definition(const std::string& commit) const
+      -> std::shared_ptr<const Resolution> {
+    return definitions_ ? definitions_(commit) : nullptr;
+  }
   // `fault` (tests only): "history_invocation" makes every invocation record
   // write fail.
   History(const std::filesystem::path& db_path, std::string fault = {});
@@ -343,8 +357,11 @@ class History {
   ReaderLease acquire_reader();
   void release_reader(std::unique_ptr<sql::Db> db);
 
+  // Each connection knows its History (sqlite3_set_clientdata).
+  void attach(sql::Db& db);
   std::filesystem::path path_;
   std::string fault_;
+  Definitions definitions_;
   std::unique_ptr<sql::Db> writer_db_;
   std::mutex wmu_;
   std::condition_variable wcv_;

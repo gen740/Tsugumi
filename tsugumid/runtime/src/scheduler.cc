@@ -2508,7 +2508,6 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   s.status.rev = doc->rev;
   s.status.execution_rev = doc->execution_rev;
   s.status.accepted_at = now_ms();
-  s.source_hash = doc->execution_fingerprint;
   s.target = p.card;
   s.propagate = p.propagate;
   std::string receipt;
@@ -2518,7 +2517,10 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   if (!svc_.packed_builds()) {
     const auto commit = svc_.versions().commit_all(
         version_record::commit("run", path_key(p.card)), doc.get());
-    if (!commit.empty()) s.status.commit = commit;
+    if (!commit.empty()) {
+      s.status.commit = commit;
+      svc_.hold_run_definition(commit, *doc);
+    }
   }
   // The accepted sequence and receipt commit together, before any processing.
   svc_.history().write_sync([&](sql::Db& db) {

@@ -109,18 +109,18 @@ table Views {
 // ---- Run history values ---------------------------------------------------------
 //
 // A per-invocation value names a Card by its index in the run's run_cards
-// list and a port by its index in that Card's declared input or output order
-// (RunCard.inputs, RunCard.outputs). Times are milliseconds after the
+// list and a port by its index in that Card's declared input or output order,
+// followed by RunCard.inputs or RunCard.outputs. Times are milliseconds after the
 // invocation's started_at.
 
-/// run_cards.definition: the names the run's records refer to by index and
-/// what its invocations learned at run time. The definition itself
-/// (parameters, secret names, the _card.json path) is read from the run's
-/// commit.
+/// run_cards.definition: what the run's invocations learned at run time. The
+/// definition itself (declared port names, parameters, secret names, the
+/// _card.json path) is read from the run's commit.
 table RunCard {
   /// One of the Cards the run was accepted for, or an enclosing Card.
   accepted:bool;
-  /// Port names in declared order; a port first seen in a record is appended.
+  /// Ports a record names that the Card does not declare, after the declared
+  /// ones; for a run without a commit, every port in declared order first.
   inputs:[string];
   outputs:[string];
   /// The remote execution service its invocations used.

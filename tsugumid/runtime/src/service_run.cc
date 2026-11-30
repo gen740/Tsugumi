@@ -168,6 +168,9 @@ auto packed_inputs(
   return values;
 }
 
+auto artifact_location(const stdfs::path& state, const ArtifactData& artifact)
+    -> stdfs::path;
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -467,8 +470,45 @@ void Service::run_history(RequestIn& req) {
 auto Service::run_definition(const std::optional<std::string>& commit)
     -> std::shared_ptr<const Resolution> {
   if (!commit || commit->empty()) return nullptr;
+  const auto definition = load_run_definition(*commit);
+  return definition ? definition->resolution : nullptr;
+}
+
+void Service::hold_run_definition(const std::string& commit,
+                                  const Document& doc) {
+  auto definition = std::make_shared<RunDefinition>(
+      RunDefinition{doc.resolution, doc.execution_fingerprint});
+  std::lock_guard lock(run_definitions_mu_);
+  held_definition_ = {commit, std::move(definition)};
+}
+
+auto Service::definition_is_current(const RunSummaryData& run) -> bool {
+  const auto doc = store_->current();
+  if (!run.status.commit)
+    return run.status.execution_rev == doc->execution_rev;
+  const auto definition = load_run_definition(*run.status.commit);
+  return definition && definition->fingerprint == doc->execution_fingerprint;
+}
+
+void Service::with_sound(const RunSummaryData& run,
+                         std::span<CheckpointData> reached) {
+  if (reached.empty()) return;
+  const auto definition = run.status.commit
+                              ? run_definition(run.status.commit)
+                              : store_->current()->resolution;
+  for (auto& checkpoint : reached) {
+    const auto* node =
+        definition ? definition->find(checkpoint.card) : nullptr;
+    checkpoint.sound = node ? node->settings.notice.sound : "";
+  }
+}
+
+auto Service::load_run_definition(const std::string& commit_id)
+    -> std::shared_ptr<const RunDefinition> {
+  const auto* commit = &commit_id;
   {
     std::lock_guard lock(run_definitions_mu_);
+    if (held_definition_.first == commit_id) return held_definition_.second;
     if (const auto found = run_definitions_.find(*commit);
         found != run_definitions_.end())
       return found->second;
@@ -482,11 +522,12 @@ auto Service::run_definition(const std::optional<std::string>& commit)
     }
   } folder;
   std::filesystem::create_directory(folder.path);
-  std::shared_ptr<const Resolution> resolution;
+  auto definition = std::make_shared<RunDefinition>();
   try {
     versions().export_commit(*commit, folder.path);
     const auto doc = load_from_disk(folder.path);
-    resolution = resolve(
+    definition->fingerprint = execution_fingerprint(*doc);
+    definition->resolution = resolve(
         *doc,
         [&](const std::string& rel) -> std::optional<std::string> {
           const auto source = doc->sources.find(rel);
@@ -505,8 +546,8 @@ auto Service::run_definition(const std::optional<std::string>& commit)
   std::lock_guard lock(run_definitions_mu_);
   constexpr size_t kCachedDefinitions = 8;
   if (run_definitions_.size() >= kCachedDefinitions) run_definitions_.clear();
-  run_definitions_.emplace(*commit, resolution);
-  return resolution;
+  run_definitions_.emplace(*commit, definition);
+  return definition;
 }
 
 void Service::with_definition(const Resolution* definition,
@@ -525,20 +566,18 @@ void Service::run_latest_invocations(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunLatestInvocationsRequest();
   require_run_id(*r->run_id(), "run_id");
   std::string run_id = r->run_id()->str();
-  const auto fingerprint = store_->current()->execution_fingerprint;
   const auto active = scheduler_->active_status();
   const bool running = active && active->run_id == run_id;
-  auto [rows, batches, commit] = history_->read([&](sql::Db& db) {
-    const auto run = History::run(db, run_id);
+  auto [rows, batches, run] = history_->read([&](sql::Db& db) {
+    auto run = History::run(db, run_id);
     if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
-    // The active run keeps its batches after a later revision is saved.
-    auto latest = running || run->source_hash == fingerprint
-                      ? History::latest_batches(db, run_id)
-                      : std::vector<RunBatchData>{};
     return std::tuple{History::latest_invocations(db, run_id),
-                      std::move(latest), run->status.commit};
+                      History::latest_batches(db, run_id), std::move(*run)};
   });
+  // The active run keeps its batches after a later revision is saved.
+  if (!running && !definition_is_current(run)) batches.clear();
+  const auto& commit = run.status.commit;
   const auto definition = run_definition(commit);
   for (auto& s : rows) {
     with_definition(definition.get(), s, false);
@@ -689,6 +728,7 @@ void Service::run_record(RequestIn& req) {
     if (follow) o.past_failure = History::latest_failure(db, run_id, card);
     return o;
   });
+  if (o.checkpoint) with_sound(o.run, {&*o.checkpoint, 1});
   if (active && active->run_id == o.run.status.run_id) o.run.status = *active;
   // HistoryState chosen by the core.
   CardState state = CardState::not_started;
@@ -749,10 +789,18 @@ void Service::run_record(RequestIn& req) {
           truncated = true;
         }
         std::vector<flatbuffers::Offset<D::ValueArtifact>> artifacts;
-        for (const auto& [id, size, label, state] : m.artifacts)
+        for (const auto& [id, record, label, state] : m.artifacts) {
+          // The size of the sealed tree, summed when asked.
+          flatbuffers::Optional<uint64_t> size = flatbuffers::nullopt;
+          if (record) try {
+              size = fs::directory_size(
+                  artifact_location(store_->state_dir(), *record));
+            } catch (const Failed&) {
+            }
           artifacts.push_back(D::CreateValueArtifact(
               b, b.CreateString(artifact_id_text(id)), size,
               label.empty() ? 0 : b.CreateString(label), state));
+        }
         const auto ids = b.CreateVector(artifacts);
         const auto hash = b.CreateString(m.hash);
         D::NamedValueBuilder nb(b);
@@ -1093,7 +1141,7 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
          invocation.artifact_sequence, counter, artifact.keep,
          target.lexically_relative(store_->state_dir().parent_path())
              .generic_string(),
-         fs::directory_size(target), "tree:" + fs::sha256_tree(target)});
+         "tree:" + fs::sha256_tree(target)});
   }
   std::vector<stdfs::path> expired;
   history_->write_sync([&](sql::Db& db) {
@@ -1209,18 +1257,24 @@ void Service::artifact_list(RequestIn& req) {
                                                 b.CreateString(path)));
     std::vector<flatbuffers::Offset<R::ArtifactMember>> members;
     bool broken = true;
+    // The size comes from the sealed tree, which the listing inspects anyway.
+    std::optional<uint64_t> size;
     try {
       const auto current = inspect_artifact(a.id, artifact_location(store_->state_dir(), a));
       broken = current->tree_hash != a.tree_hash;
-      for (const auto& [name, file] : current->members)
+      size = 0;
+      for (const auto& [name, file] : current->members) {
+        *size += file.size;
         members.push_back(R::CreateArtifactMember(
             b, b.CreateString(name), file.size, b.CreateString(file.hash)));
+      }
     } catch (const Failed&) {
       // Keep the record visible even when its directory cannot be inspected.
     }
     out.push_back(R::CreateArtifactInfo(
         b, b.CreateString(artifact_id_text(a.id)), b.CreateString(a.run_id),
-        wire::path(b, a.card), a.invocation, a.size_bytes,
+        wire::path(b, a.card), a.invocation,
+        size ? flatbuffers::Optional<uint64_t>(*size) : flatbuffers::nullopt,
         b.CreateString(a.tree_hash), b.CreateVector(members),
         b.CreateString(artifact_label(a)), a.keep, b.CreateVector(outputs),
         calls, b.CreateString(a.location), broken));

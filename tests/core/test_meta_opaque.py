@@ -63,7 +63,8 @@ def test_saves_while_busy_keep_the_run_on_its_execution_revision(core_factory, p
     assert wait_run(client, run_id).executionRev == before.executionRev
     second = run(client)
     assert wait_run(client, second).executionRev == before.executionRev + 1
-    summaries = {text(r.status.runId): r for r in client.call("RunHistoryRequest").runs}
-    assert text(summaries[run_id].sourceHash) == text(presented[0].sourceHash)
-    assert text(summaries[run_id].sourceHash) != text(summaries[second].sourceHash)
+    assert [text(r.status.runId) for r in presented] == [run_id]
+    # Only the run whose definition is the current one shows its batches.
+    assert client.call("RunLatestInvocationsRequest", runId=second).batches
+    assert not client.call("RunLatestInvocationsRequest", runId=run_id).batches
     assert client.call("RunRecordRequest", runId=run_id, card=path("work")).record
