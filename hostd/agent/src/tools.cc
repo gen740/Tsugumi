@@ -1228,30 +1228,22 @@ auto Tools::ExecuteTool(const std::string& conversation,
     if (helper) {
       // A helper can reread only its own already-filtered transcript. Raw
       // project receipts contain fields outside a helper's Card boundary.
-      auto q = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT parent_call,task,messages,archive FROM "
-                       "helpers WHERE conversation=?");
-      q.bind(1, conversation);
-      while (q.step()) {
-        const auto scope = q.text(0) + "." + std::to_string(q.i64(1)) + ".";
+      for (const auto& stored : conversations->State(conversation).helpers) {
+        const auto scope =
+            stored.parent_call + "." + std::to_string(stored.task) + ".";
         if (!call.id.starts_with(scope)) continue;
-        saved = ParseMessages(q.text(2));
-        if (!q.text(3).empty()) {
-          const auto trace = ParseMessages(q.text(3));
+        saved = ParseMessages(stored.messages);
+        if (!stored.archive.empty()) {
+          const auto trace = ParseMessages(stored.archive);
           saved.insert(saved.end(), trace.begin(), trace.end());
         }
         break;
       }
     } else {
       saved = ParseMessages(c.messages);
-      auto q = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT messages FROM archives WHERE "
-                       "conversation=? ORDER BY rowid DESC");
-      q.bind(1, conversation);
-      while (q.step()) {
-        const auto trace = ParseMessages(q.text(0));
+      const auto& archives = conversations->State(conversation).archives;
+      for (const auto& archive : archives | std::views::reverse) {
+        const auto trace = ParseMessages(archive);
         saved.insert(saved.end(), trace.begin(), trace.end());
       }
     }
@@ -1354,40 +1346,26 @@ auto Tools::ExecuteTool(const std::string& conversation,
     }
     if (boundary) {
       std::lock_guard lock(mutex);
-      auto& database = conversations->ConversationDatabase(conversation);
-      sql::Transaction transaction(database);
-      auto previous = database.prepare(
-          "SELECT digest FROM helper_delegations WHERE "
-          "conversation=? AND parent=? AND call=?");
-      previous.bind(1, conversation)
-          .bind(2, boundary->identity)
-          .bind(3, call.id);
+      const auto& stored = conversations->State(conversation);
       const auto digest = crypto::sha256_hex(call.arguments);
-      if (previous.step()) {
-        if (previous.text(0) != digest)
+      if (const auto* previous =
+              stored.Delegation(boundary->identity, call.id)) {
+        if (previous->digest != digest)
           throw Failure("conflict",
                         "Delegation ID reused with different tasks");
       } else {
-        auto used = database.prepare(
-            "SELECT COALESCE(SUM(count),0) FROM helper_delegations WHERE "
-            "conversation=? AND parent=?");
-        used.bind(1, conversation).bind(2, boundary->identity);
-        used.step();
-        const auto total = used.u64(0);
+        uint64_t total = 0;
+        for (const auto& delegation : stored.delegations)
+          if (delegation.parent == boundary->identity)
+            total += delegation.count;
         if (total > boundary->count() ||
             tasks.size() > boundary->count() - total)
           throw Failure("permission_denied",
                         "Helper lifetime child count exhausted");
-        auto reserve = database.prepare(
-            "INSERT INTO helper_delegations VALUES(?,?,?,?,?)");
-        reserve.bind(1, conversation)
-            .bind(2, boundary->identity)
-            .bind(3, call.id)
-            .bind(4, static_cast<uint64_t>(tasks.size()))
-            .bind(5, digest)
-            .run();
+        conversations->PutDelegation(
+            conversation,
+            {boundary->identity, call.id, tasks.size(), digest});
       }
-      transaction.commit();
     }
     std::vector<std::future<std::string>> pending;
     for (size_t i = 0; i < tasks.size(); ++i) {
@@ -1529,19 +1507,14 @@ auto Tools::ExecuteTool(const std::string& conversation,
   std::optional<std::vector<std::string>> prior_approval;
   {
     std::lock_guard lock(mutex);
-    auto old = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT digest,state,result,error,operation FROM "
-                       "receipts WHERE conversation=? AND id=?");
-    old.bind(1, conversation).bind(2, call.id);
-    if (old.step()) {
-      if (old.text(0) != digest)
+    if (const auto* old = conversations->State(conversation).Receipt(call.id)) {
+      if (old->digest != digest)
         throw Failure("conflict",
                       "The operation ID was reused for different arguments");
-      if (old.text(1) == "completed")
-        return ToolOutput(old.text(2), old.i64(3) != 0,
+      if (old->state == "completed")
+        return ToolOutput(old->result, old->error,
                           ToolResources(conversation, boundary));
-      op_id = old.text(4);
+      op_id = old->operation;
       interrupted = true;
       {
         auto approval = db.prepare(
@@ -1568,15 +1541,8 @@ auto Tools::ExecuteTool(const std::string& conversation,
         }
       }
     } else {
-      auto q =
-          conversations->ConversationDatabase(conversation)
-              .prepare("INSERT INTO receipts VALUES(?,?,?,'sent','',0,?,?)");
-      q.bind(1, conversation)
-          .bind(2, call.id)
-          .bind(3, digest)
-          .bind(4, project)
-          .bind(5, op_id)
-          .run();
+      conversations->PutReceipt(
+          conversation, {call.id, digest, "sent", "", false, project, op_id});
     }
   }
   // Keep the original scoped request across permission approval. Expansion and
@@ -1821,14 +1787,9 @@ auto Tools::ExecuteTool(const std::string& conversation,
         args["op_id"] = json::Quote(op_id);
         {
           std::lock_guard lock(mutex);
-          sql::Transaction tx(
-              conversations->ConversationDatabase(conversation));
-          auto receipt = conversations->ConversationDatabase(conversation)
-                             .prepare(
-                                 "UPDATE receipts SET operation=? WHERE "
-                                 "conversation=? AND id=?");
-          receipt.bind(1, op_id).bind(2, conversation).bind(3, call.id).run();
-          tx.commit();
+          auto receipt = *conversations->State(conversation).Receipt(call.id);
+          receipt.operation = op_id;
+          conversations->PutReceipt(conversation, receipt);
         }
         result = project_call();
       }
@@ -1893,15 +1854,14 @@ auto Tools::ExecuteTool(const std::string& conversation,
     if (!folder_resource.empty()) {
       conversations->RememberResource(conversation, folder_resource);
     }
-    auto q = conversations->ConversationDatabase(conversation)
-                 .prepare(
-                     "UPDATE receipts SET state='completed',result=?,error=? "
-                     "WHERE conversation=? AND id=?");
-    q.bind(1, dependencies.scrub(result))
-        .bind(2, error)
-        .bind(3, conversation)
-        .bind(4, call.id)
-        .run();
+    if (const auto* sent =
+            conversations->State(conversation).Receipt(call.id)) {
+      auto receipt = *sent;
+      receipt.state = "completed";
+      receipt.result = dependencies.scrub(result);
+      receipt.error = error;
+      conversations->PutReceipt(conversation, receipt);
+    }
   }
   // A model turn's runs: one that outlives the turn may bring it back.
   if (wait && !error && dependencies.run_result &&
@@ -1917,15 +1877,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
 auto Tools::AllocateCall(const std::string& conversation,
                          const std::string& scope) -> std::string {
   std::lock_guard lock(mutex);
-  auto& store = conversations->ConversationDatabase(conversation);
-  auto q = store.prepare(
-      "INSERT INTO call_counters VALUES(?,?,1) ON "
-      "CONFLICT(conversation,scope) DO UPDATE SET value=value+1 "
-      "WHERE value<9223372036854775807 RETURNING value");
-  q.bind(1, conversation).bind(2, scope);
-  if (!q.step())
-    throw Failure("persistence_failed", "Cannot allocate a tool call");
-  return std::to_string(q.i64(0));
+  return std::to_string(conversations->NextCall(conversation, scope));
 }
 
 auto Tools::Hooks(const std::string& id, bool helper,
@@ -1988,17 +1940,17 @@ auto Tools::Hooks(const std::string& id, bool helper,
     std::lock_guard lock(mutex);
     const auto call = catalog.ResolveCall(requested_call, role);
     if (call.name == "delegate") {
-      auto helpers = conversations->ConversationDatabase(id).prepare(
-          "SELECT result,state,task FROM helpers WHERE conversation=? "
-          "AND parent_call=? ORDER BY task");
-      helpers.bind(1, id).bind(2, call.id);
+      std::vector<const StoredHelper*> helpers;
+      for (const auto& helper : conversations->State(id).helpers)
+        if (helper.parent_call == call.id) helpers.push_back(&helper);
+      std::ranges::sort(helpers, {}, &StoredHelper::task);
       std::vector<std::string> results;
       bool incomplete = false;
-      while (helpers.step()) {
-        incomplete |= helpers.text(1) != "completed";
-        if (!helpers.text(0).empty())
-          results.push_back(Helpers::HelperResult(helpers.text(0), id, call.id,
-                                                  helpers.i64(2)));
+      for (const auto* helper : helpers) {
+        incomplete |= helper->state != "completed";
+        if (!helper->result.empty())
+          results.push_back(Helpers::HelperResult(helper->result, id, call.id,
+                                                  helper->task));
       }
       const auto tasks =
           json::Array(json::Get(json::Object(call.arguments), "tasks", "[]"));
@@ -2017,20 +1969,17 @@ auto Tools::Hooks(const std::string& id, bool helper,
           {},
           ToolResources(id, boundary.get())};
     }
-    auto q = conversations->ConversationDatabase(id).prepare(
-        "SELECT state,result,error,project,operation FROM "
-        "receipts WHERE conversation=? AND id=?");
-    q.bind(1, id).bind(2, call.id);
-    if (!q.step()) return std::nullopt;
-    if (q.text(0) == "completed")
-      return ToolOutput(q.text(1), q.i64(2) != 0,
+    const auto* receipt = conversations->State(id).Receipt(call.id);
+    if (!receipt) return std::nullopt;
+    if (receipt->state == "completed")
+      return ToolOutput(receipt->result, receipt->error,
                         ToolResources(id, boundary.get()));
     return ToolResult{
         "Operation outcome is unknown. Query operation_get with op_id=" +
-            q.text(4) + " before continuing.",
+            receipt->operation + " before continuing.",
         true,
         {},
-        {q.text(3)}};
+        {receipt->project}};
   };
   if (boundary) {
     const auto reconcile = hooks.reconcile_tool;
@@ -2052,13 +2001,11 @@ auto Tools::Hooks(const std::string& id, bool helper,
           for (const auto& task : tasks)
             boundary->CheckChild(ReadHelperTask(json::Object(task)));
           std::lock_guard lock(mutex);
-          auto reserved = conversations->ConversationDatabase(id).prepare(
-              "SELECT digest,count FROM helper_delegations WHERE "
-              "conversation=? AND parent=? AND call=?");
-          reserved.bind(1, id).bind(2, boundary->identity).bind(3, call.id);
-          if (!reserved.step()) return std::nullopt;
-          if (reserved.text(0) != crypto::sha256_hex(call.arguments) ||
-              reserved.u64(1) != tasks.size())
+          const auto* reserved = conversations->State(id).Delegation(
+              boundary->identity, call.id);
+          if (!reserved) return std::nullopt;
+          if (reserved->digest != crypto::sha256_hex(call.arguments) ||
+              reserved->count != tasks.size())
             throw Failure("conflict",
                           "Delegation ID reused with different tasks");
           return reconcile(call);
@@ -2218,19 +2165,18 @@ auto Tools::Handle(const RequestIn& request, bool human,
                                   : conversations->GetConversation(conversation).project;
           const auto digest = crypto::sha256_hex(call.name + "\n" + project +
                                                  "\n" + json::Encode(args));
-          auto receipts =
-              conversations->ConversationDatabase(conversation)
-                  .prepare(
-                      "SELECT id FROM receipts WHERE conversation=? AND "
-                      "digest=? AND state<>'completed' ORDER BY id DESC");
-          receipts.bind(1, conversation).bind(2, digest);
-          while (receipts.step()) {
+          std::vector<std::string> unfinished;
+          for (const auto& receipt : conversations->State(conversation).receipts)
+            if (receipt.digest == digest && receipt.state != "completed")
+              unfinished.push_back(receipt.id);
+          std::ranges::sort(unfinished, std::greater{});
+          for (const auto& id : unfinished) {
             auto approval = db.prepare(
                 "SELECT 1 FROM decisions WHERE conversation=? AND call=? AND "
                 "state IN ('pending','allowed')");
-            approval.bind(1, conversation).bind(2, receipts.text(0));
+            approval.bind(1, conversation).bind(2, id);
             if (approval.step()) {
-              result.id = receipts.text(0);
+              result.id = id;
               break;
             }
           }

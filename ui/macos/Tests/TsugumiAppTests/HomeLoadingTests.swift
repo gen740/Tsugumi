@@ -79,7 +79,7 @@ import TsugumiRPC
   #expect(!HostProjectError(code: "folder_not_empty").description.isEmpty)
   let failure = CoreHostFailure(code: "conversation_identity_mismatch", message: "internal diagnostic", requestID: nil)
   #expect(failure.description.contains(".tsugumi"))
-  #expect(failure.description.contains("agent.sqlite"))
+  #expect(failure.description.contains("sessions"))
   #expect(failure.errorDescription == failure.description)
   #expect(!failure.description.contains("internal diagnostic"))
   let stale = CoreHostFailure(code: "stale_project", message: "internal diagnostic", requestID: nil)

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ranges>
 #include <vector>
 
 #include "agent/store.hh"
@@ -108,13 +109,9 @@ auto RunWakes::ToolResult(const std::string& conversation,
     std::lock_guard state(turns_.mutex);
     const auto c = turns_.conversations->GetConversation(conversation);
     if (c.role == "guide") return;
-    auto latest = turns_.conversations->ConversationDatabase(conversation)
-                      .prepare(
-                          "SELECT coalesce(max(rowid),0) FROM "
-                          "conversation_turns WHERE conversation=?");
-    latest.bind(1, conversation);
-    latest.step();
-    turn = latest.i64(0);
+    // Turns are numbered by their place in the conversation, from 1.
+    turn = static_cast<int64_t>(
+        turns_.conversations->State(conversation).turns.size());
   } catch (const std::exception&) {
     return;  // the conversation is gone
   }
@@ -296,25 +293,17 @@ auto RunWakes::Deliver(const std::string& conversation) -> void {
   if (ready.empty()) return;
   std::ranges::sort(ready, {}, &Wake::ended_order);
   const bool on = turns_.RunWake(conversation);
-  auto& store = turns_.conversations->ConversationDatabase(conversation);
-  auto latest = store.prepare(
-      "SELECT state FROM conversation_turns WHERE conversation=? ORDER BY "
-      "rowid DESC LIMIT 1");
-  latest.bind(1, conversation);
+  const auto& stored = turns_.conversations->State(conversation).turns;
   // Only after a turn that finished: a stopped, failed or interrupted turn
   // waits for the person.
-  const bool finished = latest.step() && latest.text(0) == "finished";
+  const bool finished = !stored.empty() && stored.back().state == "finished";
   for (size_t i = 0; i < ready.size(); ++i) {
     auto& wake = ready[i];
-    auto spoke = store.prepare(
-        "SELECT count(*) FROM conversation_turns WHERE conversation=? AND "
-        "rowid>? AND substr(id,1,?)<>?");
-    spoke.bind(1, conversation)
-        .bind(2, wake.turn_rowid)
-        .bind(3, static_cast<int64_t>(kTurnPrefix.size()))
-        .bind(4, std::string(kTurnPrefix));
-    spoke.step();
-    if (!on || !finished || spoke.i64(0) > 0) continue;
+    // Whether the person spoke after the run started.
+    const bool spoke = std::ranges::any_of(
+        stored | std::views::drop(static_cast<size_t>(wake.turn_rowid)),
+        [](const auto& turn) { return !turn.id.starts_with(kTurnPrefix); });
+    if (!on || !finished || spoke) continue;
     // One run per turn; the others wait for that turn to end.
     {
       std::lock_guard lock(mutex_);

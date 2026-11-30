@@ -2,6 +2,7 @@
 #include <sys/stat.h>
 
 #include <set>
+#include <sstream>
 
 #include "project_fixture.hh"
 #include "settings_values.hh"
@@ -735,23 +736,30 @@ TEST_F(SkillsFixture, InterruptedSkillCommitsItsAnswerOnce) {
   ASSERT_TRUE(model.WaitForRequests(1));
   service.Stop(true);
   model.Release();
-  const auto path = directory.path / "project/.tsugumi/agent.sqlite";
-  std::string messages_before, pending_frame;
-  uint64_t message_index = 0;
-  {
-    sql::Db db(path.string());
-    auto messages = db.prepare("SELECT messages FROM conversations WHERE id=?");
-    messages.bind(1, conversation);
-    ASSERT_TRUE(messages.step());
-    messages_before = messages.text(0);
-    auto frame = db.prepare(
-        "SELECT frame,message_index FROM conversation_turns WHERE "
-        "conversation=? AND id='recovered'");
-    frame.bind(1, conversation);
-    ASSERT_TRUE(frame.step());
-    pending_frame = frame.blob(0);
-    message_index = frame.u64(1);
+  const auto path =
+      directory.path / "project/.tsugumi/sessions" / (conversation + ".jsonl");
+  // The parent's messages and pending turn as the file had them.
+  std::vector<std::string> messages_before;
+  json::Members pending_turn;
+  for (std::istringstream lines(Read(path)); !lines.eof();) {
+    std::string line;
+    std::getline(lines, line);
+    if (line.empty()) continue;
+    for (const auto& raw :
+         line.starts_with('[') ? json::Array(line) : std::vector{line}) {
+      const auto record = json::Object(raw);
+      const auto type = json::Text(record, "type");
+      if (type == "messages") {
+        messages_before.resize(std::min<size_t>(
+            messages_before.size(), json::UInt(json::Get(record, "from"))));
+        for (auto& message : json::Array(json::Get(record, "messages")))
+          messages_before.push_back(std::move(message));
+      } else if (type == "turn" && json::Text(record, "id") == "recovered") {
+        pending_turn = record;
+      }
+    }
   }
+  ASSERT_NE(json::Get(pending_turn, "frame"), "null");
   StartHost();
   EXPECT_TRUE(JsonBool(Get(conversation, true).View(), "/resumable"));
   model.Queue(AnthropicText("RECOVERED_SKILL_ANSWER"));
@@ -763,20 +771,15 @@ TEST_F(SkillsFixture, InterruptedSkillCommitsItsAnswerOnce) {
   // Reconstruct the durable state between the helper commit and the parent
   // commit. The completed helper stays in the real store.
   service.Stop(true);
-  {
-    sql::Db db(path.string());
-    sql::Transaction tx(db);
-    auto parent = db.prepare("UPDATE conversations SET messages=? WHERE id=?");
-    parent.bind(1, messages_before).bind(2, conversation).run();
-    auto turn = db.prepare(
-        "UPDATE conversation_turns SET state='running',frame=?,message_index=? "
-        "WHERE conversation=? AND id='recovered'");
-    turn.bind_blob(1, pending_frame)
-        .bind(2, message_index)
-        .bind(3, conversation)
-        .run();
-    tx.commit();
-  }
+  pending_turn["state"] = json::Quote("running");
+  Write(path, Read(path) + "[" +
+                  json::Encode(json::Members{
+                      {"type", json::Quote("messages")},
+                      {"from", "0"},
+                      {"messages", json::Encode(messages_before)},
+                      {"archive", "false"},
+                      {"updated", "1"}}) +
+                  "," + json::Encode(pending_turn) + "]\n");
   StartHost();
   ASSERT_TRUE(Resume(conversation).Code().empty());
   WaitUntilIdle(conversation);

@@ -33,7 +33,7 @@ TEST(HostComponents, HostStoreKeepsOnePrivateWalDatabaseForHostTransactions) {
   EXPECT_EQ(journal.text(0), "wal");
   for (const auto* table :
        {"projects", "folders", "decisions", "providers", "credentials", "environment_projects", "project_paths",
-        "skill_catalogs", "conversation_locations", "model_lists",
+        "skill_catalogs", "model_lists",
         "setting_values", "settings_revision", "accounts",
         "provider_connections", "oauth_hosts"}) {
     auto query = store.db.prepare(
@@ -83,7 +83,8 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   host::ProjectRegistry registry(gate, store.db,
                                  [](const auto&) { return std::nullopt; });
   agent::ConversationStore conversations(
-      gate, store.db, registry, [](auto value) { return value; },
+      gate, store.db, directory.path / "sessions", registry,
+      [](auto value) { return value; },
       [](const auto&) { return false; });
   bool stopping = false;
   host::Decisions decisions(gate, store.db, registry, conversations, stopping,

@@ -99,36 +99,30 @@ auto Turns::RecordOperation(const std::string& id, const std::string& kind,
                             const std::string& call, const std::string& name,
                             const std::string& arguments) -> void {
   std::lock_guard lock(mutex);
-  auto q = conversations->ConversationDatabase(id).prepare(
-      "UPDATE conversation_turns SET operation=? WHERE conversation=? "
-      "AND state='running'");
-  q.bind(1, dependencies.scrub(json::Encode(
-                json::Members{{"kind", json::Quote(kind)},
-                              {"id", json::Quote(call)},
-                              {"name", json::Quote(name)},
-                              {"arguments", json::Quote(arguments)}})))
-      .bind(2, id)
-      .run();
+  const auto operation = dependencies.scrub(
+      json::Encode(json::Members{{"kind", json::Quote(kind)},
+                                 {"id", json::Quote(call)},
+                                 {"name", json::Quote(name)},
+                                 {"arguments", json::Quote(arguments)}}));
+  for (auto turn : conversations->State(id).turns)
+    if (turn.state == "running") {
+      turn.operation = operation;
+      conversations->PutTurn(id, turn);
+    }
 }
 
 auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
     -> std::string {
-  auto seq = conversations->ConversationDatabase(c.id).prepare(
-      "SELECT coalesce(max(seq),0) FROM events WHERE conversation=?");
-  seq.bind(1, c.id);
-  seq.step();
-  auto latest = conversations->ConversationDatabase(c.id).prepare(
-      "SELECT state,operation,approval_digest FROM conversation_turns WHERE "
-      "conversation=? "
-      "ORDER BY rowid DESC LIMIT 1");
-  latest.bind(1, c.id);
-  const auto state = latest.step() ? latest.text(0) : "";
+  const auto& stored = conversations->State(c.id);
+  const auto latest =
+      stored.turns.empty() ? StoredTurn{} : stored.turns.back();
+  const auto& state = latest.state;
   const bool busy = running.contains(c.id);
-  // A finalization failure can leave the durable row in its running state.
+  // A finalization failure can leave the durable turn in its running state.
   const bool resumable = !busy && (state == "interrupted" || state == "running");
   const bool continuable =
       resumable || (!busy && (state == "cancelled" || state == "failed") &&
-                    latest.is_null(2));
+                    !latest.approval_digest);
   A::ConversationResultT result;
   result.conversation =
       std::make_unique<A::ConversationT>(conversations->ConversationData(c));
@@ -136,7 +130,7 @@ auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
   result.resumable = resumable;
   result.continuable = continuable;
   if (resumable) {
-    const auto operation = json::Object(latest.text(1));
+    const auto operation = json::Object(latest.operation);
     result.interrupted_operation = std::make_unique<A::InterruptedOperationT>();
     auto& saved = *result.interrupted_operation;
     saved.kind = json::Text(operation, "kind");
@@ -145,18 +139,14 @@ auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
     saved.arguments_json = json::Text(operation, "arguments");
   }
   result.project_id = c.project;
-  result.event_seq = seq.u64(0);
+  result.event_seq = conversations->LastEventSeq(c.id);
   result.run_wake = RunWake(c.id);
-  auto binding = conversations->ConversationDatabase(c.id).prepare(
-      "SELECT provider,model,effort,fast FROM model_bindings WHERE "
-      "conversation=?");
-  binding.bind(1, c.id);
-  if (binding.step()) {
+  if (const auto& binding = conversations->State(c.id).binding) {
     result.model_binding = std::make_unique<A::ModelBindingT>();
-    result.model_binding->provider_id = binding.text(0);
-    result.model_binding->model = binding.text(1);
-    result.model_binding->effort = binding.text(2);
-    result.model_binding->fast = binding.i64(3) != 0;
+    result.model_binding->provider_id = binding->provider;
+    result.model_binding->model = binding->model;
+    result.model_binding->effort = binding->effort;
+    result.model_binding->fast = binding->fast;
   }
   return wire::AgentReply(request_id, std::move(result));
 }
@@ -386,18 +376,14 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                   std::string pending_frame, const std::string& display,
                   const std::string& note) -> void {
   auto c = conversations->GetConversation(id);
-  auto& store = conversations->ConversationDatabase(id);
   auto digest_frame = pending_frame;
   if (!digest_frame.empty())
     A::GetMutableMessage(digest_frame.data())->mutate_request_id(0);
   const auto digest =
       crypto::sha256_hex(digest_frame.empty() ? text : digest_frame);
   if (!turn.empty()) {
-    auto old = store.prepare(
-        "SELECT digest FROM conversation_turns WHERE conversation=? AND id=?");
-    old.bind(1, id).bind(2, turn);
-    if (old.step()) {
-      if (old.text(0) != digest)
+    if (const auto* old = conversations->State(id).Turn(turn)) {
+      if (old->digest != digest)
         throw Failure("conflict", "The turn ID was reused for another message");
       return;
     }
@@ -421,17 +407,13 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
   size_t pending_index = messages.size() - 1;
   auto active_turn = turn;
   std::optional<std::string> approval_digest;
-  {
-    auto previous = store.prepare(
-        "SELECT id,state,action,frame,message_index,approval_digest "
-        "FROM conversation_turns WHERE conversation=? ORDER BY rowid DESC "
-        "LIMIT 1");
-    previous.bind(1, id);
-    if (previous.step()) {
-      auto state = previous.text(1);
+  if (const auto& turns = conversations->State(id).turns; !turns.empty()) {
+    const auto previous = turns.back();
+    {
+      auto state = previous.state;
       if (state == "running") state = "interrupted";
-      const bool has_frame = !previous.is_null(3);
-      const bool scoped = !previous.is_null(5);
+      const bool has_frame = previous.frame.has_value();
+      const bool scoped = previous.approval_digest.has_value();
       const bool resume = turn.empty() && action == A::Action::Resume;
       if (state == "interrupted" && has_frame && !resume)
         throw Failure("busy", "Resume or cancel the pending message first");
@@ -440,13 +422,13 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                       "Resend the message to start a new Skill turn");
       if (resume &&
           (state == "interrupted" || (state == "failed" && has_frame))) {
-        active_turn = previous.text(0);
-        action = static_cast<A::Action>(previous.i64(2));
+        active_turn = previous.id;
+        action = static_cast<A::Action>(previous.action);
         if (has_frame) {
-          pending_frame = previous.blob(3);
-          pending_index = previous.u64(4);
+          pending_frame = *previous.frame;
+          pending_index = previous.message_index.value_or(0);
         }
-        if (scoped) approval_digest = previous.text(5);
+        if (scoped) approval_digest = previous.approval_digest;
       }
     }
   }
@@ -481,49 +463,40 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
     approval_digest = current;
   }
   if (approval_digest) Human(human);
-  sql::Transaction tx(store);
-  auto binding = store.prepare(
-      "INSERT OR REPLACE INTO model_bindings VALUES(?,?,?,?,?)");
-  binding.bind(1, id)
-      .bind(2, config.auth == ProviderAuth::ChatGPT         ? "chatgpt"
-               : config.auth == ProviderAuth::None          ? "fixture"
-               : config.api == ProviderAPI::OpenAIResponses ? "openai"
-                                                            : "anthropic")
-      .bind(3, config.model)
-      .bind(4, config.effort)
-      .bind(5, config.fast ? 1 : 0)
-      .run();
+  ConversationStore::Batch tx(*conversations, id);
+  conversations->SetBinding(
+      id, {config.auth == ProviderAuth::ChatGPT         ? "chatgpt"
+           : config.auth == ProviderAuth::None          ? "fixture"
+           : config.api == ProviderAPI::OpenAIResponses ? "openai"
+                                                        : "anthropic",
+           config.model, config.effort, config.fast});
   conversations->SaveMessages(id, messages);
   if (turn.empty() && !active_turn.empty()) {
-    auto q = store.prepare(
-        "UPDATE conversation_turns SET state='running' "
-        "WHERE conversation=? AND id=?");
-    q.bind(1, id).bind(2, active_turn).run();
+    auto resumed = *conversations->State(id).Turn(active_turn);
+    resumed.state = "running";
+    conversations->PutTurn(id, resumed);
   } else {
-    if (active_turn.empty()) {
-      auto counter = store.prepare(
-          "SELECT count(*) FROM conversation_turns WHERE conversation=?");
-      counter.bind(1, id).step();
-      active_turn = "action-" + std::to_string(counter.i64(0) + 1);
+    if (active_turn.empty())
+      active_turn = "action-" +
+                    std::to_string(conversations->State(id).turns.size() + 1);
+    StoredTurn started;
+    started.id = active_turn;
+    started.digest = digest;
+    started.state = "running";
+    started.action = static_cast<int64_t>(action);
+    if (!pending_frame.empty()) {
+      started.frame = pending_frame;
+      started.message_index = pending_index;
     }
-    auto q = store.prepare(
-        "INSERT INTO conversation_turns VALUES(?,?,?,'running',?,'{}',?,?,?)");
-    q.bind(1, id)
-        .bind(2, active_turn)
-        .bind(3, digest)
-        .bind(4, static_cast<int>(action));
-    if (!pending_frame.empty())
-      q.bind_blob(5, pending_frame).bind(6, static_cast<uint64_t>(pending_index));
-    q.bind(7, approval_digest).run();
+    started.approval_digest = approval_digest;
+    conversations->PutTurn(id, started);
   }
   RecordOperation(id, !pending_frame.empty()         ? "preparing"
                       : action == A::Action::Compact ? "compact"
                                                      : "model");
-  if (c.title.empty() && !text.empty() && note.empty()) {
-    auto q = store.prepare("UPDATE conversations SET title=? WHERE id=?");
-    q.bind(1, Excerpt(dependencies.scrub(text), 0, 160)).bind(2, id).run();
-  }
-  tx.commit();
+  if (c.title.empty() && !text.empty() && note.empty())
+    conversations->SetTitle(id, Excerpt(dependencies.scrub(text), 0, 160));
+  tx.Commit();
   // Once a job clears running, it never needs the mutex again. Reap it
   // from a different thread before launching more work.
   std::erase_if(jobs,
@@ -568,16 +541,14 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                     std::lock_guard lock(mutex);
                     if (stop.stop_requested()) throw Cancelled();
                     messages[pending_index].content = {std::move(block)};
-                    auto& store = conversations->ConversationDatabase(id);
-                    sql::Transaction tx(store);
+                    ConversationStore::Batch tx(*conversations, id);
                     conversations->SaveMessages(
                         id, messages, ConversationStore::SaveMode::PrepareSend);
-                    auto pending = store.prepare(
-                        "UPDATE conversation_turns SET "
-                        "frame=NULL,message_index=NULL "
-                        "WHERE conversation=? AND id=?");
-                    pending.bind(1, id).bind(2, turn).run();
-                    tx.commit();
+                    auto prepared = *conversations->State(id).Turn(turn);
+                    prepared.frame.reset();
+                    prepared.message_index.reset();
+                    conversations->PutTurn(id, prepared);
+                    tx.Commit();
                   }
                   RecordOperation(
                       id, action == A::Action::Compact ? "compact" : "model");
@@ -616,17 +587,13 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               }
               std::lock_guard lock(mutex);
               if (stop.stop_requested()) {
-                auto previous = conversations->ConversationDatabase(id).prepare(
-                    "SELECT state FROM conversation_turns WHERE conversation=? "
-                    "AND id=?");
-                previous.bind(1, id).bind(2, turn);
+                const auto* previous = conversations->State(id).Turn(turn);
                 const bool explicitly_cancelled =
-                    previous.step() && previous.text(0) == "cancelled";
+                    previous && previous->state == "cancelled";
                 final_state = stopping && !explicitly_cancelled ? "interrupted"
                                                                 : "cancelled";
               }
-              auto& store = conversations->ConversationDatabase(id);
-              sql::Transaction tx(store);
+              ConversationStore::Batch tx(*conversations, id);
               if (approval_digest && final_state == "finished")
                 conversations->SaveMessages(id, messages);
               // A preparation failure leaves the original send available for
@@ -635,17 +602,16 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               const bool retain_frame =
                   final_state == "interrupted" ||
                   (final_state == "failed" && !approval_digest);
-              auto q = store.prepare(
-                  "UPDATE conversation_turns SET state=?1,"
-                  "frame=CASE WHEN ?2 THEN frame END,"
-                  "message_index=CASE WHEN ?2 THEN message_index END "
-                  "WHERE conversation=?3 AND id=?4");
-              q.bind(1, final_state)
-                  .bind(2, retain_frame)
-                  .bind(3, id)
-                  .bind(4, turn)
-                  .run();
-              tx.commit();
+              if (const auto* stored = conversations->State(id).Turn(turn)) {
+                auto ended = *stored;
+                ended.state = final_state;
+                if (!retain_frame) {
+                  ended.frame.reset();
+                  ended.message_index.reset();
+                }
+                conversations->PutTurn(id, ended);
+              }
+              tx.Commit();
               dependencies.event(id, wire::Event("finished"));
               running.erase(id);
               if (dependencies.turn_ended) dependencies.turn_ended(id);
@@ -676,19 +642,15 @@ auto Turns::SummaryReply(uint64_t id, std::string_view raw) -> std::string {
 auto Turns::AddUsage(const std::string& conversation, const Usage& usage)
     -> void {
   std::lock_guard lock(mutex);
-  auto old = conversations->ConversationDatabase(conversation)
-                 .prepare("SELECT json FROM usage WHERE conversation=?");
-  old.bind(1, conversation);
-  auto values = old.step() ? json::Object(old.text(0)) : json::Members{};
+  const auto& old = conversations->State(conversation).usage;
+  auto values = old.empty() ? json::Members{} : json::Object(old);
   for (const auto& [key, count] : std::vector<std::pair<std::string, uint64_t>>{
            {"inputTokens", usage.input_tokens},
            {"outputTokens", usage.output_tokens},
            {"cacheReadTokens", usage.cache_read_tokens},
            {"cacheWriteTokens", usage.cache_write_tokens}})
     values[key] = std::to_string(json::UInt(json::Get(values, key)) + count);
-  auto save = conversations->ConversationDatabase(conversation)
-                  .prepare("INSERT OR REPLACE INTO usage VALUES(?,?)");
-  save.bind(1, conversation).bind(2, json::Encode(values)).run();
+  conversations->SetUsage(conversation, json::Encode(values));
 }
 
 auto Turns::Handle(const RequestIn& request, bool human,
@@ -720,11 +682,15 @@ auto Turns::Handle(const RequestIn& request, bool human,
         Human(human);
         if (running.contains(id))
           throw Failure("busy", "Cancel before clearing the conversation");
+        ConversationStore::Batch tx(*conversations, id);
         conversations->SaveMessages(id, {});
-        auto turns = conversations->ConversationDatabase(id).prepare(
-            "UPDATE conversation_turns SET state='finished',frame=NULL,"
-            "message_index=NULL WHERE conversation=?");
-        turns.bind(1, id).run();
+        for (auto cleared : conversations->State(id).turns) {
+          cleared.state = "finished";
+          cleared.frame.reset();
+          cleared.message_index.reset();
+          conversations->PutTurn(id, cleared);
+        }
+        tx.Commit();
       } else
         Start(human, id, {}, {}, p->action());
       return wire::AgentReply(request.request_id, S::AcknowledgementT{});
@@ -733,14 +699,17 @@ auto Turns::Handle(const RequestIn& request, bool human,
       const auto id =
           r->value_as_ConversationCancelRequest()->conversation_id()->str();
       conversations->OwnConversation(id, human);
-      auto& store = conversations->ConversationDatabase(id);
-      store
-          .prepare(
-              "UPDATE conversation_turns SET "
-              "state='cancelled',frame=NULL,message_index=NULL "
-              "WHERE conversation=? AND state IN ('running','interrupted')")
-          .bind(1, id)
-          .run();
+      {
+        ConversationStore::Batch tx(*conversations, id);
+        for (auto cancelled : conversations->State(id).turns)
+          if (cancelled.state == "running" || cancelled.state == "interrupted") {
+            cancelled.state = "cancelled";
+            cancelled.frame.reset();
+            cancelled.message_index.reset();
+            conversations->PutTurn(id, cancelled);
+          }
+        tx.Commit();
+      }
       if (auto found = jobs.find(id); found != jobs.end())
         found->second.worker->request_stop();
       dependencies.cancel_file_tools(id);

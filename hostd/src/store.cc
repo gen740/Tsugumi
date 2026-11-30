@@ -2,8 +2,6 @@
 
 #include <sys/stat.h>
 
-#include "agent/store.hh"
-
 namespace tsugumi::host {
 HostStore::HostStore(const std::filesystem::path& directory)
     : db((directory / "host.sqlite").string()) {
@@ -53,8 +51,6 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "CREATE TABLE IF NOT EXISTS secrets(id TEXT PRIMARY KEY, value TEXT "
         "NOT NULL)");
     db.exec(
-        "CREATE TABLE IF NOT EXISTS conversation_locations(conversation TEXT "
-        "PRIMARY KEY, project TEXT NOT NULL);"
         "CREATE TABLE IF NOT EXISTS environment_projects(key TEXT PRIMARY KEY, "
         "project TEXT NOT NULL);"
         "CREATE TABLE IF NOT EXISTS project_attached_roots(project TEXT NOT "
@@ -68,7 +64,6 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "CREATE TABLE IF NOT EXISTS model_lists(id TEXT NOT NULL, profile TEXT "
         "NOT NULL, account_profile TEXT NOT NULL, models BLOB NOT NULL, "
         "PRIMARY KEY(id,profile,account_profile));");
-    agent::CreateConversationTables(db);
   });
 }
 }  // namespace tsugumi::host

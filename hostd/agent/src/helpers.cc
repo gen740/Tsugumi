@@ -124,19 +124,13 @@ auto Helpers::RunHelper(const std::string& conversation,
   ProviderConfig config;
   {
     std::lock_guard lock(mutex);
-    auto old = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT digest,messages,result,state FROM helpers WHERE "
-                       "conversation=? AND parent_call=? AND task=?");
-    old.bind(1, conversation)
-        .bind(2, parent_call)
-        .bind(3, static_cast<int>(index));
-    if (old.step()) {
-      if (old.text(0) != digest)
+    if (const auto* old =
+            conversations->State(conversation).Helper(parent_call, index)) {
+      if (old->digest != digest)
         throw Failure("conflict",
                       "A helper ID was reused for different instructions");
-      messages = ParseMessages(old.text(1));
-      if (old.text(3) == "completed") return old.text(2);
+      messages = ParseMessages(old->messages);
+      if (old->state == "completed") return old->result;
     } else {
       ContentBlock instruction;
       instruction.text =
@@ -157,8 +151,7 @@ auto Helpers::RunHelper(const std::string& conversation,
           std::to_string(task.depth.value_or(0)) +
           "; count=" + std::to_string(task.count.value_or(0)) +
           " children over your lifetime. The host enforces this capability.";
-      auto& store = conversations->ConversationDatabase(conversation);
-      sql::Transaction tx(store);
+      ConversationStore::Batch tx(*conversations, conversation);
       if (direct)
         conversations->RememberResource(
             conversation, conversations->GetConversation(conversation).project);
@@ -178,30 +171,25 @@ auto Helpers::RunHelper(const std::string& conversation,
             stored_task.run_cards.get()})
         if (cards)
           for (auto& card : cards->cards) redact(card);
-      auto insert = store.prepare(
-          "INSERT INTO helpers "
-          "VALUES(?,?,?,?,?,'','running',?,?,'[]')");
-      insert.bind(1, conversation)
-          .bind(2, parent_call)
-          .bind(3, static_cast<int>(index))
-          .bind(4, digest)
-          .bind(5, dependencies.scrub(SerializeMessages(messages)))
-          .bind_blob(6, flat::encode<Tsugumi::Agent::HelperTask>(stored_task))
-          .bind(
-              7,
-              static_cast<int>(
-                  conversations
-                      ->ConversationData(
-                          conversations->GetConversation(conversation))
-                      .archive.size() +
-                  std::ranges::count_if(
-                      ParseMessages(conversations->GetConversation(conversation)
-                                        .messages),
-                      [](const auto& message) {
-                        return !message.context_summary;
-                      })))
-          .run();
-      tx.commit();
+      StoredHelper helper;
+      helper.parent_call = parent_call;
+      helper.task = index;
+      helper.digest = digest;
+      helper.state = "running";
+      helper.spec = flat::encode<Tsugumi::Agent::HelperTask>(stored_task);
+      helper.anchor = static_cast<uint64_t>(
+          conversations
+              ->ConversationData(conversations->GetConversation(conversation))
+              .archive.size() +
+          std::ranges::count_if(
+              ParseMessages(
+                  conversations->GetConversation(conversation).messages),
+              [](const auto& message) { return !message.context_summary; }));
+      conversations->PutHelper(conversation, helper);
+      conversations->SaveHelperMessages(
+          conversation, parent_call, index,
+          dependencies.scrub(SerializeMessages(messages)));
+      tx.Commit();
     }
     config = providers->ForConversation(conversation);
   }
@@ -223,15 +211,9 @@ auto Helpers::RunHelper(const std::string& conversation,
   std::vector<std::string> owned_receipts;
   {
     std::lock_guard lock(mutex);
-    auto receipts =
-        conversations->ConversationDatabase(conversation)
-            .prepare(
-                "SELECT result FROM receipts WHERE conversation=? AND "
-                "substr(id,1,?)=? AND state='completed' ORDER BY rowid");
-    receipts.bind(1, conversation)
-        .bind(2, static_cast<int>(scope.size()))
-        .bind(3, scope);
-    while (receipts.step()) owned_receipts.push_back(receipts.text(0));
+    for (const auto& receipt : conversations->State(conversation).receipts)
+      if (receipt.id.starts_with(scope) && receipt.state == "completed")
+        owned_receipts.push_back(receipt.result);
   }
   for (const auto& raw : owned_receipts) boundary->Restore(raw, read);
   auto hooks = tools->Hooks(conversation, true, boundary);
@@ -250,37 +232,20 @@ auto Helpers::RunHelper(const std::string& conversation,
   };
   hooks.checkpoint = [this, conversation, parent_call, index, emit](const auto& saved) {
     std::lock_guard lock(mutex);
-    sql::Transaction tx(conversations->ConversationDatabase(conversation));
+    ConversationStore::Batch tx(*conversations, conversation);
     for (const auto& message : saved)
       for (const auto& block : message.content)
         for (const auto& resource : block.resource_ids)
           conversations->RememberResource(conversation, resource);
-    auto old = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT messages,archive FROM helpers WHERE "
-                       "conversation=? AND parent_call=? AND task=?");
-    old.bind(1, conversation)
-        .bind(2, parent_call)
-        .bind(3, static_cast<int>(index));
-    if (!old.step()) throw Failure("not_found", "Missing helper checkpoint");
-    auto archive = ParseMessages(old.text(1));
-    const auto serialized = dependencies.scrub(SerializeMessages(saved));
-    const auto removed =
-        Displaced(ParseMessages(old.text(0)), ParseMessages(serialized));
-    archive.insert(archive.end(), removed.begin(), removed.end());
-    // Archive and replacement are committed together, including equal-sized
-    // replacements. The result remains the helper's final report.
-    auto update = conversations->ConversationDatabase(conversation)
-                      .prepare(
-                          "UPDATE helpers SET messages=?,archive=? WHERE "
-                          "conversation=? AND parent_call=? AND task=?");
-    update.bind(1, serialized)
-        .bind(2, dependencies.scrub(SerializeMessages(archive)))
-        .bind(3, conversation)
-        .bind(4, parent_call)
-        .bind(5, static_cast<int>(index))
-        .run();
-    tx.commit();
+    if (!conversations->State(conversation).Helper(parent_call, index))
+      throw Failure("not_found", "Missing helper checkpoint");
+    // The store archives the displaced originals with the replacement,
+    // including equal-sized replacements. The result remains the helper's
+    // final report.
+    conversations->SaveHelperMessages(
+        conversation, parent_call, index,
+        dependencies.scrub(SerializeMessages(saved)));
+    tx.Commit();
     emit(wire::Event("checkpoint"));
   };
   auto tools = this->tools->catalog.ModelSpecs(
@@ -292,8 +257,7 @@ auto Helpers::RunHelper(const std::string& conversation,
   std::string output;
   {
     std::lock_guard lock(mutex);
-    sql::Transaction transaction(
-        conversations->ConversationDatabase(conversation));
+    ConversationStore::Batch transaction(*conversations, conversation);
     turns->AddUsage(conversation, result.usage);
     auto trace = messages;
     std::erase_if(trace,
@@ -302,18 +266,12 @@ auto Helpers::RunHelper(const std::string& conversation,
         {"name", json::Quote(name)},
         {"messages", dependencies.scrub(SerializeMessages(trace))},
         {"error", json::Quote(result.error)}});
-    auto update = conversations->ConversationDatabase(conversation)
-                      .prepare(
-                          "UPDATE helpers SET result=?,state=? WHERE "
-                          "conversation=? AND parent_call=? AND task=?");
-    update.bind(1, output)
-        .bind(2, result.outcome == RunOutcome::Cancelled ? "interrupted"
-                                                         : "completed")
-        .bind(3, conversation)
-        .bind(4, parent_call)
-        .bind(5, static_cast<int>(index))
-        .run();
-    transaction.commit();
+    auto ended = *conversations->State(conversation).Helper(parent_call, index);
+    ended.result = output;
+    ended.state = result.outcome == RunOutcome::Cancelled ? "interrupted"
+                                                          : "completed";
+    conversations->PutHelper(conversation, ended);
+    transaction.Commit();
   }
   return output;
 }

@@ -120,7 +120,7 @@ struct Service::State {
         });
     providers = std::make_unique<Providers>(state_gate, db, *host_settings);
     conversations = std::make_unique<ConversationStore>(
-        state_gate, db, registry,
+        state_gate, db, options.state_dir / "sessions", registry,
         [this](std::string raw) { return Scrub(std::move(raw)); },
         [this](const std::string& id) { return turns->running.contains(id); },
         options.application);

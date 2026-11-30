@@ -613,7 +613,7 @@ struct Environments::Impl {
       const auto scratch = options.run_scratch_directory.empty()
                                ? run_scratch_root()
                                : options.run_scratch_directory;
-      ProjectStatePath(entry.state.project, "agent.sqlite");
+      ProjectStatePath(entry.state.project, "sessions");
       if (options.process->Guest() && !entry.requirements)
         entry.requirements = load_host_requirements(entry.state.project);
       auto launch = Plan(entry);

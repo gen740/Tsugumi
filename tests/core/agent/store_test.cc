@@ -61,6 +61,13 @@ auto Snapshot(std::string_view text) -> Tsugumi::Agent::ConversationT {
 }
 
 namespace A = Tsugumi::Agent;
+auto RunningTurn() -> agent::StoredTurn {
+  agent::StoredTurn turn;
+  turn.id = "turn";
+  turn.digest = "digest";
+  turn.state = "running";
+  return turn;
+}
 template <class Native, class Call>
 auto WithRequest(const Native& request, Call call) -> decltype(auto) {
   using Table = typename Native::TableType;
@@ -82,7 +89,8 @@ struct ConversationStoreTest : testing::Test {
   ConversationStoreTest() { Open(); }
   auto Open() -> void {
     store = std::make_unique<agent::ConversationStore>(
-        gate, home.db, registry, [](std::string text) { return text; },
+        gate, home.db, directory.path / "sessions", registry,
+        [](std::string text) { return text; },
         [this](const auto&) { return busy; });
   }
   auto Register(const std::string& project) -> std::filesystem::path {
@@ -183,13 +191,11 @@ TEST_F(ConversationStoreTest,
   EXPECT_EQ(children_started, 1u);
   const auto saved = store->GetConversation("nested").messages;
   EXPECT_FALSE(saved.contains("tool_result"));
-  auto child = home.db.prepare(
-      "SELECT state,result,parent_call FROM helpers "
-      "WHERE conversation='nested'");
-  ASSERT_TRUE(child.step());
-  EXPECT_EQ(child.text(0), "completed");
-  EXPECT_TRUE(child.text(1).contains("RECOVERED_CHILD_EVIDENCE"));
-  const auto child_call = child.text(2);
+  ASSERT_EQ(store->State("nested").helpers.size(), 1u);
+  const auto child = store->State("nested").helpers.front();
+  EXPECT_EQ(child.state, "completed");
+  EXPECT_TRUE(child.result.contains("RECOVERED_CHILD_EVIDENCE"));
+  const auto child_call = child.parent_call;
   // Reopen the store and reconstruct the boundary as on a host restart.
   helpers.reset();
   Open();
@@ -213,10 +219,10 @@ TEST_F(ConversationStoreTest,
   ASSERT_EQ(requests.size(), 4u);
   EXPECT_TRUE(requests[2].contains("RECOVERED_CHILD_EVIDENCE"));
   EXPECT_TRUE(requests[3].contains("lifetime child count exhausted"));
-  auto count = home.db.prepare(
-      "SELECT SUM(count) FROM helper_delegations WHERE conversation='nested'");
-  ASSERT_TRUE(count.step());
-  EXPECT_EQ(count.u64(0), 1u);
+  uint64_t count = 0;
+  for (const auto& delegation : store->State("nested").delegations)
+    count += delegation.count;
+  EXPECT_EQ(count, 1u);
   const auto reconciler =
       tools.Hooks("nested", true, boundary()).reconcile_tool;
   const auto conflict = reconciler(
@@ -227,41 +233,73 @@ TEST_F(ConversationStoreTest,
 }
 
 TEST_F(ConversationStoreTest,
-       ProjectDatabasesKeepTheirLocksAndRecoverySeparateFromHome) {
+       ProjectFilesKeepTheirLocksAndRecoverySeparateFromHome) {
   std::lock_guard lock(gate.mutex);
   const auto root = Register("project");
   Create("home");
   Create("local", "project");
   EXPECT_EQ(store->OpenedPath("project"),
             std::filesystem::canonical(root) / ".tsugumi");
-  auto home_count = home.db.prepare("SELECT count(*) FROM conversations");
-  ASSERT_TRUE(home_count.step());
-  EXPECT_EQ(home_count.i64(0), 1);
-  auto& project = store->ConversationDatabase("local");
-  EXPECT_NE(&project, &home.db);
-  {
-    auto journal = project.prepare("PRAGMA journal_mode");
-    ASSERT_TRUE(journal.step());
-    EXPECT_EQ(journal.text(0), "delete");
-  }
+  EXPECT_TRUE(std::filesystem::exists(directory.path / "sessions/home.jsonl"));
+  EXPECT_FALSE(std::filesystem::exists(directory.path / "sessions/local.jsonl"));
+  EXPECT_TRUE(
+      std::filesystem::exists(root / ".tsugumi/sessions/local.jsonl"));
   EXPECT_FALSE(fs::FileLock::try_acquire(root / ".tsugumi/agent.lock"));
-  for (auto* db : {&home.db, &project})
-    db->exec(
-        "INSERT INTO "
-        "conversation_turns(conversation,id,digest,state,action,operation) "
-        "VALUES('fixture','turn','digest','running',0,'{}')");
+  for (const auto* id : {"home", "local"})
+    store->PutTurn(id, RunningTurn());
   store.reset();
   {
     auto released = fs::FileLock::try_acquire(root / ".tsugumi/agent.lock");
     ASSERT_TRUE(released);
   }
   Open();
-  for (auto* db : {&home.db, &store->ConversationDatabase("local")}) {
-    auto turn = db->prepare(
-        "SELECT state FROM conversation_turns WHERE conversation='fixture'");
-    ASSERT_TRUE(turn.step());
-    EXPECT_EQ(turn.text(0), "interrupted");
+  for (const auto* id : {"home", "local"}) {
+    const auto* turn = store->State(id).Turn("turn");
+    ASSERT_TRUE(turn);
+    EXPECT_EQ(turn->state, "interrupted");
   }
+}
+
+TEST_F(ConversationStoreTest, AConversationIsOneReadableAppendOnlyFile) {
+  std::lock_guard lock(gate.mutex);
+  Create("readable");
+  agent::ContentBlock text;
+  text.text = "first";
+  std::vector<agent::Message> messages{
+      {"user", {text}, {}, {}, agent::ProviderAPI::AnthropicMessages}};
+  store->SaveMessages("readable", messages);
+  text.text = "second";
+  messages.push_back(
+      {"assistant", {text}, {}, {}, agent::ProviderAPI::AnthropicMessages});
+  store->SaveMessages("readable", messages);
+  const auto path = directory.path / "sessions/readable.jsonl";
+  const auto lines = Read(path);
+  // The second checkpoint appends only the new message.
+  EXPECT_EQ(std::ranges::count(lines, '\n'), 3);
+  EXPECT_EQ(lines.find("\"first\""), lines.rfind("\"first\""));
+  // A batch is one line; an unfinished last line is cut off on reopening.
+  {
+    agent::ConversationStore::Batch batch(*store, "readable");
+    store->SetTitle("readable", "Title");
+    store->SetUsage("readable", R"({"inputTokens":3})");
+    batch.Commit();
+  }
+  EXPECT_EQ(std::ranges::count(Read(path), '\n'), 4);
+  {
+    agent::ConversationStore::Batch batch(*store, "readable");
+    store->SetTitle("readable", "Never written");
+  }
+  EXPECT_EQ(store->State("readable").title, "Title");
+  Write(path, Read(path) + R"({"type":"title","title":"torn)");
+  Open();
+  EXPECT_EQ(store->State("readable").title, "Title");
+  EXPECT_EQ(store->State("readable").usage, R"({"inputTokens":3})");
+  EXPECT_EQ(agent::ParseMessages(store->State("readable").messages).size(), 2u);
+  EXPECT_EQ(Read(path).back(), '\n');
+  // A damaged complete line is reported, never skipped.
+  Write(path, Read(path) + "not json\n");
+  Open();
+  EXPECT_THROW(store->State("readable"), host::Failure);
 }
 TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
   std::lock_guard lock(gate.mutex);
@@ -389,10 +427,18 @@ TEST_F(ConversationStoreTest,
   EXPECT_TRUE(page.busy);
   EXPECT_GT(page.next_seq, 0);
   // A full page of newer human conversations must not hide external ones.
-  store->ConversationDatabase("external").exec(
-      "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500) "
-      "INSERT INTO conversations SELECT 'user-'||i,project,role,title,messages,"
-      "updated+1,'user' FROM conversations,n WHERE id='external'");
+  const auto sessions =
+      std::filesystem::path(registry.Location("project").value()) /
+      ".tsugumi/sessions";
+  for (int i = 1; i <= 500; ++i) {
+    const auto id = "user-" + std::to_string(i);
+    Write(sessions / (id + ".jsonl"),
+          R"({"created":)" + std::to_string(store->State("external").updated + 1) +
+              R"(,"id":")" + id +
+              R"(","owner":"user","project":"project","role":"worker","type":"conversation"})" +
+              "\n");
+  }
+  Open();
   A::ConversationListRequestT list;
   EXPECT_EQ(
       WithRequest(list,
@@ -430,15 +476,15 @@ TEST_F(ConversationStoreTest,
     EXPECT_TRUE(std::ranges::any_of(human.archive, [&](const auto& m) {
       return m->content_json.contains(text);
     }));
-  auto archives =
-      home.db.prepare("SELECT messages FROM archives ORDER BY rowid");
-  ASSERT_TRUE(archives.step());
-  EXPECT_EQ(agent::ParseMessages(archives.text(0)).at(0).content[0].text,
+  const auto& archives = store->State("conversation").archives;
+  ASSERT_EQ(archives.size(), 2u);
+  EXPECT_EQ(agent::ParseMessages(archives[0]).at(0).content[0].text,
             "FULL_RESULT_BEFORE_SHORTENING");
-  ASSERT_TRUE(archives.step());
-  EXPECT_EQ(agent::ParseMessages(archives.text(0)).at(0).content[0].text,
+  EXPECT_EQ(agent::ParseMessages(archives[1]).at(0).content[0].text,
             "original request");
-  EXPECT_FALSE(archives.step());
+  // Replaying the file archives the same originals.
+  Open();
+  EXPECT_EQ(store->State("conversation").archives.size(), 2u);
 }
 
 TEST_F(ConversationStoreTest,
@@ -464,11 +510,8 @@ TEST_F(ConversationStoreTest,
   compacted.insert(compacted.end(), original.begin() + 4, original.end());
   store->SaveMessages("repeated", compacted);
   std::vector<agent::Message> visible;
-  auto archived = home.db.prepare(
-      "SELECT messages FROM archives WHERE conversation='repeated' ORDER BY "
-      "rowid");
-  while (archived.step()) {
-    const auto messages = agent::ParseMessages(archived.text(0));
+  for (const auto& archived : store->State("repeated").archives) {
+    const auto messages = agent::ParseMessages(archived);
     visible.insert(visible.end(), messages.begin(), messages.end());
   }
   for (const auto& message :
@@ -492,21 +535,18 @@ TEST_F(ConversationStoreTest, AppendingToolBlocksDoesNotDuplicateHistory) {
   messages.back().content.push_back(block);
   store->SaveMessages("conversation", messages);
   store->SaveMessages("conversation", messages);
-  auto archives = home.db.prepare("SELECT count(*) FROM archives");
-  ASSERT_TRUE(archives.step());
-  EXPECT_EQ(archives.i64(0), 0);
+  EXPECT_TRUE(store->State("conversation").archives.empty());
   // A failed replacement cannot erase the original or leave a partial archive.
-  home.db.exec(
-      "CREATE TRIGGER fail_save BEFORE UPDATE ON conversations BEGIN "
-      "SELECT RAISE(ABORT,'fixture'); END");
+  const auto path = directory.path / "sessions/conversation.jsonl";
+  std::filesystem::permissions(path, std::filesystem::perms::owner_read);
   EXPECT_THROW(store->SaveMessages("conversation", {}), std::exception);
+  std::filesystem::permissions(path, std::filesystem::perms::owner_read |
+                                         std::filesystem::perms::owner_write);
   EXPECT_EQ(
       agent::ParseMessages(store->GetConversation("conversation").messages)
           .size(),
       1u);
-  auto count = home.db.prepare("SELECT count(*) FROM archives");
-  ASSERT_TRUE(count.step());
-  EXPECT_EQ(count.i64(0), 0);
+  EXPECT_TRUE(store->State("conversation").archives.empty());
 }
 
 TEST_F(ConversationStoreTest,
@@ -520,9 +560,14 @@ TEST_F(ConversationStoreTest,
   auto other_lock = fs::FileLock::try_acquire(other / ".tsugumi/agent.lock");
   ASSERT_TRUE(other_lock);
   Open();
-  ASSERT_NE(store->ProjectDatabase("known"), nullptr);
   EXPECT_EQ(store->GetConversation("conversation").project, "known");
-  EXPECT_EQ(store->Databases().size(), 2u);
+  EXPECT_TRUE(store->OpenedPath("known"));
+  A::ConversationListRequestT list;
+  EXPECT_EQ(
+      WithRequest(list,
+                  [&](const auto& value) { return store->List(value, true); })
+          .conversations.size(),
+      1u);
   EXPECT_EQ(Create("new", "known").project, "known");
   EXPECT_EQ(Create("home-new").project, "");
 }
@@ -535,7 +580,7 @@ TEST_F(ConversationStoreTest,
   std::filesystem::remove_all(root / ".tsugumi");
   std::filesystem::create_directory_symlink(outside, root / ".tsugumi");
   try {
-    store->ProjectDatabase("project", true);
+    Create("linked", "project");
     FAIL() << "A linked state folder was accepted";
   } catch (const host::Failure& error) {
     EXPECT_EQ(error.code, "invalid_request");
@@ -548,8 +593,10 @@ TEST_F(ConversationStoreTest,
                "')");
   Open();
   try {
-    store->ProjectDatabase("foreign");
-    FAIL() << "A foreign project's conversation database was accepted";
+    A::ConversationListRequestT list;
+    list.project_id = "foreign";
+    WithRequest(list, [&](const auto& value) { return store->List(value, true); });
+    FAIL() << "A foreign project's conversation records were accepted";
   } catch (const host::Failure& error) {
     EXPECT_EQ(error.code, "conversation_identity_mismatch");
   }
@@ -559,13 +606,13 @@ TEST_F(ConversationStoreTest,
   Register("broken");
   Register("healthy");
   Create("foreign", "broken");
-  auto& broken = store->ConversationDatabase("foreign");
-  broken.exec(
-      "UPDATE conversations SET project='old-identity';"
-      "INSERT INTO "
-      "conversation_turns(conversation,id,digest,state,action,operation) "
-      "VALUES('foreign','turn','digest','running',0,'{}')");
+  store->PutTurn("foreign", RunningTurn());
   store.reset();
+  const auto broken = directory.path / "broken/.tsugumi/sessions/foreign.jsonl";
+  auto lines = Read(broken);
+  lines.replace(lines.find(R"("project":"broken")"), 18,
+                R"("project":"old-identity")");
+  Write(broken, lines);
   Open();
   // A scoped creation must not even try to open the broken database.
   EXPECT_EQ(Create("new", "healthy").project, "healthy");
@@ -578,9 +625,8 @@ TEST_F(ConversationStoreTest,
           .conversations.size(),
       1u);
   Open();
-  home.db.exec("DELETE FROM conversation_locations WHERE conversation='new'");
   EXPECT_EQ(store->GetConversation("new").project, "healthy");
-  EXPECT_EQ(store->Databases().size(), 2u);
+  EXPECT_FALSE(store->OpenedPath("broken"));
   list.project_id = "broken";
   try {
     WithRequest(
@@ -589,11 +635,8 @@ TEST_F(ConversationStoreTest,
   } catch (const host::Failure& error) {
     EXPECT_EQ(error.code, "conversation_identity_mismatch");
   }
-  sql::Db untouched((directory.path / "broken/.tsugumi/agent.sqlite").string());
-  auto state = untouched.prepare(
-      "SELECT state FROM conversation_turns WHERE conversation='foreign'");
-  ASSERT_TRUE(state.step());
-  EXPECT_EQ(state.text(0), "running");
+  // The foreign records are left as they were: their turn is not repaired.
+  EXPECT_EQ(Read(broken), lines);
 }
 
 TEST_F(ConversationStoreTest,
@@ -603,7 +646,6 @@ TEST_F(ConversationStoreTest,
   Create("fixed-id", "first");
   Open();
   EXPECT_THROW(Create("fixed-id", "second"), host::Failure);
-  EXPECT_FALSE(store->OpenedPath("first"));
   EXPECT_FALSE(store->OpenedPath("second"));
   EXPECT_EQ(store->GetConversation("fixed-id").project, "first");
   EXPECT_FALSE(store->OpenedPath("second"));
@@ -615,7 +657,7 @@ TEST_F(ConversationStoreTest, RecreatedFolderReplacesEvenAnOpenedIdentity) {
   // Reproduce replacing .tsugumi while the host still holds its old handle.
   std::filesystem::rename(root / ".tsugumi", root / "saved-state");
   Write(root / ".tsugumi/project-id", "new");
-  EXPECT_NO_THROW(store->ProjectDatabase("old"));
+  EXPECT_NO_THROW(store->GetConversation("old-record"));
   Tsugumi::Host::EnvironmentStateT ready;
   ready.project = root.string();
   ready.project_id = "new";
@@ -625,7 +667,8 @@ TEST_F(ConversationStoreTest, RecreatedFolderReplacesEvenAnOpenedIdentity) {
   EXPECT_EQ(registry.Locations(), std::vector<std::string>{"new"});
   EXPECT_THROW(registry.Lookup("old"), host::Failure);
   EXPECT_EQ(Create("new-record", "new").project, "new");
-  EXPECT_TRUE(std::filesystem::exists(root / "saved-state/agent.sqlite"));
+  EXPECT_TRUE(
+      std::filesystem::exists(root / "saved-state/sessions/old-record.jsonl"));
 }
 
 TEST_F(ConversationStoreTest,
@@ -639,31 +682,25 @@ TEST_F(ConversationStoreTest,
   home.db.prepare("INSERT INTO providers VALUES('conversation',?)")
       .bind_blob(1, flat::encode<Tsugumi::Service::ProviderSelection>({.profile = "desktop"})).run();
   store->RecordEvent("conversation", agent::wire::Event("finished"));
-  auto& project = store->ConversationDatabase("conversation");
-  project.exec("INSERT INTO call_counters VALUES('conversation','scope',2)");
-  project.exec(
-      "CREATE TRIGGER reject_delete BEFORE DELETE ON conversations "
-      "BEGIN SELECT RAISE(ABORT,'fixture'); END");
-  EXPECT_THROW(store->Delete("conversation"), sql::Error);
+  EXPECT_EQ(store->NextCall("conversation", "scope"), 1);
+  const auto sessions =
+      std::filesystem::path(registry.Location("project").value()) /
+      ".tsugumi/sessions";
+  std::filesystem::permissions(sessions, std::filesystem::perms::owner_read |
+                                             std::filesystem::perms::owner_exec);
+  EXPECT_THROW(store->Delete("conversation"), host::Failure);
+  std::filesystem::permissions(sessions, std::filesystem::perms::owner_all);
   auto provider = home.db.prepare(
       "SELECT 1 FROM providers WHERE conversation='conversation'");
   EXPECT_FALSE(provider.step());
   EXPECT_EQ(store->GetConversation("conversation").project, "project");
-  auto event = project.prepare(
-      "SELECT count(*) FROM events WHERE conversation='conversation'");
-  ASSERT_TRUE(event.step());
-  EXPECT_EQ(event.i64(0), 1);
-  // Finish the read before writing the same connection in the next deletion.
-  EXPECT_FALSE(event.step());
-  project.exec("DROP TRIGGER reject_delete");
+  EXPECT_EQ(store->LastEventSeq("conversation"), 1u);
   busy = true;
   EXPECT_THROW(store->Delete("conversation"), host::Failure);
   busy = false;
   EXPECT_NO_THROW(store->Delete("conversation"));
   EXPECT_THROW(store->GetConversation("conversation"), host::Failure);
-  auto counter = project.prepare(
-      "SELECT 1 FROM call_counters WHERE conversation='conversation'");
-  EXPECT_FALSE(counter.step());
+  EXPECT_FALSE(std::filesystem::exists(sessions / "conversation.jsonl"));
 }
 TEST(AgentPresentation, AFailedHelperMarksItsStepFailed) {
   const auto snapshot = Snapshot(R"({"id":"s","messages":[

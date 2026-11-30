@@ -1,6 +1,10 @@
 #include <sqlite3.h>
 
+#include <fstream>
+#include <map>
+
 #include "project_fixture.hh"
+#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::test {
@@ -26,6 +30,41 @@ auto Scalar(const std::filesystem::path& path, const std::string& sql)
   if (sqlite3_step(statement) != SQLITE_ROW)
     throw std::runtime_error(sqlite3_errmsg(raw));
   return sqlite3_column_int64(statement, 0);
+}
+
+// A conversation file's records, with batch lines expanded.
+auto Records(const std::filesystem::path& path) -> std::vector<json::Members> {
+  std::vector<json::Members> records;
+  std::ifstream in(path);
+  for (std::string line; std::getline(in, line);) {
+    if (line.starts_with('['))
+      for (const auto& record : json::Array(line))
+        records.push_back(json::Object(record));
+    else
+      records.push_back(json::Object(line));
+  }
+  return records;
+}
+auto CountRecords(const std::filesystem::path& path, std::string_view type)
+    -> size_t {
+  return std::ranges::count_if(Records(path), [&](const auto& record) {
+    return json::Text(record, "type") == type;
+  });
+}
+// Each turn's last recorded state.
+auto TurnStates(const std::filesystem::path& path)
+    -> std::map<std::string, std::string> {
+  std::map<std::string, std::string> states;
+  for (const auto& record : Records(path))
+    if (json::Text(record, "type") == "turn")
+      states[json::Text(record, "id")] = json::Text(record, "state");
+  return states;
+}
+auto Files(const std::filesystem::path& folder) -> size_t {
+  if (!std::filesystem::exists(folder)) return 0;
+  return static_cast<size_t>(std::ranges::distance(
+      std::filesystem::directory_iterator(folder),
+      std::filesystem::directory_iterator()));
 }
 
 class ConversationStoreFixture : public AgentProjectFixture {
@@ -66,25 +105,26 @@ class ConversationStoreFixture : public AgentProjectFixture {
   }
 };
 
-TEST_F(ConversationStoreFixture, FinalizationFailureLeavesTurnResumable) {
+TEST_F(ConversationStoreFixture, AFailedFinalWriteLeavesTurnResumable) {
   ModelServer model;
   Configure(model);
   StartProject();
   const auto conversation = Conversation("failed-finalization");
-  sql::Db db((directory.path / "project/.tsugumi/agent.sqlite").string());
-  db.exec(R"(CREATE TRIGGER reject_turn_finish
-             BEFORE UPDATE OF state ON conversation_turns
-             WHEN NEW.state = 'finished'
-             BEGIN SELECT RAISE(ABORT, 'injected finalization failure'); END)");
-  model.Queue(AnthropicText("First result."));
+  const auto file = directory.path /
+                    "project/.tsugumi/sessions/failed-finalization.jsonl";
+  model.Queue(AnthropicText("First result."), true);
   ASSERT_TRUE(Send(conversation, "Finish and recover.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
+  // The disk refuses every write after the turn started.
+  std::filesystem::permissions(file, std::filesystem::perms::owner_read);
+  model.Release();
   WaitUntilIdle(conversation);
   const auto after_failure = Get(conversation, true);
   ASSERT_TRUE(after_failure.Code().empty()) << after_failure.View();
   ASSERT_TRUE(
       after_failure.Value()->value_as_ConversationResult()->resumable());
-  db.exec("DROP TRIGGER reject_turn_finish");
+  std::filesystem::permissions(file, std::filesystem::perms::owner_read |
+                                         std::filesystem::perms::owner_write);
 
   model.Queue(AnthropicText("Recovered result."));
   const auto resumed = Call(
@@ -96,10 +136,9 @@ TEST_F(ConversationStoreFixture, FinalizationFailureLeavesTurnResumable) {
   ASSERT_TRUE(resumed.Code().empty()) << resumed.View();
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(conversation);
-  EXPECT_EQ(Scalar(directory.path / "project/.tsugumi/agent.sqlite",
-                   "SELECT count(*) FROM conversation_turns "
-                   "WHERE state='finished'"),
-            1);
+  const auto states = TurnStates(file);
+  ASSERT_EQ(states.size(), 1u);
+  EXPECT_EQ(states.begin()->second, "finished");
 }
 
 TEST_F(ConversationStoreFixture,
@@ -124,40 +163,29 @@ TEST_F(ConversationStoreFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   const auto state = WaitUntilIdle(conversation);
   EXPECT_NE(state.find("[redacted]"), state.npos);
-  const auto local = directory.path / "project/.tsugumi/agent.sqlite";
+  const auto sessions = directory.path / "project/.tsugumi/sessions";
+  const auto local = sessions / "project-record.jsonl";
   const auto host_db = directory.path / "state/host.sqlite";
-  for (const auto* table :
-       {"conversations", "conversation_turns", "receipts", "events",
-        "model_bindings", "usage", "conversation_resources"}) {
-    const auto key =
-        std::string(table) == "conversations" ? "id" : "conversation";
-    const auto sql = "SELECT count(*) FROM " + std::string(table) + " WHERE " +
-                     key + "='project-record'";
-    EXPECT_GT(Scalar(local, sql), 0) << table;
-    EXPECT_EQ(Scalar(host_db, sql), 0) << table;
-  }
-  EXPECT_EQ(Scalar(local,
-                   "SELECT count(*) FROM sqlite_master WHERE name IN "
-                   "('credentials','providers','decisions','projects','folders',"
-                   "'skill_catalogs')"),
-            0);
+  for (const auto* type :
+       {"conversation", "turn", "receipt", "event", "binding", "usage",
+        "resource"})
+    EXPECT_GT(CountRecords(local, type), 0u) << type;
+  EXPECT_FALSE(std::filesystem::exists(directory.path /
+                                       "state/sessions/project-record.jsonl"));
+  // The host database keeps no conversation records.
   EXPECT_EQ(Scalar(host_db,
-                   "SELECT count(*) FROM conversations WHERE "
-                   "id='home-record' AND project=''"),
-            1);
-  EXPECT_EQ(Scalar(local,
-                   "SELECT count(*) FROM conversations WHERE id='home-record'"),
+                   "SELECT count(*) FROM sqlite_master WHERE name LIKE "
+                   "'conversation%'"),
             0);
+  EXPECT_TRUE(
+      std::filesystem::exists(directory.path / "state/sessions/home-record.jsonl"));
+  EXPECT_FALSE(std::filesystem::exists(sessions / "home-record.jsonl"));
   EXPECT_FALSE(Read(local).contains("FIXTURE_API_KEY"));
   EXPECT_TRUE(List(project_id).View().contains(conversation));
   ASSERT_TRUE(Delete(conversation).Code().empty());
   EXPECT_EQ(Get(conversation, true).Code(), "not_found");
   EXPECT_EQ(List(project_id).View(), "[]");
-  for (const auto* table : {"conversations", "conversation_turns", "receipts",
-                            "events", "model_bindings", "usage", "archives",
-                            "conversation_resources", "helpers"})
-    EXPECT_EQ(Scalar(local, "SELECT count(*) FROM " + std::string(table)), 0)
-        << table;
+  EXPECT_EQ(Files(sessions), 0u);
   EXPECT_EQ(Scalar(host_db,
                    "SELECT count(*) FROM decisions WHERE "
                    "conversation='project-record'"),
@@ -201,8 +229,14 @@ TEST_F(ConversationStoreFixture,
   const auto transcript = test::View(
       original.Value()->value_as_ConversationResult()->conversation());
   const auto events = Events(conversation, true).View();
-  const auto local = directory.path / "project/.tsugumi/agent.sqlite";
-  ASSERT_GT(Scalar(local, "SELECT count(*) FROM archives"), 0);
+  const auto local =
+      directory.path / "project/.tsugumi/sessions/portable-history.jsonl";
+  ASSERT_GT(original.Value()
+                ->value_as_ConversationResult()
+                ->conversation()
+                ->archive()
+                ->size(),
+            0u);
   StopAgent();
   project.Stop();
   const auto copy = directory.path / "copied-project";
@@ -231,10 +265,8 @@ TEST_F(ConversationStoreFixture,
             transcript);
   EXPECT_EQ(model.Requests().size(), 4u);
   ASSERT_TRUE(Delete(conversation).Code().empty());
-  EXPECT_EQ(Scalar(copy / ".tsugumi/agent.sqlite",
-                   "SELECT count(*) FROM conversations"),
-            0);
-  EXPECT_EQ(Scalar(local, "SELECT count(*) FROM conversations"), 1);
+  EXPECT_EQ(Files(copy / ".tsugumi/sessions"), 0u);
+  EXPECT_TRUE(std::filesystem::exists(local));
 }
 
 TEST_F(ConversationStoreFixture,
@@ -313,9 +345,7 @@ TEST_F(ConversationStoreFixture,
   ASSERT_EQ(list.Code(), "busy");
   ASSERT_NE(list.Failure()->conversation_lock(), nullptr);
   EXPECT_EQ(list.Failure()->conversation_lock()->pid(), owner->pid());
-  EXPECT_EQ(Scalar(directory.path / "project/.tsugumi/agent.sqlite",
-                   "SELECT count(*) FROM conversations"),
-            1);
+  EXPECT_EQ(Files(directory.path / "project/.tsugumi/sessions"), 1u);
   StopAgent();
   EXPECT_EQ(JsonString(get().View(), "/conversation/id"), conversation);
   EXPECT_TRUE(create().Code().empty());
@@ -331,8 +361,8 @@ TEST_F(ConversationStoreFixture,
   StopAgent();
   const auto broken = directory.path / "broken";
   Write(broken / ".tsugumi/project-id", "broken");
-  std::filesystem::copy_file(directory.path / "project/.tsugumi/agent.sqlite",
-                             broken / ".tsugumi/agent.sqlite");
+  std::filesystem::copy(directory.path / "project/.tsugumi/sessions",
+                        broken / ".tsugumi/sessions");
   StartHost();
   const auto register_project = [&](const std::string& id,
                                     const std::filesystem::path& folder) {
@@ -360,9 +390,7 @@ TEST_F(ConversationStoreFixture,
   EXPECT_TRUE(List().View().contains(conversation));
   const auto failure = List("broken");
   ASSERT_EQ(failure.Code(), "conversation_identity_mismatch");
-  EXPECT_EQ(Scalar(broken / ".tsugumi/agent.sqlite",
-                   "SELECT count(*) FROM conversations"),
-            1);
+  EXPECT_EQ(Files(broken / ".tsugumi/sessions"), 1u);
   EXPECT_TRUE(List("stale").Code().empty());
   const auto log = Read(directory.path / "host.log");
   EXPECT_TRUE(log.contains("broken"));
@@ -389,9 +417,7 @@ TEST_F(ConversationStoreFixture,
   EXPECT_EQ(Scalar(directory.path / "state/host.sqlite",
                    "SELECT count(*) FROM projects"),
             1);
-  EXPECT_EQ(Scalar(root / "saved-state/agent.sqlite",
-                   "SELECT count(*) FROM conversations"),
-            1);
+  EXPECT_EQ(Files(root / "saved-state/sessions"), 1u);
 }
 
 TEST_F(ConversationStoreFixture, AConversationCannotBeReboundToAnotherProject) {
@@ -410,10 +436,10 @@ TEST_F(ConversationStoreFixture, AConversationCannotBeReboundToAnotherProject) {
 
 TEST_F(ConversationStoreFixture, ProjectStateSymlinksAreRejected) {
   StartProject();
-  const auto outside = directory.path / "outside-agent.sqlite";
-  Write(outside, "KEEP_OUTSIDE_STATE");
-  std::filesystem::create_symlink(
-      outside, directory.path / "project/.tsugumi/agent.sqlite");
+  const auto outside = directory.path / "outside-sessions";
+  Write(outside / "keep", "KEEP_OUTSIDE_STATE");
+  std::filesystem::create_directory_symlink(
+      outside, directory.path / "project/.tsugumi/sessions");
   const auto reply = Call(*human, A::RequestPayload::ConversationCreateRequest,
                           [&](Builder& b) {
                             return A::CreateConversationCreateRequest(
@@ -422,7 +448,8 @@ TEST_F(ConversationStoreFixture, ProjectStateSymlinksAreRejected) {
                                 .Union();
                           });
   EXPECT_EQ(reply.Code(), "invalid_request");
-  EXPECT_EQ(Read(outside), "KEEP_OUTSIDE_STATE");
+  EXPECT_EQ(Read(outside / "keep"), "KEEP_OUTSIDE_STATE");
+  EXPECT_EQ(Files(outside), 1u);
 }
 
 }  // namespace

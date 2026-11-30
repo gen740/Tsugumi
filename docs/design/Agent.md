@@ -2,6 +2,12 @@
 
 Hostd owns Agent conversations, model connections and tool dispatch. See [permissions and data](security.md#7-the-models-api-keys-agent) and the [workbench controls](../Usage.md#working-with-the-agent).
 
+## Conversation files
+
+Each conversation is one append-only JSONL file: `.tsugumi/sessions/<id>.jsonl` in its project (under `.tsugumi/agent.lock`), or `sessions/<id>.jsonl` in hostd's state folder for Home. The first line names the conversation, its project, role and owner. Every later line is one record: a change to the messages (only the messages after the unchanged prefix), the title, a turn, a tool receipt, a helper and its messages, a delegation reservation, the model binding, usage, a call ID counter, or a presentation event. Changes that belong together, such as a turn's start with its message and model binding, are one line holding an array of records, so a crash keeps all of them or none. Records are written and fsynced before the step that depends on them; events are written without waiting for the disk.
+
+Opening a conversation replays its lines. A last line without its newline is an append that did not finish and is cut off; any other unreadable line makes the conversation unavailable and is never skipped. A turn that was running when its writer stopped becomes interrupted. A tool call's receipt is written as `sent` before the host dispatches it and `completed` with its result after; a call whose receipt stays `sent` has an unknown outcome and is never dispatched again on its own (the model is asked to check `operation_get`). Replaced messages, such as those removed by compaction, stay readable in the archive that the replay rebuilds.
+
 ## Commands in the project environment
 
 Helpers have separate scratch and command/output directories, including unscoped helpers. A parent can hand a file to a helper by saving it in a Card included in that helper's `read_cards`; scratch is not shared. Cancelling before the durable save intent discards staged changes; once the journal intent is durable, recovery completes the atomic save.

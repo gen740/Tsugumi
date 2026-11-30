@@ -24,7 +24,8 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
     return std::optional<std::filesystem::path>{};
   });
   agent::ConversationStore store(
-      gate, home.db, registry, [](std::string text) { return text; },
+      gate, home.db, directory.path / "sessions", registry,
+      [](std::string text) { return text; },
       [](const auto&) { return false; });
   flatbuffers::FlatBufferBuilder builder;
   Tsugumi::Agent::ConversationCreateRequestT create;
