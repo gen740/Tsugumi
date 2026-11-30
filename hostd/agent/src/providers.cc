@@ -1,27 +1,23 @@
 #include "agent/providers.hh"
 
-#include "host/settings.hh"
-#include "tsugumi/util/flat_file.hh"
-
 namespace tsugumi::agent {
 namespace S = Tsugumi::Service;
-Providers::Providers(host::StateGate& g, sql::Db& database,
-                     host::Settings& host_settings)
-    : gate(g), db(database), settings(host_settings) {}
+Providers::Providers(host::StateGate& g, ProviderHost h)
+    : gate(g), host_access(std::move(h)) {}
 
-auto Providers::Configure(const std::string& id, const S::ProviderSelectionT& selection)
-    -> void {
-  auto q = db.prepare("INSERT OR REPLACE INTO providers VALUES(?,?)");
-  q.bind(1, id).bind_blob(2, flat::encode<S::ProviderSelection>(selection)).run();
+auto Providers::Configure(const std::string& id,
+                          const S::ProviderSelectionT& selection) -> void {
+  host_access.configure(id, selection);
 }
 auto Providers::Selection(const std::string& id) -> S::ProviderSelectionT {
-  auto q = db.prepare("SELECT record FROM providers WHERE conversation=?");
-  q.bind(1, id);
-  if (!q.step()) return {};
-  return flat::decode<S::ProviderSelection>(q.blob(0)).value();
+  return host_access.selection(id);
+}
+auto Providers::Resolve(const S::ProviderSelectionT& selection)
+    -> ProviderConfig {
+  return host_access.resolve(selection);
 }
 auto Providers::ForConversation(const std::string& id) -> ProviderConfig {
-  return settings.Resolve(Selection(id));
+  return Resolve(Selection(id));
 }
 auto Providers::Profile(const std::string& conversation) -> std::string {
   std::lock_guard lock(gate.mutex);

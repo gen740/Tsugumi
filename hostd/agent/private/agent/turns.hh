@@ -29,6 +29,29 @@ class Settings;
 }
 namespace tsugumi::agent {
 struct Providers;
+// What turns need from the host besides models: where a conversation's Skills
+// are and whether they are trusted, the person's attached folders, and the
+// conversation's run-wake setting.
+struct TurnHost {
+  struct SkillSources {
+    std::string path;  // the project folder, or empty
+    std::vector<std::string> folders;
+    bool trusted = false;
+  };
+  std::function<SkillSources(const std::string& conversation,
+                             const std::string& project)>
+      skill_sources;
+  std::function<bool(const std::string& path)> project_trusted;
+  // An attached folder's ID by its path, and its path by its ID.
+  std::function<std::optional<std::string>(const std::string& project,
+                                           const std::string& path)>
+      folder_id;
+  std::function<std::optional<std::string>(const std::string& project,
+                                           const std::string& id)>
+      folder_path;
+  std::function<bool(const std::string&)> run_wake;
+  std::function<void(const std::string&, bool)> set_run_wake;
+};
 struct Turns {
   using Conversation = ConversationStore::Conversation;
   struct Dependencies {
@@ -46,8 +69,8 @@ struct Turns {
     // After a turn's final state is durable and it no longer runs.
     std::function<void(const std::string&)> turn_ended = {};
   };
-  Turns(host::StateGate& gate, sql::Db& db, ConversationStore& conversations,
-        Providers& providers, host::Settings& settings,
+  Turns(host::StateGate& gate, TurnHost host,
+        ConversationStore& conversations, Providers& providers,
         std::stop_source& shutdown, bool& stopping,
         Dependencies dependencies);
   static auto System(bool guide = false) -> std::string;
@@ -88,10 +111,9 @@ struct Turns {
               std::unique_lock<std::recursive_mutex>& lock) -> std::string;
 
   std::recursive_mutex& mutex;
-  sql::Db& db;
+  TurnHost host_access;
   ConversationStore* conversations;
   Providers* providers;
-  host::Settings* host_settings;
   std::stop_source& shutdown;
   bool& stopping;
   Dependencies dependencies;
@@ -106,7 +128,7 @@ struct Turns {
 
  private:
   struct PreparationState {
-    sql::Db& db;
+    const TurnHost& host;
     ConversationStore& conversations;
   };
   Locked<PreparationState> preparation;

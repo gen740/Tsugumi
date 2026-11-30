@@ -453,7 +453,7 @@ TEST(HostComponents, ProvidersKeepConversationSelectionsAndHelperProfiles) {
   host::StateGate gate;
   host::Credentials credentials{gate, store.db, {}};
   host::Settings settings(directory.path, credentials, nullptr);
-  agent::Providers providers(gate, store.db, settings);
+  agent::Providers providers(gate, host::ProviderHostFor(store.db, settings));
   std::lock_guard lock(gate.mutex);
   EXPECT_TRUE(providers.Selection("absent").profile.empty());
   EXPECT_EQ(providers.Profile("absent"), "desktop");

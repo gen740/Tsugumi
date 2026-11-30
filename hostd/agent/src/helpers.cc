@@ -20,12 +20,11 @@
 namespace tsugumi::agent {
 using host::Failure;
 Helpers::Helpers(host::StateGate& gate, ConversationStore& conversations,
-                 Providers& providers, host::Settings& settings, Tools& tools,
-                 Turns& turns, Dependencies dependencies)
+                 Providers& providers, Tools& tools, Turns& turns,
+                 Dependencies dependencies)
     : mutex(gate.mutex),
       conversations(&conversations),
       providers(&providers),
-      host_settings(&settings),
       tools(&tools),
       turns(&turns),
       dependencies(std::move(dependencies)) {}
@@ -115,7 +114,7 @@ auto Helpers::RunHelper(const std::string& conversation,
     }
   } release{*this, key, gate};
   std::lock_guard helper_lock(*gate);
-  HelperScope::Validate(task, host_settings->AllowUnscopedHelpers());
+  HelperScope::Validate(task, dependencies.allow_unscoped());
   const auto& name = task.name;
   const auto digest =
       crypto::sha256_hex(flat::encode<Tsugumi::Agent::HelperTask>(task));

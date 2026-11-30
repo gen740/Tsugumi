@@ -132,7 +132,7 @@ TEST_F(ConversationStoreTest,
   H::RequestT request;
   request.value.Set(std::move(provider));
   WithRequest(request, [&](const auto& value) { settings.Handle(value, 1); });
-  agent::Providers providers(gate, home.db, settings);
+  agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
   providers.Configure(
       "nested",
       {.profile = "desktop", .provider_id = "fixture", .model = "fixture"});
@@ -143,8 +143,8 @@ TEST_F(ConversationStoreTest,
   agent::Turns::Dependencies turn_dependencies;
   turn_dependencies.scrub = [](std::string text) { return text; };
   turn_dependencies.event = [](const auto&, const auto&) {};
-  agent::Turns turns(gate, home.db, *store, providers, settings, shutdown,
-                     stopping, std::move(turn_dependencies));
+  agent::Turns turns(gate, host::TurnHostFor(home.db), *store, providers,
+                     shutdown, stopping, std::move(turn_dependencies));
   host::DemoReferences demos(directory.path / "demos");
   std::unique_ptr<agent::Helpers> helpers;
   bool interrupt = true;
@@ -167,7 +167,7 @@ TEST_F(ConversationStoreTest,
   agent::Tools tools(gate, home.db, *store, providers, settings, demos, turns,
                      shutdown, decisions, std::move(dependencies));
   helpers = std::make_unique<agent::Helpers>(
-      gate, *store, providers, settings, tools, turns,
+      gate, *store, providers, tools, turns,
       agent::Helpers::Dependencies{[](std::string text) { return text; },
                                    [] { return std::vector<std::string>{}; },
                                    [](const auto&, const auto&) {}});
@@ -205,7 +205,7 @@ TEST_F(ConversationStoreTest,
   decisions.conversations = store.get();
   turns.conversations = store.get();
   helpers = std::make_unique<agent::Helpers>(
-      gate, *store, providers, settings, tools, turns,
+      gate, *store, providers, tools, turns,
       agent::Helpers::Dependencies{[](std::string text) { return text; },
                                    [] { return std::vector<std::string>{}; },
                                    [](const auto&, const auto&) {}});
@@ -374,7 +374,7 @@ TEST_F(ConversationStoreTest, TurnPreparationLoadsExclusionsWithoutTheGate) {
       "('b','project','/folder-b','b')");
   host::Credentials credentials{gate, home.db, {}};
   host::Settings settings(directory.path, credentials);
-  agent::Providers providers(gate, home.db, settings);
+  agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
   std::stop_source stop;
   bool stopping = false;
   int inspections = 0;
@@ -387,8 +387,8 @@ TEST_F(ConversationStoreTest, TurnPreparationLoadsExclusionsWithoutTheGate) {
     });
     return host::AgentExclude(project, R"({"agentExclude":[]})");
   };
-  agent::Turns turns(gate, home.db, *store, providers, settings, stop, stopping,
-                     std::move(dependencies));
+  agent::Turns turns(gate, host::TurnHostFor(home.db), *store, providers, stop,
+                     stopping, std::move(dependencies));
   A::ConversationSendRequestT request;
   request.conversation_id = "conversation";
   request.turn_id = "prepare-fixture";

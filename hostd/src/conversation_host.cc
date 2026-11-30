@@ -2,6 +2,10 @@
 
 #include "host/decisions.hh"
 #include "host/identifiers.hh"
+#include "host/settings.hh"
+#include "host/skills.hh"
+#include "host/state_file.hh"
+#include "tsugumi/util/flat_file.hh"
 
 namespace tsugumi::host {
 auto ConversationHostFor(sql::Db& db, ProjectRegistry& registry)
@@ -35,6 +39,90 @@ auto ConversationHostFor(sql::Db& db, ProjectRegistry& registry)
       q.bind(1, conversation).run();
     }
     tx.commit();
+  };
+  return out;
+}
+
+auto ProviderHostFor(sql::Db& db, Settings& settings) -> agent::ProviderHost {
+  namespace S = Tsugumi::Service;
+  agent::ProviderHost out;
+  out.selection = [&db](const std::string& id) -> S::ProviderSelectionT {
+    auto q = db.prepare("SELECT record FROM providers WHERE conversation=?");
+    q.bind(1, id);
+    if (!q.step()) return {};
+    return flat::decode<S::ProviderSelection>(q.blob(0)).value();
+  };
+  out.configure = [&db](const std::string& id,
+                        const S::ProviderSelectionT& selection) {
+    auto q = db.prepare("INSERT OR REPLACE INTO providers VALUES(?,?)");
+    q.bind(1, id)
+        .bind_blob(2, flat::encode<S::ProviderSelection>(selection))
+        .run();
+  };
+  out.resolve = [&settings](const S::ProviderSelectionT& selection) {
+    return settings.Resolve(selection);
+  };
+  return out;
+}
+
+// A conversation-scoped host setting; the conversation's own records stay
+// unchanged.
+auto TurnHostFor(sql::Db& db) -> agent::TurnHost {
+  agent::TurnHost out;
+  out.skill_sources = [&db](const std::string& conversation,
+                            const std::string& project) {
+    auto root = db.prepare("SELECT path FROM project_paths WHERE id=?");
+    root.bind(1, project);
+    auto path = root.step() ? root.text(0) : "";
+    auto catalog = db.prepare(
+        "SELECT folders FROM skill_catalogs WHERE conversation=? AND path=?");
+    catalog.bind(1, conversation).bind(2, path);
+    auto folders =
+        catalog.step()
+            ? state_file::Unpack<Tsugumi::HostState::SkillFolders>(
+                  catalog.blob(0))
+                  .folders
+            : std::vector<std::string>{};
+    const bool trusted = ProjectTrusted(db, path);
+    return agent::TurnHost::SkillSources{std::move(path), std::move(folders),
+                                         trusted};
+  };
+  out.project_trusted = [&db](const std::string& path) {
+    return ProjectTrusted(db, path);
+  };
+  out.folder_id = [&db](const std::string& project, const std::string& path)
+      -> std::optional<std::string> {
+    auto q = db.prepare("SELECT id FROM folders WHERE project=? AND path=?");
+    q.bind(1, project).bind(2, path);
+    if (!q.step()) return std::nullopt;
+    return q.text(0);
+  };
+  out.folder_path = [&db](const std::string& project, const std::string& id)
+      -> std::optional<std::string> {
+    auto q = db.prepare("SELECT path FROM folders WHERE id=? AND project=?");
+    q.bind(1, id).bind(2, project);
+    if (!q.step()) return std::nullopt;
+    return q.text(0);
+  };
+  out.run_wake = [&db](const std::string& id) {
+    auto q = db.prepare(
+        "SELECT 1 FROM setting_values WHERE scope=? AND key='runWake'");
+    q.bind(1, "conversation:" + id);
+    return !q.step();
+  };
+  out.set_run_wake = [&db](const std::string& id, bool on) {
+    if (on) {
+      db.prepare("DELETE FROM setting_values WHERE scope=? AND key='runWake'")
+          .bind(1, "conversation:" + id)
+          .run();
+      return;
+    }
+    Tsugumi::Host::StructuredValueT flag;
+    flag.kind = Tsugumi::Host::ValueKind::BooleanFalse;
+    db.prepare("INSERT OR REPLACE INTO setting_values VALUES(?,'runWake',?)")
+        .bind(1, "conversation:" + id)
+        .bind_blob(2, flat::encode<Tsugumi::Host::StructuredValue>(flag))
+        .run();
   };
   return out;
 }

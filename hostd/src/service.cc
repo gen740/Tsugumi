@@ -153,7 +153,8 @@ struct Service::State {
             events->Publish(event);
           });
         });
-    providers = std::make_unique<Providers>(state_gate, db, *host_settings);
+    providers = std::make_unique<Providers>(
+        state_gate, host::ProviderHostFor(db, *host_settings));
     conversations = std::make_unique<ConversationStore>(
         state_gate, host::ConversationHostFor(db, registry),
         options.state_dir / "sessions",
@@ -167,8 +168,8 @@ struct Service::State {
               Event(id, std::move(event));
             }});
     turns = std::make_unique<Turns>(
-        state_gate, db, *conversations, *providers, *host_settings, shutdown,
-        stopping,
+        state_gate, host::TurnHostFor(db), *conversations, *providers,
+        shutdown, stopping,
         Turns::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
@@ -228,12 +229,14 @@ struct Service::State {
           return tools->RawProjectCall(project, name, arguments, stop);
         });
     helpers = std::make_unique<Helpers>(
-        state_gate, *conversations, *providers, *host_settings, *tools, *turns,
+        state_gate, *conversations, *providers, *tools, *turns,
         Helpers::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .redaction_strings = [this] { return RedactionStrings(); },
             .event = [this](const auto& id,
                             A::EventT event) { Event(id, std::move(event)); },
+            .allow_unscoped =
+                [this] { return host_settings->AllowUnscopedHelpers(); },
         });
     skills_service = std::make_unique<host::SkillsService>(db);
     models = std::make_unique<host::Models>(

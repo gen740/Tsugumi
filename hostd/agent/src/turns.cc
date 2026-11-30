@@ -57,19 +57,17 @@ auto Turns::System(bool guide) -> std::string {
          kSystem;
 }
 
-Turns::Turns(host::StateGate& gate, sql::Db& database, ConversationStore& store,
-             Providers& selections, host::Settings& settings,
-             std::stop_source& stop, bool& stopping,
+Turns::Turns(host::StateGate& gate, TurnHost host, ConversationStore& store,
+             Providers& selections, std::stop_source& stop, bool& stopping,
              Dependencies dependencies)
     : mutex(gate.mutex),
-      db(database),
+      host_access(std::move(host)),
       conversations(&store),
       providers(&selections),
-      host_settings(&settings),
       shutdown(stop),
       stopping(stopping),
       dependencies(std::move(dependencies)),
-      preparation(gate.mutex, {database, store}) {}
+      preparation(gate.mutex, {host_access, store}) {}
 
 auto Turns::ThoughtsFor(const std::string& id)
     -> std::shared_ptr<ThoughtSchedule> {
@@ -155,26 +153,12 @@ auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
 // unchanged.
 auto Turns::RunWake(const std::string& id) -> bool {
   std::lock_guard lock(mutex);
-  auto q = db.prepare(
-      "SELECT 1 FROM setting_values WHERE scope=? AND key='runWake'");
-  q.bind(1, "conversation:" + id);
-  return !q.step();
+  return host_access.run_wake(id);
 }
 
 auto Turns::SetRunWake(const std::string& id, bool on) -> void {
   std::lock_guard lock(mutex);
-  if (on) {
-    db.prepare("DELETE FROM setting_values WHERE scope=? AND key='runWake'")
-        .bind(1, "conversation:" + id)
-        .run();
-    return;
-  }
-  Tsugumi::Host::StructuredValueT flag;
-  flag.kind = Tsugumi::Host::ValueKind::BooleanFalse;
-  db.prepare("INSERT OR REPLACE INTO setting_values VALUES(?,'runWake',?)")
-      .bind(1, "conversation:" + id)
-      .bind_blob(2, flat::encode<Tsugumi::Host::StructuredValue>(flag))
-      .run();
+  host_access.set_run_wake(id, on);
 }
 
 auto Turns::Summarize(const ProviderConfig& config,
@@ -195,26 +179,8 @@ auto Turns::Summarize(const ProviderConfig& config,
 
 auto Turns::SkillCatalog(const Conversation& c)
     -> std::pair<std::string, Tsugumi::Host::SkillsListT> {
-  struct Sources {
-    std::string path;
-    std::vector<std::string> folders;
-    bool trusted;
-  };
   const auto sources = preparation.with([&](auto& state) {
-    auto root = state.db.prepare("SELECT path FROM project_paths WHERE id=?");
-    root.bind(1, c.project);
-    auto path = root.step() ? root.text(0) : "";
-    auto catalog = state.db.prepare(
-        "SELECT folders FROM skill_catalogs WHERE conversation=? AND path=?");
-    catalog.bind(1, c.id).bind(2, path);
-    auto folders =
-        catalog.step()
-            ? host::state_file::Unpack<Tsugumi::HostState::SkillFolders>(
-                  catalog.blob(0))
-                  .folders
-            : std::vector<std::string>{};
-    const bool trusted = host::ProjectTrusted(state.db, path);
-    return Sources{std::move(path), std::move(folders), trusted};
+    return state.host.skill_sources(c.id, c.project);
   });
   return {sources.path,
           host::ListSkills(sources.path, sources.folders, sources.trusted)};
@@ -264,13 +230,11 @@ auto Turns::SkillContent(const std::string& id,
       std::string resource = c.project;
       if (!in_project)
         resource = preparation.with([&](auto& state) {
-          auto folder = state.db.prepare(
-              "SELECT id FROM folders WHERE project=? AND path=?");
-          folder.bind(1, c.project).bind(2, skill->source_folder);
-          if (!folder.step())
+          auto folder = state.host.folder_id(c.project, skill->source_folder);
+          if (!folder)
             throw Failure("permission_denied",
                           "The user has not attached this Skill folder");
-          return folder.text(0);
+          return *folder;
         });
       bytes = host::ReadSkill(in_project ? path : skill->source_folder,
                               skill->path);
@@ -290,7 +254,7 @@ auto Turns::AutomaticSkills(const std::string& id, std::stop_token stop,
   if (!trusted_project.empty()) {
     hooks.check_project_trust = [this, project = std::move(trusted_project)] {
       std::lock_guard lock(mutex);
-      if (!host::ProjectTrusted(db, project))
+      if (!host_access.project_trusted(project))
         throw Failure("permission_denied",
                       "Project Skill trust was revoked; start a new turn");
     };
@@ -349,13 +313,11 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
     std::optional<host::AgentExclude> exclusions;
     for (const auto* resource : *p->attached_resources()) {
       const auto path = preparation.with([&](auto& state) {
-        auto folder = state.db.prepare(
-            "SELECT path FROM folders WHERE id=? AND project=?");
-        folder.bind(1, resource->str()).bind(2, c.project);
-        if (!folder.step())
+        auto folder = state.host.folder_path(c.project, resource->str());
+        if (!folder)
           throw Failure("permission_denied",
                         "Attached resource is not registered for this project");
-        return folder.text(0);
+        return *folder;
       });
       if (!exclusions && !c.project.empty() && dependencies.exclusions)
         exclusions = dependencies.exclusions(c.project, stop);
@@ -738,7 +700,7 @@ auto Turns::Handle(const RequestIn& request, bool human,
         else
           selection = providers->Selection(id);
         selection.purpose = "summary";
-        auto config = host_settings->Resolve(selection);
+        auto config = providers->Resolve(selection);
         auto messages = ParseMessages(c.messages);
         if (config.auth == ProviderAuth::None) {
           thought->End();

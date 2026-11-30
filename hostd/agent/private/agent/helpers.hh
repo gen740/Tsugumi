@@ -30,10 +30,12 @@ struct Helpers {
     std::function<std::string(std::string)> scrub;
     std::function<std::vector<std::string>()> redaction_strings;
     std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
+    // The person's setting that allows helpers without Card sets.
+    std::function<bool()> allow_unscoped = [] { return false; };
   };
   Helpers(host::StateGate& gate, ConversationStore& conversations,
-          Providers& providers, host::Settings& settings, Tools& tools,
-          Turns& turns, Dependencies dependencies);
+          Providers& providers, Tools& tools, Turns& turns,
+          Dependencies dependencies);
   static auto LastAnswer(const std::vector<Message>& messages) -> Message;
   static auto HelperResult(const std::string& output,
                            const std::string& conversation,
@@ -51,7 +53,6 @@ struct Helpers {
   std::recursive_mutex& mutex;
   ConversationStore* conversations;
   Providers* providers;
-  host::Settings* host_settings;
   Tools* tools;
   Turns* turns;
   Dependencies dependencies;
