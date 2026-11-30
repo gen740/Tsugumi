@@ -131,6 +131,9 @@ clangStdenv.mkDerivation {
     TSUGUMI_FLATBUFFERS_SOURCE = "${flatbuffers.src}";
     TSUGUMI_CACERT = "${cacert}/etc/ssl/certs/ca-bundle.crt";
     HOSQ_INCLUDE_DIR = "${hosq}/include";
+    # Header-only Boost.Beast for the HTTP MCP transport (cli/); the Mac host
+    # build passes it explicitly because it clears the environment.
+    TSUGUMI_BOOST_HEADERS = "${lib.getDev boost}/include";
     TSUGUMI_CARD_NIXPKGS_REV = cardNixpkgs.rev;
     TSUGUMI_CARD_NIXPKGS_NARHASH = cardNixpkgs.narHash;
   };

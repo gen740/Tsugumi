@@ -26,6 +26,7 @@ run() {
   env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" \
     TSUGUMI_FLATBUFFERS_SOURCE="${TSUGUMI_FLATBUFFERS_SOURCE:?}" \
     HOSQ_INCLUDE_DIR="$HOSQ_INCLUDE_DIR" \
+    TSUGUMI_BOOST_HEADERS="${TSUGUMI_BOOST_HEADERS:?}" \
     TSUGUMI_CACERT="${TSUGUMI_CACERT:?}" \
     TSUGUMI_CARD_NIXPKGS_REV="${TSUGUMI_CARD_NIXPKGS_REV:?}" \
     TSUGUMI_CARD_NIXPKGS_NARHASH="${TSUGUMI_CARD_NIXPKGS_NARHASH:?}" \
@@ -42,6 +43,7 @@ run "$cmake_path" --fresh -S "$repo" -B "$repo/build-host" -G Ninja \
   -DPython3_EXECUTABLE="$(command -v python3)" \
   -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DCMAKE_OSX_SYSROOT="$sdk_path" \
   -Dflatbuffers_DIR="$flatbuffers_root/lib/cmake/flatbuffers" \
+  -DTSUGUMI_BOOST_HEADERS="$TSUGUMI_BOOST_HEADERS" \
   -DTSUGUMI_CLIENT_CURL_LIBRARY="$sdk_path/usr/lib/libcurl.tbd" \
   -DCURL_LIBRARY="$sdk_path/usr/lib/libcurl.tbd" -DCURL_LIBRARY_RELEASE="$sdk_path/usr/lib/libcurl.tbd" \
   -DCURL_LIBRARY_DEBUG="$sdk_path/usr/lib/libcurl.tbd" -DCURL_INCLUDE_DIR="$sdk_path/usr/include" \
