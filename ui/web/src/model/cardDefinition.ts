@@ -5,17 +5,17 @@ import { H } from '../wire/hostLayout'
 /** What a Card is, for choosing what the canvas and the editor offer.
  *  `invalid`: its _card.json has no type or one this build does not know (or
  *  one that does not match `external`), a definition error the core reports. */
-export type CardKind = 'trigger' | 'merge' | 'collect' | 'draft' | 'subgraph' | 'code' | 'invalid'
+export type CardKind = 'trigger' | 'checkpoint' | 'merge' | 'collect' | 'draft' | 'subgraph' | 'code' | 'invalid'
 /** The _card.json "type" names. */
-const KINDS: CardKind[] = ['trigger', 'merge', 'collect', 'draft', 'subgraph', 'code']
+const KINDS: CardKind[] = ['trigger', 'checkpoint', 'merge', 'collect', 'draft', 'subgraph', 'code']
 
 export const KIND_LABEL: Record<CardKind, string> = {
-  trigger: L('開始'), merge: L('合流'), collect: L('収集'),
+  trigger: L('開始'), checkpoint: L('チェックポイント'), merge: L('合流'), collect: L('収集'),
   draft: 'Draft', subgraph: 'Card in Card', code: L('処理'), invalid: L('定義エラー'),
 }
 
 export const KIND_ICON: Record<CardKind, string> = {
-  trigger: 'play.circle',
+  trigger: 'play.circle', checkpoint: 'flag',
   merge: 'arrow.triangle.merge', collect: 'line.3.horizontal.decrease', draft: 'pencil.and.outline', subgraph: 'link',
   code: 'chevron.left.forwardslash.chevron.right', invalid: 'xmark.octagon',
 }
@@ -44,6 +44,7 @@ export const BUILTIN_CARDS = {
   trigger: H.BuiltinCard.Trigger,
   merge: H.BuiltinCard.Merge,
   collect: H.BuiltinCard.Collect,
+  checkpoint: H.BuiltinCard.Checkpoint,
 }
 export type DefinitionTemplate = keyof typeof BUILTIN_CARDS
 export const TEMPLATES: { id: DefinitionTemplate; label: string }[] = [
@@ -51,6 +52,7 @@ export const TEMPLATES: { id: DefinitionTemplate; label: string }[] = [
   { id: 'trigger', label: L('トリガー') },
   { id: 'merge', label: L('合流') },
   { id: 'collect', label: L('収集') },
+  { id: 'checkpoint', label: L('チェックポイント') },
 ]
 export const templateBaseName = (t: DefinitionTemplate) => t === 'trigger' ? 'start' : t
 

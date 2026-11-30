@@ -12,6 +12,7 @@ import { arr, bool, clone, get, isObj, J, JNum, JObj, num, numText, obj, str } f
 import { Button, Confirm, Form, Row, Section, Select, showMenu, TextField, Toggle, Value } from './controls'
 import { Icon } from './icons'
 import { SymbolPicker } from './symbolPicker'
+import { CheckpointSettings } from './checkpointSettings'
 import { L } from '../i18n'
 import { InlineParamEdit, RevisionEditNotice } from './revisionEdit'
 
@@ -39,7 +40,7 @@ export function GeneralCategory({ model }: { model: CardEditorModel }) {
   )
   const kind = model.kind
   const executable = kind === 'code'
-  const hasMaxRuns = executable || kind === 'merge' || kind === 'collect'
+  const hasMaxRuns = executable || kind === 'merge' || kind === 'collect' || kind === 'checkpoint'
   const params = kind === session.kind(model.cardKey) ? session.resolution.get(model.cardKey)?.parameters ?? [] : []
   const diags = session.diagnostics.filter(d => d.card?.join('/') === model.cardKey)
   const systems = model.systems
@@ -87,10 +88,11 @@ export function GeneralCategory({ model }: { model: CardEditorModel }) {
       </Section>
       {model.session.kind(model.cardKey) === 'draft' && <Section title={L('Draft を手動で実装')} footer={L('定義と wire の実ポート名を同じ適用で保存します。コード Card はソースと出力スキーマも作成してください。')}>
         <Row label={L('種類')}><Select value={model.implementation} onChange={v => model.implementAs(v)} options={
-          ['draft', 'code', 'trigger', 'merge', 'collect']
+          ['draft', 'code', 'trigger', 'merge', 'collect', 'checkpoint']
             .map(value => ({ value, label: value === 'code' ? L('コード') : value }))
         } /></Row>
       </Section>}
+      {kind === 'checkpoint' && def !== undefined && <CheckpointSettings model={model} />}
       {params.length > 0 && <Section title={L('パラメータ')}>
         {params.map(parameter => <ParamRow key={parameter.name} model={model} parameter={parameter} />)}
       </Section>}

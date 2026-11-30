@@ -376,7 +376,7 @@ export class CardEditorModel extends Observable {
     const secrets = arr(get(this.definition, 'secrets')) ?? []
     const definition = this.definition
     const executable = this.kind === 'code'
-    const hasMaxRuns = executable || this.kind === 'merge' || this.kind === 'collect'
+    const hasMaxRuns = executable || this.kind === 'merge' || this.kind === 'collect' || this.kind === 'checkpoint'
     const limits = get(definition, 'sandbox', 'limits')
     const uint = (value: J | undefined, min = 0n, max = 18446744073709551615n) => {
       const text = numText(value)

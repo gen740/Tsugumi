@@ -181,8 +181,11 @@ export interface CardNodeData {
 
 export const isRouting = (d: CardNodeData) => d.kind === 'merge' || d.kind === 'collect'
 
-export type CardShape = 'card' | 'merge' | 'collect' | 'start'
-const shapeOf = (k: CardKind): CardShape => (k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' ? k : 'card')
+export type CardShape = 'card' | 'merge' | 'collect' | 'start' | 'checkpoint'
+const shapeOf = (k: CardKind): CardShape =>
+  k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' || k === 'checkpoint' ? k : 'card'
+/** The round pills: the start Card and checkpoints. */
+const isPill = (shape: CardShape) => shape === 'start' || shape === 'checkpoint'
 
 /** Whether a wire is drawn dotted: either end is a Draft, with no code behind
  *  it yet (no `to` at the bar of a Card in Card's outputs or inputs). */
@@ -268,6 +271,10 @@ export class CardGeometry {
       case 'start':
         if (!this.grid) return { width: 116, height: 34 }
         return { width: gridLengthNear(116, this.grid), height: 34 }
+      // A checkpoint: its flag, its name and when the last run reached it.
+      case 'checkpoint':
+        if (!this.grid) return { width: 168, height: 34 }
+        return { width: gridLengthNear(168, this.grid), height: 34 }
       default: return { width: 0, height: 0 }
     }
   }
@@ -363,7 +370,7 @@ export class CardGeometry {
   }
 
   get size() {
-    if (this.shape === 'start') return this.routingSize
+    if (isPill(this.shape)) return this.routingSize
     if (this.shape !== 'card') {
       const r = this.routingSize
       return { width: r.width, height: this.bandIn + r.height + this.bandOut }
@@ -382,7 +389,7 @@ export class CardGeometry {
   /** The outline's frame inside the Card's box. */
   get outlineRect(): Rect {
     const s = this.size
-    if (this.shape === 'card' || this.shape === 'start') return { x: 0, y: 0, ...s }
+    if (this.shape === 'card' || isPill(this.shape)) return { x: 0, y: 0, ...s }
     return { x: 0, y: this.bandIn, width: s.width, height: s.height - this.bandIn - this.bandOut }
   }
 
@@ -395,6 +402,7 @@ export class CardGeometry {
       case 'card':
         return roundedRect(r, 9 * cornerScale)
       case 'start':
+      case 'checkpoint':
         return roundedRect(r, r.height / 2)
       case 'collect': {
         const point = (across: number, along: number) => P(r.x + r.width * across, r.y + r.height * along)
@@ -422,7 +430,7 @@ export class CardGeometry {
 
   /** The segment ports of one side are spread along (top-to-bottom: an x range). */
   private edgeSpan(input: boolean) {
-    if (this.shape === 'card' || this.shape === 'start') {
+    if (this.shape === 'card' || isPill(this.shape)) {
       const w = this.shape === 'card' ? this.cardWidth : this.routingSize.width
       return { start: 0, width: w }
     }
@@ -448,7 +456,7 @@ export class CardGeometry {
     if (!list.length) return false
     // Draft attachment points have no labels.
     if (this.draft) return false
-    if (this.shape === 'start') return false
+    if (isPill(this.shape)) return false
     if (this.shape === 'merge' || this.shape === 'collect') return false
     return this.spacing(input) >= CardGeometry.minLabel
   }
@@ -474,9 +482,9 @@ export class CardGeometry {
     const index = Math.max(0, list.indexOf(name))
     const n = Math.max(list.length, 1)
     const r = this.outlineRect
-    if (this.shape === 'start') {
-      // Its one output, in the middle of the downstream edge.
-      return { x: r.x + r.width / 2, y: r.y + r.height }
+    if (isPill(this.shape)) {
+      // Its one output (and a checkpoint's one input), in the middle of its edge.
+      return { x: r.x + r.width / 2, y: output ? r.y + r.height : r.y }
     }
     const along = this.alongGrid(index, list.length, output)
     const y = output ? r.y + r.height : r.y

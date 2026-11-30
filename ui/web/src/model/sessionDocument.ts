@@ -437,6 +437,12 @@ export abstract class SessionDocument extends SessionConnection {
     return [...this.definitions.keys()].filter((id) => !used.has(id)).sort()
   }
 
+  /** A project file's bytes at this revision (a sound to preview). */
+  async readSource(p: string): Promise<Uint8Array> {
+    if (!this.client) throw new RPCError('disconnected', L('接続していません'))
+    return this.client.readFile(p, this.rev)
+  }
+
   /** Source text as the draft sees it. */
   async sourceText(p: string): Promise<string> {
     if (!this.client) throw new RPCError('disconnected', L('接続していません'))

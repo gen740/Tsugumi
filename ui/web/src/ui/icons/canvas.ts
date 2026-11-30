@@ -6,6 +6,7 @@ export const ICONS: Record<string, string> = {
   'checkmark.shield': 'M8 1.6 13.2 3.5v4.1c0 3.2-2.3 5.6-5.2 6.8-2.9-1.2-5.2-3.6-5.2-6.8V3.5zM5.7 8l1.7 1.7 3-3.2',
   externaldrive: 'M2 9.2 3.8 3.5h8.4L14 9.2v3.3H2zM2 9.2h12M11.3 10.9h.4',
   'tray.and.arrow.down': 'M2 9.5v4h12v-4M2 9.5h3.2l.8 1.6h4l.8-1.6H14M8 1.5v6.2M5.6 5.4 8 7.8l2.4-2.4',
+  flag: 'M3.5 14.5V2M3.5 2.5h9l-1.6 3.2 1.6 3.3h-9',
   'flag.checkered': 'M3.5 14.5V2M3.5 2.5h9l-1.6 3.2 1.6 3.3h-9M6.5 2.5v6.5M9.5 2.5v6.5M3.5 5.7h7.4',
   'arrow.right': 'M2.5 8h11M9.5 4l4 4-4 4',
   'bolt.fill': 'M9 1.5 3.8 9h4L7 14.5 12.2 7h-4z',

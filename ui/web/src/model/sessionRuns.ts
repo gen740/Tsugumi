@@ -10,6 +10,7 @@ import { prefs } from './prefs'
 import { failureText, notStartedText } from './workerSelection'
 import { L } from '../i18n'
 import { stageProgressOf } from './stagePipeline'
+import { announceCheckpoint, type Checkpoint, checkpointOf } from './checkpoints'
 
 const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.RunState.cancelling]
 
@@ -37,6 +38,7 @@ export abstract class SessionRuns extends SessionViews {
       this.runBatches = new Map()
       this.cardStates = new Map()
       this.timeline = []
+      this.checkpoints = []
     }
     if (previousId !== this.currentRunId || !this.runActive || status?.state === D.RunState.cancelling)
       this.stopError = undefined
@@ -50,6 +52,8 @@ export abstract class SessionRuns extends SessionViews {
   batchHistoryRevision = 0
   private runBatches = new Map<CardKey, R.RunBatchT>()
   timeline: TimelineEntry[] = []
+  /** The checkpoints the current run reached, in the order reached. */
+  checkpoints: Checkpoint[] = []
   /** Browser clock minus core clock (ms): the smallest difference seen. */
   coreClockOffset?: number
   protected readonly logListeners = new Set<(notice?: R.LogAvailableT) => void>()
@@ -150,6 +154,14 @@ export abstract class SessionRuns extends SessionViews {
     if (!page || sOpt(this.runStatus?.runId) !== run) return
     for (const inv of page.records) this.noteInvocation(inv)
     for (const batch of page.batches) this.noteBatch(batch)
+    let reached: R.CheckpointReachedT[] = []
+    try {
+      reached = await c.checkpoints(run)
+    } catch {
+      // A run's checkpoints are shown when they can be read.
+    }
+    if (sOpt(this.runStatus?.runId) !== run) return
+    this.checkpoints = reached.map((point) => checkpointOf(run, point))
     this.changed()
     if (!this.runActive) await this.showRunPictures(run)
   }
@@ -195,6 +207,18 @@ export abstract class SessionRuns extends SessionViews {
           this.batchHistoryRevision++
           if (s(e.runId) === this.currentRunId) this.noteBatch(batch)
         }
+        break
+      }
+      case R.RunEventValue.RunCheckpointReached: {
+        const point = (e.value as R.RunCheckpointReachedT).checkpoint
+        if (!point) break
+        const reached = checkpointOf(s(e.runId), point)
+        if (reached.run === this.currentRunId) this.checkpoints = [...this.checkpoints, reached]
+        const client = this.client, rev = this.rev
+        announceCheckpoint({
+          checkpoint: reached, dir: this.dir, project: this.scopeName([]), cardName: this.displayName(reached.card),
+          readProjectFile: client ? (p) => client.readFile(p, rev) : undefined,
+        })
         break
       }
       case R.RunEventValue.RunFinished: {

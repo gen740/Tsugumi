@@ -17,6 +17,7 @@ import { GuideFlyer, GuideInvite, GuideSetupSheet, setGuideWindow } from './guid
 import { ProjectChooser, SetupView } from './home'
 import { FolderPicker } from './sidebar'
 import { HostPathPrompt } from './hostPaths'
+import { CheckpointNotices } from './checkpointNotices'
 import { WindowHost } from './windows'
 import { WorkflowTabs } from './workbench'
 import { L } from '../i18n'
@@ -272,6 +273,7 @@ export function App() {
       <WindowHost />
       <MenuHost />
       {workspace.session && <HostPathPrompt session={workspace.session} />}
+      <CheckpointNotices workspace={workspace} />
       {!detached && <GuideFlyer />}
       {!detached && !app.setupNeeded && app.status && <GuideSetupSheet />}
       {!detached && <GuideInvite />}

@@ -58,6 +58,7 @@ buildNpmPackage {
         ../docs/site/player-data/assets
         ../docs/CardGuide.md
         ../docs/assets/tsugumi-icon.svg
+        (lib.fileset.fileFilter (file: file.hasExt "wav") ../ui/shared/sounds)
       ]
     );
   };

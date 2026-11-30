@@ -19,7 +19,7 @@ import { CardStateMark, SECTION_STATUS_LABEL, sectionStatus, StageDot } from './
 
 export { StageDot }
 import { permissionInfo } from '../model/permissions'
-import { L } from '../i18n'
+import { L, language } from '../i18n'
 import { plainText } from '../model/terminalText'
 
 // ---- Texts ------------------------------------------------------------------------
@@ -180,7 +180,8 @@ export function CardNodeView(p: CardNodeProps) {
       <svg className="cv-card-fill" width={w} height={h}>
         <path d={outline} fill={fill} style={{ filter: `drop-shadow(0 1px ${selected ? 4 : 1.5}px rgba(0,0,0,${selected ? 0.2 : 0.07}))` }} />
       </svg>
-      {g.shape === 'card' ? <CardBody p={p} g={g} /> : g.shape === 'start' ? <StartBody p={p} g={g} /> : <RoutingBody data={data} g={g} z={z} />}
+      {g.shape === 'card' ? <CardBody p={p} g={g} /> : g.shape === 'start' ? <StartBody p={p} g={g} />
+        : g.shape === 'checkpoint' ? <CheckpointBody p={p} g={g} /> : <RoutingBody data={data} g={g} z={z} />}
       <svg className="cv-card-stroke" width={w} height={h}>
         <path d={outline} fill="none" stroke={border} strokeWidth={selected ? 2.4 : 1} strokeDasharray={draft ? `${5 * z} ${3 * z}` : undefined} />
       </svg>
@@ -357,6 +358,40 @@ function StartBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
       <span className="cv-start-status" title={cardState(st).label}>
         {underWay ? <RunGear size={s(11)} /> : <CardStateMark state={st} size={s(9)} />}
       </span>
+    </div>
+  )
+}
+
+/** What a checkpoint pill says of the latest run: when it was reached, that an
+ *  upstream failure kept the run from reaching it, or nothing. */
+export function checkpointMark(data: Pick<CardNodeData, 'state' | 'endedAt'>):
+  { text: string; reached: boolean } | undefined {
+  if (data.state === D.CardState.succeeded && data.endedAt !== undefined)
+    return { text: new Date(data.endedAt).toLocaleTimeString(language(), { hour: '2-digit', minute: '2-digit' }), reached: true }
+  if (data.state === D.CardState.blocked) return { text: L('届かず'), reached: false }
+  return undefined
+}
+
+/** A flag, its name and, after a run, when it was reached ("届かず" when an
+ *  upstream failure kept the run from it). */
+function CheckpointBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
+  const { data } = p
+  const z = p.zoom ?? 1
+  const s = (v: number) => v * z
+  const font = (size: number) => Math.max(6, size * z)
+  const o = g.outlineRect
+  const st = data.state ?? D.CardState.not_started
+  const underWay = st === D.CardState.waiting || st === D.CardState.ready || st === D.CardState.preparing || st === D.CardState.running
+  const mark = checkpointMark(data)
+  return (
+    <div className={'cv-card-body cv-start cv-checkpoint' + (mark?.reached ? ' cv-checkpoint-reached' : '')}
+      style={{ width: s(o.width), height: s(o.height), padding: `0 ${s(10)}px`, gap: s(6) }}>
+      <Icon name={data.symbol ?? 'flag'} size={font(11)} />
+      <span className="cv-title" style={{ fontSize: font(12) }}>
+        {data.title}{mark && <span className={mark.reached ? 'cv-checkpoint-time' : 'secondary'}> · {mark.text}</span>}
+      </span>
+      <span style={{ flex: 1 }} />
+      {underWay && <span className="cv-start-status"><RunGear size={s(11)} /></span>}
     </div>
   )
 }

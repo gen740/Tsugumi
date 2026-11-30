@@ -65,7 +65,7 @@ export function PortsCategory({ model }: { model: CardEditorModel }) {
             options={recordOptions()} />
         </Row>
       </Section>}
-      {['code', 'merge', 'collect'].includes(model.kind) && (
+      {['code', 'merge', 'collect', 'checkpoint'].includes(model.kind) && (
         <Section title={L('記録と成果物')}>
           {([
             ...(model.kind === 'code' ? [['recordLogs', L('標準出力と標準エラーを記録')]] : []),

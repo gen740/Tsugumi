@@ -16,6 +16,7 @@ import { Icon } from './icons'
 import type { CardEditorModel } from './cardSettings'
 import { L } from '../i18n'
 import { runMark } from '../model/runMark'
+import { soundLabel } from '../model/checkpoints'
 import { diagnosticText, failureText } from '../model/workerSelection'
 
 export function FailureSourceLink({ failure, onOpenSource }: { failure: D.FailureT; onOpenSource: (source: string, line: number) => void }) {
@@ -238,6 +239,14 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
         : !record ? <div className="center-fill"><Spinner /></div> : (
         <div className="scroll">
           <Form>
+            {rec?.checkpoint && (
+              <Section title={L('チェックポイント')}>
+                <Value label={L('届いた時刻')} value={formatMillis(rec.checkpoint.reachedAt)} />
+                <Value label={L('タイトル')} value={s(rec.checkpoint.title)} />
+                {s(rec.checkpoint.body) && <Value label={L('本文')} value={s(rec.checkpoint.body)} />}
+                <Value label={L('音')} value={soundLabel(s(rec.checkpoint.sound))} />
+              </Section>
+            )}
             <Section title={L('情報')}>
               <Value label={L('状態')} value={cardState(record.status!.state).label} />
               {runMark(record.run) && <Value label={L('実行の種類')} value={runMark(record.run)} />}

@@ -61,6 +61,7 @@ auto Mime(const std::filesystem::path& file) -> const char* {
       {".css", "text/css; charset=utf-8"},
       {".svg", "image/svg+xml"},
       {".png", "image/png"},
+      {".wav", "audio/wav"},
       {".jpg", "image/jpeg"},
       {".json", "application/json"},
       {".map", "application/json"},

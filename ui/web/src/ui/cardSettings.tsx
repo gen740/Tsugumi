@@ -29,7 +29,7 @@ function categories(m: CardEditorModel): CardEditorCategory[] {
   switch (m.kind) {
     case 'code': return ['general', 'source', 'ports', 'log', 'dependencies', 'executions', 'artifacts', 'notes']
     case 'draft': case 'invalid': return ['general', 'notes']
-    case 'subgraph': return ['general', 'ports', 'executions', 'notes']
+    case 'subgraph': case 'checkpoint': return ['general', 'ports', 'executions', 'notes']
     default: return ['general', 'ports', 'log', 'executions', 'artifacts', 'notes']
   }
 }

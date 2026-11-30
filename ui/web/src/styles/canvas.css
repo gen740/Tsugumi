@@ -72,6 +72,9 @@
 .cv-start { flex-direction: row; align-items: center; box-sizing: border-box; }
 .cv-start-run { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; cursor: pointer; }
 .cv-start-run.cv-start-stop { background: var(--red); }
+.cv-checkpoint .cv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cv-checkpoint-reached { color: var(--accent); }
+.cv-checkpoint-time { color: var(--accent); font-weight: 600; }
 /* The run gear: one tooth (45°) per step, 0.22 s eased turn then a hold, 0.45 s a step (RunGear in the Mac app). */
 .run-gear { flex: none; display: block; }
 .cv-start-status { flex: none; display: inline-flex; align-items: center; }

@@ -200,3 +200,12 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
    left goes below the last section. */
 .stage-section-body { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; padding-left: 18px; }
 .stage-section-body > .log-pane { flex: 0 1 auto; }
+/* Checkpoints the browser cannot show as notifications: notes at the page's corner. */
+.checkpoint-notices { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: min(360px, calc(100vw - 32px)); }
+.checkpoint-notice { display: flex; align-items: flex-start; gap: 4px; width: 100%; box-sizing: border-box; padding: 8px; border-radius: 10px; background: var(--window-bg); border: 1px solid var(--separator); box-shadow: 0 4px 16px rgba(0,0,0,0.15); }
+.checkpoint-notice-body { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: flex-start; border: 0; background: none; padding: 0; font: inherit; color: var(--label); text-align: left; cursor: pointer; }
+.checkpoint-notice-body > svg { color: var(--accent); flex: none; margin-top: 2px; }
+.checkpoint-notice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* A checkpoint the run reached, on the timeline: a flag at its time. */
+.timeline-flag { position: absolute; top: 0; transform: translateX(-1px); display: flex; align-items: flex-start; gap: 2px; border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-size: 10px; cursor: pointer; white-space: nowrap; border-left: 1.5px solid var(--accent); }
+.timeline-flag span { background: var(--window-bg); padding: 0 3px; border-radius: 3px; }

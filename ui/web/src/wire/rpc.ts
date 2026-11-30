@@ -353,6 +353,12 @@ export class RPCClient {
     return this.call<R.AckT>(RequestPayload.ViewPictureRequest, value)
   }
 
+  /** The checkpoints a run reached, in the order reached. */
+  async checkpoints(runId: string): Promise<R.CheckpointReachedT[]> {
+    const reply = await this.call<R.RunCheckpointsT>(RequestPayload.RunCheckpointsRequest, new R.RunCheckpointsRequestT(runId))
+    return reply.checkpoints
+  }
+
   /** The pictures a run kept of its views. */
   async runViewPictures(runId: string): Promise<R.RunViewPictureT[]> {
     const reply = await this.call<R.RunViewPicturesT>(RequestPayload.RunViewPicturesRequest, new R.RunViewPicturesRequestT(runId))

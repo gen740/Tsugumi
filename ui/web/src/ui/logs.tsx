@@ -9,6 +9,7 @@ import { CardKey, key, path } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
 import { cardState, executionActivityText, runState, StageRecord, stageRecords, TimelineEntry } from '../model/cardRunState'
 import { formatDuration, formatMillis, formatShortDuration } from '../model/format'
+import { type Checkpoint, checkpointOf } from '../model/checkpoints'
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
 import { D, R, RPCClient, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
 import { failureText } from '../model/workerSelection'
@@ -115,10 +116,10 @@ function RunPanel({ workspace, session, tab }: { workspace: Workspace; session: 
         )
       ) : (
         <RunTimelineView session={session} runId={runId} run={runs.find((r) => s(r.status!.runId) === runId)?.status ?? undefined}
-          onSelect={(k) => {
+          onSelect={(k, invocation) => {
             tab.enter(path(k).slice(0, -1))
             tab.setSelection([k])
-            workspace.showLog(k)
+            workspace.showLog(k, undefined, invocation, invocation !== undefined ? runId : undefined)
           }} />
       )}
     </>
@@ -472,8 +473,9 @@ export async function* timelinePages(rpc: Pick<RPCClient, 'latestInvocations' | 
   }
 }
 
-function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSession; runId?: string; run?: R.RunStatusT; onSelect: (k: CardKey) => void }) {
+function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSession; runId?: string; run?: R.RunStatusT; onSelect: (k: CardKey, invocation?: bigint) => void }) {
   const [entries, setEntries] = useState<TimelineEntry[]>([])
+  const [reached, setReached] = useState<Checkpoint[]>([])
   const [loading, setLoading] = useState(false)
   /** Shown time range in ms from the start of the run (undefined: the whole run). */
   const [range, setRange] = useState<[number, number]>()
@@ -494,8 +496,7 @@ function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSe
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  const current = runId !== undefined && runId === session.currentRunId
-  const live = current && session.runActive
+  const live = runId !== undefined && runId === session.currentRunId && session.runActive
   const rpc = session.rpc
   const [readError, setReadError] = useState<string>()
   useEffect(() => {
@@ -520,8 +521,18 @@ function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSe
     })()
     return () => { alive = false }
   }, [runId, rpc, live])
+  const current = runId !== undefined && runId === session.currentRunId
+  useEffect(() => {
+    setReached([])
+    if (!runId || !rpc || current) return
+    let alive = true
+    void Promise.resolve().then(() => rpc.checkpoints(runId))
+      .then((points) => { if (alive) setReached(points.map((p) => checkpointOf(runId, p))) }).catch(() => {})
+    return () => { alive = false }
+  }, [runId, rpc, current])
 
   const list = live ? session.timeline : entries
+  const flags = current ? session.checkpoints : reached
   if (readError) return <div role="alert">{readError}</div>
   if (!list.length) {
     return loading ? <div className="center-fill"><Spinner /></div>
@@ -651,6 +662,17 @@ function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSe
               })}
               {drag && <rect x={Math.min(drag[0], drag[1])} y={0} width={Math.abs(drag[1] - drag[0])} height={rows.length * ROW_HEIGHT} className="timeline-drag" />}
             </svg>
+            {flags.map((f) => {
+              const fx = x(f.reachedAt)
+              if (fx < 0 || fx > width) return null
+              return (
+                <button type="button" key={`${f.card}#${f.invocation}`} className="timeline-flag" style={{ left: fx, height: rows.length * ROW_HEIGHT }}
+                  title={[f.title, f.body, formatMillis(f.reachedAt)].filter(Boolean).join('\n')} aria-label={L('チェックポイント {0}', f.title)}
+                  onMouseDown={(e) => e.stopPropagation()} onClick={() => onSelect(f.card, f.invocation)}>
+                  <Icon name="flag" size={10} /><span>{f.title}</span>
+                </button>
+              )
+            })}
             {hovered && hover && (
               <div className="timeline-tip caption" style={{ left: Math.min(hover.x + 12, Math.max(0, width - 260)), top: hover.y + 12 }}>{describe(hovered)}</div>
             )}
