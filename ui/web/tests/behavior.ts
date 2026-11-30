@@ -40,6 +40,7 @@ await import("./wireDemos")
 await import("./modelMenu")
 await import('./agentRealCheck')
 await import("./settings")
+await import("./browserPreferences")
 await import("./providerKeys")
 await import('./thoughts')
 

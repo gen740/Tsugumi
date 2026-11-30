@@ -1,0 +1,28 @@
+include "shortcuts.fbs";
+
+namespace Tsugumi.Preferences;
+
+enum SendKey:ubyte { returnKey, commandReturn }
+enum Theme:ubyte { system, light, dark }
+enum EditorTheme:ubyte { standard, contrast, muted }
+enum Motion:ubyte { system, on, off }
+
+// This browser's saved settings. localStorage carries the bytes as base64.
+table WebPreferences {
+  max_concurrency:uint = 4;
+  send_key:SendKey;
+  theme:Theme;
+  show_grid:bool = true;
+  grid_size:double = 20;
+  animate_lines:bool = true;
+  indent_width:uint = 4;
+  show_indent_guides:bool = true;
+  editor_font_size:double = 12;
+  editor_theme:EditorTheme;
+  tsugumi_motion:Motion;
+  shortcuts:[Shortcut];
+}
+
+root_type WebPreferences;
+file_identifier "TWP0";
+file_extension "bin";

@@ -13,6 +13,7 @@ flatc --ts --gen-all --gen-object-api --ts-no-import-ext -I "$root/protocol" -o 
 # The layout a project keeps (layout.bin); its fields keep the documents'
 # camelCase names, which flatc warns about.
 flatc --no-warnings --ts --gen-all --gen-object-api --ts-no-import-ext -I "$root/protocol" -o "$out" "$root/protocol/layout_document.fbs"
+flatc --ts --gen-all --gen-object-api --ts-no-import-ext -I "$root/protocol" -o "$out" "$root/protocol/web_preferences.fbs"
 for schema in tsugumi agent host; do
   flatc --ts --gen-all --gen-object-api --ts-no-import-ext -I "$root/protocol" -o "$out" "$root/protocol/$schema.fbs"
   flatc -b --schema --bfbs-comments --bfbs-builtins -I "$root/protocol" -o "$out" "$root/protocol/$schema.fbs"

@@ -1,6 +1,9 @@
 // Application-wide settings kept in this browser (localStorage). Project
 // settings live in the project documents instead; skill folders and the
 // model connection live in the host server because it reads them.
+import { Builder, ByteBuffer } from 'flatbuffers'
+import * as F from '../../shared/gen/tsugumi/preferences'
+import { toBase64 } from '../wire/base64'
 import { Observable } from './observable'
 import { L } from '../i18n'
 
@@ -105,14 +108,14 @@ export function eventBinding(e: KeyboardEvent): KeyBinding {
   }
 }
 
-export type Theme = 'system' | 'light' | 'dark'
+export type Theme = keyof typeof F.Theme
 /** Whether the Tsugumi bird (Home, loading) moves. */
-export type Motion = 'system' | 'on' | 'off'
+export type Motion = keyof typeof F.Motion
 export const MOTION_LABELS: Record<Motion, string> = { system: L('システムに従う（視差効果を減らす）'), on: L('動かす'), off: L('動かさない') }
 /** Colors of the code editor (syntax highlighting). */
-export type EditorTheme = 'standard' | 'contrast' | 'muted'
+export type EditorTheme = keyof typeof F.EditorTheme
 export const EDITOR_THEME_LABELS: Record<EditorTheme, string> = { standard: L('標準'), contrast: L('高コントラスト'), muted: L('控えめ') }
-export type SendKey = 'returnKey' | 'commandReturn'
+export type SendKey = keyof typeof F.SendKey
 
 export const THEME_LABELS: Record<Theme, string> = { system: L('システムに従う'), light: L('ライト'), dark: L('ダーク') }
 export const SEND_KEY_LABELS: Record<SendKey, string> = {
@@ -135,24 +138,54 @@ interface Stored {
   shortcuts: Partial<Record<ShortcutAction, KeyBinding>>
 }
 
-const DEFAULTS: Stored = {
-  maxConcurrency: 4, sendKey: 'returnKey', theme: 'system', showGrid: true, gridSize: 20, animateLines: true,
-  indentWidth: 4, showIndentGuides: true, editorFontSize: 12, editorTheme: 'standard', tsugumiMotion: 'system',
-  shortcuts: {},
+const STORAGE_KEY = 'tsugumi.prefs'
+
+function enumName<K extends string>(options: Record<K, number>, value: number, fallback: K): K {
+  return (Object.keys(options) as K[]).find(key => options[key] === value) ?? fallback
 }
 
-const STORAGE_KEY = 'tsugumi.prefs'
+function readPreferences(): Stored {
+  let value = new F.WebPreferencesT()
+  try {
+    const encoded = localStorage.getItem(STORAGE_KEY)
+    if (encoded) {
+      const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
+      const buffer = new ByteBuffer(bytes)
+      if (F.WebPreferences.bufferHasIdentifier(buffer)) {
+        const root = F.WebPreferences.getRootAsWebPreferences(buffer)
+        if (root.shortcutsLength() <= SHORTCUT_ACTIONS.length) value = root.unpack()
+      }
+    }
+  } catch {}
+  const shortcuts: Stored['shortcuts'] = {}
+  for (const binding of value.shortcuts) {
+    const action = SHORTCUT_ACTIONS.find(a => a === binding.action)
+    if (action && typeof binding.key === 'string') {
+      const { key, command, option, shift, control } = binding
+      shortcuts[action] = { key, command, option, shift, control }
+    }
+  }
+  return { ...value, sendKey: enumName(F.SendKey, value.sendKey, 'returnKey'), theme: enumName(F.Theme, value.theme, 'system'),
+    editorTheme: enumName(F.EditorTheme, value.editorTheme, 'standard'), tsugumiMotion: enumName(F.Motion, value.tsugumiMotion, 'system'), shortcuts }
+}
+
+function storePreferences(v: Stored) {
+  const value = Object.assign(new F.WebPreferencesT(), {
+    ...v, sendKey: F.SendKey[v.sendKey], theme: F.Theme[v.theme], editorTheme: F.EditorTheme[v.editorTheme],
+    tsugumiMotion: F.Motion[v.tsugumiMotion], shortcuts: Object.entries(v.shortcuts).map(([action, b]) =>
+      new F.ShortcutT(action, b.key, b.command, b.option, b.shift, b.control)),
+  } satisfies Omit<F.WebPreferencesT, 'pack'>)
+  const builder = new Builder()
+  F.WebPreferences.finishWebPreferencesBuffer(builder, value.pack(builder))
+  localStorage.setItem(STORAGE_KEY, toBase64(builder.asUint8Array()))
+}
 
 export class AppPreferences extends Observable {
   private v: Stored
 
   constructor() {
     super()
-    let stored: Partial<Stored> = {}
-    try {
-      stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
-    } catch {}
-    this.v = { ...DEFAULTS, ...stored }
+    this.v = readPreferences()
     this.applyTheme()
     window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => this.applyTheme())
   }
@@ -164,7 +197,7 @@ export class AppPreferences extends Observable {
   set<K extends keyof Stored>(k: K, value: Stored[K]) {
     this.v = { ...this.v, [k]: value }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.v))
+      storePreferences(this.v)
     } catch {}
     if (k === 'theme') this.applyTheme()
     this.changed()
