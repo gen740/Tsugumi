@@ -350,9 +350,9 @@ export class RPCClient {
   }
 
   async readRunViewPicture(runId: string, session: string): Promise<Uint8Array<ArrayBuffer>> {
-    const content = await this.call<R.FileContentT>(RequestPayload.RunViewPictureReadRequest,
+    const content = await this.call<R.RunViewPictureContentT>(RequestPayload.RunViewPictureReadRequest,
       new R.RunViewPictureReadRequestT(runId, session))
-    return Uint8Array.from(content.bytes)
+    return Uint8Array.from(content.png)
   }
 
   viewCredit(subscriptionId: string, session: string, bytes: number, creditId: bigint) {

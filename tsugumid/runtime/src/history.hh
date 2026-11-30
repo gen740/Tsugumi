@@ -273,8 +273,6 @@ class History {
     uint32_t mode = 0;
     uint32_t width = 0;
     uint32_t height = 0;
-    int64_t created_ms = 0;
-    uint64_t size_bytes = 0;
     std::string png;  // empty in a listing
   };
   // Records the first picture of a view; false when the run is gone or the
@@ -284,7 +282,7 @@ class History {
       -> std::vector<ViewPicture>;
   static auto view_picture(sql::Db& db, const std::string& run_id,
                            const std::string& session)
-      -> std::optional<ViewPicture>;
+      -> std::optional<std::string>;
 
   static auto delete_category(sql::Db& db, const std::string& run_id,
                               Tsugumi::RPC::RunRecordCategory category) -> void;

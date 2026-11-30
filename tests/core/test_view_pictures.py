@@ -1,7 +1,6 @@
 """A run's views end as pictures: the presenting UIs freeze them at run end and
 the first picture the core receives is recorded with the run."""
 
-import hashlib
 import time
 
 import pytest
@@ -105,13 +104,9 @@ def test_run_end_freezes_views_and_keeps_the_first_picture(project, tmp_path, co
     assert text(listed.session) == session
     assert listed.card.segments == [b"work"]
     assert text(listed.name) == "page"
-    assert (listed.implementationIndex, listed.implementationLabel) == (1, None)
-    assert (listed.mode, listed.width, listed.height, listed.sizeBytes) == (1, 800, 600, len(FIRST))
+    assert (listed.mode, listed.width, listed.height) == (1, 800, 600)
     content = web.call("RunViewPictureReadRequest", runId=run_id, session=session)
-    assert bytes(content.bytes) == FIRST
-    assert text(content.name) == "page"
-    assert text(content.hash) == hashlib.sha256(FIRST).hexdigest()
-    assert content.eof
+    assert bytes(content.png) == FIRST
 
     # The pictures survive a restart, and deleting the category removes only them.
     daemon.restart()

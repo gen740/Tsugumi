@@ -230,8 +230,8 @@ public extension RPCClient {
     let r = Tsugumi_RPC_RunViewPictureReadRequestT()
     r.runId = runId
     r.session = session
-    let content: Tsugumi_RPC_FileContentT = try await call(.runviewpicturereadrequest, r)
-    return Data(content.bytes)
+    let content: Tsugumi_RPC_RunViewPictureContentT = try await call(.runviewpicturereadrequest, r)
+    return Data(content.png)
   }
 
   func returnViewCredit(subscription: String, session: UUID, bytes: UInt32, creditId: UInt64) async throws {

@@ -304,7 +304,7 @@ No fields.
 | [`ArtifactRead`](#artifactread) | FileContent | Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. |
 | [`LogRange`](#logrange) | LogSlice | Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. |
 | [`RunViewPictures`](#runviewpictures) | RunViewPictures | The recorded pictures of a run's views. |
-| [`RunViewPictureRead`](#runviewpictureread) | FileContent | Read one recorded picture whole. FileContent.name is the view name and hash is the SHA-256 of the PNG. |
+| [`RunViewPictureRead`](#runviewpictureread) | RunViewPictureContent | Read one whole recorded PNG. |
 
 ### RunHistory
 

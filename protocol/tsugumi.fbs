@@ -447,24 +447,17 @@ table RunCategoryDeleteRequest {
 }
 
 
-/// A view as its run ended: the session, the Card, the run-list entry (its
-/// label when it has one, its index otherwise), the view name and how the
-/// Card opened it.
+/// A recorded view's session and presentation.
 table RunViewPicture {
   session:string (required);
   card:Tsugumi.Data.CardPath (required);
-  implementation_index:uint32;
-  implementation_label:string;
   name:string (required);
   mode:uint32;
   width:uint32;
   height:uint32;
-  size_bytes:uint64;
 }
-table RunViewPictures {
-  run_id:string (required);
-  pictures:[RunViewPicture] (required);
-}
+table RunViewPictures { pictures:[RunViewPicture] (required); }
+table RunViewPictureContent { png:[ubyte] (required); }
 
 table RunCategoryDeleteResult {
   run_id:string (id: 0, required);
@@ -822,8 +815,7 @@ table ViewPictureRequest {
 /// -> RunViewPictures. The recorded pictures of a run's views.
 table RunViewPicturesRequest { run_id:string (required); }
 
-/// -> FileContent. Read one recorded picture whole. FileContent.name is the
-/// view name and hash is the SHA-256 of the PNG.
+/// -> RunViewPictureContent. Read one whole recorded PNG.
 table RunViewPictureReadRequest {
   run_id:string (required);
   session:string (required);
@@ -1344,6 +1336,7 @@ union ReplyPayload {
   RunCategoryDeleteResult = 48,
   WorkerProbeMeasurement = 49,
   RunViewPictures = 50,
+  RunViewPictureContent = 54,
 }
 
 // ---- Notifications -----------------------------------------------------------

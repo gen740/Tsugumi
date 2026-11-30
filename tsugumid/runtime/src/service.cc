@@ -3810,7 +3810,6 @@ void Service::view_picture(RequestIn& req) {
   if (picture) {
     picture->png.assign(reinterpret_cast<const char*>(png->data()),
                         png->size());
-    picture->created_ms = now_ms();
     bool recorded = false;
     history_->write_sync([&](sql::Db& db) {
       recorded = History::put_view_picture(db, *picture);
@@ -3840,36 +3839,26 @@ void Service::run_view_pictures(RequestIn& req) {
   for (const auto& picture : pictures) {
     const auto session = b.CreateString(picture.session);
     const auto card = wire::path(b, path_from_key(picture.card));
-    const auto label = picture.implementation_label.empty()
-                           ? flatbuffers::Offset<flatbuffers::String>()
-                           : b.CreateString(picture.implementation_label);
     const auto name = b.CreateString(picture.name);
-    rows.push_back(R::CreateRunViewPicture(
-        b, session, card, picture.implementation_index, label, name,
-        picture.mode, picture.width, picture.height, picture.size_bytes));
+    rows.push_back(R::CreateRunViewPicture(b, session, card, name, picture.mode,
+                                           picture.width, picture.height));
   }
-  const auto value = R::CreateRunViewPictures(b, b.CreateString(run_id),
-                                              b.CreateVector(rows));
+  const auto value = R::CreateRunViewPictures(b, b.CreateVector(rows));
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunViewPictures,
                          value.Union()));
 }
 
 void Service::run_view_picture_read(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunViewPictureReadRequest();
-  const auto picture = history_->read([&](sql::Db& db) {
+  const auto png = history_->read([&](sql::Db& db) {
     return History::view_picture(db, r->run_id()->str(), r->session()->str());
   });
-  if (!picture) throw Failed(FailureKind::not_found, "no recorded picture");
+  if (!png) throw Failed(FailureKind::not_found, "no recorded picture");
   FBB b;
-  const auto name = b.CreateString(picture->name);
-  const auto hash = b.CreateString(crypto::sha256_hex(picture->png));
   const auto bytes = b.CreateVector(
-      reinterpret_cast<const uint8_t*>(picture->png.data()),
-      picture->png.size());
-  const auto value = R::CreateFileContent(
-      b, name, hash, picture->png.size(), uint64_t{0}, flatbuffers::nullopt,
-      bytes, true);
-  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::FileContent,
+      reinterpret_cast<const uint8_t*>(png->data()), png->size());
+  const auto value = R::CreateRunViewPictureContent(b, bytes);
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunViewPictureContent,
                          value.Union()));
 }
 

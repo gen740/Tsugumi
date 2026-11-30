@@ -41,13 +41,11 @@ const wire: Transport = { close() {}, async call(bytes) {
     case RequestPayload.ViewPictureRequest: sent.push(value as R.ViewPictureRequestT); break
     case RequestPayload.RunViewPicturesRequest:
       lists.push((value as R.RunViewPicturesRequestT).runId as string)
-      return reply(R.ReplyPayload.RunViewPictures, new R.RunViewPicturesT(run, [
+      return reply(R.ReplyPayload.RunViewPictures, new R.RunViewPicturesT([
         Object.assign(new R.RunViewPictureT(), { session: html, card, name: 'table', mode: 0 }),
       ]))
     case RequestPayload.RunViewPictureReadRequest:
-      return reply(R.ReplyPayload.FileContent, Object.assign(new R.FileContentT(), {
-        name: 'table', hash: 'h', bytes: recordedPng, eof: true,
-      }))
+      return reply(R.ReplyPayload.RunViewPictureContent, new R.RunViewPictureContentT(recordedPng))
     default: assert.fail(`Unexpected call ${valueType}`)
   }
   return reply(R.ReplyPayload.Ack, new R.AckT())
