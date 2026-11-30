@@ -4,13 +4,13 @@
 
 The full text is in [docs/Philosophy.md](docs/Philosophy.md). In short:
 
-- Purpose: people ask the questions, give the results meaning and take responsibility; AI moves the trial and error forward (human-led, AI-driven science).
+- Purpose: people ask the questions, give the results meaning, and answer for the conclusions; AI drives the trial and error forward (human-led, AI-driven science).
 - Principles:
   1. A trial (a run) is independent of every other and exerts no action on any other trial.
   2. A trial starts only from its definition and its inputs.
-  3. A trial's invocations form a graph; each has actions (a pure action closes within the trial; random numbers from a seed are part of it) and side effects (what is taken in from or leaves a trace in the real world), which the user manages.
-  4. Reproducibility is whether the same process can be followed and the same action described; what a definition fixes may be built once, shared and reused; a result is settled only by running the whole trial (running part of it from saved inputs is for checking and trying); reproducing side effects is the user's responsibility.
-  5. Records come after reproducibility: keep only what is needed, only what matters to the trial.
+  3. A trial's invocations form a graph; each has actions (a pure action closes within the trial; random numbers follow from a seed and belong to the action) and side effects (real-world interactions, including any coupling they create across trials), which the user manages.
+  4. Reproducibility means the same process can be followed and the same action described; whatever a definition fixes builds the same anywhere and may be built once, shared, and reused; a result is settled only by running the whole trial (running part of it from saved inputs is for checking and exploration); reproducing side effects is the user's responsibility.
+  5. Records come after reproducibility: anything that can be rebuilt from the definition needs no record; keep only what is needed—only what matters to the trial.
   6. AI is subordinate to people and implements what a person instructed, as intended; from the side of execution, AI and people are not distinguished.
   7. This philosophy has no exceptions.
 
