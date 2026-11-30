@@ -1053,9 +1053,10 @@ auto Service::collect_interrupted_artifacts(
     if (!crypto::is_run_id(run) || !is_directory(dir)) continue;
     const auto locations = history_->read([&](sql::Db& db) {
       std::set<std::string> recorded;
-      auto rows = db.prepare("SELECT location FROM artifacts WHERE run_id=?");
-      rows.bind(1, run);
-      while (rows.step()) recorded.insert(rows.text(0));
+      for (const auto& artifact : History::artifacts(db, run, std::nullopt,
+                                                      std::nullopt, "",
+                                                      UINT64_MAX >> 1))
+        recorded.insert(artifact.location);
       return recorded;
     });
     visit_card(visit_card, dir, false, locations);

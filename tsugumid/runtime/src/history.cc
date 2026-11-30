@@ -700,12 +700,11 @@ CREATE TABLE IF NOT EXISTS ivalues(
   port INTEGER NOT NULL, type INTEGER, generation INTEGER NOT NULL, hash BLOB NOT NULL,
   PRIMARY KEY(run, card, invocation, side, port)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS artifacts(
-  id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
+  id BLOB NOT NULL, run INTEGER NOT NULL, card INTEGER NOT NULL,
   invocation INTEGER NOT NULL, sequence INTEGER NOT NULL, counter INTEGER NOT NULL,
-  keep INTEGER NOT NULL, location TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL, tree_hash TEXT NOT NULL,
+  keep INTEGER NOT NULL, size_bytes INTEGER NOT NULL, tree_hash BLOB NOT NULL,
   PRIMARY KEY (id)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id, card, invocation, counter);
+CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run, card, invocation, counter);
 CREATE TABLE IF NOT EXISTS view_pictures(
   run_id TEXT NOT NULL, card TEXT NOT NULL, implementation_index INTEGER NOT NULL,
   implementation_label TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL,
@@ -1253,21 +1252,39 @@ auto History::put_last_input(sql::Db& db, const CardPath& card,
       .run();
 }
 
+namespace {
+constexpr std::string_view kTreeHashPrefix = "tree:";
+}  // namespace
+
+auto History::artifact_location(const std::string& run_id, const CardPath& card,
+                                uint64_t invocation, uint64_t counter)
+    -> std::string {
+  auto location = ".tsugumi/artifacts/" + run_id;
+  for (const auto& segment : card) location += "/" + segment;
+  return location + "/@" + std::to_string(invocation) + "/" +
+         std::to_string(counter);
+}
+
+// The location is derived from the keys (artifact_location); the tree hash
+// is kept as its 32 bytes.
 void History::put_artifact(sql::Db& db, const ArtifactData& a) {
-  auto insert = db.prepare(
-      "INSERT INTO artifacts(id, run_id, card, invocation, sequence, counter, "
-      "keep, location, size_bytes, tree_hash) "
-      "VALUES(?,?,?,?,?,?,?,?,?,?)");
-  insert.bind_blob(1, a.id)
-      .bind(2, a.run_id)
-      .bind(3, path_key(a.card))
+  if (!a.tree_hash.starts_with(kTreeHashPrefix))
+    throw sql::Error("invalid artifact tree hash");
+  if (a.location != artifact_location(a.run_id, a.card, a.invocation, a.counter))
+    throw sql::Error("artifact outside its derived location");
+  const auto run = keys::run(db, a.run_id);
+  db.prepare(
+        "INSERT INTO artifacts(id, run, card, invocation, sequence, counter, "
+        "keep, size_bytes, tree_hash) VALUES(?,?,?,?,?,?,?,?,?)")
+      .bind_blob(1, a.id)
+      .bind(2, run)
+      .bind(3, keys::card(db, run, path_key(a.card)))
       .bind(4, a.invocation)
       .bind(5, a.sequence)
       .bind(6, a.counter)
       .bind(7, a.keep)
-      .bind(8, a.location)
-      .bind(9, a.size_bytes)
-      .bind(10, a.tree_hash)
+      .bind(8, a.size_bytes)
+      .bind_blob(9, digest_bytes(a.tree_hash.substr(kTreeHashPrefix.size())))
       .run();
 }
 
@@ -2065,8 +2082,9 @@ std::optional<History::LastInput> History::last_input(sql::Db& db,
 
 namespace {
 constexpr char kArtifactSelect[] =
-    "SELECT id, run_id, card, invocation, sequence, counter, keep, location, "
-    "size_bytes, tree_hash FROM artifacts ";
+    "SELECT a.id, r.run_id, c.path, a.invocation, a.sequence, a.counter, "
+    "a.keep, a.size_bytes, a.tree_hash FROM artifacts a JOIN runs r ON "
+    "r.seq=a.run JOIN run_cards c ON c.run=a.run AND c.card=a.card ";
 
 ArtifactData artifact_row(const sql::Stmt& st) {
   ArtifactData a;
@@ -2077,16 +2095,17 @@ ArtifactData artifact_row(const sql::Stmt& st) {
   a.sequence = st.u64(4);
   a.counter = st.u64(5);
   a.keep = st.i64(6) != 0;
-  a.location = st.text(7);
-  a.size_bytes = st.u64(8);
-  a.tree_hash = st.text(9);
+  a.location =
+      History::artifact_location(a.run_id, a.card, a.invocation, a.counter);
+  a.size_bytes = st.u64(7);
+  a.tree_hash = std::string(kTreeHashPrefix) + digest_hex(st.blob(8));
   return a;
 }
 }  // namespace
 
 std::optional<ArtifactData> History::artifact(sql::Db& db,
                                               const std::string& artifact_id) {
-  auto st = db.prepare(std::string(kArtifactSelect) + "WHERE id=?");
+  auto st = db.prepare(std::string(kArtifactSelect) + "WHERE a.id=?");
   st.bind_blob(1, artifact_id);
   if (!st.step()) return std::nullopt;
   return artifact_row(st);
@@ -2095,7 +2114,7 @@ std::optional<ArtifactData> History::artifact(sql::Db& db,
 auto History::transient_artifacts(sql::Db& db, const std::string& run_id)
     -> std::vector<ArtifactData> {
   auto st =
-      db.prepare(std::string(kArtifactSelect) + "WHERE run_id=? AND keep=0");
+      db.prepare(std::string(kArtifactSelect) + "WHERE r.run_id=? AND a.keep=0");
   st.bind(1, run_id);
   std::vector<ArtifactData> rows;
   while (st.step()) rows.push_back(artifact_row(st));
@@ -2108,12 +2127,12 @@ std::vector<ArtifactData> History::artifacts(
     uint64_t limit) {
   auto st =
       db.prepare(std::string(kArtifactSelect) +
-                 "WHERE run_id=?1 "
-                 "AND (?2 IS NULL OR card=?2) AND (?3 IS NULL "
-                 "OR invocation=?3) AND "
-                 "(card || '\x1f' || printf('%020d', invocation) || '\x1f' || "
-                 "printf('%020d', counter)) > ?4 "
-                 "ORDER BY card, invocation, counter LIMIT ?5");
+                 "WHERE r.run_id=?1 "
+                 "AND (?2 IS NULL OR c.path=?2) AND (?3 IS NULL "
+                 "OR a.invocation=?3) AND "
+                 "(c.path || '\x1f' || printf('%020d', a.invocation) || '\x1f' || "
+                 "printf('%020d', a.counter)) > ?4 "
+                 "ORDER BY c.path, a.invocation, a.counter LIMIT ?5");
   st.bind(1, run_id);
   if (card)
     st.bind(2, path_key(*card));
@@ -2137,8 +2156,8 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
                                                std::vector<int64_t>* seqs) {
   std::string q = std::string("SELECT ") + kRunSummaryColumns +
                   ", seq FROM runs WHERE seq<=?1 AND seq<?2 AND (?3=0 OR "
-                  "EXISTS(SELECT 1 FROM artifacts a WHERE a.run_id=runs.run_id "
-                  "AND (?4 IS NULL OR a.card=?4))) AND "
+                  "EXISTS(SELECT 1 FROM artifacts a WHERE a.run=runs.seq "
+                  "AND (?4 IS NULL OR a.card=(SELECT card FROM run_cards WHERE run=runs.seq AND path=?4)))) AND "
                   "(?4 IS NULL OR target=?4 OR EXISTS(SELECT 1 FROM run_cards "
                   "c WHERE c.run=runs.seq AND c.path=?4 AND " RECORDED_CARD ")) "
                   "ORDER BY seq DESC LIMIT ?5";
@@ -2339,7 +2358,9 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
           .run();
       break;
     case R::RunRecordCategory::Artifacts:
-      db.prepare("DELETE FROM artifacts WHERE run_id=?").bind(1, run_id).run();
+      db.prepare("DELETE FROM artifacts WHERE run=" RUN_KEY(1))
+          .bind(1, run_id)
+          .run();
       break;
     case R::RunRecordCategory::Views:
       db.prepare("DELETE FROM view_pictures WHERE run_id=?")
@@ -2499,12 +2520,12 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
   // be needed by them.
   for (const auto* table :
        {"run_cards", "run_batches", "invocations", "ivalues", "log_ends",
-        "checkpoints", "run_commits"})
+        "checkpoints", "run_commits", "artifacts"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run IN (SELECT seq FROM temp.deleting_runs)");
   for (const auto* table :
        {"history_files", "runs", "log_frames", "log_tails",
-        "log_truncations", "artifacts",
+        "log_truncations",
         "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");

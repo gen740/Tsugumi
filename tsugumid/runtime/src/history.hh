@@ -145,6 +145,10 @@ class History {
                              const std::vector<SavedInputGroup>& groups)
       -> void;
   static void put_artifact(sql::Db& db, const ArtifactData& a);
+  // Where an artifact's files live, project relative.
+  static auto artifact_location(const std::string& run_id, const CardPath& card,
+                                uint64_t invocation, uint64_t counter)
+      -> std::string;
   // Inspect a packed output using its export-validated reflection schema.
   // Debug calls verify the entire value separately before reading it.
   static auto output_artifacts(std::span<const Value> values)

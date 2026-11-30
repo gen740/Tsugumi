@@ -93,7 +93,8 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     assert not client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
     assert not client.call("RunHistoryRequest", artifactsOnly=True).runs
     with sqlite3.connect(project / ".tsugumi/runs.sqlite") as db:
-        assert not db.execute("SELECT 1 FROM artifacts WHERE run_id=?", (run_id,)).fetchone()
+        assert not db.execute("SELECT 1 FROM artifacts a JOIN runs r ON r.seq=a.run WHERE r.run_id=?",
+                              (run_id,)).fetchone()
     record = client.call("RunRecordRequest", runId=run_id, card=path("source")).record
     doc = next(value for value in record.outputs if text(value.name) == "doc")
     [expired] = doc.artifacts
