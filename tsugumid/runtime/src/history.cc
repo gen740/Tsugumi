@@ -416,6 +416,87 @@ auto schema_path(const std::string& hash) -> std::string {
   return "schemas/" + hash + ".bfbs";
 }
 
+// A SHA-256 kept as its 32 bytes.
+auto digest_bytes(std::string_view hex) -> std::string {
+  if (!crypto::is_sha256_hex(hex)) throw sql::Error("invalid SHA-256");
+  std::string bytes(32, '\0');
+  for (size_t i = 0; i < bytes.size(); ++i)
+    std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2,
+                    reinterpret_cast<uint8_t&>(bytes[i]), 16);
+  return bytes;
+}
+
+auto digest_hex(std::string_view bytes) -> std::string {
+  if (bytes.size() != 32) throw sql::Error("invalid SHA-256");
+  return crypto::hex(bytes.data(), bytes.size());
+}
+
+// Where a recorded port value lives; a value written again for the same
+// invocation and port gets the next generation.
+auto value_path(const std::string& run_id, const CardPath& card,
+                uint64_t invocation, int64_t side, const std::string& port,
+                int64_t generation) -> std::string {
+  auto path = "runs/" + run_id + "/values/" + path_key(card) + "/@" +
+              std::to_string(invocation) + (side ? "/out/" : "/in/") + port +
+              ".fb";
+  if (generation) path += "." + std::to_string(generation);
+  return path;
+}
+
+auto put_schema(sql::Db& db, const types::Type& t) -> std::string;
+
+// The value type row of a recorded value's schema and root type.
+auto value_type(sql::Db& db, const types::Type& t) -> int64_t {
+  const auto schema = digest_bytes(put_schema(db, t));
+  auto st = db.prepare(
+      "SELECT id FROM value_types WHERE schema=? AND root_type=?");
+  if (st.bind_blob(1, schema).bind(2, t.root_type).step()) return st.i64(0);
+  auto insert = db.prepare(
+      "INSERT INTO value_types(schema, root_type) VALUES(?,?) RETURNING id");
+  insert.bind_blob(1, schema).bind(2, t.root_type).step();
+  return insert.i64(0);
+}
+
+struct StoredValueRow {
+  std::string port;
+  std::string schema;  // hex SHA-256, "" for an untyped value
+  std::string root_type;
+  std::string path;
+  std::string hash;  // hex SHA-256 of the bytes
+};
+
+// The recorded values of one side of an invocation, by port name.
+auto stored_values(sql::Db& db, const std::string& run_id,
+                   const CardPath& card, uint64_t invocation, int side,
+                   const std::optional<std::string>& port = std::nullopt)
+    -> std::vector<StoredValueRow> {
+  auto st = db.prepare(
+      "SELECT v.run, v.card, v.port, t.schema, t.root_type, v.generation, "
+      "v.hash FROM ivalues v LEFT JOIN value_types t ON t.id=v.type "
+      "WHERE v.run=" TSUGUMI_RUN_KEY(1) " AND v.card=" TSUGUMI_CARD_KEY(1, 2)
+      " AND v.invocation=?3 AND v.side=?4");
+  st.bind(1, run_id).bind(2, path_key(card)).bind(3, invocation).bind(4, side);
+  std::unique_ptr<RunCards> cards;
+  std::vector<StoredValueRow> out;
+  while (st.step()) {
+    if (!cards) cards = std::make_unique<RunCards>(db);
+    auto name = cards->port_name(st.i64(0), st.i64(1), side != 0,
+                                 static_cast<uint32_t>(st.i64(2)));
+    if (port && name != *port) continue;
+    StoredValueRow row;
+    row.path = value_path(run_id, card, invocation, side, name, st.i64(5));
+    row.port = std::move(name);
+    if (!st.is_null(3)) {
+      row.schema = digest_hex(st.blob(3));
+      row.root_type = st.text(4);
+    }
+    row.hash = digest_hex(st.blob(6));
+    out.push_back(std::move(row));
+  }
+  std::ranges::sort(out, {}, &StoredValueRow::port);
+  return out;
+}
+
 auto put_schema(sql::Db& db, const types::Type& t) -> std::string {
   const auto hash = t.hash.empty() ? crypto::sha256_hex(t.bfbs) : t.hash;
   const auto path = schema_path(hash);
@@ -620,10 +701,12 @@ CREATE TABLE IF NOT EXISTS invocations(
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
   input_sources BLOB, build_cached INTEGER, detail BLOB,
   PRIMARY KEY(run, card, invocation)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS value_types(
+  id INTEGER PRIMARY KEY, schema BLOB NOT NULL, root_type TEXT NOT NULL,
+  UNIQUE(schema, root_type));
 CREATE TABLE IF NOT EXISTS ivalues(
   run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL, side INTEGER NOT NULL,
-  port TEXT NOT NULL, schema_hash TEXT NOT NULL, root_type TEXT NOT NULL,
-  path TEXT NOT NULL, hash TEXT NOT NULL,
+  port INTEGER NOT NULL, type INTEGER, generation INTEGER NOT NULL, hash BLOB NOT NULL,
   PRIMARY KEY(run, card, invocation, side, port)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS artifacts(
   id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
@@ -1084,42 +1167,43 @@ void History::complete_invocation(sql::Db& db,
   {
     const auto run = keys::run(db, s.run_id);
     const auto card = keys::card(db, run, path_key(s.card));
+    RunCards cards(db);
     auto put = [&](const Value& v, int side) {
-      auto path = "runs/" + s.run_id + "/values/" + path_key(s.card) + "/@" +
-                  std::to_string(s.invocation) + (side ? "/out/" : "/in/") +
-                  v.name + ".fb";
+      const int64_t port = cards.port(run, card, side != 0, v.name);
+      int64_t generation = 0;
       auto old = db.prepare(
-          "SELECT path FROM ivalues WHERE run=? AND card=? AND invocation=? "
-          "AND side=? AND port=?");
+          "SELECT generation FROM ivalues WHERE run=? AND card=? AND "
+          "invocation=? AND side=? AND port=?");
       if (old.bind(1, run)
               .bind(2, card)
               .bind(3, s.invocation)
               .bind(4, side)
-              .bind(5, v.name)
+              .bind(5, port)
               .step()) {
-        history_files::retire(db, old.text(0));
-        path += "." + crypto::uuid4();
+        history_files::retire(db, value_path(s.run_id, s.card, s.invocation,
+                                              side, v.name, old.i64(0)));
+        generation = old.i64(0) + 1;
       }
-      history_files::create(db, path, v.bytes, s.run_id,
-                            static_cast<int>(R::RunRecordCategory::Values));
-      const auto schema = v.type ? put_schema(db, *v.type) : "";
-      db.prepare(
-            "INSERT OR REPLACE INTO ivalues(run, card, invocation, "
-            "side, port, schema_hash, root_type, path, hash) "
-            "VALUES(?,?,?,?,?,?,?,?,?)")
-          .bind(1, run)
+      history_files::create(
+          db, value_path(s.run_id, s.card, s.invocation, side, v.name,
+                         generation),
+          v.bytes, s.run_id, static_cast<int>(R::RunRecordCategory::Values));
+      auto insert = db.prepare(
+          "INSERT OR REPLACE INTO ivalues(run, card, invocation, side, port, "
+          "type, generation, hash) VALUES(?,?,?,?,?,?,?,?)");
+      insert.bind(1, run)
           .bind(2, card)
           .bind(3, s.invocation)
           .bind(4, side)
-          .bind(5, v.name)
-          .bind(6, schema)
-          .bind(7, v.type ? v.type->root_type : std::string())
-          .bind(8, path)
-          .bind(9, crypto::sha256_hex(v.bytes))
-          .run();
+          .bind(5, port)
+          .bind(7, generation)
+          .bind_blob(8, digest_bytes(crypto::sha256_hex(v.bytes)));
+      if (v.type) insert.bind(6, value_type(db, *v.type));
+      insert.run();
     };
     for (const auto& v : r.inputs) put(v, 0);
     for (const auto& v : r.outputs) put(v, 1);
+    cards.save();
   }
 }
 
@@ -1733,41 +1817,36 @@ auto History::artifact_outputs(sql::Db& db, const ArtifactData& a)
       outputs.emplace_back(artifact.port, artifact.value_path);
   if (!inv->summary.artifact_outputs.empty() || !inv->record_io) return outputs;
 
-  auto st = db.prepare(
-      "SELECT port,schema_hash,path FROM ivalues WHERE run=" RUN_KEY(1)
-      " AND card=" CARD_KEY(1, 2) " AND invocation=?3 AND side=1 AND "
-      "schema_hash<>'' ORDER BY port");
-  st.bind(1, a.run_id).bind(2, path_key(a.card)).bind(3, a.invocation);
-  while (st.step())
+  for (const auto& value :
+       stored_values(db, a.run_id, a.card, a.invocation, 1)) {
+    if (value.schema.empty()) continue;
     for (const auto& [id, path] : recorded_artifact_paths(
-             history_files::read_registered(db, schema_path(st.text(1))),
-             history_files::read_registered(db, st.text(2))))
-      if (id == a.id) outputs.emplace_back(st.text(0), path);
+             history_files::read_registered(db, schema_path(value.schema)),
+             history_files::read_registered(db, value.path)))
+      if (id == a.id) outputs.emplace_back(value.port, path);
+  }
   return outputs;
 }
 
 auto History::value_metas(sql::Db& db, const std::string& run_id,
                           const CardPath& card, uint64_t n, bool input,
                           size_t& inline_budget) -> std::vector<StoredValueMeta> {
-  auto st = db.prepare(
-      "SELECT v.port, v.schema_hash, v.root_type, f.size, v.path, v.hash "
-      "FROM ivalues v JOIN history_files f USING(path) WHERE v.run=" RUN_KEY(1)
-      " AND v.card=" CARD_KEY(1, 2) " AND v.invocation=?3 AND v.side=?4 "
-      "ORDER BY v.port");
-  st.bind(1, run_id).bind(2, path_key(card)).bind(3, n).bind(4, input ? 0 : 1);
+  auto size = db.prepare("SELECT size FROM history_files WHERE path=?");
   std::vector<StoredValueMeta> out;
-  while (st.step()) {
+  for (const auto& value : stored_values(db, run_id, card, n, input ? 0 : 1)) {
+    size.reset();
+    if (!size.bind(1, value.path).step()) continue;
     StoredValueMeta m;
-    m.name = st.text(0);
-    if (auto hash = st.text(1); !hash.empty())
-      m.bfbs = history_files::read_registered(db, schema_path(hash));
-    m.root_type = st.text(2);
-    m.size_bytes = st.u64(3);
+    m.name = value.port;
+    if (!value.schema.empty())
+      m.bfbs = history_files::read_registered(db, schema_path(value.schema));
+    m.root_type = value.root_type;
+    m.size_bytes = size.u64(0);
     const bool inspect = m.bfbs.contains("tsugumi.ArtifactId");
     const bool fits = m.size_bytes <= inline_budget;
     std::optional<std::string> bytes;
-    if ((inspect || fits) && !st.is_null(4))
-      bytes = history_files::read(db, st.text(4), m.size_bytes);
+    if (inspect || fits)
+      bytes = history_files::read(db, value.path, m.size_bytes);
     if (inspect && bytes) {
       std::set<ArtifactKey> ids;
       for (const auto& [id, _] : recorded_artifact_paths(m.bfbs, *bytes))
@@ -1787,7 +1866,7 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
       inline_budget -= bytes->size();
       m.inline_bytes = std::move(bytes);
     }
-    m.hash = st.text(5);
+    m.hash = value.hash;
     out.push_back(std::move(m));
   }
   return out;
@@ -1796,21 +1875,15 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
 std::optional<History::ValuePage> History::value_page(
     sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n,
     bool input, const std::string& port, uint64_t offset, uint64_t limit) {
-  auto st = db.prepare(
-      "SELECT path, f.size, v.hash FROM ivalues v JOIN history_files f "
-      "USING(path) "
-      "WHERE v.run=" RUN_KEY(1) " AND v.card=" CARD_KEY(1, 2)
-      " AND v.invocation=?3 AND v.side=?4 AND v.port=?5");
-  st.bind(1, run_id)
-      .bind(2, path_key(card))
-      .bind(3, n)
-      .bind(4, input ? 0 : 1)
-      .bind(5, port);
-  if (!st.step()) return std::nullopt;
+  const auto values = stored_values(db, run_id, card, n, input ? 0 : 1, port);
+  if (values.empty()) return std::nullopt;
+  auto size = db.prepare("SELECT size FROM history_files WHERE path=?");
+  if (!size.bind(1, values.front().path).step()) return std::nullopt;
   ValuePage p;
-  p.bytes = history_files::read(db, st.text(0), st.u64(1), offset, limit);
-  p.size = static_cast<uint64_t>(st.i64(1));
-  p.hash = st.text(2);
+  p.bytes = history_files::read(db, values.front().path, size.u64(0), offset,
+                                limit);
+  p.size = size.u64(0);
+  p.hash = values.front().hash;
   return p;
 }
 
