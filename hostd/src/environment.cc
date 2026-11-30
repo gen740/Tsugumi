@@ -716,6 +716,32 @@ struct Environments::Impl {
                &error);
     }
   }
+  auto ChangeFolders(Entry& entry, const H::EnvironmentRequestT& request)
+      -> void {
+    PrepareControl(entry);
+    const auto previous = CurrentMounts(entry);
+    if (entry.state.phase == H::EnvironmentPhase::Ready)
+      RefreshRequirements(entry);
+    auto folders = entry.folders;
+    for (const auto& folder : request.folders) {
+      const auto found = std::find(folders.begin(), folders.end(), folder);
+      if (request.action == H::EnvironmentAction::RemoveFolders) {
+        if (found != folders.end()) folders.erase(found);
+      } else if (found == folders.end())
+        folders.push_back(folder);
+    }
+    WriteFolders(entry, folders);
+    // A running guest sees the folders of its start (see Start).
+    if (options.process->Guest() &&
+        entry.state.phase == H::EnvironmentPhase::Ready &&
+        Plan(entry).mounts != previous) {
+      Stop(entry);
+      H::EnvironmentRequestT restart = request;
+      restart.origins = entry.origins;
+      Start(entry, restart);
+    }
+    Notify(entry);
+  }
   // The VM refuses a start when every project slot is held. Stop the least
   // recently used environment that nothing holds and nothing runs in, and
   // start again once the guest has let its slot go.
@@ -1152,32 +1178,9 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
       impl_->Stop(*entry);
       break;
     case H::EnvironmentAction::AddFolders:
-    case H::EnvironmentAction::RemoveFolders: {
-      impl_->PrepareControl(*entry);
-      const auto previous = impl_->CurrentMounts(*entry);
-      if (entry->state.phase == H::EnvironmentPhase::Ready)
-        impl_->RefreshRequirements(*entry);
-      auto folders = entry->folders;
-      for (const auto& folder : request.folders) {
-        const auto found = std::find(folders.begin(), folders.end(), folder);
-        if (request.action == H::EnvironmentAction::RemoveFolders) {
-          if (found != folders.end()) folders.erase(found);
-        } else if (found == folders.end())
-          folders.push_back(folder);
-      }
-      impl_->WriteFolders(*entry, folders);
-      // A running guest sees the folders of its start (see Start).
-      if (impl_->options.process->Guest() &&
-          entry->state.phase == H::EnvironmentPhase::Ready &&
-          impl_->Plan(*entry).mounts != previous) {
-        impl_->Stop(*entry);
-        H::EnvironmentRequestT restart = request;
-        restart.origins = entry->origins;
-        impl_->Start(*entry, restart);
-      }
-      impl_->Notify(*entry);
+    case H::EnvironmentAction::RemoveFolders:
+      impl_->ChangeFolders(*entry, request);
       break;
-    }
     case H::EnvironmentAction::State:
       if (!impl_->CheckDeath(*entry)) {
         if (!entry->pid) {
