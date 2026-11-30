@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from harness.fixtures import mock_plan
+from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
 from harness.scenario import Project
 from test_run_lists import scripted_implementations
 from projects import card, card_in_card, conn, run_and_wait, write
@@ -75,7 +75,7 @@ def test_subgraph_replays_saved_merge_arrival(core_factory, project, tmp_path):
     packages = scripted_implementations(tmp_path / "packages", [
         [{"op": "output", "port": "out", "type": "uint64", "value": 7}],
     ])
-    fixture.card("source", {"type": "code", "sandbox": {"filesystem": False}},
+    fixture.card("source", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX},
                  outputs=NUMBER, plan=mock_plan(packages))
     source, files = fixture.cards["source"]
     write(
