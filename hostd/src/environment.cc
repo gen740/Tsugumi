@@ -445,6 +445,24 @@ struct Environments::Impl {
     entry.folders = folders;
     entry.state.folders = folders;
   }
+  auto WriteBindings(const Entry& entry,
+                     const Tsugumi::State::HostPathBindingsT& bindings)
+      -> void {
+    fs::write_atomic(
+        std::filesystem::path(entry.state.control_dir) /
+            "host-path-bindings.bin",
+        flat::encode<Tsugumi::State::HostPathBindings>(bindings),
+        options.process->Guest() ? 0644 : 0600);
+  }
+  auto PrepareControl(const Entry& entry) -> void {
+    PrivateDirectory(
+        std::filesystem::path(entry.state.control_dir).parent_path());
+    PrivateDirectory(entry.state.control_dir);
+  }
+  // The mounts the environment runs with, or would start with.
+  auto CurrentMounts(const Entry& entry) -> std::vector<EnvironmentMount> {
+    return entry.mounted.empty() ? Plan(entry).mounts : entry.mounted;
+  }
   auto Plan(const Entry& entry) -> EnvironmentLaunch {
     EnvironmentLaunch launch;
     launch.key = entry.state.key;
@@ -530,9 +548,7 @@ struct Environments::Impl {
         entry.starting = false;
       }
     } finished{entry, {}};
-    PrivateDirectory(
-        std::filesystem::path(entry.state.control_dir).parent_path());
-    PrivateDirectory(entry.state.control_dir);
+    PrepareControl(entry);
     if (options.process->Guest())
       ::chmod(entry.state.control_dir.c_str(), 0755);
     if (options.process->Guest()) {
@@ -549,8 +565,7 @@ struct Environments::Impl {
     WriteFolders(entry, entry.folders);
     CheckDeath(entry);
     if (ReadReady(entry)) {
-      const auto previous =
-          entry.mounted.empty() ? Plan(entry).mounts : entry.mounted;
+      const auto previous = CurrentMounts(entry);
       if (options.process->Guest())
         entry.requirements = options.process->Requirements(entry.state);
       const auto next = Plan(entry);
@@ -563,11 +578,7 @@ struct Environments::Impl {
               "Stop the active run before changing shared host folders");
         Stop(entry);
       } else {
-        fs::write_atomic(std::filesystem::path(entry.state.control_dir) /
-                             "host-path-bindings.bin",
-                         flat::encode<Tsugumi::State::HostPathBindings>(
-                             next.host_path_bindings),
-                         options.process->Guest() ? 0644 : 0600);
+        WriteBindings(entry, next.host_path_bindings);
         entry.mounted = next.mounts;
         Authorize(entry);
         Notify(entry);
@@ -659,10 +670,7 @@ struct Environments::Impl {
                        0600);
       // Recorded before the launch: a launch that fails after the process has
       // started (its reply was lost) leaves a process holding these mounts.
-      fs::write_atomic(control / "host-path-bindings.bin",
-                       flat::encode<Tsugumi::State::HostPathBindings>(
-                           launch.host_path_bindings),
-                       options.process->Guest() ? 0644 : 0600);
+      WriteBindings(entry, launch.host_path_bindings);
       entry.mounted = launch.mounts;
       launch.stop = start_stop.get_token();
       if (!launch.stop.stop_requested()) entry.pid = LaunchInSlot(entry, launch);
@@ -1031,14 +1039,11 @@ auto Environments::Attach(
   const bool was_ready = entry->state.phase == H::EnvironmentPhase::Ready;
   if (was_ready && impl_->options.process->Guest())
     entry->requirements = impl_->options.process->Requirements(entry->state);
-  const auto previous_mounts =
-      entry->mounted.empty() ? impl_->Plan(*entry).mounts : entry->mounted;
+  const auto previous_mounts = impl_->CurrentMounts(*entry);
   auto folders = original;
   for (const auto& folder : selected)
     if (!std::ranges::contains(folders, folder)) folders.push_back(folder);
-  PrivateDirectory(
-      std::filesystem::path(entry->state.control_dir).parent_path());
-  PrivateDirectory(entry->state.control_dir);
+  impl_->PrepareControl(*entry);
   H::EnvironmentRequestT start;
   start.project = entry->state.project;
   start.origins = entry->origins;
@@ -1145,11 +1150,8 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
       break;
     case H::EnvironmentAction::AddFolders:
     case H::EnvironmentAction::RemoveFolders: {
-      PrivateDirectory(
-          std::filesystem::path(entry->state.control_dir).parent_path());
-      PrivateDirectory(entry->state.control_dir);
-      const auto previous =
-          entry->mounted.empty() ? impl_->Plan(*entry).mounts : entry->mounted;
+      impl_->PrepareControl(*entry);
+      const auto previous = impl_->CurrentMounts(*entry);
       if (impl_->options.process->Guest() &&
           entry->state.phase == H::EnvironmentPhase::Ready)
         entry->requirements =
