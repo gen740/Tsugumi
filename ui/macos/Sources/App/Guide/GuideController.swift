@@ -96,8 +96,6 @@ final class GuideController {
     var role: String
     var text: String
     var actions: [GuideAction] = []
-    /// Replies to tap (guide_show "choices"), under the newest reply only.
-    var choices: [String] = []
   }
 
   /// The demo being shown: its id and title and the copy's folder. Kept
@@ -200,9 +198,8 @@ final class GuideController {
   @ObservationIgnored private weak var tourTab: WorkflowTab?
   /// Notes for the guide that came while it answered: sent when it is done.
   @ObservationIgnored private var queued: [(prompt: String, display: String)] = []
-  /// Actions and choices of the reply being written (shown when it ends).
+  /// Actions of the reply being written (shown when it ends).
   @ObservationIgnored private var pending: [GuideAction] = []
-  @ObservationIgnored private var pendingChoices: [String] = []
   /// What the window the user last looked from shows (choices are asked with it).
   @ObservationIgnored private var contextScreen: Screen = .home
   @ObservationIgnored private weak var contextSession: ProjectSession?
@@ -568,7 +565,6 @@ final class GuideController {
     failed = false
     status = nil
     pending = []
-    pendingChoices = []
     activity = String(localized: "考えています")
     // The bird stays where it is and thinks.
     bubble = GuideBubble(target: highlight, thinking: true)
@@ -591,7 +587,6 @@ final class GuideController {
         let shown = GuideAction.parse(args)
         show(shown)
         pending += shown.actions
-        pendingChoices += shown.choices
       } else {
         activity = name.hasPrefix("run") || name == "log_range" ? String(localized: "実行の様子を見ています")
           : String(localized: "プロジェクトを読んでいます")
@@ -641,17 +636,15 @@ final class GuideController {
       bubble = b.say == nil && b.choices.isEmpty && b.actions.isEmpty && b.target == nil ? nil : b
       leaveAfterFarewell()
     }
-    guard !pending.isEmpty || !pendingChoices.isEmpty else { return }
-    // Only the newest buttons and choices are offered.
-    for i in items.indices { items[i].actions = []; items[i].choices = [] }
+    guard !pending.isEmpty else { return }
+    // Only the newest buttons are offered.
+    for i in items.indices { items[i].actions = [] }
     if let i = items.lastIndex(where: { $0.role == "assistant" }), i == items.count - 1 {
       items[i].actions = pending
-      items[i].choices = pendingChoices
     } else {
-      items.append(Item(role: "assistant", text: "", actions: pending, choices: pendingChoices))
+      items.append(Item(role: "assistant", text: "", actions: pending))
     }
     pending = []
-    pendingChoices = []
   }
 
   /// The opening of a reply for the bubble: its first sentences, up to about 120 characters.
@@ -769,9 +762,9 @@ final class GuideController {
       speakingChat = chat
     } else {
       speakingChat = nil
-      for i in items.indices { items[i].actions = []; items[i].choices = [] }
+      for i in items.indices { items[i].actions = [] }
       if let asked { items.append(Item(role: "user", text: asked)) }
-      items.append(Item(role: "assistant", text: text, actions: shown.actions, choices: shown.choices))
+      items.append(Item(role: "assistant", text: text, actions: shown.actions))
     }
     show(shown)
     bubble?.more = Self.saysMore(text, than: shown.say)
