@@ -57,7 +57,9 @@ public actor EnvironmentManager {
     case .failed:
       let diagnostic = value["startup_error"] as? [String: Any] ?? [:]
       let log = value["log"] as? String ?? ""
-      if diagnostic["kind"] as? String == "invalid_document" {
+      if diagnostic["kind"] as? String == "stale_project_state" {
+        state = .staleProjectState(log: log)
+      } else if diagnostic["kind"] as? String == "invalid_document" {
         state = .invalidDocument(path: diagnostic["path"] as? String ?? "", message: diagnostic["message"] as? String ?? "", log: log)
       } else if let holders = value["slot_holders"] as? [[String: String]] {
         state = .failed(message: Self.noProjectSlot(holders), log: log)
@@ -105,8 +107,8 @@ public actor EnvironmentManager {
     let reply = try await client.call("EnvironmentRequest", ["project": project.url.path, "action": action])
     return adopt(reply)
   }
-  @discardableResult public func start(_ project: ProjectIdentity) async throws -> Endpoint {
-    switch try await environment(project, .start) {
+  @discardableResult public func start(_ project: ProjectIdentity, moveAside: Bool = false) async throws -> Endpoint {
+    switch try await environment(project, moveAside ? .moveasideandopen : .start) {
     case .ready(let endpoint): return endpoint
     case .failed(let message, let log, _), .invalidDocument(_, let message, let log):
       throw LauncherError.startFailed(reason: message, log: log)

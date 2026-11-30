@@ -157,7 +157,7 @@ table SignInStatus { attempt_id:string; state:string (required); message:string;
 // that a start finding every shared VM slot taken stops an idle project no
 // page or Agent client holds. Start updates origins only; folders change
 // through explicit add/remove operations.
-enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders }
+enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders, MoveAsideAndOpen }
 enum EnvironmentPhase:ubyte { Stopped, Starting, Ready, Failed }
 // NoProjectSlot: every shared VM slot is held (slot_holders says by what).
 enum EnvironmentFailureCode:ubyte { None, ProcessExit, Cancelled, LaunchFailed, NoProjectSlot }
@@ -195,6 +195,8 @@ table EnvironmentState {
   folders:[string];
   attached_roots:[AttachedRoot];
   slot_holders:[SlotHolder];
+  // Only the reply to the start that moved an old project store.
+  moved_state:string;
 }
 table EnvironmentProgress { project:string (required); key:string (required); stage:string (required); fraction:double = null; preparing:bool; }
 table EnvironmentStopped { state:EnvironmentState (required); }

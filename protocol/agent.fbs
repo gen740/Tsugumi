@@ -63,7 +63,7 @@ table DecisionListRequest {
 // path it shows Home. url is the Web UI; only the user's principal gets one
 // that carries the page key.
 table ShowRequest { path:string; card:string; create:bool; browser:bool = true; }
-table Shown { path:string; project_id:string; shown:bool; opened:bool; url:string; }
+table Shown { path:string; project_id:string; shown:bool; opened:bool; url:string; stale_project_state:bool; }
 // Ends this connection's hold on a project it showed (a connection holds
 // the last project it showed until it closes). The environment stops, freeing
 // its shared VM slot, when no page or other client holds it and nothing runs

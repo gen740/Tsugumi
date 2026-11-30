@@ -18,11 +18,12 @@ table ServerReady {
   project_id:string;
   unix_socket:string;
   pid:long;
+  moved_state:string;
 }
 
 /// control/server.startup-error: why the daemon could not open the project.
 table StartupError {
-  /// invalid_document, resource_limit or project_open_failed.
+  /// invalid_document, stale_project_state, resource_limit or project_open_failed.
   kind:string;
   message:string;
   /// Project-relative for invalid_document.

@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "old_project_state.hh"
 #include "service.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
@@ -50,6 +51,7 @@ struct Options {
   stdfs::path usage_roots_dir;
   stdfs::path usage_file;
   stdfs::path host_folders;
+  bool move_old_state = false;
   bool project_shell = false;
   stdfs::path prepare_cards;
   stdfs::path prepare_native_cards;
@@ -93,6 +95,8 @@ std::optional<Options> parse(int argc, char** argv) {
     };
     if (a == "--project")
       o.project = next();
+    else if (a == "--move-old-state")
+      o.move_old_state = true;
     else if (a == "--unix")
       o.unix_socket = next();
     else if (a == "--listen-unix-ws")
@@ -227,6 +231,10 @@ int run_daemon(int argc, char** argv) {
                            ? stdfs::path{}
                            : stdfs::weakly_canonical(opt.application_support);
   auto state = (support.empty() ? root : support) / ".tsugumi";
+  if (stdfs::is_symlink(stdfs::symlink_status(state))) {
+    log::error("Project state directory must not be a symbolic link");
+    return 3;
+  }
   stdfs::create_directories(state);
   ::chmod(state.c_str(), 0700);
   auto lock_path = state / "tsugumid.lock";
@@ -307,12 +315,16 @@ int run_daemon(int argc, char** argv) {
     log::error(std::string("cannot open the project: ") + cause.what());
     return 6;
   };
+  std::string moved_state;
   try {
+    moved_state = check_project_stores(state, opt.move_old_state, so.fault);
     service.open();
   } catch (const std::exception& e) {
     S::StartupErrorT error;
     const auto* failure = dynamic_cast<const Failed*>(&e);
-    error.kind = "project_open_failed";
+    error.kind = dynamic_cast<const OldProjectState*>(&e)
+                     ? "stale_project_state"
+                     : "project_open_failed";
     if (failure && failure->failure.kind == FailureKind::resource_limit)
       error.kind = "resource_limit";
     if (failure && failure->failure.kind == FailureKind::invalid_document) {
@@ -385,6 +397,7 @@ int run_daemon(int argc, char** argv) {
     ready.project_id = service.project_id();
     ready.unix_socket = opt.unix_socket;
     ready.pid = ::getpid();
+    ready.moved_state = moved_state;
     stdfs::create_directories(opt.control_dir);
     fs::write_atomic(opt.control_dir / "server.ready",
                      flat::encode<S::ServerReady>(ready), 0600);

@@ -95,10 +95,14 @@ auto register_file(sql::Db& db, const std::string& path, uint64_t size,
 }
 }  // namespace
 
+auto owns_directory(std::string_view name) -> bool {
+  return std::ranges::contains(kRoots, name);
+}
+
 auto file_path(sql::Db& db, const std::string& relative) -> stdfs::path {
   const stdfs::path rel(relative);
   if (!fs::valid_relative_path(relative) ||
-      !std::ranges::contains(kRoots, rel.begin()->string()))
+      !owns_directory(rel.begin()->string()))
     throw sql::Error("invalid history file path: " + relative);
   auto current = root(db);
   for (const auto& part : rel) {

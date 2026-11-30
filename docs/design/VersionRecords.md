@@ -58,3 +58,10 @@ On startup the core recovers a pending checkout before opening the project
 document. It restores the original roots, index, HEAD and branch target.
 Recovery can repeat if it is interrupted. Startup reports damaged or missing
 recovery data instead of opening a partially replaced document.
+
+The checkout intent uses the document database's operation receipt to decide
+whether the live tree or the saved original is authoritative. If that database
+has an old schema, the core moves `checkout.bin` and its `checkout-XXXXXX`
+trees with the database and staged document files when the person chooses
+[Move Aside and Open](RunStorage.md#opening-old-project-state). A runs-only
+move preserves the document transaction and its normal recovery.

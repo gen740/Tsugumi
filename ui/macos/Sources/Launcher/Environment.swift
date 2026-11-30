@@ -18,10 +18,12 @@ public enum EnvironmentState: Sendable, Equatable {
   case ready(Endpoint)
   case reconnecting
   case failed(message: String, log: String, recovery: String? = nil)
+  case staleProjectState(log: String)
   case invalidDocument(path: String, message: String, log: String)
 
   public var label: String {
     switch self {
+    case .staleProjectState: return String(localized: "このプロジェクトの保存データは古い形式です。退避すると、新しい形式で開けます。")
     case .stopped: return "Stopped"
     case .preparing(let s): return "Preparing: \(s)"
     case .starting(let s): return "Starting: \(s)"

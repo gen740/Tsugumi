@@ -203,6 +203,7 @@ struct Driver {
     start.slot = UInt8(slot)
     start.rpcTrace = request.rpcTrace
     start.origins = request.origins
+    start.moveOldState = request.moveOldState
     do {
       let reply = try await vm.request(start, type: .start)
       let value = Tsugumi_VMHost_ProcessT()

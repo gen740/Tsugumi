@@ -1,4 +1,7 @@
 {
+  "このプロジェクトの保存データは古い形式です。退避すると、新しい形式で開けます。": "This project has data in an older format. Move it aside to open the project with a fresh store.",
+  "退避して開く": "Move Aside and Open",
+  "古い保存データを「{0}」に退避しました。不要になったら削除できます。": {"text": "Old project data was moved to “{0}”. You can delete it when you no longer need it.", "mac": ["@"]},
   "再読み込み": "Reload",
   "破棄する": "Discard",
   "サービスが要求を処理できませんでした。": "The service could not complete the request.",

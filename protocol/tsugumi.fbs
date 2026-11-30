@@ -1026,6 +1026,8 @@ table OpenResult {
   snapshot:ProjectSnapshot (id: 0, required);
   subscription_id:string (id: 1, required);
   seq:uint64 = null (id: 2);
+  /// The first project view opened after a move receives its project-relative path.
+  moved_state:string (id: 3);
 }
 
 table ProjectValidateResult {

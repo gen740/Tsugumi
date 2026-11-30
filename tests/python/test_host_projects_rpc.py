@@ -22,7 +22,7 @@ from harness.file_events import process_file
 
 import pytest
 
-from conftest import BUILD, CLI, EMPTY_PROJECT, write_card, write_project
+from conftest import BUILD, CLI, EMPTY_PROJECT, TSUGUMID, write_card, write_project
 
 HOST = Path(os.environ.get("TSUGUMI_HOSTD", BUILD / "hostd/tsugumi-hostd"))
 BINDINGS = Path(os.environ.get("TSUGUMI_PY_BINDINGS", BUILD / "generated/python"))
@@ -165,6 +165,7 @@ def host(tmp_path, request):
         with (tmp_path / "host.log").open("w") as log:
             proc = subprocess.Popen([str(HOST), "--state-dir", str(state), "--unix", short + "/s",
                                      "--socket-dir", short + "/b", "--run-scratch-root", str(tmp_path.resolve() / "scratch"),
+                                     "--tsugumid", str(TSUGUMID),
                                      "--demos-dir", str(demos), "--no-websocket"], stdout=log, stderr=log)
         try:
             published = process_file(proc, state / "host.ready")
@@ -305,6 +306,36 @@ def test_failure_while_redacting_a_handler_error_still_replies(host):
         db.execute("ALTER TABLE credentials RENAME COLUMN record TO json")
     assert call("HostProjectInfoRequest", {"path": "relative"}) == {"code": "internal_error"}
     assert "code" not in call("HostActivityRequest")
+
+
+def test_only_the_person_can_move_old_project_state(host, tmp_path):
+    from Tsugumi.Host.EnvironmentAction import EnvironmentAction
+    from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
+
+    call, project, state = host
+    database = project / ".tsugumi/runs.sqlite"
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE runs(old TEXT)")
+    old = database.read_bytes()
+    request = {"project": str(project), "action": EnvironmentAction.MoveAsideAndOpen}
+    assert call("EnvironmentRequest", request, external=True) == {"code": "permission_denied"}
+    env = dict(os.environ, TSUGUMI_HOST_STATE=str(state))
+    def cli(*args):
+        return subprocess.run([str(CLI), *args], env=env, capture_output=True, text=True, timeout=30)
+    seen = cli("call", "ShowRequest", json.dumps({"path": str(project), "browser": False}))
+    assert seen.returncode == 1 and json.loads(seen.stdout)["code"] == "stale_project_state"
+    blocked = cli("state", "--project", str(project))
+    assert blocked.returncode == 1 and "tsugumi state move-aside" in blocked.stderr
+    assert database.read_bytes() == old
+    assert not list(database.parent.glob("old-*"))
+    recovered = cli("state", "move-aside", "--project", str(project))
+    assert recovered.returncode == 0, recovered.stderr
+    archive, = database.parent.glob("old-*")
+    assert str(archive) in recovered.stdout and "can delete" in recovered.stdout
+    assert (archive / database.name).read_bytes() == old
+    reopened = call("EnvironmentRequest", {**request, "action": EnvironmentAction.Start})
+    assert reopened["phase"] == EnvironmentPhase.Ready
+    assert not reopened.get("movedState")
 
 
 def test_creation_writes_all_project_values(host, tmp_path):

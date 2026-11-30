@@ -299,7 +299,7 @@ enum EnvironmentOverlay {
     guard !session.connected, !session.restartingEnvironment else { return nil }
     let dirty = session.dirty
     switch session.environment {
-    case .failed, .stopped, .invalidDocument:
+    case .failed, .stopped, .invalidDocument, .staleProjectState:
       return nil
     case .reconnecting:
       return LoadingContent(title: String(localized: "再接続しています…"),
@@ -371,7 +371,7 @@ enum EnvironmentOverlay {
   static func hasProblem(_ s: ProjectSession) -> Bool {
     guard !s.connected, !s.restartingEnvironment else { return false }
     switch s.environment {
-    case .failed, .stopped, .invalidDocument: return true
+    case .failed, .stopped, .invalidDocument, .staleProjectState: return true
     case .ready: return s.connectionMessage != nil
     case .reconnecting, .preparing, .starting: return false
     }
@@ -420,6 +420,9 @@ struct EnvironmentProblemView: View {
 
   private var problem: Problem {
     switch session.environment {
+    case .staleProjectState(let log):
+      return Problem(symbol: "archivebox", color: .orange, title: String(localized: "実行環境を起動できませんでした"),
+                     message: session.environment.label, log: log)
     case .invalidDocument(let path, let message, let log):
       let text = Self.startupFailureText(message: message, documentPath: path)
       return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
@@ -479,8 +482,13 @@ struct EnvironmentProblemView: View {
             .font(.callout).foregroundStyle(.orange)
         }
         HStack(spacing: 10) {
-          Button(p.canStop ? "再試行" : "起動") { session.start() }
-            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+          if case .staleProjectState = session.environment {
+            Button("退避して開く") { session.start(moveAside: true) }
+              .buttonStyle(.borderedProminent)
+          } else {
+            Button(p.canStop ? "再試行" : "起動") { session.start() }
+              .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+          }
           if p.canStop {
             Button("環境を停止") { session.stopEnvironment() }
           }

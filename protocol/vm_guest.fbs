@@ -2,7 +2,7 @@
 // buffer. Events have request_id 0. Replies echo their request's ID.
 namespace Tsugumi.VMGuest;
 
-table Start { key:string (required); host_name:string (required); slot:ubyte; rpc_trace:bool; origins:[string]; }
+table Start { key:string (required); host_name:string (required); slot:ubyte; rpc_trace:bool; origins:[string]; move_old_state:bool; }
 table Stop { key:string (required); }
 table Forget { key:string (required); }
 table ClearBuildRoots { key:string (required); }

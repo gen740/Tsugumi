@@ -417,17 +417,17 @@ export class ProjectSession extends Observable {
 
   // ---- Connection ------------------------------------------------------------------
 
-  start() {
+  start(moveAside = false) {
     // Shown as starting at once: the loading card, never a "stopped" page.
-    if (this.environment.state === 'stopped') {
+    if (this.environment.state === 'stopped' || moveAside) {
       this.environment = { state: 'starting', message: '' }
     }
-    void this.openConnection()
+    void this.openConnection(moveAside)
   }
 
 
 
-  private async openConnection() {
+  private async openConnection(moveAside = false) {
     if (this.closed) return
     const epoch = this.connectionEpoch = Symbol()
     this.connecting?.abort()
@@ -437,7 +437,7 @@ export class ProjectSession extends Observable {
     try {
       await this.refreshProjectTrust()
       connection.signal.throwIfAborted()
-      const env = await this.environmentHost.start(this.dir)
+      const env = await this.environmentHost.start(this.dir, moveAside)
       if (epoch !== this.connectionEpoch || this.closed) return
       this.environment = env
       this.changed()
@@ -451,9 +451,7 @@ export class ProjectSession extends Observable {
       this.projectId = env.projectId
       this.endpoint = env.endpoint
       this.readyFile = env.readyFile
-      this.apply(opened.snapshot!)
-      this.subscription = s(opened.subscriptionId)
-      this.lastSeq = opened.seq ?? 1n
+      this.applyOpen(opened)
       this.connected = true
       this.listen(c)
       c.onClose = () => {
@@ -481,6 +479,13 @@ export class ProjectSession extends Observable {
     } finally {
       if (this.connecting === connection) this.connecting = undefined
     }
+  }
+
+  private applyOpen(opened: R.OpenResultT) {
+    this.apply(opened.snapshot!)
+    this.subscription = s(opened.subscriptionId)
+    this.lastSeq = opened.seq ?? 1n
+    if (opened.movedState) this.notice = L('古い保存データを「{0}」に退避しました。不要になったら削除できます。', s(opened.movedState))
   }
 
   private async openProject(endpoint: string, token: string | undefined, projectId: string | undefined, signal: AbortSignal) {

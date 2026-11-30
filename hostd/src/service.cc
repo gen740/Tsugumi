@@ -738,7 +738,16 @@ struct Service::State {
         start.origins = {origin, "http://localhost" + origin.substr(origin.rfind(':'))};
       }
       const auto state = environments->Handle(start);
-      if (state.phase != H::EnvironmentPhase::Ready || state.project_id.empty())
+      if (state.startup_error &&
+          state.startup_error->kind == "stale_project_state") {
+        result.stale_project_state = true;
+        if (!human)
+          throw Failure("stale_project_state",
+                        state.startup_error->message +
+                            ". Ask the person to move the old state aside and "
+                            "open this project.");
+      } else if (state.phase != H::EnvironmentPhase::Ready ||
+                 state.project_id.empty())
         throw Failure("unavailable", state.message.empty()
                                          ? "Project core is not ready"
                                          : state.message);

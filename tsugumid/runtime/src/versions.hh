@@ -99,6 +99,7 @@ class Versions {
   // The folder becomes `commit` (what is saved now is committed first). On a
   // branch's tip HEAD follows that branch, else it is detached and the next
   // commit starts a branch.
+  static auto checkout_scratch_name(std::string_view name) -> bool;
   static auto checkout_pending(const std::filesystem::path& root) -> bool;
   static auto recover_checkout(
       const std::filesystem::path& root,

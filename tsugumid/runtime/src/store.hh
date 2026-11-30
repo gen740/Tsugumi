@@ -87,6 +87,7 @@ struct StoreOptions {
 
 class Store {
  public:
+  static void init_schema(sql::Db& db);
   explicit Store(StoreOptions opts);
   Store(const Store&) = delete;
   Store& operator=(const Store&) = delete;

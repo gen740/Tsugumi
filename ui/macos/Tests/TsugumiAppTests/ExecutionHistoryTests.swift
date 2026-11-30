@@ -13,7 +13,7 @@ import TsugumiTestSupport
 
 // Serialize with the fixtures that temporarily override the core service state directory.
 extension ChatResumeTests {
-  @MainActor @Test(arguments: ["invalid_document", "refused"])
+  @MainActor @Test(arguments: ["invalid_document", "refused", "stale_project_state"])
   func startupFailurePreservesTheDiagnostic(kind: String) async throws {
     let dir = try SyncTests.project()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -119,7 +119,7 @@ extension ChatResumeTests {
     try await waitForModel {
       guard EnvironmentOverlay.hasProblem(session), session.connectionMessage != nil else { return false }
       switch (kind, session.environment) {
-      case ("invalid_document", .invalidDocument), ("refused", .failed): return true
+      case ("invalid_document", .invalidDocument), ("refused", .failed), ("stale_project_state", .staleProjectState): return true
       default: return false
       }
     }
@@ -127,6 +127,8 @@ extension ChatResumeTests {
     case ("invalid_document", .invalidDocument(let file, let message, _)):
       #expect(file == path)
       #expect(message == validationMessage)
+    case ("stale_project_state", .staleProjectState):
+      #expect(session.environment.label.contains("古い形式"))
     case ("refused", .failed(let message, _, _)):
       #expect(message == refusal)
     default:

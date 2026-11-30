@@ -360,18 +360,8 @@ std::shared_ptr<Document> Store::finalize(std::shared_ptr<Document> doc,
   return doc;
 }
 
-auto Store::recover_pending() -> void {
-  const auto path = state_dir() / "document.sqlite";
-  // Saved bytes and receipts can contain private project data.
-  if (!stdfs::exists(path)) fs::write_atomic(path, "", 0600);
-  db_ = std::make_unique<sql::Db>(path.string());
-  // Return pages freed by the receipt budget to the filesystem on commit.
-  db_->exec("PRAGMA auto_vacuum=FULL");
-  // Sync the parent directory when deleting SQLite's rollback journal too.
-  db_->exec("PRAGMA synchronous=EXTRA");
-  db_->initialize(
-      [](sql::Db& db) {
-        db.exec(R"sql(
+void Store::init_schema(sql::Db& db) {
+  db.exec(R"sql(
     CREATE TABLE IF NOT EXISTS document_state(
       id INTEGER PRIMARY KEY CHECK(id=1),
       rev INTEGER NOT NULL,
@@ -394,8 +384,18 @@ auto Store::recover_pending() -> void {
       hash TEXT
     );
   )sql");
-      },
-      {}, sql::Db::MissingTables::Report);
+}
+
+auto Store::recover_pending() -> void {
+  const auto path = state_dir() / "document.sqlite";
+  // Saved bytes and receipts can contain private project data.
+  if (!stdfs::exists(path)) fs::write_atomic(path, "", 0600);
+  db_ = std::make_unique<sql::Db>(path.string());
+  // Return pages freed by the receipt budget to the filesystem on commit.
+  db_->exec("PRAGMA auto_vacuum=FULL");
+  // Sync the parent directory when deleting SQLite's rollback journal too.
+  db_->exec("PRAGMA synchronous=EXTRA");
+  db_->initialize(init_schema, {}, sql::Db::MissingTables::Report);
   {
     auto pending = db_->prepare(
         "SELECT pending_op FROM document_state WHERE pending_op IS NOT NULL");

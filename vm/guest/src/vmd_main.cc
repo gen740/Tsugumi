@@ -635,6 +635,7 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   // The binary caches of this VM's nix-daemon, for the run records. A project
   // cannot read the daemon's settings (they sit beside the caches' credentials
   // under /run/tsugumi, which its view replaces); /init wrote this list.
+  if (request.move_old_state) args.argv.push_back("--move-old-state");
   for (const auto& origin : request.origins)
     args.argv.insert(args.argv.end(), {"--allow-origin", origin});
   args.env = project_env(id);

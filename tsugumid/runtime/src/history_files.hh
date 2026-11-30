@@ -12,6 +12,8 @@
 
 namespace tsugumi::history_files {
 
+auto owns_directory(std::string_view name) -> bool;
+
 // The SQL work has committed when this error is reported. Never replay it.
 class ReclamationError : public sql::Error {
  public:

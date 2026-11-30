@@ -175,21 +175,19 @@ StaleSchema::StaleSchema(std::string file, std::vector<std::string> names)
       database(std::move(file)),
       tables(std::move(names)) {}
 
-auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
-                    MissingTables missing,
-                    const std::function<void(bool)>& after) -> void {
-  Transaction transaction(*this);
+auto Db::inspect_schema(Schema schema, MissingTables missing)
+    -> std::pair<bool, std::vector<std::string>> {
   const bool fresh = !prepare(
                           "SELECT 1 FROM sqlite_schema WHERE type='table' "
                           "AND name NOT GLOB 'sqlite_*' LIMIT 1")
                           .step();
-  if (!fresh || !discard.empty()) {
+  std::vector<std::string> stale;
+  if (!fresh) {
     Db expected(":memory:");
     schema(expected);
     auto tables = expected.prepare(
         "SELECT name FROM sqlite_schema WHERE type='table' "
         "AND name NOT GLOB 'sqlite_*' ORDER BY name");
-    std::vector<std::string> stale;
     while (tables.step()) {
       const auto name = tables.text(0);
       const auto actual = columns(*this, name);
@@ -199,6 +197,16 @@ auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
           keys(*this, name) != keys(expected, name))
         stale.push_back(name);
     }
+  }
+  return {fresh, std::move(stale)};
+}
+
+auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
+                    MissingTables missing,
+                    const std::function<void(bool)>& after) -> void {
+  Transaction transaction(*this);
+  auto [fresh, stale] = inspect_schema(schema, missing);
+  if (!fresh || !discard.empty()) {
     if (stale != discard || (!discard.empty() && fresh)) {
       if (stale.empty() || !discard.empty())
         throw Error("Saved state changed. Check its format again.");

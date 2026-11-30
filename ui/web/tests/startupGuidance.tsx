@@ -5,6 +5,7 @@ import { translate } from '../shared/i18n'
 import { ProjectSession } from '../src/model/session'
 import { Workspace } from '../src/model/workspace'
 import { environmentFailureText, WorkflowTabs } from '../src/ui/workbench'
+import { R } from '../src/wire/rpc'
 import { environmentState } from '../src/wire/environment'
 
 const path = 'definitions/record/_card.json'
@@ -27,6 +28,20 @@ assert.deepEqual(environmentFailureText(session.environment, en), {
   message: `The project file “${path}” is invalid for this version of Tsugumi.\n${message}`,
   recovery: 'Correct or remove what the error message identifies, then retry.',
 })
+
+failed.startupError.kind = 'stale_project_state'
+session.environment = environmentState(failed)
+const stale = renderToStaticMarkup(<WorkflowTabs session={session} workspace={workspace} />)
+assert.ok(stale.includes('退避して開く'))
+assert.ok(stale.includes('このプロジェクトの保存データは古い形式です。'))
+const open = Object.assign(new R.OpenResultT(), { snapshot: new R.ProjectSnapshotT(), movedState: '.tsugumi/old-20261130T010203Z' })
+const receiver = session as unknown as { applyOpen(open: R.OpenResultT): void }
+receiver.applyOpen(open)
+assert.equal(session.notice, '古い保存データを「.tsugumi/old-20261130T010203Z」に退避しました。不要になったら削除できます。')
+session.notice = undefined
+open.movedState = ''
+receiver.applyOpen(open)
+assert.equal(session.notice, undefined)
 
 failed.startupError = null
 failed.log = 'time error cannot open the project: permission denied'

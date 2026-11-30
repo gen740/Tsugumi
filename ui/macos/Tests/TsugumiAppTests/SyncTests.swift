@@ -125,6 +125,25 @@ import TsugumiTestSupport
     }
   }
 
+  @Test func movedStoreNoticeIsShownOnTheRecoveredConnection() async throws {
+    let dir = try Self.project()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let state = dir.appendingPathComponent(".tsugumi")
+    try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+    let archive = "old-20261130T010203Z"
+    try Data(archive.utf8).write(to: state.appendingPathComponent(".old-state-notice"))
+    let daemon = try Daemon(project: dir)
+    defer { daemon.stop() }
+    let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager())
+    let path = ".tsugumi/" + archive
+    session.endpointOverride = daemon.endpoint
+    session.start()
+    try await Self.connected(session)
+    #expect(session.notice?.message.contains(path) == true)
+    #expect(session.notice?.message.contains("不要になったら削除できます") == true)
+    await session.close()
+  }
+
   @Test func draftCompletionIsJoinedBeforeSwitchingRunningAndClosing() async throws {
     let dir = try Self.project()
     defer { try? FileManager.default.removeItem(at: dir) }

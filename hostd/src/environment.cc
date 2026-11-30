@@ -390,7 +390,7 @@ struct Environments::Impl {
     entry.child = false;
     return true;
   }
-  auto ReadReady(Entry& entry) -> bool {
+  auto ReadReady(Entry& entry, std::string* moved_state = nullptr) -> bool {
     try {
       const auto control = FileIdentity::Read(entry.state.control_dir);
       const auto identity = FileIdentity::Read(entry.state.ready_file);
@@ -432,6 +432,7 @@ struct Environments::Impl {
       ready.log.clear();
       ready.startup_error.reset();
       ready.failure_code = H::EnvironmentFailureCode::None;
+      if (moved_state) *moved_state = file->moved_state;
       entry.state = std::move(ready);
       return true;
     } catch (const std::exception&) {
@@ -516,7 +517,8 @@ struct Environments::Impl {
     }
     return launch;
   }
-  auto Start(Entry& entry, const H::EnvironmentRequestT& request) -> void {
+  auto Start(Entry& entry, const H::EnvironmentRequestT& request,
+             std::string* moved_state = nullptr) -> void {
     std::stop_source start_stop;
     {
       std::lock_guard lock(entry.start_mutex);
@@ -639,6 +641,10 @@ struct Environments::Impl {
           (roots / entry.state.key).string(),
           "--usage-roots-dir",
           roots.string()};
+      if (request.action == H::EnvironmentAction::MoveAsideAndOpen) {
+        launch.move_old_state = true;
+        launch.arguments.emplace_back("--move-old-state");
+      }
       // Temporaries stay in the system's temporary folder unless the caller
       // selected its own run storage; then they go beside the control files.
       if (!options.run_scratch_directory.empty() ||
@@ -680,7 +686,7 @@ struct Environments::Impl {
             entry.state.ready_file, entry.state.key, entry.pid,
             start_stop.get_token(), [&] {
               if (CheckDeath(entry)) return ready = true;
-              if (!ReadReady(entry)) return false;
+              if (!ReadReady(entry, moved_state)) return false;
               if (options.process->Guest()) {
                 entry.requirements = options.process->Requirements(entry.state);
                 const auto accepted = Plan(entry);
@@ -1150,11 +1156,13 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
     return entry->state;
   const bool renamed = entry->state.project != project;
   entry->state.project = std::move(project);
+  std::string moved;
   switch (request.action) {
+    case H::EnvironmentAction::MoveAsideAndOpen:
     case H::EnvironmentAction::Start:
       if (entry->state.phase != H::EnvironmentPhase::Ready)
         entry->requirements.reset();
-      impl_->Start(*entry, request);
+      impl_->Start(*entry, request, &moved);
       break;
     case H::EnvironmentAction::Stop:
       impl_->Stop(*entry);
@@ -1214,6 +1222,8 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
       throw std::runtime_error("Unknown environment action");
   }
   entry->state.folders = entry->folders;
-  return entry->state;
+  State reply(entry->state);
+  reply.moved_state = std::move(moved);
+  return reply;
 }
 }  // namespace tsugumi::host

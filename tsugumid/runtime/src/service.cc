@@ -16,6 +16,7 @@
 #include "execution_service.hh"
 #include "nix.hh"
 #include "nix_params.hh"
+#include "old_project_state.hh"
 #include "packed_builds.hh"
 #include "permissions.hh"
 #include "remote_execution_service.hh"
@@ -1096,9 +1097,12 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
 
 auto Service::finish_open(FBB& b, uint64_t request_id, const Document& doc,
                           const std::optional<std::string>& view_id,
-                          const std::string& sub_id, const ViewRecord* view) -> void {
+                          const std::string& sub_id, const ViewRecord* view,
+                          const std::string& moved) -> void {
   const auto snap = snapshot(b, doc, view_id, view);
-  const auto open = R::CreateOpenResult(b, snap, b.CreateString(sub_id), uint64_t(1));
+  const auto open =
+      R::CreateOpenResult(b, snap, b.CreateString(sub_id), uint64_t(1),
+                          moved.empty() ? 0 : b.CreateString(moved));
   wire::finish_reply(b, request_id, R::ReplyPayload::OpenResult, open.Union());
   check_frame(b.GetSize(), "the snapshot");
 }
@@ -1257,11 +1261,14 @@ void Service::open_project(RequestIn& req) {
   auto doc = store_->current();
   const auto view = view_id ? load_view(*view_id) : std::nullopt;
   FBB b(1 << 16);
-  finish_open(b, req.request_id, *doc, view_id, sub, view ? &*view : nullptr);
+  const auto moved = view_id ? pending_project_move(store_->state_dir()) : "";
+  finish_open(b, req.request_id, *doc, view_id, sub, view ? &*view : nullptr,
+              moved);
   std::string bytes(reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize());
   {
     std::lock_guard<std::mutex> l(subs_mu_);
     if (req.connection_stop.stop_requested()) return;
+    if (!moved.empty()) acknowledge_project_move(store_->state_dir());
     stop_presenting(req.conn);
     subscriptions_[req.conn] = sub;
     server_->subscribe(req.conn, sub, std::move(bytes));

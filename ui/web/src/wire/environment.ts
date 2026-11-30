@@ -27,6 +27,7 @@ export interface EnvPublicState {
   stage?: string
   fraction?: number
   log?: string
+  staleProjectState?: boolean
   invalidDocument?: { path: string; message: string }
   endpoint?: string
   token?: string
@@ -48,7 +49,7 @@ export function environmentState(value: H.EnvironmentStateT): EnvPublicState {
         ? { path: s(error.path), message: s(error.message) }
         : undefined
       return { state: 'failed', message: value.failureCode === H.EnvironmentFailureCode.NoProjectSlot ? noProjectSlot(value.slotHolders) : message,
-        log: s(value.log), invalidDocument }
+        log: s(value.log), invalidDocument, ...(error?.kind === 'stale_project_state' && { staleProjectState: true }) }
     }
     default:
       return { state: 'stopped' }
@@ -73,12 +74,12 @@ export function environmentProgress(value: H.EnvironmentProgressT): EnvPublicSta
 
 async function request(project: string, action: H.EnvironmentAction) {
   return environmentState(await hostCall<H.EnvironmentStateT>(H.RequestPayload.EnvironmentRequest,
-    new H.EnvironmentRequestT(project, action, action === H.EnvironmentAction.Start ? [location.origin] : [], []),
+    new H.EnvironmentRequestT(project, action, action !== H.EnvironmentAction.Stop ? [location.origin] : [], []),
     H.ReplyPayload.EnvironmentState))
 }
 
 export const environmentHost = {
-  start: (project: string) => request(project, H.EnvironmentAction.Start),
+  start: (project: string, moveAside = false) => request(project, moveAside ? H.EnvironmentAction.MoveAsideAndOpen : H.EnvironmentAction.Start),
   stop: (project: string) => request(project, H.EnvironmentAction.Stop),
   async list() {
     const result = await hostCall<H.EnvironmentListT>(H.RequestPayload.EnvironmentListRequest,

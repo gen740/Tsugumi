@@ -222,7 +222,7 @@ final class ProjectSession {
 
   @ObservationIgnored private var startTask: Task<Void, Never>?
 
-  func start() {
+  func start(moveAside: Bool = false) {
     guard startTask == nil else { return }
     // Shown as starting at once: the loading card, never a "stopped" page
     // for the moment before the environment reports its state.
@@ -241,7 +241,7 @@ final class ProjectSession {
           }
         }
       }
-      if !Task.isCancelled { await connect() }
+      if !Task.isCancelled { await connect(moveAside: moveAside) }
     }
   }
 
@@ -293,7 +293,7 @@ final class ProjectSession {
   var connectionFailed = false
 
 
-  private func connect(endpoint: Endpoint? = nil) async {
+  private func connect(endpoint: Endpoint? = nil, moveAside: Bool = false) async {
     guard !closed else { return }
     connectionMessage = nil
     do {
@@ -302,7 +302,7 @@ final class ProjectSession {
       if let o = endpoint ?? endpointOverride {
         ep = o
       } else {
-        ep = try await environments.start(identity)
+        ep = try await environments.start(identity, moveAside: moveAside)
       }
       try Task.checkCancellation()
       let c = try await reach(ep)
@@ -318,6 +318,9 @@ final class ProjectSession {
       if Task.isCancelled || closed { await c.close(); return }
       client = c
       receiveProjectSnapshot(opened.snapshot, projectId: ep.projectId)
+      if let path = opened.movedState, !path.isEmpty {
+        notice = .info(String(localized: "古い保存データを「\(path)」に退避しました。不要になったら削除できます。"))
+      }
       subscription = opened.subscriptionId
       lastSeq = opened.seq ?? 1
       listen(c)
@@ -385,6 +388,7 @@ final class ProjectSession {
       if connected || Task.isCancelled { return }
       if case .failed = environment { return }
       if case .invalidDocument = environment { return }
+      if case .staleProjectState = environment { return }
       // A completed host start/connection failure remains explicitly retryable.
       environment = .failed(message: String(localized: "tsugumid に再接続できませんでした") + (connectionMessage.map { ": \($0)" } ?? ""), log: "",
                             recovery: String(localized: "「再試行」で接続し直します。未保存の変更は保持しています。"))

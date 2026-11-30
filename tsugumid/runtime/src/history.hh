@@ -83,6 +83,7 @@ struct LogRead {
 
 class History {
  public:
+  static void init_schema(sql::Db& db);
   // `fault` (tests only): "history_invocation" makes every invocation record
   // write fail.
   History(const std::filesystem::path& db_path, std::string fault = {});
@@ -301,7 +302,6 @@ class History {
     sql::Db& operator*() const { return *db; }
   };
   void writer_loop();
-  static void init_schema(sql::Db& db);
   ReaderLease acquire_reader();
   void release_reader(std::unique_ptr<sql::Db> db);
 

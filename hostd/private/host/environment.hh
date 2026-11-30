@@ -47,6 +47,7 @@ struct EnvironmentLaunch {
   Tsugumi::State::HostPathBindingsT host_path_bindings;
   // The VM helper has a separate, named startup environment contract.
   bool vm_helper = false;
+  bool move_old_state = false;
   std::vector<std::string> arguments;
   std::filesystem::path log;
   std::stop_token stop;

@@ -69,6 +69,43 @@ override still requires a readable member inside the artifact.
 
 [Storage paths and deletion controls](security.md#8-where-data-is-kept-and-how-to-delete-it).
 
+## Opening old project state
+
+Under the project lock, the core checks both database layouts before replaying
+document transactions, cleaning history files or opening either writer. An
+unreadable or damaged database reports an open error. A readable database
+with an obsolete schema blocks opening until a person chooses **Move Aside
+and Open** on the Mac or Web project page, or runs
+`tsugumi state move-aside --project FOLDER`. The ordinary
+`tsugumi state --project FOLDER` attempts to open the project and reports the
+available action. An external Agent can see the block when opening a project.
+
+The core archives the affected units together in one
+`.tsugumi/old-YYYYMMDDTHHMMSSZ/` directory. The time is UTC and a numeric
+suffix distinguishes moves in the same second. Each database includes its
+WAL, SHM and rollback journal when present.
+
+- **Runs** owns `runs.sqlite`, `runs/` (including logs, pictures, diagnostics
+  and values), `artifacts/`, `artifact-invocations/`, `last-inputs/`,
+  `schemas/`, `receipts/` and legacy `logs/`. Readable payload indices also
+  identify individual files or artifact trees at older state-relative paths.
+  Their relative paths are preserved. Document and run identifiers embedded
+  in payloads are data, not filesystem paths.
+- **Document** owns `document.sqlite`, its staged sources in `document-files/`,
+  and the checkout journal and scratch trees described in
+  [Version records](VersionRecords.md#checkout-journal-and-recovery).
+  The visible project files supply the fresh document. Project identity,
+  reserved Card IDs, views, Agent sessions, Git history and build caches are
+  independent of both stores. A compatible database keeps its revisions or runs.
+
+The core stages renames on the same filesystem, restores staged entries on
+failure, and publishes the complete archive with one directory rename. An
+interrupted staging directory is rolled back under the lock before the next
+open. Once published, the archive is outside the live stores, their recovery
+and their storage accounting. The confirming command receives the archive path. The core also retains its
+name until the first project view opens, including across process restarts.
+That view shows the path once and explains when the person can delete it.
+
 ## Run scratch
 
 Run scratch is a working folder, not run data. Each invocation has its own

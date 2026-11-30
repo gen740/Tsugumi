@@ -828,19 +828,11 @@ auto sync_checkout_ref(git_repository* repo, const std::string& ref) -> void {
   fs::fsync_dir(common);
 }
 
-auto checkout_scratch_name(std::string_view name) -> bool {
-  return name.size() == sizeof("checkout-XXXXXX") - 1 &&
-         name.starts_with("checkout-") &&
-         name.find_first_not_of(
-             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-             "-") == name.npos;
-}
-
 auto clean_checkout_previews(const stdfs::path& parent) -> void {
   if (!stdfs::is_directory(stdfs::symlink_status(parent))) return;
   for (const auto& entry : stdfs::directory_iterator(parent)) {
     const auto& path = entry.path();
-    if (!checkout_scratch_name(path.filename().string()) ||
+    if (!Versions::checkout_scratch_name(path.filename().string()) ||
         !stdfs::is_directory(entry.symlink_status()))
       continue;
     const auto original = path / "original";
@@ -866,7 +858,7 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
       fs::read_file_or_throw(journal));
   if (!data) throw std::runtime_error("invalid checkout journal");
   const auto name = data->scratch;
-  if (!checkout_scratch_name(name))
+  if (!Versions::checkout_scratch_name(name))
     throw std::runtime_error("invalid checkout journal directory");
   const auto scratch = journal.parent_path() / name;
   const auto op_id = data->op_id;
@@ -958,6 +950,14 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
 }
 
 }  // namespace
+
+auto Versions::checkout_scratch_name(std::string_view name) -> bool {
+  return name.size() == sizeof("checkout-XXXXXX") - 1 &&
+         name.starts_with("checkout-") &&
+         name.find_first_not_of(
+             "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+             "-") == name.npos;
+}
 
 auto Versions::checkout_pending(const stdfs::path& root) -> bool {
   const auto state = root / ".tsugumi";

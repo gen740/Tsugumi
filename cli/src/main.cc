@@ -50,6 +50,7 @@ auto Usage() -> void {
                "       tsugumi lock update [name] [--project <folder>] "
                "[--project-path <external>]\n"
                "       tsugumi state [discard DATABASE TABLE ...]\n"
+               "       tsugumi state [move-aside] --project FOLDER\n"
                "       tsugumi host-path list PROJECT\n"
                "       tsugumi host-path bind PROJECT NAME FOLDER\n"
                "       tsugumi host-path unbind PROJECT NAME\n"
@@ -61,8 +62,53 @@ auto Usage() -> void {
                "Tools work as the host's external Agent principal.\n";
 }
 
+auto UserHost(const f::path& executable, const char* command)
+    -> std::unique_ptr<tsugumi::client::Connection> {
+  const auto ready = EnsureHost(LaunchFromEnvironment(executable, command));
+  tsugumi::client::Options options;
+  options.protocol = tsugumi::client::Protocol::Host;
+  options.endpoint = "unix:" + ready.host_socket;
+  auto connection = std::make_unique<tsugumi::client::Connection>(options);
+  if (auto error = connection->Start().get())
+    throw std::runtime_error(error.message);
+  Tsugumi::Service::HelloRequestT hello;
+  hello.token = ready.user_token;
+  HostCall<Tsugumi::Service::HelloResult>(*connection, std::move(hello));
+  return connection;
+}
+
 auto SavedState(const f::path& executable, const std::vector<std::string>& args)
     -> int {
+  const bool move = args.size() > 1 && args[1] == "move-aside";
+  if (args.size() == (move ? 4u : 3u) && args[args.size() - 2] == "--project") {
+    namespace H = Tsugumi::Host;
+    auto connection = UserHost(executable, "tsugumi state");
+    H::EnvironmentRequestT start;
+    start.project = f::canonical(args.back()).string();
+    start.action = move ? H::EnvironmentAction::MoveAsideAndOpen
+                        : H::EnvironmentAction::Start;
+    const auto reply =
+        HostCall<H::EnvironmentState>(*connection, std::move(start));
+    const auto& state = *reply.view;
+    if (state.phase() != H::EnvironmentPhase::Ready) {
+      const auto* error = state.startup_error();
+      if (error && error->kind() &&
+          error->kind()->str() == "stale_project_state") {
+        std::cerr << args.back() << ": " << error->message()->str()
+                  << "\nTo move the old state aside and open this project, run "
+                     "tsugumi state move-aside --project <folder>.\n";
+        return 1;
+      }
+      throw std::runtime_error(state.message() ? state.message()->str()
+                                               : "Project failed to open");
+    }
+    std::cout << "Opened " << args.back() << '\n';
+    if (state.moved_state() && state.moved_state()->size())
+      std::cout << "Old project state moved to "
+                << (f::path(args.back()) / state.moved_state()->str())
+                << ". You can delete it when you no longer need it.\n";
+    return 0;
+  }
   Tsugumi::Service::SavedStateRequestT request;
   if (args.size() != 1) {
     if (args.size() < 4 || args[1] != "discard") {
@@ -104,22 +150,12 @@ auto HostPaths(const f::path& executable, const std::vector<std::string>& args)
   if (project.empty())
     throw std::runtime_error(
         "Open this project in Tsugumi to create its project id");
-  const auto ready =
-      EnsureHost(LaunchFromEnvironment(executable, "tsugumi host-path"));
-  tsugumi::client::Options options;
-  options.protocol = tsugumi::client::Protocol::Host;
-  options.endpoint = "unix:" + ready.host_socket;
-  tsugumi::client::Connection connection(options);
-  if (auto error = connection.Start().get())
-    throw std::runtime_error(error.message);
-  Tsugumi::Service::HelloRequestT hello;
-  hello.token = ready.user_token;
-  HostCall<Tsugumi::Service::HelloResult>(connection, std::move(hello));
+  auto connection = UserHost(executable, "tsugumi host-path");
   auto list = [&] {
     if (action == "list") {
       H::HostPathListRequestT request;
       request.project_id = project;
-      return HostCall<H::HostPathBindings>(connection, std::move(request));
+      return HostCall<H::HostPathBindings>(*connection, std::move(request));
     }
     H::HostPathSetRequestT request;
     request.project_id = project;
@@ -129,7 +165,7 @@ auto HostPaths(const f::path& executable, const std::vector<std::string>& args)
     request.name = args[3].substr(slash == std::string::npos ? 0 : slash + 1);
     request.remove = action == "unbind";
     if (!request.remove) request.path = f::absolute(args[4]).string();
-    return HostCall<H::HostPathBindings>(connection, std::move(request));
+    return HostCall<H::HostPathBindings>(*connection, std::move(request));
   }();
   if (const auto* bindings = list.view->bindings())
     for (const auto* entry : *bindings)
@@ -166,6 +202,11 @@ auto Open(const f::path& executable, const std::vector<std::string>& args) -> in
   if (!shown.view->url() || !shown.view->url()->size())
     throw std::runtime_error("the host does not serve the Web UI");
   std::cout << "Tsugumi web UI: " << shown.view->url()->str() << '\n';
+  if (shown.view->stale_project_state())
+    std::cout
+        << project
+        << ": old project state. Choose Move Aside and Open on the project "
+           "page, or run tsugumi state move-aside --project <folder>.\n";
   if (shown.view->shown())
     std::cout << "A Tsugumi page shows it.\n";
   else if (shown.view->opened())

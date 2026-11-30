@@ -84,6 +84,8 @@ class Db {
   // names from the application schema can be confirmed for discard.
   using Schema = void (*)(Db&);
   enum class MissingTables { Create, Report };
+  auto inspect_schema(Schema schema, MissingTables missing)
+      -> std::pair<bool, std::vector<std::string>>;
   auto initialize(Schema schema, const std::vector<std::string>& discard = {},
                   MissingTables missing = MissingTables::Create,
                   const std::function<void(bool fresh)>& after = {}) -> void;
