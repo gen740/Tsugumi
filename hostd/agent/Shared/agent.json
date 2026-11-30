@@ -10,6 +10,7 @@
     "ProjectFileStatRequest",
     "ProjectFileReadRequest",
     "EvaluateNixRequest",
+    "CardDependenciesRequest",
     "RunPlanRequest",
     "RunRequest",
     "RunCancelRequest",
@@ -487,6 +488,10 @@
         "name": "sdk",
         "actions": [
           {
+            "name": "dependencies",
+            "tool": "card_dependencies"
+          },
+          {
             "name": "output_types",
             "tool": "output_types"
           }
@@ -642,6 +647,7 @@
       "artifact_list",
       "log_range",
       "evaluate_nix",
+      "card_dependencies",
       "attached_folder_read",
       "project_shell",
       "tool_result_read",

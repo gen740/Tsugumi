@@ -39,7 +39,8 @@ auto CheckSchema(const std::string& raw) -> void {
 }
 
 TEST(ModelCatalog, LostRepliesOnlyRequireReconciliationForPossibleMutations) {
-  for (const auto* name : {"project_file_read", "artifact_list", "run_definition_paths"})
+  for (const auto* name : {"project_file_read", "artifact_list",
+                           "run_definition_paths", "card_dependencies"})
     EXPECT_TRUE(agent::IsReadOnlyProjectRequest(name));
   for (const auto* name : {"run", "run_cancel", "card_id", "unknown"})
     EXPECT_FALSE(agent::IsReadOnlyProjectRequest(name));
@@ -105,6 +106,9 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
 
 TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {
   const Catalog catalog;
+  EXPECT_EQ(catalog.FamilyTool("sdk", "dependencies", ModelRole::Main),
+            "card_dependencies");
+  EXPECT_FALSE(catalog.Find("card_dependencies")->mutating);
   EXPECT_EQ(catalog.FamilyTool("runs", "value", ModelRole::Main),
             "run_value_read");
   EXPECT_EQ(catalog.FamilyTool("canvas", "layout", ModelRole::Main),

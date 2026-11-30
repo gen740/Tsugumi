@@ -815,7 +815,8 @@ auto HelperScope::Check(const std::string& tool, const json::Members& args,
     RequireRun(Card(json::Get(args, "card", "{}")));
     return;
   }
-  if (tool == "evaluate_nix" || tool == "run_plan" || tool == "run_history" ||
+  if (tool == "evaluate_nix" || tool == "card_dependencies" ||
+      tool == "run_plan" || tool == "run_history" ||
       tool == "run_invocations" || tool == "run_record" ||
       tool == "run_value_read" || tool == "artifact_list" ||
       tool == "log_range") {

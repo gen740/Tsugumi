@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from harness.control import read_host_ready
+from harness.document import NATIVE_SYSTEM
 from harness.file_events import terminate_process, wait_for_file
 from conftest import BUILD, CLI, HOSTD, TSUGUMID, WEB_ROOT, write_project, write_card
 
@@ -264,6 +265,25 @@ def waiting_plugin(tmp_path):
                        "mock-build.json": '{"gate":"web-wait","error":"fixture completion"}'}.items():
         (definition / name).write_text(text)
     yield from plugin_at(tmp_path, TSUGUMID=str(wrapper))
+
+
+def test_inspect_card_dependencies_without_running_it(waiting_plugin):
+    mcp, root = waiting_plugin
+    definition = root / "proj/definitions/work"
+    write_card(definition, systems=[NATIVE_SYSTEM])
+    plan = definition / "mock-build.json"
+    plan.write_text(json.dumps({"product": {"runs": ["/mock/package"], "views": []}}))
+    message, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
+    assert not error, message
+    message, error = mcp.call("tools", {
+        "family": "sdk", "action": "dependencies", "arguments": {"card": {"segments": ["work"]}},
+    })
+    assert not error, message
+    reply = json.loads(message)
+    assert reply["reply"] == "CardDependenciesResult"
+    value = reply["value"]
+    assert value["built"] is False and value["paths"] == []
+    assert value["derivation"].endswith(".drv") and not Path(value["output"]).exists()
 
 
 def external_conversation(user: UserAgent) -> str:

@@ -541,7 +541,9 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         json::Encode(json::Members{{"reply", json::Quote("ProjectSnapshot")},
                                    {"value", json::Encode(inspected)}}));
   }
-  if (name == "run_plan" || name == "evaluate_nix" ||
+  const bool evaluates_card =
+      name == "evaluate_nix" || name == "card_dependencies";
+  if (name == "run_plan" || evaluates_card ||
       name.starts_with("project_file_")) {
     const auto revision = json::Get(inspected, "rev");
     const auto number = [](const std::string& value) {
@@ -552,8 +554,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       throw Failure("revision_conflict", "The project changed; read it again");
     if (name != "project_file_format") args["at_rev"] = revision;
   }
-  if (name == "evaluate_nix")
-    CheckEvaluationSources(policy, base, inspected, args);
+  if (evaluates_card) CheckEvaluationSources(policy, base, inspected, args);
   auto check_recorded = [&](const std::string& run, const std::string& card) {
     policy.Check(".tsugumi/runs/" + run);
     json::Members query{{"run_id", json::Quote(run)}};
@@ -1414,15 +1415,17 @@ auto Tools::ExecuteTool(const std::string& conversation,
     throw Failure("invalid_request",
                   "Select a project before using project tools");
   std::optional<host::SaveBase> inspected;
+  const bool evaluates_card =
+      call.name == "evaluate_nix" || call.name == "card_dependencies";
   if (boundary) {
     RequireHelperPermission(*boundary);
     std::string revision = json::Get(args, "base_rev", "");
     if (boundary->scoped() &&
         (call.name == "project_file_list" || call.name == "project_file_read" ||
          call.name == "project_file_stat" || call.name == "project_validate" ||
-         call.name == "run_plan" || call.name == "evaluate_nix")) {
+         call.name == "run_plan" || evaluates_card)) {
       revision = json::Get(args, "at_rev", "");
-      if (revision.empty() || call.name == "evaluate_nix")
+      if (revision.empty() || evaluates_card)
         inspected = host::CaptureSaveBase(InspectProject(project, stop));
       if (revision.empty()) revision = std::to_string(inspected->revision);
       args["at_rev"] = revision;
@@ -1438,7 +1441,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
     if (call.name != "project_edit" && call.name != "project_connect" &&
         call.name != "project_make_subgraph" && call.name != "project_layout")
       boundary->Check(call.name, args, read);
-    if (boundary->scoped() && call.name == "evaluate_nix") {
+    if (boundary->scoped() && evaluates_card) {
       const auto reading = boundary->Reading(read);
       const auto rev = std::to_string(inspected->revision);
       if (json::UInt(json::String(rev, rev)) !=
@@ -1501,7 +1504,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
     folder_resource = folder.text(0);
   }
   host::StripOwnedFields(spec->mutating, args);
-  if (call.name == "evaluate_nix") {
+  if (evaluates_card) {
     // Repeated evaluations use the confirmed revision without a durable tool receipt.
     auto result = ProjectCall(project, call.name, json::Encode(args), stop,
                               inspected ? &*inspected : nullptr);
