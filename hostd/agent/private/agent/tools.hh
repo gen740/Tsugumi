@@ -56,7 +56,8 @@ struct ProjectToolCall {
   ToolCall call;  // resolved for the role
   json::Members args;
   bool wait = false;
-  HelperScope* boundary = nullptr;
+  // A helper's scope, opened with Tools::OpenScope; empty for none.
+  std::string scope;
 };
 struct ProjectToolOutcome {
   ToolResult output;
@@ -163,6 +164,24 @@ struct Tools {
                    const std::string& requested_project, const ToolCall& call,
                    bool wait, std::stop_token stop, bool helper = false,
                    HelperScope* boundary = nullptr) -> ToolResult;
+  // A helper's Card scope is the host's: opened when the helper starts, with
+  // the results of its completed receipts, and closed when it ends.
+  auto OpenScope(const std::string& conversation, const std::string& project,
+                 const std::string& identity,
+                 const Tsugumi::Agent::HelperTaskT& task, bool direct,
+                 const std::vector<std::string>& completed)
+      -> std::shared_ptr<HelperScope>;
+  auto CloseScope(const std::string& conversation,
+                  const std::string& identity) -> void;
+  auto FindScope(const std::string& conversation, const std::string& identity)
+      -> std::shared_ptr<HelperScope>;
+  // A helper's stored call result as its scope allows it, after checking the
+  // call against the scope. nullopt when there is no stored result.
+  auto ScopedReconcile(const std::string& conversation,
+                       const std::string& project,
+                       const std::string& identity, const ToolCall& call,
+                       std::optional<ToolResult> stored)
+      -> std::optional<ToolResult>;
   // Runs a project tool in the host. Touches no conversation records.
   auto RunProjectTool(const ProjectToolCall& request, const CallRecord& record,
                       std::stop_token stop) -> ProjectToolOutcome;
@@ -192,5 +211,7 @@ struct Tools {
     std::shared_ptr<std::stop_source> stop;
   };
   std::map<std::pair<std::string, std::string>, FileCall> file_calls;
+  std::map<std::pair<std::string, std::string>, std::shared_ptr<HelperScope>>
+      scopes;
 };
 }  // namespace tsugumi::agent

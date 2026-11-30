@@ -1400,9 +1400,10 @@ auto Tools::ExecuteTool(const std::string& conversation,
     std::lock_guard lock(mutex);
     conversations->RememberResource(conversation, resource);
   };
-  auto outcome = RunProjectTool({conversation, project, role, call, args, wait,
-                                 boundary},
-                                record, stop);
+  auto outcome = RunProjectTool(
+      {conversation, project, role, call, args, wait,
+       boundary ? boundary->identity : std::string{}},
+      record, stop);
   {
     std::lock_guard lock(mutex);
     if (outcome.cached) {
@@ -1435,7 +1436,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   const auto& project = request.project;
   const auto& call = request.call;
   const auto wait = request.wait;
-  auto* boundary = request.boundary;
+  const auto scope = FindScope(conversation, request.scope);
+  auto* boundary = scope.get();
   auto args = request.args;
   const bool guide = request.role == ModelRole::Guide;
   const auto* spec = catalog.Find(call.name);
@@ -1443,6 +1445,17 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   if (project.empty())
     throw Failure("invalid_request",
                   "Select a project before using project tools");
+  // A helper sees a result as its scope allows; the receipt keeps it whole.
+  const auto Scoped = [&](ToolResult output) {
+    if (!boundary) return output;
+    std::string revision;
+    if (call.name == "project_inspect" && !output.is_error)
+      revision = json::Get(
+          json::Object(json::Get(json::Object(output.text), "value", "{}")),
+          "rev", "");
+    return ScopedResult(*boundary, call, std::move(output),
+                        HelperReader(project, stop, revision));
+  };
   std::optional<host::SaveBase> inspected;
   const bool evaluates_card =
       call.name == "evaluate_nix" || call.name == "card_dependencies";
@@ -1541,7 +1554,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     const bool error = json::Text(envelope, "reply") == "Failure" ||
                        json::Get(value, "failure", "null") != "null";
-    return {ToolOutput(result, error, {project}), result, false, false};
+    return {Scoped(ToolOutput(result, error, {project})), result, false,
+            false};
   }
   const auto digest = crypto::sha256_hex(call.name + "\n" + project + "\n" +
                                          json::Encode(args));
@@ -1558,8 +1572,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         throw Failure("conflict",
                       "The operation ID was reused for different arguments");
       if (old->state == "completed")
-        return {ToolOutput(old->result, old->error, {}), old->result, false,
-                true};
+        return {Scoped(ToolOutput(old->result, old->error, {})), old->result,
+                false, true};
       op_id = old->operation;
       std::lock_guard lock(mutex);
       interrupted = true;
@@ -1900,7 +1914,57 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   for (const auto& resource : file_resources)
     if (!std::ranges::contains(resources, resource))
       resources.push_back(resource);
-  return {ToolOutput(result, error, std::move(resources)), result, true, false};
+  return {Scoped(ToolOutput(result, error, std::move(resources))), result, true,
+          false};
+}
+
+auto Tools::OpenScope(const std::string& conversation,
+                      const std::string& project, const std::string& identity,
+                      const Tsugumi::Agent::HelperTaskT& task, bool direct,
+                      const std::vector<std::string>& completed)
+    -> std::shared_ptr<HelperScope> {
+  auto scope = std::make_shared<HelperScope>(task, direct, identity);
+  scope->identity = identity;
+  const auto read = HelperReader(project, shutdown.get_token());
+  for (const auto& result : completed) scope->Restore(result, read);
+  std::lock_guard lock(mutex);
+  scopes[{conversation, identity}] = scope;
+  return scope;
+}
+
+auto Tools::CloseScope(const std::string& conversation,
+                       const std::string& identity) -> void {
+  std::lock_guard lock(mutex);
+  scopes.erase({conversation, identity});
+}
+
+auto Tools::FindScope(const std::string& conversation,
+                      const std::string& identity)
+    -> std::shared_ptr<HelperScope> {
+  if (identity.empty()) return nullptr;
+  std::lock_guard lock(mutex);
+  const auto found = scopes.find({conversation, identity});
+  if (found == scopes.end())
+    throw Failure("internal_error", "The helper's scope is not open");
+  return found->second;
+}
+
+auto Tools::ScopedReconcile(const std::string& conversation,
+                            const std::string& project,
+                            const std::string& identity, const ToolCall& call,
+                            std::optional<ToolResult> stored)
+    -> std::optional<ToolResult> {
+  const auto scope = FindScope(conversation, identity);
+  scope->Check(call.name, json::Object(call.arguments),
+               HelperReader(project, shutdown.get_token()));
+  if (!stored) return std::nullopt;
+  std::string revision;
+  if (call.name == "project_inspect" && !stored->is_error)
+    revision = json::Get(
+        json::Object(json::Get(json::Object(stored->text), "value", "{}")),
+        "rev", "");
+  return ScopedResult(*scope, call, std::move(*stored),
+                      HelperReader(project, shutdown.get_token(), revision));
 }
 
 auto Tools::ProjectOf(const std::string& conversation) -> std::string {
@@ -1936,17 +2000,9 @@ auto Tools::Hooks(const std::string& id, bool helper,
   hooks.execute_tool = [this, id, helper, boundary, role](const ToolCall& call,
                                                     std::stop_token stop) {
     try {
-      auto result =
-          ExecuteTool(id, {}, call, true, stop, helper, boundary.get());
-      std::string revision;
-      if (boundary && call.name == "project_inspect" && !result.is_error)
-        revision = json::Get(
-            json::Object(json::Get(json::Object(result.text), "value", "{}")),
-            "rev", "");
-      return ForModel(role, call,
-                      boundary ? ScopedResult(*boundary, call, std::move(result),
-                                              HelperReader(ProjectOf(id), stop, revision))
-                               : std::move(result));
+      return ForModel(
+          role, call,
+          ExecuteTool(id, {}, call, true, stop, helper, boundary.get()));
     } catch (const Cancelled&) {
       throw;
     } catch (const Failure& error) {
@@ -2044,19 +2100,9 @@ auto Tools::Hooks(const std::string& id, bool helper,
                           "Delegation ID reused with different tasks");
           return reconcile(call);
         }
-        const auto read = HelperReader(ProjectOf(id), shutdown.get_token());
-        boundary->Check(call.name, json::Object(call.arguments), read);
-        auto result = reconcile(call);
-        if (result) {
-          std::string revision;
-          if (call.name == "project_inspect" && !result->is_error)
-            revision =
-                json::Get(json::Object(json::Get(json::Object(result->text),
-                                                 "value", "{}")),
-                          "rev", "");
-          return ForModel(role, call, ScopedResult(*boundary, call, std::move(*result),
-                                             HelperReader(ProjectOf(id), shutdown.get_token(), revision)));
-        }
+        auto result = ScopedReconcile(id, ProjectOf(id), boundary->identity,
+                                      call, reconcile(call));
+        if (result) return ForModel(role, call, std::move(*result));
         return std::nullopt;
       } catch (const std::exception& error) {
         return ToolResult{error.what(), true, {}, {}};

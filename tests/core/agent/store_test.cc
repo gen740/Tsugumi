@@ -177,6 +177,8 @@ TEST_F(ConversationStoreTest,
     auto result =
         std::make_shared<agent::HelperScope>(agent::ReadHelperTask(parent));
     result->identity = "parent-scope:";
+    tools.OpenScope("nested", "", result->identity,
+                    agent::ReadHelperTask(parent), false, {});
     return result;
   };
   const std::string task =

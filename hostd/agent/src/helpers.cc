@@ -203,9 +203,10 @@ auto Helpers::RunHelper(const std::string& conversation,
     dependencies.event(conversation, std::move(event));
   };
   emit(wire::Event("checkpoint"), name);
+  // The host keeps the helper's Card scope; this copy only answers what the
+  // task itself says (scoped, depth, count, child tasks).
   auto boundary = std::make_shared<HelperScope>(task, direct, scope);
   boundary->identity = scope;
-  const auto read = tools->HelperReader(tools->ProjectOf(conversation), stop, {});
   // Receipt ownership survives both interruption and transcript compaction.
   std::vector<std::string> owned_receipts;
   {
@@ -214,7 +215,13 @@ auto Helpers::RunHelper(const std::string& conversation,
       if (receipt.id.starts_with(scope) && receipt.state == "completed")
         owned_receipts.push_back(receipt.result);
   }
-  for (const auto& raw : owned_receipts) boundary->Restore(raw, read);
+  tools->OpenScope(conversation, tools->ProjectOf(conversation), scope, task,
+                   direct, owned_receipts);
+  struct CloseScope {
+    Tools& tools;
+    std::string conversation, scope;
+    ~CloseScope() { tools.CloseScope(conversation, scope); }
+  } close_scope{*tools, conversation, scope};
   auto hooks = tools->Hooks(conversation, true, boundary);
   const auto execute = hooks.execute_tool;
   hooks.execute_tool = [execute, scope](ToolCall call, std::stop_token token) {
