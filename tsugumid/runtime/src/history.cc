@@ -204,7 +204,8 @@ auto reused_build_at(const std::vector<StageTimeData>& stages)
 }
 
 auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
-                  const InvocationSummaryData& s) -> std::string {
+                  const InvocationSummaryData& s,
+                  std::vector<S::InputSource> sources = {}) -> std::string {
   auto& entry = cards.get(run, card);
   auto& def = entry.def;
   const int64_t base = s.started_at.value_or(0);
@@ -279,21 +280,31 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
     output->value_path = artifact.value_path;
     d.artifact_outputs.push_back(std::move(output));
   }
+  d.input_sources = std::move(sources);
   return history_zstd::compress(flat::encode<S::InvocationDetail>(d), 1);
 }
 
-auto detail_into(RunCards& cards, int64_t run, int64_t card,
-                 const std::string& bytes, InvocationSummaryData& s) -> void {
+auto decode_detail(const std::string& bytes) -> S::InvocationDetailT {
   const auto size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
   // Unknown and invalid frame sizes also exceed the FlatBuffer size limit.
   if (size >= FLATBUFFERS_MAX_BUFFER_SIZE)
     throw sql::Error("invalid invocation detail size");
   const auto plain =
       history_zstd::decompress(bytes, size, "broken invocation detail");
-  const auto decoded = flat::decode<S::InvocationDetail>(plain);
+  auto decoded = flat::decode<S::InvocationDetail>(plain);
   if (!decoded) throw sql::Error("broken invocation detail");
-  const auto& d = *decoded;
+  return std::move(*decoded);
+}
+
+auto detail_into(RunCards& cards, int64_t run, int64_t card,
+                 const std::string& bytes, InvocationSummaryData& s,
+                 std::vector<InputSourceData>* sources = nullptr) -> void {
+  const auto d = decode_detail(bytes);
   const auto& def = cards.get(run, card).def;
+  if (sources)
+    for (const auto& x : d.input_sources)
+      sources->push_back({cards.port_name(run, card, false, x.port()),
+                          cards.path(run, x.card()), x.invocation()});
   const int64_t base = s.started_at.value_or(0);
   s.stages.clear();
   if (d.reused_build_at)
@@ -356,27 +367,13 @@ auto detail_into(RunCards& cards, int64_t run, int64_t card,
   }
 }
 
-auto sources_bytes(RunCards& cards, int64_t run, int64_t card,
-                   const std::vector<InputSourceData>& sources)
-    -> std::optional<std::string> {
-  if (sources.empty()) return std::nullopt;
-  S::InputSourcesT list;
+auto source_structs(RunCards& cards, int64_t run, int64_t card,
+                    const std::vector<InputSourceData>& sources)
+    -> std::vector<S::InputSource> {
+  std::vector<S::InputSource> out;
   for (const auto& x : sources)
-    list.sources.emplace_back(cards.port(run, card, false, x.port),
-                              cards.index(run, x.card), x.invocation);
-  return flat::encode<S::InputSources>(list);
-}
-
-auto sources_from(RunCards& cards, int64_t run, int64_t card,
-                  const sql::Stmt& st, int column)
-    -> std::vector<InputSourceData> {
-  std::vector<InputSourceData> out;
-  if (st.is_null(column)) return out;
-  const auto list = flat::decode<S::InputSources>(st.blob(column));
-  if (!list) throw sql::Error("broken input sources");
-  for (const auto& x : list->sources)
-    out.push_back({cards.port_name(run, card, false, x.port()),
-                   cards.path(run, x.card()), x.invocation()});
+    out.emplace_back(cards.port(run, card, false, x.port),
+                     cards.index(run, x.card), x.invocation);
   return out;
 }
 
@@ -556,8 +553,8 @@ auto log_truncated_at(sql::Db& db, const std::string& run_id,
 // The columns inv_row reads, from `invocations i JOIN run_cards c`.
 constexpr const char* kInvocationColumns =
     "c.path AS card, i.invocation, i.state, i.started_at, i.ended_at, "
-    "i.duration_ms, i.failure, i.waiting, i.record_io, i.input_sources, "
-    "i.build_cached, i.detail, i.run, i.card AS card_index, i.activation";
+    "i.duration_ms, i.failure, i.waiting, i.record_io, i.build_cached, "
+    "i.detail, i.run, i.card AS card_index, i.activation";
 constexpr const char* kInvocationFrom =
     " FROM invocations i JOIN run_cards c ON c.run=i.run AND c.card=i.card ";
 
@@ -573,10 +570,12 @@ auto invocation_rows(sql::Db& db, const std::string& where,
       ") AS r " + order);
 }
 
-constexpr int kTruncationColumn = 15;
+constexpr int kTruncationColumn = 14;
 
 auto inv_row(sql::Db& db, RunCards& cards, const sql::Stmt& st,
-             const std::string& run_id) -> InvocationSummaryData {
+             const std::string& run_id,
+             std::vector<InputSourceData>* sources = nullptr)
+    -> InvocationSummaryData {
   InvocationSummaryData s;
   s.run_id = run_id;
   s.card = path_from_key(st.text(0));
@@ -587,12 +586,12 @@ auto inv_row(sql::Db& db, RunCards& cards, const sql::Stmt& st,
   s.ended_at = st.opt_i64(4);
   s.duration_ms = st.opt_u64(5);
   s.failure = col_failure(db, st, 6);
-  const auto run = st.i64(12);
-  const auto card = st.i64(13);
+  const auto run = st.i64(11);
+  const auto card = st.i64(12);
   if (!st.is_null(7)) s.waiting = waiting_from(cards, run, card, st.blob(7));
-  if (!st.is_null(10)) s.build_cached = st.i64(10) != 0;
-  s.batch_activation = st.opt_u64(14);
-  if (!st.is_null(11)) detail_into(cards, run, card, st.blob(11), s);
+  if (!st.is_null(9)) s.build_cached = st.i64(9) != 0;
+  s.batch_activation = st.opt_u64(13);
+  if (!st.is_null(10)) detail_into(cards, run, card, st.blob(10), s, sources);
   return s;
 }
 
@@ -699,7 +698,7 @@ CREATE TABLE IF NOT EXISTS invocations(
   run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   activation INTEGER, state INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
-  input_sources BLOB, build_cached INTEGER, detail BLOB,
+  build_cached INTEGER, detail BLOB,
   PRIMARY KEY(run, card, invocation)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS value_types(
   id INTEGER PRIMARY KEY, schema BLOB NOT NULL, root_type TEXT NOT NULL,
@@ -977,14 +976,14 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
   RunCards cards(db);
   auto st = db.prepare(R"SQL(
     INSERT INTO invocations(run, card, invocation, state, started_at,
-      ended_at, duration_ms, failure, waiting, record_io, input_sources,
-      build_cached, detail, activation)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ended_at, duration_ms, failure, waiting, record_io, build_cached,
+      detail, activation)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(run, card, invocation) DO UPDATE SET
       activation=excluded.activation,
       state=excluded.state, started_at=excluded.started_at,
       ended_at=excluded.ended_at, duration_ms=excluded.duration_ms, failure=excluded.failure,
-      waiting=excluded.waiting, record_io=excluded.record_io, input_sources=excluded.input_sources,
+      waiting=excluded.waiting, record_io=excluded.record_io,
       build_cached=excluded.build_cached, detail=excluded.detail
   )SQL");
   st.bind(1, run)
@@ -999,13 +998,13 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
     st.bind_null(9);
   else
     st.bind_blob(9, waiting_bytes(cards, run, card, s.waiting));
+  std::vector<S::InputSource> sources;
   if (record) {
-    st.bind(10, record->record_io).bind(12, s.build_cached);
-    if (auto sources = sources_bytes(cards, run, card, record->input_sources))
-      st.bind_blob(11, *sources);
+    st.bind(10, record->record_io).bind(11, s.build_cached);
+    sources = source_structs(cards, run, card, record->input_sources);
   }
-  st.bind_blob(13, detail_bytes(cards, run, card, s))
-      .bind(14, s.batch_activation)
+  st.bind_blob(12, detail_bytes(cards, run, card, s, std::move(sources)))
+      .bind(13, s.batch_activation)
       .run();
   cards.save();
 }
@@ -1577,9 +1576,8 @@ std::optional<InvocationRecordData> History::invocation(
   if (!st.step()) return std::nullopt;
   RunCards cards(db);
   InvocationRecordData r;
-  r.summary = inv_row(db, cards, st, run_id);
+  r.summary = inv_row(db, cards, st, run_id, &r.input_sources);
   r.record_io = st.i64(8) != 0;
-  r.input_sources = sources_from(cards, st.i64(12), st.i64(13), st, 9);
   return r;
 }
 
@@ -1965,10 +1963,16 @@ void History::update_detail(sql::Db& db, const InvocationSummaryData& s) {
   const auto run = keys::run(db, s.run_id);
   const auto card = keys::card(db, run, path_key(s.card));
   RunCards cards(db);
+  std::vector<S::InputSource> sources;
+  auto old = db.prepare(
+      "SELECT detail FROM invocations WHERE run=? AND card=? AND invocation=?");
+  if (old.bind(1, run).bind(2, card).bind(3, s.invocation).step() &&
+      !old.is_null(0))
+    sources = decode_detail(old.blob(0)).input_sources;
   db.prepare(
         "UPDATE invocations SET detail=? WHERE run=? AND card=? AND "
         "invocation=?")
-      .bind_blob(1, detail_bytes(cards, run, card, s))
+      .bind_blob(1, detail_bytes(cards, run, card, s, std::move(sources)))
       .bind(2, run)
       .bind(3, card)
       .bind(4, s.invocation)

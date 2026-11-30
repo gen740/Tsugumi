@@ -169,6 +169,14 @@ table InvocationArtifactOutput {
   value_path:string;
 }
 
+/// An input's source: the input port index, the upstream Card's index in the
+/// run and its invocation.
+struct InputSource {
+  port:uint;
+  card:uint;
+  invocation:ulong;
+}
+
 /// Where the invocation was executed: none for a built-in Card.
 enum ExecutionKind : ubyte { none = 0, local = 1, remote = 2 }
 
@@ -203,6 +211,8 @@ table InvocationDetail {
   artifact_outputs:[InvocationArtifactOutput];
   /// The invocation's last CPU time (InvocationSummary.cpu_ms).
   cpu_ms:ulong = null;
+  /// Where each input came from, once the invocation finished.
+  input_sources:[InputSource];
 }
 
 /// Failure fields and a reference when the diagnostic exceeds the inline budget.
@@ -211,17 +221,6 @@ table RecordedFailure {
   diagnostic_file:string;
 }
 
-/// An input's source: the input port index, the upstream Card's index in the
-/// run and its invocation.
-struct InputSource {
-  port:uint;
-  card:uint;
-  invocation:ulong;
-}
-/// invocations.input_sources.
-table InputSources {
-  sources:[InputSource];
-}
 
 table SavedInput {
   schema:string;

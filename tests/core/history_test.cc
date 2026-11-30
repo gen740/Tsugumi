@@ -819,23 +819,27 @@ TEST(RunHistory, InputSourcesAndWaitingInputsRoundTripByIndex) {
     EXPECT_EQ(waiting.front().upstream[1].port, "extra");
     EXPECT_EQ(stored->summary.outputs_sent, std::vector<std::string>{"out"});
     // The row holds indexes, not names.
-    auto row = db.prepare("SELECT input_sources, waiting FROM invocations");
+    auto row = db.prepare("SELECT waiting FROM invocations");
     ASSERT_TRUE(row.step());
-    for (const auto* name : {"left", "right", "group", "late", "result"}) {
+    for (const auto* name : {"left", "right", "group", "late", "result"})
       EXPECT_FALSE(row.blob(0).contains(name)) << name;
-      EXPECT_FALSE(row.blob(1).contains(name)) << name;
-    }
   });
-  // Without sources the column is NULL and reads back empty.
+  // Rewriting the detail of a finished invocation keeps its sources.
+  history.write_sync([&](sql::Db& db) {
+    auto summary = record.summary;
+    summary.outputs_sent.clear();
+    History::update_detail(db, summary);
+  });
+  history.read([&](sql::Db& db) {
+    const auto stored = History::invocation(db, "7", join, 2);
+    EXPECT_EQ(stored->input_sources.size(), 3u);
+    EXPECT_TRUE(stored->summary.outputs_sent.empty());
+  });
   record.summary.invocation = 3;
   record.input_sources.clear();
   history.write_sync([&](sql::Db& db) { history.complete_invocation(db, record); });
   history.read([&](sql::Db& db) {
     EXPECT_TRUE(History::invocation(db, "7", join, 3)->input_sources.empty());
-    auto row = db.prepare(
-        "SELECT input_sources IS NULL FROM invocations WHERE invocation=3");
-    ASSERT_TRUE(row.step());
-    EXPECT_EQ(row.i64(0), 1);
   });
 }
 
