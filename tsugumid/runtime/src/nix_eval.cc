@@ -68,7 +68,7 @@ void on_usr1(int) {}  // interrupts a blocking read of the daemon connection
 
 }  // namespace
 
-void NixEvaluator::init_process() {
+auto NixEvaluator::init_process() -> void {
   static bool done = false;
   if (done) return;
   done = true;
@@ -239,9 +239,8 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
     throw std::runtime_error("execution target system is unknown");
   E::EvaluateT request;
   request.scope = pack_scope(call);
-  request.core_nixpkgs =
-      std::make_unique<Tsugumi::Document::LockEntryT>(
-          pack_source("nixpkgs", call.core_nixpkgs));
+  request.core_nixpkgs = std::make_unique<Tsugumi::Document::LockEntryT>(
+      pack_source("nixpkgs", call.core_nixpkgs));
   request.nix_dir = call.nix_dir.string();
   request.needs_worker = call.needs_worker;
   request.probe_only = call.probe_only;
@@ -424,9 +423,8 @@ auto NixEvaluator::realised_closure(const NixCall& call,
 
 auto NixEvaluator::realise_native(const NixCall& call, NixResult result)
     -> NixResult {
-  return translated(call, [&] {
-    return nix_eval::realise_native(call, std::move(result));
-  });
+  return translated(
+      call, [&] { return nix_eval::realise_native(call, std::move(result)); });
 }
 
 }  // namespace tsugumi

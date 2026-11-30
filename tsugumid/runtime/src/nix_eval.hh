@@ -117,7 +117,7 @@ inline auto sandboxed_daemon_build_allowed(bool trusted_client,
 class NixEvaluator {
  public:
   // Must run on the main thread before other threads start (Boehm GC).
-  static void init_process();
+  static auto init_process() -> void;
   static auto run_subprocess_if_requested(int argc, char** argv) -> void;
   // Dispatch the private build-client mode before starting the evaluator.
   static auto build_client(int argc, char** argv) -> std::optional<int>;

@@ -160,13 +160,12 @@ class BuildCpu {
 
 // The project's permanent root: a symlink, recreated on every use (its age
 // tells when the result was last needed).
-void add_root(nix::Store& store, const std::string& out,
-                     const std::filesystem::path& link) {
+auto add_root(nix::Store& store, const std::string& out,
+              const std::filesystem::path& link) -> void {
   static std::atomic<uint64_t> serial{0};
   std::filesystem::create_directories(link.parent_path());
   auto tmp = link;
-  tmp +=
-      ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++serial);
+  tmp += ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++serial);
   std::error_code ec;
   std::filesystem::remove(tmp, ec);
   std::filesystem::create_symlink(out, tmp);
@@ -229,7 +228,8 @@ auto NixEvaluator::build_client(int argc, char** argv) -> std::optional<int> {
       std::condition_variable_any tick;
       for (;;) {
         std::unique_lock lock(mutex);
-        tick.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
+        tick.wait_for(lock, stop, std::chrono::seconds(1),
+                      [] { return false; });
         if (stop.stop_requested()) return;
         report_cpu();
       }
@@ -275,8 +275,8 @@ namespace nix_eval {
 
 // The Nix client sends these options with its own daemon connection. The
 // evaluator and the other builds can keep using their own settings.
-auto build_derivation(const NixCall& c, const std::string& drv,
-                      bool sandboxed) -> bool {
+auto build_derivation(const NixCall& c, const std::string& drv, bool sandboxed)
+    -> bool {
   const auto executable = nix::getSelfExe();
   if (!executable)
     throw std::runtime_error("cannot locate the Nix build client");
@@ -329,8 +329,7 @@ auto runtime_closure(nix::Store& store, const nix::StorePath& out)
   nix::StorePathSet closure;
   store.computeFSClosure(out, closure);
   std::vector<std::string> paths;
-  for (const auto& path : closure)
-    paths.push_back(store.printStorePath(path));
+  for (const auto& path : closure) paths.push_back(store.printStorePath(path));
   std::ranges::sort(paths);
   return paths;
 }

@@ -590,8 +590,8 @@ auto evaluator_main() -> void {
   SourceFetcher fetch;
   uint64_t epoch = settings->epoch - 1;
   std::map<std::string, int64_t> times;
-  using ScopeKey = std::tuple<std::string, std::vector<NixDefinitionScope>,
-                              LockedNixPath>;
+  using ScopeKey =
+      std::tuple<std::string, std::vector<NixDefinitionScope>, LockedNixPath>;
   std::list<std::pair<ScopeKey, std::unique_ptr<EvaluationState>>> warm;
   auto evaluator = [&](const NixCall& call) -> EvaluationState& {
     auto key = ScopeKey{call.system, call.definitions, call.locked_nix_path};

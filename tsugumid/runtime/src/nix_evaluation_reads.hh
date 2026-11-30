@@ -84,8 +84,8 @@ class EvaluationReads : public nix::SourceAccessor {
       sink(bytes);
     });
     next_->readFile(p, forward, std::move(size));
-    record('f', p, hash.finish().hash.to_string(nix::HashFormat::Base16,
-                                                 false));
+    record('f', p,
+           hash.finish().hash.to_string(nix::HashFormat::Base16, false));
   }
   auto maybeLstat(const nix::CanonPath& p) -> std::optional<Stat> override {
     auto result = fresh_lstat(p);

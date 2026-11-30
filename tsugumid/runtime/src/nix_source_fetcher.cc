@@ -25,12 +25,10 @@ auto SourceFetcher::lock(const std::string& url) -> NixSource {
 auto SourceFetcher::materialize(const NixSource& source) -> std::string {
   auto input = nix::fetchers::Input::fromURL(settings, source.url);
   if (!source.rev.empty()) {
-    const auto algorithm = source.rev.size() == 64
-                               ? nix::HashAlgorithm::SHA256
-                               : nix::HashAlgorithm::SHA1;
+    const auto algorithm = source.rev.size() == 64 ? nix::HashAlgorithm::SHA256
+                                                   : nix::HashAlgorithm::SHA1;
     input = input.applyOverrides(
-        std::nullopt,
-        nix::Hash::parseNonSRIUnprefixed(source.rev, algorithm));
+        std::nullopt, nix::Hash::parseNonSRIUnprefixed(source.rev, algorithm));
   }
   auto attrs = input.toAttrs();
   attrs.insert_or_assign("narHash", source.nar_hash);
@@ -41,8 +39,7 @@ auto SourceFetcher::materialize(const NixSource& source) -> std::string {
 auto SourceFetcher::materialize(const nix::fetchers::Input& input)
     -> std::string {
   const auto expected = input.getNarHash();
-  if (!expected)
-    throw std::runtime_error("nixPath source requires narHash");
+  if (!expected) throw std::runtime_error("nixPath source requires narHash");
   if (auto found = fetched.find(*expected); found != fetched.end())
     return store->printStorePath(found->second);
   // A locked fetchTree source is a fixed-output NAR named "source".
