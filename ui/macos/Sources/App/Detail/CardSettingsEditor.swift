@@ -579,7 +579,7 @@ struct CardPreview: View {
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
     case nil:
-      if session.saving {
+      if session.dirty {
         Label("解決中…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary)
           .padding(.horizontal, 6).padding(.vertical, 3)
           .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))

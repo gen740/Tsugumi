@@ -608,7 +608,7 @@ export function CardPreview({ session, model, height }: { session: ProjectSessio
     notice = <span className="cse-notice" style={{ color: 'var(--orange)' }}><Icon name="exclamationmark.triangle.fill" />{L('_outputs.fbs を読めません: {0}（出力ポートは表示していません）', edited.error)}</span>
   } else if (edited) {
     notice = <span className="cse-notice secondary"><Icon name="pencil.circle" />{L('編集中の _outputs.fbs（未適用・型は適用後に解決）')}</span>
-  } else if (session.saving) {
+  } else if (session.dirty) {
     notice = <span className="cse-notice secondary"><Icon name="hourglass" />{L('解決中…')}</span>
   }
   return (

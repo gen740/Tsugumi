@@ -23,7 +23,7 @@ export function runAll(s: ProjectSession) {
     return
   }
   void (async () => {
-    if (s.computationDirty) await s.save()
+    if (s.dirty) await s.save()
     try {
       await s.run([id], true)
     } catch (e) {
@@ -35,7 +35,7 @@ export function runAll(s: ProjectSession) {
 
 export function runCard(s: ProjectSession, card: CardKey, propagate: boolean) {
   void (async () => {
-    if (s.computationDirty) await s.save()
+    if (s.dirty) await s.save()
     try {
       await s.run(path(card), propagate)
     } catch (e) {

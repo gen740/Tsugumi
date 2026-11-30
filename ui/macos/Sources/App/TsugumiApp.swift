@@ -159,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @MainActor var openSessions: () -> [ProjectSession] = { Array(AppModel.shared.sessions.values) }
   @MainActor var localActivityBeforeQuit: () -> Bool = {
     guard Updater.shared.installing else { return false }
-    return AppModel.shared.sessions.values.contains { $0.runActive || $0.saving || $0.draftFinishTask != nil }
+    return AppModel.shared.sessions.values.contains { $0.runActive || $0.dirty || $0.draftFinishTask != nil }
       || AppModel.shared.openChats.contains { $0.busy }
   }
   @MainActor var stopRuntime: () async -> Void = {

@@ -94,7 +94,6 @@ final class ProjectSession {
   private(set) var undoStack: [UndoEntry] = []
   private(set) var redoStack: [UndoEntry] = []
   private(set) var saveError: String?
-  var saving: Bool { dirty }
   /// Last user-facing problem of an action (run refused, import failed, ...).
   var cacheUsage: Tsugumi_RPC_ProjectCacheUsageResultT?
   var notice: WorkbenchNotice?
@@ -112,7 +111,6 @@ final class ProjectSession {
   }
   private var submittedOperations = 0
   var dirty: Bool { submittedOperations > 0 }
-  var computationDirty: Bool { dirty }
   var syncState: SyncState {
     if !connected { return .offline }
     if let e = saveError { return .failed(e) }
@@ -768,7 +766,7 @@ final class ProjectSession {
   }
 
   func executionBatch(_ card: CardKey) -> Tsugumi_RPC_RunBatchT? {
-    guard let batch = runBatches[card], currentRunId != nil, runStatus?.executionRev == executionRev, !computationDirty else { return nil }
+    guard let batch = runBatches[card], currentRunId != nil, runStatus?.executionRev == executionRev, !dirty else { return nil }
     return batch
   }
 
@@ -1221,8 +1219,8 @@ final class ProjectSession {
       throw RPCFailure(kind: .validationFailed, diagnostic: String(localized: "変更を保存できないため実行できません。"))
     }
     guard let client else { throw RPCError.disconnected }
-    if computationDirty { await save() }
-    if computationDirty {
+    if dirty { await save() }
+    if dirty {
       throw RPCFailure(kind: .validationFailed, diagnostic: saveError ?? String(localized: "変更を保存できないため実行できません。"))
     }
     let op = UUID()

@@ -549,14 +549,14 @@ enum RunActions {
       return
     }
     Task {
-      if s.computationDirty { await s.save() }
+      if s.dirty { await s.save() }
       do { try await s.run(card: [id], propagate: true) } catch { s.notice = .error(error.localizedDescription) }
     }
   }
 
   static func run(_ s: ProjectSession, card: CardKey, propagate: Bool) {
     Task {
-      if s.computationDirty { await s.save() }
+      if s.dirty { await s.save() }
       do { try await s.run(card: path(card), propagate: propagate) } catch { s.notice = .error(error.localizedDescription) }
     }
   }

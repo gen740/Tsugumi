@@ -139,7 +139,6 @@ export class ProjectSession extends Observable {
   undoStack: UndoEntry[] = []
   redoStack: UndoEntry[] = []
   saveError?: string
-  get saving() { return this.dirty }
   /** Edits wait for the run to end (the core keeps Card changes back while it runs). */
   /** Last user-facing problem of an action (run refused, import failed, ...). */
   cacheUsage?: R.ProjectCacheUsageResultT
@@ -358,7 +357,6 @@ export class ProjectSession extends Observable {
   }
 
   get dirty(): boolean { return !!this.operationTask }
-  get computationDirty(): boolean { return this.dirty }
   get syncState(): SyncState {
     if (!this.connected) return { kind: 'offline' }
     if (this.saveError) return { kind: 'failed', message: this.saveError }
@@ -379,7 +377,7 @@ export class ProjectSession extends Observable {
 
   executionBatch(card: CardKey): R.RunBatchT | undefined {
     const batch = this.runBatches.get(card)
-    if (!batch || !this.currentRunId || this.runStatus?.executionRev !== this.executionRev || this.computationDirty) return
+    if (!batch || !this.currentRunId || this.runStatus?.executionRev !== this.executionRev || this.dirty) return
     return batch
   }
 
@@ -1164,8 +1162,8 @@ export class ProjectSession extends Observable {
     if (this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
     const client = this.client
     if (!client) throw new RPCError('disconnected', L('接続していません'))
-    if (this.computationDirty) await this.save()
-    if (this.computationDirty) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: this.saveError ?? L('変更を保存できないため実行できません。') })
+    if (this.dirty) await this.save()
+    if (this.dirty) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: this.saveError ?? L('変更を保存できないため実行できません。') })
     const parallel = Math.max(1, Math.min(64, prefs.maxConcurrency))
     try {
       const accepted = await client.run(this.rev, uuid(), card, propagate, parallel)
