@@ -4,7 +4,7 @@
 
 The full text is in [docs/Philosophy.md](docs/Philosophy.md). In short:
 
-- Purpose: people ask the questions, give the results meaning and take responsibility; AI moves the trial and error forward (AI-driven science).
+- Purpose: people ask the questions, give the results meaning and take responsibility; AI moves the trial and error forward (human-led, AI-driven science).
 - Principles:
   1. A trial (a run) is independent of every other and exerts no action on any other trial.
   2. A trial starts only from its definition and its inputs.

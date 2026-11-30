@@ -11,7 +11,7 @@ What I want is not research with AI as the protagonist, but research in which pe
 Form a hypothesis. Test it. Change the conditions and try again.
 It is the researcher who gives that process meaning, takes responsibility for the results and decides which question to open up next.
 
-I would like to call research done this way **AI-driven science**.
+I would like to call research done this way **human-led, AI-driven science**.
 If it became the norm, research would be more enjoyable and more creative than it is now.
 
 ## "Be the one who uses AI" is not easy
