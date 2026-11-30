@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
-import { CardKey, cardState, errorText, path, ProjectSession } from '../model/session'
+import { CardKey, errorText, path, ProjectSession } from '../model/session'
+import { cardState } from '../model/cardRunState'
 import { R, sOpt } from '../wire/rpc'
 import { Button, Popover, Spinner } from './controls'
 

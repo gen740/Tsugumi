@@ -6,8 +6,8 @@ import assert from 'node:assert/strict'
 const { Stage } = await import('../src/model/canvasKit')
 const { formatAgo, pipelineSection, stagePipeline } = await import('../src/model/stagePipeline')
 const { D } = await import('../src/wire/rpc')
-type CardRunState = import('../src/model/session').CardRunState
-type StageRecord = import('../src/model/session').StageRecord
+type CardRunState = import('../src/model/cardRunState').CardRunState
+type StageRecord = import('../src/model/cardRunState').StageRecord
 
 const order = [Stage.prepare, Stage.evaluate, Stage.build, Stage.execute, Stage.validate, Stage.save]
 const record = (stage: number, outcome: number, start: number, end?: number): StageRecord => ({ stage, outcome, start, end })

@@ -1,6 +1,7 @@
 import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
 import { structuredValue } from "../../shared/structuredValue"
 import { formatDuration } from './format'
+import { type CardRunState, cardState, executionActivityText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
 import { validName } from './names'
 import { DocumentRevisions } from './documentRevisions'
 import { projectOperation, operationInverse } from './projectOperation'
@@ -22,10 +23,7 @@ import { decodeViewInput } from '../wire/hostViews'
 import { environmentHost, environmentProgress, environmentState, type EnvPublicState } from '../wire/environment'
 import { parse, arr, bool, clone, dbl, get, isObj, J, jeq, JNum, JObj, num, numText, obj, real, serialize, str, tryParse } from '../../shared/json'
 import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport } from '../wire/rpc'
-import {
-  applicableStages, CardGeometry, CardNodeData, mergeStageStatus, orderedPorts, PortData, Pt, Stage, stageOfPhase, stageParts, StageProgress, StageStatus,
-  snapToGrid,
-} from './canvasKit'
+import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, Stage, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
 import { cloneDef, cloneExternal, defEq } from './documentValues'
 import { cardNotes, layoutView, noteId, parseReadme, printReadme, splitCardNotes } from './documents'
@@ -35,7 +33,7 @@ import { runMark } from './runMark'
 import { failureText, notStartedText } from './workerSelection'
 import { cardPermissions } from './permissions'
 import { L } from '../i18n'
-import { onWorker, workerStages } from './stagePipeline'
+import { stageProgressOf } from './stagePipeline'
 
 export type CardKey = string // "a/b"
 export const key = (p: string[]): CardKey => p.join('/')
@@ -146,20 +144,6 @@ export interface ResolvedCard {
   parameters?: CardParameter[]
 }
 
-/** One stage of an invocation as the core recorded it (core clock, ms). */
-export interface StageRecord {
-  stage: Stage
-  outcome: D.StageOutcome
-  start?: number
-  end?: number
-}
-
-export const stageRecords = (list: R.StageTimeT[]): StageRecord[] =>
-  list.flatMap((t) => {
-    const st = stageOfPhase(t.phase)
-    return st === undefined ? [] : [{ stage: st, outcome: t.outcome, start: t.start !== null ? Number(t.start) : undefined, end: t.end !== null ? Number(t.end) : undefined }]
-  })
-
 /** What the user and the Agent write about a Card (_comments.json), and the record
  *  of who did what ("agent" or "user"; absent when not recorded). */
 export interface CardComment {
@@ -197,129 +181,6 @@ export function commentChange(change: string, by?: string): string {
   const what = ({ added: L('追加'), edited: L('編集'), resolved: L('解決'), reopened: L('開き直し'), removed: L('削除') } as Record<string, string>)[change] ?? change
   const who = commentActor(by)
   return who ? L('{0}（{1}）', what, who) : what
-}
-
-/** Latest invocation of a Card in the current run, as the core reports it. *//** Latest invocation of a Card in the current run, as the core reports it. */
-export interface CardRunState {
-  state: D.CardState
-  /** Number of the latest invocation in this run (1, 2, …); 0 = not run. */
-  invocation: bigint
-  phase: D.Phase
-  failure?: string
-  /** Each worker's reason, when no worker could be chosen and so the Card never started. */
-  notStarted?: string
-  executionState?: D.RemoteExecutionState | null
-  /** The execution service ("local" or a remote worker), and what a remote
-   *  job waits for or does now on the worker. */
-  executionService?: string
-  executionActivity?: D.ExecutionActivity
-  executionActivityDetail?: string
-  /** The last activity the remote job reported, kept after it ended. */
-  executionLastActivity?: D.ExecutionActivity
-  /** CPU time of its process tree on a remote worker, and when it last wrote
-   *  output or build log (core clock). */
-  cpuMs?: number
-  lastOutputAt?: number
-  transfer?: string
-  /** Stages of the latest invocation, in the order the core ran them. */
-  stages: StageRecord[]
-  cached: boolean
-  workerReused: boolean
-  /** Outputs the latest invocation sent, and every output that sent a value in this run. */
-  sent: Set<string>
-  sentInRun: Set<string>
-  startedAt?: number
-  endedAt?: number
-  readyAt?: number
-}
-
-/** What a remote job waits for or does now on its worker, in words:
- *  `text` for the log view, `short` for the Card's status row. */
-/** What a remote execution waits for or does now: `queued` waits for a free
- *  slot on the worker; `text` is the log view's wording, `short` the Card's. */
-export interface ExecutionActivityText {
-  activity: D.ExecutionActivity
-  detail: string
-  queued: boolean
-  waiting: boolean
-  text: string
-  short: string
-}
-
-export function executionActivityText(state: CardRunState | undefined): ExecutionActivityText | undefined {
-  if (!state || (state.state !== D.CardState.running && state.state !== D.CardState.preparing)) return
-  if (state.executionState === D.RemoteExecutionState.queued) {
-    return { activity: D.ExecutionActivity.waiting_store, detail: '', queued: true, waiting: true, text: L('ワーカーの空きを待っています'), short: L('待機中（ワーカーの空き）') }
-  }
-  const detail = state.executionActivityDetail ?? ''
-  const activity = state.executionActivity ?? D.ExecutionActivity.unspecified
-  const of = (waiting: boolean, text: string, short: string) => ({ activity, detail, queued: false, waiting, text, short })
-  switch (activity) {
-    case D.ExecutionActivity.waiting_store:
-      return of(true, L('ワーカーの Nix ストアを待っています（別の実行が使用中）'), L('待機中（Nix ストア）'))
-    case D.ExecutionActivity.preparing: return of(false, L('ワーカーで準備中'), L('ワーカーで準備中'))
-    case D.ExecutionActivity.building: return of(false, L('ワーカーで Nix ビルド中: {0}', detail), L('ビルド中: {0}', detail))
-    case D.ExecutionActivity.substituting: return of(false, L('ワーカーで取得中: {0}', detail), L('取得中: {0}', detail))
-    case D.ExecutionActivity.pushing: return of(false, L('ビルド出力をキャッシュへ送信中: {0}', detail), L('キャッシュへ送信中: {0}', detail))
-    default: return
-  }
-}
-
-/** The latest invocation's stages from the stages the core recorded. Stages
- *  it did not reach are "pending" while it runs and "not run" once it ended.
- *  On a worker, workerStages decides the build and execution circles. */
-export function stageProgressOf(st: CardRunState, code: boolean): StageProgress {
-  const ended = ENDED.includes(st.state)
-  const items = applicableStages(code).map((shown) => {
-    const parts: StageStatus[] = []
-    let seconds: number | undefined
-    for (const sp of stageParts(shown)) {
-      const r = [...st.stages].reverse().find((x) => x.stage === sp)
-      if (!r) {
-        parts.push(ended ? 'notRun' : 'pending')
-        continue
-      }
-      switch (r.outcome) {
-        case D.StageOutcome.running: parts.push(ended ? 'notRun' : 'running'); break
-        case D.StageOutcome.cached: parts.push('cached'); break
-        case D.StageOutcome.reused: parts.push('reused'); break
-        case D.StageOutcome.failed: parts.push('failed'); break
-        case D.StageOutcome.cancelled: parts.push('cancelled'); break
-        default: parts.push('done')
-      }
-      if (r.end !== undefined && r.start !== undefined) seconds = (seconds ?? 0) + Math.max(0, r.end - r.start) / 1000
-    }
-    return { stage: shown, status: mergeStageStatus(parts, ended), seconds }
-  })
-  const failedPart = [...st.stages].reverse().find((x) => x.outcome === D.StageOutcome.failed || x.outcome === D.StageOutcome.cancelled)?.stage
-  return onWorker({ items, workerReused: st.workerReused, failedPart }, workerStages(st.stages, st.executionService, ended ? undefined : st, st.executionLastActivity, st.cached ? true : undefined))
-}
-
-export function remoteExecutionLabel(state: D.RemoteExecutionState | null | undefined): string | undefined {
-  switch (state) {
-    case D.RemoteExecutionState.queued: return L('実行サービスで待機中')
-    case D.RemoteExecutionState.running: return L('実行中')
-    case D.RemoteExecutionState.disconnected: return L('接続断（結果未確認）')
-    case D.RemoteExecutionState.cancelling: return L('取り消し確認中')
-    case D.RemoteExecutionState.succeeded: return L('成功')
-    case D.RemoteExecutionState.failed: return L('失敗')
-    case D.RemoteExecutionState.cancelled: return L('停止済み')
-    case D.RemoteExecutionState.interrupted: return L('中断')
-    default: return undefined
-  }
-}
-
-export const runStateStage = (st: CardRunState): Stage | undefined =>
-  st.stages.length ? st.stages[st.stages.length - 1].stage : st.state === D.CardState.waiting || st.state === D.CardState.ready ? Stage.waiting : undefined
-
-/** One invocation on the run timeline (times in ms since 1970, from the core). */
-export interface TimelineEntry {
-  card: CardKey
-  invocation: bigint
-  state: D.CardState
-  startedAt?: number
-  endedAt?: number
-  stages: StageRecord[]
 }
 
 /** A Draft being written on its Card: its content as typed so far. */
@@ -366,7 +227,6 @@ const mapEq = <V>(a: Map<string, V>, b: Map<string, V>, eq: (x: V, y: V) => bool
   a.size === b.size && [...a].every(([k, v]) => b.has(k) && eq(v, b.get(k)!))
 
 const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.RunState.cancelling]
-const ENDED = [D.CardState.succeeded, D.CardState.failed, D.CardState.cancelled, D.CardState.skipped, D.CardState.blocked]
 
 export const errorText = (e: unknown): string => {
   if (e instanceof RPCFailure) return `${e.kindName}: ${e.diagnostic ?? ''}`
@@ -2829,33 +2689,6 @@ export const templateBaseName = (t: DefinitionTemplate) => t === 'trigger' ? 'st
 export const NOTE_COLORS: { id: string; label: string }[] = [
   { id: 'yellow', label: L('黄') }, { id: 'blue', label: L('青') }, { id: 'green', label: L('緑') }, { id: 'pink', label: L('桃') }, { id: 'gray', label: L('灰') },
 ]
-
-export const RUN_STATE: Record<number, { label: string; icon: string; color: string }> = {
-  [D.RunState.idle]: { label: L('待機中'), icon: 'circle', color: 'secondary' },
-  [D.RunState.queued]: { label: L('待機列'), icon: 'hourglass', color: 'orange' },
-  [D.RunState.preparing]: { label: L('準備中'), icon: 'hourglass', color: 'orange' },
-  [D.RunState.running]: { label: L('実行中'), icon: 'play.circle.fill', color: 'orange' },
-  [D.RunState.cancelling]: { label: L('停止中'), icon: 'stop.circle', color: 'orange' },
-  [D.RunState.succeeded]: { label: L('成功'), icon: 'checkmark.circle.fill', color: 'green' },
-  [D.RunState.failed]: { label: L('失敗'), icon: 'xmark.circle.fill', color: 'red' },
-  [D.RunState.cancelled]: { label: L('停止済み'), icon: 'stop.circle.fill', color: 'brown' },
-}
-export const runState = (st: D.RunState | undefined) => RUN_STATE[st ?? D.RunState.idle] ?? { label: L('未実行'), icon: 'circle', color: 'secondary' }
-
-export const CARD_STATE: Record<number, { label: string; icon: string; color: string }> = {
-  [D.CardState.not_started]: { label: L('未実行'), icon: 'circle.dotted', color: 'secondary' },
-  [D.CardState.waiting]: { label: L('入力待ち'), icon: 'hourglass', color: 'orange' },
-  [D.CardState.ready]: { label: L('実行待ち'), icon: 'hourglass', color: 'orange' },
-  [D.CardState.preparing]: { label: L('準備中'), icon: 'gearshape', color: 'orange' },
-  [D.CardState.running]: { label: L('実行中'), icon: 'play.circle.fill', color: 'orange' },
-  // Succeeded, failed and blocked in the stage colours (statusSymbol.tsx STAGE_COLOR).
-  [D.CardState.succeeded]: { label: L('成功'), icon: 'checkmark.circle.fill', color: 'stage-done' },
-  [D.CardState.failed]: { label: L('失敗'), icon: 'xmark.circle.fill', color: 'stage-failed' },
-  [D.CardState.blocked]: { label: L('ブロック'), icon: 'nosign', color: 'stage-failed' },
-  [D.CardState.cancelled]: { label: L('停止済み'), icon: 'stop.circle.fill', color: 'brown' },
-  [D.CardState.skipped]: { label: L('スキップ'), icon: 'arrow.uturn.right.circle', color: 'secondary' },
-}
-export const cardState = (st: D.CardState) => CARD_STATE[st] ?? { label: L('不明'), icon: 'circle.dotted', color: 'secondary' }
 
 /** Integers keep their exact decimal spelling (64 bit safe); the core
  *  validates types and ranges and reports what it rejects. */

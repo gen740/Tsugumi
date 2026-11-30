@@ -63,7 +63,8 @@ import { BoundaryBarView } from './cardNode'
 import { WireLayer } from './cardNode'
 import { CardGeometry, WireRouter, fitCamera, union } from '../model/canvasKit'
 import { pathToScreen } from '../model/canvas'
-import { cardIcon, cardState } from '../model/session'
+import { cardIcon } from '../model/session'
+import { cardState } from '../model/cardRunState'
 const stepsOf = (data) => {
   const m = new Map()
   data.steps.forEach((s, i) => s.cards.forEach((c) => m.set(c, i)))

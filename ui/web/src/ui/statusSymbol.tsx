@@ -3,7 +3,7 @@
 // and the Card state marks use the same shapes and palette.
 import { CSSProperties } from 'react'
 import { StageStatus } from '../model/canvasKit'
-import { cardState } from '../model/session'
+import { cardState } from '../model/cardRunState'
 import { D } from '../wire/rpc'
 import { Icon } from './icons'
 import { L } from '../i18n'

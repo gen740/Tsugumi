@@ -4,9 +4,41 @@
 // now in plain words. The same model as StagePipeline in the Mac app.
 import { L } from '../i18n'
 import { D } from '../wire/rpc'
-import { mergeStageStatus, Stage, STAGE_INFO, StageProgress, StageStatus, unreachedMark, unreachedStage } from './canvasKit'
-import { CardRunState, executionActivityText, StageRecord } from './session'
+import { applicableStages, mergeStageStatus, stageParts, Stage, STAGE_INFO, StageProgress, StageStatus, unreachedMark, unreachedStage } from './canvasKit'
+import { CardRunState, executionActivityText, StageRecord } from './cardRunState'
 import { formatShortDuration } from './format'
+
+const ENDED = [D.CardState.succeeded, D.CardState.failed, D.CardState.cancelled, D.CardState.skipped, D.CardState.blocked]
+
+/** The latest invocation's stages from the stages the core recorded. Stages
+ *  it did not reach are "pending" while it runs and "not run" once it ended.
+ *  On a worker, workerStages decides the build and execution circles. */
+export function stageProgressOf(st: CardRunState, code: boolean): StageProgress {
+  const ended = ENDED.includes(st.state)
+  const items = applicableStages(code).map((shown) => {
+    const parts: StageStatus[] = []
+    let seconds: number | undefined
+    for (const sp of stageParts(shown)) {
+      const r = [...st.stages].reverse().find((x) => x.stage === sp)
+      if (!r) {
+        parts.push(ended ? 'notRun' : 'pending')
+        continue
+      }
+      switch (r.outcome) {
+        case D.StageOutcome.running: parts.push(ended ? 'notRun' : 'running'); break
+        case D.StageOutcome.cached: parts.push('cached'); break
+        case D.StageOutcome.reused: parts.push('reused'); break
+        case D.StageOutcome.failed: parts.push('failed'); break
+        case D.StageOutcome.cancelled: parts.push('cancelled'); break
+        default: parts.push('done')
+      }
+      if (r.end !== undefined && r.start !== undefined) seconds = (seconds ?? 0) + Math.max(0, r.end - r.start) / 1000
+    }
+    return { stage: shown, status: mergeStageStatus(parts, ended), seconds }
+  })
+  const failedPart = [...st.stages].reverse().find((x) => x.outcome === D.StageOutcome.failed || x.outcome === D.StageOutcome.cancelled)?.stage
+  return onWorker({ items, workerReused: st.workerReused, failedPart }, workerStages(st.stages, st.executionService, ended ? undefined : st, st.executionLastActivity, st.cached ? true : undefined))
+}
 
 export interface PipelineStep {
   stage: Stage
