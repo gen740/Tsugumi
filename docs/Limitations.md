@@ -8,4 +8,4 @@ Use these checks when deciding whether a Workflow answers your question.
 - Review the project author's permissions and any model or remote host receiving data. [Security boundaries](design/security.md#summary) · [Remote execution](RemoteExecution.md)
 - Check the evaluator's fetch and build restrictions when choosing dependencies for a Julia Card. [Nix evaluation limits](design/security.md#5-limits-on-nix-evaluation) · [Julia SDK](https://github.com/gen740/tsugumi-kit/blob/main/docs/julia-sdk.md)
 
-People judge scientific correctness. [Philosophy](Philosophy.md#a-clean-result-alone-cannot-be-checked) explains the responsibility behind these checks.
+People judge scientific correctness. [Background](Background.md#a-clean-result-alone-cannot-be-checked) explains the responsibility behind these checks.

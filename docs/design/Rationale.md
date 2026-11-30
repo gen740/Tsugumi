@@ -68,7 +68,7 @@ Analysis software can require complex environments. Tsugumi uses Nix to pin each
 
 ## What is recorded, and where
 
-**Tsugumi versions the code and the Workflow's definition with git and ties each run to its version.** Keeping the code, reading the results and trying the next condition become one line of research. [Version operations](../Versions.md) · [What to retain and inspect](../RunHistory.md) · [Who decides what is kept](../Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept)
+**Tsugumi versions the code and the Workflow's definition with git and ties each run to its version.** Keeping the code, reading the results and trying the next condition become one line of research. [Version operations](../Versions.md) · [What to retain and inspect](../RunHistory.md) · [Records](../Philosophy.md#principles)
 
 ## Rerunning from the middle
 

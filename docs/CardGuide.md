@@ -322,7 +322,7 @@ Connection details and credentials belong to the host; see [Remote execution](Re
 
 ### Side effects
 
-What a Card does outside the run is a side effect: what it sends or fetches over the network, the files it reads or writes in a host folder (`grants.hostPaths`), what it shows on the screen. The person who grants that access manages it ([Philosophy](Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept)).
+A side effect is what a Card's invocation takes in from the real world or may leave a trace in: what it sends or fetches over the network, the files it reads or writes in a host folder (`grants.hostPaths`), the time it reads, what it shows on the screen. Managing it is the user's responsibility ([Principles](Philosophy.md#principles)). Random numbers drawn from a seed are part of the Card's action, not a side effect.
 
 ### Card secrets
 

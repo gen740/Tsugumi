@@ -21,10 +21,11 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 
 | Term | Meaning |
 | --- | --- |
-| **Run** | One execution of a Workflow from its definition and its inputs, separate from every other run. Records the version (commit) at its start ([Philosophy](Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept)) |
+| **Run** | A **trial**: one execution of a Workflow from its definition and its inputs, independent of every other run. Records the version (commit) at its start ([Principles](Philosophy.md#principles)) |
+| **Trial** | The word the [Principles](Philosophy.md#principles) use for a **Run**; the two are the same |
 | **Invocation** | One call of a Card within a Run. A Card in a loop is invoked many times in one run. An invocation is not a run |
-| **Action** | What a run does as its own, kept in its record: the record itself, its values and the files a person chose to keep |
-| **Side effect** | What a Card does outside the run: the network, files in a host folder (`grants.hostPaths`), the screen. A person manages it ([Side effects](CardGuide.md#side-effects)) |
+| **Action** | What an invocation does within its run. A pure action closes within the run; random numbers drawn from a seed are part of it ([Principles](Philosophy.md#principles)) |
+| **Side effect** | An operation of an invocation that interacts with the real world: what it takes in (the network, host files in `grants.hostPaths`, the time) and what may leave a trace (the network, host files, the screen). The user manages it ([Principles](Philosophy.md#principles), [Side effects](CardGuide.md#side-effects)) |
 | **Batch** | An ordered set of values sent together on one wire. A run list or a batch input can produce several invocations for one trigger. An ordinary FlatBuffers vector is one value, not a batch |
 | **Implementation label** | The name of one implementation: a run list entry's `label`. Shown in the history and used to pair members when comparing runs |
 | **Stage** | A step within an invocation: schema generation, Nix evaluation, build, run, output validation, saving ([Inspect a stage](RunHistory.md#inspect-an-invocation)) |

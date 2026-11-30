@@ -48,7 +48,8 @@ Language SDK guides and templates live in [tsugumi-kit](https://github.com/gen74
 
 | Document | Contents |
 | --- | --- |
-| [Philosophy](Philosophy.md) | Human judgment, reproducible trials and the meaning of Tsugumi's name |
+| [Philosophy](Philosophy.md) | The purpose, the principles of trials and the meaning of Tsugumi's name |
+| [Background](Background.md) | Why keep the process: handing over to AI, checking results and the laboratory notebook |
 | [Vision](Vision.md) | Teaching, tool building and handing over a Workflow |
 
 For implementation, start at the [design index](design/README.md). It covers

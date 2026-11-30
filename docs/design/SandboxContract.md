@@ -80,7 +80,7 @@ with a usable Wayland or X11 socket.
 Granted I/O is a side effect of the Card. For example, a network grant lets
 the Card retrieve external data. Tsugumi's own run traffic uses the project
 core and worker channels. See [permission approval](security.md#the-agents-permission-boundary)
-and [the run-data policy](../Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept).
+and [the principles](../Philosophy.md#principles).
 
 ## Isolation options
 

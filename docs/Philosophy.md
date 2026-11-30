@@ -21,60 +21,25 @@ It is the researcher who has to read the code the AI wrote, check its implicit a
 
 Can the speed at which people understand the process and make decisions keep up with the speed at which AI runs its trials?
 
-## After handing over, can people come back to judging?
+Why the process has to be kept, and not only a clean result, is in [Background](Background.md).
 
-Research on automated driving says something important about this question.
-Driving automation is divided into six levels, from Level 0 to Level 5, and the roles of person and system change at each level ([NHTSA's classification](https://www.nhtsa.gov/vehicle-safety/automated-vehicle-safety)).
+## Principles
 
-The hardest is **Level 3**. Most of the time the system drives, and a person takes over only when asked to.
-It has been hypothesised that the load on situation awareness at the moment of takeover is highest at Level 3 ([Li et al., §2.2 and Figure 2.2](https://rosap.ntl.bts.gov/view/dot/73650/dot_73650_DS1.pdf#page=14)).
-
-A person who has been away from driving for a while, suddenly told in an emergency "from here on, you decide", cannot immediately grasp what is going on.
-
-Simulator experiments, too, found little difference in the time until drivers were physically ready to operate, and argued that what decided whether a takeover succeeded was mainly the cognitive process ([Zeeb, Buchner & Schrauf, 2015](https://pubmed.ncbi.nlm.nih.gov/25794922/)).
-**Being able to hold the steering wheel is not the same as understanding the situation well enough to drive.**
-
-I feel that using AI in research has exactly the same structure.
-Even if we decide that "a person checks the final conclusion", how much does that check mean if we have lost sight of the process that led there?
-
-## A clean result alone cannot be checked
-
-What if only the samples that showed a strong correlation had been conveniently chosen? What if the conditions that did not work had quietly dropped out of the report?
-A beautiful final graph and a smooth explanation give you no way to notice that distortion.
-
-Check how the samples were chosen. Change the random seed. Compare with another model.
-That unglamorous checking is the researcher's job, and it is also the soil from which the next new question grows.
-
-That is why I want the process of trial and error, and the steps of checking, kept in a form people can return to and check at any time.
-Each step of processing split into a size you can see through, so you can follow what went in, what was done and what came out.
-The conditions of a step you were curious about changed, and run again by your own hand.
-Connecting AI and researchers in this way is where Tsugumi starts.
-
-## A laboratory notebook, and who decides what is kept
-
-The closest thing I know is the laboratory notebook.
-At the bench you write down what you used, what you did and what came out, as it happens. The notebook is not the clean account written afterwards.
-Computation lost that habit somewhere. Tsugumi is meant to be that notebook for analysis: one you can open at any step, and run again.
-
-A notebook also draws a line, and I think this line matters most.
-
-Some things a machine can say are the same.
-Code and the environment it runs in are fixed by their definition, and are the same wherever and whenever they are built.
-Those the machine may build once, share and reuse without asking anyone.
-
-A run is separate from every other run. It starts from its definition and its inputs, and what it does is the run's own action: its record, its values and the files a person chose to keep.
-What a Card does to anything outside the run — the network, files in a host folder, the screen — is a side effect. A person manages it, the way they manage the instruments on the bench.
-A Card called many times within one run is still inside that run. Running a single Card again from saved inputs is for checking and trying; a result is settled only by running the whole workflow.
-
-Results are different. What a result means, and whether it is worth keeping, is not something a machine can say.
-So Tsugumi keeps the record of what ran, and the inputs of the last run so that you can try again. Beyond that, it keeps only the values and files a person chose to keep.
-It may suggest clearing old runs. It should not decide on its own what to keep, what to reuse in place of a new run, or what to throw away.
-A Card's scratch is not a result. It is the working folder of one call, like the scrap paper beside the notebook, and Tsugumi clears it when the call ends. What the call produced stays in the record: its values, logs and files.
-Data you want shared the way code is shared, you put into a definition yourself, and by doing so you are the one who says it is fixed.
-
-Caching every result and reusing it automatically would be more convenient.
-But a tool that quietly decides which result stands in for which has taken over a judgement that belongs to the researcher.
-Where convenience and that judgement pull apart, Tsugumi chooses the judgement.
+1. **Independent trials.** A trial (a run) is an execution independent of every other. A trial exerts no action on any other trial.
+2. **Where a trial starts.** A trial starts only from its definition and its inputs.
+3. **Invocations.** A trial contains invocations, whose fine-grained causal relations and inputs and outputs can be drawn as a graph. An invocation's inputs are the definition and the inputs and outputs connected to it in the graph. An invocation has actions and side effects.
+   - A pure action closes within the trial.
+   - A side effect is an operation that interacts with the real world: what is taken in from it (the network, host files, the time, …) and what may leave a trace in it (the network, host files, the screen, …). Managing side effects is the user's responsibility. Random numbers are not a side effect: in computer science they are part of the action, since they follow from a seed.
+4. **Reproducibility.**
+   - Reproducibility is whether the same process can be followed and the same action described.
+   - What a definition fixes (code and the environment it runs in) is the same wherever and whenever it is built; it can be built once, shared and reused.
+   - A result is settled only by running the whole trial. Running part of it from saved inputs is for checking and trying.
+   - Because side effects exist, reproducing how they act is the user's responsibility.
+5. **Records.**
+   - Records come after reproducibility: with reproducibility, records are in principle unnecessary.
+   - Keep only what is needed: only what matters to the trial.
+6. **People and AI.** AI is subordinate to people. The principle is that AI implements, or has implemented, what a person instructed, as the person intended. From the side of execution, AI and people must not be distinguished.
+7. This philosophy has no exceptions.
 
 ## The name
 
