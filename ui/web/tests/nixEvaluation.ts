@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
 import { D, R, RequestPayload, RPCClient } from '../src/wire/rpc'
-import { sdkBuild } from '../src/ui/cardSettings'
+import { sdkBuild } from '../src/ui/cardSources'
 
 const file = (path: string, bytes: number[]) => new R.NixOutputFileT(path, bytes)
 const result = new R.EvaluateNixResultT(42n, null, [
