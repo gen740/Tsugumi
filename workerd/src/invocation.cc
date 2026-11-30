@@ -31,7 +31,6 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
-#include "tsugumi/util/system.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/cache_transfer.hh"
 #include "tsugumi/workerd/card_plan.hh"

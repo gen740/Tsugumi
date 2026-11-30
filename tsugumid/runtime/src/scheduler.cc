@@ -26,7 +26,6 @@
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
-#include "tsugumi/util/system.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/log.hh"
 #include "tsugumi/workerd/store.hh"

@@ -17,7 +17,6 @@
 
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
 
 namespace tsugumi::host {
