@@ -52,6 +52,95 @@ TEST(RunHistory, CompactsRepliesWithoutLosingOperationIdentity) {
   });
 }
 
+TEST(RunHistory, InvocationsShareTheirExactWorkerProbeSetAndOmitEmptyWaiting) {
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("tsugumi-probe-sets-" + crypto::uuid4());
+  std::filesystem::create_directory(root);
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() { std::filesystem::remove_all(path); }
+  } cleanup{root};
+  History history(root / "runs.sqlite");
+  history.write_sync([&](sql::Db& db) {
+    RunSummaryData run;
+    run.status.state = RunState::succeeded;
+    for (int i = 1; i <= 2; ++i) {
+      run.status.run_id = std::to_string(i);
+      run.status.ended_at = i;
+      History::insert_run(db, run);
+    }
+    InvocationRecordData record;
+    auto& s = record.summary;
+    s.run_id = "1";
+    s.card = {"work"};
+    s.worker_probes.resize(2);
+    s.worker_probes[0].worker = "local";
+    s.worker_probes[0].score = 2.5;
+    s.worker_probes[1].worker = "remote";
+    s.worker_probes[1].failure = "offline";
+    for (size_t i = 1; i <= 3; ++i) {
+      s.invocation = i;
+      if (i == 3) {
+        s.worker_probes[1].failure = "timed out";
+        s.waiting = {{"input", {{{"parent"}, "output"}}}};
+      }
+      History::put_status(db, s);
+      history.complete_invocation(db, record);
+    }
+    s.card = {"other"};
+    history.complete_invocation(db, record);
+    s.run_id = "2";
+    history.complete_invocation(db, record);
+  });
+  history.read([&](sql::Db& db) {
+    auto count = db.prepare("SELECT COUNT(*) FROM run_probe_sets");
+    ASSERT_TRUE(count.step());
+    EXPECT_EQ(count.u64(0), 4u);
+    auto files = db.prepare(
+        "SELECT COUNT(*) FROM history_files WHERE path LIKE '%.probes.fb'");
+    ASSERT_TRUE(files.step());
+    EXPECT_EQ(files.u64(0), 4u);
+    for (size_t i = 1; i <= 3; ++i) {
+      auto waiting = db.prepare(
+          "SELECT waiting IS NULL FROM invocations "
+          "WHERE run_id='1' AND card='work' AND invocation=?");
+      ASSERT_TRUE(waiting.bind(1, static_cast<int>(i)).step());
+      EXPECT_EQ(waiting.i64(0), i < 3);
+      const auto row = History::invocation(db, "1", {"work"}, i);
+      ASSERT_TRUE(row);
+      const auto& s = row->summary;
+      ASSERT_EQ(s.worker_probes.size(), 2u);
+      EXPECT_EQ(s.worker_probes[0].worker, "local");
+      EXPECT_EQ(s.worker_probes[0].score, 2.5);
+      EXPECT_EQ(s.worker_probes[1].worker, "remote");
+      EXPECT_EQ(s.worker_probes[1].failure, i < 3 ? "offline" : "timed out");
+      if (i < 3) {
+        EXPECT_TRUE(s.waiting.empty());
+      } else {
+        ASSERT_EQ(s.waiting.size(), 1u);
+        EXPECT_EQ(s.waiting.front().port, "input");
+        ASSERT_EQ(s.waiting.front().upstream.size(), 1u);
+        EXPECT_EQ(s.waiting.front().upstream.front().card, CardPath{"parent"});
+      }
+    }
+  });
+  history.write_sync(
+      [](sql::Db& db) {
+        EXPECT_EQ(History::delete_runs(db, 2), std::vector<std::string>{"1"});
+      },
+      History::Sync::reclaim);
+  history.read([](sql::Db& db) {
+    auto sets = db.prepare("SELECT run_id FROM run_probe_sets");
+    ASSERT_TRUE(sets.step());
+    EXPECT_EQ(sets.text(0), "2");
+    EXPECT_FALSE(sets.step());
+    const auto remaining = History::invocation(db, "2", {"other"}, 3);
+    ASSERT_TRUE(remaining);
+    ASSERT_EQ(remaining->summary.worker_probes.size(), 2u);
+    EXPECT_EQ(remaining->summary.worker_probes.back().failure, "timed out");
+  });
+}
+
 TEST(RunHistory, JournalTerminalPagesMatchIndexedOutputInEveryScope) {
   auto db = History::open_live_logs();
   // A redraw in the first storage chunk and a scalar split across chunks.

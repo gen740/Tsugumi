@@ -73,6 +73,35 @@ auto put_diagnostic(sql::Db& db, const std::string& run, std::string_view bytes,
   return path;
 }
 
+auto probe_set_path(const std::string& run, uint64_t id) -> std::string {
+  return "runs/" + run + "/diagnostics/" + std::to_string(id) + ".probes.fb";
+}
+
+auto put_probe_set(sql::Db& db, const InvocationSummaryData& invocation)
+    -> uint64_t {
+  S::WorkerProbeSetT set;
+  for (const auto& probe : invocation.worker_probes)
+    set.results.push_back(
+        std::make_unique<Tsugumi::Data::WorkerProbeResultT>(probe));
+  const auto bytes = flat::encode<S::WorkerProbeSet>(set);
+  const auto hash = crypto::sha256_hex(bytes);
+  const auto card = path_key(invocation.card);
+  auto find = db.prepare(
+      "SELECT id FROM run_probe_sets WHERE run_id=? AND card=? AND hash=?");
+  if (find.bind(1, invocation.run_id).bind(2, card).bind(3, hash).step())
+    return find.u64(0);
+
+  db.prepare("INSERT INTO run_probe_sets(run_id,card,hash) VALUES(?,?,?)")
+      .bind(1, invocation.run_id)
+      .bind(2, card)
+      .bind(3, hash)
+      .run();
+  const auto id = sqlite3_last_insert_rowid(db.get());
+  history_files::create(db, probe_set_path(invocation.run_id, id), bytes,
+                        invocation.run_id);
+  return id;
+}
+
 auto detail_bytes(sql::Db& db, const InvocationSummaryData& s) -> std::string {
   S::InvocationDetailT d;
   for (const auto& st : s.stages) {
@@ -117,10 +146,7 @@ auto detail_bytes(sql::Db& db, const InvocationSummaryData& s) -> std::string {
   if (s.build_push)
     d.build_push = std::make_unique<Tsugumi::Data::BuildPushT>(*s.build_push);
   if (s.cpu_ms) d.cpu_ms = *s.cpu_ms;
-  for (const auto& probe : s.worker_probes)
-    d.worker_probe_files.push_back(put_diagnostic(
-        db, s.run_id, flat::encode<Tsugumi::Data::WorkerProbeResult>(probe),
-        ".probe.fb"));
+  if (!s.worker_probes.empty()) d.worker_probe_set = put_probe_set(db, s);
   for (const auto& artifact : s.artifact_outputs) {
     auto output = std::make_unique<S::InvocationArtifactOutputT>();
     output->artifact_id.assign(artifact.id.begin(), artifact.id.end());
@@ -131,8 +157,10 @@ auto detail_bytes(sql::Db& db, const InvocationSummaryData& s) -> std::string {
   return flat::encode<S::InvocationDetail>(d);
 }
 
+enum class InvocationRead { list, record };
+
 auto detail_into(sql::Db& db, const std::string& bytes,
-                 InvocationSummaryData& s) -> void {
+                 InvocationSummaryData& s, InvocationRead view) -> void {
   const auto decoded = flat::decode<S::InvocationDetail>(bytes);
   if (!decoded) return;
   const auto& d = *decoded;
@@ -158,11 +186,12 @@ auto detail_into(sql::Db& db, const std::string& bytes,
         static_cast<ExecutionActivity>(d.execution_last_activity);
   if (d.cpu_ms) s.cpu_ms = *d.cpu_ms;
   s.worker_probes.clear();
-  for (const auto& path : d.worker_probe_files) {
-    auto probe = flat::decode<Tsugumi::Data::WorkerProbeResult>(
-        history_files::read_registered(db, path));
-    if (!probe) throw sql::Error("broken recorded worker probe");
-    s.worker_probes.push_back(std::move(*probe));
+  if (view == InvocationRead::record && d.worker_probe_set) {
+    auto set = flat::decode<S::WorkerProbeSet>(history_files::read_registered(
+        db, probe_set_path(s.run_id, d.worker_probe_set)));
+    if (!set) throw sql::Error("broken recorded worker probe set");
+    for (auto& probe : set->results)
+      s.worker_probes.push_back(std::move(*probe));
   }
   for (const auto& artifact : d.artifact_outputs) {
     s.artifact_outputs.push_back({ArtifactKey(artifact->artifact_id.begin(),
@@ -323,8 +352,8 @@ auto invocation_rows(sql::Db& db, const std::string& selection,
 }
 
 auto inv_row(sql::Db& db, const sql::Stmt& st, const std::string& run_id,
-             int truncation_col, int cached_col, int detail_col)
-    -> InvocationSummaryData {
+             int truncation_col, int cached_col, int detail_col,
+             InvocationRead view) -> InvocationSummaryData {
   // Columns: card, invocation, state, phase, started_at, ended_at, duration_ms,
   // failure, waiting
   InvocationSummaryData s;
@@ -338,11 +367,11 @@ auto inv_row(sql::Db& db, const sql::Stmt& st, const std::string& run_id,
   s.ended_at = st.opt_i64(5);
   s.duration_ms = st.opt_u64(6);
   s.failure = col_failure(db, st, 7);
-  s.waiting = waiting_from(st.blob(8));
+  if (!st.is_null(8)) s.waiting = waiting_from(st.blob(8));
   if (cached_col >= 0 && !st.is_null(cached_col))
     s.build_cached = st.i64(cached_col) != 0;
   if (detail_col >= 0 && !st.is_null(detail_col))
-    detail_into(db, st.blob(detail_col), s);
+    detail_into(db, st.blob(detail_col), s, view);
   return s;
 }
 
@@ -441,6 +470,9 @@ CREATE TABLE IF NOT EXISTS run_batches(
   run_id TEXT NOT NULL, card TEXT NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
   execution_list INTEGER NOT NULL, complete INTEGER NOT NULL, failed INTEGER NOT NULL, outputs BLOB NOT NULL,
   PRIMARY KEY(run_id, card, activation));
+CREATE TABLE IF NOT EXISTS run_probe_sets(
+  id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, card TEXT NOT NULL, hash TEXT NOT NULL,
+  UNIQUE(run_id, card, hash));
 CREATE TABLE IF NOT EXISTS run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS invocations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
@@ -701,7 +733,10 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
       .bind(7, s.ended_at)
       .bind(8, s.duration_ms);
   bind_failure(db, st, 9, s.run_id, s.failure);
-  st.bind_blob(10, waiting_bytes(s.waiting));
+  if (s.waiting.empty())
+    st.bind_null(10);
+  else
+    st.bind_blob(10, waiting_bytes(s.waiting));
   if (record) {
     st.bind(11, record->record_io)
         .bind_blob(12, sources_bytes(record->input_sources))
@@ -1121,7 +1156,8 @@ std::vector<InvocationSummaryData> History::latest_invocations(
       "ORDER BY card");
   st.bind(1, run_id);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) out.push_back(inv_row(db, st, run_id, 11, 9, 10));
+  while (st.step())
+    out.push_back(inv_row(db, st, run_id, 11, 9, 10, InvocationRead::list));
   return out;
 }
 
@@ -1185,7 +1221,8 @@ std::vector<InvocationSummaryData> History::invocations(
       "ORDER BY invocation");
   st.bind(1, run_id).bind(2, path_key(card)).bind(3, after).bind(4, limit);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) out.push_back(inv_row(db, st, run_id, 11, 9, 10));
+  while (st.step())
+    out.push_back(inv_row(db, st, run_id, 11, 9, 10, InvocationRead::list));
   return out;
 }
 
@@ -1201,7 +1238,7 @@ std::optional<InvocationRecordData> History::invocation(
   st.bind(1, run_id).bind(2, path_key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
   InvocationRecordData r;
-  r.summary = inv_row(db, st, run_id, 13, 11, 12);
+  r.summary = inv_row(db, st, run_id, 13, 11, 12, InvocationRead::record);
   r.record_io = st.i64(9) != 0;
   r.input_sources = sources_from(st.blob(10));
   return r;
@@ -1219,7 +1256,7 @@ std::optional<InvocationSummaryData> History::status(sql::Db& db,
       "WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io IS NULL");
   st.bind(1, run_id).bind(2, path_key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
-  return inv_row(db, st, run_id, 11, 9, 10);
+  return inv_row(db, st, run_id, 11, 9, 10, InvocationRead::record);
 }
 
 std::optional<uint64_t> History::latest_invocation(sql::Db& db,
@@ -2017,8 +2054,8 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
   // be needed by them.
   for (const auto* table :
        {"history_files", "runs", "run_cards", "run_batches", "run_commits",
-        "invocations", "ivalues", "log_frames", "log_tails", "log_ends",
-        "log_truncations", "artifacts", "run_definition_paths",
+        "run_probe_sets", "invocations", "ivalues", "log_frames", "log_tails",
+        "log_ends", "log_truncations", "artifacts", "run_definition_paths",
         "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");

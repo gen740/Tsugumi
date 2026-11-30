@@ -17,7 +17,10 @@ owning run and deletion category and the last committed file size. Below
 Cards, `values/<card path>/@<invocation>/{in,out}/<port>.fb` holds recorded
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics and worker measurements
-live under `diagnostics/`. Last saved inputs have independent generations
+live under `diagnostics/`. Invocations of the same Card in one run reference
+the same probe set when every worker measurement matches, including its output
+and failure. Changed results get a new set. An invocation with no waiting
+inputs stores SQL NULL. Last saved inputs have independent generations
 under `last-inputs/`, with reflection schemas under `schemas/`. Large
 operation replies live under `receipts/` until their normal replay expiry.
 
