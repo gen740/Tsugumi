@@ -293,6 +293,12 @@ struct Environments::Impl {
       entry.capability_file.reset();
     }
   }
+  static auto ClearFailure(State& state) -> void {
+    state.log.clear();
+    state.startup_error.reset();
+    state.slot_holders.clear();
+    state.failure_code = H::EnvironmentFailureCode::None;
+  }
   auto ClearEndpoint(Entry& entry) -> void {
     entry.state.endpoint.clear();
     entry.state.token.clear();
@@ -445,6 +451,11 @@ struct Environments::Impl {
     entry.folders = folders;
     entry.state.folders = folders;
   }
+  // A guest reads the folders the project asks for from its running core.
+  auto RefreshRequirements(Entry& entry) -> void {
+    if (options.process->Guest())
+      entry.requirements = options.process->Requirements(entry.state);
+  }
   auto WriteBindings(const Entry& entry,
                      const Tsugumi::State::HostPathBindingsT& bindings)
       -> void {
@@ -566,8 +577,7 @@ struct Environments::Impl {
     CheckDeath(entry);
     if (ReadReady(entry)) {
       const auto previous = CurrentMounts(entry);
-      if (options.process->Guest())
-        entry.requirements = options.process->Requirements(entry.state);
+      RefreshRequirements(entry);
       const auto next = Plan(entry);
       // The guest keeps the folders of its start: replacing the shares of a
       // running project leaves it with files it can no longer reach, so a
@@ -597,10 +607,7 @@ struct Environments::Impl {
     options.process->GuardStart(entry.state.key);
     entry.state.phase = H::EnvironmentPhase::Starting;
     entry.state.message = "Starting tsugumid";
-    entry.state.log.clear();
-    entry.state.startup_error.reset();
-    entry.state.slot_holders.clear();
-    entry.state.failure_code = H::EnvironmentFailureCode::None;
+    ClearFailure(entry.state);
     Notify(entry);
     Stage(entry, "starting tsugumid");
     try {
@@ -684,7 +691,7 @@ struct Environments::Impl {
               if (CheckDeath(entry)) return ready = true;
               if (!ReadReady(entry, moved_state)) return false;
               if (options.process->Guest()) {
-                entry.requirements = options.process->Requirements(entry.state);
+                RefreshRequirements(entry);
                 const auto accepted = Plan(entry);
                 if (launch.mounts != accepted.mounts ||
                     launch.host_path_bindings != accepted.host_path_bindings)
@@ -814,10 +821,7 @@ struct Environments::Impl {
     ClearEndpoint(entry);
     entry.state.phase = H::EnvironmentPhase::Stopped;
     entry.state.message.clear();
-    entry.state.log.clear();
-    entry.state.startup_error.reset();
-    entry.state.slot_holders.clear();
-    entry.state.failure_code = H::EnvironmentFailureCode::None;
+    ClearFailure(entry.state);
     Notify(entry);
   }
 };
@@ -1037,8 +1041,7 @@ auto Environments::Attach(
   if (!entry->pid) impl_->ReadReady(*entry);
   const auto original = entry->folders;
   const bool was_ready = entry->state.phase == H::EnvironmentPhase::Ready;
-  if (was_ready && impl_->options.process->Guest())
-    entry->requirements = impl_->options.process->Requirements(entry->state);
+  if (was_ready) impl_->RefreshRequirements(*entry);
   const auto previous_mounts = impl_->CurrentMounts(*entry);
   auto folders = original;
   for (const auto& folder : selected)
@@ -1152,10 +1155,8 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
     case H::EnvironmentAction::RemoveFolders: {
       impl_->PrepareControl(*entry);
       const auto previous = impl_->CurrentMounts(*entry);
-      if (impl_->options.process->Guest() &&
-          entry->state.phase == H::EnvironmentPhase::Ready)
-        entry->requirements =
-            impl_->options.process->Requirements(entry->state);
+      if (entry->state.phase == H::EnvironmentPhase::Ready)
+        impl_->RefreshRequirements(*entry);
       auto folders = entry->folders;
       for (const auto& folder : request.folders) {
         const auto found = std::find(folders.begin(), folders.end(), folder);
@@ -1181,9 +1182,7 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
       if (!impl_->CheckDeath(*entry)) {
         if (!entry->pid) {
           if (impl_->ReadReady(*entry)) {
-            if (impl_->options.process->Guest())
-              entry->requirements =
-                  impl_->options.process->Requirements(entry->state);
+            impl_->RefreshRequirements(*entry);
             impl_->Authorize(*entry);
             impl_->Notify(*entry);
           } else if (entry->state.phase == H::EnvironmentPhase::Stopped) {
