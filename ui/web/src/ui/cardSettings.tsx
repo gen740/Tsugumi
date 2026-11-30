@@ -76,6 +76,21 @@ export class CardEditorModel extends Observable {
   }
 
   /** The Card's definition folder name (its id). */
+  get limitWorkers() {
+    const def = this.definition
+    const folders = arr(get(def, 'grants', 'hostPaths')) ?? []
+    const gui = bool(get(def, 'grants', 'gui'))
+    const filesystem = bool(get(def, 'sandbox', 'filesystem'))
+    return this.session.executionServices.filter(worker => {
+      if (!worker.available || !worker.resourceLimits) return false
+      const native = s(worker.nativeSystem)
+      if (!worker.systems.map(s).includes(this.systems.includes(native) ? native : this.systems[0])) return false
+      if (gui && !worker.sandbox?.gui || folders.length && !(filesystem && worker.sandbox?.hostPaths)) return false
+      return worker.kind === R.ExecutionServiceKind.local ||
+        (filesystem && bool(get(def, 'sandbox', 'pid')) && !bool(get(def, 'reuseWorker')))
+    })
+  }
+
   get definitionId(): string | undefined {
     return path(this.cardKey).pop()
   }
@@ -398,6 +413,11 @@ export class CardEditorModel extends Observable {
       : executable && (!systems.length || new Set(systems).size !== systems.length ||
         systems.some(system => !CARD_SYSTEMS.includes(system))) ? L('対応システムを重複なしで 1 つ以上選択してください。')
       : invalidNumber ? L('設定の数値を有効な範囲で入力してください。')
+      : executable && !jeq(limits, get(this.baseDefinition, 'sandbox', 'limits')) &&
+        (cpu > 0 || BigInt(numText(get(limits, 'memoryMiB'))!) > 0n) &&
+        !this.limitWorkers.some(w => Math.ceil(cpu * 1000) <= w.cpuCapacityMillis &&
+          (BigInt(numText(get(limits, 'memoryMiB'))!) << 20n) <= w.memoryCapacityBytes)
+        ? L('この CPU とメモリの上限を適用できるワーカーがありません。')
       : undefined
     if (error) {
       this.message = error
@@ -662,16 +682,19 @@ function GeneralCategory({ model }: { model: CardEditorModel }) {
     next.set(key, value)
     model.setSetting('sandbox', next)
   }
-  const resource = (name: string, label: string) => (
-    <Row label={label} help={L('0 = 上限なし')}>
-      <TextField name={name} value={numText(get(limits, name)) ?? str(get(limits, name)) ?? ''} style={{ width: 140 }}
-        onChange={(value) => {
-          const next = isObj(limits) ? clone(limits) as JObj : obj()
-          next.set(name, cardNumber(value, name === 'cpu'))
-          setSandbox('limits', next)
-        }} />
-    </Row>
-  )
+  const limitWorkers = model.limitWorkers
+  const cpu = Number(numText(get(limits, 'cpu')) ?? 0)
+  const memory = Number(numText(get(limits, 'memoryMiB')) ?? 0)
+  const resource = (name: string, label: string, maximum: number) => {
+    const current = get(limits, name)
+    if (maximum === 0 && Number(numText(current)) === 0) return null
+    return <ResourceLimitField name={name} label={label} current={current} maximum={maximum}
+      onChange={value => {
+        const next = isObj(limits) ? clone(limits) as JObj : obj()
+        next.set(name, value)
+        setSandbox('limits', next)
+      }} />
+  }
   return (
     <Form>
       <Section>
@@ -729,8 +752,10 @@ function GeneralCategory({ model }: { model: CardEditorModel }) {
               help={L('オン: 読み込んだ worker を次の呼び出しや次の実行でも使い、状態（static 変数など）を残します。オフ: 呼び出しごとに新しい worker です。')}>
               <Toggle checked={bool(get(def, 'reuseWorker'))!} onChange={value => model.setSetting('reuseWorker', value)} />
             </Row>
-            {resource('cpu', L('CPU 上限（コア）'))}
-            {resource('memoryMiB', L('メモリ上限（MiB）'))}
+            {resource('cpu', L('CPU 使用量の強制上限（コア）'), Math.min(256, Math.max(0,
+              ...limitWorkers.filter(w => Number(w.memoryCapacityBytes) >= memory * 2 ** 20).map(w => w.cpuCapacityMillis / 1000))))}
+            {resource('memoryMiB', L('メモリ使用量の強制上限（GiB）'), Math.min(1024, Math.max(0,
+              ...limitWorkers.filter(w => w.cpuCapacityMillis >= Math.ceil(cpu * 1000)).map(w => Number(w.memoryCapacityBytes >> 20n) / 1024))))}
             <Row label={L('ファイルアクセスを制限')}>
               <Toggle checked={bool(get(sandbox, 'filesystem'))!}
                 onChange={value => value ? setSandbox('filesystem', true) : setConfirmSandboxOff(true)} />
@@ -782,6 +807,25 @@ function GeneralCategory({ model }: { model: CardEditorModel }) {
       )}
     </Form>
   )
+}
+
+function ResourceLimitField({ name, label, current, maximum, onChange }: {
+  name: string; label: string; current: J | undefined; maximum: number; onChange: (value: J) => void
+}) {
+  const [editing, setEditing] = useState<string>()
+  const memory = name === 'memoryMiB'
+  const stored = numText(current)
+  const display = stored === undefined ? str(current) ?? '' : memory ? String(Number(stored) / 1024) : stored
+  return <Row label={label}>
+    <TextField name={name} value={editing ?? display} style={{ width: 140 }}
+      onCommit={() => setEditing(undefined)} onChange={text => {
+        setEditing(text)
+        const value = cardNumber(text, true)
+        const mib = Number(numText(value)) * 1024
+        onChange(memory ? Number.isSafeInteger(mib) ? num(mib) : text : value)
+      }} />
+    <span className="caption secondary">{L('最大 {0}（0 = 上限なし）', String(maximum))}</span>
+  </Row>
 }
 
 function cardNumber(value: string, fractional = false): J {

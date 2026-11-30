@@ -68,7 +68,9 @@ struct ExecutionServicesSettings: View {
             }
             LabeledContent("CPU アーキテクチャ", value: caps.systems.joined(separator: ", "))
             LabeledContent("隔離方式", value: String(localized: "PID 名前空間"))
-            LabeledContent("CPU とメモリの上限", value: caps.resourceLimits ? String(localized: "対応") : String(localized: "非対応"))
+            LabeledContent("CPU 容量（コア）", value: (Double(caps.cpuCapacityMillis) / 1000).formatted())
+            LabeledContent("メモリ容量（GiB）", value: (Double(caps.memoryCapacityBytes) / 1073741824).formatted())
+            LabeledContent("使用量の強制上限", value: caps.resourceLimits ? String(localized: "対応") : String(localized: "非対応"))
             LabeledContent("最大同時ジョブ数", value: String(caps.maxConcurrentJobs))
             LabeledContent("ワーカー契約", value: String(caps.workerContract))
             LabeledContent("リビジョン") {

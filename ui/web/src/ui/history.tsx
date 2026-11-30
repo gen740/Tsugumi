@@ -270,8 +270,8 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
                   {interruptedRun && (
                     <Row><span className="caption secondary">{L('Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。')}</span></Row>
                   )}
-                  {summary.executionResources?.cpuMillis != null && <Value label={L('CPU 上限（ミリコア）')} value={String(summary.executionResources.cpuMillis)} />}
-                  {summary.executionResources?.memoryBytes != null && <Value label={L('メモリ上限（バイト）')} value={String(summary.executionResources.memoryBytes)} />}
+                  {summary.executionResources?.cpuMillis != null && <Value label={L('CPU 使用量の強制上限（コア）')} value={summary.executionResources.cpuMillis ? String(summary.executionResources.cpuMillis / 1000) : L('制限なし')} />}
+                  {summary.executionResources?.memoryBytes != null && <Value label={L('メモリ使用量の強制上限（GiB）')} value={summary.executionResources.memoryBytes ? String(Number(summary.executionResources.memoryBytes) / 2 ** 30) : L('制限なし')} />}
                   {/* A Card built for another system (its `system` setting): what ran it. */}
                   {summary.emulator && <Value label={L('エミュレーター')} value={s(summary.emulator)} />}
                   {summary.secrets.length > 0 && <Value label={L('渡したシークレット')} value={summary.secrets.map((n) => s(n)).join(', ')} />}

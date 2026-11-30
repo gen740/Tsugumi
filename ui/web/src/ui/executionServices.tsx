@@ -120,7 +120,9 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
           value={fingerprint(s(caps.dashboardCertificateSha256))} />}
         <Value label={L('CPU アーキテクチャ')} value={caps.systems.join(', ')} />
         <Value label={L('隔離方式')} value={L('PID 名前空間')} />
-        <Value label={L('CPU とメモリの上限')} value={caps.resourceLimits ? L('対応') : L('非対応')} />
+        <Value label={L('CPU 容量（コア）')} value={String(caps.cpuCapacityMillis / 1000)} />
+        <Value label={L('メモリ容量（GiB）')} value={(Number(caps.memoryCapacityBytes) / 2 ** 30).toLocaleString()} />
+        <Value label={L('使用量の強制上限')} value={caps.resourceLimits ? L('対応') : L('非対応')} />
         <Value label={L('最大同時ジョブ数')} value={String(caps.maxConcurrentJobs)} />
         <Value label={L('ワーカー契約')} value={String(caps.workerContract)} />
         <Value label={L('リビジョン')} value={s(caps.revision) || L('不明')} />

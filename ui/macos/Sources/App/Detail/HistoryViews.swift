@@ -290,8 +290,8 @@ struct CardExecutionView: View {
               .font(.caption).foregroundStyle(.secondary)
           }
         }
-        if let cpu = s.executionResources?.cpuMillis { LabeledContent("CPU 上限（ミリコア）", value: String(cpu)) }
-        if let memory = s.executionResources?.memoryBytes { LabeledContent("メモリ上限（バイト）", value: String(memory)) }
+        if let cpu = s.executionResources?.cpuMillis { LabeledContent("CPU 使用量の強制上限（コア）", value: cpu == 0 ? String(localized: "制限なし") : (Double(cpu) / 1000).formatted()) }
+        if let memory = s.executionResources?.memoryBytes { LabeledContent("メモリ使用量の強制上限（GiB）", value: memory == 0 ? String(localized: "制限なし") : (Double(memory) / 1073741824).formatted(.number.precision(.fractionLength(0...10)))) }
         // A Card built for another system (its `system` setting): what ran it.
         if let e = s.emulator, !e.isEmpty { LabeledContent("エミュレーター", value: e).textSelection(.enabled) }
         // Card secret names handed to the process; their values are never recorded.

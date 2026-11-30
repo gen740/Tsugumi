@@ -82,6 +82,19 @@ final class CardEditorModel {
     return ends
   }
 
+  var limitWorkers: [Tsugumi_RPC_ExecutionServiceT] {
+    let folders = definition?["grants"]?["hostPaths"]?.array ?? []
+    let gui = definition?["grants"]?["gui"]?.bool == true
+    let filesystem = definition?["sandbox"]?["filesystem"]?.bool == true
+    return session.executionServices.filter { worker in
+      guard worker.available, worker.resourceLimits,
+            let system = systems.contains(worker.nativeSystem) ? worker.nativeSystem : systems.first,
+            worker.systems.contains(system) else { return false }
+      if gui && worker.sandbox?.gui != true || !folders.isEmpty && !(filesystem && worker.sandbox?.hostPaths == true) { return false }
+      return worker.kind == .local || (filesystem && definition?["sandbox"]?["pid"]?.bool == true && definition?["reuseWorker"]?.bool != true)
+    }
+  }
+
   var implementation: String { definitionKind(definition).rawValue }
 
   func implementAs(_ value: String) {
@@ -334,6 +347,13 @@ final class CardEditorModel {
       || executable && (!uint(definition?["timeoutSeconds"]) || !uint(definition?["buildTimeoutSeconds"])
         || !(0...256).contains(limits?["cpu"]?.double ?? .nan) || !uint(limits?["memoryMiB"], max: 1048576)) {
       message = String(localized: "設定の数値を有効な範囲で入力してください。")
+      return false
+    }
+    if executable, limits != baseDefinition?["sandbox"]?["limits"],
+       let cpu = limits?["cpu"]?.double, let mib = limits?["memoryMiB"]?.uint64,
+       cpu > 0 || mib > 0,
+       !limitWorkers.contains(where: { ceil(cpu * 1000) <= Double($0.cpuCapacityMillis) && mib << 20 <= $0.memoryCapacityBytes }) {
+      message = String(localized: "この CPU とメモリの上限を適用できるワーカーがありません。")
       return false
     }
     let def = definition, m = meta, k = cardKey
@@ -736,8 +756,16 @@ private struct GeneralCategory: View {
       Label("このプロジェクトのフォルダで作成時刻を取得できないため、外部の実行サービスを使用できません。", systemImage: "exclamationmark.triangle")
         .font(.caption)
     }
-    executionResource("cpu", label: "CPU 上限（コア）").help("0 = 上限なし")
-    executionResource("memoryMiB", label: "メモリ上限（MiB）").help("0 = 上限なし")
+    let limits = model.definition?["sandbox"]?["limits"]
+    let cpu = limits?["cpu"]?.double ?? 0
+    let memory = limits?["memoryMiB"]?.double ?? 0
+    let workers = model.limitWorkers
+    let maxCPU = workers.filter { Double($0.memoryCapacityBytes) >= memory * 1048576 }
+      .map { Double($0.cpuCapacityMillis) / 1000 }.max() ?? 0
+    let maxMemory = workers.filter { Double($0.cpuCapacityMillis) >= ceil(cpu * 1000) }
+      .map { Double($0.memoryCapacityBytes >> 20) / 1024 }.max() ?? 0
+    executionResource("cpu", label: "CPU 使用量の強制上限（コア）", maximum: min(256, maxCPU))
+    executionResource("memoryMiB", label: "メモリ使用量の強制上限（GiB）", maximum: min(1024, maxMemory))
   }
 
   private func setNested(_ group: String, _ key: String, _ value: JSONValue) {
@@ -752,14 +780,29 @@ private struct GeneralCategory: View {
       set: { setNested(group, key, .bool($0)) }))
   }
 
-  private func executionResource(_ name: String, label: LocalizedStringKey) -> some View {
-    CardLimitField(label: label, text: Binding(
-      get: { numberText(model.definition?["sandbox"]?["limits"]?[name]) },
-      set: { value in
-        var limits = JSONValue.object(model.definition?["sandbox"]?["limits"]?.object ?? [])
-        limits[name] = cardNumber(value, fractional: name == "cpu")
-        setNested("sandbox", "limits", limits)
-      }))
+  @ViewBuilder
+  private func executionResource(_ name: String, label: LocalizedStringKey, maximum: Double) -> some View {
+    let current = model.definition?["sandbox"]?["limits"]?[name]
+    if maximum > 0 || current?.double != 0 {
+      let memory = name == "memoryMiB"
+      CardLimitField(label: label, text: Binding(
+        get: {
+          if memory, let mib = current?.double { return String(mib / 1024) }
+          return numberText(current)
+        },
+        set: { text in
+          let value = cardNumber(text, fractional: true)
+          var limits = JSONValue.object(model.definition?["sandbox"]?["limits"]?.object ?? [])
+          if memory {
+            limits[name] = (value.double.flatMap { UInt64(exactly: $0 * 1024) }).map { .number(String($0)) } ?? .string(text)
+          } else {
+            limits[name] = value
+          }
+          setNested("sandbox", "limits", limits)
+        }))
+      Text("最大 \(maximum.formatted(.number.precision(.fractionLength(0...10))))（0 = 上限なし）")
+        .font(.caption).foregroundStyle(.secondary)
+    }
   }
 
   private func limitField(_ name: String, label: LocalizedStringKey) -> some View {

@@ -457,6 +457,7 @@ enum ServiceWire {
     case let v as Tsugumi_Host_ExecutionCapabilitiesT:
       return ["serverId": v.serverId, "nativeSystem": v.nativeSystem, "systems": v.systems.compactMap { $0 },
               "isolation": v.isolation ?? "pid_namespace", "resourceLimits": v.resourceLimits,
+              "cpuCapacityMillis": v.cpuCapacityMillis, "memoryCapacityBytes": v.memoryCapacityBytes,
               "maxConcurrentJobs": v.maxConcurrentJobs, "workerContract": v.workerContract,
               "workerLabel": v.workerLabel ?? "", "dashboardUrl": v.dashboardUrl ?? "",
               "dashboardCertificateSha256": v.dashboardCertificateSha256 ?? "",

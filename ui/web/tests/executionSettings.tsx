@@ -41,12 +41,30 @@ assert.deepEqual(get(def, 'systems'), ['x86_64-linux', 'aarch64-linux'])
 for (const field of ['timeoutSeconds', 'buildTimeoutSeconds']) assert.equal(numText(get(def, field)), '0')
 assert.equal(Number(numText(get(def, 'sandbox', 'limits', 'cpu'))), 0)
 assert.equal(numText(get(def, 'sandbox', 'limits', 'memoryMiB')), '0')
-const markup = renderToStaticMarkup(<CardSettingsEditor session={session} card={card} onClose={() => {}} />)
+const render = () => renderToStaticMarkup(<CardSettingsEditor session={session} card={card} onClose={() => {}} />)
+assert.doesNotMatch(render(), /name="(?:cpu|memoryMiB)"/)
+session.executionServices = [Object.assign(new R.ExecutionServiceT(), {
+  id: 'remote', kind: R.ExecutionServiceKind.remote_daemon, available: true, resourceLimits: true,
+  nativeSystem: 'x86_64-linux', systems: ['x86_64-linux'], cpuCapacityMillis: 500, memoryCapacityBytes: 256n << 20n,
+})]
+const markup = render()
 assert.match(markup, /<option value="x86_64-linux" selected="">/)
 assert.match(markup, /0 = 上限なし|0 = no limit/i)
 assert.doesNotMatch(markup, /<option value="">この実行環境の既定/)
 assert.match(markup, /<input(?=[^>]*name="cpu")(?=[^>]*value="0(?:\.0)?")[^>]*>/)
 assert.match(markup, /<input(?=[^>]*name="memoryMiB")(?=[^>]*value="0")[^>]*>/)
+
+assert.match(markup, /0\.25/)
+assert.match(markup, /0\.5/)
+session.executionServices.push(Object.assign(new R.ExecutionServiceT(), {
+  id: 'second', kind: R.ExecutionServiceKind.remote_daemon, available: true, resourceLimits: true,
+  nativeSystem: 'x86_64-linux', systems: ['x86_64-linux'], cpuCapacityMillis: 1000, memoryCapacityBytes: 128n << 20n,
+}))
+editor.setSetting('sandbox', parse('{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":1,"memoryMiB":256}}'))
+assert.equal(await editor.apply(), false)
+editor.setSetting('sandbox', parse('{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0.5,"memoryMiB":256}}'))
+assert.ok(await editor.apply())
+assert.match(render(), /name="memoryMiB"[^>]*value="0\.25"/)
 
 const runEvents = session as unknown as { applyRunEvent(event: R.RunEventT): void }
 session.runStatus = Object.assign(new R.RunStatusT(), { runId: 'current', state: D.RunState.running })

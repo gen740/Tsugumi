@@ -81,6 +81,8 @@ Tsugumi chooses among the local environment and authorized external workers. A C
 
 In **Settings → Execution service**, use **Measure again** beside a worker or **Measure all again** to invalidate and rerun its known probes immediately. Settings show scores and failures when the measurements finish. A probe runs through the project that supplied its cached measurement. If the project is unavailable or the Card's probe or permissions have changed, settings report the failure. The invocation's history shows the scores and bounded probe output used in its selection even with log and value recording turned off.
 
+A verified worker shows its CPU capacity in cores, memory in GiB and whether it can enforce Card limits. In Card settings, each maximum accounts for the other limit: the same eligible worker must support both. Zero leaves the resource unlimited. A limit caps the Card and its children without reserving capacity for them. Memory is stored in whole MiB (1/1024 GiB).
+
 The invocation's **Run History → Info** shows its service, job ID, architecture, limits and last confirmed state. **Disconnected** means the outcome is unconfirmed.
 
 ## The worker's dashboard

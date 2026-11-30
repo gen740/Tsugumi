@@ -7,6 +7,8 @@ public struct ExecutionServiceCapabilities: Codable, Equatable, Sendable {
   public let systems: [String]
   public let isolation: String
   public let resourceLimits: Bool
+  public var cpuCapacityMillis: UInt32 = 0
+  public var memoryCapacityBytes: UInt64 = 0
   public let maxConcurrentJobs: Int
   public let workerContract: Int
   /// The display name from the worker's own settings; empty when unset.
@@ -95,6 +97,7 @@ public enum ExecutionServices {
         },
         capabilities: ExecutionServiceCapabilities(serverId: c.serverId, nativeSystem: c.nativeSystem,
           systems: c.systems.compactMap { $0 }, isolation: c.isolation ?? "", resourceLimits: c.resourceLimits,
+          cpuCapacityMillis: c.cpuCapacityMillis, memoryCapacityBytes: c.memoryCapacityBytes,
           maxConcurrentJobs: Int(c.maxConcurrentJobs), workerContract: Int(c.workerContract),
           workerLabel: c.workerLabel ?? "", dashboardURL: c.dashboardUrl ?? "",
           dashboardCertificateSHA256: c.dashboardCertificateSha256 ?? "",
