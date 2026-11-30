@@ -25,6 +25,16 @@ table SkillFolders {
 }
 
 // Records in host.sqlite. Provider keys are held separately by SecretStore.
+table CatalogModel {
+  id:string (required);
+  name:string (required);
+  context_window_tokens:uint;
+}
+
+table ModelCatalog {
+  models:[CatalogModel] (required);
+}
+
 table ProviderConnection {
   endpoint:string;
   model:string;

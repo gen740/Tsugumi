@@ -1,4 +1,7 @@
 #include "fixture.hh"
+#include "tsugumi/protocol/host_state_generated.h"
+#include "tsugumi/util/flat_file.hh"
+#include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::test {
 namespace {
@@ -39,11 +42,27 @@ TEST_F(ModelsFixture,
   EXPECT_EQ(before.View(), "[]");
   ModelServer provider;
   provider.QueueHTTP(
-      R"({"data":[{"id":"model-a","display_name":"Model A","max_input_tokens":1000000},{"id":"model-b","max_input_tokens":null}]})");
+      R"({"data":[{"id":"model-a","display_name":"Model A","max_input_tokens":1000000},{"id":"model-b","max_input_tokens":null},{"id":"model-MODEL_KEY_SENTINEL","display_name":"{\"type\":\"MODEL_KEY_SENTINEL\"}"}]})");
   const auto fresh = Models("anthropic", &provider);
   ASSERT_TRUE(fresh.Code().empty());
   EXPECT_EQ(JsonString(fresh.View(), "/0/name"), "Model A");
   EXPECT_EQ(JsonString(fresh.View(), "/1/name"), "model-b");
+  {
+    namespace HS = Tsugumi::HostState;
+    sql::Db db((directory.path / "state/host.sqlite").string(), true);
+    auto row = db.prepare("SELECT typeof(models),models FROM model_lists");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.text(0), "blob");
+    const auto bytes = row.blob(1);
+    EXPECT_FALSE(bytes.contains("MODEL_KEY_SENTINEL"));
+    const auto catalog = flat::decode<HS::ModelCatalog>(bytes);
+    ASSERT_TRUE(catalog);
+    ASSERT_EQ(catalog->models.size(), 3u);
+    EXPECT_EQ(catalog->models[0]->context_window_tokens, 1000000u);
+    EXPECT_EQ(catalog->models[1]->context_window_tokens, 0u);
+    EXPECT_EQ(catalog->models[2]->id, "model-[redacted]");
+    EXPECT_EQ(catalog->models[2]->name, R"({"type":"[redacted]"})");
+  }
   const auto saved = fresh.View();
   EXPECT_EQ(Models("anthropic").View(), saved);
   EXPECT_EQ(provider.Requests().size(), 1u);

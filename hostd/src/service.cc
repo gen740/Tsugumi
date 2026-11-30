@@ -202,7 +202,7 @@ struct Service::State {
     skills_service = std::make_unique<host::SkillsService>(db);
     models = std::make_unique<host::Models>(
         db, *host_settings, shutdown.get_token(),
-        [this](std::string raw) { return Scrub(std::move(raw)); });
+        [this] { return RedactionStrings(); });
     versions = std::make_unique<host::Versions>(*tools);
     events = std::make_unique<host::HostEvents>(
         state_gate, terminal_closes, [this](uint64_t session) {

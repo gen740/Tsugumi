@@ -16,6 +16,7 @@
 #include "host/store.hh"
 #include "oauth_provider.hh"
 #include "settings_values.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::test {
@@ -1063,17 +1064,30 @@ TEST_F(ContextBudget, OversizedToolExchangeFailsAfterCappingWithoutRetrying) {
   EXPECT_EQ(agent::SerializeMessages(messages), original);
 }
 
+auto StoreModelWindow(sql::Db& db, std::string_view provider,
+                      std::string_view profile, std::string_view account,
+                      std::string id, uint32_t tokens) -> void {
+  namespace HS = Tsugumi::HostState;
+  HS::ModelCatalogT catalog;
+  auto& model =
+      catalog.models.emplace_back(std::make_unique<HS::CatalogModelT>());
+  model->id = std::move(id);
+  model->context_window_tokens = tokens;
+  db.prepare("INSERT OR REPLACE INTO model_lists VALUES(?,?,?,?)")
+      .bind(1, provider)
+      .bind(2, profile)
+      .bind(3, account)
+      .bind_blob(4, flat::encode<HS::ModelCatalog>(catalog))
+      .run();
+}
+
 TEST(HostContextWindow, CatalogOverridesTheFallbackBudget) {
   TemporaryDirectory directory;
   host::HostStore home(directory.path);
   host::StateGate settings_gate;
   host::Credentials credentials{settings_gate, home.db, {}};
   auto& db = home.db;
-  auto insert = db.prepare("INSERT INTO model_lists VALUES(?,?,?)");
-  insert.bind(1, "fixture")
-      .bind(2, host::Models::CatalogConnection("fixture", "desktop"))
-      .bind(3, R"([{"id":"fixture-model","contextWindowTokens":100000}])")
-      .run();
+  StoreModelWindow(db, "fixture", "desktop", "desktop", "fixture-model", 100000);
   auto secrets = std::make_unique<MemorySecrets>();
   secrets->values["desktop:anthropic"] = "TEST_KEY";
   secrets->values["desktop:openai"] = "TEST_KEY";
@@ -1081,11 +1095,7 @@ TEST(HostContextWindow, CatalogOverridesTheFallbackBudget) {
       directory.path, credentials,
       std::move(secrets));
   const auto fallback = settings.Resolve({}).context_limit_tokens;
-  auto catalog = db.prepare("INSERT INTO model_lists VALUES(?,?,?)");
-  catalog.bind(1, "anthropic")
-      .bind(2, host::Models::CatalogConnection("anthropic", "desktop"))
-      .bind(3, R"([{"id":"claude-sonnet-5-5","contextWindowTokens":100000}])")
-      .run();
+  StoreModelWindow(db, "anthropic", "desktop", "desktop", "claude-sonnet-5-5", 100000);
   const auto override_budget = settings.Resolve({}).context_limit_tokens;
   EXPECT_LT(override_budget, fallback);
   const auto config = settings.Resolve({.provider_id = "fixture", .model = "fixture-model"});
@@ -1113,14 +1123,10 @@ TEST(HostContextWindow, ReportedWindowsBelongToTheSelectedConnection) {
   for (const auto* provider : {"anthropic", "chatgpt"})
     for (const auto* profile : {"desktop", "web"})
       for (const auto* account : {"first", "second"}) {
-        auto insert = home.db.prepare(
-            "INSERT OR REPLACE INTO model_lists VALUES(?,?,?)");
-        insert.bind(1, provider)
-            .bind(2, host::Models::CatalogConnection(provider, profile, account))
-            .bind(3, "[{\"id\":\"shared-model\",\"contextWindowTokens\":" +
-                         std::to_string(window(provider, profile, account)) +
-                         "}]")
-            .run();
+        StoreModelWindow(
+            home.db, provider, profile,
+            std::string_view(provider) == "chatgpt" ? account : profile,
+            "shared-model", window(provider, profile, account));
         EXPECT_EQ(host::Models::ContextWindowTokens(
                       home.db, provider, "shared-model", profile, account),
                   window(provider, profile, account));
@@ -1135,10 +1141,11 @@ TEST(HostContextWindow, ReportedWindowsBelongToTheSelectedConnection) {
   EXPECT_EQ(host::Models::ContextWindowTokens(home.db, "anthropic",
                                               "shared-model", "other", "first"),
             128000u);
-  EXPECT_EQ(host::Models::CatalogConnection("chatgpt", "desktop"),
-            host::Models::CatalogConnection("chatgpt", "desktop", "desktop"));
   EXPECT_EQ(host::Models::StoredChatGPTModels(home.db),
             std::vector<std::string>{"shared-model"});
+  StoreModelWindow(home.db, "chatgpt", "desktop", "desktop", "default", 654321);
+  EXPECT_EQ(host::Models::ContextWindowTokens(home.db, "chatgpt", "default", ""),
+            654321u);
 }
 
 }  // namespace

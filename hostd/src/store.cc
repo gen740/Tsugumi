@@ -65,8 +65,9 @@ HostStore::HostStore(const std::filesystem::path& directory)
         "TEXT NOT NULL);"
         "CREATE TABLE IF NOT EXISTS skill_catalogs(conversation TEXT PRIMARY "
         "KEY, path TEXT NOT NULL, folders BLOB NOT NULL);"
-        "CREATE TABLE IF NOT EXISTS model_lists(id TEXT NOT NULL, connection "
-        "TEXT NOT NULL, models TEXT NOT NULL, PRIMARY KEY(id,connection));");
+        "CREATE TABLE IF NOT EXISTS model_lists(id TEXT NOT NULL, profile TEXT "
+        "NOT NULL, account_profile TEXT NOT NULL, models BLOB NOT NULL, "
+        "PRIMARY KEY(id,profile,account_profile));");
     agent::CreateConversationTables(db);
   });
 }
