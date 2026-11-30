@@ -208,7 +208,7 @@ public actor Agent {
     runWake = on
   }
 
-  public func send(prompt: String, title: String, display: String? = nil,
+  public func send(prompt: String, display: String? = nil,
                    selectedCards: [String] = [], selectedDisplays: [String] = [], skillNames: [String] = [], scopedSkill: String? = nil, attachedResources: [String] = [],
                    events: @escaping @Sendable (AgentEvent) -> Void) {
     let turn = UUID().uuidString

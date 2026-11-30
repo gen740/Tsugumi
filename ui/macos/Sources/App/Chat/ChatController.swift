@@ -513,7 +513,7 @@ final class ChatController {
         await CorePreferences.shared.reload()
         await agent.setProvider(provider)
         // Only resource identifiers leave the UI; core reads after authorization.
-        await agent.send(prompt: text, title: text, display: shown,
+        await agent.send(prompt: text, display: shown,
                        selectedCards: refs.compactMap { if case .card(let key) = $0 { return key }; return nil },
                        selectedDisplays: refs.compactMap { if case .display(let key) = $0 { return key }; return nil },
                        skillNames: Array(Set(used.map(\.name))), scopedSkill: scopedSkill,
@@ -573,7 +573,7 @@ final class ChatController {
       await stopping?.value
       await CorePreferences.shared.reload()
       await agent.setProvider(provider)
-      await agent.send(prompt: prompt, title: display.components(separatedBy: "\n")[0], display: display, skillNames: demoMode ? ["demo"] : [], events: events)
+      await agent.send(prompt: prompt, display: display, skillNames: demoMode ? ["demo"] : [], events: events)
     }
   }
 

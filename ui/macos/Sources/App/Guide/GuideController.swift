@@ -504,7 +504,7 @@ final class GuideController {
     begin()
     Task {
       await agent.setProvider(await AgentSettings.guide())
-      await agent.send(prompt: prompt, title: text, display: text) { e in Task { @MainActor in self.handle(e) } }
+      await agent.send(prompt: prompt, display: text) { e in Task { @MainActor in self.handle(e) } }
     }
   }
 
@@ -527,7 +527,7 @@ final class GuideController {
     begin()
     Task {
       await agent.setProvider(await AgentSettings.guide())
-      await agent.send(prompt: full, title: display, display: display) { e in Task { @MainActor in self.handle(e) } }
+      await agent.send(prompt: full, display: display) { e in Task { @MainActor in self.handle(e) } }
     }
   }
 
