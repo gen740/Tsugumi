@@ -155,7 +155,6 @@ table Capabilities {
   worker_contract:uint = null;
   probe_life:string;
   active_jobs:uint;
-  requires_filesystem:bool = true; requires_pid:bool = true;
   // The worker's display name from its settings; empty when unset.
   label:string;
   // The worker's dashboard: an HTTPS listener on the same address, and the
