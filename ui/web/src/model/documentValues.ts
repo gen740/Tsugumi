@@ -64,7 +64,3 @@ export const defEq = (a: DefinitionDraft | undefined, b: DefinitionDraft | undef
 export function cloneDef(d: DefinitionDraft): DefinitionDraft {
   return { card: clone(d.card), meta: clone(d.meta) }
 }
-
-export function cloneExternal(e: ExternalProject): ExternalProject {
-  return { project: clone(e.project), layout: clone(e.layout), definitions: new Map([...e.definitions].map(([k, v]) => [k, cloneDef(v)])) }
-}

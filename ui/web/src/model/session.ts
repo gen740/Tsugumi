@@ -16,11 +16,6 @@ import { layoutHost, H, sceneRequest } from '../wire/hostLayout'
 import { VersionCommentT } from '../../shared/gen/tsugumi/rpc/version-comment'
 import { RevisionEdit } from '../ui/revisionEdit'
 import { LiveView, LiveViews } from './liveViews'
-// One open project: shared by every view showing it. Owns the RPC
-// connection, the confirmed document (from tsugumid), the local draft with
-// undo/redo, run progress, displays and logs. Every edit is saved at once:
-// the draft holds only what is on its way to the core, or what could not be
-// saved (a run in progress, a lost connection).
 import { api, onServerEvent } from '../api'
 import { projectHost } from '../wire/projectHost'
 import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } from '../wire/host'
@@ -28,9 +23,9 @@ import { decodeViewInput } from '../wire/hostViews'
 import { environmentHost, environmentProgress, environmentState } from '../wire/environment'
 import { parse, arr, clone, dbl, get, isObj, J, jeq, JObj, num, obj, real, serialize, str, tryParse } from '../../shared/json'
 import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport, rpcErrorText } from '../wire/rpc'
-import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, Stage, StageProgress } from './canvasKit'
+import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
-import { type CardKey, cloneDef, cloneExternal, defEq, type DefinitionDraft, diag, type Diagnostic, type ExternalProject, key, path, type PortInfo, portTypeName, type ResolvedCard } from './documentValues'
+import { type CardKey, cloneDef, defEq, type DefinitionDraft, diag, type Diagnostic, type ExternalProject, key, path, type PortInfo, portTypeName, type ResolvedCard } from './documentValues'
 import { cardNotes, layoutView, noteId, parseReadme, printReadme, splitCardNotes } from './documents'
 import { Observable } from './observable'
 import { prefs } from './prefs'
@@ -53,6 +48,11 @@ class Unreached extends Error {
 }
 type Notification = Parameters<NonNullable<RPCClient['onNotification']>>[0]
 
+// One open project: shared by every view showing it. Owns the RPC
+// connection, the confirmed document (from tsugumid), the local draft with
+// undo/redo, run progress, displays and logs. Every edit is saved at once:
+// the draft holds only what is on its way to the core, or what could not be
+// saved (a run in progress, a lost connection).
 export class ProjectSession extends Observable {
   readonly presence = new SavePresence()
 
@@ -130,14 +130,11 @@ export class ProjectSession extends Observable {
     const e = this.inlineDraft
     return this.dirty || !!this.draftFinishTask || !!e && e.content !== e.initialContent
   }
-  /** Edited externals (by folder), written back as their files. */
-  /** Base hashes chosen by an editor that read the file before this draft started. */
   undoStack: UndoEntry[] = []
   redoStack: UndoEntry[] = []
   saveError?: string
-  /** Edits wait for the run to end (the core keeps Card changes back while it runs). */
-  /** Last user-facing problem of an action (run refused, import failed, ...). */
   cacheUsage?: R.ProjectCacheUsageResultT
+  /** Last user-facing problem of an action (run refused, import failed, ...). */
   notice?: string
 
   private readonly documentRevisions = new DocumentRevisions()
@@ -196,9 +193,8 @@ export class ProjectSession extends Observable {
     return () => { this.logListeners.delete(listener) }
   }
 
-  /** How many notifications the UI has taken in, and in how many batches. */
+  /** How many notifications the UI has taken in. */
   notificationCount = 0
-  notificationBatches = 0
   private offEvents: () => void
   private offHost: () => void
 
@@ -425,8 +421,6 @@ export class ProjectSession extends Observable {
     void this.openConnection(moveAside)
   }
 
-
-
   private async openConnection(moveAside = false) {
     if (this.closed) return
     const epoch = this.connectionEpoch = Symbol()
@@ -583,7 +577,6 @@ export class ProjectSession extends Observable {
     this.resetLiveViews()
   }
 
-
   async stopEnvironment() {
     this.connectionEpoch = Symbol()
     this.connecting?.abort()
@@ -621,7 +614,6 @@ export class ProjectSession extends Observable {
         const batch = inbox
         inbox = []
         if (this.client !== c) return
-        this.notificationBatches++
         for (const ev of batch) {
           if (this.client !== c) break
           this.handle(ev)
@@ -947,23 +939,8 @@ export class ProjectSession extends Observable {
     return d
   }
 
-
-  /** Changes an external's documents in the draft. */
-  updateExternal(prefix: string, fn: (e: ExternalProject) => void) {
-    const before = this.externals.get(prefix)
-    if (!prefix || !before) return
-    const after = cloneExternal(before); fn(after)
-    this.editJSON(prefix + 'tsugumi.json', before.project, after.project)
-    this.editJSON(prefix + 'layout.bin', before.layout, after.layout)
-    for (const [id, d] of after.definitions) {
-      const old = before.definitions.get(id), dir = prefix + 'definitions/' + id + '/'
-      this.editJSON(dir + '_card.json', old?.card, d.card)
-      this.editNotes(dir, old?.meta, d.meta)
-    }
-  }
-
   /** Applies an edit and saves it at once. One call is one step of undo
-   *  (returned; nothing when the edit changed nothing). */
+   *  (none when the edit changed nothing). */
   edit(change: (s: this) => void): void {
     void this.applyMutation(change).catch(e => this.cardEditFailed(e))
   }
@@ -1266,14 +1243,6 @@ export class ProjectSession extends Observable {
     return this.external(prefix)?.layout ?? obj()
   }
 
-  updateLayout(scope: string[], fn: (l: JObj) => void) {
-    const prefix = this.projectPrefix(scope)
-    if (prefix === undefined) return
-    const before = this.layoutOf(scope), after = clone(before)
-    if (!isObj(after)) return
-    fn(after); this.editJSON(prefix + 'layout.bin', before, after)
-  }
-
   /** A Card's key in the layout of its scope (inside a Card in Card: its id). */
   layoutKey(k: CardKey): string {
     const p = path(k)
@@ -1343,16 +1312,6 @@ export class ProjectSession extends Observable {
       const name = str(get(port, 'name'))
       return name ? [[name, port]] : []
     }))]))
-  }
-
-  /** Changes a Card's _card.json in the draft. */
-  updateCard(k: CardKey, fn: (c: JObj) => void) {
-    const d = this.cardDefinitionDraft(k)
-    if (!d || definitionKind(d.card) === 'subgraph') return
-    const n = cloneDef(d)
-    if (!isObj(n.card)) n.card = obj()
-    fn(n.card as JObj)
-    this.setCardDefinition(k, n)
   }
 
   /** Changes a Card's notes in the draft. */
@@ -1985,7 +1944,6 @@ export class ProjectSession extends Observable {
     return { grid: prefs.gridSize, snap: prefs.showGrid, cards, wires, notes, inputs: bar('inputs'), outputs: bar('outputs') }
   }
 
-
   // ---- Definitions ---------------------------------------------------------------
 
   removeDefinition(id: string) {
@@ -2422,8 +2380,6 @@ export class ProjectSession extends Observable {
       return [this.fieldEdit(`${prefix}layout.bin`, ['cards', this.layoutKey(k), 'junctions', obj([['port', port]])], old, value)]
     }).catch(e => this.cardEditFailed(e))
   }
-
-
 
   geometry(k: CardKey): CardGeometry {
     return new CardGeometry(this.nodeData(k))
