@@ -24,6 +24,7 @@ add_library(tsugumi_core STATIC
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/remote_execution_service.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/scheduler.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/service.cc
+  runtime/src/service_workers.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/service_run.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/service_shell.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/service_prepare.cc
