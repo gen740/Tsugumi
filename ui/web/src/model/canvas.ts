@@ -388,8 +388,6 @@ export class CanvasController extends Observable implements CanvasOverlay {
   details?: CardKey
   /** Bumped to ask the canvas to focus its search field. */
   findRequest = 0
-  /** The canvas has the keyboard focus: its single-key shortcuts work there. */
-  focused = false
 
   constructor(readonly session: ProjectSession, readonly tab: WorkflowTab) {
     super()

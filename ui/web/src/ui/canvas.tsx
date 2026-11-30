@@ -532,10 +532,8 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     <div ref={root} className={`cv-canvas${spaceHeld || panning ? ' cv-grab' : ''}`} tabIndex={0} aria-label="Canvas" data-canvas-zoom={z}
       onKeyDown={onKeyDown}
       onKeyUp={(e) => e.key === ' ' && setSpaceHeld(false)}
-      onFocus={() => (cv.focused = true)}
       onBlur={(e) => {
         if (!root.current?.contains(e.relatedTarget as Node)) {
-          cv.focused = false
           setSpaceHeld(false)
         }
       }}
