@@ -1,5 +1,5 @@
+import type { Notification } from './sessionConnection'
 import { SessionVersions } from './sessionVersions'
-import { type Notification } from './sessionConnection'
 import { fileProject } from '../../shared/gen/document-values'
 import { readViewState, writeViewState } from '../../shared/clientViewState'
 import { H } from '../wire/hostLayout'
@@ -17,6 +17,12 @@ import { L } from '../i18n'
 // undo/redo, run progress, displays and logs. Every edit is saved at once:
 // the draft holds only what is on its way to the core, or what could not be
 // saved (a run in progress, a lost connection).
+//
+// Its parts are layers, each extending the one before: SessionConnection,
+// SessionDocument, SessionEditing, SessionOperations, SessionViews,
+// SessionRuns, SessionCanvas and SessionVersions. This class ties them
+// together: it applies the opened snapshot and the notifications, and keeps
+// the view state saved with ViewSave.
 export class ProjectSession extends SessionVersions {
   readonly viewId: string
   readonly origin: string
