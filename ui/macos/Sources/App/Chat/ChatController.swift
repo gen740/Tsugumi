@@ -24,7 +24,6 @@ struct Skill: Identifiable, Hashable {
   let description: String
   let path: String
   let source: String
-  let sourceFolder: String
   let attachmentFolder: String
   var always = false
   var scoped = false
@@ -43,7 +42,7 @@ func availableSkills(project: URL? = nil, folders: [String], conversationID: Str
     if path == "builtin:demo" { return ChatController.demoSkill }
     let folder = s["source_folder"] as? String ?? ""
     let source = path.hasPrefix("builtin:") ? "Tsugumi" : folder == project?.appendingPathComponent("skills").path ? String(localized: "プロジェクト") : URL(fileURLWithPath: folder).lastPathComponent
-    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, sourceFolder: folder, attachmentFolder: s["attachment_folder"] as? String ?? "", always: s["always"] as? Bool ?? false, scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
+    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, attachmentFolder: s["attachment_folder"] as? String ?? "", always: s["always"] as? Bool ?? false, scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
   }
   let missing = (value["folders"] as? [[String: String]] ?? []).filter { $0["status"] != "ready" }.compactMap { $0["path"] }
   return (skills, missing)
@@ -60,10 +59,6 @@ final class ChatController {
     var text: String
     var tool: (name: String, ok: Bool?)?
     var archived = false
-    /// A helper's row (role "helper"): its name, its current or last tool
-    /// call (text: the arguments) and how its work ended (nil: working).
-    var helper: String?
-    var ended: String?
     var presentation: ChatRow?
   }
 
@@ -423,8 +418,7 @@ final class ChatController {
       text: row.kind == "tool" ? row.arguments + (row.result.isEmpty ? "" : "\n→ " + row.result)
         : row.kind == "note" ? (AppPreferences.Language.running == .en ? row.summaryEn : row.summaryJa) : row.text,
       tool: row.kind == "tool" ? (row.name, row.state == "running" ? nil : row.state == "completed") : nil,
-      archived: row.archived, helper: row.kind == "helper" ? row.name : nil,
-      ended: row.kind == "helper" && row.state != "running" ? row.state : nil, presentation: row)
+      archived: row.archived, presentation: row)
   }
 
   func newSession() {
@@ -451,7 +445,7 @@ final class ChatController {
 
   /// The built-in $demo: Tsugumi of this chat shows the screen around (it flies only then).
   static let demoSkill = Skill(name: "demo", description: String(localized: "ツグミが画面を飛び回って、デモや画面の使い方を案内します"),
-                               path: "builtin:demo", source: "Tsugumi", sourceFolder: "", attachmentFolder: "")
+                               path: "builtin:demo", source: "Tsugumi", attachmentFolder: "")
 
   /// The UI's own one-line description of a built-in Skill (hostd's is in English).
   static func builtinSkillDescription(_ path: String) -> String? {

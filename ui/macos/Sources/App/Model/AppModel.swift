@@ -9,7 +9,6 @@ struct DemoEntry: Identifiable, Hashable {
   let id: String
   let title: String
   let description: String
-  let url: URL
   var tags: [String] = []
   /// The field the guide lists it under (an implemented demo; nil: a Draft).
   var field: String?
@@ -178,8 +177,8 @@ final class AppModel {
     do {
       let catalog = try await hostRequest("HostDemoListRequest", ["language": AppPreferences.Language.running.rawValue])
       demos = (catalog["value"] as? [[String: Any]] ?? []).compactMap { d in
-        guard let id = d["id"] as? String, let title = d["title"] as? String, let path = d["path"] as? String else { return nil }
-        return DemoEntry(id: id, title: title, description: d["description"] as? String ?? "", url: URL(fileURLWithPath: path),
+        guard let id = d["id"] as? String, let title = d["title"] as? String else { return nil }
+        return DemoEntry(id: id, title: title, description: d["description"] as? String ?? "",
                          tags: d["tags"] as? [String] ?? [], field: d["field"] as? String)
       }
       demosLoaded = true

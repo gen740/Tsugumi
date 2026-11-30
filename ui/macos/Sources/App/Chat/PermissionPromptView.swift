@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// An operation approval as hostd describes it: the tool, its targets as the
-/// project reports them, and the arguments the Agent proposed.
+/// An operation approval as hostd describes it: the tool and its targets as the
+/// project reports them; the arguments the Agent proposed are in the detail.
 struct OperationApproval {
   let name: String
   let targets: [String: Any]
-  let args: [String: Any]
   /// Every line hostd sent, JSON laid out to read.
   let detail: String
 
@@ -21,7 +20,6 @@ struct OperationApproval {
     }
     name = lines.first ?? ""
     targets = object(lines.count > 1 ? lines[1] : nil)
-    args = object(lines.first(where: { $0.hasPrefix(Self.proposed) }).map { String($0.dropFirst(Self.proposed.count)) })
     detail = lines.map { line in
       let prefix = line.hasPrefix(Self.proposed) ? Self.proposed : ""
       guard let data = String(line.dropFirst(prefix.count)).data(using: .utf8),
