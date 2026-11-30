@@ -347,8 +347,10 @@ table ProjectFile { path:string (required); bytes:[ubyte]; }
 table HostProjectInfoRequest { path:string (required); }
 table HostProjectCreateRequest { parent:string (required); name:string (required); }
 table HostProjectDuplicateRequest { path:string (required); parent:string (required); name:string (required); }
-table HostDemoListRequest { language:string; }
-table HostDemoCopyRequest { id:string (required); parent:string (required); language:string; }
+/// The language of people-facing text a host operation returns.
+enum Language:ubyte { Ja, En }
+table HostDemoListRequest { language:Language; }
+table HostDemoCopyRequest { id:string (required); parent:string (required); language:Language; }
 table HostRecentListRequest {}
 table HostRecentRememberRequest { path:string (required); }
 table HostRecentForgetRequest { paths:[string]; }
@@ -484,7 +486,7 @@ table RunCategoryDeleteRequest {
 
 // Host policy owns the permission catalog. Unknown ids must still be displayed
 // verbatim by clients, and cannot become standing approvals implicitly.
-table PermissionKindsRequest { language:string; }
+table PermissionKindsRequest { language:Language; }
 table PermissionKinds { kinds:[Tsugumi.Service.PermissionKind]; }
 
 // One app-wide native session ("desktop") or one session per Web host
@@ -493,7 +495,7 @@ table PermissionKinds { kinds:[Tsugumi.Service.PermissionKind]; }
 // last for the hostd lifetime. No model configuration is needed.
 table GuideTour { demo:string (required); title:string (required); path:string (required); started:bool; }
 table GuideAction { kind:string (required); label:string (required); demo:string; card:string; }
-table GuideGetRequest { session_id:string (required); language:string; }
+table GuideGetRequest { session_id:string (required); language:Language; }
 // kind: connection, setup, introduction, offered, start, end, resume,
 // message, interest, observe, action_finished. Clients report screen facts;
 // only hostd chooses a script step. expected_step guards stale choices.
@@ -502,7 +504,7 @@ table GuideInput {
   connected:bool; active:bool; run:string; state:string; scripted:bool = true;
   expected_step:string;
 }
-table GuideAdvanceRequest { session_id:string (required); language:string; event:GuideInput (required); }
+table GuideAdvanceRequest { session_id:string (required); language:Language; event:GuideInput (required); }
 table GuideState {
   session_id:string (required); revision:ulong; answer_revision:ulong; setup_done:bool; demo_answered:bool;
   tour:GuideTour; step:string; text:string; say:string; choices:[string];
@@ -707,12 +709,12 @@ table InputTypes { rev:ulong = null; inputs:[InputType]; }
 table FileFormatRequest { path:string (required); text:string (required); }
 table FileFormatResult { text:string (required); diagnostics:[Tsugumi.Data.Diagnostic]; }
 // Language applies on every read, including commits/runs created by another client.
-table HostVersionGraphRequest { project:string (required); language:string; limit:uint = 500; }
+table HostVersionGraphRequest { project:string (required); language:Language; limit:uint = 500; }
 
 // Reference demos and version notes do not depend on a conversation.
 table DemoListRequest {}
 table DemoReadRequest { path:string (required); }
-table VersionNoteRequest { project_id:string (required); commit:string (required); language:string (required); }
+table VersionNoteRequest { project_id:string (required); commit:string (required); language:Language; }
 table DemoPaths { paths:[string]; }
 
 // Reserve an annotation reference across all clients of the project. kind is

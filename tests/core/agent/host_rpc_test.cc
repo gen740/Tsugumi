@@ -152,7 +152,7 @@ TEST_F(HostProjectsFixture,
       R"({"demos":[{"id":"sample","title":"Sample","path":"sample","field":""}]})");
   const auto list =
       Call(*host, H::RequestPayload::HostDemoListRequest, [](Builder& b) {
-        return H::CreateHostDemoListRequest(b, b.CreateString("ja")).Union();
+        return H::CreateHostDemoListRequest(b, H::Language::Ja).Union();
       });
   EXPECT_EQ(JsonString(list.View(), "/0/id"), "sample");
   EXPECT_EQ(JsonString(list.View(), "/0/description"), "");
@@ -172,7 +172,7 @@ TEST_F(HostProjectsFixture,
     return Call(*host, H::RequestPayload::HostDemoCopyRequest, [&](Builder& b) {
       return H::CreateHostDemoCopyRequest(
                  b, b.CreateString(id), b.CreateString(directory.path.string()),
-                 b.CreateString("ja"))
+                 H::Language::Ja)
           .Union();
     });
   };

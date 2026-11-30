@@ -43,7 +43,7 @@ auto Versions::Note(const RequestIn& request, bool human,
   Human(human);
   const auto* p = r->value_as_VersionNoteRequest();
   const auto project = p->project_id()->str();
-  const bool english = p->language()->str() == "en";
+  const bool english = p->language() == H::Language::En;
   lock.unlock();
   // The change record only: browsing versions never invokes a model.
   const auto note = VersionCall<R::VersionNote>(
@@ -61,7 +61,7 @@ auto Versions::HandleHost(const RequestIn& request, bool human,
   if (r->value_as_VersionNoteRequest()) return Note(request, human, lock);
   if (const auto* graph = r->value_as_HostVersionGraphRequest()) {
     const auto project = graph->project()->str();
-    const bool english = Text(graph->language()) == "en";
+    const bool english = graph->language() == H::Language::En;
     const auto limit = graph->limit();
     lock.unlock();
     auto result = VersionCall<R::VersionGraph>(

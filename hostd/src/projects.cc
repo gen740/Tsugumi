@@ -22,8 +22,13 @@ namespace D = Tsugumi::DemoIndex;
 namespace f = std::filesystem;
 namespace json = ::tsugumi::json;
 
-auto DemoLanguage(const flatbuffers::String* language) -> std::string {
-  return language ? language->str() : "ja";
+auto DemoLanguage(Tsugumi::Host::Language language) -> std::string {
+  switch (language) {
+    case Tsugumi::Host::Language::Ja: return "ja";
+    case Tsugumi::Host::Language::En: return "en";
+  }
+  throw ProjectFailure("invalid_language",
+                       "Choose ja or en for the demo catalog");
 }
 
 auto Name(const std::string& name) -> void {
@@ -212,9 +217,6 @@ auto Projects::Handles(A::RequestPayload type) -> bool {
 
 auto Projects::Catalog(const std::string& language) const
     -> std::vector<std::unique_ptr<D::DemoT>> {
-  if (language != "ja" && language != "en")
-    throw ProjectFailure("invalid_language",
-                         "Choose ja or en for the demo catalog");
   if (demos_.empty()) return {};
   const auto root = f::absolute(demos_) / language;
   std::optional<D::IndexT> index;

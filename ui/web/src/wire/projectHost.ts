@@ -1,7 +1,7 @@
 import * as H from '../../shared/gen/tsugumi/host'
 import * as R from '../../shared/gen/tsugumi/rpc'
 import type { TextResultT } from '../../shared/gen/tsugumi/service/text-result'
-import { language } from '../i18n'
+import { hostLanguage } from '../i18n'
 import { hostCall } from './host'
 import { s } from './rpc'
 
@@ -11,10 +11,10 @@ export const projectHost = {
       new H.ProjectTrustRequestT(path, decision), H.ReplyPayload.ProjectTrust),
   graph: (project: string) =>
     hostCall<R.VersionGraphT>(H.RequestPayload.HostVersionGraphRequest,
-      new H.HostVersionGraphRequestT(project, language()), H.ReplyPayload.VersionGraph),
+      new H.HostVersionGraphRequestT(project, hostLanguage()), H.ReplyPayload.VersionGraph),
   async note(project: string, commit: string) {
     const result = await hostCall<TextResultT>(H.RequestPayload.VersionNoteRequest,
-      new H.VersionNoteRequestT(project, commit, language()), H.ReplyPayload.TextResult)
+      new H.VersionNoteRequestT(project, commit, hostLanguage()), H.ReplyPayload.TextResult)
     return s(result.text)
   },
   async comments(project: string, commit: string) {

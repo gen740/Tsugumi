@@ -4,6 +4,7 @@
 // desktop app on a Mac); this page reads it once at load, and changing it
 // reloads the page.
 import { translate } from '../shared/i18n'
+import { Language as HostLanguage } from '../shared/gen/tsugumi/host/language'
 
 export type Language = 'ja' | 'en'
 
@@ -22,6 +23,9 @@ function initial(): Language {
 let current: Language = initial()
 
 export const language = (): Language => current
+
+/** A language (the current one by default) in Host requests. */
+export const hostLanguage = (l: unknown = current): HostLanguage => (l === 'en' ? HostLanguage.En : HostLanguage.Ja)
 
 /** The text in the current language, with the values put in. */
 export function L(ja: string, ...values: unknown[]): string {

@@ -226,7 +226,7 @@ const path = await import('node:path')
 const { BFBS } = await import('../shared/bfbs')
 const serviceVectors = JSON.parse(fs.readFileSync(path.join(process.argv[2], 'tests/fixtures/service-contract.json'), 'utf8'))
 const directHost: Record<string, (fields: any) => H.RequestT['value']> = {
-  VersionNoteRequest: (f) => new H.VersionNoteRequestT(f.project_id, f.commit, f.language),
+  VersionNoteRequest: (f) => new H.VersionNoteRequestT(f.project_id, f.commit, H.Language[f.language as keyof typeof H.Language]),
   IdentifierReserveRequest: (f) => new H.IdentifierReserveRequestT(f.project_id, f.kind, f.scope, f.occupied),
 }
 for (const c of serviceVectors.requests) {

@@ -659,8 +659,9 @@ def test_a_copy_of_a_read_only_demo_can_be_edited(tmp_path):
     try:
         _, port, query = page_url(web(env).stdout)
         (tmp_path / "projects").mkdir()
+        from Tsugumi.Host.Language import Language
         with closing(page_host(port, page_cookie(port, query["key"][0]))) as host:
-            copy = Path(string(host.call("HostDemoCopyRequest", id="d", parent=str(tmp_path / "projects"), language="ja").path))
+            copy = Path(string(host.call("HostDemoCopyRequest", id="d", parent=str(tmp_path / "projects"), language=Language.Ja).path))
         assert not (copy / ".tsugumi").exists()
         (copy / "new").mkdir()
         (copy / "definitions" / "c" / "new").mkdir()

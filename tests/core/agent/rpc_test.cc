@@ -422,7 +422,7 @@ TEST_F(AgentFixture, ModelDemoListIsBoundedAndTheUICatalogKeepsItsMetadata) {
     const auto entries = J::Array(J::Get(index, "demos"));
     const auto ui =
         Call(*host, H::RequestPayload::HostDemoListRequest, [&](Builder& b) {
-          return H::CreateHostDemoListRequest(b, b.CreateString(language))
+          return H::CreateHostDemoListRequest(b, std::string_view(language) == "en" ? H::Language::En : H::Language::Ja)
               .Union();
         });
     ASSERT_TRUE(ui.Code().empty());

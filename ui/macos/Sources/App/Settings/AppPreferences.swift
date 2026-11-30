@@ -168,6 +168,8 @@ final class AppPreferences {
     case ja, en
     var id: String { rawValue }
     var label: String { self == .ja ? "日本語" : "English" }
+    /// The same language in Host requests.
+    var host: Tsugumi_Host_Language { self == .en ? .en : .ja }
     /// The language this process shows (the one at launch: a change waits
     /// for the next one). The demos are in demos/<it>.
     static var running: Language { Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true ? .en : .ja }

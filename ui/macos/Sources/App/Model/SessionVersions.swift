@@ -11,7 +11,7 @@ extension ProjectSession {
     let revision = versionGraphRevision
     do {
       guard let project = try await RPCToolTransport(session: self).project() else { return }
-      let graph = try await CoreHostClient.shared.versionGraph(project: project.id, language: AppPreferences.Language.running.rawValue)
+      let graph = try await CoreHostClient.shared.versionGraph(project: project.id, language: AppPreferences.Language.running.host)
       if revision == versionGraphRevision { versionGraph = graph }
     } catch { if revision == versionGraphRevision { versionGraph = nil } }
   }
@@ -53,7 +53,7 @@ extension ProjectSession {
     do {
       try await loadVersionComments(commit)
       let note = try await CoreHostClient.shared.versionNote(project: projectId, commit: commit,
-        language: AppPreferences.Language.running.rawValue)
+        language: AppPreferences.Language.running.host)
       if versionNoteRequests[commit] == request { versionNotes[commit] = note }
     } catch {
       if versionNoteRequests[commit] == request { versionNoteErrors[commit] = error.localizedDescription }

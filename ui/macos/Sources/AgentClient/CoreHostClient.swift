@@ -539,12 +539,12 @@ public actor CoreHostClient {
     return try await hostCall(.fileformatrequest, request)
   }
 
-  public func versionGraph(project: String, language: String) async throws -> Tsugumi_RPC_VersionGraphT {
+  public func versionGraph(project: String, language: Tsugumi_Host_Language) async throws -> Tsugumi_RPC_VersionGraphT {
     let request = Tsugumi_Host_HostVersionGraphRequestT(); request.project = project; request.language = language
     return try await hostCall(.hostversiongraphrequest, request)
   }
 
-  public func permissionKinds(language: String) async throws -> [Tsugumi_Service_PermissionKindT] {
+  public func permissionKinds(language: Tsugumi_Host_Language) async throws -> [Tsugumi_Service_PermissionKindT] {
     let request = Tsugumi_Host_PermissionKindsRequestT(); request.language = language
     let result: Tsugumi_Host_PermissionKindsT = try await hostCall(.permissionkindsrequest, request)
     return result.kinds.compactMap { $0 }
@@ -574,7 +574,7 @@ public actor CoreHostClient {
   }
 
   /// The version's change record, rendered by hostd in `language`.
-  public func versionNote(project: String, commit: String, language: String) async throws -> String {
+  public func versionNote(project: String, commit: String, language: Tsugumi_Host_Language) async throws -> String {
     let request = Tsugumi_Host_VersionNoteRequestT(); request.projectId = project; request.commit = commit
     request.language = language
     let result: Tsugumi_Service_TextResultT = try await hostCall(.versionnoterequest, request)

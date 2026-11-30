@@ -11,7 +11,7 @@ import TsugumiRPC
   private init() {
     Task {
       for await session in await CoreHostClient.shared.hostConnectionChanges() where session != nil && entries.isEmpty {
-        entries = (try? await CoreHostClient.shared.permissionKinds(language: AppPreferences.Language.running.rawValue)) ?? []
+        entries = (try? await CoreHostClient.shared.permissionKinds(language: AppPreferences.Language.running.host)) ?? []
       }
     }
   }

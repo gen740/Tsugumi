@@ -686,7 +686,7 @@ final class GuideController {
       await previous?.value
       do {
         let r = try await CoreHostClient.shared.call("GuideAdvanceRequest", [
-          "session_id": "desktop", "language": AppPreferences.Language.running == .en ? "en" : "ja", "event": event])
+          "session_id": "desktop", "language": AppPreferences.Language.running.host, "event": event])
         setupDone = r["setupDone"] as? Bool ?? false
         demoAnswered = r["demoAnswered"] as? Bool ?? false
         guideStep = r["step"] as? String ?? ""

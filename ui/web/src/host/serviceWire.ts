@@ -1,5 +1,5 @@
 import { settingBytes, settingValue } from '../../shared/structuredValue'
-import { L } from '../i18n'
+import { hostLanguage, L } from '../i18n'
 import * as H from '../../shared/gen/tsugumi/host'
 import { ModelSelectionRequestT } from '../../shared/gen/tsugumi/host/model-selection-request'
 import { RuntimeAction } from '../../shared/gen/tsugumi/host/runtime-action'
@@ -97,10 +97,10 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'DemoListRequest': return new HDemoListRequest()
     case 'DemoReadRequest': return new HDemoReadRequest(v.path)
     case 'ModelSelectionRequest': return new ModelSelectionRequestT(v.profile, v.purpose)
-    case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, v.language)
+    case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, hostLanguage(v.language))
     case 'GuideAdvanceRequest': {
       const e = v.event ?? {}
-      return new GuideAdvanceRequestT(v.session_id, v.language, new GuideInputT(e.kind, e.text, e.project, e.demo, e.title,
+      return new GuideAdvanceRequestT(v.session_id, hostLanguage(v.language), new GuideInputT(e.kind, e.text, e.project, e.demo, e.title,
         e.connected, e.active, e.run, e.state, e.scripted ?? true, e.expected_step))
     }
     case 'AttachFoldersRequest': return new AttachFoldersRequestT(v.project, v.folders ?? [])
@@ -132,8 +132,8 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'HostProjectInfoRequest': return new HHostProjectInfoRequest(v.path)
     case 'HostProjectCreateRequest': return new HHostProjectCreateRequest(v.parent, v.name)
     case 'HostProjectDuplicateRequest': return new HHostProjectDuplicateRequest(v.path, v.parent, v.name)
-    case 'HostDemoListRequest': return new HHostDemoListRequest(v.language)
-    case 'HostDemoCopyRequest': return new HHostDemoCopyRequest(v.id, v.parent, v.language)
+    case 'HostDemoListRequest': return new HHostDemoListRequest(hostLanguage(v.language))
+    case 'HostDemoCopyRequest': return new HHostDemoCopyRequest(v.id, v.parent, hostLanguage(v.language))
     case 'HostRecentRememberRequest': return new HHostRecentRememberRequest(v.path)
     case 'HostRecentForgetRequest': return new HHostRecentForgetRequest(v.paths)
     case 'HostHomeRequest': return new H.HostHomeRequestT()

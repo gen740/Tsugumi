@@ -167,11 +167,12 @@ struct Guide::State {
     if (p.tour) out.tour = std::make_unique<H::GuideTourT>(*p.tour);
     return out;
   }
-  auto Advance(const std::string& session, const std::string& language,
+  auto Advance(const std::string& session, H::Language language,
                const H::GuideInputT& e) -> H::GuideStateT {
     auto& p = Get(session);
     const auto before_persistent = Persistent(p);
-    const auto& script = language == "en" ? en : ja;
+    const bool english = language == H::Language::En;
+    const auto& script = english ? en : ja;
     if (e.kind == "action_finished") return Show(session, p, script);
     bool present = false;
     std::string note, asked;
@@ -235,7 +236,7 @@ struct Guide::State {
         // policy.
         std::string demo;
         const auto index =
-            demos / (language == "en" ? "en" : "ja") / "index.json";
+            demos / (english ? "en" : "ja") / "index.json";
         if (const auto catalog = demo_index::Read(index))
           for (const auto& entry : catalog->demos)
             if (entry->title == e.title &&
@@ -326,7 +327,6 @@ struct Guide::State {
     out.present = present && e.scripted;
     out.note = note;
     // Display strings match the clients' run labels in both languages.
-    const bool english = language == "en";
     if (note == "start")
       asked = english ? "Starting the tour of the demo “" + e.title + "”"
                       : "デモ「" + e.title + "」の案内を始めます";
@@ -370,11 +370,11 @@ auto Guide::Handle(const H::Request& request, uint64_t id) -> std::string {
     return agent::wire::HostReply(
         id,
         state_->Show(session, state_->Get(session),
-                     flatbuffers::GetString(r->language()) == "en" ? state_->en : state_->ja));
+                     r->language() == H::Language::En ? state_->en : state_->ja));
   }
   const auto* r = request.value_as_GuideAdvanceRequest();
   const auto event = std::unique_ptr<H::GuideInputT>(r->event()->UnPack());
   return agent::wire::HostReply(
-      id, state_->Advance(flatbuffers::GetString(r->session_id()), flatbuffers::GetString(r->language()), *event));
+      id, state_->Advance(flatbuffers::GetString(r->session_id()), r->language(), *event));
 }
 }  // namespace tsugumi::host

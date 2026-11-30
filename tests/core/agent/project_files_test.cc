@@ -78,7 +78,7 @@ TEST(HostProjectFiles, DemoCopyKeepsItsDocumentInBothLanguages) {
     H::HostDemoCopyRequestT copy;
     copy.id = "sample";
     copy.parent = (dir.path / language).string();
-    copy.language = language;
+    copy.language = std::string_view(language) == "en" ? H::Language::En : H::Language::Ja;
     H::RequestT request;
     request.value.Set(std::move(copy));
     Request(service, std::move(request));

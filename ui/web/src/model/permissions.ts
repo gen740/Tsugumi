@@ -1,6 +1,6 @@
 import { get, J } from '../../shared/json'
 import * as H from '../../shared/gen/tsugumi/host'
-import { L, language } from '../i18n'
+import { hostLanguage, L } from '../i18n'
 import { hostCall } from '../wire/host'
 import { s } from '../wire/rpc'
 import { Observable } from './observable'
@@ -14,7 +14,7 @@ class PermissionCatalog extends Observable {
   /** Reads the catalog from hostd; presentation tests replace it. */
   read = async (): Promise<PermissionInfo[]> => {
     const result = await hostCall<H.PermissionKindsT>(H.RequestPayload.PermissionKindsRequest,
-      new H.PermissionKindsRequestT(language()), H.ReplyPayload.PermissionKinds)
+      new H.PermissionKindsRequestT(hostLanguage()), H.ReplyPayload.PermissionKinds)
     return result.kinds.map(p => ({ kind: s(p.id), label: s(p.label), icon: s(p.icon) }))
   }
   async load() {

@@ -40,21 +40,24 @@ auto State(const Reply& r) -> H::GuideStateT {
   if (!s) throw std::runtime_error("Missing guide state");
   return *std::unique_ptr<H::GuideStateT>(s->UnPack());
 }
+auto Lang(const std::string& language) -> H::Language {
+  return language == "en" ? H::Language::En : H::Language::Ja;
+}
 auto GuideGet(client::Connection& c, std::string session = "desktop",
-              std::string language = "ja") -> H::GuideStateT {
+              H::Language language = H::Language::Ja) -> H::GuideStateT {
   return State(Call(c, H::RequestPayload::GuideGetRequest, [&](Builder& b) {
     return H::CreateGuideGetRequest(b, b.CreateString(session),
-                                    b.CreateString(language))
+                                    language)
         .Union();
   }));
 }
 auto Advance(client::Connection& c, H::GuideInputT e,
-             std::string session = "desktop", std::string language = "ja")
+             std::string session = "desktop", H::Language language = H::Language::Ja)
     -> H::GuideStateT {
   return State(Call(c, H::RequestPayload::GuideAdvanceRequest, [&](Builder& b) {
     const auto event = H::GuideInput::Pack(b, &e);
     return H::CreateGuideAdvanceRequest(b, b.CreateString(session),
-                                        b.CreateString(language), event)
+                                        language, event)
         .Union();
   }));
 }
@@ -178,7 +181,7 @@ class GuideFixture : public AgentFixture {
     auto e = Event("message", choice);
     e.expected_step = s.step;
     e.project = s.project;
-    return Advance(c ? *c : *host, e, "desktop", lang);
+    return Advance(c ? *c : *host, e, "desktop", Lang(lang));
   }
   auto Observe(const std::string& run, const std::string& state, bool active,
                const std::string& lang = "ja") -> H::GuideStateT {
@@ -188,7 +191,7 @@ class GuideFixture : public AgentFixture {
     e.run = run;
     e.state = state;
     e.active = active;
-    return Advance(*host, e, "desktop", lang);
+    return Advance(*host, e, "desktop", Lang(lang));
   }
   auto Start(const std::string& demo, const std::string& lang = "ja")
       -> H::GuideStateT {
@@ -196,7 +199,7 @@ class GuideFixture : public AgentFixture {
     e.demo = demo;
     e.title = demo;
     e.project = "/copy";
-    Advance(*host, e, "desktop", lang);
+    Advance(*host, e, "desktop", Lang(lang));
     return Observe("-", "none", false, lang);
   }
 };
@@ -207,11 +210,11 @@ TEST_F(GuideFixture,
   EXPECT_EQ(s.highlight, "demo:report");
   s = Choose(s, "もっと詳しく");
   EXPECT_EQ(s.step, "report/about");
-  const auto english = GuideGet(*host, "desktop", "en");
+  const auto english = GuideGet(*host, "desktop", H::Language::En);
   EXPECT_EQ(english.step, s.step);
   EXPECT_NE(english.say, s.say);
   for (const auto* interest : {"Aggregating data and reports", "Anything"})
-    EXPECT_EQ(Advance(*host, Event("interest", interest), "desktop", "en").step,
+    EXPECT_EQ(Advance(*host, Event("interest", interest), "desktop", H::Language::En).step,
               "report/pick");
 }
 TEST_F(GuideFixture,
@@ -242,7 +245,7 @@ TEST_F(GuideFixture,
   // the person has to send. Only the observed terminal state advances.
   auto action = Event("action_finished");
   action.project = "/copy";
-  EXPECT_EQ(Advance(*host, action, "desktop", lang).step, s.step);
+  EXPECT_EQ(Advance(*host, action, "desktop", Lang(lang)).step, s.step);
   EXPECT_FALSE(Observe("r1", "running", true, lang).present);
   s = Observe("r1", "failed", false, lang);
   ASSERT_EQ(s.step, demo + "/failed");
@@ -346,7 +349,7 @@ TEST_F(GuideFixture, DemoCommandDistinguishesUnknownProjectsAndBundledCopies) {
   const auto index = Parse(ReadResource(demos / "en/index.json"));
   for (const auto& demo : Array(index, "/demos"))
     if (String(demo, "/id") == "report") e.title = String(demo, "/title");
-  s = Advance(*host, e, "desktop", "en");
+  s = Advance(*host, e, "desktop", H::Language::En);
   ASSERT_EQ(s.step, "report/start");
   ASSERT_NE(s.tour, nullptr);
   EXPECT_EQ(s.tour->path, "/copy");

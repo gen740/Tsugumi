@@ -11,6 +11,13 @@ enum ServiceWire {
   private static let hostMethods: Set<String> = [
 "IdentifierReserveRequest", "DemoListRequest", "DemoReadRequest", "GuideGetRequest", "GuideAdvanceRequest", "EnvironmentRequest", "HostTerminalRequest", "ExecutionServicesRequest", "ExecutionProbeRemeasureRequest", "ExecutionServicePutRequest", "ExecutionServiceRemoveRequest", "ExecutionProjectAuthorizeRequest", "ExecutionProjectRevokeRequest", "RegisterProjectRequest", "RegisterFolderRequest", "SkillsListRequest", "ProjectTrustRequest", "SettingsGetRequest", "SettingsUpdateRequest", "ProviderSetRequest", "ProviderStatusRequest", "SignInBeginRequest", "SignInActionRequest", "SignInStatusRequest", "HostProjectDefaultsRequest", "HostProjectInfoRequest", "HostProjectCreateRequest", "HostProjectDuplicateRequest", "HostDemoListRequest", "HostDemoCopyRequest", "HostRecentListRequest", "HostRecentRememberRequest", "HostRecentForgetRequest"]
 
+  /// The host's language for a request field: the enum itself, or the
+  /// language code the app keeps in its settings ("en"; anything else is Japanese).
+  static func hostLanguage(_ value: Any?) -> Tsugumi_Host_Language {
+    if let language = value as? Tsugumi_Host_Language { return language }
+    return value as? String == "en" ? .en : .ja
+  }
+
   static func request(_ method: String, _ fields: [String: Any], host: Bool) throws -> (UInt8, NativeObject) {
     if host {
       switch method {
@@ -24,12 +31,12 @@ enum ServiceWire {
       case "GuideGetRequest":
         let v = Tsugumi_Host_GuideGetRequestT()
         v.sessionId = fields["session_id"] as? String ?? "desktop"
-        v.language = fields["language"] as? String
+        v.language = hostLanguage(fields["language"])
         return (Tsugumi_Host_RequestPayload.guidegetrequest.rawValue, v)
       case "GuideAdvanceRequest":
         let v = Tsugumi_Host_GuideAdvanceRequestT()
         v.sessionId = fields["session_id"] as? String ?? "desktop"
-        v.language = fields["language"] as? String
+        v.language = hostLanguage(fields["language"])
         let f = fields["event"] as? [String: Any] ?? [:]
         let e = Tsugumi_Host_GuideInputT()
         e.kind = f["kind"] as? String ?? ""
@@ -192,13 +199,13 @@ enum ServiceWire {
         return (Tsugumi_Host_RequestPayload.hostprojectduplicaterequest.rawValue, v)
       case "HostDemoListRequest":
         let v = Tsugumi_Host_HostDemoListRequestT()
-        v.language = fields["language"] as? String
+        v.language = hostLanguage(fields["language"])
         return (Tsugumi_Host_RequestPayload.hostdemolistrequest.rawValue, v)
       case "HostDemoCopyRequest":
         let v = Tsugumi_Host_HostDemoCopyRequestT()
         v.id = fields["id"] as? String ?? ""
         v.parent = fields["parent"] as? String ?? ""
-        v.language = fields["language"] as? String
+        v.language = hostLanguage(fields["language"])
         return (Tsugumi_Host_RequestPayload.hostdemocopyrequest.rawValue, v)
       case "HostRecentRememberRequest":
         let v = Tsugumi_Host_HostRecentRememberRequestT()

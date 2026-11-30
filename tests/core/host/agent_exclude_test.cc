@@ -318,7 +318,7 @@ TEST_F(AgentExcludeTest,
     Projects projects(temporary.path / "state", demos);
     H::HostDemoCopyRequestT copy;
     copy.id = "finished-draft";
-    copy.language = language;
+    copy.language = std::string_view(language) == "en" ? H::Language::En : H::Language::Ja;
     copy.parent = (temporary.path / language).string();
     H::RequestT request;
     request.value.Set(std::move(copy));

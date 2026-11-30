@@ -1270,7 +1270,7 @@ struct Service::State {
       case H::RequestPayload::PermissionKindsRequest: {
         const auto* p = r->value_as_PermissionKindsRequest();
         return wire::HostReply(request.request_id,
-                               host::PermissionKinds(Text(p->language())));
+                               host::PermissionKinds(p->language()));
       }
 
       case H::RequestPayload::TemplateListRequest: {

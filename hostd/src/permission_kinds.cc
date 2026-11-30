@@ -1,10 +1,10 @@
 #include "host/permission_kinds.hh"
 
 namespace tsugumi::host {
-auto PermissionKinds(const std::string& language)
+auto PermissionKinds(Tsugumi::Host::Language language)
     -> Tsugumi::Host::PermissionKindsT {
   Tsugumi::Host::PermissionKindsT result;
-  const bool en = language == "en";
+  const bool en = language == Tsugumi::Host::Language::En;
   auto add = [&](const char* id, const char* ja, const char* english,
                  const char* icon) {
     auto kind = std::make_unique<Tsugumi::Service::PermissionKindT>();

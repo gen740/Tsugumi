@@ -290,6 +290,6 @@ TEST(HostPermissionKinds, SuppliesLabelsForTheSamePermissionsInBothLanguages) {
     }
     return ids;
   };
-  const auto en = named(tsugumi::host::PermissionKinds("en"));
-  EXPECT_EQ(en, named(tsugumi::host::PermissionKinds("ja")));
+  const auto en = named(tsugumi::host::PermissionKinds(Tsugumi::Host::Language::En));
+  EXPECT_EQ(en, named(tsugumi::host::PermissionKinds(Tsugumi::Host::Language::Ja)));
 }

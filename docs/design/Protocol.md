@@ -633,8 +633,8 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `VersionCommentsRequest` | `project: string` (required), `commit: string` (required) |
 | `BinaryCachesGetRequest` | None |
 | `BinaryCachesPutRequest` | `caches: [BinaryCacheEdit]` |
-| `GuideGetRequest` | `session_id: string` (required), `language: string` |
-| `GuideAdvanceRequest` | `session_id: string` (required), `language: string`, `event: GuideInput` (required) |
+| `GuideGetRequest` | `session_id: string` (required), `language: Language` |
+| `GuideAdvanceRequest` | `session_id: string` (required), `language: Language`, `event: GuideInput` (required) |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
 | `EnvironmentRequest` | `project: string` (required), `action: EnvironmentAction`, `origins: [string]`, `folders: [string]` |
 | `HostRuntimeRequest` | `action: RuntimeAction`, `project_id: string`, `project: string`, `command: string` |
@@ -661,21 +661,21 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `HostProjectInfoRequest` | `path: string` (required) |
 | `HostProjectCreateRequest` | `parent: string` (required), `name: string` (required) |
 | `HostProjectDuplicateRequest` | `path: string` (required), `parent: string` (required), `name: string` (required) |
-| `HostDemoListRequest` | `language: string` |
-| `HostDemoCopyRequest` | `id: string` (required), `parent: string` (required), `language: string` |
+| `HostDemoListRequest` | `language: Language` |
+| `HostDemoCopyRequest` | `id: string` (required), `parent: string` (required), `language: Language` |
 | `HostRecentListRequest` | None |
 | `HostRecentRememberRequest` | `path: string` (required) |
 | `HostRecentForgetRequest` | `paths: [string]` |
 | `LayoutValidateRequest` | `json: string` (required), `removed_cards: [string]` |
 | `VersionCanvasRequest` | `layout: [ubyte]` (required), `cards: [VersionCanvasCard]`, `wires: [VersionCanvasWire]` |
 | `FileFormatRequest` | `path: string` (required), `text: string` (required) |
-| `HostVersionGraphRequest` | `project: string` (required), `language: string`, `limit: uint` |
-| `PermissionKindsRequest` | `language: string` |
+| `HostVersionGraphRequest` | `project: string` (required), `language: Language`, `limit: uint` |
+| `PermissionKindsRequest` | `language: Language` |
 | `ProjectOperateRequest` | `project_id: string` (required), `op_id: string` (required), `body: ProjectOperationBody` |
 | `ModelSelectionRequest` | `profile: string` (required), `purpose: string` (required) |
 | `DemoListRequest` | None |
 | `DemoReadRequest` | `path: string` (required) |
-| `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: string` (required) |
+| `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: Language` |
 | `LayoutCompleteRequest` | `project_json: string` (required), `positions: [CardPosition]`, `notes: [LayoutBox]`, `definitions: [LayoutDefinition]` (required) |
 | `IdentifierReserveRequest` | `project_id: string` (required), `kind: string` (required), `scope: string`, `occupied: [string]` |
 | `InputTypesRequest` | `project: string` (required), `card: CardPath` (required), `output_port: string`, `at_rev: ulong` |

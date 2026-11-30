@@ -32,7 +32,7 @@ TEST_F(AgentProjectFixture,
         connection, H::RequestPayload::VersionNoteRequest, [&](Builder& b) {
           return H::CreateVersionNoteRequest(b, b.CreateString(project_id),
                                              b.CreateString(spelling),
-                                             b.CreateString(language))
+                                             language == "en" ? H::Language::En : H::Language::Ja)
               .Union();
         });
   };
@@ -82,7 +82,7 @@ TEST_F(AgentProjectFixture,
     const auto result = Call(
         *host, H::RequestPayload::HostVersionGraphRequest, [&](Builder& b) {
           return H::CreateHostVersionGraphRequest(b, b.CreateString(project_id),
-                                                  b.CreateString(language))
+                                                  language == "en" ? H::Language::En : H::Language::Ja)
               .Union();
         });
     ASSERT_TRUE(result.Code().empty());
