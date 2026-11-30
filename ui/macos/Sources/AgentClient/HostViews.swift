@@ -22,29 +22,6 @@ public enum HostViewInput: Sendable {
     default: return nil
     }
   }
-
-  var wire: Tsugumi_Host_ViewActionUnion {
-    switch self {
-    case let .pointer(kind, x, y, buttons, wheelX, wheelY, modifiers):
-      let value = Tsugumi_Host_ViewPointerT()
-      value.kind = kind; value.x = x; value.y = y; value.buttons = buttons
-      value.wheelX = wheelX; value.wheelY = wheelY; value.modifiers = modifiers
-      return .init(value, type: .viewpointer)
-    case let .key(kind, code, modifiers):
-      let value = Tsugumi_Host_ViewKeyT()
-      value.kind = kind; value.code = code; value.modifiers = modifiers
-      return .init(value, type: .viewkey)
-    case let .text(text):
-      let value = Tsugumi_Host_ViewTextT()
-      value.text = text
-      return .init(value, type: .viewtext)
-    case let .gamepad(pad, kind, buttons, lx, ly, rx, ry, lt, rt):
-      let value = Tsugumi_Host_ViewGamepadT()
-      value.pad = pad; value.kind = kind; value.buttons = buttons
-      value.lx = lx; value.ly = ly; value.rx = rx; value.ry = ry; value.lt = lt; value.rt = rt
-      return .init(value, type: .viewgamepad)
-    }
-  }
 }
 
 public struct HostViewCommand: Sendable {
@@ -72,23 +49,6 @@ public enum HostViewEvent: Sendable {
 }
 
 public extension CoreHostClient {
-  func listViews(project: String) async throws -> [Tsugumi_Host_ViewWindowT] {
-    let request = Tsugumi_Host_ViewWindowsRequestT()
-    request.projectId = project
-    let result: Tsugumi_Host_ViewWindowsT = try await hostCall(.viewwindowsrequest, request)
-    return result.windows.compactMap { $0 }
-  }
-
-  func sendViewInput(project: String, session: UUID, input: HostViewInput) async throws {
-    _ = try await viewAction(project: project, session: session, action: input.wire)
-  }
-
-  func snapshotView(project: String, session: UUID) async throws -> Data {
-    let result = try await viewAction(project: project, session: session,
-                                      action: .init(Tsugumi_Host_ViewSnapshotT(), type: .viewsnapshot))
-    return Data(result.png)
-  }
-
   func viewEvents() -> AsyncStream<HostViewEvent> {
     let (events, continuation) = AsyncStream<HostViewEvent>.makeStream()
     let observer = observeHost { event in
@@ -114,12 +74,5 @@ public extension CoreHostClient {
     request.png = png.map(Array.init) ?? []; request.error = error
     let _: Tsugumi_Service_AcknowledgementT =
       try await hostCall(.viewactioncompleterequest, request, existingOnly: true)
-  }
-
-  private func viewAction(project: String, session: UUID, action: Tsugumi_Host_ViewActionUnion) async throws
-    -> Tsugumi_Host_ViewActionResultT {
-    let request = Tsugumi_Host_ViewActionRequestT()
-    request.projectId = project; request.session = session.uuidString.lowercased(); request.action = action
-    return try await hostCall(.viewactionrequest, request)
   }
 }
