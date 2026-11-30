@@ -9,6 +9,10 @@
 
 namespace tsugumi::text {
 
+constexpr auto is_utf8_continuation(unsigned char byte) -> bool {
+  return (byte & 0xc0) == 0x80;
+}
+
 // Returns true when `s` is valid UTF-8 (no surrogates, no overlongs).
 bool valid_utf8(std::string_view s);
 

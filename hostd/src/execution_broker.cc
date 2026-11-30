@@ -1303,8 +1303,9 @@ auto ExecutionBroker::Handle(const H::Request& request, uint64_t id)
       Require(
           text::valid_utf8(entry.name) &&
               std::ranges::count_if(
-                  entry.name,
-                  [](unsigned char c) { return (c & 0xc0) != 0x80; }) <= 80 &&
+                  entry.name, [](unsigned char c) {
+                    return !text::is_utf8_continuation(c);
+                  }) <= 80 &&
               entry.name.find_first_not_of(" \t\r\n") != std::string::npos &&
               std::ranges::none_of(
                   entry.name,

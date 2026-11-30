@@ -1498,7 +1498,7 @@ auto Versions::diff(const std::string& commit, const std::string& from)
         std::string(buf.value.ptr, buf.value.size));
     if (patch_text.size() > kDiffFileLimit) {
       auto end = kDiffFileLimit;
-      while ((static_cast<unsigned char>(patch_text[end]) & 0xc0) == 0x80) --end;
+      while (text::is_utf8_continuation(patch_text[end])) --end;
       patch_text.resize(end);
       out.truncated = true;
     }

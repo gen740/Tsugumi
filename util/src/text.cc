@@ -30,7 +30,7 @@ auto PatchApplier::append(uint64_t offset, uint64_t remove,
     throw PatchRangeError("patch exceeds the source size");
   const auto boundary = [&](size_t position) {
     return position == 0 || position == source_.size() ||
-           (static_cast<unsigned char>(source_[position]) & 0xc0) != 0x80;
+           !is_utf8_continuation(source_[position]);
   };
   if (!boundary(offset) || !boundary(offset + remove))
     throw PatchBoundaryError("patch is not on a UTF-8 boundary");
@@ -68,7 +68,7 @@ bool valid_utf8(std::string_view s) {
     if (i + n >= s.size()) return false;
     for (size_t k = 1; k <= n; ++k) {
       unsigned char cc = s[i + k];
-      if ((cc & 0xC0) != 0x80) return false;
+      if (!is_utf8_continuation(cc)) return false;
       cp = (cp << 6) | (cc & 0x3F);
     }
     if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) ||
@@ -110,7 +110,7 @@ auto Utf8Decoder::feed(std::string_view bytes) -> std::string {
       // still be valid.
       bool ok = true;
       for (size_t k = 1; i + k < in.size(); ++k)
-        ok &= (static_cast<unsigned char>(in[i + k]) & 0xC0) == 0x80;
+        ok &= is_utf8_continuation(in[i + k]);
       if (ok) {
         pending_ = in.substr(i);
         break;

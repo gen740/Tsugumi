@@ -326,7 +326,7 @@ void Service::evaluate_nix(RequestIn& req) {
         result.log_tail.empty() ? log_tail : result.log_tail);
     if (tail.size() > kLogLimit) {
       auto start = tail.size() - kLogLimit;
-      while ((static_cast<unsigned char>(tail[start]) & 0xc0) == 0x80) ++start;
+      while (text::is_utf8_continuation(tail[start])) ++start;
       tail.erase(0, start);
     }
     if (!tail.empty()) log = b.CreateString(tail);

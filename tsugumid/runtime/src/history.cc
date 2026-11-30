@@ -19,6 +19,7 @@
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/text.hh"
 #include "wire.hh"
 
 namespace tsugumi {
@@ -343,8 +344,6 @@ auto inv_row(sql::Db& db, const sql::Stmt& st, const std::string& run_id,
   return s;
 }
 
-bool char_start(unsigned char c) { return (c & 0xC0) != 0x80; }
-
 // Terminal offsets reserve four bytes per Unicode scalar. A redraw can change
 // a glyph's UTF-8 width without changing its position or moving later pages.
 constexpr uint64_t kTerminalCellBytes = 4;
@@ -385,7 +384,7 @@ auto utf8_prefix(std::string_view data, uint64_t cells)
   size_t i = 0;
   uint64_t count = 0;
   for (; i < data.size(); ++i) {
-    if (!char_start(static_cast<unsigned char>(data[i]))) continue;
+    if (text::is_utf8_continuation(data[i])) continue;
     if (count == cells) break;
     ++count;
   }
@@ -2133,7 +2132,7 @@ LogRead History::read_log(sql::Db& db, const std::string& run_id,
   };
   auto inside_character = [&](uint64_t pos) {
     const auto byte = at(pos);
-    return byte >= 0 && !char_start(static_cast<unsigned char>(byte));
+    return byte >= 0 && text::is_utf8_continuation(byte);
   };
   uint64_t stop = stop_at;
   if (tail || before) {

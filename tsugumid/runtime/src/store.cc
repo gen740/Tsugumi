@@ -152,7 +152,7 @@ auto Store::allocate_card_id(const std::string& stem,
     if (static_cast<unsigned char>(c) >= 0x80) {
       // A non-ASCII character occupies one position in the identifier.
       while (i + 1 < stem.size() &&
-             (static_cast<unsigned char>(stem[i + 1]) & 0xc0) == 0x80)
+             text::is_utf8_continuation(stem[i + 1]))
         ++i;
     }
     if (c >= 'A' && c <= 'Z') c += 'a' - 'A';

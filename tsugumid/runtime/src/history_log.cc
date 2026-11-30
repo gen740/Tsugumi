@@ -9,6 +9,7 @@
 
 #include "history_files.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::history_log {
 namespace {
@@ -68,7 +69,7 @@ auto shape(std::string_view text) -> std::string {
   unsigned previous = 0;
   uint64_t count = 0;
   for (const unsigned char c : text) {
-    if ((c & 0xc0) == 0x80) continue;
+    if (text::is_utf8_continuation(c)) continue;
     const unsigned kind = c == '\r' ? 1 : c == '\n' ? 2 : 0;
     if (kind != previous && count) {
       number(out, ((count - 1) << 2) | previous);
@@ -107,8 +108,7 @@ auto header(std::string_view card, uint64_t inv, std::string_view text,
   number(out, static_cast<uint64_t>(text.size()));
   number(out, static_cast<uint64_t>(std::ranges::count(text, '\n')));
   number(out, remaining);
-  const auto leading = std::ranges::find_if(
-      text, [](unsigned char c) { return (c & 0xc0) != 0x80; });
+  const auto leading = std::ranges::find_if_not(text, text::is_utf8_continuation);
   number(out, leading - text.begin());
   const auto layout = shape(text);
   number(out, layout.size());
@@ -289,7 +289,7 @@ struct PageReader {
     if (!skip) return it->start + it->leading;
     const auto data = bytes(*it);
     for (size_t i = 0; i < data.size(); ++i)
-      if ((static_cast<uint8_t>(data[i]) & 0xc0) != 0x80 && !skip--)
+      if (!text::is_utf8_continuation(data[i]) && !skip--)
         return it->start + i;
     broken();
   }
@@ -644,7 +644,7 @@ auto page(sql::Db& db, const std::string& run,
         reader.range(start, std::min(scope.bytes, stop + 1) - start);
     auto inside = [&](uint64_t at) {
       return at < scope.bytes &&
-             (static_cast<uint8_t>(bytes.at(at - start)) & 0xc0) == 0x80;
+             text::is_utf8_continuation(bytes.at(at - start));
     };
     if (tail || before) {
       while (offset < stop && inside(offset)) ++offset;
