@@ -228,15 +228,7 @@ table ResultEnvironment {
   /// The worker obtained the runtime closure, including on a cache hit.
   realized:bool;
   directories:[string]; built:bool;
-  substituter:string;
-  // The upload of the build outputs after the Card ran (JobSpec.push_outputs):
-  // whether the target accepted every path it lacked, how many paths and NAR
-  // bytes went, how many closure paths a pull cache or the target already
-  // had, and why it failed.
-  pushed:bool;
-  push_paths:ulong;
-  push_bytes:ulong;
-  push_skipped:ulong;
+  /// Used for the run journal warning if publishing failed.
   push_error:string;
 }
 /// The job's work/activity: what it is doing now, replaced as it changes.

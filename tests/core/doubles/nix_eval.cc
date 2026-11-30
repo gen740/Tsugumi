@@ -237,8 +237,7 @@ auto plan_store_push(const std::string&, const std::string&) -> CachePushPlan {
   throw std::runtime_error("mock evaluator cannot publish a Nix closure");
 }
 auto publish_to_relay_cache(const std::string&, const std::string&,
-                            CacheRelay::Exchange, const CacheTransferReport&)
-    -> CachePushPlan {
+                            CacheRelay::Exchange, const CacheTransferReport&) -> void {
   throw std::runtime_error("mock evaluator cannot publish a Nix closure");
 }
 

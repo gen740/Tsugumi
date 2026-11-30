@@ -40,7 +40,6 @@ struct CardBuild {
       0;                // evaluation/build time, excluding closure transport
   bool card_probe = false;
   bool cached = false;  // the store already had the result: nothing was built
-  std::string substituter;
   uint32_t implementation_index = 1;
   std::string implementation_label;  // "" when its run list entry has none
 };

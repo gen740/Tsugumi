@@ -75,17 +75,13 @@ constexpr size_t kBuildLogTail = 256u << 10;
 
 auto write_build_log(std::string_view line, bool truncated,
                      std::optional<bool> built = std::nullopt,
-                     const std::string& substituter = {},
                      std::optional<uint64_t> cpu_ms = std::nullopt) -> void {
   flatbuffers::FlatBufferBuilder builder;
   const auto text = truncated || built || cpu_ms
                         ? flatbuffers::Offset<flatbuffers::String>{}
                         : builder.CreateString(line);
-  const auto cache = substituter.empty()
-                         ? flatbuffers::Offset<flatbuffers::String>{}
-                         : builder.CreateString(substituter);
   builder.FinishSizePrefixed(
-      E::CreateBuildLog(builder, text, truncated, built, cache, cpu_ms));
+      E::CreateBuildLog(builder, text, truncated, built, cpu_ms));
   // Log lines and CPU samples come from different threads: one frame at a
   // time.
   static std::mutex writing;
@@ -578,28 +574,13 @@ auto NixEvaluator::build_client(int argc, char** argv) -> std::optional<int> {
         });
     auto store = nix::openStore();
     const auto drv = store->parseStorePath(argv[2]);
-    std::string cache;
-    std::mutex cache_mutex;
-    if (!sandboxed) {
-      const auto outputs = store->queryPartialDerivationOutputMap(drv);
-      const auto out = outputs.find("out");
-      if (out != outputs.end() && out->second)
-        sink->set_substitutions(
-            [&, path = store->printStorePath(*out->second)](
-                const std::string& candidate, const std::string& endpoint) {
-              if (candidate != path) return;
-              std::lock_guard lock(cache_mutex);
-              cache = text::public_cache_endpoint(endpoint);
-              if (endpoint.starts_with("file://")) cache = "file://";
-            });
-    }
     nix::logger = std::move(sink);
     // Every second while it builds, and once more when it is done, the CPU
     // time its builds used so far.
     BuildCpu cpu;
     const auto report_cpu = [&cpu] {
       if (const auto used = cpu.sample())
-        write_build_log("", false, std::nullopt, {}, *used);
+        write_build_log("", false, std::nullopt, *used);
     };
     std::jthread sampler([&](std::stop_token stop) {
       std::mutex mutex;
@@ -635,9 +616,7 @@ auto NixEvaluator::build_client(int argc, char** argv) -> std::optional<int> {
       throw std::runtime_error("missing Nix build result");
     results.front().tryThrowBuildError();
     const auto status = results.front().tryGetSuccess()->status;
-    write_build_log(
-        "", false, status == nix::BuildResult::Success::Built,
-        status == nix::BuildResult::Success::Substituted ? cache : "");
+    write_build_log("", false, status == nix::BuildResult::Success::Built);
     return 0;
   } catch (const std::exception& error) {
     auto diagnostic = tsugumi::text::replace_invalid_utf8(
@@ -1226,7 +1205,7 @@ struct EvaluationState {
   // The Nix client sends these options with its own daemon connection. The
   // evaluator and the other builds can keep using their own settings.
   static auto build(const NixCall& c, const std::string& drv,
-                    bool sandboxed = false) -> std::pair<bool, std::string> {
+                    bool sandboxed = false) -> bool {
     const auto executable = nix::getSelfExe();
     if (!executable)
       throw std::runtime_error("cannot locate the Nix build client");
@@ -1243,7 +1222,6 @@ struct EvaluationState {
     std::atomic<bool> stopped{false};
     std::stop_callback on_stop(c.cancel, [&] { stopped = true; });
     bool built = true;
-    std::string substituter;
     const auto result = proc::run(
         spec, &stopped, c.deadline,
         [&](proc::LineChunk chunk) {
@@ -1258,7 +1236,6 @@ struct EvaluationState {
             if (log->truncated()) chunk.truncated = true;
             if (log->line()) output.push_back(log->line()->str());
             if (log->built()) built = *log->built();
-            if (log->substituter()) substituter = log->substituter()->str();
             if (log->cpu_ms() && c.on_build_cpu) c.on_build_cpu(*log->cpu_ms());
           }
           if (c.log) c.log({output, chunk.truncated});
@@ -1273,7 +1250,7 @@ struct EvaluationState {
           result.out.empty()
               ? "Nix build failed: " + proc::describe(result.status)
               : tsugumi::text::replace_invalid_utf8(result.out));
-    return {built, std::move(substituter)};
+    return built;
   }
   static auto runtime_closure(nix::Store& store, const nix::StorePath& out)
       -> std::vector<std::string> {
@@ -1297,11 +1274,10 @@ struct EvaluationState {
     // The daemon connection is now established even if Stop raced its setup.
     nix::checkInterrupt();
     r.built = false;
-    r.substituter.clear();
     if (!store->isValidPath(out)) {
       if (c.on_phase) c.on_phase(true);
       nix::checkInterrupt();
-      std::tie(r.built, r.substituter) = build(c, r.derivation.path);
+      r.built = build(c, r.derivation.path);
     }
     nix::checkInterrupt();
     r.closure = runtime_closure(*store, out);

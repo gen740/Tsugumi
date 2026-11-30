@@ -34,9 +34,7 @@ Locally, the build and invocation proceed through the shared Nix store when publ
 
 Project Settings sets the default for **Push build outputs**, which starts on. Each Code Card can inherit the project setting or choose on or off. Off stops future output uploads for that Card. Published paths stay in the cache. The cache holds Nix definitions and their build products. Card call inputs and outputs travel on the execution channel and are recorded according to the project's run-history settings.
 
-## Run history
-
-**Run History → Info** records whether the invocation built its Nix environment or reused it, the substituter when known, and what output publishing did: how many paths and bytes it uploaded and how many it left out because a cache already had them, or why it failed. Publishing a remote derivation is required for the job. A failed output upload leaves the completed build and the Card's result as they are.
+## Cache transfer progress
 
 While a remote job runs, its status line names what the worker does, with progress where it moves a closure path by path: fetching (`取得中: heasoft (3/40 · 1.2 GB / 4.0 GB)`) and, after the Card ran, uploading (`キャッシュへ送信中: … (12/34 · …)`). The Agent's run status shows the same activity.
 

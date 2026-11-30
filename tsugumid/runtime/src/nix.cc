@@ -649,7 +649,6 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
   build.closure = std::move(res.closure);
   build.key = build.derivation.output;
   build.cached = !res.built;
-  build.substituter = std::move(res.substituter);
   return plan;
 }
 

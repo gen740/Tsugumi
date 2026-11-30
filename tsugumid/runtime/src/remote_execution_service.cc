@@ -290,7 +290,7 @@ auto publish_closure(const RemoteJobClient& client, const std::string& service,
                      const Tsugumi::RemoteWorker::CachePushSettingsT& push,
                      const std::string& store, const std::string& path,
                      std::stop_token stop,
-                     const CacheTransferReport& report = {}) -> CachePushPlan {
+                     const CacheTransferReport& report = {}) -> void {
   if (push.kind == Tsugumi::RemoteWorker::CacheTargetKind::Own)
     return publish_to_relay_cache(
         store, path,
@@ -308,13 +308,13 @@ auto publish_closure(const RemoteJobClient& client, const std::string& service,
   if (target.kind == ExternalCacheKind::nix_copy) {
     publish_to_external_cache(target, stdfs::temp_directory_path(),
                               {.store = store}, {path}, stop);
-    return {};
+    return;
   }
   auto plan = plan_store_push(store, path);
   if (!report) {
     publish_to_external_cache(target, stdfs::temp_directory_path(),
                               {.store = store}, plan.paths, stop);
-    return plan;
+    return;
   }
   // One upload per path, so the status can count.
   CacheTransferProgress progress{0, plan.paths.size(), 0, plan.bytes, {}};
@@ -328,7 +328,6 @@ auto publish_closure(const RemoteJobClient& client, const std::string& service,
   progress.path.clear();
   progress.bytes_done = plan.bytes;
   report(progress);
-  return plan;
 }
 
 auto publish_remote_derivation(const RemoteJobClient& client,
@@ -657,11 +656,8 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
             request.on_remote_validation);
         if (!probe && result.realized) {
           s.build_cached = !result.built;
-          s.build_substituter = std::move(result.substituter);
-          s.build_pushed = result.pushed;
-          s.build_push = std::move(result.push);
-          if (s.build_push && !s.build_push->error.empty() && request.journal)
-            request.journal("push_failed", kPushFailedNote + s.build_push->error);
+          if (!result.push_error.empty() && request.journal)
+            request.journal("push_failed", kPushFailedNote + result.push_error);
         }
         if (!probe) service_.record_artifacts(s, result.created);
         output.outputs = std::move(result.outputs);
@@ -705,9 +701,8 @@ RemoteExecutionService::RemoteExecutionService(Service& service,
 auto RemoteExecutionService::publish_local_build(
     const WorkerDerivation& derivation, bool push_outputs,
     InvocationSummaryData& s, const std::function<void()>& publish,
-    std::stop_token stop) -> void {
-  if (!client_.enabled()) return;
-  s.build_pushed = false;
+    std::stop_token stop) -> std::string {
+  if (!client_.enabled()) return {};
   const auto report = [&](const CacheTransferProgress& progress) {
     s.execution_activity = ExecutionActivity::pushing;
     s.execution_activity_detail = format_progress(progress);
@@ -718,7 +713,7 @@ auto RemoteExecutionService::publish_local_build(
                                     s.execution_activity_detail + ")";
     if (publish) publish();
   };
-  Tsugumi::Data::BuildPushT outcome;
+  std::string push_error;
   try {
     const auto settings = client_.cache_settings(kLocalExecutionService, stop);
     const auto& push = *settings.push;
@@ -728,15 +723,7 @@ auto RemoteExecutionService::publish_local_build(
                      (push_outputs ? derivation.output : std::string());
     {
       std::lock_guard lock(published_mutex_);
-      if (const auto found = published_.find(key); found != published_.end()) {
-        s.build_pushed = push_outputs;
-        if (push_outputs) {
-          Tsugumi::Data::BuildPushT reused;
-          reused.skipped = found->second.paths + found->second.skipped;
-          s.build_push = std::move(reused);
-        }
-        return;
-      }
+      if (published_.contains(key)) return {};
     }
     bool derivation_published = true;
     try {
@@ -747,27 +734,23 @@ auto RemoteExecutionService::publish_local_build(
       log::warn(
           "Could not publish the local Nix derivation to the binary cache");
     }
-    if (push_outputs) {
-      const auto plan =
-          publish_closure(client_, kLocalExecutionService, push, {},
-                          derivation.output, stop, report);
-      outcome.paths = plan.paths.size();
-      outcome.bytes = plan.bytes;
-      outcome.skipped = plan.served + plan.present;
-      s.build_pushed = true;
-    }
+    if (push_outputs)
+      publish_closure(client_, kLocalExecutionService, push, {},
+                      derivation.output, stop, report);
     if (derivation_published) {
       std::lock_guard lock(published_mutex_);
-      published_.insert_or_assign(key, outcome);
+      published_.insert(key);
     }
   } catch (const std::exception& error) {
-    outcome.error = text::replace_invalid_utf8(
-        text::strip_terminal_controls(error.what()).substr(0, 512));
+    if (push_outputs)
+      push_error = text::replace_invalid_utf8(
+          text::strip_terminal_controls(error.what()).substr(0, 512));
   }
-  if (push_outputs) s.build_push = std::move(outcome);
   s.execution_activity = ExecutionActivity::unspecified;
   s.execution_activity_detail.clear();
+  return push_error;
 }
+
 auto RemoteExecutionService::prepare(const RemoteTarget& target,
                                      const Node& node,
                                      const stdfs::path& directory,

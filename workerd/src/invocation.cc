@@ -774,7 +774,7 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
   };
   JobActivityFile activity(directory / workerd::kActivity);
   WorkerStoreResult environment;
-  CachePushOutcome pushed;
+  std::string push_error;
   InvocationResult outcome;
   // Only definition data enter this persistent private Nix store. Invocation
   // inputs and results remain in job scratch, outside the store.
@@ -835,17 +835,17 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
       // start, and a failed upload never fails it.
       if (job->push_outputs) {
         activity.set(remote::RW::JobActivity::Pushing);
-        pushed = RemoteWorkerStore::push(
+        push_error = RemoteWorkerStore::push(
             caches, std::move(relay), store,
             WorkerDerivation{derivation, output, job->system},
             [&](const CacheTransferProgress& progress) {
               activity.transfer(remote::RW::JobActivity::Pushing, progress);
             });
-        if (!pushed.pushed)
+        if (!push_error.empty())
           log(LogStream::build,
               "Could not publish the Nix build outputs to the configured "
               "cache: " +
-                  pushed.error + "\n");
+                  push_error + "\n");
       }
     }
   } catch (const Failed& error) {
@@ -859,12 +859,7 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
   remote::RW::ResultEnvironmentT info;
   info.realized = !environment.closure.empty();
   info.built = environment.built;
-  info.substituter = std::move(environment.substituter);
-  info.pushed = pushed.pushed;
-  info.push_paths = pushed.paths;
-  info.push_bytes = pushed.bytes;
-  info.push_skipped = pushed.skipped;
-  info.push_error = pushed.error;
+  info.push_error = std::move(push_error);
   const auto files = result_dir / "files";
   if (stdfs::is_directory(files)) {
     for (const auto& entry : stdfs::recursive_directory_iterator(files))

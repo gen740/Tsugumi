@@ -1155,25 +1155,18 @@ table InvocationSummary {
   /// Names of the Card secrets handed to this invocation's process (never
   /// their values), in the order the Card declares them.
   secrets:[string] (id: 30);
-  /// The cache that supplied this build output, when it was substituted.
-  build_substituter:string (id: 31);
-  /// True after the selected cache accepted the part of the output closure
-  /// it lacked and no pull cache serves; false when nothing was published.
-  build_pushed:bool = null (id: 32);
   /// What the remote job does now while it runs on the worker (live only).
-  execution_activity:Tsugumi.Data.ExecutionActivity (id: 33);
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 31);
   /// The derivation or path name it builds or substitutes, without its hash.
-  execution_activity_detail:string (id: 34);
+  execution_activity_detail:string (id: 32);
   /// CPU time it used, remote or local (see ActiveInvocation.cpu_ms): growing while it runs, then its last value.
-  cpu_ms:uint64 = null (id: 35);
+  cpu_ms:uint64 = null (id: 33);
   /// When it last wrote output or build log (core clock, live only).
-  last_output_at:int64 = null (id: 36);
-  /// What publishing the build outputs sent or why it failed, when it ran.
-  build_push:Tsugumi.Data.BuildPush (id: 37);
+  last_output_at:int64 = null (id: 34);
   /// The last activity the remote job reported (kept after it ended): one
   /// that ended while the worker waited for its store, prepared, built or
   /// fetched never ran the Card.
-  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 38);
+  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 35);
 }
 
 table StageTime {

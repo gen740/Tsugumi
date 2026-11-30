@@ -73,7 +73,7 @@ Stop the running listener first and start it again with the same options. Its st
 
 Tsugumi evaluates the Card on the submitting host and publishes its derivation closure to the configured [push target](BinaryCaches.md). The remote worker checks signatures when it retrieves the derivation and any available substitutes for its build outputs. It builds missing outputs before running the Card. The default, `tsugumi-cached`, is started on demand by hostd. The worker reaches it through its existing TLS connection to hostd.
 
-Each Code Card controls whether its Nix build outputs are published. **Run History → Info** shows the build or cache source and the outcome of publishing. Card inputs, outputs and files stay on the worker execution channel.
+Each Code Card controls whether its Nix build outputs are published. Card inputs, outputs and files stay on the worker execution channel.
 
 ## See which worker runs a Card
 

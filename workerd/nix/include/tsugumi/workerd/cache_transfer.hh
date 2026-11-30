@@ -33,8 +33,6 @@ using CacheTransferReport = std::function<void(const CacheTransferProgress&)>;
 struct CachePushPlan {
   std::vector<std::string> paths;
   uint64_t bytes = 0;
-  size_t served = 0;   // closure paths a pull cache serves, skipped
-  size_t present = 0;  // closure paths the target already holds, skipped
 };
 
 // Plans the upload of `root`'s closure in `source`: everything except what a
@@ -45,10 +43,9 @@ auto plan_cache_push(nix::Store& source, const std::string& root,
 
 // Makes `root`'s closure valid in `store`. A path a pull cache serves is
 // substituted from it, the rest is copied from `own` (the built-in cache, when
-// given). A path that is nowhere stays missing, for Nix to build. Returns
-// whether `root` itself came from `own`.
+// given). A path that is nowhere stays missing, for Nix to build.
 auto fetch_closure(nix::Store& store, const std::string& root, nix::Store* own,
-                   const CacheTransferReport& report) -> bool;
+                   const CacheTransferReport& report) -> void;
 
 // "1.2 GB": decimal units, one decimal below 10.
 inline auto format_bytes(uint64_t bytes) -> std::string {

@@ -113,11 +113,7 @@ auto detail_bytes(const InvocationSummaryData& s) -> std::string {
   d.implementation_index = s.implementation_index.value_or(0);
   d.implementation_label = s.implementation_label;
   d.secrets = s.secrets;
-  d.build_substituter = s.build_substituter;
-  d.build_pushed = s.build_pushed;
   d.execution_last_activity = static_cast<int32_t>(s.execution_last_activity);
-  if (s.build_push)
-    d.build_push = std::make_unique<Tsugumi::Data::BuildPushT>(*s.build_push);
   if (s.cpu_ms) d.cpu_ms = *s.cpu_ms;
   for (const auto& artifact : s.artifact_outputs) {
     auto output = std::make_unique<S::InvocationArtifactOutputT>();
@@ -151,9 +147,6 @@ auto detail_into(const std::string& bytes, InvocationSummaryData& s) -> void {
   if (d.worker_reused) s.worker_reused = *d.worker_reused;
   s.outputs_sent = d.outputs_sent;
   s.secrets = d.secrets;
-  s.build_substituter = d.build_substituter;
-  s.build_pushed = d.build_pushed;
-  if (d.build_push) s.build_push = *d.build_push;
   if (d.execution_last_activity > 0 &&
       d.execution_last_activity <=
           static_cast<int32_t>(ExecutionActivity::pushing))

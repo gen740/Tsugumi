@@ -18,8 +18,9 @@ Cards, `values/<card path>/@<invocation>/{in,out}/<port>.fb` holds recorded
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics live under `diagnostics/`.
 Each `invocations.detail` BLOB is one independent level-1 zstd frame containing
-the invocation detail FlatBuffer. An invocation with no waiting
-inputs stores SQL NULL. Last saved inputs have independent generations
+the invocation detail FlatBuffer. The stage timeline supplies the last phase,
+and the log uses the build reuse flag to label cached builds. Worker selection
+uses probe results in memory. An invocation with no waiting inputs stores SQL NULL. Last saved inputs have independent generations
 under `last-inputs/`, with reflection schemas under `schemas/`. Large
 operation replies live under `receipts/` until their normal replay expiry.
 

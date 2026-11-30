@@ -149,16 +149,8 @@ auto RemoteWorkerStore::realise(
   if (!limits.cores.empty())
     nix::settings.getLocalSettings().buildCores.set(limits.cores, false);
   const auto netrc = ConfigurePulls(caches);
-  std::mutex provenance;
-  std::string substituted_from;
   auto logger = std::make_unique<NixLogSink>(log);
-  logger->set_substitutions([&](const auto& path, const auto& uri) {
-    if (progress.substitute) progress.substitute(path);
-    if (path != derivation.output) return;
-    std::lock_guard lock(provenance);
-    substituted_from = text::public_cache_endpoint(uri);
-    if (uri.starts_with("file://")) substituted_from = "file://";
-  });
+  logger->set_substitutions(progress.substitute);
   if (progress.build) logger->set_thread_builds(&progress.build);
   auto* sink = logger.get();
   nix::logger = std::move(logger);
@@ -205,8 +197,8 @@ auto RemoteWorkerStore::realise(
   // What a pull cache serves the worker substitutes from it; only the rest
   // comes from the built-in cache over the host's relay.
   const auto fetch = [&](const nix::StorePath& path) {
-    return fetch_closure(*store, store->printStorePath(path), own.get(),
-                         progress.fetch);
+    fetch_closure(*store, store->printStorePath(path), own.get(),
+                  progress.fetch);
   };
   fetch(drv);
   transport.receive(*store, derivation);
@@ -247,13 +239,9 @@ auto RemoteWorkerStore::realise(
         "remote Nix derivation has a different output path");
   WorkerStoreResult result;
   try {
-    if (fetch(out)) result.substituter = "tsugumi-cached";
+    fetch(out);
   } catch (const std::exception&) {
     // Nix builds what it cannot substitute, or reports why below.
-  }
-  if (store->isValidPath(out) && result.substituter.empty()) {
-    std::lock_guard lock(provenance);
-    result.substituter = substituted_from;
   }
   if (!store->isValidPath(out)) {
     try {
@@ -265,10 +253,6 @@ auto RemoteWorkerStore::realise(
       builds.front().tryThrowBuildError();
       const auto status = builds.front().tryGetSuccess()->status;
       result.built = status == nix::BuildResult::Success::Built;
-      if (status == nix::BuildResult::Success::Substituted) {
-        std::lock_guard lock(provenance);
-        result.substituter = substituted_from;
-      }
     } catch (...) {
       if (timed_out.load())
         throw Failed(FailureKind::timeout, "Nix exceeded buildTimeoutSeconds");
@@ -362,8 +346,7 @@ auto RemoteWorkerStore::push(const workerd::R::CacheSettingsT& caches,
                              const std::filesystem::path& store_root,
                              const WorkerDerivation& derivation,
                              const CacheTransferReport& report)
-    -> CachePushOutcome {
-  CachePushOutcome outcome;
+    -> std::string {
   try {
     // realise configured this process; the pull caches need their
     // credentials again to answer which paths they serve.
@@ -372,7 +355,6 @@ auto RemoteWorkerStore::push(const workerd::R::CacheSettingsT& caches,
     store->addTempRoot(store->parseStorePath(derivation.output));
     auto own = relay ? open_relay_cache(std::move(relay)) : nullptr;
     const auto plan = plan_cache_push(*store, derivation.output, own.get());
-    outcome.skipped = plan.served + plan.present;
     if (own) {
       copy_to_relay_cache(*store, *own, plan, report);
     } else {
@@ -393,7 +375,6 @@ auto RemoteWorkerStore::push(const workerd::R::CacheSettingsT& caches,
       const auto paths = kind == ExternalCacheKind::nix_copy
                              ? std::vector<std::string>{derivation.output}
                              : plan.paths;
-      if (kind == ExternalCacheKind::nix_copy) outcome.skipped = 0;
       CacheTransferProgress progress{0, paths.size(), 0,
                                      kind == ExternalCacheKind::nix_copy
                                          ? 0
@@ -410,16 +391,11 @@ auto RemoteWorkerStore::push(const workerd::R::CacheSettingsT& caches,
               store->queryPathInfo(store->parseStorePath(path))->narSize;
       }
     }
-    if (own || caches.push->kind != workerd::R::CacheTargetKind::NixCopy) {
-      outcome.paths = plan.paths.size();
-      outcome.bytes = plan.bytes;
-    }
-    outcome.pushed = true;
   } catch (const std::exception& error) {
-    outcome.error = text::replace_invalid_utf8(
+    return text::replace_invalid_utf8(
         text::strip_terminal_controls(error.what()).substr(0, 512));
   }
-  return outcome;
+  return {};
 }
 
 }  // namespace tsugumi

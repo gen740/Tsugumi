@@ -62,7 +62,7 @@ class RemoteWorkerStore {
                    CacheRelay::Exchange relay,
                    const std::filesystem::path& store_root,
                    const WorkerDerivation& derivation,
-                   const CacheTransferReport& report) -> CachePushOutcome;
+                   const CacheTransferReport& report) -> std::string;
 };
 
 }  // namespace tsugumi

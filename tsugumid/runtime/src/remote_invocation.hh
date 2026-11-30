@@ -14,10 +14,7 @@ struct RemoteInvocationResult {
   bool auxiliary_logs_truncated = false;
   bool realized = false;
   bool built = false;
-  std::string substituter;
-  bool pushed = false;
-  // Set when the worker published the build outputs after the Card ran.
-  std::optional<Tsugumi::Data::BuildPushT> push;
+  std::string push_error;
   std::vector<CreatedArtifact> created;
 };
 

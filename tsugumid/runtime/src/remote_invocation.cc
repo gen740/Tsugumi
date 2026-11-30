@@ -324,17 +324,8 @@ auto import_remote_result(
       info ? remote::decode<remote::RW::ResultEnvironment>(*info) : std::nullopt;
   if (!environment) throw std::runtime_error("invalid remote build environment");
   result.built = environment->built;
-  result.substituter = environment->substituter;
-  result.pushed = environment->pushed;
-  if (environment->pushed || !environment->push_error.empty()) {
-    Tsugumi::Data::BuildPushT push;
-    push.paths = environment->push_paths;
-    push.bytes = environment->push_bytes;
-    push.skipped = environment->push_skipped;
-    push.error = text::replace_invalid_utf8(
-        text::strip_terminal_controls(environment->push_error).substr(0, 512));
-    result.push = std::move(push);
-  }
+  result.push_error = text::replace_invalid_utf8(
+      text::strip_terminal_controls(environment->push_error).substr(0, 512));
   result.realized = environment->realized;
   std::vector<RawOutput> raw;
   if (failure) {

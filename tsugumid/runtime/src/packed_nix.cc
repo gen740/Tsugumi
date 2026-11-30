@@ -56,8 +56,7 @@ auto plan_store_push(const std::string&, const std::string&) -> CachePushPlan {
   unavailable();
 }
 auto publish_to_relay_cache(const std::string&, const std::string&,
-                            CacheRelay::Exchange, const CacheTransferReport&)
-    -> CachePushPlan {
+                            CacheRelay::Exchange, const CacheTransferReport&) -> void {
   unavailable();
 }
 

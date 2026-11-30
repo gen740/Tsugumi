@@ -39,8 +39,6 @@ When a Card runs a batch, its history keeps each invocation separately, includin
 
 The **Info** tab shows the execution service recorded for a Code Card. For a remote job, it also shows the job ID, architecture, any requested CPU and memory limits, and the last reported state. [Run a Card on a remote worker](RemoteExecution.md)
 
-**Info** records the invocation's build output source and whether its closure was published. [Binary cache provenance](BinaryCaches.md#run-history)
-
 ## Keep and open artifacts
 
 Open **Artifacts** for a Card and select a run. On Mac, the browser lists files

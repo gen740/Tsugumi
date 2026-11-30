@@ -474,11 +474,10 @@ def test_managed_cache_relays_derivations_and_reuses_only_published_outputs(
         assert status.state == RunState.succeeded, text(status.failure.diagnostic) if status.failure else ""
         return client.call("RunRecordRequest", runId=run_id, card=path(name)).record
 
-    for name, pushed in (("explicit_on", True), ("explicit_off", False), ("inherited", False)):
+    for name in ("explicit_on", "explicit_off", "inherited"):
         record = run(name)
         assert text(record.summary.executionService) == "remote-test"
         assert record.summary.buildCached is False
-        assert record.summary.buildPushed is pushed
 
     cache = remote_broker["host"].directory / "binary-cache" / "binary-cache"
     assert any(".drv\n" in file.read_text() for file in cache.glob("*.narinfo"))
@@ -490,8 +489,8 @@ def test_managed_cache_relays_derivations_and_reuses_only_published_outputs(
 
     cached = run("explicit_on").summary
     assert cached.buildCached is True
-    assert text(cached.buildSubstituter) == "tsugumi-cached"
     assert run("explicit_off").summary.buildCached is False
+    assert run("inherited").summary.buildCached is False
 
 
 def test_configured_file_push_publishes_remote_output(
@@ -536,7 +535,6 @@ def test_configured_file_push_publishes_remote_output(
             assert status.state == RunState.succeeded, text(status.failure.diagnostic) if status.failure else ""
             record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
             assert text(record.summary.executionService) == "remote-test"
-            assert record.summary.buildPushed
             specs, _ = remote_traffic
             spec = specs[text(record.summary.executionJobId)]
             derivation, plan = text(spec.derivation), text(spec.output)

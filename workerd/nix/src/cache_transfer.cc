@@ -76,13 +76,11 @@ auto plan_cache_push(nix::Store& source, const std::string& root,
   source.computeFSClosure(source.parseStorePath(root), closure);
   CachePushPlan plan;
   const auto served = served_by_pulls(source, closure);
-  plan.served = served.size();
   nix::StorePathSet wanted;
   for (const auto& path : closure)
     if (!served.contains(path)) wanted.insert(path);
   if (target && !wanted.empty()) {
     const auto present = target->queryValidPaths(wanted);
-    plan.present = present.size();
     for (const auto& path : present) wanted.erase(path);
   }
   for (const auto& path : source.topoSortPaths(wanted)) {
@@ -95,7 +93,7 @@ auto plan_cache_push(nix::Store& source, const std::string& root,
 }
 
 auto fetch_closure(nix::Store& store, const std::string& root, nix::Store* own,
-                   const CacheTransferReport& report) -> bool {
+                   const CacheTransferReport& report) -> void {
   const auto start = store.parseStorePath(root);
   // Walk the missing part of the closure, asking the pull caches first.
   std::map<nix::StorePath, Info> pulled;
@@ -129,7 +127,7 @@ auto fetch_closure(nix::Store& store, const std::string& root, nix::Store* own,
   CacheTransferProgress progress{0, refs.size(), 0, 0, {}};
   for (const auto& [_, info] : pulled) progress.bytes_total += info->narSize;
   for (const auto& [_, info] : relayed) progress.bytes_total += info->narSize;
-  if (refs.empty()) return false;
+  if (refs.empty()) return;
   if (report) report(progress);
   // A pull cache holds the closures of its paths, so Nix substitutes them
   // together, in parallel. Only if one references a path that the built-in
@@ -167,7 +165,6 @@ auto fetch_closure(nix::Store& store, const std::string& root, nix::Store* own,
   progress.done = progress.total;
   progress.bytes_done = progress.bytes_total;
   if (report) report(progress);
-  return relayed.contains(start);
 }
 
 }  // namespace tsugumi

@@ -39,8 +39,7 @@ auto copy_to_relay_cache(nix::Store& source, nix::Store& relay,
 auto publish_to_relay_cache(const std::string& source_store,
                             const std::string& store_path,
                             CacheRelay::Exchange exchange,
-                            const CacheTransferReport& report = {})
-    -> CachePushPlan;
+                            const CacheTransferReport& report = {}) -> void;
 // The part of the closure that no pull cache serves, for an external target.
 auto plan_store_push(const std::string& source_store,
                      const std::string& store_path) -> CachePushPlan;

@@ -208,7 +208,6 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   for (const auto& secret : secrets->values) s.secrets.push_back(secret.first);
 
   s.build_cached = build.cached;
-  s.build_substituter = build.substituter;
   s.emulator = build.emulator;
   s.execution_service = kLocalExecutionService;
   try {
@@ -349,11 +348,11 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   if (!build.card_probe) {
     service_.record_artifacts(s, completed.created);
     // The Card has run: publishing never delays its start.
-    service_.remote_execution().publish_local_build(
+    const auto error = service_.remote_execution().publish_local_build(
         build.derivation, node.settings.push_outputs, s, request.publish,
         request.stop);
-    if (s.build_push && !s.build_push->error.empty() && request.journal)
-      request.journal("push_failed", kPushFailedNote + s.build_push->error);
+    if (!error.empty() && request.journal)
+      request.journal("push_failed", kPushFailedNote + error);
   }
   return {std::move(completed.outputs), std::move(completed.failure)};
 }

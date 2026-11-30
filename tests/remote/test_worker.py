@@ -621,7 +621,7 @@ def test_builds_instead_of_using_an_output_signed_by_an_untrusted_cache_key(work
     worker.wait_state(job, R.JobState.Succeeded)
     work = worker.journal(job).parent / "work/result"
     result = R.ResultEnvironmentT.InitFromPackedBuf((work / "environment").read_bytes())
-    assert result.built and not result.substituter, vars(result)
+    assert result.built, vars(result)
     build_log = list(R.read_logs((work / "logs").read_bytes()))
     assert any(output in line and "not signed" in line for _, line in build_log)
 
@@ -753,13 +753,10 @@ def test_outputs_are_pushed_after_the_card_and_only_what_no_pull_cache_serves(wo
         logs, environment = realised(worker, job)
     finally:
         relay.close()
-    assert environment.pushed, vars(environment)
     assert not environment.pushError
     assert output in relay.uploaded, relay.uploaded
     assert card not in relay.uploaded, relay.uploaded
     assert not any("-glibc-" in path for path in relay.uploaded), relay.uploaded
-    assert environment.pushPaths == len(relay.uploaded)
-    assert environment.pushSkipped > 0
     assert not any("native-card" in line and "building" in line for line in logs.splitlines()), logs
 
 
@@ -772,7 +769,6 @@ def test_card_succeeds_when_the_push_target_is_unreachable(worker):
     reply = worker.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=job)
     assert reply.bodyType == R.ReplyBody.JobStatus, vars(reply.body)
     logs, environment = realised(worker, job)
-    assert not environment.pushed
     assert R.string(environment.pushError)
     assert "Could not publish the Nix build outputs" in logs
 
@@ -847,7 +843,6 @@ def test_a_dead_cache_never_decides_the_cards_result(worker):
     assert any(stream == LogStream.output and marker in text for stream, text in records), records
     # The push failed, is recorded as text, and did not fail the Card.
     environment = R.ResultEnvironmentT.InitFromPackedBuf((result / "environment").read_bytes())
-    assert not environment.pushed
     error = R.string(environment.pushError)
     assert error and "\x1b" not in error, error
 
@@ -2315,7 +2310,7 @@ def test_worker_pull_cache_serves_substitution(worker):
     job = "a" * 64
     submit_plan(worker, job, (derivation, output))
     logs, environment = realised(worker, job)
-    assert not environment.built and R.string(environment.substituter) == "file://", vars(environment)
+    assert not environment.built, vars(environment)
     assert f"slow builder {tag} started" not in logs
     assert (worker.state / "store" / output.lstrip("/")).exists()
 

@@ -131,15 +131,13 @@ auto open_relay_cache(CacheRelay::Exchange exchange)
 auto publish_to_relay_cache(const std::string& source_store,
                             const std::string& store_path,
                             CacheRelay::Exchange exchange,
-                            const CacheTransferReport& report)
-    -> CachePushPlan {
+                            const CacheTransferReport& report) -> void {
   auto source =
       source_store.empty() ? nix::openStore() : nix::openStore(source_store);
   auto target = open_relay_cache(std::move(exchange));
   source->addTempRoot(source->parseStorePath(store_path));
   auto plan = plan_cache_push(*source, store_path, target.get());
   copy_to_relay_cache(*source, *target, plan, report);
-  return plan;
 }
 auto copy_to_relay_cache(nix::Store& source, nix::Store& relay,
                          const CachePushPlan& plan,
