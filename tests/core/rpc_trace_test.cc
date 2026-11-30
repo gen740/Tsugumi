@@ -207,7 +207,7 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
   EXPECT_FALSE(entries[1].content.bytes.contains("private-api-key"));
   EXPECT_FALSE(entries[2].content.bytes.contains("opaque-secret"));
   for (const auto& entry : entries)
-    EXPECT_STREQ(entry.content.omission, "redacted");
+    EXPECT_EQ(entry.content.omission, Omission::redacted);
 }
 
 TEST_F(RpcTrace, RemoteBrokerCapabilityIsRedacted) {
@@ -231,7 +231,7 @@ TEST_F(RpcTrace, RemoteBrokerCapabilityIsRedacted) {
   EXPECT_FALSE(entries[0].request_id);
   EXPECT_TRUE(Text(entries[0].content).contains("ProbeRequest"));
   EXPECT_FALSE(entries[0].content.bytes.contains("private-"));
-  EXPECT_STREQ(entries[0].content.omission, "redacted");
+  EXPECT_EQ(entries[0].content.omission, Omission::redacted);
 }
 
 TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
@@ -256,7 +256,7 @@ TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
   bool evicted = false;
   for (const auto& entry : entries) {
     total += entry.content.bytes.size();
-    evicted |= std::string_view(entry.content.omission) == "evicted";
+    evicted |= entry.content.omission == Omission::evicted;
   }
   EXPECT_LE(total, kMaxContentBytes);
   EXPECT_TRUE(evicted);
@@ -268,7 +268,7 @@ TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
   settings.profile.resize(kMaxFrameToDecode + 1, 'a');
   ObserveFrame(Request(settings));
   entries = Entries();
-  EXPECT_STREQ(entries.back().content.omission, "size");
+  EXPECT_EQ(entries.back().content.omission, Omission::size);
   EXPECT_TRUE(entries.back().content.bytes.empty());
 }
 

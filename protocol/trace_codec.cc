@@ -244,7 +244,7 @@ auto Decode(std::string_view bytes) -> Content {
     std::vector<SecretField> fields;
     if (!Secrets(schema, *schema.root_table(), *F::GetAnyRoot(data), data,
                  fields))
-      return {.bytes = {}, .omission = "secret"};
+      return {.bytes = {}, .omission = Omission::secret};
     Content result{.bytes = std::string(bytes)};
     if (!fields.empty()) {
       for (const auto& field : fields) {
@@ -252,12 +252,12 @@ auto Decode(std::string_view bytes) -> Content {
         std::memset(result.bytes.data() + field.offset, 0, field.size);
       }
       data = reinterpret_cast<const uint8_t*>(result.bytes.data());
-      if (!verify(data)) return {.bytes = {}, .omission = "secret"};
-      result.omission = "redacted";
+      if (!verify(data)) return {.bytes = {}, .omission = Omission::secret};
+      result.omission = Omission::redacted;
     }
     return result;
   }
-  return {.bytes = {}, .omission = "decode"};
+  return {.bytes = {}, .omission = Omission::decode};
 }
 }  // namespace
 
@@ -328,7 +328,8 @@ auto ToWire(Snapshot snapshot) -> Tsugumi::Trace::SnapshotT {
     value->failure = std::move(entry.failure);
     value->content.assign(entry.content.bytes.begin(),
                           entry.content.bytes.end());
-    value->content_omission = entry.content.omission;
+    value->content_omission =
+        static_cast<T::ContentOmission>(entry.content.omission);
     result.entries.push_back(std::move(value));
   }
   return result;

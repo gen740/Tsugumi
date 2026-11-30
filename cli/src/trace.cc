@@ -31,13 +31,21 @@ auto Time(uint64_t unix_micros) -> std::string {
   return text;
 }
 
-auto Omission(std::string_view status) -> std::string_view {
-  if (status == "redacted") return "(secret fields were zeroed before capture)";
-  if (status == "secret") return "(not captured: it holds secrets)";
-  if (status == "size") return "(not captured: too large)";
-  if (status == "evicted") return "(no longer kept: the recorder's limit)";
-  if (status == "decode") return "(not captured: not a known protocol frame)";
-  return status;
+auto Omission(T::ContentOmission status) -> std::string_view {
+  switch (status) {
+    case T::ContentOmission::redacted:
+      return "(secret fields were zeroed before capture)";
+    case T::ContentOmission::secret:
+      return "(not captured: it holds secrets)";
+    case T::ContentOmission::size:
+      return "(not captured: too large)";
+    case T::ContentOmission::evicted:
+      return "(no longer kept: the recorder's limit)";
+    case T::ContentOmission::decode:
+      return "(not captured: not a known protocol frame)";
+    default:
+      return T::EnumNameContentOmission(status);
+  }
 }
 
 auto Print(const T::RecordedT& recorded, std::ostream& out) -> void {
@@ -55,7 +63,7 @@ auto Print(const T::RecordedT& recorded, std::ostream& out) -> void {
   }
   if (!entry.failure.empty()) out << " failed: " << entry.failure;
   out << '\n';
-  if (!entry.content_omission.empty())
+  if (entry.content_omission != T::ContentOmission::none)
     out << Omission(entry.content_omission) << '\n';
   if (!entry.content.empty()) {
     const std::string frame(entry.content.begin(), entry.content.end());

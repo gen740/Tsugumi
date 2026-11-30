@@ -59,7 +59,7 @@ extension ProjectSession {
       next.executionLastActivity = inv.executionLastActivity
       next.cpuMs = inv.cpuMs
       next.lastOutputAt = inv.lastOutputAt
-      if (inv.state == .running || inv.state == .preparing) && inv.transferDirection?.isEmpty == false && inv.transferDone < inv.transferTotal {
+      if (inv.state == .running || inv.state == .preparing) && inv.transferDirection != .none_ && inv.transferDone < inv.transferTotal {
         next.transfer = String(localized: "ファイル転送: \(inv.transferName ?? "") (\(inv.transferDone)/\(inv.transferTotal) bytes)")
       }
       // Each notification carries the invocation's stages so far.

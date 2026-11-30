@@ -43,6 +43,10 @@ enum ExecutionActivity : ubyte { unspecified = 0, waiting_store = 1, preparing =
 /// output: what the Card's process wrote to stdout and stderr, as one stream in
 /// write order. build: what schema preparation, Nix evaluation and build
 /// printed (kept apart from the Card's output so logs can be shown by stage).
+/// What a running invocation transfers: copying its closure to the worker,
+/// or downloading its outputs; none when nothing is being transferred.
+enum TransferDirection : ubyte { none = 0, copy = 1, download = 2 }
+
 enum LogStream : ubyte { unspecified = 0, output = 1, journal = 2, build = 3 }
 
 enum ValueSide : ubyte { unspecified = 0, input = 1, output = 2 }

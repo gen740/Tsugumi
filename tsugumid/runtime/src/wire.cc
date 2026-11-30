@@ -247,7 +247,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
                    ? Off<flatbuffers::String>()
                    : b.CreateString(s.implementation_label);
   auto transfer_name = b.CreateString(s.transfer_name);
-  auto transfer_direction = b.CreateString(s.transfer_direction);
   std::vector<Off<flatbuffers::String>> secret_names;
   for (const auto& name : s.secrets)
     secret_names.push_back(b.CreateString(name));
@@ -260,7 +259,7 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
           : b.CreateString(s.execution_activity_detail);
   R::InvocationSummaryBuilder ib(b);
   ib.add_transfer_name(transfer_name);
-  ib.add_transfer_direction(transfer_direction);
+  ib.add_transfer_direction(s.transfer_direction);
   ib.add_transfer_done(s.transfer_done);
   ib.add_transfer_total(s.transfer_total);
   if (s.log_truncated_at_bytes)

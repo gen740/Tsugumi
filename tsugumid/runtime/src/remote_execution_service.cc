@@ -568,7 +568,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
         s.building.clear();
       }
       if (request.transfer && !reply->transfer_name.empty())
-        request.transfer("copy", reply->transfer_name, reply->transfer_done,
+        request.transfer(TransferDirection::copy, reply->transfer_name, reply->transfer_done,
                          reply->transfer_total);
     } catch (const BrokerInstanceChanged& error) {
       s.execution_state = RemoteExecutionState::interrupted;
@@ -647,7 +647,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
             node.outputs, live_log.recorded(), request.log, request.stop,
             [&](std::string_view name, uint64_t done, uint64_t total) {
               if (request.transfer)
-                request.transfer("download", name, done, total);
+                request.transfer(TransferDirection::download, name, done, total);
             },
             request.on_remote_validation);
         if (!probe && result.realized) {

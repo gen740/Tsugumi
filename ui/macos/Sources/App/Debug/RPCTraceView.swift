@@ -223,8 +223,8 @@ struct RPCTraceView: View {
         if !row.source.isEmpty {
           Text("プロジェクト: \(row.source)").font(.caption).textSelection(.enabled)
         }
-        if let status = row.entry.contentOmission {
-          Text(omission(status)).font(.caption).foregroundStyle(.secondary)
+        if row.entry.contentOmission != .none_ {
+          Text(omission(row.entry.contentOmission)).font(.caption).foregroundStyle(.secondary)
         }
         if !row.entry.content.isEmpty {
           if let rendered, rendered.id == row.id {
@@ -235,7 +235,7 @@ struct RPCTraceView: View {
           } else {
             ProgressView().controlSize(.small)
           }
-        } else if row.entry.contentOmission == nil {
+        } else if row.entry.contentOmission == .none_ {
           Text("本文の記録はありません。").foregroundStyle(.secondary)
         }
       } else {
@@ -247,11 +247,11 @@ struct RPCTraceView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
-  private func omission(_ reason: String) -> String {
+  private func omission(_ reason: Tsugumi_Trace_ContentOmission) -> String {
     switch reason {
-    case "redacted", "secret": return String(localized: "認証情報を含むフィールドを除外しました。")
-    case "size": return String(localized: "サイズ上限を超えたため、本文を省略しました。")
-    case "evicted": return String(localized: "バッファの上限に達したため、本文を消去しました。")
+    case .redacted, .secret: return String(localized: "認証情報を含むフィールドを除外しました。")
+    case .size: return String(localized: "サイズ上限を超えたため、本文を省略しました。")
+    case .evicted: return String(localized: "バッファの上限に達したため、本文を消去しました。")
     default: return String(localized: "本文をデコードできませんでした。")
     }
   }
@@ -366,10 +366,10 @@ struct RPCTraceView: View {
       let entry = row.entry
       if entry.sequence <= snapshot.clearedThrough {
         entry.content = []
-        entry.contentOmission = nil
+        entry.contentOmission = .none_
       } else if entry.sequence <= snapshot.evictedThrough && !entry.content.isEmpty {
         entry.content = []
-        entry.contentOmission = "evicted"
+        entry.contentOmission = .evicted
       }
     }
     let additions = entries
@@ -397,7 +397,7 @@ struct RPCTraceView: View {
   private func clearContent() {
     for row in rows {
       row.entry.content = []
-      row.entry.contentOmission = nil
+      row.entry.contentOmission = .none_
     }
   }
 }

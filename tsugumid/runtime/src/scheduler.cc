@@ -1915,7 +1915,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
            trace_validation();
          },
          node.settings.record_logs ? node.settings.log_limit_bytes : 0,
-         [&](std::string_view direction, std::string_view name, uint64_t done,
+         [&](TransferDirection direction, std::string_view name, uint64_t done,
              uint64_t total) {
            const auto now = now_ms();
            if (done && done != total && s.transfer_name == name &&
@@ -1938,7 +1938,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
            journal(phase_name(s.stages.empty() ? Phase::execute : s.stages.back().phase), event,
                    node.path, inv, message);
          }});
-    s.transfer_direction.clear();
+    s.transfer_direction = TransferDirection::none;
     s.transfer_name.clear();
     Produced p;
     p.failure = std::move(result.failure);

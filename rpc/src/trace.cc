@@ -109,7 +109,7 @@ auto detail::Record(uint64_t epoch, Link& link, const char* from,
     if (DecodeMode(epoch) == Mode::Capture) {
       entry.content = bytes.size() <= kMaxFrameToDecode
                           ? codec->decode(bytes)
-                          : Content{.bytes = {}, .omission = "size"};
+                          : Content{.bytes = {}, .omission = Omission::size};
     }
     auto& state = State();
     std::lock_guard lock(state.mutex);
@@ -135,7 +135,7 @@ auto detail::Record(uint64_t epoch, Link& link, const char* from,
         break;
       if (old.content.bytes.empty()) continue;
       state.content_bytes -= old.content.bytes.size();
-      old.content = {.bytes = {}, .omission = "evicted"};
+      old.content = {.bytes = {}, .omission = Omission::evicted};
       state.evicted_through = old.sequence;
     }
     state.content_bytes += entry.content.bytes.size();

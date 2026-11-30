@@ -12,6 +12,10 @@ namespace tsugumi::trace {
 
 enum class Mode { Off, Trace, Capture };
 enum class Direction { Request, Reply, Event, Notification };
+// Why a captured entry has no content, in Tsugumi.Trace.ContentOmission's
+// order: none, or it was too large, evicted, held a secret that could not be
+// zeroed, had its secret fields zeroed (content kept), or was not decodable.
+enum class Omission { none, size, evicted, secret, redacted, decode };
 
 struct Metadata {
   Direction direction;
@@ -24,7 +28,7 @@ struct Metadata {
 // none. A reader renders it with the frame's schema (`tsugumi trace`).
 struct Content {
   std::string bytes;
-  const char* omission = "";
+  Omission omission = Omission::none;
 };
 
 struct Codec {

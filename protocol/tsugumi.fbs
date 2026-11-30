@@ -1133,7 +1133,7 @@ table InvocationSummary {
   batch_size:uint32 = null (id: 18);
   implementation_index:uint32 = null (id: 19);
   transfer_name:string (id: 20);
-  transfer_direction:string (id: 21);
+  transfer_direction:Tsugumi.Data.TransferDirection (id: 21);
   transfer_done:uint64 (id: 22);
   transfer_total:uint64 (id: 23);
   /// The invocation omitted log output at this combined limit, in bytes.

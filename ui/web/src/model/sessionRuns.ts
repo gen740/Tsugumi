@@ -125,7 +125,7 @@ export abstract class SessionRuns extends SessionViews {
         executionService: sOpt(inv.executionService), executionActivity: inv.executionActivity,
         executionActivityDetail: sOpt(inv.executionActivityDetail), executionLastActivity: inv.executionLastActivity,
         cpuMs: inv.cpuMs !== null ? Number(inv.cpuMs) : undefined, lastOutputAt: inv.lastOutputAt !== null ? Number(inv.lastOutputAt) : undefined,
-        transfer: (inv.state === D.CardState.running || inv.state === D.CardState.preparing) && inv.transferDirection && inv.transferDone < inv.transferTotal
+        transfer: (inv.state === D.CardState.running || inv.state === D.CardState.preparing) && inv.transferDirection !== D.TransferDirection.none && inv.transferDone < inv.transferTotal
           ? L('ファイル転送: {0} ({1}/{2} bytes)', s(inv.transferName), String(inv.transferDone), String(inv.transferTotal)) : undefined,
         // Each notification carries the invocation's stages so far.
         stages: stageRecords(inv.stages), cached: !!inv.buildCached,
