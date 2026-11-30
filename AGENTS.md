@@ -46,6 +46,7 @@ Start with the [design index](docs/design/README.md) or [architecture](docs/desi
 
 Instructions for Claude Code, Codex and others (`CLAUDE.md` is a link to this file).
 
+- **Responsibilities:** decide what each part manages and what it only handles, and keep those responsibilities separate. Don't reach with complex checks for what that separation already guarantees: once a part has handed something off (a process to the OS, a value to the Card), its responsibility ends there.
 - **Language:** documents, code comments, commit messages and pull requests are in English. UI text is Japanese, with the English strings in `ui/shared/i18n/en.json`.
 - **Mac app:** someone else works on the same Mac, so launch the app in the background with [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (`open -g`), and sign builds with `TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh`; an ad hoc signed build is a different app on every rebuild and asks for the keychain password ("Signing development builds" in [RELEASING.md](RELEASING.md)).
 - **Commands:** repository commands are flake apps: `nix run .#guest-image` (the guest image from its CI artifact), `nix run .#dev` (build Tsugumi Dev; agents pass `--no-open` and launch through `run-ui.sh`), `nix run .#release`, `.#dev-doc` / `.#build-doc` / `.#test-doc`.
