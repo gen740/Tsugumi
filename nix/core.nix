@@ -7,6 +7,7 @@
   pkg-config,
   flatbuffers,
   sqlite,
+  zstd,
   libgit2,
   icu,
   curl,
@@ -77,6 +78,7 @@ clangStdenv.mkDerivation {
   buildInputs = [
     flatbuffers
     sqlite
+    zstd
     libgit2
     curl
     openssl

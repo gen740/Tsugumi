@@ -11,8 +11,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <shared_mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -93,7 +93,8 @@ class History {
   // lose the last ones. `durable` also waits for the disk, for a commit that
   // something outside the core acts on (a remote job released after its
   // result is recorded).
-  enum class Sync { normal, durable };
+  // A deletion also waits for physical reclamation before acknowledging it.
+  enum class Sync { normal, durable, reclaim };
   // Ordered async write. Blocks while the queue is full (backpressure).
   void submit(Work work, std::function<void(bool ok)> done = {},
               Sync sync = Sync::normal);
@@ -286,7 +287,8 @@ class History {
 
   // Deletes the finished runs that ended before the cutoff (all when omitted)
   // from .tsugumi/runs.sqlite.
-  static auto delete_runs(sql::Db& db, std::optional<int64_t> ended_before, uint64_t* file_bytes = nullptr)
+  static auto delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
+                          uint64_t* file_bytes = nullptr)
       -> std::vector<std::string>;
 
  private:

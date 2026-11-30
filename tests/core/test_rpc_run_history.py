@@ -127,10 +127,13 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
 
     operation = new_id()
     cutoff = runs[1][1].endedAt + 1
+    bodies = project / ".tsugumi/runs"
+    removed_bytes = sum(f.stat().st_size for run_id in run_ids[:2]
+                        for f in (bodies / run_id).rglob("*") if f.is_file())
     deleted = client.call("RunHistoryDeleteRequest", opId=operation, endedBefore=cutoff)
     assert deleted.deletedRuns == 2 and deleted.freedBytes > 0
     assert listed(client) == [run_ids[2]]
-    bodies = project / ".tsugumi/runs"
+    assert deleted.freedBytes >= removed_bytes > 0
     assert all(not (bodies / removed).exists() for removed in run_ids[:2])
     assert (bodies / run_ids[2]).is_dir()
     for run_id, artifact_id in zip(run_ids[:2], artifact_ids[:2]):

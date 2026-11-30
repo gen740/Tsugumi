@@ -2,11 +2,10 @@
 
 import pytest
 
+from harness.daemon import Daemon, StartupFailure
 from harness.fixtures import worker_project
 from harness.scenario import run, wait_run
 from Tsugumi.Data.RunState import RunState
-
-from harness.daemon import Daemon, StartupFailure
 
 
 def test_unreadable_history_is_preserved(project):
@@ -24,6 +23,7 @@ def test_unreadable_history_is_preserved(project):
     assert failure.value.kind == "project_open_failed"
     assert database.read_bytes() == b"invalid SQLite database"
     assert artifact.read_bytes() == b"result"
+
 
 def test_committed_file_end_controls_recovery(core_factory, project, tmp_path):
     daemon = core_factory(mocked_builds=True, mocked_worker=True)

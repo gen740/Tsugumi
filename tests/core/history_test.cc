@@ -1,6 +1,7 @@
 #include "history.hh"
 
 #include <gtest/gtest.h>
+#include <zstd.h>
 
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
@@ -96,6 +97,135 @@ TEST(RunHistory, JournalTerminalPagesMatchIndexedOutputInEveryScope) {
         db->prepare(std::string("SELECT 1 FROM ") + table + " WHERE stream=?");
     EXPECT_FALSE(rows.bind(1, static_cast<int>(LogStream::journal)).step());
   }
+}
+
+TEST(RunHistory, FrameRolloversAndOpenTailMatchLivePages) {
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("tsugumi-log-frames-" + crypto::uuid4());
+  std::filesystem::create_directory(root);
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() { std::filesystem::remove_all(path); }
+  } cleanup{root};
+  auto live = History::open_live_logs();
+  auto history = std::make_unique<History>(root / "runs.sqlite");
+  const auto stream = LogStream::output;
+  std::string raw;
+  bool reject_next = false;
+  auto append = [&](const CardPath& card, uint64_t invocation,
+                    std::string text) {
+    history->write_sync([&](sql::Db& db) {
+      if (std::exchange(reject_next, false))
+        sqlite3_commit_hook(db.get(), [](void*) { return 1; }, nullptr);
+      else
+        sqlite3_commit_hook(db.get(), nullptr, nullptr);
+      History::append_log(db, "1", card, invocation, stream, text);
+    });
+    History::append_log(*live, "1", card, invocation, stream, text);
+    raw += text;
+  };
+  auto compare = [&](std::optional<CardPath> card, std::optional<uint64_t> inv,
+                     bool terminal, bool tail, uint64_t offset,
+                     std::optional<uint64_t> before,
+                     std::optional<uint64_t> since) {
+    auto get = [&](sql::Db& db) {
+      return History::read_log(db, "1", card, inv, stream, offset, tail, 37,
+                               before, terminal, since);
+    };
+    const auto expected = get(*live);
+    const auto actual = history->read(get);
+    EXPECT_EQ(actual.text, expected.text);
+    EXPECT_EQ(actual.size, expected.size);
+    EXPECT_EQ(actual.raw_size, expected.raw_size);
+    EXPECT_EQ(actual.offset, expected.offset);
+    EXPECT_EQ(actual.next_offset, expected.next_offset);
+    EXPECT_EQ(actual.line_number, expected.line_number);
+    EXPECT_EQ(actual.starts_line, expected.starts_line);
+    EXPECT_EQ(actual.truncated, expected.truncated);
+    EXPECT_EQ(actual.exists, expected.exists);
+    EXPECT_EQ(actual.reset, expected.reset);
+  };
+  append({"a"}, 1, "雪\n");
+  compare({}, {}, true, true, 0, {}, {});
+  append({"b"}, 1, std::string(65531, 'x'));
+  compare({}, {}, true, true, 0, {}, {});
+  // Reject the commit that would replace the tail with a sealed frame.
+  reject_next = true;
+  append({"a"}, 1, "é🌱\rΩ\n");
+  compare({}, {}, true, true, 0, {}, {});
+  // Reopen while there is both a sealed frame and a readable raw tail.
+  const auto tail_path = history->read([&](sql::Db& db) {
+    auto row = db.prepare("SELECT path FROM log_tails");
+    row.step();
+    return root / row.text(0);
+  });
+  history.reset();
+  const auto tail_bytes = fs::read_file_or_throw(tail_path);
+  fs::write_atomic(tail_path, tail_bytes + "unpublished");
+  history = std::make_unique<History>(root / "runs.sqlite");
+  EXPECT_EQ(fs::read_file_or_throw(tail_path), tail_bytes);
+  compare({}, {}, false, false, 65530, {}, {});
+  append({"a"}, 2, std::string(65536, 'y') + "\ré\nend");
+  compare({}, {}, false, false, 0, 65541, {});
+  for (const bool terminal : {false, true}) {
+    compare({}, {}, terminal, true, 0, {}, {});
+    compare(CardPath{"a"}, {}, terminal, true, 0, {}, {});
+    compare(CardPath{"a"}, 1, terminal, false, 0, {}, {});
+    compare(CardPath{"b"}, 1, terminal, true, 0, {}, {});
+  }
+  compare({}, {}, true, false, 0, {}, 65536);
+  InvocationRecordData record;
+  record.summary.run_id = "1";
+  record.summary.card = {"a"};
+  record.summary.invocation = 2;
+  record.summary.state = CardState::succeeded;
+  history->write_sync(
+      [&](sql::Db& db) { history->complete_invocation(db, record); });
+  compare({}, {}, true, false, 0, {}, 65536);
+  uint64_t first_payload = 0;
+  history->read([&](sql::Db& db) {
+    EXPECT_FALSE(db.prepare("SELECT 1 FROM log_tails").step());
+    EXPECT_FALSE(
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN "
+                   "('logs_run','logs_card','logs_inv','log_terminal_tiles')")
+            .step());
+    auto rows = db.prepare(
+        "SELECT offset,prefix,packed,plain,lf FROM log_frames ORDER BY offset");
+    std::string decoded;
+    size_t count = 0;
+    const auto path = root / "runs/1/logs/output.log";
+    while (rows.step()) {
+      const auto bytes =
+          fs::read_range(path, rows.u64(0) + rows.u64(1), rows.u64(2));
+      if (!count) first_payload = rows.u64(0) + rows.u64(1);
+      ASSERT_TRUE(bytes);
+      ASSERT_EQ(ZSTD_findFrameCompressedSize(bytes->data(), bytes->size()),
+                bytes->size());
+      std::string frame(rows.u64(3), '\0');
+      EXPECT_LE(frame.size(), 65536u);
+      if (count < 2) EXPECT_EQ(frame.size(), 65536u);
+      ASSERT_EQ(ZSTD_decompress(frame.data(), frame.size(), bytes->data(),
+                                bytes->size()),
+                frame.size());
+      EXPECT_EQ(std::ranges::count(frame, '\n'),
+                static_cast<int64_t>(rows.u64(4)));
+      decoded += frame;
+      ++count;
+    }
+    EXPECT_EQ(count, 3u);
+    EXPECT_EQ(decoded, raw);
+    EXPECT_LT(std::filesystem::file_size(path), raw.size() / 2);
+  });
+  // The cold tail of either representation never opens the first text frame.
+  history.reset();
+  const auto path = root / "runs/1/logs/output.log";
+  auto damaged = fs::read_file_or_throw(path);
+  damaged.at(first_payload) = 0;
+  fs::write_atomic(path, damaged);
+  history = std::make_unique<History>(root / "runs.sqlite");
+  compare({}, {}, false, true, 0, {}, {});
+  compare({}, {}, true, true, 0, {}, {});
+  EXPECT_THROW(compare({}, {}, false, false, 0, {}, {}), Failed);
 }
 
 TEST(RunHistory, NotebookFailurePositionRoundtrip) {

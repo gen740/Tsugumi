@@ -26,6 +26,19 @@ waits for readers of earlier snapshots before reclaiming the files. The Logs
 category removes output. Full run deletion also removes build and journal.
 Last saved inputs remain available after their producing run is deleted.
 
+Each stream closes a block every 64 KiB of UTF-8 bytes. A scalar can span
+two frames. Finishing an invocation or run closes its partial blocks. The
+`.log` is a standard zstd stream. A skippable frame carries an unsigned
+varint directory length and its compressed append headers, followed by an
+independent level-3 zstd frame containing the concatenated text. Each append
+header identifies its Card and invocation, byte and LF counts, remaining
+bytes in that append and runs of scalar, CR and LF counts for terminal redraw.
+`log_frames` indexes the block offset, header length, compressed and plain
+text lengths, and LF count. Readers extend a scope's in-memory byte, line and
+terminal indexes from the headers and decompress the text for the page.
+Until sealed, a stream's tail generation holds append headers and plain text.
+Sealing publishes the completed frame and retires that generation atomically.
+
 Created artifacts live under
 `.tsugumi/artifacts/<run>/<card path>/@<invocation index>/<counter>/`. The database
 maps UUIDs to their location, KEEP flag, size and sealed tree hash. Run History

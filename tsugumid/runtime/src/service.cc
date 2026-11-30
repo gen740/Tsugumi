@@ -1687,6 +1687,10 @@ bool Service::replay_or_join(RequestIn& req, const std::string& op_id,
       throw Failed(FailureKind::operation_conflict,
                    "op_id was already used for a different request",
                    {{"op_id", op_id}});
+    // A category receipt can already exist after unlink failed. Finish its
+    // durable cleanup before acknowledging the retry.
+    if (kind == "history_category_delete")
+      history_->write_sync([](sql::Db&) {}, History::Sync::reclaim);
     reply(req, receipt_reply(req.request_id, rc->bytes, true));
     return true;
   }
@@ -2761,10 +2765,12 @@ void Service::history_category_delete(RequestIn& req) {
         return entry.second.picture.run_id == run_id;
       });
     }
-    history_->write_sync([&](sql::Db& db) {
-      History::delete_category(db, run_id, category);
-      History::put_receipt(db, op_id, kind, digest, receipt);
-    });
+    history_->write_sync(
+        [&](sql::Db& db) {
+          History::delete_category(db, run_id, category);
+          History::put_receipt(db, op_id, kind, digest, receipt);
+        },
+        History::Sync::reclaim);
     if (pictures.owns_lock()) pictures.unlock();
     if (category == R::RunRecordCategory::Artifacts)
       remove_run_artifacts(run_id);
@@ -2809,34 +2815,41 @@ void Service::history_delete(RequestIn& req) {
     uint64_t before = 0;
     uint64_t files = 0;
     std::vector<std::string> ids;
-    history_->write_sync([&](sql::Db& db) {
-      auto pending = db.prepare("SELECT ids, artifact_bytes, database_bytes "
-                                "FROM pending_history_deletions WHERE op_id=?");
-      pending.bind(1, op_id);
-      if (pending.step()) {
-        ids.clear();
-        for (const auto& id : json::Array(pending.text(0)))
-          ids.push_back(json::String(id));
-        files = pending.u64(1);
-        before = pending.u64(2);
-        return;
-      }
-      before = sizes();
-      files = 0;
-      ids = History::delete_runs(db, r->ended_before(), &files);
-      std::vector<std::string> encoded;
-      const auto root = store_->state_dir() / "artifacts";
-      if (stdfs::is_symlink(root))
-        throw std::runtime_error("artifact storage is a symbolic link");
-      for (const auto& id : ids) {
-        encoded.push_back(json::Quote(id));
-        if (crypto::is_run_id(id) && !stdfs::is_symlink(root / id))
-          files += fs::directory_size(root / id);
-      }
-      db.prepare("INSERT INTO pending_history_deletions VALUES(?,?,?,?,?)")
-          .bind(1, op_id).bind(2, digest).bind(3, json::Encode(encoded))
-          .bind(4, files).bind(5, before).run();
-    });
+    history_->write_sync(
+        [&](sql::Db& db) {
+          auto pending = db.prepare(
+              "SELECT ids, artifact_bytes, database_bytes "
+              "FROM pending_history_deletions WHERE op_id=?");
+          pending.bind(1, op_id);
+          if (pending.step()) {
+            ids.clear();
+            for (const auto& id : json::Array(pending.text(0)))
+              ids.push_back(json::String(id));
+            files = pending.u64(1);
+            before = pending.u64(2);
+            return;
+          }
+          before = sizes();
+          files = 0;
+          ids = History::delete_runs(db, r->ended_before(), &files);
+          std::vector<std::string> encoded;
+          const auto root = store_->state_dir() / "artifacts";
+          if (stdfs::is_symlink(root))
+            throw std::runtime_error("artifact storage is a symbolic link");
+          for (const auto& id : ids) {
+            encoded.push_back(json::Quote(id));
+            if (crypto::is_run_id(id) && !stdfs::is_symlink(root / id))
+              files += fs::directory_size(root / id);
+          }
+          db.prepare("INSERT INTO pending_history_deletions VALUES(?,?,?,?,?)")
+              .bind(1, op_id)
+              .bind(2, digest)
+              .bind(3, json::Encode(encoded))
+              .bind(4, files)
+              .bind(5, before)
+              .run();
+        },
+        History::Sync::reclaim);
     if (opts_.fault == "after_history_delete") ::_exit(97);
     for (const auto& id : ids)
       if (crypto::is_run_id(id)) remove_run_artifacts(id);

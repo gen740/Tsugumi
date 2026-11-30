@@ -107,6 +107,17 @@ in
         definition["buildTimeoutSeconds"] = 120
     write(project, {"probe": definition}, [card("probe", "probe")], [])
     client = core_factory().connect()
+    with closing(sqlite3.connect(project / ".tsugumi/runs.sqlite")) as db:
+        db.executescript(f"""
+            CREATE TABLE observed_appends(n INTEGER);
+            INSERT INTO observed_appends VALUES(0);
+            CREATE TRIGGER observe_first_append AFTER INSERT ON log_ends
+            WHEN new.card='' AND new.stream={LogStream.build}
+            BEGIN UPDATE observed_appends SET n=n+1; END;
+            CREATE TRIGGER observe_later_append AFTER UPDATE ON log_ends
+            WHEN new.card='' AND new.stream={LogStream.build}
+            BEGIN UPDATE observed_appends SET n=n+1; END;
+        """)
     run_id = run(client, "probe", propagate=False)
 
     def log_update(note):
@@ -160,13 +171,12 @@ in
     assert_accepted_log(build)
     assert build.split("after invalid bytes\n", 1)[1].split("builder line 0000\n", 1)[0].strip()
     with closing(sqlite3.connect(project / ".tsugumi" / "runs.sqlite")) as db:
-        writes, = db.execute("SELECT appends FROM log_ends WHERE run_id=? AND stream=? AND card='' AND invocation=0",
-                             (run_id, LogStream.build)).fetchone()
+        writes, = db.execute("SELECT n FROM observed_appends").fetchone()
     # The reader collects lines across pipe reads and delivers them on an
     # interval, so writes follow elapsed time, not how the OS splits reads
     # (a read often holds one or two lines). 1,200 lines must not
     # become one write per line or per read.
-    assert writes < 600
+    assert 0 < writes < 600
 
     if state == RunState.failed:
         assert record.summary.state == CardState.failed

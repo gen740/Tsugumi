@@ -3,6 +3,7 @@
 #include "history.hh"
 
 namespace tsugumi::history_log {
+auto seal(sql::Db& db, const std::string& run) -> void;
 auto initialize(sql::Db& db) -> void;
 auto append(sql::Db& db, const std::string& run, const CardPath& card,
             uint64_t invocation, LogStream stream, const std::string& text)

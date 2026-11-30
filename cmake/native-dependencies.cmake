@@ -1,6 +1,7 @@
 find_package(flatbuffers CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 # The macOS app's host uses the system SQLite instead (hostd/tools/build-macos.sh).
 set(TSUGUMI_HOST_SQLITE_LIBRARY "" CACHE FILEPATH "SQLite library used by the native host service")
 add_library(native_sqlite INTERFACE)

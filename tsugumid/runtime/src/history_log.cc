@@ -1,11 +1,14 @@
 #include "history_log.hh"
 
+#include <zstd.h>
+
 #include <algorithm>
 #include <array>
 #include <limits>
 #include <ranges>
 
 #include "history_files.hh"
+#include "tsugumi/util/crypto.hh"
 
 namespace tsugumi::history_log {
 namespace {
@@ -58,31 +61,41 @@ auto take(std::string_view& in, uint64_t count) -> std::string_view {
   return result;
 }
 
-// The terminal layout depends only on scalar widths, LF and CR. Index their
+// The terminal layout depends only on scalar counts, LF and CR. Index their
 // runs so even a cold terminal tail can skip text outside its rendered page.
 auto shape(std::string_view text) -> std::string {
   std::string out;
   unsigned previous = 0;
-  size_t count = 0;
-  for (size_t i = 0; i < text.size();) {
-    const auto c = text[i];
-    size_t end = i + 1;
-    while (end < text.size() &&
-           (static_cast<uint8_t>(text[end]) & 0xc0) == 0x80)
-      ++end;
-    const auto width = end - i;
-    if (width > 4) broken();
-    const unsigned kind = c == '\r' ? 5 : c == '\n' ? 6 : width;
+  uint64_t count = 0;
+  for (const unsigned char c : text) {
+    if ((c & 0xc0) == 0x80) continue;
+    const unsigned kind = c == '\r' ? 1 : c == '\n' ? 2 : 0;
     if (kind != previous && count) {
-      number(out, ((count - 1) << 3) | previous);
+      number(out, ((count - 1) << 2) | previous);
       count = 0;
     }
     previous = kind;
     ++count;
-    i = end;
   }
-  if (count) number(out, ((count - 1) << 3) | previous);
+  if (count) number(out, ((count - 1) << 2) | previous);
   return out;
+}
+
+auto compress(std::string_view bytes) -> std::string {
+  std::string packed(ZSTD_compressBound(bytes.size()), '\0');
+  const auto n = ZSTD_compress(packed.data(), packed.size(), bytes.data(),
+                               bytes.size(), 3);
+  if (ZSTD_isError(n)) throw sql::Error(ZSTD_getErrorName(n));
+  packed.resize(n);
+  return packed;
+}
+
+auto decompress(std::string_view packed, size_t size) -> std::string {
+  std::string plain(size, '\0');
+  const auto n =
+      ZSTD_decompress(plain.data(), plain.size(), packed.data(), packed.size());
+  if (n != size || ZSTD_isError(n)) broken();
+  return plain;
 }
 
 auto header(std::string_view card, uint64_t inv, std::string_view text,
@@ -94,6 +107,9 @@ auto header(std::string_view card, uint64_t inv, std::string_view text,
   number(out, static_cast<uint64_t>(text.size()));
   number(out, static_cast<uint64_t>(std::ranges::count(text, '\n')));
   number(out, remaining);
+  const auto leading = std::ranges::find_if(
+      text, [](unsigned char c) { return (c & 0xc0) != 0x80; });
+  number(out, leading - text.begin());
   const auto layout = shape(text);
   number(out, layout.size());
   out += layout;
@@ -120,22 +136,27 @@ auto header_size(std::string_view prefix) -> uint32_t {
 
 struct Frame {
   std::string path;
-  uint64_t offset, packed, plain;
+  uint64_t start, offset, packed, plain;
+  bool compressed;
 };
 struct Part {
-  size_t frame;
-  uint64_t within, start, size, lf_before;
+  uint64_t global, start, size, lf_before, scalar_start, leading;
 };
 struct Glyphs {
-  uint64_t raw, count, width;
+  uint64_t scalar, count;
 };
 struct Scope {
   std::vector<Frame> frames;
   std::vector<Part> parts;
   uint64_t bytes = 0, lfs = 0;
+  // Part addresses stay valid as the raw tail becomes a sealed frame.
+  uint64_t indexed = 0, closed_end = 0, closed_text = 0;
+  size_t closed_frames = 0;
+  std::string tail_path;
+  uint64_t tail_size = 0, tail_text = 0;
   // Non-overlapping spans of the final terminal screen, in scalar cells.
   std::map<uint64_t, Glyphs> screen;
-  std::vector<uint64_t> lines{0};
+  uint64_t scalars = 0, line_start = 0;
   uint64_t cursor = 0, cells = 0, redrawn_at = 0;
 
   auto split(uint64_t at) -> void {
@@ -144,12 +165,11 @@ struct Scope {
     const auto delta = at - it->first;
     if (!delta) return;
     auto& left = it->second;
-    screen.emplace(at, Glyphs{left.raw + delta * left.width, left.count - delta,
-                              left.width});
+    screen.emplace(at, Glyphs{left.scalar + delta, left.count - delta});
     left.count = delta;
   }
 
-  auto put(uint64_t raw, uint64_t count, uint64_t width, uint64_t end) -> void {
+  auto put(uint64_t scalar, uint64_t count, uint64_t end) -> void {
     if (cursor < cells) {
       redrawn_at = end;
       split(cursor);
@@ -157,12 +177,11 @@ struct Scope {
       screen.erase(screen.lower_bound(cursor),
                    screen.lower_bound(cursor + count));
     }
-    auto it = screen.emplace(cursor, Glyphs{raw, count, width}).first;
+    auto it = screen.emplace(cursor, Glyphs{scalar, count}).first;
     if (it != screen.begin()) {
       auto prior = std::prev(it);
       auto& g = prior->second;
-      if (g.width == width && prior->first + g.count == cursor &&
-          g.raw + g.count * width == raw) {
+      if (prior->first + g.count == cursor && g.scalar + g.count == scalar) {
         g.count += count;
         screen.erase(it);
       }
@@ -171,52 +190,58 @@ struct Scope {
     cells = std::max(cells, cursor);
   }
 
-  auto layout(std::string_view shapes, uint64_t raw, uint64_t end) -> void {
+  auto layout(std::string_view shapes, uint64_t end, uint64_t byte_count)
+      -> void {
+    const auto first = scalars;
     while (!shapes.empty()) {
       const auto code = number(shapes);
-      const auto kind = code & 7;
-      const auto count = (code >> 3) + 1;
-      if (!kind || kind > 6) broken();
-      if (kind == 5)
-        cursor = lines.back();
-      else if (kind == 6) {
-        cursor = cells;
-        const auto start = cursor;
-        put(raw, count, 1, end);
-        for (uint64_t i = 1; i <= count; ++i) lines.push_back(start + i);
-      } else
-        put(raw, count, kind, end);
-      raw += count * (kind <= 4 ? kind : 1);
+      const auto kind = code & 3, count = (code >> 2) + 1;
+      if (kind > 2 || count > byte_count - (scalars - first)) broken();
+      if (kind == 1)
+        cursor = line_start;
+      else {
+        if (kind == 2) cursor = cells;
+        put(scalars, count, end);
+        if (kind == 2) line_start = cursor;
+      }
+      scalars += count;
     }
   }
 };
 
 auto index_headers(Scope& scope, Frame frame, std::string_view headers,
                    const std::optional<std::string>& card,
-                   std::optional<uint64_t> invocation, bool terminal) -> void {
-  uint64_t within = 0;
-  const auto frame_index = scope.frames.size();
+                   std::optional<uint64_t> invocation, bool terminal)
+    -> uint64_t {
+  uint64_t within = 0, newlines = 0;
+
   while (!headers.empty()) {
     const auto id = take(headers, number(headers));
     const auto inv = number(headers);
     const auto size = number(headers);
     const auto lf = number(headers);
     const auto remaining = number(headers);
+    const auto leading = number(headers);
     const auto layout = take(headers, number(headers));
-    if (!size || size > frame.plain - within || lf > size) broken();
-    if ((!card || id == *card) && (!invocation || inv == *invocation)) {
+    if (!size || size > frame.plain - within || lf > size || leading > size ||
+        leading > 3)
+      broken();
+    const auto global = frame.start + within;
+    if (global >= scope.indexed && (!card || id == *card) &&
+        (!invocation || inv == *invocation)) {
       scope.parts.push_back(
-          {frame_index, within, scope.bytes, size, scope.lfs});
-      if (terminal)
-        scope.layout(layout, scope.bytes, scope.bytes + size + remaining);
+          {global, scope.bytes, size, scope.lfs, scope.scalars, leading});
+      if (terminal) scope.layout(layout, scope.bytes + size + remaining, size);
       scope.bytes += size;
       scope.lfs += lf;
     }
     within += size;
+    newlines += lf;
   }
   if (within != frame.plain) broken();
-  if (!scope.parts.empty() && scope.parts.back().frame == frame_index)
-    scope.frames.push_back(std::move(frame));
+  scope.indexed = std::max(scope.indexed, frame.start + within);
+  scope.frames.push_back(std::move(frame));
+  return newlines;
 }
 
 struct PageReader {
@@ -229,32 +254,61 @@ struct PageReader {
     return std::prev(
         std::ranges::upper_bound(scope.parts, at, {}, &Part::start));
   }
+  auto bytes(const Part& part) -> std::string_view {
+    const auto frame = std::prev(
+        std::ranges::upper_bound(scope.frames, part.global, {}, &Frame::start));
+    const auto index = static_cast<size_t>(frame - scope.frames.begin());
+    if (current != index) {
+      const auto& f = *frame;
+      auto packed = history_files::read(db, f.path, f.offset + f.packed,
+                                        f.offset, f.packed);
+      decoded = f.compressed ? decompress(packed, f.plain) : std::move(packed);
+      current = index;
+    }
+    return std::string_view(decoded).substr(part.global - frame->start,
+                                            part.size);
+  }
   auto range(uint64_t at, uint64_t count) -> std::string {
     std::string out;
     if (!count) return out;
     for (auto it = part_at(at); count; ++it) {
       if (it == scope.parts.end()) broken();
-      if (current != it->frame) {
-        const auto& f = scope.frames.at(it->frame);
-        decoded = history_files::read(db, f.path, f.offset + f.packed, f.offset,
-                                      f.packed);
-        current = it->frame;
-      }
       const auto skip = at - it->start;
       const auto n = std::min(count, it->size - skip);
-      out.append(decoded, it->within + skip, n);
+      out += bytes(*it).substr(skip, n);
       at += n;
       count -= n;
     }
     return out;
   }
+  auto raw_position(uint64_t cell) -> uint64_t {
+    if (cell == scope.scalars) return scope.bytes;
+    auto it = std::prev(
+        std::ranges::upper_bound(scope.parts, cell, {}, &Part::scalar_start));
+    auto skip = cell - it->scalar_start;
+    if (!skip) return it->start + it->leading;
+    const auto data = bytes(*it);
+    for (size_t i = 0; i < data.size(); ++i)
+      if ((static_cast<uint8_t>(data[i]) & 0xc0) != 0x80 && !skip--)
+        return it->start + i;
+    broken();
+  }
+  auto line(uint64_t at) -> uint64_t {
+    if (at == scope.bytes) return scope.lfs + 1;
+    const auto it = part_at(at);
+    return it->lf_before + 1 +
+           std::ranges::count(bytes(*it).substr(0, at - it->start), '\n');
+  }
 };
 
 auto store_frame(sql::Db& db, const std::string& run, LogStream stream,
                  std::string_view headers, std::string_view text) -> void {
-  auto bytes = envelope(headers);
+  std::string directory;
+  number(directory, headers.size());
+  directory += compress(headers);
+  auto bytes = envelope(directory);
   const uint64_t prefix = bytes.size();
-  bytes += text;
+  bytes += compress(text);
   const auto offset =
       history_files::append(db, log_path(run, stream), bytes, run,
                             stream == LogStream::output ? kOutput : -1);
@@ -263,18 +317,74 @@ auto store_frame(sql::Db& db, const std::string& run, LogStream stream,
       .bind(2, static_cast<int>(stream))
       .bind(3, offset)
       .bind(4, prefix)
-      .bind(5, static_cast<uint64_t>(text.size()))
+      .bind(5, static_cast<uint64_t>(bytes.size()) - prefix)
       .bind(6, static_cast<uint64_t>(text.size()))
       .bind(7, static_cast<uint64_t>(std::ranges::count(text, '\n')))
       .run();
 }
 
+struct Tail {
+  std::string path;
+  uint64_t plain = 0, size = 0;
+};
+
+auto active_tail(sql::Db& db, const std::string& run, LogStream stream)
+    -> Tail {
+  auto row = db.prepare(
+      "SELECT path,plain,size FROM log_tails JOIN history_files USING(path) "
+      "WHERE log_tails.run_id=? AND stream=?");
+  if (!row.bind(1, run).bind(2, static_cast<int>(stream)).step()) return {};
+  if (!row.u64(1) || row.u64(1) >= kFrameText) broken();
+  return {row.text(0), row.u64(1), row.u64(2)};
+}
+
+// Tail records are append-only. Publishing a sealed frame retires the old
+// tail generation; a reader's snapshot always addresses one representation.
+auto visit_tail(sql::Db& db, const Tail& tail, uint64_t from,
+                uint64_t text_before, auto visit) -> void {
+  if (from == tail.size) return;
+  const auto bytes = history_files::read(db, tail.path, tail.size, from);
+  std::string_view rest(bytes);
+  uint64_t total = text_before;
+  while (!rest.empty()) {
+    const auto h = take(rest, header_size(take(rest, 8)));
+    auto fields = h;
+    take(fields, number(fields));  // Card path
+    number(fields);                // Invocation
+    const auto size = number(fields);
+    const auto at = tail.size - rest.size();
+    const auto text = take(rest, size);
+    total += size;
+    visit(h, text, at);
+  }
+  if (total != tail.plain || total > kFrameText) broken();
+}
+
+auto close_tail(sql::Db& db, const std::string& run, LogStream stream,
+                Tail& tail, std::string_view last_header = {},
+                std::string_view last_text = {}) -> void {
+  std::string headers, text;
+  visit_tail(db, tail, 0, 0, [&](auto h, auto part, auto) {
+    headers += h;
+    text += part;
+  });
+  headers += last_header;
+  text += last_text;
+  if (text.empty()) return;
+  store_frame(db, run, stream, headers, text);
+  if (!tail.path.empty()) {
+    db.prepare("DELETE FROM log_tails WHERE path=?").bind(1, tail.path).run();
+    history_files::retire(db, tail.path);
+    tail = {};
+  }
+}
+
 auto advance(sql::Db& db, const std::string& run, LogStream stream,
              const std::string& card, uint64_t inv, std::string_view text)
     -> uint64_t {
-  auto row = db.prepare(R"SQL(INSERT INTO log_ends VALUES(?,?,?,?,?,?,1)
+  auto row = db.prepare(R"SQL(INSERT INTO log_ends VALUES(?,?,?,?,?,?)
     ON CONFLICT(run_id,stream,card,invocation) DO UPDATE SET
-    bytes=bytes+excluded.bytes, lf=lf+excluded.lf, appends=appends+1 RETURNING bytes)SQL");
+    bytes=bytes+excluded.bytes, lf=lf+excluded.lf RETURNING bytes)SQL");
   row.bind(1, run)
       .bind(2, static_cast<int>(stream))
       .bind(3, card)
@@ -293,8 +403,11 @@ CREATE TABLE IF NOT EXISTS log_truncations(
   limit_bytes INTEGER NOT NULL, PRIMARY KEY(run_id,card,invocation));
 CREATE TABLE IF NOT EXISTS log_ends(
   run_id TEXT NOT NULL, stream INTEGER NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  bytes INTEGER NOT NULL, lf INTEGER NOT NULL, appends INTEGER NOT NULL,
+  bytes INTEGER NOT NULL, lf INTEGER NOT NULL,
   PRIMARY KEY(run_id,stream,card,invocation)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS log_tails(
+  run_id TEXT NOT NULL, stream INTEGER NOT NULL, path TEXT NOT NULL, plain INTEGER NOT NULL,
+  PRIMARY KEY(run_id,stream)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS log_frames(
   run_id TEXT NOT NULL, stream INTEGER NOT NULL, offset INTEGER NOT NULL, prefix INTEGER NOT NULL,
   packed INTEGER NOT NULL, plain INTEGER NOT NULL, lf INTEGER NOT NULL,
@@ -302,20 +415,46 @@ CREATE TABLE IF NOT EXISTS log_frames(
 )SQL");
 }
 
+auto seal(sql::Db& db, const std::string& run) -> void {
+  for (auto stream :
+       {LogStream::output, LogStream::build, LogStream::journal}) {
+    auto tail = active_tail(db, run, stream);
+    if (!tail.path.empty()) close_tail(db, run, stream, tail);
+  }
+}
+
 auto append(sql::Db& db, const std::string& run, const CardPath& card,
             uint64_t invocation, LogStream stream, const std::string& text)
     -> std::vector<LogEnd> {
   const auto key = path_key(card);
+  auto tail = active_tail(db, run, stream);
   std::string_view rest(text);
   while (!rest.empty()) {
-    size_t n = std::min(rest.size(), kFrameText);
-    while (n < rest.size() && (static_cast<uint8_t>(rest[n]) & 0xc0) == 0x80)
-      --n;
-    if (!n) broken();
+    const size_t n = std::min<size_t>(rest.size(), kFrameText - tail.plain);
+    const bool full = n == kFrameText - tail.plain;
     auto chunk = rest.substr(0, n);
     rest.remove_prefix(n);
-    store_frame(db, run, stream, header(key, invocation, chunk, rest.size()),
-                chunk);
+    const auto h = header(key, invocation, chunk, rest.size());
+    if (full)
+      close_tail(db, run, stream, tail, h, chunk);
+    else {
+      if (tail.path.empty())
+        tail.path = log_path(run, stream) + ".partial-" + crypto::uuid4();
+      auto entry = envelope(h);
+      entry += chunk;
+      history_files::append(db, tail.path, entry, run,
+                            stream == LogStream::output ? kOutput : -1);
+      tail.size += entry.size();
+      tail.plain += n;
+      db.prepare(
+            "INSERT INTO log_tails VALUES(?,?,?,?) ON CONFLICT(run_id,stream) "
+            "DO UPDATE SET plain=excluded.plain")
+          .bind(1, run)
+          .bind(2, static_cast<int>(stream))
+          .bind(3, tail.path)
+          .bind(4, tail.plain)
+          .run();
+    }
   }
   std::vector<LogEnd> ends{
       {run, {}, {}, stream, advance(db, run, stream, "", 0, text)}};
@@ -327,30 +466,134 @@ auto append(sql::Db& db, const std::string& run, const CardPath& card,
   return ends;
 }
 
+namespace {
+struct ScopeKey {
+  std::string run;
+  LogStream stream;
+  std::optional<std::string> card;
+  std::optional<uint64_t> inv;
+  bool terminal;
+  auto operator==(const ScopeKey&) const -> bool = default;
+};
+
+// Reader connections are leased exclusively. Keep the last requested scope
+// on each connection and extend it up to the ends visible in this snapshot.
+struct Cache {
+  std::optional<ScopeKey> key;
+  Scope scope;
+};
+auto reader_cache(sql::Db& db) -> Cache& {
+  constexpr auto name = "tsugumi.history.log";
+  auto* cache = static_cast<Cache*>(sqlite3_get_clientdata(db.get(), name));
+  if (!cache) {
+    cache = new Cache;
+    if (sqlite3_set_clientdata(db.get(), name, cache, [](void* p) {
+          delete static_cast<Cache*>(p);
+        }) != SQLITE_OK)
+      throw sql::Error("cannot attach history index to reader");
+  }
+  return *cache;
+}
+
+auto extend(sql::Db& db, Scope& scope, const ScopeKey& key,
+            const std::string& path, uint64_t end, const Tail& pending)
+    -> void {
+  const auto& [run, stream, card, inv, terminal] = key;
+  if (end != scope.closed_end) {
+    scope.frames.resize(scope.closed_frames);
+    scope.tail_path.clear();
+    scope.tail_text = scope.tail_size = 0;
+    auto frames = db.prepare(
+        "SELECT offset,prefix,packed,plain,lf FROM log_frames WHERE run_id=? "
+        "AND "
+        "stream=? AND offset>=? ORDER BY offset");
+    frames.bind(1, run)
+        .bind(2, static_cast<int>(stream))
+        .bind(3, scope.closed_end);
+
+    while (frames.step()) {
+      const auto start = frames.u64(0), prefix = frames.u64(1);
+      const auto packed = frames.u64(2), plain = frames.u64(3);
+      if (start != scope.closed_end || !plain || plain > kFrameText ||
+          start > end || prefix > end - start || packed > end - start - prefix)
+        broken();
+      scope.closed_end = start + prefix + packed;
+      const auto h =
+          history_files::read(db, path, start + prefix + packed, start, prefix);
+      if (prefix < 8 ||
+          header_size(std::string_view(h).substr(0, 8)) != prefix - 8)
+        broken();
+      auto directory = std::string_view(h).substr(8);
+      const auto size = number(directory);
+      if (ZSTD_getFrameContentSize(directory.data(), directory.size()) != size)
+        broken();
+      const auto headers = decompress(directory, size);
+      const auto lf = index_headers(
+          scope, {path, scope.closed_text, start + prefix, packed, plain, true},
+          headers, key.card, key.inv, key.terminal);
+      if (lf != frames.u64(4)) broken();
+      scope.closed_text += plain;
+    }
+    if (scope.closed_end != end) broken();
+    scope.closed_frames = scope.frames.size();
+  }
+  uint64_t global = scope.closed_text + scope.tail_text;
+  visit_tail(db, pending, scope.tail_size, scope.tail_text,
+             [&](auto headers, auto text, auto at) {
+               index_headers(
+                   scope,
+                   {pending.path, global, at, text.size(), text.size(), false},
+                   headers, card, inv, terminal);
+               global += text.size();
+             });
+  scope.tail_path = pending.path;
+  scope.tail_text = pending.plain;
+  scope.tail_size = pending.size;
+}
+
+auto indexed_scope(sql::Db& db, ScopeKey key) -> const Scope& {
+  auto& cache = reader_cache(db);
+  const auto path = log_path(key.run, key.stream);
+  auto file = db.prepare("SELECT size FROM history_files WHERE path=?");
+  const uint64_t end = file.bind(1, path).step() ? file.u64(0) : 0;
+  const auto pending = active_tail(db, key.run, key.stream);
+  auto& scope = cache.scope;
+  if (cache.key != key || end < scope.closed_end ||
+      (end == scope.closed_end &&
+       (pending.path != scope.tail_path || pending.size < scope.tail_size))) {
+    scope = {};
+    cache.key = key;
+  }
+  try {
+    extend(db, scope, key, path, end, pending);
+    auto totals = db.prepare(
+        "SELECT bytes,lf FROM log_ends WHERE run_id=? AND stream=? AND card=? "
+        "AND invocation=?");
+    totals.bind(1, key.run)
+        .bind(2, static_cast<int>(key.stream))
+        .bind(3, key.card.value_or(""))
+        .bind(4, key.inv.value_or(0));
+    const bool exists = totals.step();
+    if (scope.bytes != (exists ? totals.u64(0) : 0) ||
+        scope.lfs != (exists ? totals.u64(1) : 0))
+      broken();
+  } catch (...) {
+    cache.key.reset();
+    throw;
+  }
+  return scope;
+}
+}  // namespace
+
 auto page(sql::Db& db, const std::string& run,
           const std::optional<CardPath>& card, std::optional<uint64_t> inv,
           LogStream stream, uint64_t offset, bool tail, uint64_t limit,
           std::optional<uint64_t> before, bool terminal,
           std::optional<uint64_t> since, LogRead out) -> LogRead {
-  Scope scope;
-  const auto key =
-      card.transform([](const auto& path) { return path_key(path); });
-  const auto path = log_path(run, stream);
-  auto frames = db.prepare(
-      "SELECT offset,prefix,packed,plain FROM log_frames WHERE run_id=? AND "
-      "stream=? ORDER BY offset");
-  frames.bind(1, run).bind(2, static_cast<int>(stream));
-  while (frames.step()) {
-    const auto start = frames.u64(0), prefix = frames.u64(1);
-    const auto packed = frames.u64(2), plain = frames.u64(3);
-    const auto h =
-        history_files::read(db, path, start + prefix + packed, start, prefix);
-    if (prefix < 8 ||
-        header_size(std::string_view(h).substr(0, 8)) != prefix - 8)
-      broken();
-    index_headers(scope, {path, start + prefix, packed, plain},
-                  std::string_view(h).substr(8), key, inv, terminal);
-  }
+  const auto& scope = indexed_scope(
+      db, {run, stream,
+           card.transform([](const auto& path) { return path_key(path); }), inv,
+           terminal});
   out.exists = scope.bytes != 0;
   out.size = scope.bytes;
   PageReader reader{db, scope, SIZE_MAX, {}};
@@ -368,17 +611,29 @@ auto page(sql::Db& db, const std::string& run,
   auto stop = tail || before ? edge : std::min(out.size, offset + limit);
   if (terminal) {
     const auto begin = offset / 4, end = stop / 4;
-    const auto line = std::ranges::upper_bound(scope.lines, begin);
-    out.line_number = line - scope.lines.begin();
-    out.starts_line = *std::prev(line) == begin;
+    out.line_number = scope.lfs + 1;
+    out.starts_line = scope.line_start == begin;
     if (begin < end) {
-      for (auto it = std::prev(scope.screen.upper_bound(begin));
-           it != scope.screen.end() && it->first < end; ++it) {
+      auto it = std::prev(scope.screen.upper_bound(begin));
+      // A CR may have redrawn the cell at begin; its source bytes need not
+      // be adjacent to those of the preceding cell on the screen.
+      const auto first_raw =
+          reader.raw_position(it->second.scalar + begin - it->first);
+      out.line_number = reader.line(first_raw);
+      if (begin) {
+        const auto prev = std::prev(scope.screen.upper_bound(begin - 1));
+        const auto prev_raw =
+            reader.raw_position(prev->second.scalar + begin - 1 - prev->first);
+        out.starts_line = reader.range(prev_raw, 1) == "\n";
+      } else
+        out.starts_line = true;
+      for (; it != scope.screen.end() && it->first < end; ++it) {
         const auto& [cell, span] = *it;
-        const auto first = std::max(begin, cell),
-                   last = std::min(end, cell + span.count);
-        out.text += reader.range(span.raw + (first - cell) * span.width,
-                                 (last - first) * span.width);
+        const auto first = span.scalar + std::max(begin, cell) - cell;
+        const auto last = span.scalar + std::min(end, cell + span.count) - cell;
+        const auto start = reader.raw_position(first);
+        const auto finish = reader.raw_position(last);
+        out.text += reader.range(start, finish - start);
       }
     }
   } else if (scope.bytes) {

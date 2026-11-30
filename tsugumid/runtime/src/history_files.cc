@@ -1,7 +1,6 @@
 #include "history_files.hh"
 
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -15,7 +14,6 @@
 #include <vector>
 
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/log.hh"
 
 namespace tsugumi::history_files {
 namespace {
@@ -52,7 +50,6 @@ auto check_file(const stdfs::path& path, uint64_t size) -> uint64_t {
 struct Changes {
   std::map<stdfs::path, std::optional<uint64_t>> original;
   std::set<stdfs::path> dirty;
-  bool retired = false;
 };
 // Only the ordered writer may create or extend a history file.
 thread_local Changes* writing = nullptr;
@@ -177,14 +174,13 @@ auto write(sql::Db& db, std::shared_mutex& readers,
     }
     throw;
   }
-  if (changes.retired ||
-      db.prepare("SELECT 1 FROM pending_file_unlinks LIMIT 1").step()) {
-    try {
+  try {
+    if (db.prepare("SELECT 1 FROM pending_file_unlinks LIMIT 1").step()) {
       std::unique_lock lock(readers);
       reclaim(db);
-    } catch (const std::exception& error) {
-      throw ReclamationError(error.what());
     }
+  } catch (const std::exception& error) {
+    throw ReclamationError(error.what());
   }
 }
 
@@ -207,8 +203,8 @@ auto append(sql::Db& db, const std::string& relative, std::string_view data,
   }
   const uint64_t end = row.u64(0);
   const auto path = file_path(db, relative);
-  if (!writing || check_file(path, end) != end)
-    throw sql::Error("unexpected history file end: " + relative);
+  if (!writing) throw sql::Error("history append outside a writer transaction");
+  if (check_file(path, end) > end) stdfs::resize_file(path, end);
   writing->original.try_emplace(path, end);
   writing->dirty.insert(path);
   const int fd = ::open(path.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -232,7 +228,6 @@ auto append(sql::Db& db, const std::string& relative, std::string_view data,
 
 auto retire(sql::Db& db, std::string_view path) -> void {
   db.prepare("DELETE FROM history_files WHERE path=?").bind(1, path).run();
-  writing->retired |= db.changes() != 0;
 }
 
 auto read(sql::Db& db, const std::string& relative, uint64_t size,
