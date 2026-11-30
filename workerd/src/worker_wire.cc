@@ -22,25 +22,47 @@ namespace workerd {
 
 namespace C = Tsugumi::Card;
 
+namespace {
+
+#ifdef MSG_NOSIGNAL
+constexpr int kSendFlags = MSG_NOSIGNAL | MSG_DONTWAIT;
+#else
+constexpr int kSendFlags = MSG_DONTWAIT;  // SO_NOSIGPIPE on macOS
+#endif
+
+auto throw_if_stopped(std::stop_token cancel, Deadline deadline) -> void {
+  if (cancel.stop_requested())
+    throw Failed(FailureKind::cancelled, "the invocation was cancelled");
+  if (deadline && std::chrono::steady_clock::now() >= *deadline)
+    throw Failed(FailureKind::timeout, "the Card exceeded timeoutSeconds");
+}
+
+// After EAGAIN: waits briefly for room in the socket buffer. False when the
+// socket cannot be polled.
+auto await_writable(int fd) -> bool {
+  pollfd ready{fd, POLLOUT, 0};
+  return ::poll(&ready, 1, 20) >= 0 || errno == EINTR;
+}
+
+}  // namespace
+
 auto allocate_shared_result()
-    -> std::pair<workerd::PackedDescriptor,
-                 std::shared_ptr<const workerd::SharedBuffer>> {
+    -> std::pair<PackedDescriptor, std::shared_ptr<const SharedBuffer>> {
   // Darwin limits POSIX shared-memory names to 31 characters. No name survives
   // descriptor creation, so workers can use only the capabilities we send.
   const auto name = "/tsg-" + crypto::uuid4().substr(0, 24);
-  workerd::PackedDescriptor writer(
+  PackedDescriptor writer(
       ::shm_open(name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600));
   if (writer.get() < 0)
     throw Failed(FailureKind::worker_failed,
                  std::string("create packed result: ") + std::strerror(errno));
-  workerd::PackedDescriptor reader(::shm_open(name.c_str(), O_RDONLY, 0));
+  PackedDescriptor reader(::shm_open(name.c_str(), O_RDONLY, 0));
   const auto unlinked = ::shm_unlink(name.c_str());
   if (reader.get() < 0 || unlinked != 0 ||
       ::ftruncate(writer.get(), TSUGUMI_MESSAGE_MAX) != 0)
     throw Failed(FailureKind::worker_failed,
                  std::string("allocate packed result: ") + std::strerror(errno));
-  return {std::move(writer),
-          std::make_shared<workerd::SharedBuffer>(std::move(reader))};
+  return {std::move(writer), std::make_shared<SharedBuffer>(std::move(reader))};
 }
 
 auto send_packed_descriptor(int socket, int descriptor, std::stop_token cancel,
@@ -58,23 +80,14 @@ auto send_packed_descriptor(int socket, int descriptor, std::stop_token cancel,
   header->cmsg_type = SCM_RIGHTS;
   header->cmsg_len = CMSG_LEN(sizeof(descriptor));
   std::memcpy(CMSG_DATA(header), &descriptor, sizeof(descriptor));
-#ifdef MSG_NOSIGNAL
-  constexpr int flags = MSG_NOSIGNAL | MSG_DONTWAIT;
-#else
-  constexpr int flags = MSG_DONTWAIT;  // SO_NOSIGPIPE on macOS
-#endif
   for (;;) {
-    if (cancel.stop_requested())
-      throw Failed(FailureKind::cancelled, "the invocation was cancelled");
-    if (deadline && std::chrono::steady_clock::now() >= *deadline)
-      throw Failed(FailureKind::timeout, "the Card exceeded timeoutSeconds");
-    const auto sent = ::sendmsg(socket, &message, flags);
+    throw_if_stopped(cancel, deadline);
+    const auto sent = ::sendmsg(socket, &message, kSendFlags);
     if (sent == 1) return;
     if (sent < 0 && errno == EINTR) continue;
-    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      pollfd ready{socket, POLLOUT, 0};
-      if (::poll(&ready, 1, 20) >= 0 || errno == EINTR) continue;
-    }
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) &&
+        await_writable(socket))
+      continue;
     throw Failed(FailureKind::worker_failed,
                  "cannot send packed Card descriptor");
   }
@@ -83,37 +96,28 @@ auto send_packed_descriptor(int socket, int descriptor, std::stop_token cancel,
 auto send_frame(trace::Link& link, int fd, const std::string& frame,
                 std::stop_token cancel, Deadline deadline, bool observe)
     -> void {
-  rpc::frame::CheckSize(frame.size(), workerd::kMaxWorkerFrameBytes);
+  rpc::frame::CheckSize(frame.size(), kMaxWorkerFrameBytes);
   const auto prefix =
       rpc::frame::EncodePrefix(static_cast<uint32_t>(frame.size()));
   std::string buf(prefix.data(), prefix.size());
   buf += frame;
   struct Wipe {
     std::string& data;
-    ~Wipe() { workerd::clear_secret(data); }
+    ~Wipe() { clear_secret(data); }
   } wipe{buf};
   size_t offset = 0;
   while (offset < buf.size()) {
-    if (cancel.stop_requested())
-      throw Failed(FailureKind::cancelled, "the invocation was cancelled");
-    if (deadline && std::chrono::steady_clock::now() >= *deadline)
-      throw Failed(FailureKind::timeout, "the Card exceeded timeoutSeconds");
-#ifdef MSG_NOSIGNAL
-    constexpr int flags = MSG_NOSIGNAL | MSG_DONTWAIT;
-#else
-    constexpr int flags = MSG_DONTWAIT;  // SO_NOSIGPIPE on macOS
-#endif
+    throw_if_stopped(cancel, deadline);
     const auto count =
-        ::send(fd, buf.data() + offset, buf.size() - offset, flags);
+        ::send(fd, buf.data() + offset, buf.size() - offset, kSendFlags);
     if (count > 0) {
       offset += static_cast<size_t>(count);
       continue;
     }
     if (count < 0 && errno == EINTR) continue;
-    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      pollfd ready{fd, POLLOUT, 0};
-      if (::poll(&ready, 1, 20) >= 0 || errno == EINTR) continue;
-    }
+    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) &&
+        await_writable(fd))
+      continue;
     throw Failed(FailureKind::worker_failed, "worker connection broken");
   }
   if (observe)
@@ -170,7 +174,7 @@ auto build_worker_call(
   mb.add_value_type(W::WorkerPayload::WorkerCall);
   mb.add_value(call.Union());
   W::FinishWorkerMessageBuffer(b, mb.Finish());
-  if (b.GetSize() > workerd::kMaxWorkerFrameBytes)
+  if (b.GetSize() > kMaxWorkerFrameBytes)
     throw Failed(FailureKind::resource_limit, "the worker call exceeds the frame limit");
   return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
                      b.GetSize());
