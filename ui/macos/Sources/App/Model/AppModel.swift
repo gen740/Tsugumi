@@ -237,16 +237,11 @@ final class AppModel {
     let identity = try ProjectIdentity(url: url)
     if let s = sessions[identity.id] { return s }
     let s = ProjectSession(identity: identity, environments: environments)
-    s.makeRepositoryOnConnect = fresh.remove(identity.url.resolvingSymlinksInPath().path) != nil
     sessions[identity.id] = s
     remember(identity.url)
     s.start()
     return s
   }
-
-  /// Projects made or copied here: they become git repositories when they
-  /// first connect (a demo's history file becomes its versions).
-  private var fresh: Set<String> = []
 
   /// Where new projects and demo copies go: ~/Documents/Tsugumi (TSUGUMI_PROJECTS_DIR for checks).
   nonisolated static func projectsFolder(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
@@ -284,7 +279,6 @@ final class AppModel {
 
   private func createdProject(_ result: [String: Any]) throws -> URL {
     guard let path = result["path"] as? String else { throw HostProjectError(code: "protocol") }
-    fresh.insert(path)
     return URL(fileURLWithPath: path)
   }
 }

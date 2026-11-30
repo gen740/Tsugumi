@@ -144,17 +144,16 @@ def test_a_project_copy_keeps_recorded_invocation_details(core_factory, project,
     assert text(result.record.summary.executionService) == "local"
 
 
-def test_a_versioned_run_reads_parameters_and_definition_paths_from_its_commit(core_factory, project, tmp_path):
-    """A run of a versioned project keeps no copy of its definition.
+def test_a_run_reads_parameters_and_definition_paths_from_its_commit(core_factory, project, tmp_path):
+    """A run keeps no copy of its definition.
 
-    Given a versioned project and a finished run,
+    Given a finished run (the project became a repository when it opened),
     when the Card's parameters change afterwards,
     then the record still shows the parameters of the run's commit and the
     run's definition paths name the Card's _card.json, while the run history
     stores neither.
     """
     import sqlite3
-    from tsugumi_client import new_id
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
     graph = Project(project)
@@ -162,7 +161,6 @@ def test_a_versioned_run_reads_parameters_and_definition_paths_from_its_commit(c
         {"op": "output", "port": "out", "type": "string", "value": "counts"},
     ], params={"boundary": 1650})
     graph.save(client)
-    client.call("VersionInitRequest", opId=new_id(), origin="test")
     run_id = run(client)
     assert wait_run(client, run_id).state == RunState.succeeded
     set_param(client, "work", "boundary", 1800)

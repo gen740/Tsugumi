@@ -302,8 +302,6 @@ TEST_F(AgentProjectFixture, DeleteCardsUsesTheCanvasDeleteAtTheReadRevision) {
       false,
       R"({"name":"Delete","agentExclude":[],"nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[{"from":{"card":"a"},"to":{"card":"b"}}]}})");
   const auto conversation = Conversation("delete-cards");
-  const auto initialized = Tool(conversation, "version_init", "{}");
-  ASSERT_TRUE(initialized.Code().empty()) << initialized.Code();
   const auto revision = [&] {
     return JsonString(JsonString(Inspect(conversation).View(), "/text"),
                       "/value/rev");

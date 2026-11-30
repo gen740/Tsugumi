@@ -210,11 +210,13 @@ class Service : public RequestSink {
   // against, without reading the commit back.
   void hold_run_definition(const std::string& commit, const Document& doc);
   // Whether the run's definition is the current one: the execution
-  // fingerprint rebuilt from its commit, or for a run without a commit, the
-  // execution revision it recorded.
+  // fingerprint rebuilt from its commit.
   auto definition_is_current(const RunSummaryData& run) -> bool;
-  // A reached checkpoint's sound, from the run's definition (the current one
-  // for a run without a commit): the record keeps only the reached text.
+  // A run read from history: its execution revision is the current one when
+  // its definition is (history keeps the commit, not the live revisions).
+  auto recorded_status(const RunSummaryData& run) -> RunStatusData;
+  // A reached checkpoint's sound, from the run's definition: the record keeps
+  // only the reached text.
   void with_sound(const RunSummaryData& run, std::span<CheckpointData> reached);
   // Fills in what an invocation's definition gives: secret names handed and,
   // with `params`, its parameters.
@@ -250,14 +252,11 @@ class Service : public RequestSink {
       const std::string& digest, Store::Staged& staged,
       const PreparedSaveReply& response,
       const std::function<void()>& check_cancelled = [] {});
-  auto version_operation(RequestIn& req,
-                         const std::function<std::string()>& operation) -> void;
   void cache_clear(RequestIn& req);
   void cache_usage(RequestIn& req);
   void history_delete(RequestIn& req);
   void history_category_delete(RequestIn& req);
   void run(RequestIn& req);
-  void version_init(RequestIn& req);
   void version_mark(RequestIn& req);
   void version_checkout(RequestIn& req);
   // Read pool handlers.

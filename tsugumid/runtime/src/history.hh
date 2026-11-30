@@ -35,18 +35,6 @@ struct InvocationRecordData {
   bool record_io = false;
 };
 
-// A Card of an accepted run and its declared ports, which the run's records
-// name by index.
-struct RunCardData {
-  CardPath card;
-  std::vector<std::string> inputs;
-  std::vector<std::string> outputs;
-  // Recorded for a run without a commit, where nothing else reproduces them;
-  // a run with a commit reads them from its commit.
-  std::string definition;
-  std::vector<std::pair<std::string, std::string>> params;
-};
-
 struct RemoteJobRecord {
   InvocationSummaryData invocation;
   std::string instance;
@@ -113,13 +101,14 @@ class History {
   // The History that opened a connection (null for one it did not open).
   static auto of(sql::Db& db) -> History*;
   // The resolved definition of a commit, which names the declared ports of
-  // a run with that commit. Set once before the first record is written.
-  using Definitions =
-      std::function<std::shared_ptr<const Resolution>(const std::string&)>;
+  // a run with that commit (none: a packed app's runs, whose definition is
+  // the app's). Set once before the first record is written.
+  using Definitions = std::function<std::shared_ptr<const Resolution>(
+      const std::optional<std::string>&)>;
   void set_definitions(Definitions definitions) {
     definitions_ = std::move(definitions);
   }
-  auto definition(const std::string& commit) const
+  auto definition(const std::optional<std::string>& commit) const
       -> std::shared_ptr<const Resolution> {
     return definitions_ ? definitions_(commit) : nullptr;
   }
@@ -159,14 +148,14 @@ class History {
   static auto next_run_id(sql::Db& db) -> std::string;
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);
-  // The run's Card list, written when the run is accepted.
+  // The run's Card list, written when the run is accepted: the Cards it was
+  // accepted for and their enclosing Cards.
   static auto put_run_cards(sql::Db& db, const std::string& run_id,
-                            const std::vector<RunCardData>& cards,
-                            bool committed) -> void;
+                            const std::vector<CardPath>& cards) -> void;
   // The Cards the run was accepted for and their enclosing Cards, as path
-  // keys, with their _card.json for a run without a commit.
+  // keys.
   static auto accepted_cards(sql::Db& db, const std::string& run_id)
-      -> std::vector<std::pair<std::string, std::string>>;
+      -> std::vector<std::string>;
   static auto start_execution(sql::Db& db, const InvocationSummaryData& s)
       -> uint64_t;
   static void put_status(sql::Db& db, const InvocationSummaryData& s);

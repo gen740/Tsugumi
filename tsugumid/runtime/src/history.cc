@@ -93,10 +93,9 @@ auto put_diagnostic(sql::Db& db, const std::string& run, std::string_view bytes)
 
 // The run's Card list (run_cards), read and extended through one statement
 // or request. A Card is named by its index in the run and a port by its
-// index in the Card's declared order. A run with a commit takes the declared
-// names from its commit (principle 5: rebuilt from the definition, not
-// recorded) and records only the ports its records name beyond them; a run
-// without a commit records them all.
+// index in the Card's declared order. The declared names come from the run's
+// commit (principle 5: rebuilt from the definition, not recorded); only the
+// ports its records name beyond them are recorded.
 class RunCards {
  public:
   explicit RunCards(sql::Db& db) : db_(db) {}
@@ -108,7 +107,7 @@ class RunCards {
     // The declared names followed by the recorded ones.
     std::vector<std::string> inputs;
     std::vector<std::string> outputs;
-    // False when the run's commit could not be read: its indexes have no
+    // False when the run's definition could not be read: its indexes have no
     // names here, and nothing may be recorded against them.
     bool named = true;
     bool dirty = false;
@@ -131,16 +130,14 @@ class RunCards {
         if (!def) throw sql::Error("broken run Card definition");
         entry.def = std::move(*def);
       }
-      if (const auto& commit = committed(run)) {
-        const auto* node =
-            *commit ? (*commit)->find(path_from_key(entry.path)) : nullptr;
-        entry.named = *commit != nullptr;
-        if (node) {
-          for (const auto& port : node->inputs)
-            entry.inputs.push_back(port.name);
-          for (const auto& port : node->outputs)
-            entry.outputs.push_back(port.name);
-        }
+      const auto& definition = defined(run);
+      entry.named = definition != nullptr;
+      if (const auto* node = definition
+                                 ? definition->find(path_from_key(entry.path))
+                                 : nullptr) {
+        for (const auto& port : node->inputs) entry.inputs.push_back(port.name);
+        for (const auto& port : node->outputs)
+          entry.outputs.push_back(port.name);
       }
       entry.inputs.insert(entry.inputs.end(), entry.def.inputs.begin(),
                           entry.def.inputs.end());
@@ -170,7 +167,7 @@ class RunCards {
       if (name.size() > 1 && name.front() == '#' &&
           std::from_chars(name.data() + 1, end, index).ptr == end)
         return index;
-      throw sql::Error("the run's commit cannot be read");
+      throw sql::Error("the run's definition cannot be read");
     }
     auto& names = output ? entry.outputs : entry.inputs;
     const auto found = std::ranges::find(names, name);
@@ -213,25 +210,23 @@ class RunCards {
   }
 
  private:
-  // The resolved commit of a run that has one (null when it cannot be read),
-  // nullopt for a run without a commit.
-  auto committed(int64_t run)
-      -> const std::optional<std::shared_ptr<const Resolution>>& {
-    auto [it, inserted] = commits_.try_emplace(run);
+  // The resolved definition of the run's commit (null when it cannot be
+  // read).
+  auto defined(int64_t run) -> const std::shared_ptr<const Resolution>& {
+    auto [it, inserted] = definitions_.try_emplace(run);
     if (inserted) {
+      std::optional<std::string> commit;
       auto row = db_.prepare("SELECT commit_id FROM run_commits WHERE run=?");
-      if (row.bind(1, run).step()) {
-        const auto* history = History::of(db_);
-        it->second = history ? history->definition(bytes_hex(row.blob(0)))
-                             : nullptr;
-      }
+      if (row.bind(1, run).step()) commit = bytes_hex(row.blob(0));
+      if (const auto* history = History::of(db_))
+        it->second = history->definition(commit);
     }
     return it->second;
   }
 
   sql::Db& db_;
   std::map<std::pair<int64_t, int64_t>, Entry> cards_;
-  std::map<int64_t, std::optional<std::shared_ptr<const Resolution>>> commits_;
+  std::map<int64_t, std::shared_ptr<const Resolution>> definitions_;
 };
 
 auto waiting_bytes(RunCards& cards, int64_t run, int64_t card,
@@ -319,10 +314,6 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
   d.batch_size = s.batch_size.value_or(0);
   d.implementation_index = s.implementation_index.value_or(0);
   d.secrets_handed = s.secrets_handed || !s.secrets.empty();
-  if (def.uncommitted && !s.secrets.empty() && def.secrets != s.secrets) {
-    def.secrets = s.secrets;
-    entry.dirty = true;
-  }
   {
     auto& labels = def.implementation_labels;
     const auto index = s.implementation_index.value_or(0);
@@ -411,14 +402,6 @@ auto detail_into(RunCards& cards, int64_t run, int64_t card,
   if (d.batch_size) s.batch_size = d.batch_size;
   if (d.implementation_index) s.implementation_index = d.implementation_index;
   s.secrets_handed = d.secrets_handed;
-  if (def.uncommitted) {
-    if (d.secrets_handed) s.secrets = def.secrets;
-    if (def.params) {
-      auto& params = s.params.emplace();
-      for (const auto& param : def.params->entries)
-        params.emplace_back(param->name, param->value);
-    }
-  }
   if (d.has_implementation_label)
     s.implementation_label = d.implementation_label;
   else if (d.implementation_index &&
@@ -559,32 +542,33 @@ auto put_schema(sql::Db& db, const types::Type& t) -> std::string {
 }
 
 constexpr const char* kRunSummaryColumns =
-    "run_id, state, rev, execution_rev, accepted_at, started_at, ended_at, "
-    "target, propagate, "
+    "run_id, state, accepted_at, started_at, ended_at, target, propagate, "
     "(SELECT commit_id FROM run_commits c WHERE c.run = runs.seq), "
     "partial_run, uses_partial_result";
+constexpr int kRunSummaryColumnCount = 10;
 
+// The document revisions a run executed are the live document's: history
+// keeps its commit instead.
 auto run_row(const sql::Stmt& st) -> RunSummaryData {
   RunSummaryData s;
   s.status.run_id = st.text(0);
   s.status.state = static_cast<RunState>(st.i64(1));
-  s.status.rev = st.opt_u64(2);
-  s.status.execution_rev = st.opt_u64(3);
-  s.status.accepted_at = st.opt_i64(4);
-  s.status.started_at = st.opt_i64(5);
-  s.status.ended_at = st.opt_i64(6);
-  s.target = path_from_key(st.text(7));
-  s.propagate = st.i64(8) != 0;
-  if (!st.is_null(9)) s.status.commit = bytes_hex(st.blob(9));
-  s.status.partial_run = st.i64(10) != 0;
-  s.status.uses_partial_result = st.i64(11) != 0;
+  s.status.accepted_at = st.opt_i64(2);
+  s.status.started_at = st.opt_i64(3);
+  s.status.ended_at = st.opt_i64(4);
+  s.target = path_from_key(st.text(5));
+  s.propagate = st.i64(6) != 0;
+  if (!st.is_null(7)) s.status.commit = bytes_hex(st.blob(7));
+  s.status.partial_run = st.i64(8) != 0;
+  s.status.uses_partial_result = st.i64(9) != 0;
   return s;
 }
 
 auto read_run(sql::Db& db, sql::Stmt& st) -> std::optional<RunSummaryData> {
   if (!st.step()) return std::nullopt;
   auto row = run_row(st);
-  row.status.failure = col_failure(db, st, 12, *row.status.run_id);
+  row.status.failure =
+      col_failure(db, st, kRunSummaryColumnCount, *row.status.run_id);
   return row;
 }
 
@@ -844,7 +828,7 @@ CREATE TABLE IF NOT EXISTS run_counter(
 CREATE TABLE IF NOT EXISTS runs(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL UNIQUE,
-  state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
+  state INTEGER NOT NULL,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   target TEXT NOT NULL, propagate INTEGER NOT NULL,
   partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
@@ -1052,23 +1036,20 @@ auto History::next_run_id(sql::Db& db) -> std::string {
 
 void History::insert_run(sql::Db& db, const RunSummaryData& s) {
   db.prepare(
-        "INSERT INTO runs(run_id, state, rev, execution_rev, "
-        "accepted_at, started_at, "
+        "INSERT INTO runs(run_id, state, accepted_at, started_at, "
         "ended_at, failure, target, propagate, "
         "partial_run, uses_partial_result) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+        "VALUES(?,?,?,?,?,?,?,?,?,?)")
       .bind(1, *s.status.run_id)
       .bind(2, static_cast<int>(s.status.state))
-      .bind(3, s.status.rev)
-      .bind(4, s.status.execution_rev)
-      .bind(5, s.status.accepted_at)
-      .bind(6, s.status.started_at)
-      .bind(7, s.status.ended_at)
-      .bind_null(8)
-      .bind(9, path_key(s.target))
-      .bind(10, s.propagate)
-      .bind(11, s.status.partial_run)
-      .bind(12, s.status.uses_partial_result)
+      .bind(3, s.status.accepted_at)
+      .bind(4, s.status.started_at)
+      .bind(5, s.status.ended_at)
+      .bind_null(6)
+      .bind(7, path_key(s.target))
+      .bind(8, s.propagate)
+      .bind(9, s.status.partial_run)
+      .bind(10, s.status.uses_partial_result)
       .run();
   if (s.status.commit)
     db.prepare(
@@ -1095,48 +1076,32 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
 }
 
 auto History::put_run_cards(sql::Db& db, const std::string& run_id,
-                            const std::vector<RunCardData>& cards,
-                            bool committed) -> void {
+                            const std::vector<CardPath>& cards) -> void {
   const auto run = keys::run(db, run_id);
   auto insert = db.prepare(
       "INSERT INTO run_cards(run, card, path, definition) SELECT ?1, "
       "coalesce(max(card), 0) + 1, ?2, ?3 FROM run_cards WHERE run=?1");
+  S::RunCardT def;
+  def.accepted = true;
+  const auto accepted = flat::encode<S::RunCard>(def);
   for (const auto& card : cards) {
-    S::RunCardT def;
-    def.accepted = true;
-    if (!committed) {
-      // Nothing else reproduces the ports of a run without a commit.
-      def.inputs = card.inputs;
-      def.outputs = card.outputs;
-      def.uncommitted = true;
-      def.definition = card.definition;
-      def.params = std::make_unique<Tsugumi::Data::InvocationParamsT>();
-      for (const auto& [name, value] : card.params) {
-        auto param = std::make_unique<Tsugumi::Data::InvocationParamT>();
-        param->name = name;
-        param->value = value;
-        def.params->entries.push_back(std::move(param));
-      }
-    }
     insert.reset();
-    insert.bind(1, run)
-        .bind(2, path_key(card.card))
-        .bind_blob(3, flat::encode<S::RunCard>(def))
-        .run();
+    insert.bind(1, run).bind(2, path_key(card)).bind_blob(3, accepted).run();
   }
 }
 
 auto History::accepted_cards(sql::Db& db, const std::string& run_id)
-    -> std::vector<std::pair<std::string, std::string>> {
-  auto rows = db.prepare(
-      "SELECT run, card, path FROM run_cards WHERE run=" RUN_KEY(1)
-      " AND definition IS NOT NULL ORDER BY card");
+    -> std::vector<std::string> {
+  auto rows =
+      db.prepare("SELECT path, definition FROM run_cards WHERE run=" RUN_KEY(
+          1) " AND definition IS NOT NULL ORDER BY card");
   rows.bind(1, run_id);
-  RunCards cards(db);
-  std::vector<std::pair<std::string, std::string>> out;
-  while (rows.step())
-    if (const auto& def = cards.get(rows.i64(0), rows.i64(1)).def; def.accepted)
-      out.emplace_back(rows.text(2), def.definition);
+  std::vector<std::string> out;
+  while (rows.step()) {
+    const auto def = flat::decode<S::RunCard>(rows.blob(1));
+    if (!def) throw sql::Error("broken run Card definition");
+    if (def->accepted) out.push_back(rows.text(0));
+  }
   return out;
 }
 
@@ -2365,7 +2330,7 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
   std::vector<RunSummaryData> out;
   while (st.step()) {
     out.push_back(run_row(st));
-    if (seqs) seqs->push_back(st.i64(12));  // seq follows kRunSummaryColumns
+    if (seqs) seqs->push_back(st.i64(kRunSummaryColumnCount));
   }
   return out;
 }

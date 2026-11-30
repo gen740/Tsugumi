@@ -190,7 +190,7 @@ struct VersionTreeView: View {
     VStack(spacing: 0) {
       header(g)
       Divider()
-      if let g, g.enabled {
+      if let g {
         HSplitView {
           tree(g)
             .coordinateSpace(name: Self.treeSpace)
@@ -198,15 +198,6 @@ struct VersionTreeView: View {
             .frame(minWidth: 420)
           detail(g).frame(minWidth: 260, idealWidth: 320)
         }
-      } else if g != nil {
-        ContentUnavailableView {
-          Label("版管理されていません", systemImage: "point.3.connected.trianglepath.dotted")
-        } description: {
-          Text("このプロジェクトを git のリポジトリにすると、実行するたびにその版が残り、いつでも前の版から始め直せます。")
-        } actions: {
-          Button("版管理を始める") { act { try await session.makeRepository() } }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
@@ -255,7 +246,7 @@ struct VersionTreeView: View {
   private func header(_ g: Tsugumi_RPC_VersionGraphT?) -> some View {
     HStack(spacing: 10) {
       Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
-      if let g, g.enabled {
+      if let g {
         Text(g.branch.map { String(localized: "枝: \($0)") } ?? String(localized: "枝の外（次の変更で新しい枝）"))
           .font(.callout)
         if g.dirty || session.dirty {
@@ -269,7 +260,7 @@ struct VersionTreeView: View {
         message = ""
         naming = true
       }
-      .disabled(!(g?.enabled ?? false) || !session.connected)
+      .disabled(g == nil || !session.connected)
       Button { Task { await session.refreshVersions() } } label: { Image(systemName: "arrow.clockwise") }
         .help("読み直す")
     }

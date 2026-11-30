@@ -18,7 +18,7 @@ from harness.native_card import static_result_card
 from harness.observations import decode_scalar, read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
-from tsugumi_client import new_id, path, text
+from tsugumi_client import path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
@@ -415,7 +415,6 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     implementations = scripted_implementations(tmp_path, [[gate.action()] for gate in gates])
     Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                           plan=mock_plan(implementations, execution_list=True)).save(client)
-    client.call("VersionInitRequest", opId=new_id(), origin="test")
     set_max_concurrency(client, 2)
     run_id = run(client)
     try:

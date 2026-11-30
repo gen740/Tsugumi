@@ -14,10 +14,11 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("version-notes");
-  const auto initialized = Tool(conversation, "version_init", "{}");
-  ASSERT_TRUE(initialized.Code().empty());
+  // The project became a repository when it opened.
+  const auto opened = Tool(conversation, "version_graph", "{}");
+  ASSERT_TRUE(opened.Code().empty());
   const auto first =
-      JsonString(JsonString(initialized.View(), "/text"), "/value/commit");
+      JsonString(JsonString(opened.View(), "/text"), "/value/head");
   Write(directory.path / "project/layout.bin",
         FixtureLayout(R"({"cards":{"a":{"x":1,"y":2}}})"));
   const auto marked = Tool(conversation, "version_mark",
@@ -75,7 +76,6 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("host-presentation");
-  ASSERT_TRUE(Tool(conversation, "version_init", "{}").Code().empty());
   for (const auto& [language, expected] :
        std::vector<std::pair<std::string, std::string>>{
            {"en", "Create the project"}, {"ja", "プロジェクトを作成"}}) {

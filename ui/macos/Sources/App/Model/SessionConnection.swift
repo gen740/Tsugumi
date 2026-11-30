@@ -108,10 +108,6 @@ extension ProjectSession {
       subscription = opened.subscriptionId
       lastSeq = opened.seq ?? 1
       listen(c)
-      if makeRepositoryOnConnect {
-        makeRepositoryOnConnect = false
-        _ = try? await c.versionInit(opId: UUID(), origin: "ui")
-      }
       await restoreCardStates(c)
     } catch {
       guard !Task.isCancelled, !closed else { return }

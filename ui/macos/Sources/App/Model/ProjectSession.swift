@@ -130,8 +130,7 @@ final class ProjectSession {
   @ObservationIgnored private var viewRev: UInt64 = 0
   @ObservationIgnored private var viewSaveTask: Task<Void, Never>?
 
-  // Versions (git): the graph as last read, and whether this project is new
-  // (made or copied by the app), so it becomes a repository when it connects.
+  // Versions (git): the graph as last read.
   var versionComments: [String: [Tsugumi_RPC_VersionCommentT]] = [:]
   var versionGraphRevision = 0
   var versionGraph: Tsugumi_RPC_VersionGraphT?
@@ -141,7 +140,6 @@ final class ProjectSession {
   var versionNoteErrors: [String: String] = [:]
   var versionNotes: [String: String] = [:]
   var versionNoteRequests: [String: UUID] = [:]
-  @ObservationIgnored var makeRepositoryOnConnect = false
 
   // Runs
   var stopRunId: String?

@@ -2,7 +2,7 @@
 
 Run records and evidence links identify a Card by its definition folder ID, including its enclosing Cards.
 
-Open a run to see what its Cards received, produced and kept. A run can contain more than one invocation of a Card. The run record describes the execution, and the [version history](Versions.md) holds the saved project code and settings.
+Open a run to see what its Cards received, produced and kept. A run can contain more than one invocation of a Card. The run record describes the execution, and the [version history](Versions.md) holds the saved project code and settings. Every run starts from a version (a project becomes a git repository when it opens), so a run's parameters, ports and secret names are read from its version; the run record does not copy them.
 
 A **Partial run** (**部分実行**) consumes saved inputs when running one Card or from a Card downstream. It exists only for debugging, because AI-written code rarely works at once. Its result is not a result of the Workflow. Results computed from these values carry the mark downstream; a run consuming them downstream, or a later run consuming those saved values, also shows **Uses a partial run's result** (**部分実行の結果を使用**). Both marks can apply. Running the whole Workflow replaces the saved values and clears their provenance. Recording settings apply to partial runs, and the kept values and artifacts retain the producing run's marks. The marks appear with runs, history and kept results. Inputs always come from the last saved inputs; there is no choice of an earlier run.
 

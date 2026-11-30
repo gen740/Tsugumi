@@ -313,14 +313,6 @@ public extension RPCClient {
     return try await call(.versioncanvasrequest, r)
   }
 
-  /// Makes the project a git repository (a demo's history becomes its versions).
-  func versionInit(opId: UUID, origin: String) async throws -> Tsugumi_RPC_VersionResultT {
-    let r = Tsugumi_RPC_VersionInitRequestT()
-    r.opId = opId.uuidString.lowercased()
-    r.origin = origin
-    return try await call(.versioninitrequest, r)
-  }
-
   /// Names the current version (a commit of what is saved and an annotated tag).
   func versionMark(opId: UUID, origin: String, name: String, message: String) async throws -> Tsugumi_RPC_VersionResultT {
     let r = Tsugumi_RPC_VersionMarkRequestT()

@@ -60,9 +60,12 @@ def test_saves_while_busy_keep_the_run_on_its_execution_revision(core_factory, p
         assert changed.executionRev == before.executionRev + 1
     finally:
         gate.release()
-    assert wait_run(client, run_id).executionRev == before.executionRev
+    wait_run(client, run_id)
     second = run(client)
     assert wait_run(client, second).executionRev == before.executionRev + 1
+    # History keeps the first run's commit, whose definition is no longer the
+    # current one.
+    assert client.call("RunStatusRequest", runId=run_id).executionRev is None
     assert [text(r.status.runId) for r in presented] == [run_id]
     # Only the run whose definition is the current one shows its batches.
     assert client.call("RunLatestInvocationsRequest", runId=second).batches

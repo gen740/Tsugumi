@@ -61,8 +61,11 @@ table ResolvedCard {
 }
 
 /// state: idle -> queued -> preparing -> running -> succeeded|failed|cancelled,
-/// cancelling while a cancel is in progress. Anything but idle carries run_id,
-/// rev, execution_rev and accepted_at; terminal states carry ended_at.
+/// cancelling while a cancel is in progress. Anything but idle carries run_id
+/// and accepted_at; terminal states carry ended_at. rev and execution_rev are
+/// the document revisions a run of this process executes. History does not
+/// keep them: a run read from it carries execution_rev only when its
+/// commit's definition is the current one, as the current execution revision.
 table RunStatus {
   run_id:string (id: 0);
   state:Tsugumi.Data.RunState (id: 1);
@@ -72,8 +75,8 @@ table RunStatus {
   started_at:int64 = null (id: 5);
   ended_at:int64 = null (id: 6);
   failure:Tsugumi.Data.Failure (id: 7);
-  /// The project's version (git commit) the run started from; absent when
-  /// the project is not versioned.
+  /// The project's version (git commit) the run started from; absent only
+  /// in a packed app, whose definition is fixed at export.
   commit:string (id: 8);
   /// Debugging run that consumed saved inputs, rather than starting the Workflow.
   partial_run:bool (id: 9);
@@ -473,12 +476,6 @@ table RunHistoryDeleteRequest {
   ended_before:int64 = null (id: 1);
 }
 
-/// -> VersionResult. Initialize git version history with the saved project.
-table VersionInitRequest {
-  op_id:string (id: 0, required);
-  origin:string (id: 1, required);
-}
-
 /// -> VersionResult. Commit saved changes and tag the version with name and message.
 table VersionMarkRequest {
   op_id:string (id: 0, required);
@@ -863,7 +860,6 @@ union RequestPayload {
   ViewSaveRequest = 29,
   RunHistoryDeleteRequest = 30,
   OutputTypesRequest = 31,
-  VersionInitRequest = 33,
   VersionMarkRequest = 34,
   VersionCheckoutRequest = 35,
   VersionGraphRequest = 36,
@@ -1000,12 +996,11 @@ table VersionDiff { text:string (required); truncated:bool; }
 table VersionComments { comments:[VersionComment] (required); }
 
 table VersionGraph {
-  enabled:bool (id: 0);
-  head:string (id: 1);
-  branch:string (id: 2);
+  head:string (id: 0);
+  branch:string (id: 1);
   /// Saved changes not committed yet.
-  dirty:bool (id: 3);
-  commits:[VersionCommit] (id: 4);
+  dirty:bool (id: 2);
+  commits:[VersionCommit] (id: 3);
 }
 
 table HelloResult {
@@ -1211,8 +1206,7 @@ table CheckpointReached {
   title:string (required);
   body:string (required);
   /// "" for none, a preset sound name or a project-relative path under
-  /// sounds/. History reads it from the run's definition (the current one
-  /// for a run without a commit).
+  /// sounds/. History reads it from the run's definition.
   sound:string (required);
 }
 

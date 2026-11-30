@@ -26,7 +26,7 @@ import TsugumiAgentClient
 ///                                   left, right, up, down, delete, forwarddelete, escape;
 ///                                   a press and release, or only the one half)
 ///   winsize <w> <h> <window title>  home | demos (Home's demo list)
-///   open versions                   makerepo (the project becomes a repository)
+///   open versions
 ///   hoverversion <row>              (what the pointer on that row of the version tree opens)
 ///   add <template> <x> <y>          wire <index>   chatsample
 ///   chatsend <text>                 waitchat
@@ -175,7 +175,6 @@ final class UIScript {
           win.setFrame(f, display: true, animate: false)
         }
       case "select": workspace?.active?.selection = [w[1]]
-      case "makerepo": if let s = session { try? await s.makeRepository() }
       case "arrange": if let s = session, let t = workspace?.active { await s.arrange(t.scope) }
       case "open":
         guard let ref else { break }

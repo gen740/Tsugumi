@@ -52,6 +52,8 @@ def test_an_edit_during_a_run_is_saved_and_used_by_the_next_run(core_factory, pr
     before = client.call("ProjectInspectRequest")
     active = run(client, "first")
     gate.wait()
+    before_commit = client.call("RunStatusRequest", runId=active).commit
+    assert client.call("RunStatusRequest", runId=active).executionRev == before.executionRev
     try:
         # A computational setting of a Card the run has not evaluated yet.
         saved = put_settings(client, "second", recordIO="off")
@@ -62,12 +64,16 @@ def test_an_edit_during_a_run_is_saved_and_used_by_the_next_run(core_factory, pr
         gate.release()
     status = wait_run(client, active)
     assert status.state == RunState.succeeded
-    assert status.executionRev == before.executionRev
+    assert text(status.commit) == text(before_commit)
     assert record(client, active, "second").recordIo
 
     following = run(client, "first")
     status = wait_run(client, following)
     assert status.state == RunState.succeeded
+    assert text(status.commit) != text(before_commit)
+    # History keeps commits: only the run whose definition is the current one
+    # reports the current execution revision.
+    assert client.call("RunStatusRequest", runId=active).executionRev is None
     assert status.executionRev == client.call("ProjectInspectRequest").executionRev
     assert not record(client, following, "second").recordIo
     separate = run(client, "apart")

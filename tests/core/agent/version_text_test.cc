@@ -51,7 +51,8 @@ TEST_F(VersionNote,
   Put("definitions/b/_card.json", ::tsugumi::test::FixtureCodeCard());
   Put("definitions/a/src/main.py", std::string(15000, '#') + "\n");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   ExpectChanges(versions.note(first).facts, {"a", "b"}, {}, {});
   Put("definitions/a/params.nix", R"({ secret = "PRIVATE_SENTINEL"; })");
   const auto params = versions.commit_all("Parameters");
@@ -122,7 +123,8 @@ TEST_F(VersionNote, NestedCardsAndTheEntryLimitUseTheFullDiff) {
 TEST_F(VersionNote, NeutralCommitsAndRunNotesSurviveReopening) {
   Put("tsugumi.json", initial_project_json("test", {".git", ".DS_Store"}));
   Versions versions(root);
-  const auto commit = versions.init();
+  versions.init();
+  const auto commit = versions.graph(1).head;
   const auto message = versions.graph(1).commits.front().message;
   EXPECT_EQ(version_facts::commit(message)->kind, "create");
   Tsugumi::RPC::VersionRunFactsT record;
@@ -166,7 +168,8 @@ TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
   Put("definitions/a/src/main.py", "# first\n");
   Put("definitions/a/src/values.csv", "PRIVATE_DATA\n");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   Put("definitions/a/src/main.py", "# intermediate\n");
   versions.commit_all("Intermediate");
   Put("definitions/a/src/main.py", "# third\n");
@@ -208,7 +211,8 @@ TEST_F(VersionNote,
   const auto meta = "externals/outer_id/definitions/inner_id/_comments.json";
   Put(meta, R"({"comments":[{"id":"c1","text":"Ask","author":"user"}]})");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   auto changes = versions.comment_changes(first);
   ASSERT_EQ(changes.size(), 1u);
   EXPECT_EQ(changes[0].card, "outer_id/inner_id");

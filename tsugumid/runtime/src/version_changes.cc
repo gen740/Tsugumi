@@ -104,8 +104,7 @@ auto project_document(const std::optional<std::string>& text,
 auto Versions::note(const std::string& commit) -> VersionNoteData {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  if (!open(r, root_))
-    throw Failed(FailureKind::not_found, "Project has no version repository");
+  open(r, root_);
   Commit c;
   lookup_version(r.get(), commit, c);
   const auto oid = *git_commit_id(c.get());
@@ -228,8 +227,7 @@ auto Versions::diff(const std::string& commit, const std::string& from)
     -> VersionDiffData {
   std::lock_guard lock(mu_);
   Repo repo;
-  if (!open(repo, root_))
-    throw Failed(FailureKind::not_found, "Project has no version repository");
+  open(repo, root_);
   Commit target;
   lookup_version(repo.get(), commit, target);
   Tree mine, theirs;
@@ -292,8 +290,7 @@ auto Versions::comment_changes(const std::string& commit)
     -> std::vector<comments::Change> {
   std::lock_guard lock(mu_);
   Repo repo;
-  if (!open(repo, root_))
-    throw Failed(FailureKind::not_found, "Project has no version repository");
+  open(repo, root_);
   Commit target;
   lookup_version(repo.get(), commit, target);
   Tree mine, theirs;

@@ -1,4 +1,5 @@
-"""A project's versions are a git repository: a run commits what is saved
+"""A project's versions are a git repository, made when the project opens: a
+run commits what is saved
 (when it changed) and records that commit, its result goes to the commit's
 note, a named version is an annotated tag, starting from an older version
 opens a branch, and a demo's history file becomes its versions. A run's line
@@ -15,6 +16,8 @@ import pytest
 from harness.document import (
     build_buffer, card_document, document_fields, params_nix, positions, project_table, set_param, write_layout,
 )
+from harness.control import read_startup_error
+from harness.daemon import Daemon
 from harness.demos import copy_demo
 from harness.file_events import wait_for_file
 from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn, run_and_wait, write, write_nix_project
@@ -53,22 +56,53 @@ def src_text(c) -> str:
     return text(next(p.value.value for p in node.parameters if p.name == b"text"))
 
 
+def test_opening_a_plain_folder_makes_it_a_repository_and_the_first_run_starts_from_it(tmp_path, core_factory):
+    """Every project is versioned from the moment it opens: its first version
+    holds what is saved, and the first run records that commit."""
+    root = tmp_path / "p"
+    builtin_project(root, text="first")
+    assert not (root / ".git").exists() and not (root / ".gitignore").exists()
+    c = core_factory(project_root=root).connect()
+    assert (root / ".git").is_dir()
+    assert (root / ".gitignore").read_text() == ".tsugumi/\n.DS_Store\n"
+    g = graph(c)
+    created, = g.commits
+    first = text(g.head)
+    assert text(created.id) == first and not g.dirty
+    assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
+    assert "definitions/src/_card.json" in git(root, "ls-tree", "-r", "--name-only", first).split()
+    _, st = run_and_wait(c, "start")
+    assert st.state == RunState.succeeded and text(st.commit) == first
+    assert text(graph(c).head) == first
+
+
+def test_a_folder_that_cannot_become_a_repository_does_not_open(tmp_path):
+    """A read-only project folder is an error when the project opens, not a
+    project whose runs keep no version."""
+    root = tmp_path / "p"
+    builtin_project(root)
+    (root / ".tsugumi").mkdir()
+    root.chmod(0o555)
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+        startup = read_startup_error(daemon.control / "server.startup-error")
+        assert startup["kind"] == "project_open_failed"
+        assert "cannot become a git repository" in startup["message"], startup
+        assert not (root / ".git").exists()
+    finally:
+        root.chmod(0o755)
+        daemon.close()
+
+
 def test_runs_commit_note_and_branch(tmp_path, core_factory):
     """Runs record their saved version and checkout can start a separate branch."""
     root = tmp_path / "p"
     builtin_project(root, text="first")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    assert not graph(c).enabled
-    # A run of a project that is not versioned records no version.
-    _, st = run_and_wait(c, "start")
-    assert st.state == RunState.succeeded and not st.commit
-    init = c.call("VersionInitRequest", opId=new_id(), origin="test")
-    first = text(init.commit)
-    created = graph(c).commits[0]
-    assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
-    g = graph(c)
-    assert g.enabled and text(g.head) == first and not g.dirty
+    first = text(graph(c).head)
     # A run after a change commits it; a run without one shares the commit.
     set_text(c, "second")
     assert graph(c).dirty
@@ -107,7 +141,7 @@ def test_rejected_run_leaves_dirty_version_uncommitted(tmp_path, core_factory):
     root = tmp_path / "p"
     builtin_project(root, text="original")
     c = core_factory(project_root=root).connect()
-    original = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    original = text(graph(c).head)
     set_text(c, "dirty")
     with pytest.raises(RpcFailure):
         c.call("RunRequest", baseRev=c.call("ProjectInspectRequest").rev,
@@ -120,7 +154,7 @@ def test_checkout_rejects_removed_definition_format_before_committing(tmp_path, 
     root = tmp_path / "p"
     builtin_project(root)
     c = core_factory(project_root=root).connect()
-    head = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    head = text(graph(c).head)
     branch = text(graph(c).branch)
     git(root, "switch", "-c", "legacy")
     definition = root / "definitions/src/_card.json"
@@ -148,7 +182,7 @@ def test_checkout_rejects_removed_definition_format_before_committing(tmp_path, 
 def test_checkout_preserves_git_when_persistence_is_halted(core_factory, project):
     builtin_project(project, text="target")
     client = core_factory().connect()
-    target = text(client.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    target = text(graph(client).head)
     set_text(client, "current")
     _, finished = run_and_wait(client, "start")
     assert finished.state == RunState.succeeded
@@ -182,7 +216,7 @@ def test_checkout_failure_preserves_the_project(tmp_path, core_factory, blocker)
     builtin_project(root, text="target")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    target = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    target = text(graph(c).head)
     set_text(c, "current")
     before = c.call("ProjectInspectRequest")
     head = (root / ".git/HEAD").read_bytes()
@@ -229,7 +263,7 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
     builtin_project(root, text="target")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    target = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    target = text(graph(c).head)
     git(root, "switch", "-c", "original")
     set_text(c, "current")
     git(root, "add", "definitions")
@@ -299,7 +333,7 @@ def test_checkout_recovers_according_to_document_commit(tmp_path, core_factory, 
     builtin_project(root, text="target")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    target = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    target = text(graph(c).head)
     set_text(c, "current")
     rev = c.call("ProjectInspectRequest").rev
     args = dict(commit=target, opId=new_id(), baseRev=rev, origin="test")
@@ -347,7 +381,7 @@ def test_runs_version_definitions_and_explicit_paths_only(tmp_path, core_factory
     (root / "sounds" / "alarms" / "bell.wav").write_text("RIFF")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
 
     def paths(commit):
         return set(git(root, "ls-tree", "-r", "--name-only", commit).splitlines())
@@ -396,7 +430,7 @@ def test_a_project_with_a_note_runs_and_versions_the_note(tmp_path, core_factory
     (root / "notes" / "n1.md").write_text("A note without a final newline")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
     assert git(root, "show", first + ":notes/n1.md") == "A note without a final newline"
     _, run = run_and_wait(c, "start")
     assert run.state == RunState.succeeded and text(run.commit) == first
@@ -426,7 +460,6 @@ def test_a_demo_history_becomes_its_versions(tmp_path, core_factory):
     (root / ".tsugumi-history").write_bytes(build_buffer("runtime_state", "Tsugumi.State.History", history))
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     g = graph(c)
     assert text(g.branch) == "main" and not g.dirty
     by = {text(x.summary): x for x in g.commits}
@@ -446,7 +479,6 @@ def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     expected = json.loads((root / "tsugumi.json").read_text())
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     g = graph(c)
     head = text(g.head)
     assert any(text(run.state) == "failed" for entry in g.commits for run in entry.runs or [])
@@ -522,7 +554,6 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
           conns=[conn("src", "msg", "both", "a"), conn("src", "msg", "both", "b"), conn("both", "out", "sink", "in")])
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     created = graph(c).commits[0]
     assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
     _, st = run_and_wait(c, "both")
@@ -562,7 +593,6 @@ def test_a_run_note_names_a_card_that_ran_and_failed(tmp_path, core_factory):
                     extra_conns=[conn("feed", "msg", "both", "a"), conn("feed", "msg", "both", "b"), conn("both", "out", "sink", "in")])
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     _, st = run_and_wait(c, "feed")
     assert st.state == RunState.failed
     summary = summary_of(c, root, st)
@@ -585,7 +615,7 @@ def test_a_versions_canvas_says_what_each_card_is(tmp_path, core_factory):
     wide.write_text(json.dumps(card_document({"type": "merge", "inputs": [{"name": "a"}, {"name": "b"}, {"name": "c"}]})))
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
     canvas = c.call("VersionCanvasRequest", commit=first)
     cards = {text(k.id): k for k in canvas.cards}
     assert {k: text(v.kind) for k, v in cards.items()} == {
@@ -614,7 +644,7 @@ def test_a_version_has_its_canvas_and_neutral_change_record(tmp_path, core_facto
     (root / "definitions" / "src" / "src" / "main.py").write_text("print('code one')\n")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
     # No saved positions: columns by depth, and only real wires.
     canvas = c.call("VersionCanvasRequest", commit=first)
     at = {text(k.id): None for k in canvas.cards}

@@ -87,9 +87,12 @@ auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
   return commit;
 }
 
-auto open(Repo& r, const stdfs::path& root) -> bool {
-  return git_repository_open_ext(GitOut(r), root.c_str(),
-                                 GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0;
+auto open(Repo& r, const stdfs::path& root) -> void {
+  // The core made the folder a repository when the project opened.
+  if (git_repository_open_ext(GitOut(r), root.c_str(),
+                              GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) != 0)
+    throw Failed(FailureKind::persistence_failed,
+                 "the project folder is no longer a git repository");
 }
 
 auto head_oid(git_repository* r) -> std::optional<git_oid> {

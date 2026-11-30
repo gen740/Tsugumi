@@ -2137,7 +2137,6 @@ TEST_F(AgentProjectFixture, ActsOnRunDataAndVersionsRunWithoutADecision) {
     EXPECT_FALSE(JsonBool(result.View(), "/isError")) << result.View();
     return result;
   };
-  act("version_init", "{}");
   const auto graph = Tool(conversation, "version_graph", "{}");
   ASSERT_TRUE(graph.Code().empty());
   const auto commit =

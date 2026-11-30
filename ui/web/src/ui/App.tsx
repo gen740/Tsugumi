@@ -59,7 +59,6 @@ export function App() {
       const u = new URL(location.href)
       u.searchParams.set('project', s.dir)
       if (!scope) u.searchParams.delete('scope')
-      u.searchParams.delete('fresh')
       u.searchParams.delete('selected')
       history.replaceState(null, '', u)
     } catch (e) {
@@ -72,7 +71,6 @@ export function App() {
       void guide.refresh()
       // `?project=<folder>` (or the server's launch argument) opens that project.
       const p = params.get('project') ?? app.status?.launchProject
-      if (p && params.has('fresh')) app.markFresh(p)
       if (p && !app.setupNeeded) void open(p, detached ? detachedScope!.split('/').filter(Boolean) : undefined)
       // `?new` is another tab's ⌘N: this tab's Home opens the sheet.
       if (params.has('new')) {
@@ -124,10 +122,7 @@ export function App() {
     if (!workspace.session) return open(dir)
     if (workspace.session.dir === dir) return
     const q = new URLSearchParams({ project: dir })
-    const fresh = app.takeFresh(dir)
-    if (fresh) q.set('fresh', '')
     if (window.open(`${location.pathname}?${q}`, '_blank')) return
-    if (fresh) app.markFresh(dir)
     await openReplacing(dir)
   }
 

@@ -69,7 +69,6 @@ struct VersionDiffData {
 };
 
 struct VersionGraphData {
-  bool enabled = false;
   std::string head;
   std::string branch;                  // empty on a detached HEAD
   bool dirty = false;                  // saved changes not committed yet
@@ -81,15 +80,15 @@ class Versions {
   explicit Versions(std::filesystem::path root);
   ~Versions();
 
-  auto enabled() const -> bool;
-  // Makes the folder a repository with a first commit of its definitions and
-  // trackedPaths opt-ins, always excluding .tsugumi/. A demo's history file
-  // (.tsugumi-history) becomes its commits, branches, tags and notes
-  // instead, ending in what is on disk. Returns HEAD.
-  auto init() -> std::string;
+  // Opening a project: a folder that is not a repository becomes one with a
+  // first commit of its definitions and trackedPaths opt-ins, always
+  // excluding .tsugumi/. A demo's history file (.tsugumi-history) becomes its
+  // commits, branches, tags and notes instead, ending in what is on disk. A
+  // repository already at the folder is used as it is.
+  auto init() -> void;
   // Commits saved definitions and trackedPaths opt-ins when they differ from
   // HEAD (on a detached HEAD a branch is made first, so nothing is left
-  // unreachable). Returns HEAD; "" when the folder is not a repository.
+  // unreachable). Returns HEAD.
   // A run supplies the accepted document to verify the bytes before staging.
   auto commit_all(const std::string& message,
                   const Document* accepted = nullptr) -> std::string;

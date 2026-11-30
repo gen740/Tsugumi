@@ -225,8 +225,8 @@ TEST(AgentCatalog, ExposesThePublicTools) {
   const Catalog catalog;
   for (const auto* name :
        {"project_inspect", "project_file_read", "run_history_delete",
-        "project_cache_clear", "version_checkout", "version_init",
-        "version_mark", "nix_path_lock_update"})
+        "project_cache_clear", "version_checkout", "version_mark",
+        "nix_path_lock_update"})
     EXPECT_NE(catalog.Find(name), nullptr) << name;
   // Run scratch is erased when each invocation ends; there is nothing to
   // delete by hand.

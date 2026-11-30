@@ -557,7 +557,7 @@ TEST_F(AgentExclusionRPC,
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   const auto demo = directory.path / "demos/en/finished";
   Write(demo / "secret.txt", "EXCLUDED_DEMO");
-  Write(directory.path / "project/.git/config", "EXCLUDED_GIT");
+  Write(directory.path / "project/.git/secret", "EXCLUDED_GIT");
   const auto c = Open({".git", "definitions/hidden", demo.string()}, true);
   // Attaching their common ancestor is the route most likely to bypass a
   // workspace-only allowlist. The explicit deny must survive this mount.
@@ -576,7 +576,7 @@ TEST_F(AgentExclusionRPC,
       "attached/" + crypto::sha256_hex(attached.string()).substr(0, 16) + '/';
   const auto command = "cat definitions/hidden/src/secret.txt " +
                        Quote((demo / "secret.txt").string()) + ' ' + mount +
-                       "project/.git/config " + mount +
+                       "project/.git/secret " + mount +
                        "demos/en/finished/secret.txt; true";
   const auto result = Tool(c, "project_shell",
                            j::Encode(j::Members{{"command", Quote(command)}}));

@@ -58,7 +58,8 @@ TEST_F(VersionFiles, LockDocumentsAreTrackedWithTheirProjects) {
   Put("externals/sub/tsugumi.lock", R"({"entries":[]})");
   const auto loaded = load_from_disk(root);
   Versions versions(root);
-  const auto commit = versions.init();
+  versions.init();
+  const auto commit = versions.graph(1).head;
   const auto paths = Paths(commit);
   EXPECT_TRUE(paths.contains("tsugumi.lock"));
   EXPECT_TRUE(paths.contains("externals/sub/tsugumi.lock"));
@@ -111,7 +112,8 @@ TEST_F(VersionFiles,
   std::filesystem::create_symlink(root / ".tsugumi/runs.sqlite",
                                   root / "definitions/a/src/linked-state");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   auto expected = definitions;
   expected.insert({"tsugumi.json", "inputs/reference.csv",
                    "chosen folder/nested/value.csv", "literal[1].csv"});
@@ -146,7 +148,8 @@ TEST_F(VersionFiles,
   Put("stray.csv");
   Put(".tsugumi/state");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   EXPECT_EQ(Paths(first),
             (std::set<std::string>{"tsugumi.json", "result.csv"}));
   git_repository* repo = nullptr;
@@ -223,7 +226,8 @@ TEST_F(VersionFiles,
   history.head = "main";
   Put(".tsugumi-history", flat::encode<Tsugumi::State::History>(history));
   Versions versions(root);
-  EXPECT_EQ(Paths(versions.init()),
+  versions.init();
+  EXPECT_EQ(Paths(versions.graph(1).head),
             (std::set<std::string>{"tsugumi.json", "definitions/a/_card.json",
                                    "chosen.csv"}));
   EXPECT_EQ(fs::read_file(root / ".tsugumi/state"), "content");

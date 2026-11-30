@@ -134,12 +134,6 @@ auto commit_worktree(git_repository* repo, const stdfs::path& root,
 Versions::Versions(stdfs::path root) : root_(std::move(root)) { init_once(); }
 Versions::~Versions() = default;
 
-auto Versions::enabled() const -> bool {
-  std::lock_guard<std::mutex> l(mu_);
-  Repo r;
-  return open(r, root_);
-}
-
 auto Versions::iso_utc(int64_t ms) -> std::string {
   const auto t = static_cast<std::time_t>(ms / 1000);
   std::tm tm{};
@@ -170,13 +164,13 @@ auto Versions::card_of(const std::string& path) -> std::optional<std::string> {
   return std::nullopt;
 }
 
-auto Versions::init() -> std::string {
+auto Versions::init() -> void {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  if (open(r, root_)) {
-    auto h = head_oid(r.get());
-    return h ? hex(&*h) : "";
-  }
+  // A repository already at the folder (never a parent's) is used as it is.
+  if (git_repository_open_ext(GitOut(r), root_.c_str(),
+                              GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0)
+    return;
   check(git_repository_init(GitOut(r), root_.c_str(), false), "init");
   if (!stdfs::exists(root_ / ".gitignore"))
     fs::write_atomic(root_ / ".gitignore", kIgnore, 0644);
@@ -186,10 +180,7 @@ auto Versions::init() -> std::string {
   auto tip = stage_project(r.get(), root_);
   if (!history) {
     commit_tree(r.get(), tip, {}, version_record::commit("create"), "HEAD");
-    auto h = head_oid(r.get());
-    if (!h)
-      throw Failed(FailureKind::persistence_failed, "missing version HEAD");
-    return hex(&*h);
+    return;
   }
   // A demo's history: each commit is the files on disk with its differences,
   // built without touching the working tree, which is the head's tip.
@@ -268,14 +259,13 @@ auto Versions::init() -> std::string {
   check(git_object_lookup(GitOut(head), r.get(), &*h, GIT_OBJECT_COMMIT),
         "head");
   check(git_reset(r.get(), head.get(), GIT_RESET_MIXED, nullptr), "reset");
-  return hex(&*h);
 }
 
 auto Versions::commit_all(const std::string& message, const Document* accepted)
     -> std::string {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  if (!open(r, root_)) return "";
+  open(r, root_);
   return commit_worktree(r.get(), root_, message, accepted);
 }
 
@@ -283,7 +273,7 @@ auto Versions::note_run(const std::string& commit, const VersionRunNote& run)
     -> bool {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  if (!open(r, root_)) return false;
+  open(r, root_);
   git_oid oid;
   if (!resolve_commit(r.get(), commit, oid)) return false;
   std::vector<VersionRunNote> runs;
@@ -311,12 +301,9 @@ auto Versions::mark(const std::string& name, const std::string& message)
           "\"" + name + "\" is not a valid version name (a git tag name)");
   }
   auto id = commit_all(message.empty() ? name : message);
-  if (id.empty())
-    throw Failed(FailureKind::invalid_request,
-                 "the project is not versioned yet");
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  check(open(r, root_) ? 0 : -1, "open");
+  open(r, root_);
   git_oid oid;
   git_oid_fromstr(&oid, id.c_str());
   const int rc =
@@ -332,8 +319,7 @@ auto Versions::graph(size_t limit, bool include_comments) -> VersionGraphData {
   std::lock_guard<std::mutex> l(mu_);
   VersionGraphData g;
   Repo r;
-  if (!open(r, root_)) return g;
-  g.enabled = true;
+  open(r, root_);
   auto head = head_oid(r.get());
   if (head) g.head = hex(&*head);
   if (git_repository_head_detached(r.get()) != 1) {
@@ -414,7 +400,8 @@ auto Versions::canvas(const std::string& commit) -> VersionCanvasData {
   VersionCanvasData out;
   Repo r;
   git_oid oid;
-  if (!open(r, root_) || !resolve_commit(r.get(), commit, oid))
+  open(r, root_);
+  if (!resolve_commit(r.get(), commit, oid))
     throw Failed(FailureKind::not_found, "no version " + commit);
   Commit c;
   Tree tree;

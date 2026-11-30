@@ -269,6 +269,15 @@ void Service::open() {
           : opts_.scratch_dir;
   nix_ = std::make_unique<NixRunner>(*this);
   versions_ = std::make_unique<Versions>(opts_.root);
+  // Every run starts from a version, so the folder is a repository from the
+  // moment the project opens. A packed app's definition is fixed at export.
+  if (!packed_builds_) try {
+      versions_->init();
+    } catch (const std::exception& error) {
+      throw Failed(FailureKind::persistence_failed,
+                   "the project folder cannot become a git repository: " +
+                       std::string(error.what()));
+    }
 
   run_scratch_ = disk_scratch_path(opts_.run_scratch_dir.empty()
                                        ? default_run_scratch(opts_.root)
@@ -287,8 +296,9 @@ void Service::open() {
   history_ = std::make_unique<History>(
       history_copy::place(store_->state_dir(), opts_.history_dir),
       opts_.fault);
-  history_->set_definitions(
-      [this](const std::string& commit) { return run_definition(commit); });
+  history_->set_definitions([this](const std::optional<std::string>& commit) {
+    return run_definition(commit);
+  });
   execution_service_ =
       std::make_unique<LocalExecutionService>(*this, scratch / "workers");
   remote_execution_ =
@@ -673,8 +683,6 @@ void Service::dispatch(RequestIn req) {
       return on_lane(m, std::move(req), &Service::history_delete);
     case P::RunRequest:
       return on_lane(m, std::move(req), &Service::run);
-    case P::VersionInitRequest:
-      return on_lane(m, std::move(req), &Service::version_init);
     case P::VersionMarkRequest:
       return on_lane(m, std::move(req), &Service::version_mark);
     case P::VersionCheckoutRequest:
@@ -1004,7 +1012,7 @@ RunStatusData Service::current_run_status() {
   if (auto s = scheduler_->active_status()) return *s;
   auto last =
       history_->read([](sql::Db& db) { return History::latest_run(db); });
-  if (last) return last->status;
+  if (last) return recorded_status(*last);
   return RunStatusData{};
 }
 
@@ -1639,33 +1647,15 @@ void Service::note_run_end(const RunStatusData& s,
   }
 }
 
-void Service::version_init(RequestIn& req) {
-  version_operation(req, [&] { return versions_->init(); });
-}
-
 void Service::version_mark(RequestIn& req) {
-  const auto* r = project_request(req)->value_as_VersionMarkRequest();
-  version_operation(req, [&] {
-    if (!versions_->enabled())
-      throw Failed(FailureKind::invalid_request,
-                   "the project is not versioned yet");
-    return versions_->mark(r->name()->str(),
-                           r->message() ? r->message()->str() : "");
-  });
-}
-
-auto Service::version_operation(RequestIn& req,
-                                const std::function<std::string()>& operation)
-    -> void {
   const auto* request = project_request(req);
-  const auto* id = request->value_as_VersionInitRequest()
-                       ? request->value_as_VersionInitRequest()->op_id()
-                       : request->value_as_VersionMarkRequest()->op_id();
-  const auto op_id = id->str();
+  const auto* r = request->value_as_VersionMarkRequest();
+  const auto op_id = r->op_id()->str();
   const auto digest = request_digest(request);
   if (replay_or_join(req, op_id, "version", digest)) return;
   try {
-    const auto commit = operation();
+    const auto commit = versions_->mark(
+        r->name()->str(), r->message() ? r->message()->str() : "");
     auto receipt = version_receipt(op_id, commit, versions_->graph(1).branch);
     history_->write_sync([&](sql::Db& db) {
       History::put_receipt(db, op_id, "version", digest, receipt);
@@ -1702,9 +1692,6 @@ void Service::version_checkout(RequestIn& req) {
     if (auto active = scheduler_->active_status())
       throw Failed(FailureKind::busy, "a run is in progress",
                    {{"run_id", *active->run_id}});
-    if (!versions_->enabled())
-      throw Failed(FailureKind::invalid_request,
-                   "the project is not versioned yet");
     Store::Staged staged;
     PreparedSaveReply response;
     versions_->checkout(r->commit()->str(), op_id, [&](const stdfs::path& target) {
@@ -1775,9 +1762,9 @@ void Service::version_graph(RequestIn& req) {
         facts ? R::VersionCommitFacts::Pack(b, facts.get()) : 0,
         r->include_comments() ? pack_comments(b, c.comments) : 0));
   }
-  auto vg = R::CreateVersionGraph(b, g.enabled, b.CreateString(g.head),
-                                  b.CreateString(g.branch), g.dirty,
-                                  b.CreateVector(commits));
+  auto vg =
+      R::CreateVersionGraph(b, b.CreateString(g.head), b.CreateString(g.branch),
+                            g.dirty, b.CreateVector(commits));
   auto bytes =
       wire::reply(b, req.request_id, R::ReplyPayload::VersionGraph, vg.Union());
   check_frame(bytes.size(), "the version graph");

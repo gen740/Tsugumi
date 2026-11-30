@@ -18,7 +18,7 @@ namespace {
 // Newest first: c3 changes bg's parameters, c2 only peaks, c1 bg's source.
 // r2p and r2s are c2's partial runs: from one Card, and whole but with saved
 // inputs. Their outputs are readable, yet neither settles a result.
-constexpr auto kGraph = R"({"enabled":true,"commits":[
+constexpr auto kGraph = R"({"commits":[
   {"id":"c3","parents":["c2"],"message":"Lower the background","changed":["bg"],
    "runs":[{"run_id":"r3","state":"succeeded","ended":"2026-01-04T00:00:00Z","facts":{"whole":true}}]},
   {"id":"c2","parents":["c1"],"changed":["peaks"],
@@ -183,16 +183,6 @@ TEST(VersionFind, KindsAndLimitNarrowTheCandidates) {
       fake.Reader()));
   EXPECT_EQ(json::Array(newest.at("candidates")).size(), 1u);
   EXPECT_EQ(json::Get(newest, "more_candidates"), "true");
-}
-
-TEST(VersionFind, NoHistoryMeansNothingToFind) {
-  const auto result = FindVersions(
-      json::Object(R"({"card":"bg"})"),
-      [](const std::string&, const json::Members&) {
-        return json::Object(R"({"enabled":false})");
-      });
-  EXPECT_EQ(json::Object(result).at("candidates"), "[]");
-  EXPECT_TRUE(json::Object(result).contains("unverified"));
 }
 
 TEST(VersionFind, IsAReadOnlyVersionsAction) {

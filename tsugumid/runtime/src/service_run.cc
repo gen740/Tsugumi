@@ -380,6 +380,8 @@ void Service::run_cancel(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunCancelRequest();
   require_run_id(*r->run_id(), "run_id");
   auto st = scheduler_->cancel(r->run_id()->str());
+  // A run already in history: only a run of this process has revisions.
+  if (!st.execution_rev) st = recorded_status({.status = st, .target = {}});
   FBB b;
   auto off = wire::run_status(b, st);
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunStatus,
@@ -402,7 +404,7 @@ void Service::run_status(RequestIn& req) {
       if (!run)
         throw Failed(FailureKind::not_found, "unknown run",
                      {{"run_id", r->run_id()->str()}});
-      st = run->status;
+      st = recorded_status(*run);
     }
   } else {
     st = current_run_status();
@@ -469,7 +471,9 @@ void Service::run_history(RequestIn& req) {
 
 auto Service::run_definition(const std::optional<std::string>& commit)
     -> std::shared_ptr<const Resolution> {
-  if (!commit || commit->empty()) return nullptr;
+  // A packed app runs the definition fixed at its export.
+  if (packed_builds_) return store_->current()->resolution;
+  if (!commit) return nullptr;
   const auto definition = load_run_definition(*commit);
   return definition ? definition->resolution : nullptr;
 }
@@ -483,19 +487,24 @@ void Service::hold_run_definition(const std::string& commit,
 }
 
 auto Service::definition_is_current(const RunSummaryData& run) -> bool {
-  const auto doc = store_->current();
-  if (!run.status.commit)
-    return run.status.execution_rev == doc->execution_rev;
+  if (packed_builds_) return true;
+  if (!run.status.commit) return false;
   const auto definition = load_run_definition(*run.status.commit);
-  return definition && definition->fingerprint == doc->execution_fingerprint;
+  return definition &&
+         definition->fingerprint == store_->current()->execution_fingerprint;
+}
+
+auto Service::recorded_status(const RunSummaryData& run) -> RunStatusData {
+  auto status = run.status;
+  if (definition_is_current(run))
+    status.execution_rev = store_->current()->execution_rev;
+  return status;
 }
 
 void Service::with_sound(const RunSummaryData& run,
                          std::span<CheckpointData> reached) {
   if (reached.empty()) return;
-  const auto definition = run.status.commit
-                              ? run_definition(run.status.commit)
-                              : store_->current()->resolution;
+  const auto definition = run_definition(run.status.commit);
   for (auto& checkpoint : reached) {
     const auto* node =
         definition ? definition->find(checkpoint.card) : nullptr;
@@ -613,11 +622,11 @@ void Service::run_definition_paths(RequestIn& req) {
   const auto definition = run_definition(commit);
   std::set<std::string> found_paths;
   bool found = false;
-  for (const auto& [logical, recorded] : accepted) {
+  for (const auto& logical : accepted) {
     const auto* node =
         definition ? definition->find(path_from_key(logical)) : nullptr;
-    const auto file = node ? node->def_dir + "_card.json" : recorded;
-    if (file.empty()) continue;
+    if (!node) continue;
+    const auto file = node->def_dir + "_card.json";
     if (logical == card || card.empty()) found = true;
     if (card.empty() || logical == card || card.starts_with(logical + '/'))
       found_paths.insert(file);

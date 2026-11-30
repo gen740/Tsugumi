@@ -67,10 +67,13 @@ TEST_F(AgentProjectFixture,
   StartHost();
   EXPECT_EQ(Tool(conversation, "project_save", args, "saved").View(),
             saved.View());
-  const auto initialized = Tool(conversation, "version_init", "{}");
-  ASSERT_TRUE(initialized.Code().empty());
+  // The project became a repository when it opened; the saves since then
+  // are kept as a version.
+  const auto kept =
+      Tool(conversation, "version_mark", R"({"name":"commented"})");
+  ASSERT_TRUE(kept.Code().empty()) << kept.View();
   const auto commit =
-      JsonString(JsonString(initialized.View(), "/text"), "/value/commit");
+      JsonString(JsonString(kept.View(), "/text"), "/value/commit");
   const auto graph = Tool(conversation, "version_graph", "{}");
   ASSERT_TRUE(graph.Code().empty());
   EXPECT_EQ(JsonString(JsonString(graph.View(), "/text"),
@@ -132,22 +135,15 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
   const auto conversation = Conversation("confirmed-exclusions");
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
-  auto edited = json::Object(Read(root / "tsugumi.json"));
-  edited["canvas"] = R"({"cards":[{"id":"public"}],"connections":[]})";
-  std::filesystem::rename(root / "definitions/private",
-                          root / "definitions/public");
-  std::filesystem::rename(root / "externals/private",
-                          root / "externals/public");
-  Write(root / "tsugumi.json", json::Encode(edited));
   const auto request =
       "{\"base_rev\":" + Quote(revision) +
       R"(,"card":{"segments":["private","leaf"]},"propagate":false})";
   const auto run = Tool(conversation, "run", request);
   EXPECT_EQ(run.Code(), "not_found");
 
-  // A human can run the same Card. The run retains the accepted physical path,
-  // even after the renamed subgraph has been reloaded and the current path is
-  // public.
+  // A human can run the same Card. The run's commit keeps the accepted
+  // physical path, even after the subgraph is renamed and reloaded and the
+  // current path is public.
   namespace R = Tsugumi::RPC;
   client::Options options;
   options.endpoint = "unix:" + JsonString(project_ready, "/unix_socket");
@@ -212,6 +208,13 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
   // Wait for a real terminal event before reloading the rename.
   ASSERT_EQ(completion.wait_for(5s), std::future_status::ready);
   EXPECT_EQ(completion.get(), run_id);
+  auto edited = json::Object(Read(root / "tsugumi.json"));
+  edited["canvas"] = R"({"cards":[{"id":"public"}],"connections":[]})";
+  std::filesystem::rename(root / "definitions/private",
+                          root / "definitions/public");
+  std::filesystem::rename(root / "externals/private",
+                          root / "externals/public");
+  Write(root / "tsugumi.json", json::Encode(edited));
   const auto reloaded =
       call(R::RequestPayload::ProjectReloadRequest, [&](Builder& b) {
         return R::CreateProjectReloadRequest(

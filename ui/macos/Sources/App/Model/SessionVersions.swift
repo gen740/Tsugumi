@@ -60,13 +60,6 @@ extension ProjectSession {
     }
   }
 
-  /// Makes the project a repository (a first version of what is saved).
-  func makeRepository() async throws {
-    guard let rpc else { throw RPCError.disconnected }
-    _ = try await rpc.versionInit(opId: UUID(), origin: "ui")
-    await refreshVersions()
-  }
-
   /// Names what is saved now as a version (a commit and an annotated tag).
   func markVersion(name: String, message: String) async throws {
     guard let rpc else { throw RPCError.disconnected }

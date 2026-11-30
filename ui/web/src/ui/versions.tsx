@@ -209,15 +209,6 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
     )
   }
   if (!g) return <Empty title={L('版を読み込んでいます…')} />
-  if (!g.enabled) {
-    return (
-      <Empty title={L('版管理されていません')}
-        description={L('このプロジェクトを git のリポジトリにすると、実行するたびにその版が残り、いつでも前の版から始め直せます。')}>
-        <Button kind="prominent" onClick={() => act(() => session.makeRepository())}>{L('版管理を始める')}</Button>
-        {failure}
-      </Empty>
-    )
-  }
   const commits = g.commits.filter((c): c is R.VersionCommitT => !!c)
   const layout = versionLayout(commits.map((c) => ({ id: str(c.id), parents: list(c.parents) })))
   const head = str(g.head)

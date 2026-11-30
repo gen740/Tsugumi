@@ -238,9 +238,7 @@ auto Versions::recover_checkout(
     throw std::runtime_error("invalid checkout journal");
   init_once();
   Repo repo;
-  if (!open(repo, root))
-    throw std::runtime_error(
-        "checkout recovery requires the project repository");
+  open(repo, root);
   const auto scratch = restore_checkout(root, repo.get(), journal, committed);
   std::error_code error;
   stdfs::remove_all(scratch, error);
@@ -252,7 +250,8 @@ auto Versions::export_commit(const std::string& commit,
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   git_oid oid;
-  if (!open(r, root_) || !resolve_commit(r.get(), commit, oid))
+  open(r, root_);
+  if (!resolve_commit(r.get(), commit, oid))
     throw Failed(FailureKind::not_found, "no version " + commit);
   Object treeish;
   check(git_object_lookup(GitOut(treeish), r.get(), &oid, GIT_OBJECT_COMMIT),
@@ -272,9 +271,7 @@ auto Versions::checkout(const std::string& commit, const std::string& op_id,
                         std::string_view fault) -> void {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
-  if (!open(r, root_))
-    throw Failed(FailureKind::invalid_request,
-                 "the project is not versioned yet");
+  open(r, root_);
   git_oid oid;
   if (!resolve_commit(r.get(), commit, oid))
     throw Failed(FailureKind::invalid_request, "not a commit id: " + commit);

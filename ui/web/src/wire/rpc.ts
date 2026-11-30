@@ -398,9 +398,6 @@ export class RPCClient {
     return this.call<R.VersionCanvasT>(RequestPayload.VersionCanvasRequest, Object.assign(new R.VersionCanvasRequestT(), { commit }))
   }
 
-  versionInit(opId: string, origin: string) {
-    return this.call<R.VersionResultT>(RequestPayload.VersionInitRequest, Object.assign(new R.VersionInitRequestT(), { opId, origin }))
-  }
   versionMark(opId: string, origin: string, name: string, message: string) {
     return this.call<R.VersionResultT>(RequestPayload.VersionMarkRequest, Object.assign(new R.VersionMarkRequestT(), { opId, origin, name, message }))
   }

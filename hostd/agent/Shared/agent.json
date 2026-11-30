@@ -32,7 +32,6 @@
     "ProjectCacheClearRequest",
     "RunHistoryDeleteRequest",
     "VersionCheckoutRequest",
-    "VersionInitRequest",
     "VersionMarkRequest"
   ],
   "hostRequests": [
@@ -575,10 +574,6 @@
           {
             "name": "checkout",
             "tool": "version_checkout"
-          },
-          {
-            "name": "init",
-            "tool": "version_init"
           },
           {
             "name": "mark",

@@ -339,7 +339,7 @@ def test_card_in_card_is_an_external_project(tmp_path, core_factory):
     cards = {"/".join(text(s) for s in r.card.segments) for r in snap.resolution}
     assert {"greet", "greet/say"} <= cards
     assert any(text(x.id) == "greet" and document_fields(x.card)["type"] == "subgraph" for x in snap.definitions)
-    first = c.call("VersionInitRequest", opId=new_id(), origin="test")
+    first = c.call("VersionGraphRequest").head
     source = "externals/greet/definitions/say/params.nix"
     edited = params_nix({"text": "changed on disk", "value": True})
     put(root / source, edited)
@@ -347,7 +347,7 @@ def test_card_in_card_is_an_external_project(tmp_path, core_factory):
         c.call("RunRequest", baseRev=snap.rev, opId=new_id(), origin="test", card=path("greet"))
     assert error.value.kind == "external_change"
     assert c.call("RunStatusRequest").runId is None
-    assert subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() == text(first.commit)
+    assert subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() == text(first)
     reloaded = c.call("ProjectReloadRequest", baseRev=snap.rev,
                       opId=new_id(), origin="test")
     run_id, st = run_and_wait(c, "greet")

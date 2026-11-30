@@ -1,6 +1,6 @@
 # Versions (git)
 
-A project's folder is a git repository. Projects made in the app, and copies of demos, become repositories the first time they are opened. Other projects can be made repositories with "Start Versioning" in "Version History".
+A project's folder is a git repository. Opening a project makes its folder one if it is not yet: the first version holds the saved definitions, and a `.gitignore` that leaves out `.tsugumi/` is added when the folder has none. A folder that is already a repository is used as it is. A project inside a larger repository gets a repository of its own at the project folder. A folder that cannot become a repository (a read-only folder, for example) does not open, and the message names the reason.
 
 Versions contain the project's definitions: `tsugumi.json`, `tsugumi.lock`, `layout.bin`, canvas notes in `notes/<id>.md`, each Card's documents (`_card.json`, `README.md`, `_comments.json`) and source files, including `default.nix`, `params.nix` and generated `_inputs.fbs`, Skills (`skills/`), project templates (`templates/`), project sounds (`sounds/`), and embedded projects (`externals/`). The document model's source areas cover all files under each Card's `definitions/<id>/` folder, `skills/`, `templates/`, `sounds/` and `externals/`, as in the project file APIs and saves; none of them needs a `trackedPaths` entry.
 
@@ -14,8 +14,8 @@ Choosing data here fixes it as part of the computation's definition. Removing a 
 
 ## When a version is made
 
-- **When a run starts**: if the saved definitions or additional selected paths have changed since the last version, the core commits them. The host displays the run message in the requested language. The run records the commit at its start, which you can see in the list of runs and in `RunStatus.commit`. Running again without changing them adds a run to the same commit (commits and runs are 1 : N). Unselected files do not mark the version history as changed.
-- **Keep as Version**: commits the same definitions and additional selected paths and gives the version a name (an annotated tag) and a memo. Starting versioning uses the same selection.
+- **When a run starts**: if the saved definitions or additional selected paths have changed since the last version, the core commits them. Every run starts from a version. The host displays the run message in the requested language. The run records the commit at its start, which you can see in the list of runs and in `RunStatus.commit`. Running again without changing them adds a run to the same commit (commits and runs are 1 : N). Unselected files do not mark the version history as changed.
+- **Keep as Version**: commits the same definitions and additional selected paths and gives the version a name (an annotated tag) and a memo. The first version, made when the project opens, uses the same selection.
 
 ## The version tree
 
@@ -48,6 +48,6 @@ A version includes `tsugumi.json` and `tsugumi.lock` for the root project and it
 
 ## Demo histories
 
-A demo folder's `.tsugumi-history` becomes commits, branches, tags and notes when a copy becomes a repository (the file itself goes away). The Cas A demo carries the process of trying bands, grids and stretches: failed branches, branches not adopted, the adopted version `rgb-v1`, the version that added the spectrum on top of it, and the version that pinned CIAO.
+A demo folder's `.tsugumi-history` becomes commits, branches, tags and notes when a copy is first opened and becomes a repository (the file itself goes away). The Cas A demo carries the process of trying bands, grids and stretches: failed branches, branches not adopted, the adopted version `rgb-v1`, the version that added the spectrum on top of it, and the version that pinned CIAO.
 
 A demo history is the record of what ran. Its earlier versions keep the Card sources and ABI of the original trials. You can still inspect those sources in Git. Tsugumi rejects checkout of versions that use a removed Card type, and versions that use an older ABI may fail to build with the current SDKs. Use the current definitions to run the demo.

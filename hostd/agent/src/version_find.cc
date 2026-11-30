@@ -238,12 +238,6 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
                        {"card_link", json::Quote("card:" + card)},
                        {"observe", json::Quote(observe)}};
   std::vector<std::string> unverified;
-  if (!json::Bool(json::Get(graph, "enabled"))) {
-    result["candidates"] = "[]";
-    result["unverified"] = Quoted(
-        {"The project has no version history, so changes are not recorded"});
-    return json::Encode(result);
-  }
   std::vector<json::Members> commits;
   std::map<std::string, size_t> index;
   for (const auto& raw : json::Array(json::Get(graph, "commits", "[]"))) {

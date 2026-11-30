@@ -3,7 +3,7 @@ import type { DocumentRevisions } from './documentRevisions'
 import { H } from '../wire/hostLayout'
 import { projectHost } from '../wire/projectHost'
 import { environmentHost } from '../wire/environment'
-import { R, RPCClient, RPCError, s, Transport, uuid, webSocketTransport, rpcErrorText } from '../wire/rpc'
+import { R, RPCClient, RPCError, s, Transport, webSocketTransport, rpcErrorText } from '../wire/rpc'
 import { Observable } from './observable'
 import { L } from '../i18n'
 
@@ -22,7 +22,6 @@ export type Notification = Parameters<NonNullable<RPCClient['onNotification']>>[
 export abstract class SessionConnection extends Observable {
   abstract readonly dir: string
   abstract readonly viewId: string
-  abstract makeRepositoryOnConnect: boolean
   protected abstract readonly documentRevisions: DocumentRevisions
   protected abstract applyOpen(opened: R.OpenResultT): void
   protected abstract restoreCardStates(c: RPCClient): Promise<void>
@@ -117,10 +116,6 @@ export abstract class SessionConnection extends Observable {
         this.resetLiveViews()
         this.changed()
         this.reconnect()
-      }
-      if (this.makeRepositoryOnConnect) {
-        this.makeRepositoryOnConnect = false
-        await c.versionInit(uuid(), 'ui').catch(() => {})
       }
       this.changed()
       await this.restoreCardStates(c)

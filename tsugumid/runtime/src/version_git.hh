@@ -61,8 +61,9 @@ auto hex(const git_oid* id) -> std::string;
 // Whether `name` is a revspec naming a commit; its id in `oid`.
 auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
     -> bool;
-// Opens the repository at `root` itself, never a parent's.
-auto open(Repo& r, const std::filesystem::path& root) -> bool;
+// Opens the repository at `root` itself, never a parent's; throws Failed
+// when there is none.
+auto open(Repo& r, const std::filesystem::path& root) -> void;
 auto head_oid(git_repository* r) -> std::optional<git_oid>;
 
 auto commit_tree(git_repository* r, const git_oid& tree_id,

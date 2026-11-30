@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 55 requests.
+There are 54 requests.
 
 ## Connection
 
@@ -492,7 +492,6 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`VersionInit`](#versioninit) | VersionResult | Initialize git version history with the saved project. |
 | [`VersionMark`](#versionmark) | VersionResult | Commit saved changes and tag the version with name and message. |
 | [`VersionCheckout`](#versioncheckout) | SaveResult | Commit current changes and restore the project from commit. |
 | [`VersionGraph`](#versiongraph) | VersionGraph, newest first |  |
@@ -500,13 +499,6 @@ No fields.
 | [`VersionNote`](#versionnote) | VersionNote | Neutral facts, cached in refs/notes/tsugumi-record. |
 | [`VersionDiff`](#versiondiff) | VersionDiff | Read a bounded patch of workflow, definitions and code. |
 | [`VersionComments`](#versioncomments) | VersionComments | Read a version’s comment changes from its first parent. |
-
-### VersionInit
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `op_id` | `string` | yes |  |
-| `origin` | `string` | yes |  |
 
 ### VersionMark
 

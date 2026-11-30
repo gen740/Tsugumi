@@ -14,9 +14,6 @@ export abstract class SessionVersions extends SessionCanvas {
   versionGraph?: R.VersionGraphT
   /** Why the last read of it failed. */
   versionGraphError?: string
-  /** Made or copied by this page: it becomes a repository when it connects. */
-  makeRepositoryOnConnect = false
-
   async refreshVersions() {
     if (!this.client || !this.projectId) return
     const revision = this.versionGraphRevision
@@ -74,12 +71,6 @@ export abstract class SessionVersions extends SessionCanvas {
       }
       this.changed()
     }
-  }
-
-  async makeRepository() {
-    if (!this.client) throw new RPCError('disconnected', L('接続していません'))
-    await this.client.versionInit(uuid(), 'ui')
-    await this.refreshVersions()
   }
 
   /** Names what is saved now as a version (a commit and an annotated tag). */

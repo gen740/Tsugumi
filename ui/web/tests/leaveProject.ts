@@ -64,7 +64,7 @@ const session = (dir = '/p', key = 'k') => {
   s.projectHost = { ...s.projectHost, graph: async () => { throw Error('git failed') } }
   await s.refreshVersions()
   assert.match(s.versionGraphError ?? '', /git failed/)
-  s.projectHost.graph = async () => Object.assign(new R.VersionGraphT(), { enabled: false })
+  s.projectHost.graph = async () => new R.VersionGraphT()
   await s.refreshVersions()
   assert.equal(s.versionGraphError, undefined)
 }

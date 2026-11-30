@@ -42,7 +42,7 @@ A checkpoint is a built-in Card the core runs itself, with no worker and no Nix.
 
 When an invocation reaches it, the core expands the notification text of its `_card.json` (`notification.title`, `notification.body`), records the result with the run and sends `RunCheckpointReached` to every UI subscribed to the project. The UIs notify the person; see [Checkpoints](../Usage.md#checkpoints). A checkpoint that an upstream failure keeps from running is `blocked` like any Card: it sends and records nothing. A checkpoint notifies once per invocation, so one behind a run list notifies once for each member; put a Collect in front of it for one notification per batch. `maxRuns` bounds it as for other Cards.
 
-The record is the run's (`.tsugumi/runs.sqlite`, table `checkpoints`): the Card, the invocation, the time reached, and the expanded title and body. The sound comes from the run's definition when the record is read (the current definition for a run without a commit): it presents the notice and is not part of the trial. It is deleted with its run. `RunCheckpointsRequest` lists a run's checkpoints in the order reached, and `RunRecordRequest` returns an invocation's in `InvocationRecord.checkpoint`.
+The record is the run's (`.tsugumi/runs.sqlite`, table `checkpoints`): the Card, the invocation, the time reached, and the expanded title and body. The sound comes from the run's definition (its commit) when the record is read: it presents the notice and is not part of the trial. It is deleted with its run. `RunCheckpointsRequest` lists a run's checkpoints in the order reached, and `RunRecordRequest` returns an invocation's in `InvocationRecord.checkpoint`.
 
 ### The notification text
 

@@ -564,7 +564,7 @@ export function toolStep(name: string, args: string, display = (k: CardKey) => k
     : n === 'project_cache_clear' ? [L('ビルドキャッシュを削除しています'), L('ビルドキャッシュを削除')]
     : n === 'version_find' ? [L('過去の試行を探しています'), L('過去の試行を探しました')]
     : n === 'version_checkout' ? [L('版を切り替えています'), L('版を切替')]
-    : n === 'version_init' || n === 'version_mark' ? [L('版を記録しています'), L('版を記録')]
+    : n === 'version_mark' ? [L('版を記録しています'), L('版を記録')]
     : n === 'card_id' ? [L('Card の識別子を予約しています'), L('Card の識別子を予約')]
     : n === 'artifact_list' ? [L('出力を一覧しています'), L('出力を一覧')]
     : n === 'project_file_list' ? [L('ファイルを一覧しています'), L('ファイルを一覧')]

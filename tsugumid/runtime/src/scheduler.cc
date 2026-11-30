@@ -2515,12 +2515,9 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   std::lock_guard lock(mu_);
   check_available();
   if (!svc_.packed_builds()) {
-    const auto commit = svc_.versions().commit_all(
+    s.status.commit = svc_.versions().commit_all(
         version_record::commit("run", path_key(p.card)), doc.get());
-    if (!commit.empty()) {
-      s.status.commit = commit;
-      svc_.hold_run_definition(commit, *doc);
-    }
+    svc_.hold_run_definition(*s.status.commit, *doc);
   }
   // The accepted sequence and receipt commit together, before any processing.
   svc_.history().write_sync([&](sql::Db& db) {
@@ -2540,18 +2537,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     };
     include(p.card);
     for (const auto& target : plan.targets) include(target);
-    std::vector<RunCardData> run_cards;
-    for (const auto& card : cards) {
-      const auto& node = *doc->resolution->find(card);
-      auto& entry = run_cards.emplace_back();
-      entry.card = card;
-      for (const auto& port : node.inputs) entry.inputs.push_back(port.name);
-      for (const auto& port : node.outputs) entry.outputs.push_back(port.name);
-      entry.definition = node.def_dir + "_card.json";
-      entry.params = recorded_params(node.settings.params);
-    }
-    History::put_run_cards(db, *s.status.run_id, run_cards,
-                           s.status.commit.has_value());
+    History::put_run_cards(db, *s.status.run_id, {cards.begin(), cards.end()});
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);

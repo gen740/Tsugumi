@@ -700,7 +700,7 @@ struct ToolStep {
     if n == "project_cache_clear" { return (String(localized: "ビルドキャッシュを削除しています"), String(localized: "ビルドキャッシュを削除")) }
     if n == "version_find" { return (String(localized: "過去の試行を探しています"), String(localized: "過去の試行を探しました")) }
     if n == "version_checkout" { return (String(localized: "版を切り替えています"), String(localized: "版を切替")) }
-    if n == "version_init" || n == "version_mark" { return (String(localized: "版を記録しています"), String(localized: "版を記録")) }
+    if n == "version_mark" { return (String(localized: "版を記録しています"), String(localized: "版を記録")) }
     if n == "card_id" { return (String(localized: "Card の識別子を予約しています"), String(localized: "Card の識別子を予約")) }
     if n == "artifact_list" { return (String(localized: "出力を一覧しています"), String(localized: "出力を一覧")) }
     if n == "project_file_list" { return (String(localized: "ファイルを一覧しています"), String(localized: "ファイルを一覧")) }

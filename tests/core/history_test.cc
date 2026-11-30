@@ -14,6 +14,15 @@
 namespace tsugumi {
 namespace {
 
+// The definition of a run's commit, here one that declares no ports: every
+// port the run's records name is recorded after the declared ones.
+auto declaring_nothing(History& history) -> History& {
+  history.set_definitions([](const std::optional<std::string>&) {
+    return std::make_shared<const Resolution>();
+  });
+  return history;
+}
+
 TEST(RunHistory, CompactsRepliesWithoutLosingOperationIdentity) {
   namespace R = Tsugumi::RPC;
   const auto directory = std::filesystem::temp_directory_path() /
@@ -65,6 +74,7 @@ TEST(RunHistory, InvocationsStoreOnlyNonemptyWaitingInputs) {
     ~Cleanup() { std::filesystem::remove_all(path); }
   } cleanup{root};
   History history(root / "runs.sqlite");
+  declaring_nothing(history);
   history.write_sync([&](sql::Db& db) {
     RunSummaryData run;
     run.status.state = RunState::succeeded;
@@ -116,6 +126,7 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
     ~Cleanup() { std::filesystem::remove_all(path); }
   } cleanup{root};
   History history(root / "runs.sqlite");
+  declaring_nothing(history);
   InvocationRecordData record;
   auto& s = record.summary;
   s.run_id = "1";
@@ -377,6 +388,7 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
   const Value value{"value", nullptr, bytes, "schema-id"};
   {
     History original(database);
+    declaring_nothing(original);
     RunSummaryData run;
     run.status.run_id = "1";
     run.status.state = RunState::succeeded;
@@ -404,6 +416,7 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
     });
   }
   History restored(database);
+  declaring_nothing(restored);
   restored.read([&](sql::Db& db) {
     for (const bool input : {false, true}) {
       size_t budget = 0;
@@ -439,6 +452,7 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
     input.status.state = state;
     input.status.partial_run = true;
     input.status.uses_partial_result = true;
+    // The live document's revisions are not history's.
     input.status.rev = 17;
     input.status.execution_rev = 13;
     input.status.accepted_at = 100;
@@ -478,8 +492,8 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
         builder.GetBufferPointer());
     EXPECT_TRUE(exposed->status()->partial_run());
     EXPECT_TRUE(exposed->status()->uses_partial_result());
-    EXPECT_EQ(after->status.rev, before->status.rev);
-    EXPECT_EQ(after->status.execution_rev, before->status.execution_rev);
+    EXPECT_FALSE(after->status.rev);
+    EXPECT_FALSE(after->status.execution_rev);
     EXPECT_EQ(after->status.accepted_at, before->status.accepted_at);
     EXPECT_EQ(after->status.started_at, before->status.started_at);
     EXPECT_EQ(after->status.ended_at, before->status.ended_at);
@@ -645,8 +659,9 @@ auto commit_of(const std::string& run_id) -> std::string {
 std::map<std::string, std::shared_ptr<const Resolution>> definitions;
 
 auto with_definitions(History& history) -> History& {
-  history.set_definitions([](const std::string& commit) {
-    const auto found = definitions.find(commit);
+  history.set_definitions([](const std::optional<std::string>& commit) {
+    if (!commit) return std::shared_ptr<const Resolution>();
+    const auto found = definitions.find(*commit);
     return found == definitions.end() ? nullptr : found->second;
   });
   return history;
@@ -660,12 +675,9 @@ auto accept_run(sql::Db& db, const std::string& run_id,
   run.status.commit = commit_of(run_id);
   History::insert_run(db, run);
   auto definition = std::make_shared<Resolution>();
-  std::vector<RunCardData> list;
+  std::vector<CardPath> list;
   for (const auto& card : cards) {
-    auto& entry = list.emplace_back();
-    entry.card = card.card;
-    entry.inputs = card.inputs;
-    entry.outputs = card.outputs;
+    list.push_back(card.card);
     auto& node = definition->nodes.emplace_back();
     node.path = card.card;
     for (const auto& name : card.inputs) node.inputs.emplace_back().name = name;
@@ -673,7 +685,7 @@ auto accept_run(sql::Db& db, const std::string& run_id,
     definition->index[path_key(card.card)] = definition->nodes.size() - 1;
   }
   definitions[*run.status.commit] = std::move(definition);
-  History::put_run_cards(db, run_id, list, true);
+  History::put_run_cards(db, run_id, list);
 }
 
 auto finished(const std::string& run_id, const CardPath& card,

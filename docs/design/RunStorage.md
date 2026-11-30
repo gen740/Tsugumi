@@ -8,7 +8,10 @@ Only the project's core reads or writes `.tsugumi`; the UIs, the Agent and
 other tools reach run history through the core's requests. A project folder
 is copied or moved only while its environment is stopped. History keeps what
 is known only at run time; what a definition determines (dependencies, for
-example) is evaluated when asked and not recorded.
+example) is evaluated when asked and not recorded. Every run records the
+commit it started from ([Versions](../Versions.md): the project folder becomes
+a repository when it opens), so the definition a run used is always that
+commit's.
 
 The primary database is `.tsugumi/runs.sqlite` ([where it
 opens](#where-the-database-opens)). The database stores no file paths: each row in `history_files` records a file by its kind, the integer
@@ -23,7 +26,7 @@ generation is `.log.partial-<uuid>`),
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics live under
 `diagnostics/<sha256>.txt`; the recorded failure keeps the digest.
-The `checkpoints` table holds each checkpoint a run reached, with its expanded text ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. The sound is the definition's: replies read it from the run's commit (from the current definition for a run without one), since it presents the notice and is not part of the trial. Last saved inputs have independent generations
+The `checkpoints` table holds each checkpoint a run reached, with its expanded text ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. The sound is the definition's: replies read it from the run's commit, since it presents the notice and is not part of the trial. Last saved inputs have independent generations
 under `last-inputs/<uuid>`, with reflection schemas under `schemas/<sha256>.bfbs`.
 Large operation replies live under `receipts/<uuid>` until their normal replay
 expiry. Identifiers and digests the core computes are kept as bytes: the
@@ -52,15 +55,22 @@ Cards by their path; the core converts at the edge.
   from the Card's evaluation, and the ports its records name that the Card
   does not declare. Per-invocation values name a port by its index in the
   declared order, followed by those recorded ports. Records come after
-  reproducibility ([principle 5](../Philosophy.md#principles)): a run with a
-  commit is reproduced from it, so its declared port names, parameters,
+  reproducibility ([principle 5](../Philosophy.md#principles)): a run is
+  reproduced from its commit, so its declared port names, parameters,
   secret names and `_card.json` path (`RunDefinitionPaths`) are read from the
-  commit when history is read. The accepted run's own records are written
-  against the document it was accepted with, which is that commit. For a
-  run without a commit (an unversioned project) nothing else reproduces them,
-  so they are what matters to that trial and are recorded here, with all its
-  port names. A Card counts as recorded in a run once it has an
+  commit when history is read and are never recorded. The accepted run's own
+  records are written against the document it was accepted with, which is
+  that commit. A packed app ([tsugumi-pack](../../pack/README.md)) has no
+  repository: its definition is fixed at export and its runs read it from
+  the app. A Card counts as recorded in a run once it has an
   invocation or a batch row.
+- `runs` holds what is known only at run time (state, times, failure, target
+  and the partial-run flags) and `run_commits` the commit. The document
+  revisions a run executed are the live document store's, not the trial's:
+  `RunStatus.rev` and `execution_rev` come from the running process, and a
+  run read from history reports the current `execution_rev` only when its
+  commit's definition is the current one (the UIs use it to show the latest
+  execution-list results on the canvas).
 - `invocations(run, card, invocation, activation, state, started_at,
   ended_at, failure, waiting, record, build_cached, detail)`, a
   `WITHOUT ROWID` table keyed by its first three columns. Replies derive the

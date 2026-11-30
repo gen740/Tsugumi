@@ -88,7 +88,6 @@ export class AppModel extends Observable {
     let s = this.sessions.get(info.key)
     if (!s) {
       s = new ProjectSession(info.path, info.key, info.path.split('/').pop() ?? info.name)
-      s.makeRepositoryOnConnect = this.fresh.delete(info.path) || this.fresh.delete(dir)
       this.sessions.set(info.key, s)
       s.start()
     }
@@ -117,31 +116,14 @@ export class AppModel extends Observable {
     await this.refresh()
   }
 
-  /** Projects made or copied here: they become git repositories when they
-   *  first connect (a demo's history file becomes its versions). */
-  private fresh = new Set<string>()
-
-  /** Whether a project was just made here, handed over to the tab that opens it (`?fresh`). */
-  takeFresh(dir: string): boolean {
-    return this.fresh.delete(dir)
-  }
-
-  markFresh(dir: string) {
-    this.fresh.add(dir)
-  }
-
   /** Copies a bundled demo into a new, editable project (the original stays untouched). */
   async copyDemo(id: string): Promise<string> {
-    const p = (await api<{ path: string }>('/api/demo/copy', { id })).path
-    this.fresh.add(p)
-    return p
+    return (await api<{ path: string }>('/api/demo/copy', { id })).path
   }
 
   /** Creates an empty project. */
   async createProject(parent: string, name: string): Promise<string> {
-    const p = (await api<{ path: string }>('/api/project/create', { parent, name })).path
-    this.fresh.add(p)
-    return p
+    return (await api<{ path: string }>('/api/project/create', { parent, name })).path
   }
 
   /** A copy of a project's saved documents and sources in a new folder. */
