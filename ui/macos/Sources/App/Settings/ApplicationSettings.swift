@@ -43,7 +43,7 @@ struct ApplicationSettings: View {
       case .executionEnvironment: return nil
       case .appearance: return String(localized: "この Mac の外観設定と、このホストの hostd の Agent 表示設定")
       case .api: return String(localized: "このホスト（設定と API キーは hostd）")
-      case .connections: return String(localized: "表示のみ（外部 Agent の登録コマンドと、開いているプロジェクトの接続先）")
+      case .connections: return String(localized: "このホスト（Tsugumi web サーバーの設定）")
       case .binaryCaches: return String(localized: "この Mac の共有実行環境（全プロジェクト）")
       default: return String(localized: "このアプリ（この Mac のユーザー設定）")
       }
@@ -788,6 +788,8 @@ private struct ConnectionSettings: View {
   var body: some View {
     let sessions = model.sessions.values.sorted { $0.scopeName([]) < $1.scopeName([]) }
     VStack(alignment: .leading, spacing: 10) {
+      McpConnectionSettings()
+      Divider()
       AgentCommandSettings()
       Divider()
       InfoHeader("開いているプロジェクトの接続先", info: "開いているプロジェクトの tsugumid への接続先です。127.0.0.1 にだけ公開しています。外部クライアント（別の UI・Agent）は同じ RPC 契約で接続でき、認証 token は control フォルダの server.ready（0600）にだけ置かれます。")

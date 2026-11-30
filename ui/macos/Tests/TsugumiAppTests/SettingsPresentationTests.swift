@@ -94,3 +94,15 @@ import Testing
   #expect(model.setup == .checked(virtualizationSupported: true, imageAvailable: true, imageVersion: "image"))
   #expect(!model.setupNeeded && !model.checkingSetup)
 }
+
+@Test func remoteMcpApprovalAndRevocationFollowTheGrantState() {
+  let pending = McpConnection(id: "request", clientId: "client", redirectUri: "https://client.example/callback", matchCode: "abcd1234")
+  #expect(pending.actions == [.approve, .refuse])
+  #expect(pending.request(for: .approve).id == "request")
+  #expect(pending.request(for: .approve).action == .approve)
+  #expect(pending.request(for: .refuse).action == .refuse)
+  let connected = McpConnection(id: "grant", clientId: "client", redirectUri: "https://client.example/callback", matchCode: nil)
+  #expect(connected.actions == [.revoke])
+  #expect(connected.request(for: .revoke).id == "grant")
+  #expect(connected.request(for: .revoke).action == .revoke)
+}

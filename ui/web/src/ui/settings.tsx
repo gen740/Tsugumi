@@ -27,6 +27,7 @@ import { adoptLanguage, L, language, type Language } from '../i18n'
 import { ChatGPTSettings, choiceSuffix } from './chatgpt'
 import { TrustedFoldersSettings } from './trustedFolders'
 import { ExecutionServicesSettings } from './executionServices'
+import { McpConnections } from './mcpConnections'
 import { BinaryCacheSettings } from './binaryCaches'
 
 type Category = 'general' | 'appearance' | 'editor' | 'shortcuts' | 'skills' | 'api' | 'connections' | 'binaryCaches' | 'executionServices'
@@ -37,7 +38,7 @@ const CATS: { id: Category; title: string; icon: string; storage: string }[] = [
   { id: 'shortcuts', title: L('ショートカット'), icon: 'keyboard', storage: L('このブラウザ（localStorage）') },
   { id: 'skills', title: 'Skills', icon: 'wand.and.stars', storage: L('このホスト（Tsugumi web サーバーの設定）') },
   { id: 'api', title: 'API', icon: 'key', storage: L('このホスト（設定と API キーは hostd）') },
-  { id: 'connections', title: L('外部接続'), icon: 'network', storage: L('表示のみ（開いているプロジェクトの接続先）') },
+  { id: 'connections', title: L('外部接続'), icon: 'network', storage: L('このホスト（Tsugumi web サーバーの設定）') },
   { id: 'binaryCaches', title: L('バイナリキャッシュ'), icon: 'shippingbox', storage: L('このホスト（Tsugumi web サーバーの設定）') },
   { id: 'executionServices', title: L('実行サービス'), icon: 'server.rack', storage: L('このホスト（Tsugumi web サーバーの設定）') },
 ]
@@ -714,6 +715,7 @@ function ConnectionSettings() {
   }, [])
   return (
     <div className="col gap8 pad16 fill">
+      <McpConnections />
       <div className="row gap4 center"><span className="headline">{L('開いているプロジェクトの接続先')}</span><InfoButton>{L('開いているプロジェクトの tsugumid への接続先です。127.0.0.1 にだけ公開しています。外部クライアント（別の UI・Agent）は同じ RPC 契約で接続でき、認証 token は control フォルダの server.ready（0600）にだけ置かれます。')}</InfoButton></div>
       <div className="list bordered flex1">
         {list?.map((e) => (

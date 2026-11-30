@@ -93,6 +93,7 @@ await import("./evidence")
 
 
 await import("./cacheSettings")
+await import("./mcpConnections")
 await import('./cardIdentity')
 await import('./agentAppearance')
 
