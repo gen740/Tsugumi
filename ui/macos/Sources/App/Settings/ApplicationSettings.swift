@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import TsugumiAgentClient
 import TsugumiLauncher
+import TsugumiRPC
 
 /// App-wide settings; the category on the left switches the content.
 struct ApplicationSettings: View {
@@ -55,6 +56,26 @@ struct ApplicationSettings: View {
   @AppStorage("settings.project") private var projectPath = ""
   @Environment(AppModel.self) private var model
 
+  @State private var savedState: Tsugumi_Service_SavedStateT?
+  @State private var recoveryError: String?
+  @State private var resetting = false
+  @State private var confirmDiscard = false
+
+  private func readSavedState(discard: Bool = false) async {
+    resetting = true
+    defer { resetting = false }
+    do {
+      let request = Tsugumi_Service_SavedStateRequestT()
+      if discard, let savedState {
+        request.database = savedState.database
+        request.discard = savedState.tables
+      }
+      savedState = try await CoreHostClient.shared.hostCall(.savedstaterequest, request)
+      recoveryError = nil
+      if discard { await CorePreferences.shared.reload() }
+    } catch { recoveryError = error.localizedDescription }
+  }
+
   private var projects: [ProjectSession] { model.sessions.values.sorted { $0.scopeName([]) < $1.scopeName([]) } }
   private var project: ProjectSession? { projects.first { $0.identity.url.path == projectPath } ?? projects.first }
   private var projectPane: ProjectSettingsPane? {
@@ -104,7 +125,17 @@ struct ApplicationSettings: View {
       .frame(width: 210)
       Divider()
       VStack(alignment: .leading, spacing: 0) {
-        if let pane = projectPane, let project {
+        if let database = savedState?.database, let tables = savedState?.tables, !tables.isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("保存データが古い形式のため、読み込めません。")
+            Text(verbatim: database + " — " + tables.compactMap { $0 }.joined(separator: ", "))
+            Button("表示されたデータを破棄…", role: .destructive) { confirmDiscard = true }
+              .disabled(resetting)
+              .confirmationDialog("表示されたデータを破棄して空にしますか？", isPresented: $confirmDiscard) {
+                Button("破棄する", role: .destructive) { Task { await readSavedState(discard: true) } }
+              }
+          }.padding()
+        } else if let pane = projectPane, let project {
           StorageNote(text: pane.storage(project))
           ProjectSettingsContent(pane: pane, session: project)
             .id("\(project.identity.id).\(pane.rawValue)")
@@ -128,8 +159,13 @@ struct ApplicationSettings: View {
           .id(category)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        if let recoveryError {
+          Text(recoveryError).foregroundStyle(.red)
+          Button("再読み込み") { Task { await readSavedState() } }
+        }
       }
     }
+    .task { await readSavedState() }
     // The pane is the window's title (with the project for its panes), on the
     // window's own background, like the Card settings windows.
     .navigationTitle(projectPane.map { "\($0.title) — \(project?.scopeName([]) ?? "")" } ?? category.title)

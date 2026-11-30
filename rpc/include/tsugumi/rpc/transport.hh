@@ -47,7 +47,13 @@ struct FrameInfo {
 // Failure replies the transport writes itself. ReplyTooLarge replaces a reply
 // over max_frame_bytes, so that a peer never has to reject a frame and lose
 // the connection over one request.
-enum class AdmissionFailure { AlreadyHello, Unauthenticated, Busy, ReplyTooLarge, HandlerFailed };
+enum class AdmissionFailure {
+  AlreadyHello,
+  Unauthenticated,
+  Busy,
+  ReplyTooLarge,
+  HandlerFailed
+};
 
 class Lane;
 struct FrameCodec {

@@ -1,5 +1,7 @@
 """A database-open failure preserves the existing history and artifacts."""
 
+import sqlite3
+
 import pytest
 
 from harness.daemon import Daemon, StartupFailure
@@ -23,6 +25,26 @@ def test_unreadable_history_is_preserved(project):
     assert failure.value.kind == "project_open_failed"
     assert database.read_bytes() == b"invalid SQLite database"
     assert artifact.read_bytes() == b"result"
+
+
+@pytest.mark.parametrize("database,table", [("document.sqlite", "pending_file"), ("runs.sqlite", "runs")])
+def test_old_schema_stops_before_recovery(project, database, table):
+    folder = project / ".tsugumi"
+    folder.mkdir(exist_ok=True)
+    with sqlite3.connect(folder / database) as db:
+        db.execute(f"CREATE TABLE {table}(legacy TEXT)")
+        db.execute(f"INSERT INTO {table} VALUES ('saved')")
+    log = folder / "runs/1/logs/output.log"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"retained")
+    with pytest.raises(StartupFailure) as failure:
+        with Daemon(project):
+            pass
+    assert database in str(failure.value) and table in str(failure.value)
+    assert "older format" in str(failure.value)
+    with sqlite3.connect(folder / database) as db:
+        assert db.execute(f"SELECT legacy FROM {table}").fetchone() == ("saved",)
+    assert log.read_bytes() == b"retained"
 
 
 def test_committed_file_end_controls_recovery(core_factory, project, tmp_path):

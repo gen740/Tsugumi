@@ -8,6 +8,10 @@ table HelloResult { server_id:string (required); principal:string (required); }
 // the contender cannot verify the process that holds the lock.
 table ConversationLock { pid:uint; application:string; }
 table Failure { code:string (required); message:string (required); request_id:string; conversation_lock:ConversationLock; }
+// Empty request inspects schema metadata. Discard requires the human principal
+// and exactly the database and table names reported by the service.
+table SavedStateRequest { database:string; discard:[string]; }
+table SavedState { database:string; tables:[string]; }
 table Acknowledgement { accepted:bool; }
 // Ordinary calls identify a stored provider and a conversation's model choice.
 // purpose: guide/summary asks the host to choose provider/model from settings;

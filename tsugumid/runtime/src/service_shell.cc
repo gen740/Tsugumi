@@ -515,7 +515,8 @@ auto Service::dispatch_shell(RequestIn req) -> void {
     }
     shell_cancellations_[key] = cancelled;
   }
-  const bool accepted = req.submit(*shell_lane_, [this, req, cancelled, key]() mutable {
+  const bool accepted = req.submit(*shell_lane_, [this, req, cancelled,
+                                                  key]() mutable {
     auto cleanup = [&](void*) {
       std::lock_guard lock(cancellations_mu_);
       shell_cancellations_.erase(key);

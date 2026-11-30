@@ -35,6 +35,9 @@ class ExecutionBroker {
   ~ExecutionBroker();
   ExecutionBroker(const ExecutionBroker&) = delete;
   auto operator=(const ExecutionBroker&) -> ExecutionBroker& = delete;
+  static auto InitializeStore(const std::filesystem::path& directory,
+                              const std::vector<std::string>& discard = {})
+      -> void;
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;
   auto Handle(const Tsugumi::Host::Request& request, uint64_t id)
       -> std::string;

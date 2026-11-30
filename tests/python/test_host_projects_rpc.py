@@ -6,6 +6,7 @@ import importlib
 import io
 import re
 import socket
+import sqlite3
 import struct
 import sys
 import json
@@ -21,7 +22,7 @@ from harness.file_events import process_file
 
 import pytest
 
-from conftest import BUILD, EMPTY_PROJECT, write_card, write_project
+from conftest import BUILD, CLI, EMPTY_PROJECT, write_card, write_project
 
 HOST = Path(os.environ.get("TSUGUMI_HOSTD", BUILD / "hostd/tsugumi-hostd"))
 BINDINGS = Path(os.environ.get("TSUGUMI_PY_BINDINGS", BUILD / "generated/python"))
@@ -145,7 +146,7 @@ def test_old_host_exit_preserves_replacement_publication_and_sockets(tmp_path):
 
 
 @pytest.fixture
-def host(tmp_path):
+def host(tmp_path, request):
     demos = tmp_path / "demos"
     source = demos / "ja/sample"
     source.mkdir(parents=True)
@@ -156,6 +157,11 @@ def host(tmp_path):
         {"id": "sample", "title": "Sample", "path": "sample", "field": ""}]}))
     with tempfile.TemporaryDirectory(prefix="tsugumi-host-") as short:
         state = tmp_path / "state"
+        if schema := getattr(request, "param", None):
+            state.mkdir(mode=0o700)
+            database, ddl = schema
+            with sqlite3.connect(state / database) as db:
+                db.executescript(ddl)
         with (tmp_path / "host.log").open("w") as log:
             proc = subprocess.Popen([str(HOST), "--state-dir", str(state), "--unix", short + "/s",
                                      "--socket-dir", short + "/b", "--run-scratch-root", str(tmp_path.resolve() / "scratch"),
@@ -181,7 +187,7 @@ def host(tmp_path):
                 return data
 
             def exchange(peer, i, method, fields):
-                ns = "Service" if method == "HelloRequest" else "Host"
+                ns = "Service" if method in ("HelloRequest", "SavedStateRequest") else "Host"
                 table = getattr(importlib.import_module(f"Tsugumi.{ns}.{method}"), method + "T")()
                 for key, value in fields.items():
                     setattr(table, re.sub(r"_([a-z])", lambda m: m[1].upper(), key), value)
@@ -232,6 +238,67 @@ def host(tmp_path):
             source.chmod(0o755)
 
 
+
+
+@pytest.mark.parametrize("host,database,affected,preserved", [
+    (("host.sqlite", """
+        CREATE TABLE credentials(id TEXT PRIMARY KEY,json TEXT);
+        INSERT INTO credentials VALUES('id','fixture-private-value');
+        CREATE TABLE accounts(profile TEXT,id TEXT,record TEXT NOT NULL,PRIMARY KEY(profile,id));
+        CREATE TABLE identifiers(scope TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(scope,id));
+        INSERT INTO identifiers VALUES('kept','unchanged');
+    """), "host.sqlite", ["accounts", "credentials"], "identifiers"),
+    (("execution.sqlite", """
+        CREATE TABLE services(id TEXT PRIMARY KEY,json TEXT);
+        INSERT INTO services VALUES('id','fixture-private-value');
+        CREATE TABLE project_registry(project TEXT PRIMARY KEY,registry TEXT NOT NULL);
+        INSERT INTO project_registry VALUES('kept','unchanged');
+    """), "execution.sqlite", ["services"], "project_registry"),
+], indirect=["host"])
+def test_old_state_requires_confirmation_and_preserves_other_tables(host, database, affected, preserved):
+    call, _, state = host
+    status = {"database": database, "tables": affected}
+    assert call("SavedStateRequest") == status
+    assert call("SettingsGetRequest", {"profile": "desktop"}) == {"code": "stale_state"}
+    assert call("SavedStateRequest", {"database": database, "discard": [preserved]}) == {"code": "conflict"}
+    assert call("SavedStateRequest", external=True) == {"code": "permission_denied"}
+    if CLI.exists():
+        env = dict(os.environ, TSUGUMI_HOST_STATE=str(state))
+        args = [str(CLI), "call", "SavedStateRequest"]
+        result = subprocess.run(args, env=env, capture_output=True, text=True, check=True, timeout=15)
+        assert json.loads(result.stdout) == status
+        denied = subprocess.run([*args, json.dumps({"database": database, "discard": affected})],
+                                env=env, capture_output=True, text=True, timeout=15)
+        assert denied.returncode == 1
+        assert json.loads(denied.stdout)["code"] == "permission_denied"
+        preview = subprocess.check_output([str(CLI), "state"], env=env, text=True, timeout=15)
+        assert f"tsugumi state discard {database} {' '.join(affected)}" in preview
+        assert "fixture-private-value" not in preview
+    old = affected[-1]
+    with sqlite3.connect(state / database) as db:
+        assert db.execute(f"SELECT json FROM {old}").fetchone() == ("fixture-private-value",)
+    confirmation = {"database": database, "discard": affected}
+    if CLI.exists() and database == "execution.sqlite":
+        subprocess.run([str(CLI), "state", "discard", database, *affected], env=env,
+                       capture_output=True, text=True, check=True, timeout=15)
+    else:
+        assert call("SavedStateRequest", confirmation) == {}
+    assert call("SavedStateRequest") == {}
+    assert call("SavedStateRequest", confirmation) == {"code": "conflict"}
+    assert "revision" in call("SettingsGetRequest", {"profile": "desktop"})
+    with sqlite3.connect(state / database) as db:
+        assert db.execute(f"SELECT * FROM {preserved}").fetchall() == [("kept", "unchanged")]
+        for table in affected:
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
+
+def test_failure_while_redacting_a_handler_error_still_replies(host):
+    call, _, state = host
+    # Simulate a second exception after dispatch, during exception translation.
+    with sqlite3.connect(state / "host.sqlite") as db:
+        db.execute("ALTER TABLE credentials RENAME COLUMN record TO json")
+    assert call("HostProjectInfoRequest", {"path": "relative"}) == {"code": "internal_error"}
+    assert "code" not in call("HostActivityRequest")
 
 
 def test_creation_writes_all_project_values(host, tmp_path):

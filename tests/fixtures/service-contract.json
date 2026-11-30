@@ -162,7 +162,8 @@
     "ConversationSummarizeRequest",
     "ShowRequest",
     "ConversationRunWakeRequest",
-    "CloseRequest"
+    "CloseRequest",
+    "SavedStateRequest"
   ],
   "operationRequests": [
     {

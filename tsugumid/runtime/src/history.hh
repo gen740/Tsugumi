@@ -301,7 +301,7 @@ class History {
     sql::Db& operator*() const { return *db; }
   };
   void writer_loop();
-  void init_schema(sql::Db& db);
+  static void init_schema(sql::Db& db);
   ReaderLease acquire_reader();
   void release_reader(std::unique_ptr<sql::Db> db);
 

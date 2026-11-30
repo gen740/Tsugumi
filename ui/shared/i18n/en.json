@@ -1,4 +1,11 @@
 {
+  "再読み込み": "Reload",
+  "破棄する": "Discard",
+  "サービスが要求を処理できませんでした。": "The service could not complete the request.",
+  "ホストの保存データが古い形式です。設定を開いて対象を確認してください。": "Saved host data is in an older format. Open Settings to review the affected data.",
+  "表示されたデータを破棄して空にしますか？": "Discard the listed data and recreate the tables empty?",
+  "表示されたデータを破棄…": "Discard the listed data…",
+  "保存データが古い形式のため、読み込めません。": "The saved data is in an older format and cannot be read.",
   "読み込み中に成果物が変更されました。": "The artifact changed while it was being read.",
   "壊れています": "Broken",
   "壊れています。開きますか？削除しますか？": "This artifact is broken. Open it or delete it?",

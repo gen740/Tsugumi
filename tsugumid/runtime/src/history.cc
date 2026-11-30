@@ -423,30 +423,30 @@ History::History(const std::filesystem::path& db_path, std::string fault)
   writer_db_->exec("PRAGMA journal_mode=WAL");
   writer_db_->exec("PRAGMA synchronous=NORMAL");
   writer_db_->exec("PRAGMA foreign_keys=ON");
-  writer_db_->initialize([&] {
-    const bool first = !writer_db_->prepare(
-        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runs'").step();
-    init_schema(*writer_db_);
-    if (!first) return;
-    // Artifacts may already exist when history is first created. Reserve their run numbers
-    // so a new run cannot overwrite them or remove them through its cleanup.
-    uint64_t last_run = 0;
-    const auto directory = path_.parent_path() / "artifacts";
-    if (std::filesystem::is_directory(
-            std::filesystem::symlink_status(directory)))
-      for (const auto& entry : std::filesystem::directory_iterator(directory)) {
-        const auto name = entry.path().filename().string();
-        if (!crypto::is_run_id(name)) continue;
-        uint64_t number = 0;
-        const auto result =
-            std::from_chars(name.data(), name.data() + name.size(), number);
-        if (result.ec == std::errc{}) last_run = std::max(last_run, number);
-      }
-    if (last_run)
-      writer_db_->prepare("INSERT INTO run_counter VALUES(1,?)")
-          .bind(1, last_run)
-          .run();
-  });
+  writer_db_->initialize(
+      init_schema, {}, sql::Db::MissingTables::Report, [&](bool first) {
+        if (!first) return;
+        // Artifacts may already exist when history is first created. Reserve
+        // their run numbers so a new run cannot overwrite them or remove them
+        // through its cleanup.
+        uint64_t last_run = 0;
+        const auto directory = path_.parent_path() / "artifacts";
+        if (std::filesystem::is_directory(
+                std::filesystem::symlink_status(directory)))
+          for (const auto& entry :
+               std::filesystem::directory_iterator(directory)) {
+            const auto name = entry.path().filename().string();
+            if (!crypto::is_run_id(name)) continue;
+            uint64_t number = 0;
+            const auto result =
+                std::from_chars(name.data(), name.data() + name.size(), number);
+            if (result.ec == std::errc{}) last_run = std::max(last_run, number);
+          }
+        if (last_run)
+          writer_db_->prepare("INSERT INTO run_counter VALUES(1,?)")
+              .bind(1, last_run)
+              .run();
+      });
   history_files::recover(*writer_db_);
   writer_ = std::thread([this] { writer_loop(); });
 }

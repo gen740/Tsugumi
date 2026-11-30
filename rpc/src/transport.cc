@@ -1,7 +1,5 @@
 #include "tsugumi/rpc/transport.hh"
 
-#include "tsugumi/rpc/lanes.hh"
-
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -20,6 +18,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"

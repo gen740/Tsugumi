@@ -51,8 +51,9 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
         : reason == AdmissionFailure::ReplyTooLarge   ? "resource_limit"
                                                       : "busy";
     const auto* message =
-        reason == AdmissionFailure::AlreadyHello      ? "Hello was already sent"
-        : reason == AdmissionFailure::Unauthenticated ? "Hello must succeed first"
+        reason == AdmissionFailure::AlreadyHello ? "Hello was already sent"
+        : reason == AdmissionFailure::Unauthenticated
+            ? "Hello must succeed first"
         : reason == AdmissionFailure::HandlerFailed
             ? "The service could not complete the request"
         : reason == AdmissionFailure::ReplyTooLarge

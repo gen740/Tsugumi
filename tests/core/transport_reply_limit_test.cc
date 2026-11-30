@@ -9,8 +9,8 @@
 
 #include "host/wire_endpoint.hh"
 #include "tsugumi/client/client.hh"
-#include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/protocol/agent_generated.h"
+#include "tsugumi/rpc/lanes.hh"
 
 namespace tsugumi::test {
 namespace {
@@ -131,10 +131,12 @@ TEST(TransportReplyLimit, OversizedReplyFailsOnlyItsRequest) {
       const auto failed = ToolCall(connection, size);
       ASSERT_FALSE(failed.error) << failed.error.message;
       const auto* error = A::GetMessage(failed.bytes.data())
-                              ->payload_as_Reply()->value_as_Failure();
+                              ->payload_as_Reply()
+                              ->value_as_Failure();
       ASSERT_NE(error, nullptr);
       EXPECT_EQ(error->code()->str(), "internal_error");
-      EXPECT_EQ(error->message()->str(), "The service could not complete the request");
+      EXPECT_EQ(error->message()->str(),
+                "The service could not complete the request");
     }
 
     const auto small = ToolCall(connection, 16);

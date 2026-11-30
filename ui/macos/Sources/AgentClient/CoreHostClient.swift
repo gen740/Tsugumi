@@ -14,6 +14,9 @@ public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable
   public let requestID: String?
   public var description: String {
     switch code {
+    case "stale_state": return String(localized: "ホストの保存データが古い形式です。設定を開いて対象を確認してください。")
+    case "internal_error" where message == "The service could not complete the request":
+      return String(localized: "サービスが要求を処理できませんでした。")
     case "stale_project": return String(localized: "このフォルダのプロジェクト ID が変更または削除されました。このプロジェクトを閉じて開き直し、現在の ID で登録してください。会話の記録は削除していません。")
     case "conversation_identity_mismatch": return String(localized: "このプロジェクトの会話記録は別のプロジェクト ID に属しています。バックアップから対応する .tsugumi フォルダを復元してください。新しい会話を始める場合は、プロジェクトを閉じ、sessions フォルダを .tsugumi の外に移動して保管してから開き直してください。会話の記録は削除していません。")
     default: return ChatGPTError.localizedMessage(message, code: code)

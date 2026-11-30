@@ -3,6 +3,8 @@ import { agentAppearance } from '../model/agentAppearance'
 // project is open its own settings follow the app's (kept in the project).
 import { useEffect, useState } from 'react'
 import * as H from '../../shared/gen/tsugumi/host'
+import { SavedStateRequestT } from '../../shared/gen/tsugumi/service/saved-state-request'
+import type { SavedStateT } from '../../shared/gen/tsugumi/service/saved-state'
 import { hostCall } from '../wire/host'
 import { s, rpcErrorText } from '../wire/rpc'
 import { environmentHost } from '../wire/environment'
@@ -71,6 +73,21 @@ export function ApplicationSettings() {
   /** "<category>" for the app's panes, "project.<pane>" for the project's. */
   const [stored, setStored] = useState(() => load(STORE.category, 'general'))
   const [projectPath, setProjectPath] = useState(() => load(STORE.project, ''))
+  const [savedState, setSavedState] = useState<SavedStateT>()
+  const [recoveryError, setRecoveryError] = useState('')
+  const [resetting, setResetting] = useState(false)
+  const checkState = async (discard?: SavedStateT) => {
+    setResetting(true)
+    try {
+      const request = discard ? new SavedStateRequestT(discard.database, discard.tables) : new SavedStateRequestT()
+      const result = await hostCall<SavedStateT>(H.RequestPayload.SavedStateRequest, request, H.ReplyPayload.SavedState)
+      setSavedState(result)
+      setRecoveryError('')
+      if (discard && !result.tables.length) location.reload()
+    } catch (error) { setRecoveryError(rpcErrorText(error)) }
+    finally { setResetting(false) }
+  }
+  useEffect(() => { void checkState() }, [])
   const select = (v: string) => {
     setStored(v)
     store(STORE.category, v)
@@ -115,7 +132,14 @@ export function ApplicationSettings() {
         <div className="settings-title">{pane && project ? `${pane.title} — ${project.scopeName([])}` : category.title}</div>
         <div className="storage-note"><Icon name="externaldrive" size={11} />{L('保存先: ')}{pane && project ? paneStorage(pane.id, project) : category.storage}</div>
         <div className="settings-body" key={pane && project ? `${project.key}.${pane.id}` : category.id}>
-          {pane && project ? <ProjectSettingsContent pane={pane.id} session={project} /> : (
+          {recoveryError && <div role="alert">{recoveryError} <Button onClick={() => void checkState()}>{L('再読み込み')}</Button></div>}
+          {savedState && savedState.tables.length > 0 ? <Section>
+            <p>{L('保存データが古い形式のため、読み込めません。')}</p>
+            <p>{s(savedState.database)} — {savedState.tables.map(s).join(', ')}</p>
+            <Button disabled={resetting} onClick={() => {
+              if (window.confirm(L('表示されたデータを破棄して空にしますか？'))) void checkState(savedState)
+            }}>{L('表示されたデータを破棄…')}</Button>
+          </Section> : pane && project ? <ProjectSettingsContent pane={pane.id} session={project} /> : (
             <>
               {category.id === 'general' && <GeneralSettings />}
               {category.id === 'appearance' && <AppearanceSettings />}

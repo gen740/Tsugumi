@@ -48,6 +48,7 @@ auto Usage() -> void {
                "[--project <folder>]\n"
                "       tsugumi lock update [name] [--project <folder>] "
                "[--project-path <external>]\n"
+               "       tsugumi state [discard DATABASE TABLE ...]\n"
                "       tsugumi host-path list PROJECT\n"
                "       tsugumi host-path bind PROJECT NAME FOLDER\n"
                "       tsugumi host-path unbind PROJECT NAME\n"
@@ -57,6 +58,33 @@ auto Usage() -> void {
                "       tsugumi trace FILE\n"
                "       tsugumi update | uninstall [--yes] | --version\n"
                "Tools work as the host's external Agent principal.\n";
+}
+
+auto SavedState(const f::path& executable, const std::vector<std::string>& args)
+    -> int {
+  Tsugumi::Service::SavedStateRequestT request;
+  if (args.size() != 1) {
+    if (args.size() < 4 || args[1] != "discard") {
+      Usage();
+      return 64;
+    }
+    request.database = args[2];
+    request.discard.assign(args.begin() + 3, args.end());
+  }
+  auto agent = ConnectAgent(
+      EnsureHost(LaunchFromEnvironment(executable, "tsugumi state")), true);
+  const auto reply =
+      AgentCall<Tsugumi::Service::SavedState>(*agent, std::move(request));
+  if (auto tables = reply.view->tables(); tables && tables->size()) {
+    std::cout << "Saved state is in an older format and cannot be read. "
+                 "To discard only these tables and recreate them empty, run:\n"
+              << "tsugumi state discard " << reply.view->database()->str();
+    for (auto table : *tables) std::cout << ' ' << table->str();
+    std::cout << '\n';
+  } else {
+    std::cout << "The saved host state is readable.\n";
+  }
+  return 0;
 }
 
 auto HostPaths(const f::path& executable, const std::vector<std::string>& args)
@@ -173,6 +201,7 @@ auto main(int argc, char** argv) -> int {
     if (command == "trace") return PrintTrace(args);
     if (command == "update") return Update(LaunchFromEnvironment(executable).root);
     if (command == "uninstall") return Uninstall({args.begin() + 1, args.end()});
+    if (command == "state") return SavedState(executable, args);
     if (command == "host-path") return HostPaths(executable, args);
     if (command == "web") return Open(executable, {args.begin() + 1, args.end()});
     if (command == "call") return RunCall(executable, {args.begin() + 1, args.end()});

@@ -68,6 +68,7 @@ final class CorePreferences {
       }
       modelValues = newModels
       if firstSnapshot { await refreshProviderAvailability() }
+      error = nil
       AppPreferences.shared.syncHostSettings()
       if previousFolders != (stringArray(forKey: "agent.trustedFolders") ?? []) {
         for session in AppModel.shared.sessions.values { try? await session.refreshProjectTrust() }

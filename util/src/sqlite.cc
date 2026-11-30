@@ -1,5 +1,8 @@
 #include "tsugumi/util/sqlite.hh"
 
+#include <set>
+#include <tuple>
+
 namespace tsugumi::sql {
 
 namespace {
@@ -110,9 +113,103 @@ void Db::exec(std::string_view sql) {
   }
 }
 
-auto Db::initialize(const std::function<void()>& create) -> void {
+namespace {
+auto columns(Db& db, const std::string& name) {
+  auto query = db.prepare(
+      "SELECT name,upper(type),[notnull],dflt_value,pk,hidden "
+      "FROM pragma_table_xinfo(?) ORDER BY cid");
+  query.bind(1, name);
+  std::vector<std::tuple<std::string, std::string, int64_t, std::string,
+                         int64_t, int64_t>>
+      result;
+  while (query.step())
+    result.emplace_back(query.text(0), query.text(1), query.i64(2),
+                        query.text(3), query.i64(4), query.i64(5));
+  return result;
+}
+
+// UNIQUE constraints and the row storage mode also affect the meaning of
+// inserts, even when all column names and declared types are unchanged.
+auto keys(Db& db, const std::string& name) {
+  std::multiset<std::vector<std::tuple<std::string, std::string, int64_t>>>
+      result;
+  auto indices = db.prepare(
+      "SELECT name FROM pragma_index_list(?) WHERE origin IN ('u','pk')");
+  indices.bind(1, name);
+  while (indices.step()) {
+    auto info = db.prepare(
+        "SELECT name,coll,desc FROM pragma_index_xinfo(?) WHERE key ORDER BY "
+        "seqno");
+    info.bind(1, indices.text(0));
+    std::vector<std::tuple<std::string, std::string, int64_t>> key;
+    while (info.step())
+      key.emplace_back(info.text(0), info.text(1), info.i64(2));
+    result.insert(std::move(key));
+  }
+  return result;
+}
+
+auto table_mode(Db& db, const std::string& name) {
+  auto info = db.prepare(
+      "SELECT type,wr,strict FROM pragma_table_list WHERE schema='main' AND "
+      "name=?");
+  info.bind(1, name);
+  if (!info.step()) return std::tuple<std::string, int64_t, int64_t>{};
+  return std::make_tuple(info.text(0), info.i64(1), info.i64(2));
+}
+
+auto description(const std::string& database,
+                 const std::vector<std::string>& tables) -> std::string {
+  std::string message = "Saved state in " + database +
+                        " is in an older format and cannot be read: ";
+  for (const auto& table : tables) {
+    if (table != tables.front()) message += ", ";
+    message += table;
+  }
+  return message;
+}
+}  // namespace
+
+StaleSchema::StaleSchema(std::string file, std::vector<std::string> names)
+    : Error(description(file, names)),
+      database(std::move(file)),
+      tables(std::move(names)) {}
+
+auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
+                    MissingTables missing,
+                    const std::function<void(bool)>& after) -> void {
   Transaction transaction(*this);
-  create();
+  const bool fresh = !prepare(
+                          "SELECT 1 FROM sqlite_schema WHERE type='table' "
+                          "AND name NOT GLOB 'sqlite_*' LIMIT 1")
+                          .step();
+  if (!fresh || !discard.empty()) {
+    Db expected(":memory:");
+    schema(expected);
+    auto tables = expected.prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' "
+        "AND name NOT GLOB 'sqlite_*' ORDER BY name");
+    std::vector<std::string> stale;
+    while (tables.step()) {
+      const auto name = tables.text(0);
+      const auto actual = columns(*this, name);
+      if (actual.empty() && missing == MissingTables::Create) continue;
+      if (actual != columns(expected, name) ||
+          table_mode(*this, name) != table_mode(expected, name) ||
+          keys(*this, name) != keys(expected, name))
+        stale.push_back(name);
+    }
+    if (stale != discard || (!discard.empty() && fresh)) {
+      if (stale.empty() || !discard.empty())
+        throw Error("Saved state changed. Check its format again.");
+      const std::filesystem::path path = sqlite3_db_filename(db_, "main");
+      throw StaleSchema(path.filename().string(), std::move(stale));
+    }
+    for (const auto& table : stale)
+      exec("DROP TABLE IF EXISTS \"" + table + "\"");
+  }
+  schema(*this);
+  if (after) after(fresh);
   transaction.commit();
 }
 

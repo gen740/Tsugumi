@@ -89,7 +89,7 @@ struct Service::State {
   using Project = host::ProjectRegistry::Project;
   explicit State(HostOptions o)
       : options(std::move(o)),
-        host_store(options.state_dir),
+        host_store(options.state_dir, HostStore::Open::DeferSchemaCheck),
         db(host_store.db),
         credentials(state_gate, db, shutdown.get_token()),
         registry(state_gate, db,
@@ -110,6 +110,40 @@ struct Service::State {
         environment_stops(2),
         view_requests(4),
         view_updates(1) {
+    events = std::make_unique<host::HostEvents>(
+        state_gate, terminal_closes, [this](uint64_t session) {
+          H::HostTerminalRequestT close;
+          close.action = H::TerminalAction::Close;
+          close.session = session;
+          environments->Terminal(close);
+        });
+    OpenStores();
+  }
+
+  auto OpenStores(const S::SavedStateRequestT& confirmed = {}) -> void {
+    const std::vector<std::string> keep;
+    try {
+      host_store.Initialize(
+          confirmed.database == "host.sqlite" ? confirmed.discard : keep);
+      if (!options.broker_socket.empty())
+        ExecutionBroker::InitializeStore(
+            options.state_dir, confirmed.database == "execution.sqlite"
+                                   ? confirmed.discard
+                                   : keep);
+    } catch (const sql::StaleSchema& error) {
+      stale = error;
+      return;
+    }
+    stale.reset();
+    try {
+      StartServices();
+    } catch (...) {
+      startup_failed = true;
+      throw;
+    }
+  }
+
+  auto StartServices() -> void {
     host_settings = std::make_unique<host::Settings>(
         options.state_dir, credentials, nullptr, host::Settings::Models{},
         [this](std::string event) {
@@ -204,13 +238,6 @@ struct Service::State {
         db, *host_settings, shutdown.get_token(),
         [this] { return RedactionStrings(); });
     versions = std::make_unique<host::Versions>(*tools);
-    events = std::make_unique<host::HostEvents>(
-        state_gate, terminal_closes, [this](uint64_t session) {
-          H::HostTerminalRequestT close;
-          close.action = H::TerminalAction::Close;
-          close.session = session;
-          environments->Terminal(close);
-        });
     if (!options.broker_socket.empty())
       execution_broker = std::make_unique<host::ExecutionBroker>(
           options.state_dir, options.broker_socket,
@@ -387,6 +414,8 @@ struct Service::State {
   HostOptions options;
   host::StateGate state_gate;
   host::HostStore host_store;
+  std::optional<sql::StaleSchema> stale;
+  bool startup_failed = false;
   sql::Db& db;
   std::stop_source shutdown;
   host::Credentials credentials;
@@ -446,9 +475,11 @@ struct Service::State {
   // Another client or work in flight. Connections alone are not a use; an
   // Agent connection's held project (ShowRequest) and a page are.
   auto InUse() -> bool {
+    host::Environments* active;
     {
       std::lock_guard lock(mutex);
-      if (!turns->running.empty() || !requests.idle() ||
+      active = environments.get();
+      if ((turns && !turns->running.empty()) || !requests.idle() ||
           !tool_requests.idle() || !wait_requests.idle() ||
           !terminal_requests.idle())
         return true;
@@ -463,7 +494,7 @@ struct Service::State {
       except = released;
     }
     if (web && web->OpenExcept(except)) return true;
-    return environments && environments->Busy();
+    return active && active->Busy();
   }
   auto WatchRelease(std::stop_token stop) -> void {
     std::unique_lock lock(release_mutex);
@@ -720,10 +751,49 @@ struct Service::State {
     result.url = human ? web->PageUrl(result.path) : url;
     return wire::AgentReply(request.request_id, std::move(result));
   }
+  struct RecoveryFailure : Failure {
+    using Failure::Failure;
+  };
+
+  auto SavedState(const S::SavedStateRequest& request, bool human)
+      -> S::SavedStateT {
+    if ((request.discard() && request.discard()->size()) ||
+        (request.database() && request.database()->size())) {
+      if (!human)
+        throw RecoveryFailure("permission_denied",
+                              "Only the user may discard saved state");
+      std::unique_ptr<S::SavedStateRequestT> confirmed(request.UnPack());
+      if (!stale || confirmed->database != stale->database ||
+          confirmed->discard != stale->tables)
+        throw RecoveryFailure(
+            "conflict", "Check the saved state again before discarding it");
+      OpenStores(*confirmed);
+    }
+    S::SavedStateT result;
+    if (stale) {
+      result.database = stale->database;
+      result.tables = stale->tables;
+    }
+    if (startup_failed) CheckStores();
+    return result;
+  }
+
+  auto CheckStores() const -> void {
+    if (stale) throw *stale;
+    if (startup_failed)
+      throw Failure(
+          "unavailable",
+          "Host startup failed after resetting saved state. Restart the host.");
+  }
+
   auto Handle(const RequestIn& request, bool human) -> std::string {
     const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
     std::unique_lock lock(mutex);
     if (stopping) throw Failure("unavailable", "Host service is stopping");
+    if (const auto* recovery = r->value_as_SavedStateRequest())
+      return wire::AgentReply(request.request_id, SavedState(*recovery, human));
+    const auto* show = r->value_as_ShowRequest();
+    if (!(show && (!show->path() || !show->path()->size()))) CheckStores();
     switch (r->value_type()) {
       case A::RequestPayload::ConfigureRequest: {
         Human(human);
@@ -806,6 +876,28 @@ struct Service::State {
     const auto* r = H::GetMessage(request.frame->data())->payload_as_Request();
     std::unique_lock lock(mutex);
     if (stopping) throw Failure("unavailable", "Host service is stopping");
+    if (const auto* recovery = r->value_as_SavedStateRequest())
+      return wire::HostReply(request.request_id, SavedState(*recovery, human));
+    if (host::WebPages::Handles(r->value_type())) {
+      lock.unlock();
+      return web->Handle(request, *r);
+    }
+    if (r->value_as_HostReleaseRequest()) {
+      lock.unlock();
+      Release(request.conn);
+      return wire::HostReply(request.request_id, S::AcknowledgementT{});
+    }
+    if (r->value_as_HostActivityRequest()) {
+      H::HostActivityT activity;
+      activity.busy = (turns && !turns->running.empty()) ||
+                      requests.pending() > 1 || !tool_requests.idle() ||
+                      !wait_requests.idle() || !terminal_requests.idle();
+      auto* active = environments.get();
+      lock.unlock();
+      if (!activity.busy && active) activity.busy = active->Busy();
+      return wire::HostReply(request.request_id, activity);
+    }
+    CheckStores();
     if (const auto* report = r->value_as_ViewPresentationRequest()) {
       if (!events->host_connections.contains(request.conn))
         throw Failure("disconnected", "View presentation connection closed");
@@ -844,24 +936,6 @@ struct Service::State {
         return TraceTargets();
       });
       return wire::HostReply(request.request_id, std::move(result));
-    }
-    if (host::WebPages::Handles(r->value_type())) {
-      lock.unlock();
-      return web->Handle(request, *r);
-    }
-    if (r->value_as_HostReleaseRequest()) {
-      lock.unlock();
-      Release(request.conn);
-      return wire::HostReply(request.request_id, S::AcknowledgementT{});
-    }
-    if (r->value_as_HostActivityRequest()) {
-      H::HostActivityT activity;
-      activity.busy = !turns->running.empty() || requests.pending() > 1 ||
-                      !tool_requests.idle() || !wait_requests.idle() ||
-                      !terminal_requests.idle();
-      lock.unlock();
-      if (!activity.busy && environments) activity.busy = environments->Busy();
-      return wire::HostReply(request.request_id, activity);
     }
     if (const auto* format = r->value_as_FileFormatRequest()) {
       auto input = std::unique_ptr<H::FileFormatRequestT>(format->UnPack());
@@ -1202,10 +1276,11 @@ auto Service::Shutdown() -> void {
     if (state_->stopping) return;
     state_->stopping = true;
     state_->shutdown.request_stop();
-    for (const auto& [_, job] : state_->turns->jobs) {
-      job.worker->request_stop();
-      jobs.push_back(job.worker);
-    }
+    if (state_->turns)
+      for (const auto& [_, job] : state_->turns->jobs) {
+        job.worker->request_stop();
+        jobs.push_back(job.worker);
+      }
   }
   // No Release creates a watcher once stopping is set.
   state_->release_watch.request_stop();
@@ -1337,6 +1412,15 @@ auto Service::dispatch(RequestIn request) -> void {
     } catch (const Cancelled&) {
       bytes = fail(request.request_id, "cancelled",
                    "The operation was cancelled", {});
+    } catch (const State::RecoveryFailure& e) {
+      bytes = fail(request.request_id, e.code, e.what(), {});
+    } catch (const sql::StaleSchema& e) {
+      // Contains only application-owned schema names. Redaction itself reads
+      // the credential store, which may be the table awaiting recovery.
+      bytes = fail(request.request_id, "stale_state",
+                   std::string(e.what()) +
+                       ". Open Settings or run tsugumi state to review it.",
+                   {});
     } catch (const host::ProjectFailure& e) {
       bytes = fail(request.request_id, e.code, state_->Scrub(e.what()), {});
     } catch (const host::ConversationLockFailure& e) {

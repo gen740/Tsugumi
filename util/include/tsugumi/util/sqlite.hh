@@ -10,12 +10,20 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tsugumi::sql {
 
 class Error : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
+};
+
+class StaleSchema : public Error {
+ public:
+  StaleSchema(std::string database, std::vector<std::string> tables);
+  std::string database;
+  std::vector<std::string> tables;
 };
 
 class Stmt {
@@ -72,8 +80,13 @@ class Db {
   ~Db();
   sqlite3* get() const { return db_; }
   void exec(std::string_view sql);
-  auto initialize(const std::function<void()>& create)
-      -> void;
+  // Compare the existing tables to the same schema built in memory. Only
+  // names from the application schema can be confirmed for discard.
+  using Schema = void (*)(Db&);
+  enum class MissingTables { Create, Report };
+  auto initialize(Schema schema, const std::vector<std::string>& discard = {},
+                  MissingTables missing = MissingTables::Create,
+                  const std::function<void(bool fresh)>& after = {}) -> void;
   Stmt prepare(std::string_view sql) { return Stmt(db_, sql); }
   int changes() const { return sqlite3_changes(db_); }
 

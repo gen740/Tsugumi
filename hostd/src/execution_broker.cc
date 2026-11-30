@@ -355,6 +355,37 @@ auto VerifiedCapabilities(const R::ReplyT& reply) -> const R::CapabilitiesT& {
 }
 }  // namespace
 
+namespace {
+auto ExecutionSchema(sql::Db& db) -> void {
+  db.exec(
+      "CREATE TABLE IF NOT EXISTS services(id TEXT PRIMARY KEY,name TEXT "
+      "NOT "
+      "NULL,"
+      "endpoint TEXT NOT NULL,worker_public_key TEXT NOT NULL,capabilities "
+      "BLOB NOT "
+      "NULL,generation TEXT NOT NULL);"
+      "CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,identity "
+      "TEXT "
+      "NOT NULL,"
+      "scope TEXT NOT NULL,capability TEXT NOT NULL UNIQUE);"
+      "CREATE TABLE IF NOT EXISTS project_services(project TEXT NOT NULL,"
+      "service TEXT NOT NULL,generation TEXT NOT NULL,PRIMARY "
+      "KEY(project,service));"
+      // The hostd project id each authorized core belongs to; Card secrets
+      // are resolved only within it.
+      "CREATE TABLE IF NOT EXISTS project_registry(project TEXT PRIMARY "
+      "KEY,registry TEXT NOT NULL)");
+}
+}  // namespace
+
+auto ExecutionBroker::InitializeStore(const std::filesystem::path& directory,
+                                      const std::vector<std::string>& discard)
+    -> void {
+  sql::Db db((directory / "execution.sqlite").string());
+  ::chmod((directory / "execution.sqlite").c_str(), 0600);
+  db.initialize(ExecutionSchema, discard);
+}
+
 struct ExecutionBroker::State {
   std::filesystem::path state;
   std::string socket, key;
@@ -422,26 +453,7 @@ struct ExecutionBroker::State {
         cache_process(state / "binary-cache", std::move(cache_executable)) {
     ::chmod((state / "execution.sqlite").c_str(), 0600);
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-    db.initialize([&] {
-      db.exec(
-          "CREATE TABLE IF NOT EXISTS services(id TEXT PRIMARY KEY,name TEXT "
-          "NOT "
-          "NULL,"
-          "endpoint TEXT NOT NULL,worker_public_key TEXT NOT NULL,capabilities "
-          "BLOB NOT "
-          "NULL,generation TEXT NOT NULL);"
-          "CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,identity "
-          "TEXT "
-          "NOT NULL,"
-          "scope TEXT NOT NULL,capability TEXT NOT NULL UNIQUE);"
-          "CREATE TABLE IF NOT EXISTS project_services(project TEXT NOT NULL,"
-          "service TEXT NOT NULL,generation TEXT NOT NULL,PRIMARY "
-          "KEY(project,service));"
-          // The hostd project id each authorized core belongs to; Card secrets
-          // are resolved only within it.
-          "CREATE TABLE IF NOT EXISTS project_registry(project TEXT PRIMARY "
-          "KEY,registry TEXT NOT NULL)");
-    });
+    db.initialize(ExecutionSchema);
     const auto file = state / "execution-scope-key";
     key = ReadKey(file);
     if (key.empty()) {

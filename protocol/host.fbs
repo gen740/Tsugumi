@@ -746,6 +746,7 @@ union RequestPayload {
   ExecutionProbeRemeasureRequest,
   CachePushTargetGetRequest, CachePushTargetPutRequest,
   HostReleaseRequest,
+  SavedStateRequest:Tsugumi.Service.SavedStateRequest
 }
 table Request { value:RequestPayload; }
 union ReplyPayload {
@@ -763,7 +764,8 @@ union ReplyPayload {
   RunCategoryDeleteResult:Tsugumi.RPC.RunCategoryDeleteResult,
   TemplateList,
   ViewWindows, ViewActionResult,
-  CachePushTarget, LayoutCompleted
+  CachePushTarget, LayoutCompleted,
+  SavedState:Tsugumi.Service.SavedState
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply, Event }

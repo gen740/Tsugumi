@@ -75,7 +75,8 @@ table ConversationSummarizeRequest { conversation_id:string (required); provider
 
 union RequestPayload {
   HelloRequest:Tsugumi.Service.HelloRequest,
-  ConfigureRequest, ConversationCreateRequest, ConversationListRequest, ConversationGetRequest, ConversationDeleteRequest, ConversationSendRequest, ConversationActionRequest, ConversationCancelRequest, EventsRequest, ToolCatalogRequest, ToolCallRequest, DecisionResolveRequest, DecisionListRequest, ConversationSummarizeRequest, ToolCallCancelRequest, CallIdRequest, ShowRequest, ConversationRunWakeRequest, CloseRequest
+  ConfigureRequest, ConversationCreateRequest, ConversationListRequest, ConversationGetRequest, ConversationDeleteRequest, ConversationSendRequest, ConversationActionRequest, ConversationCancelRequest, EventsRequest, ToolCatalogRequest, ToolCallRequest, DecisionResolveRequest, DecisionListRequest, ConversationSummarizeRequest, ToolCallCancelRequest, CallIdRequest, ShowRequest, ConversationRunWakeRequest, CloseRequest,
+  SavedStateRequest:Tsugumi.Service.SavedStateRequest
 }
 table Request { value:RequestPayload; }
 
@@ -145,7 +146,8 @@ union ReplyPayload {
   HelloResult:Tsugumi.Service.HelloResult, Acknowledgement:Tsugumi.Service.Acknowledgement,
   ConversationResult, ConversationList, EventsPage, ToolCatalog,
   ToolResult, DecisionList, TextResult:Tsugumi.Service.TextResult,
-  Failure:Tsugumi.Service.Failure, CallId, Shown, Closed
+  Failure:Tsugumi.Service.Failure, CallId, Shown, Closed,
+  SavedState:Tsugumi.Service.SavedState
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply }

@@ -369,8 +369,9 @@ auto Store::recover_pending() -> void {
   db_->exec("PRAGMA auto_vacuum=FULL");
   // Sync the parent directory when deleting SQLite's rollback journal too.
   db_->exec("PRAGMA synchronous=EXTRA");
-  db_->initialize([&] {
-    db_->exec(R"sql(
+  db_->initialize(
+      [](sql::Db& db) {
+        db.exec(R"sql(
     CREATE TABLE IF NOT EXISTS document_state(
       id INTEGER PRIMARY KEY CHECK(id=1),
       rev INTEGER NOT NULL,
@@ -393,7 +394,8 @@ auto Store::recover_pending() -> void {
       hash TEXT
     );
   )sql");
-  });
+      },
+      {}, sql::Db::MissingTables::Report);
   {
     auto pending = db_->prepare(
         "SELECT pending_op FROM document_state WHERE pending_op IS NOT NULL");
