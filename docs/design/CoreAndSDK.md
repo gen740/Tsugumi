@@ -7,7 +7,7 @@ The Card ABI that connects the two is in [Card ABI](CardABI.md), and what a Card
 | Term | Meaning |
 | --- | --- |
 | **Card ABI** | The contract between the core and a language SDK: `tsugumi_main` plus `card.fbs` ([Card ABI](CardABI.md)) |
-| **_language_ SDK** (C++ SDK, Python SDK, …) | The swappable part for one language: the Nix builder that produces `lib/main.so`, the code generation for the typed entry and `tsugumi_main`, the runtime library (`send`, `cancelled()`, `remaining_ms()`, and an embedded interpreter where one is needed), its views and its documentation |
+| **_language_ SDK** (C++ SDK, Python SDK, …) | The swappable part for one language: the Nix builder that produces `lib/card.so`, the code generation for the typed entry and `tsugumi_main`, the runtime library (`send`, `cancelled()`, `remaining_ms()`, and an embedded interpreter where one is needed), its views and its documentation |
 | **tsugumi-kit** | The separate repository ([gen740/tsugumi-kit](https://github.com/gen740/tsugumi-kit)) that holds the default language SDKs and the example templates |
 | **View** | A display surface that a Card declares: a name, a type (`html` or `dawn`) and one file ([Views](#views)) |
 
@@ -45,7 +45,7 @@ In the Tsugumi guest, the shared Nix daemon requires the sandbox, disables sandb
 
 The result of a Card's `default.nix` may define only these attributes:
 
-- `run`: a derivation containing `lib/main.so`, or a list of `{ label; run; }`;
+- `run`: a derivation containing `lib/card.so`, or a list of `{ label; run; }`;
 - `views`: the Card's [views](#views);
 - `exports`: values that downstream Cards may read.
 - `api`: the optional code-generation derivation.
@@ -57,7 +57,7 @@ A language SDK's Nix builder only returns the derivation. There is no manifest. 
 
 There is no language SDK metadata. The interface between the core and a language SDK is only:
 
-1. **A Nix builder** that produces `lib/main.so` from the sources and the Card contract. The separate API builder publishes `share/tsugumi/api/`.
+1. **A Nix builder** that produces `lib/card.so` from the sources and the Card contract. The separate API builder publishes `share/tsugumi/api/`.
 2. **[Card ABI](CardABI.md).**
 
 What a language SDK might otherwise have described lives elsewhere:
@@ -247,7 +247,7 @@ These points belong to the default SDKs, not to the ABI.
 
 - How values are mapped inside a language SDK is that SDK's business.
 - The R, Julia and Ruby SDKs pass values as JSON inside the SDK:
-  - Generated, typed C++ in the SDK's `main.so` converts FlatBuffers to and from JSON, with no reflection.
+  - Generated, typed C++ in the SDK's `card.so` converts FlatBuffers to and from JSON, with no reflection.
   - The interpreter uses its ordinary JSON library.
   - The ABI, and the values passed from Card to Card, stay FlatBuffers.
   - In R, integers beyond 2^53 become decimal strings.

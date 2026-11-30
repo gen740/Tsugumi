@@ -64,9 +64,9 @@ struct NativeExportPlan {
           guard let root = storeRoot(package), roots.contains(root) else {
             throw PackError("Implementation is outside the packaged closure: \(package)")
           }
-          let entry = URL(fileURLWithPath: package, isDirectory: true).appendingPathComponent("lib/main.so")
+          let entry = URL(fileURLWithPath: package, isDirectory: true).appendingPathComponent("lib/card.so")
           guard fm.fileExists(atPath: entry.path) else {
-            throw PackError("Missing lib/main.so in \(package)")
+            throw PackError("Missing lib/card.so in \(package)")
           }
           try validatePackedCardEntry(entry)
           packages.append(URL(fileURLWithPath: package, isDirectory: true))

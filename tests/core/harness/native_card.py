@@ -53,7 +53,7 @@ def native_card(package, source, outputs=()):
     fixture.write_text(card_source(source, outputs))
     subprocess.run([compiler, "-shared", "-fPIC", "-pthread", "-I",
                     str(ROOT / "protocol/include"), str(fixture), "-o",
-                    str(library / "main.so")], check=True, capture_output=True, text=True, timeout=30)
+                    str(library / "card.so")], check=True, capture_output=True, text=True, timeout=30)
     return str(package)
 
 

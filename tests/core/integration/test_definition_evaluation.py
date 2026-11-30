@@ -421,7 +421,7 @@ def test_run_and_explicit_views_are_in_the_plan_closure(core_factory, project, l
     plan = json.loads(plan_path.read_text())
     assert set(plan) == {"runs", "views"}
     assert len(plan["runs"]) == (2 if list_run else 1)
-    assert all((Path(package) / "lib/main.so").is_file() for package in plan["runs"])
+    assert all((Path(package) / "lib/card.so").is_file() for package in plan["runs"])
     assert [(view["name"], view["type"]) for view in plan["views"]] == (
         [("second", "html"), ("first", "dawn")] if list_run else [])
     if list_run:

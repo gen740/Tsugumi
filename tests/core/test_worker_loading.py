@@ -53,7 +53,7 @@ def c_bytes(value):
     return ", ".join(str(byte) for byte in value)
 
 
-def library(tmp_path, source, name="main", *, result=None, include_abi=True):
+def library(tmp_path, source, name="card", *, result=None, include_abi=True):
     if not shutil.which("cc"):
         pytest.skip("needs a C compiler")
     lib = tmp_path / "lib"
@@ -670,7 +670,7 @@ in pkgs.runCommandCC "native-card" {{
   {build_script}
   flatc --cpp --scoped-enums card.fbs card_enums.fbs artifact.fbs
   mkdir -p "$out/lib"
-  $CXX -std=c++26 -fPIC -shared -pthread card.cc -o "$out/lib/main.so"
+  $CXX -std=c++26 -fPIC -shared -pthread card.cc -o "$out/lib/card.so"
 ''
 """
 

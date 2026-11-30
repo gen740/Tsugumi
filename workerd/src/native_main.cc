@@ -583,7 +583,7 @@ auto control_loop(Host& host) -> void {
 
 auto load_card(const std::string& package, std::string& error)
     -> Main {
-  const auto file = package + "/lib/main.so";
+  const auto file = package + "/lib/card.so";
   // Retain the image for the lifetime of Card threads and the effects table.
   void* image = ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!image) {
@@ -592,7 +592,7 @@ auto load_card(const std::string& package, std::string& error)
   }
   auto entry =
       reinterpret_cast<Main>(::dlsym(image, "tsugumi_main"));
-  if (!entry) error = "main.so does not export tsugumi_main";
+  if (!entry) error = "card.so does not export tsugumi_main";
   return entry;
 }
 

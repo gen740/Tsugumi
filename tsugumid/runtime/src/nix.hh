@@ -25,7 +25,7 @@ class Service;
 class NixEvaluator;
 
 struct CardBuild {
-  std::string package;  // store path containing lib/main.so
+  std::string package;  // store path containing lib/card.so
   std::vector<schema::CardView> views;
   // The program the kernel runs the Card's binaries with (binfmt_misc), for a
   // Card built for another system; "" when it runs natively.

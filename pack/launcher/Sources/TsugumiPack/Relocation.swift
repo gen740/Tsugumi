@@ -6,12 +6,12 @@ import MachO
 func validatePackedCardEntry(_ library: URL) throws {
   guard try isPackedMachO(library),
         try !PackedMachO(source: library, output: library).isExecutable else {
-    throw PackedRelocationError("lib/main.so is not a loadable Mach-O library")
+    throw PackedRelocationError("lib/card.so is not a loadable Mach-O library")
   }
   _ = try relocationTool("/usr/bin/lipo", ["-verify_arch", "arm64", library.path])
   let symbols = try relocationTool("/usr/bin/nm", ["-arch", "arm64", "-gjU", library.path])
   guard symbols.split(whereSeparator: \.isNewline).contains("_tsugumi_main") else {
-    throw PackedRelocationError("lib/main.so does not export tsugumi_main")
+    throw PackedRelocationError("lib/card.so does not export tsugumi_main")
   }
 }
 

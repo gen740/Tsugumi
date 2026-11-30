@@ -9,7 +9,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **Workflow** | A graph of Cards connected by wires. The same thing a person draws, the Agent edits and the runtime executes ([Rationale](design/Rationale.md)) |
 | **Card** | A unit of processing, with input and output ports and settings ([Cards and Workflows](design/Workflow.md)) |
 | **Card type** | What a Card is, stated as `"type"` in its `_card.json`: `code`, `draft`, `trigger`, `checkpoint`, `merge`, `collect` or `subgraph` ([Kinds of Card](design/Workflow.md#kinds-of-card)) |
-| **Code Card** | A Card whose `default.nix` builds its processing with a language SDK into `lib/main.so`, usually from sources in `src/` ([Your first Card](CardGuide.md)) |
+| **Code Card** | A Card whose `default.nix` builds its processing with a language SDK into `lib/card.so`, usually from sources in `src/` ([Your first Card](CardGuide.md)) |
 | **Built-in Card** | A Card kind managed by the core. Trigger starts a run, Checkpoint tells the person a run got there, Input emits built port values, Merge forwards arrivals and Collect aggregates them |
 | **Draft** | An unimplemented Card with only a name and content. Wire Drafts up to draw a plan (they have no ports) and have the Agent implement them |
 | **Card in Card (child Workflow)** | A Card with a Workflow inside. From outside it looks like one Card; open it to go inside |
@@ -49,11 +49,11 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **Shared VM** | The one Linux VM that the Mac app and the Mac's `tsugumi` command share. The signed helper holds `vm.lock` and hostd manages its resident project environments ([Architecture](design/Architecture.md)) |
 | **`tsugumi-vmd`** | The managing process inside the VM. Starts each project's `tsugumid` with its own uid, namespaces and cgroup |
 | **`tsugumi-workerd`** | The persistent listener on a remote worker machine; starts `tsugumi-worker` processes to run Cards ([Remote execution](RemoteExecution.md)) |
-| **_language_ SDK** | The swappable part for one language (C++ SDK, Python SDK, …) that turns a Card's sources into `lib/main.so`; chosen per Card in `default.nix`. The core knows no language ([The core and the language SDKs](design/CoreAndSDK.md#terms)) |
+| **_language_ SDK** | The swappable part for one language (C++ SDK, Python SDK, …) that turns a Card's sources into `lib/card.so`; chosen per Card in `default.nix`. The core knows no language ([The core and the language SDKs](design/CoreAndSDK.md#terms)) |
 | **tsugumi-kit** | The repository of the eight default language SDKs (C++, Python, Go, Rust, C#, Julia, R, Ruby) and example templates, pinned by Tsugumi |
 | **Template** | A folder of Card definitions to copy into a Workflow, from the project's `templates/` or the host's store ([Templates](design/CoreAndSDK.md#templates)) |
-| **Card ABI** | The contract between the core and a language SDK: `tsugumi_main` in `lib/main.so` plus `card.fbs`, version 0 while unstable ([Card ABI](design/CardABI.md)) |
-| **Worker** | The core's process that loads a Card's `lib/main.so` and calls it. Can stay resident across runs with `reuseWorker` ([The sandbox contract](design/SandboxContract.md#the-unit-of-isolation-is-the-card)) |
+| **Card ABI** | The contract between the core and a language SDK: `tsugumi_main` in `lib/card.so` plus `card.fbs`, version 0 while unstable ([Card ABI](design/CardABI.md)) |
+| **Worker** | The core's process that loads a Card's `lib/card.so` and calls it. Can stay resident across runs with `reuseWorker` ([The sandbox contract](design/SandboxContract.md#the-unit-of-isolation-is-the-card)) |
 | **bubblewrap / Seatbelt** | How Cards are isolated: bubblewrap inside the VM and on Linux, Seatbelt in a Web UI run directly on a Mac from the repository |
 | **nixPath** | Named Nix sources declared in `tsugumi.json` and resolved by Cards through `<name/path>` |
 | **tsugumi.lock** | The project document that maps each Nix source name to a URL pinned by revision and NAR hash |

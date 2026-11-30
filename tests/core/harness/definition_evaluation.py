@@ -81,5 +81,5 @@ def synthetic_run(value=None, *, header=None, name="synthetic-card"):
             "  " + header + "\n"
             "  cp ${./card_abi.h} card_abi.h\n"
             "  cp ${./card.c} card.c\n"
-            '  $CC -shared -fPIC -o "$out/lib/main.so" card.c\n'
+            '  $CC -shared -fPIC -o "$out/lib/card.so" card.c\n'
             "'')")

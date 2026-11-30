@@ -77,8 +77,8 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
   for (auto& implementation : plan.implementations) {
     const auto package = bundled_path(resources, implementation);
     if (!stdfs::is_regular_file(
-            bundled_path(resources, implementation + "/lib/main.so")))
-      throw invalid("missing lib/main.so in " + implementation);
+            bundled_path(resources, implementation + "/lib/card.so")))
+      throw invalid("missing lib/card.so in " + implementation);
     closure.insert(card_root(resources, implementation).string());
     implementation = package.string();
   }
@@ -134,7 +134,7 @@ auto PackedBuilds::libraries() const -> std::vector<std::string> {
   std::vector<std::string> result;
   for (const auto& [_, plan] : cards)
     for (const auto& package : plan.implementations)
-      result.push_back(package + "/lib/main.so");
+      result.push_back(package + "/lib/card.so");
   return result;
 }
 

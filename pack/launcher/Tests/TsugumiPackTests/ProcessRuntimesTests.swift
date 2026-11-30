@@ -4,7 +4,7 @@ import Testing
 
 /// A Card run package in a temporary directory, with the libraries and the
 /// runtime metadata its SDK would write.
-private func package(_ name: String, libraries: [String] = ["main.so"], metadata: String? = nil) throws -> URL {
+private func package(_ name: String, libraries: [String] = ["card.so"], metadata: String? = nil) throws -> URL {
   let root = FileManager.default.temporaryDirectory
     .appendingPathComponent("tsugumi-pack-tests-\(UUID().uuidString)-\(name)", isDirectory: true)
   let lib = root.appendingPathComponent("lib", isDirectory: true)
@@ -24,7 +24,7 @@ private func package(_ name: String, libraries: [String] = ["main.so"], metadata
 private let goMetadata = #"{"runtimes":[],"singleInstanceRuntimes":[{"name":"go","library":"lib/go-card.so"}]}"#
 
 private func goPackage(_ name: String) throws -> URL {
-  try package(name, libraries: ["main.so", "go-card.so"], metadata: goMetadata)
+  try package(name, libraries: ["card.so", "go-card.so"], metadata: goMetadata)
 }
 
 private func message(_ body: () throws -> Void) -> String? {
@@ -73,9 +73,9 @@ private func message(_ body: () throws -> Void) -> String? {
 
 @Test func goPayloadWithoutMetadataIsStillSingleInstance() throws {
   var runtimes = ProcessRuntimes(mode: .fast)
-  try runtimes.add(card: "first", packages: [try package("first", libraries: ["main.so", "go-card.so"])], closure: [])
+  try runtimes.add(card: "first", packages: [try package("first", libraries: ["card.so", "go-card.so"])], closure: [])
   #expect(message {
-    try runtimes.add(card: "second", packages: [try package("second", libraries: ["main.so", "go-card.so"])], closure: [])
+    try runtimes.add(card: "second", packages: [try package("second", libraries: ["card.so", "go-card.so"])], closure: [])
   } != nil)
 }
 
@@ -91,7 +91,7 @@ private func message(_ body: () throws -> Void) -> String? {
 /// build output declares, whatever its sources are written in.
 @Test func cardMixingRuntimesFollowsItsMetadata() throws {
   let python = "/nix/store/00000000000000000000000000000000-python3"
-  let mixed = try package("mixed", libraries: ["main.so", "payload.so"], metadata: """
+  let mixed = try package("mixed", libraries: ["card.so", "payload.so"], metadata: """
     {"runtimes":[{"name":"python","roots":["\(python)"]}],
      "singleInstanceRuntimes":[{"name":"go","library":"lib/payload.so"}]}
     """)

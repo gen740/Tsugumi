@@ -1,6 +1,6 @@
 # Card ABI
 
-The worker calls a Card library at `lib/main.so`. The public contract is
+The worker calls a Card library at `lib/card.so`. The public contract is
 [card_abi.h](../../protocol/include/tsugumi/card_abi.h) and [card.fbs](../../protocol/card.fbs).
 SDKs turn the Card's schemas into language-level values and implement the entry point.
 Core checks the fixed envelopes, sizes and filesystem boundaries.
