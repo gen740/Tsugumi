@@ -100,6 +100,10 @@ struct NoteColor {
   ]
 }
 
+/// Editing a ProjectSession: every edit is one hostd project operation, saved
+/// at once and answered with the delta it made; the inverse of each is kept
+/// for undo/redo. Also the Draft written on the canvas and reloading changes
+/// made outside.
 extension ProjectSession {
   // MARK: - Saving edits
 

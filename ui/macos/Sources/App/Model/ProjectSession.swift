@@ -8,7 +8,20 @@ import TsugumiRPC
 
 /// One open project: shared by every window showing it. Owns the RPC
 /// connection, the confirmed document (from tsugumid), the local draft with
-/// undo/redo, run progress, displays and logs.
+/// undo/redo, run progress, displays and logs. Every edit is saved at once:
+/// the draft holds only what is on its way to the core, or what could not be
+/// saved (a run in progress, a lost connection).
+///
+/// Its parts are layers, named and divided as the Web UI's ProjectSession
+/// (ui/web/src/model/session*.ts): SessionConnection, SessionDocument,
+/// SessionEditing, SessionOperations, SessionViews, SessionRuns,
+/// SessionCanvas and SessionVersions, each an extension in a file of that
+/// name. Swift extensions cannot keep stored properties, so the state of
+/// every layer is declared here, grouped by layer. This class ties them
+/// together: it applies the opened snapshot and the notifications, and keeps
+/// the view state saved with ViewSave. Each Card's node on the canvas is
+/// worked out in Canvas/CardNode.swift, and the Agent's presence in
+/// Presence/ProjectSession+Presence.swift.
 @MainActor
 @Observable
 final class ProjectSession {
