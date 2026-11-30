@@ -18,7 +18,7 @@ final class ServiceWireTests: XCTestCase {
       var fields = try XCTUnwrap(c["fields"] as? [String: Any])
       // Requests that Swift callers make with the generated object API have no dictionary form.
       if method == "VersionNoteRequest" {
-        XCTAssertFalse(ServiceWire.hostMethod(method, fields), method)
+        XCTAssertFalse(ServiceWire.hostMethod(method), method)
         XCTAssertThrowsError(try ServiceWire.encode(method, fields: fields, id: 7, host: host))
         continue
       }
@@ -28,7 +28,7 @@ final class ServiceWireTests: XCTestCase {
         provider.purpose = raw["purpose"] as? String
         fields["provider"] = provider
       }
-      XCTAssertEqual(ServiceWire.hostMethod(method, fields), host, method)
+      XCTAssertEqual(ServiceWire.hostMethod(method), host, method)
       let encoded = try ServiceWire.encode(method, fields: fields, id: 7, host: host)
       let golden = bytes(try XCTUnwrap(c["hex"] as? String))
       if host {
@@ -186,9 +186,8 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertThrowsError(try ServiceWire.encode("RegisterProjectRequest", fields: [:], id: 1, host: false))
     let host = try ServiceWire.encode("HostRecentListRequest", fields: [:], id: 1, host: true)
     XCTAssertThrowsError(try ServiceWire.decode(host, host: false))
-    XCTAssertTrue(ServiceWire.hostMethod("RegisterProjectRequest", [:]))
-    XCTAssertFalse(ServiceWire.hostMethod("ConfigureRequest", [:]))
-    XCTAssertFalse(ServiceWire.hostMethod("ConfigureRequest", ["conversation_id": "c"]))
+    XCTAssertTrue(ServiceWire.hostMethod("RegisterProjectRequest"))
+    XCTAssertFalse(ServiceWire.hostMethod("ConfigureRequest"))
   }
 
   func testGuideHostStateHasTopLevelPresentationAndEmptyVectors() throws {
@@ -200,7 +199,7 @@ final class ServiceWireTests: XCTestCase {
     let guide = try XCTUnwrap(request.value?.value as? Tsugumi_Host_GuideAdvanceRequestT)
     XCTAssertEqual(guide.event.expectedStep, "report/start")
     XCTAssertEqual(guide.event.scripted, true)
-    XCTAssertTrue(ServiceWire.hostMethod("GuideGetRequest", [:]))
+    XCTAssertTrue(ServiceWire.hostMethod("GuideGetRequest"))
     var b = FlatBufferBuilder(initialSize: 128)
     let session = b.create(string: "desktop")
     let state = Tsugumi_Host_GuideState.createGuideState(&b, sessionIdOffset: session)
@@ -223,7 +222,7 @@ final class ServiceWireTests: XCTestCase {
       ("ExecutionProjectAuthorizeRequest", ["project_id": "project", "path": "/project", "control_dir": "/control"]),
       ("ExecutionProjectRevokeRequest", ["project_id": "project"]),
     ] as [(String, [String: Any])] {
-      XCTAssertTrue(ServiceWire.hostMethod(method, fields))
+      XCTAssertTrue(ServiceWire.hostMethod(method))
       let bytes = try ServiceWire.encode(method, fields: fields, id: 2, host: true)
       var buffer = ByteBuffer(data: bytes)
       let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
@@ -248,7 +247,7 @@ final class ServiceWireTests: XCTestCase {
       ("SignInActionRequest", ["profile": "desktop", "attempt_id": "attempt", "action": "cancel"]),
       ("SignInStatusRequest", ["profile": "desktop", "attempt_id": "attempt"]),
     ] as [(String, [String: Any])] {
-      XCTAssertTrue(ServiceWire.hostMethod(method, fields))
+      XCTAssertTrue(ServiceWire.hostMethod(method))
       let bytes = try ServiceWire.encode(method, fields: fields, id: 2, host: true)
       var buffer = ByteBuffer(data: bytes)
       let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
@@ -303,7 +302,7 @@ final class ServiceWireTests: XCTestCase {
   func testEnvironmentRequestsAndTopLevelReplies() throws {
     let fields: [String: Any] = ["project": "/project", "action": Tsugumi_Host_EnvironmentAction.start,
                                  "origins": ["http://localhost:1234"], "folders": ["/data/reference"]]
-    XCTAssertTrue(ServiceWire.hostMethod("EnvironmentRequest", fields))
+    XCTAssertTrue(ServiceWire.hostMethod("EnvironmentRequest"))
     let bytes = try ServiceWire.encode("EnvironmentRequest", fields: fields, id: 4, host: true)
     var buffer = ByteBuffer(data: bytes)
     let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")

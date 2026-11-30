@@ -5,7 +5,7 @@ import TsugumiRPC
 /// Generated FlatBuffers objects are adapted to the application's presentation
 /// values. Only the model's open-ended content blocks are decoded from JSON.
 enum ServiceWire {
-  static func hostMethod(_ method: String, _ fields: [String: Any]) -> Bool {
+  static func hostMethod(_ method: String) -> Bool {
     return hostMethods.contains(method)
   }
   private static let hostMethods: Set<String> = [

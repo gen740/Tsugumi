@@ -430,7 +430,7 @@ public actor CoreHostClient {
 
   public func call(_ method: String, _ fields: [String: Any] = [:]) async throws -> [String: Any] {
     try await connect()
-    return try await exchange(method, fields, host: ServiceWire.hostMethod(method, fields))
+    return try await exchange(method, fields, host: ServiceWire.hostMethod(method))
   }
 
   func agentReply(_ method: String, _ fields: [String: Any]) async throws -> NativeObject {
