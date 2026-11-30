@@ -77,6 +77,8 @@ jobs:
           nix build -L ".#$package" --out-link build-ci
       - name: Core, CLI, worker and evaluation checks
         if: matrix.checks.rpc
+        # Green runs take 2-4 minutes; a hung test must not hold the runner.
+        timeout-minutes: 20
         run: bash tests/ci/run-suite.sh core "$TSUGUMI_CI_SYSTEM"
       - name: Host rules and public Agent transports
         if: matrix.checks['agent-rpc']
