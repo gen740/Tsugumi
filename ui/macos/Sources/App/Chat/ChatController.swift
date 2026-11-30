@@ -554,10 +554,10 @@ final class ChatController {
     // A tour is demo mode: the skill comes with its first note.
     demoMode = true
     if busy {
-      notes.append((display, display))
+      notes.append((prompt, display))
       return
     }
-    sendRequest(display: display, prompt: display)
+    sendRequest(display: display, prompt: prompt)
   }
 
   private func flushNotes() {
