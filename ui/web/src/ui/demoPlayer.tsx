@@ -117,7 +117,7 @@ function useReplay(data: DemoData | undefined, speed: number) {
   return {
     frame,
     play() {
-      if (!data) return
+      if (!data?.run) return
       stop()
       const frames = framesOf(data, speed)
       let i = 0
@@ -450,18 +450,16 @@ function ReplayElapsed({ frame, totalMs }: { frame: Frame; totalMs?: number }) {
 export function RunControl({ data, frame, playing, onRun, onStop }: { data: DemoData; frame: Frame; playing: boolean; onRun: () => void; onStop: () => void }) {
   const real = data.run?.realOrder
   const failed = real && data.run?.state === 'failed'
-  const completed = real ? (failed ? L('失敗') : L('成功')) : L('完了')
-  const label = frame.mode === 'playing' ? L('再生中') : frame.mode === 'done' ? completed : L('待機中')
+  const completed = failed ? L('失敗') : L('成功')
+  const label = !real ? L('未実行') : frame.mode === 'playing' ? L('再生中') : frame.mode === 'done' ? completed : L('待機中')
   const showFailure = frame.mode === 'done' && failed
-  const icon = showFailure ? 'xmark.circle.fill' : frame.mode === 'playing' ? 'play.circle.fill' : frame.mode === 'done' ? 'checkmark.circle.fill' : 'circle'
-  const color = showFailure ? 'stage-failed' : frame.mode === 'playing' ? 'orange' : frame.mode === 'done' ? 'green' : 'secondary'
-  const start = real || data.draftOnly ? L('実行') : L('プレビュー')
-  const help = real ? L('記録した実行を再生する') : L('配線の順にプレビューする')
+  const icon = !real ? 'circle' : showFailure ? 'xmark.circle.fill' : frame.mode === 'playing' ? 'play.circle.fill' : frame.mode === 'done' ? 'checkmark.circle.fill' : 'circle'
+  const color = !real ? 'secondary' : showFailure ? 'stage-failed' : frame.mode === 'playing' ? 'orange' : frame.mode === 'done' ? 'green' : 'secondary'
   return (
     <div className="capsule material cv-run" onPointerDown={(e) => e.stopPropagation()}>
-      <Button kind={playing ? 'danger' : 'prominent'} icon={playing ? 'stop.fill' : 'play.fill'} className="cv-run-button" disabled={data.draftOnly}
-        help={data.draftOnly ? L('Draft だけのプロジェクトは、まだ実行できません') : playing ? L('再生を止める') : help} onClick={playing ? onStop : onRun}>
-        {playing ? L('停止') : start}
+      <Button kind={playing ? 'danger' : 'prominent'} icon={playing ? 'stop.fill' : 'play.fill'} className="cv-run-button" disabled={!real}
+        help={data.draftOnly ? L('Draft だけのプロジェクトは、まだ実行できません') : playing ? L('再生を止める') : real ? L('記録した実行を再生する') : L('未実行')} onClick={playing ? onStop : onRun}>
+        {playing ? L('停止') : L('実行')}
       </Button>
       <span className="cv-run-state">
         <Icon name={icon} style={{ color: `var(--${color})` }} />
@@ -503,7 +501,7 @@ function Player({ host, url, compact, autoplay }: { host: HTMLElement; url: stri
 
   // Plays when scrolled into view; a thumbnail also on hover. With reduced motion
   // nothing starts by itself and a thumbnail shows where the run ends.
-  const runnable = !!data && !data.draftOnly
+  const runnable = !!data?.run
   useEffect(() => {
     if (!runnable) return
     if (!motion) {

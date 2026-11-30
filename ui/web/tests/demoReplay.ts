@@ -10,7 +10,7 @@ const dataDir = path.join(process.env.TSUGUMI_SITE_PLAYER_DIR!, 'player-data')
 
 // Recorded runs include instantaneous steps, parallel Cards, and repeated loop invocations.
 // The clock must advance between frames without overshooting or changing the recorded duration.
-for (const file of fs.readdirSync(dataDir).filter((file) => file.endsWith('.json') && file !== 'index.json')) {
+for (const file of fs.readdirSync(dataDir).filter((file) => file.endsWith('.json') && !file.endsWith('-index.json'))) {
   const data: DemoData = JSON.parse(fs.readFileSync(path.join(dataDir, file), 'utf8'))
   if (!data.run?.realOrder) continue
   for (const speed of [1, 0.6]) {
@@ -44,9 +44,15 @@ const failed: DemoData = {
   id: 'failed', title: 'Failed demo', draftOnly: false, cards: [], wires: [], notes: [], steps: [], final: {}, intro: '', finale: '',
   run: { id: 'run', state: 'failed', date: '', host: '', sandbox: '', commit: '', totalMs: 1000, realOrder: true },
 }
-const control = (frame: typeof DONE) => renderToStaticMarkup(createElement(RunControl, {
-  data: failed, frame, playing: false, onRun() {}, onStop() {},
+const control = (frame: typeof DONE, data = failed) => renderToStaticMarkup(createElement(RunControl, {
+  data, frame, playing: false, onRun() {}, onStop() {},
 }))
 assert.match(control(DONE), /class="nowrap" style="color:var\(--stage-failed\)"/)
 assert.doesNotMatch(control(IDLE), /var\(--stage-failed\)/)
+for (const frame of [IDLE, DONE]) {
+  const html = control(frame, { ...failed, run: undefined })
+  assert.match(html, /disabled/)
+  assert.match(html, /未実行|Not run/)
+  assert.doesNotMatch(html, /checkmark.circle.fill|var\(--green\)/)
+}
 console.log('demo replay clock: passed')
