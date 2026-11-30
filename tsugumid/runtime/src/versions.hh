@@ -81,21 +81,21 @@ class Versions {
   explicit Versions(std::filesystem::path root);
   ~Versions();
 
-  bool enabled() const;
+  auto enabled() const -> bool;
   // Makes the folder a repository with a first commit of its definitions and
   // trackedPaths opt-ins, always excluding .tsugumi/. A demo's history file
   // (.tsugumi-history) becomes its commits, branches, tags and notes
   // instead, ending in what is on disk. Returns HEAD.
-  std::string init();
+  auto init() -> std::string;
   // Commits saved definitions and trackedPaths opt-ins when they differ from
   // HEAD (on a detached HEAD a branch is made first, so nothing is left
   // unreachable). Returns HEAD; "" when the folder is not a repository.
   // A run supplies the accepted document to verify the bytes before staging.
-  std::string commit_all(const std::string& message,
-                         const Document* accepted = nullptr);
+  auto commit_all(const std::string& message,
+                  const Document* accepted = nullptr) -> std::string;
   auto note_run(const std::string& commit, const VersionRunNote& run) -> bool;
   // commit_all(message), then an annotated tag `name` on it.
-  std::string mark(const std::string& name, const std::string& message);
+  auto mark(const std::string& name, const std::string& message) -> std::string;
   // The folder becomes `commit` (what is saved now is committed first). On a
   // branch's tip HEAD follows that branch, else it is detached and the next
   // commit starts a branch.
@@ -107,10 +107,11 @@ class Versions {
   auto checkout(
       const std::string& commit, const std::string& op_id,
       const std::function<void(const std::filesystem::path&)>& validate,
-      const std::function<void()>& commit_document, std::string_view fault) -> void;
-  VersionGraphData graph(size_t limit, bool include_comments = false);
+      const std::function<void()>& commit_document, std::string_view fault)
+      -> void;
+  auto graph(size_t limit, bool include_comments = false) -> VersionGraphData;
   // Raw layout and definition data of `commit`, without presentation logic.
-  VersionCanvasData canvas(const std::string& commit);
+  auto canvas(const std::string& commit) -> VersionCanvasData;
   // Neutral factual changes, cached in refs/notes/tsugumi-record.
   auto note(const std::string& commit) -> VersionNoteData;
 
@@ -119,10 +120,10 @@ class Versions {
   auto comment_changes(const std::string& commit)
       -> std::vector<comments::Change>;
 
-  static std::string iso_utc(int64_t ms);
+  static auto iso_utc(int64_t ms) -> std::string;
   // "definitions/a/x" -> "a", "externals/p/definitions/b/y" -> "p/b",
   // "tsugumi.json" -> "", anything else -> nullopt.
-  static std::optional<std::string> card_of(const std::string& path);
+  static auto card_of(const std::string& path) -> std::optional<std::string>;
 
  private:
   std::filesystem::path root_;

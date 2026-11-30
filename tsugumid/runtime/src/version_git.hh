@@ -54,23 +54,23 @@ using TreeEntry = CHandle<git_tree_entry, git_tree_entry_free>;
 using Blob = CHandle<git_blob, git_blob_free>;
 
 // Throws Failed (internal_error) with libgit2's message when rc < 0.
-void check(int rc, const std::string& what);
+auto check(int rc, const std::string& what) -> void;
 // libgit2's process initialization, with durable repository writes.
 auto init_once() -> void;
-std::string hex(const git_oid* id);
+auto hex(const git_oid* id) -> std::string;
 // Whether `name` is a revspec naming a commit; its id in `oid`.
 auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
     -> bool;
 // Opens the repository at `root` itself, never a parent's.
-bool open(Repo& r, const std::filesystem::path& root);
-std::optional<git_oid> head_oid(git_repository* r);
+auto open(Repo& r, const std::filesystem::path& root) -> bool;
+auto head_oid(git_repository* r) -> std::optional<git_oid>;
 
-std::string commit_tree(git_repository* r, const git_oid& tree_id,
-                        const std::vector<git_oid>& parents,
-                        const std::string& message, const char* update,
-                        std::optional<int64_t> when = std::nullopt);
+auto commit_tree(git_repository* r, const git_oid& tree_id,
+                 const std::vector<git_oid>& parents,
+                 const std::string& message, const char* update,
+                 std::optional<int64_t> when = std::nullopt) -> std::string;
 // A branch name for a detached HEAD about to get a commit.
-std::string new_branch_name(git_repository* r, const std::string& from);
+auto new_branch_name(git_repository* r, const std::string& from) -> std::string;
 // An annotated tag `name` on `commit`; libgit2's result (GIT_EEXISTS when the
 // name is taken).
 auto create_tag(git_repository* r, const git_oid& commit,
@@ -78,8 +78,8 @@ auto create_tag(git_repository* r, const git_oid& commit,
                 std::optional<int64_t> when = std::nullopt) -> int;
 
 // A file of a commit's tree as text.
-std::optional<std::string> file_at(git_repository* r, git_tree* tree,
-                                   const char* path);
+auto file_at(git_repository* r, git_tree* tree, const char* path)
+    -> std::optional<std::string>;
 // Version presentation accepts object IDs rather than revspecs.
 auto lookup_version(git_repository* repo, const std::string& name, Commit& out)
     -> void;
@@ -90,7 +90,8 @@ auto compare_comments(git_repository* repo, git_tree* before, git_tree* after)
 
 auto read_note(git_repository* repo, const char* ref, const git_oid& target)
     -> std::optional<std::string>;
-void write_note(git_repository* repo, const char* ref, const git_oid& target,
-                std::string_view bytes, std::optional<int64_t> when = {});
+auto write_note(git_repository* repo, const char* ref, const git_oid& target,
+                std::string_view bytes, std::optional<int64_t> when = {})
+    -> void;
 
 }  // namespace tsugumi::version_git

@@ -1,7 +1,5 @@
 // What changed in a version: its neutral change record (a version note), its
 // bounded text diff and its comment changes.
-#include "versions.hh"
-
 #include <algorithm>
 #include <map>
 #include <set>
@@ -12,6 +10,7 @@
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/text.hh"
 #include "version_git.hh"
+#include "versions.hh"
 
 namespace tsugumi {
 namespace stdfs = std::filesystem;
@@ -197,8 +196,10 @@ auto Versions::note(const std::string& commit) -> VersionNoteData {
       const auto old_text = file_at(r.get(), theirs.get(), path.c_str());
       const auto new_text = file_at(r.get(), mine.get(), path.c_str());
       if (!old_text || !new_text ||
-          document_text::canonical(document_text::Schema::Card, path, *old_text) !=
-              document_text::canonical(document_text::Schema::Card, path, *new_text))
+          document_text::canonical(document_text::Schema::Card, path,
+                                   *old_text) !=
+              document_text::canonical(document_text::Schema::Card, path,
+                                       *new_text))
         changed[*card].insert("definition");
     } else if (!source && filename == "params.nix") {
       changed[*card].insert("parameters");
@@ -269,8 +270,8 @@ auto Versions::diff(const std::string& commit, const std::string& from)
     } buf;
     check(git_patch_to_buf(&buf.value, patch.get()), "patch text");
     if (!buf.value.size) continue;
-    auto patch_text = text::replace_invalid_utf8(
-        std::string(buf.value.ptr, buf.value.size));
+    auto patch_text =
+        text::replace_invalid_utf8(std::string(buf.value.ptr, buf.value.size));
     if (patch_text.size() > kDiffFileLimit) {
       auto end = kDiffFileLimit;
       while (text::is_utf8_continuation(patch_text[end])) --end;

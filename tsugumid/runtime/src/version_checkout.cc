@@ -1,7 +1,5 @@
 // Checkout: replacing the project's files with a version's, behind a durable
 // journal (.tsugumi/checkout.bin) that startup recovery rolls back.
-#include "versions.hh"
-
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -22,6 +20,7 @@
 #include "version_files.hh"
 #include "version_git.hh"
 #include "version_record.hh"
+#include "versions.hh"
 
 namespace tsugumi {
 namespace stdfs = std::filesystem;
@@ -113,9 +112,9 @@ auto clean_checkout_previews(const stdfs::path& parent) -> void {
   }
 }
 
-auto restore_checkout(const stdfs::path& root, git_repository* repo,
-                      const stdfs::path& journal,
-                      const std::function<bool(const std::string&)>& committed = {})
+auto restore_checkout(
+    const stdfs::path& root, git_repository* repo, const stdfs::path& journal,
+    const std::function<bool(const std::string&)>& committed = {})
     -> stdfs::path {
   const auto data = flat::decode<Tsugumi::Version::CheckoutJournal>(
       fs::read_file_or_throw(journal));
@@ -147,8 +146,7 @@ auto restore_checkout(const stdfs::path& root, git_repository* repo,
   for (const auto& move : data->moves | std::views::reverse) {
     const auto& path = move->path;
     if (stdfs::path(path).has_parent_path() ||
-        !Document::valid_version_path(path) ||
-        path.find(char{0}) != path.npos)
+        !Document::valid_version_path(path) || path.find(char{0}) != path.npos)
       throw std::runtime_error("invalid checkout journal path");
     const auto original = backup / path;
     const auto target = preview / path;
@@ -241,17 +239,18 @@ auto Versions::recover_checkout(
   init_once();
   Repo repo;
   if (!open(repo, root))
-    throw std::runtime_error("checkout recovery requires the project repository");
+    throw std::runtime_error(
+        "checkout recovery requires the project repository");
   const auto scratch = restore_checkout(root, repo.get(), journal, committed);
   std::error_code error;
   stdfs::remove_all(scratch, error);
   if (error) log::warn("remove checkout directory: " + error.message());
 }
 
-auto Versions::checkout(
-    const std::string& commit, const std::string& op_id,
-    const std::function<void(const stdfs::path&)>& validate,
-    const std::function<void()>& commit_document, std::string_view fault) -> void {
+auto Versions::checkout(const std::string& commit, const std::string& op_id,
+                        const std::function<void(const stdfs::path&)>& validate,
+                        const std::function<void()>& commit_document,
+                        std::string_view fault) -> void {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   if (!open(r, root_))
@@ -269,8 +268,10 @@ auto Versions::checkout(
   Index index;
   check(git_repository_index(GitOut(index), r.get()), "checkout index");
   const stdfs::path index_path = git_index_path(index.get());
-  const auto index_before = entry_exists(index_path)
-      ? std::optional(fs::read_file_or_throw(index_path)) : std::nullopt;
+  const auto index_before =
+      entry_exists(index_path)
+          ? std::optional(fs::read_file_or_throw(index_path))
+          : std::nullopt;
   const stdfs::path head_path =
       stdfs::path(git_repository_path(r.get())) / "HEAD";
   const auto head_before = fs::read_file_or_throw(head_path);
@@ -453,8 +454,8 @@ auto Versions::checkout(
     } catch (const std::exception& failure) {
       scratch.keep = true;
       throw Failed(FailureKind::persistence_failed,
-                   std::string(error.what()) + "; checkout rollback failed: " +
-                       failure.what());
+                   std::string(error.what()) +
+                       "; checkout rollback failed: " + failure.what());
     }
     throw Failed(FailureKind::persistence_failed, error.what());
   }

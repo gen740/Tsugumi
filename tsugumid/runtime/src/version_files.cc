@@ -108,8 +108,8 @@ auto project_dirty(git_repository* repo, const stdfs::path& root,
   return !unchanged || matched != git_index_entrycount(committed.get());
 }
 
-auto stage_project(git_repository* r, const stdfs::path& root,
-                   bool write_index, const Document* accepted) -> git_oid {
+auto stage_project(git_repository* r, const stdfs::path& root, bool write_index,
+                   const Document* accepted) -> git_oid {
   const VersionFiles files(root, accepted);
   std::map<std::string, std::string> expected;
   if (accepted) {

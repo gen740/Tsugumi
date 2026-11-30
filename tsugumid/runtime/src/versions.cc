@@ -60,8 +60,8 @@ namespace D = Tsugumi::Document;
 
 // What a Card is in this version and, for a Merge, how many ports
 // it fans over: the same answers graph.cc gives from the same files.
-void read_definition(git_repository* r, git_tree* tree,
-                     VersionCanvasData::Card& card) {
+auto read_definition(git_repository* r, git_tree* tree,
+                     VersionCanvasData::Card& card) -> void {
   const std::string dir = "definitions/" + card.id + "/";
   const auto text = file_at(r, tree, (dir + "_card.json").c_str());
   // A definition this build cannot read has no kind.
@@ -96,7 +96,8 @@ auto encode_runs(const std::vector<VersionRunNote>& entries) -> std::string {
 
 auto decode_runs(const std::string& bytes) -> std::vector<VersionRunNote> {
   const auto runs = flat::decode<Tsugumi::Version::Runs>(bytes);
-  if (!runs) throw Failed(FailureKind::invalid_document, "invalid Git run note");
+  if (!runs)
+    throw Failed(FailureKind::invalid_document, "invalid Git run note");
   std::vector<VersionRunNote> out;
   for (const auto& run : runs->runs)
     out.push_back({run->run_id, run->state, run->ended, run->seconds,
@@ -105,8 +106,8 @@ auto decode_runs(const std::string& bytes) -> std::vector<VersionRunNote> {
 }
 
 auto commit_worktree(git_repository* repo, const stdfs::path& root,
-                     const std::string& message,
-                     const Document* accepted) -> std::string {
+                     const std::string& message, const Document* accepted)
+    -> std::string {
   auto tree = stage_project(repo, root, true, accepted);
   auto head = head_oid(repo);
   if (head) {
@@ -133,13 +134,13 @@ auto commit_worktree(git_repository* repo, const stdfs::path& root,
 Versions::Versions(stdfs::path root) : root_(std::move(root)) { init_once(); }
 Versions::~Versions() = default;
 
-bool Versions::enabled() const {
+auto Versions::enabled() const -> bool {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   return open(r, root_);
 }
 
-std::string Versions::iso_utc(int64_t ms) {
+auto Versions::iso_utc(int64_t ms) -> std::string {
   const auto t = static_cast<std::time_t>(ms / 1000);
   std::tm tm{};
   gmtime_r(&t, &tm);
@@ -148,7 +149,7 @@ std::string Versions::iso_utc(int64_t ms) {
   return buf;
 }
 
-std::optional<std::string> Versions::card_of(const std::string& path) {
+auto Versions::card_of(const std::string& path) -> std::optional<std::string> {
   if (path == "tsugumi.json" || path == "tsugumi.lock" ||
       path == "layout.bin" || path.starts_with("notes/"))
     return std::string();
@@ -169,7 +170,7 @@ std::optional<std::string> Versions::card_of(const std::string& path) {
   return std::nullopt;
 }
 
-std::string Versions::init() {
+auto Versions::init() -> std::string {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   if (open(r, root_)) {
@@ -270,15 +271,16 @@ std::string Versions::init() {
   return hex(&*h);
 }
 
-std::string Versions::commit_all(const std::string& message,
-                                 const Document* accepted) {
+auto Versions::commit_all(const std::string& message, const Document* accepted)
+    -> std::string {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   if (!open(r, root_)) return "";
   return commit_worktree(r.get(), root_, message, accepted);
 }
 
-auto Versions::note_run(const std::string& commit, const VersionRunNote& run) -> bool {
+auto Versions::note_run(const std::string& commit, const VersionRunNote& run)
+    -> bool {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   if (!open(r, root_)) return false;
@@ -287,7 +289,8 @@ auto Versions::note_run(const std::string& commit, const VersionRunNote& run) ->
   std::vector<VersionRunNote> runs;
   if (const auto note = read_note(r.get(), kNotesRef, oid))
     runs = decode_runs(*note);
-  const auto existing = std::ranges::find(runs, run.run_id, &VersionRunNote::run_id);
+  const auto existing =
+      std::ranges::find(runs, run.run_id, &VersionRunNote::run_id);
   if (existing == runs.end())
     runs.push_back(run);
   else
@@ -296,8 +299,8 @@ auto Versions::note_run(const std::string& commit, const VersionRunNote& run) ->
   return true;
 }
 
-std::string Versions::mark(const std::string& name,
-                           const std::string& message) {
+auto Versions::mark(const std::string& name, const std::string& message)
+    -> std::string {
   {
     std::lock_guard<std::mutex> l(mu_);
     int valid = 0;
@@ -325,7 +328,7 @@ std::string Versions::mark(const std::string& name,
   return id;
 }
 
-VersionGraphData Versions::graph(size_t limit, bool include_comments) {
+auto Versions::graph(size_t limit, bool include_comments) -> VersionGraphData {
   std::lock_guard<std::mutex> l(mu_);
   VersionGraphData g;
   Repo r;
@@ -406,7 +409,7 @@ VersionGraphData Versions::graph(size_t limit, bool include_comments) {
   return g;
 }
 
-VersionCanvasData Versions::canvas(const std::string& commit) {
+auto Versions::canvas(const std::string& commit) -> VersionCanvasData {
   std::lock_guard<std::mutex> l(mu_);
   VersionCanvasData out;
   Repo r;

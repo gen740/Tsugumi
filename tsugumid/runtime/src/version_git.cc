@@ -39,7 +39,7 @@ auto comment_files(git_repository* repo, git_tree* tree) -> comments::Files {
 }
 
 // The user's git identity when there is one (git config), else Tsugumi's.
-void signature(Sig& s, git_repository* r, std::optional<int64_t> when) {
+auto signature(Sig& s, git_repository* r, std::optional<int64_t> when) -> void {
   if (!when && git_signature_default(GitOut(s), r) == 0) return;
   if (when)
     check(
@@ -52,7 +52,7 @@ void signature(Sig& s, git_repository* r, std::optional<int64_t> when) {
 
 }  // namespace
 
-void check(int rc, const std::string& what) {
+auto check(int rc, const std::string& what) -> void {
   if (rc >= 0) return;
   const git_error* e = git_error_last();
   throw Failed(
@@ -71,7 +71,7 @@ auto init_once() -> void {
   (void)initialized;
 }
 
-std::string hex(const git_oid* id) {
+auto hex(const git_oid* id) -> std::string {
   char buf[GIT_OID_MAX_HEXSIZE + 1];
   git_oid_tostr(buf, sizeof buf, id);
   return buf;
@@ -87,22 +87,22 @@ auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
   return commit;
 }
 
-bool open(Repo& r, const stdfs::path& root) {
+auto open(Repo& r, const stdfs::path& root) -> bool {
   return git_repository_open_ext(GitOut(r), root.c_str(),
                                  GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0;
 }
 
-std::optional<git_oid> head_oid(git_repository* r) {
+auto head_oid(git_repository* r) -> std::optional<git_oid> {
   git_oid id;
   if (git_reference_name_to_id(&id, r, "HEAD") != 0)
     return std::nullopt;  // unborn
   return id;
 }
 
-std::string commit_tree(git_repository* r, const git_oid& tree_id,
-                        const std::vector<git_oid>& parents,
-                        const std::string& message, const char* update,
-                        std::optional<int64_t> when) {
+auto commit_tree(git_repository* r, const git_oid& tree_id,
+                 const std::vector<git_oid>& parents,
+                 const std::string& message, const char* update,
+                 std::optional<int64_t> when) -> std::string {
   Tree tree;
   check(git_tree_lookup(GitOut(tree), r, &tree_id), "tree");
   std::vector<Commit> owned(parents.size());
@@ -120,7 +120,8 @@ std::string commit_tree(git_repository* r, const git_oid& tree_id,
   return hex(&id);
 }
 
-std::string new_branch_name(git_repository* r, const std::string& from) {
+auto new_branch_name(git_repository* r, const std::string& from)
+    -> std::string {
   std::string base = "try-" + from.substr(0, 7);
   for (int n = 1;; ++n) {
     std::string name = n == 1 ? base : base + "-" + std::to_string(n);
@@ -143,8 +144,8 @@ auto create_tag(git_repository* r, const git_oid& commit,
                         message.c_str(), 0);
 }
 
-std::optional<std::string> file_at(git_repository* r, git_tree* tree,
-                                   const char* path) {
+auto file_at(git_repository* r, git_tree* tree, const char* path)
+    -> std::optional<std::string> {
   TreeEntry e;
   if (!tree || git_tree_entry_bypath(GitOut(e), tree, path) != 0)
     return std::nullopt;
@@ -196,8 +197,8 @@ auto read_note(git_repository* repo, const char* ref, const git_oid& target)
                      git_blob_rawsize(blob.get()));
 }
 
-void write_note(git_repository* repo, const char* ref, const git_oid& target,
-                std::string_view bytes, std::optional<int64_t> when) {
+auto write_note(git_repository* repo, const char* ref, const git_oid& target,
+                std::string_view bytes, std::optional<int64_t> when) -> void {
   // git_note_create takes a NUL-terminated message. Store the FlatBuffer as a
   // blob in the same notes tree so Git can still find it by commit id.
   Index index;
@@ -216,11 +217,13 @@ void write_note(git_repository* repo, const char* ref, const git_oid& target,
   git_index_entry entry{};
   entry.path = path.c_str();
   entry.mode = GIT_FILEMODE_BLOB;
-  check(git_blob_create_from_buffer(&entry.id, repo, bytes.data(), bytes.size()),
-        "write note blob");
+  check(
+      git_blob_create_from_buffer(&entry.id, repo, bytes.data(), bytes.size()),
+      "write note blob");
   check(git_index_add(index.get(), &entry), "write note entry");
   git_oid tree_id;
-  check(git_index_write_tree_to(&tree_id, index.get(), repo), "write notes tree");
+  check(git_index_write_tree_to(&tree_id, index.get(), repo),
+        "write notes tree");
   commit_tree(repo, tree_id, parents, "Record Tsugumi version", ref, when);
 }
 
