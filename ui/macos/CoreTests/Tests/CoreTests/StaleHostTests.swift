@@ -37,7 +37,7 @@ extension AuthenticationTests {
       _ = try await client.traceConnection()
     } throws: { error in
       // The failing connection is the host service's, not a project's tsugumid.
-      (error as? CoreHostFailure)?.code == "disconnected"
+      (error as? CoreHostFailure)?.code == .disconnected
         && !error.localizedDescription.contains("tsugumid")
     }
 

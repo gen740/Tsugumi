@@ -210,13 +210,13 @@ class Edge {
         return Token(r, Form(r.body));
       return Error(404, "not_found");
     } catch (const RpcFailure& failure) {
-      if (failure.code == "invalid_client")
+      if (failure.code == FailureCode::invalid_client)
         return {401,
                 R"({"error":"invalid_client"})",
                 {{"WWW-Authenticate", "Basic realm=\"MCP\""}}};
-      if (failure.code == "temporarily_unavailable")
-        return Error(429, failure.code);
-      return Error(400, failure.code);
+      if (failure.code == FailureCode::temporarily_unavailable)
+        return Error(429, FailureName(failure.code));
+      return Error(400, FailureName(failure.code));
     } catch (const std::invalid_argument&) {
       return Error(400, "invalid_request");
     } catch (const json::DecodeFailure&) {

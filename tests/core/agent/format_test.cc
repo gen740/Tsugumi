@@ -41,7 +41,7 @@ TEST(HostFormat, OtherExtensionsAreUnsupported) {
       Format(request);
       ADD_FAILURE() << "The extension was accepted";
     } catch (const ProjectFailure& error) {
-      EXPECT_EQ(error.code, "unsupported");
+      EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::unsupported);
     }
   }
 }
@@ -53,7 +53,7 @@ TEST(HostFormat, InvalidNixKeepsTheInputAndReportsAnOffset) {
   try {
     bad = Format(request);
   } catch (const ProjectFailure& error) {
-    if (error.code == "unsupported")
+    if (error.code == Tsugumi::Service::FailureCode::unsupported)
       GTEST_SKIP() << "nixfmt was not configured";
     throw;
   }
@@ -98,7 +98,7 @@ TEST(HostFormat, NixFormattingUsesThePinnedExecutable) {
   try {
     first = Format(request);
   } catch (const ProjectFailure& error) {
-    if (error.code == "unsupported")
+    if (error.code == Tsugumi::Service::FailureCode::unsupported)
       GTEST_SKIP() << "nixfmt was not configured";
     throw;
   }

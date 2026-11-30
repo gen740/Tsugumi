@@ -348,7 +348,7 @@ struct RPCTraceView: View {
       try Task.checkCancellation()
       unavailable.remove(source)
       apply(value.snapshot, source: source, previous: cursor)
-    } catch let failure as CoreHostFailure where !source.isEmpty && failure.code == "unavailable" {
+    } catch let failure as CoreHostFailure where !source.isEmpty && failure.code == .unavailable {
       try Task.checkCancellation()
       unavailable.insert(source)
       cursors.removeValue(forKey: source)

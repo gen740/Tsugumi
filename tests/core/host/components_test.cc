@@ -23,6 +23,18 @@
 
 namespace tsugumi::test {
 namespace HS = Tsugumi::HostState;
+// Core failures are forwarded into Host and Agent failures by name.
+TEST(HostComponents, FailureCodeNamesEveryCoreFailureKind) {
+  for (const auto kind : Tsugumi::Data::EnumValuesFailureKind()) {
+    const std::string name = Tsugumi::Data::EnumNameFailureKind(kind);
+    const auto code = host::FailureCodeOf(kind);
+    if (kind == Tsugumi::Data::FailureKind::unspecified) continue;
+    EXPECT_EQ(host::FailureName(code), name);
+  }
+  EXPECT_EQ(host::FailureCodeNamed("no such failure"),
+            host::FailureCode::internal_error);
+}
+
 TEST(HostComponents, HostStoreKeepsOnePrivateWalDatabaseForHostTransactions) {
   TemporaryDirectory directory;
   host::HostStore store(directory.path);
@@ -172,7 +184,7 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
     decisions.Wait(wait, recent.id, false, {});
     ADD_FAILURE() << "A pending decision did not wait";
   } catch (const host::Failure& failure) {
-    EXPECT_EQ(failure.code, "decision_required");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::decision_required);
     EXPECT_EQ(failure.request_id, recent.id);
     EXPECT_TRUE(
         std::string(failure.what()).contains("approval in Tsugumi: preview"))
@@ -444,7 +456,7 @@ TEST(HostComponents, DemoReferencesKeepTheConfiguredRootAndReadLimit) {
     demos.Read("large.md");
     FAIL() << "Oversized demo was accepted";
   } catch (const host::Failure& error) {
-    EXPECT_EQ(error.code, "limit_exceeded");
+    EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::limit_exceeded);
   }
 }
 TEST(HostComponents, ProvidersKeepConversationSelectionsAndHelperProfiles) {
@@ -596,7 +608,7 @@ TEST(HostComponents,
     registry.ReserveLocation("project", std::filesystem::canonical(other));
     ADD_FAILURE() << "a second folder for one identity was accepted";
   } catch (const host::Failure& failure) {
-    EXPECT_EQ(failure.code, "conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::conflict);
     EXPECT_TRUE(std::string_view(failure.what())
                     .contains(std::filesystem::canonical(root).string()));
   }

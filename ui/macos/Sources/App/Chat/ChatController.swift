@@ -303,7 +303,7 @@ final class ChatController {
           if let id = sessions.first?.id { select(id) }
           else { newSession() }
         }
-      } catch let failure as CoreHostFailure where failure.code == "busy" {
+      } catch let failure as CoreHostFailure where failure.code == .busy {
         displayedId = ""
         loadFailed = true
         status = .error(failure.localizedDescription)
@@ -911,10 +911,10 @@ final class ChatController {
       contextFull = false
       status = .info(String(localized: "回答を停止しました（Workflow の実行は止めていません）。"))
       endFailedOrCancelledTurn(.stopped)
-    case .error(let message, let code):
+    case .error(let message, let code, let providerCode):
       failed = true
-      usageLimited = code == "subscription_sharing_usage_limit_exceeded"
-      contextFull = code == "context_full"
+      usageLimited = code == .providerError && providerCode == "subscription_sharing_usage_limit_exceeded"
+      contextFull = code == .contextFull
       status = .error(usageLimited ? String(localized: "Usage limit reached: ChatGPT の設定で、プランかこのアプリの利用上限を確かめてください。")
         : contextFull ? String(localized: "この会話はモデルの文脈に収まらなくなりました。新しい会話を始めてください（この会話は一覧に残ります）。")
         : ChatGPTError.localizedMessage(message, code: code))

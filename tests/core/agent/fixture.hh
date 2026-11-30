@@ -46,7 +46,7 @@ struct Reply {
   }
   auto Code() const -> std::string {
     const auto* f = Failure();
-    return f ? f->code()->str() : "";
+    return f ? Tsugumi::Service::EnumNameFailureCode(f->code()) : "";
   }
   auto RequestId() const -> std::string {
     const auto* f = Failure();
@@ -54,7 +54,9 @@ struct Reply {
   }
   auto View() const -> std::string {
     if (const auto* f = Failure())
-      throw std::runtime_error(f->code()->str() + ": " + f->message()->str());
+      throw std::runtime_error(
+          std::string(Tsugumi::Service::EnumNameFailureCode(f->code())) + ": " +
+          f->message()->str());
     if (H::MessageBufferHasIdentifier(bytes.data())) {
       const auto* r = HostValue();
       switch (r->value_type()) {

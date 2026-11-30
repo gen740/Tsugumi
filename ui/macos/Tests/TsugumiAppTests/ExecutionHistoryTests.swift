@@ -85,7 +85,7 @@ extension ChatResumeTests {
                   // no state event follows the failure.
                   attempts += 1
                   let failure = Tsugumi_Service_FailureT()
-                  failure.code = "conflict"; failure.message = refusal
+                  failure.code = .conflict; failure.message = refusal
                   reply.value = Tsugumi_Host_ReplyPayloadUnion(failure, type: .failure)
                 } else if input.action == .start {
                   let environment = Tsugumi_Host_EnvironmentStateT()

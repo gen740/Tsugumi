@@ -67,7 +67,8 @@ public enum AgentEvent: Sendable {
   /// The text streamed so far in this reply is dropped: the reply is asked
   /// again (a connection or provider error in the middle of it).
   case discardText
-  case error(String, code: String? = nil)
+  /// providerCode: the model provider's own code when code is provider_error.
+  case error(String, code: FailureCode = .unspecified, providerCode: String? = nil)
   case cancelled
   case finished
   /// Observation found a core-owned interruption; work stays stopped.
@@ -322,7 +323,8 @@ public actor Agent {
           // updates the controls without sending an action.
           try? await AgentObservation.read { try await self.refresh() }
           if !Task.isCancelled {
-            events(resumable ? .interrupted : .error(String(describing: error), code: (error as? CoreHostFailure)?.code))
+            events(resumable ? .interrupted : .error(String(describing: error), code: (error as? CoreHostFailure)?.code ?? .unspecified,
+                                                             providerCode: (error as? CoreHostFailure)?.providerCode))
           }
         }
       }
@@ -346,7 +348,7 @@ public actor Agent {
     do {
       let result = try await self.view("DecisionResolveRequest", ["request_id": request, "allow": !answer.isEmpty])
       allowed = result["accepted"] as? Bool ?? false
-    } catch let error as CoreHostFailure where error.code == "conflict" {
+    } catch let error as CoreHostFailure where error.code == .conflict {
       // A human in another UI already answered; read the authoritative outcome.
       return try await answerDecision(request)
     }
@@ -367,7 +369,8 @@ public actor Agent {
     case "compacted": return .compacted
     case "retrying": return .retrying(value["message"] as? String ?? text)
     case "discardText": return .discardText
-    case "error": return .error(value["message"] as? String ?? text, code: value["code"] as? String)
+    case "error": return .error(value["message"] as? String ?? text, code: value["code"] as? FailureCode ?? .unspecified,
+                                providerCode: value["provider_code"] as? String)
     case "cancelled": return .cancelled
     case "finished": return .finished
     case "helperStarted": return .helperStarted(text)
@@ -394,7 +397,7 @@ enum AgentObservation {
       try Task.checkCancellation()
       do { return try await read() }
       catch RPCError.disconnected { try await pause() }
-      catch let error as CoreHostFailure where error.code == "disconnected" { try await pause() }
+      catch let error as CoreHostFailure where error.code == .disconnected { try await pause() }
     }
   }
 }

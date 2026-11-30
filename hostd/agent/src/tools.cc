@@ -49,14 +49,16 @@ namespace A = Tsugumi::Agent;
 namespace H = Tsugumi::Host;
 namespace R = Tsugumi::RPC;
 using host::Failure;
+using host::FailureCode;
 namespace {
-auto LayoutToolFailure(const std::string& kind, const std::string& message)
+auto LayoutToolFailure(FailureCode kind, const std::string& message)
     -> std::string {
   return json::Encode(json::Members{
       {"reply", json::Quote("Failure")},
-      {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
-                                           {"diagnostic", json::Quote(message)},
-                                           {"args", "[]"}})}});
+      {"value", json::Encode(json::Members{
+                    {"kind", json::Quote(host::FailureName(kind))},
+                    {"diagnostic", json::Quote(message)},
+                    {"args", "[]"}})}});
 }
 
 // Offsets address the document as visible to this caller. Keep the core hash.
@@ -65,7 +67,7 @@ auto DocumentPage(json::Members& value, const std::string& document,
   const auto raw = json::Get(args, "offset", "0");
   const auto offset = json::UInt(json::String(raw, raw), UINT64_MAX);
   if (offset > document.size())
-    throw Failure("invalid_range", "offset is past the end");
+    throw Failure(FailureCode::invalid_range, "offset is past the end");
   const auto limit = json::Get(args, "limit_bytes", "262144");
   const auto page = document.substr(offset, json::UInt(json::String(limit, limit)));
   value["bytes"] = text::valid_utf8(page)
@@ -118,7 +120,7 @@ auto Tools::ValidationFrame(const std::string& project, const std::string& args,
           json::Object(RawProjectCall(project, "project_inspect", "{}", stop));
       const auto snapshot = json::Object(json::Get(response, "value", "{}"));
       if (json::Text(response, "reply") == "Failure")
-        throw Failure(json::Text(snapshot, "kind"),
+        throw Failure(host::FailureCodeNamed(json::Text(snapshot, "kind")),
                       json::Text(snapshot, "diagnostic"));
       const auto revision = json::Get(snapshot, "rev");
       if (json::String(expected, expected) != json::String(revision, revision))
@@ -258,13 +260,13 @@ auto Tools::SaveProject(const std::string& project, host::SavePlan plan,
     // or issue another operation id when another writer has moved the document.
     const auto latest = host::CaptureSaveBase(InspectProject(project, stop));
     if (!plan.base_rev || *plan.base_rev != latest.revision)
-      return LayoutToolFailure("revision_conflict",
+      return LayoutToolFailure(FailureCode::revision_conflict,
                                "The project changed; read the project again "
                                "and re-apply your input.");
     for (const auto& change : plan.changes)
       if (change->value.AsSetProjectLock())
         return LayoutToolFailure(
-            "permission_denied",
+            FailureCode::permission_denied,
             "Use nix_path_lock_update to change tsugumi.lock");
     const auto policy = ExclusionsFor(project, latest);
     const host::SourcePatches patches;
@@ -306,23 +308,23 @@ auto Tools::SaveProject(const std::string& project, host::SavePlan plan,
       result["value"] = json::Encode(value);
     } else if (json::Text(json::Object(json::Get(result, "value", "{}")),
                           "kind") == "revision_conflict") {
-      return LayoutToolFailure("revision_conflict",
+      return LayoutToolFailure(FailureCode::revision_conflict,
                                "The project changed; read the project again "
                                "and re-apply your input.");
     }
     return json::Encode(result);
   } catch (const host::LayoutFailure& e) {
-    return LayoutToolFailure("invalid_document", e.what());
+    return LayoutToolFailure(FailureCode::invalid_document, e.what());
   } catch (const Cancelled&) {
     throw;
   } catch (const Failure& e) {
     // Policy validation failed before sending a save to the core. Keep that
     // refusal as a terminal receipt so replay cannot become outcome_unknown.
-    if (e.code == "validation_failed")
+    if (e.code == FailureCode::validation_failed)
       return LayoutToolFailure(e.code, e.what());
     throw;
   } catch (const std::exception& e) {
-    return LayoutToolFailure("validation_failed", e.what());
+    return LayoutToolFailure(FailureCode::validation_failed, e.what());
   }
 }
 
@@ -330,11 +332,11 @@ auto Tools::InputTypesQuery(const std::string& project, json::Members args,
                             std::stop_token stop) -> H::InputTypesT {
   if (args.contains("output_port") &&
       !valid_name(json::Text(args, "output_port")))
-    throw Failure("invalid_request", "Invalid output port name");
+    throw Failure(FailureCode::invalid_request, "Invalid output port name");
   const auto card = json::Object(json::Get(args, "card", "{}"));
   for (const auto& segment : json::Array(json::Get(card, "segments", "[]")))
     if (!valid_name(json::String(segment)))
-      throw Failure("invalid_request", "Invalid Card id");
+      throw Failure(FailureCode::invalid_request, "Invalid Card id");
   std::string bytes;
   const auto envelope =
       RawProjectCall(project, "input_types", json::Encode(args), stop, &bytes);
@@ -342,7 +344,8 @@ auto Tools::InputTypesQuery(const std::string& project, json::Members args,
   if (!reply->value_as_InputTypesResult()) {
     const auto value =
         json::Object(json::Get(json::Object(envelope), "value", "{}"));
-    throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                  json::Text(value, "diagnostic"));
   }
   return host::InputTypes(*reply->value_as_InputTypesResult());
 }
@@ -354,7 +357,8 @@ auto Tools::InspectProject(const std::string& project, std::stop_token stop)
       json::Object(RawProjectCall(project, "project_inspect", "{}", stop));
   auto value = json::Object(json::Get(reply, "value", "{}"));
   if (json::Text(reply, "reply") == "Failure")
-    throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                  json::Text(value, "diagnostic"));
   return value;
 }
 
@@ -542,7 +546,8 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     };
     if (args.contains("at_rev") &&
         number(args.at("at_rev")) != number(revision))
-      throw Failure("revision_conflict", "The project changed; read it again");
+      throw Failure(FailureCode::revision_conflict,
+                    "The project changed; read it again");
     if (name != "project_file_format") args["at_rev"] = revision;
   }
   if (evaluates_card) CheckEvaluationSources(policy, base, inspected, args);
@@ -554,7 +559,8 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         project, "run_definition_paths", json::Encode(query), stop));
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     if (json::Text(envelope, "reply") == "Failure")
-      throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+      throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                    json::Text(value, "diagnostic"));
     for (const auto& path : json::Array(value.at("paths")))
       policy.Check(json::String(path));
   };
@@ -574,9 +580,11 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         json::Object(RawProjectCall(project, "artifact_list", query, stop));
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     if (json::Text(envelope, "reply") == "Failure")
-      throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+      throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                    json::Text(value, "diagnostic"));
     const auto artifacts = json::Array(json::Get(value, "artifacts", "[]"));
-    if (artifacts.empty()) throw Failure("not_found", "Artifact not found");
+    if (artifacts.empty())
+      throw Failure(FailureCode::not_found, "Artifact not found");
     check_artifact(json::Object(artifacts.front()), json::Text(args, "member"));
   }
   if (name == "run") {
@@ -587,7 +595,8 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     const auto base = json::Get(args, "base_rev");
     if (json::String(base, base) !=
         json::String(plan.at("at_rev"), plan.at("at_rev")))
-      throw Failure("revision_conflict", "The project changed; read it again");
+      throw Failure(FailureCode::revision_conflict,
+                    "The project changed; read it again");
     const auto full_plan =
         RawProjectCall(project, "run_plan", json::Encode(plan), stop);
     const auto answer = json::Object(full_plan);
@@ -630,7 +639,8 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         envelope["value"] = json::Encode(value);
         return policy.Filter(json::Encode(envelope));
       }
-      if (page.empty()) throw Failure("unavailable", "Empty document page");
+      if (page.empty())
+        throw Failure(FailureCode::unavailable, "Empty document page");
       query["offset"] = std::to_string(bytes.size());
       query["limit_bytes"] = "1048576";
     }
@@ -651,7 +661,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
           check_recorded(json::Text(status, "run_id"), "");
           return false;
         } catch (const Failure& error) {
-          if (error.code != "not_found") throw;
+          if (error.code != FailureCode::not_found) throw;
           return true;
         }
       });
@@ -673,7 +683,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
           check_artifact(json::Object(raw));
           return false;
         } catch (const Failure& error) {
-          if (error.code != "not_found") throw;
+          if (error.code != FailureCode::not_found) throw;
           return true;
         }
       });
@@ -718,7 +728,8 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
   if (name == "project_save") {
     if (args.contains("transfers") &&
         !json::Array(args.at("transfers")).empty())
-      throw Failure("permission_denied", "Use project_copy for file transfers");
+      throw Failure(FailureCode::permission_denied,
+                    "Use project_copy for file transfers");
     return SaveProject(project, host::ReadSavePlan(args), stop);
   }
   if (name == "project_file_format") {
@@ -769,7 +780,7 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
               RawProjectCall(project, method, json::Encode(query), stop));
           const auto value = json::Object(json::Get(reply, "value", "{}"));
           if (json::Text(reply, "reply") == "Failure")
-            throw Failure(json::Text(value, "kind"),
+            throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
                           json::Text(value, "diagnostic"));
           return value;
         };
@@ -826,7 +837,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
     if (fields.contains("wait_seconds")) {
       wait_seconds = json::UInt(fields.at("wait_seconds"), UINT64_MAX);
       if (wait_seconds == UINT64_MAX)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "wait_seconds must be a nonnegative integer");
       // This budget is for the caller’s observation; the run can continue.
       wait_seconds = std::min<uint64_t>(wait_seconds, kMaxRunWaitSeconds);
@@ -879,7 +890,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
   // that is a cancelled call, not an unreachable project.
   if (auto error = connection.Start().get()) {
     if (stop.stop_requested()) throw Cancelled();
-    throw Failure("unavailable", error.message);
+    throw Failure(FailureCode::unavailable, error.message);
   }
   auto hello =
       connection
@@ -898,10 +909,11 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
           })
           .get();
   if (stop.stop_requested()) throw Cancelled();
-  if (hello.error) throw Failure("unavailable", hello.error.message);
+  if (hello.error) throw Failure(FailureCode::unavailable, hello.error.message);
   const auto* reply = R::GetMessage(hello.bytes.data())->payload_as_Reply();
   if (!reply || reply->value_type() != R::ReplyPayload::HelloResult)
-    throw Failure("unauthenticated", "Project rejected the Agent host");
+    throw Failure(FailureCode::unauthenticated,
+                  "Project rejected the Agent host");
   auto query = [&](const std::string& tool, const std::string& args) {
     auto response = connection
                         .Call([&](uint64_t id) {
@@ -911,8 +923,9 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
                         .get();
     if (stop.stop_requested()) throw Cancelled();
     if (response.error)
-      throw Failure("unavailable", "Project connection lost while waiting: " +
-                                       response.error.message);
+      throw Failure(
+          FailureCode::unavailable,
+          "Project connection lost while waiting: " + response.error.message);
     return response;
   };
   if (wait_seconds) {
@@ -920,7 +933,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
     const auto* response =
         R::GetMessage(opened.bytes.data())->payload_as_Reply();
     if (!response || !response->value_as_OpenResult())
-      throw Failure("unavailable",
+      throw Failure(FailureCode::unavailable,
                     "Could not subscribe to project run changes");
   }
   // A nonzero ID reserves the scalar the connection replaces on submission.
@@ -932,7 +945,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
     try {
       frame = ValidationFrame(project, arguments, stop);
     } catch (const host::LayoutFailure& error) {
-      return LayoutToolFailure("invalid_document", error.what());
+      return LayoutToolFailure(FailureCode::invalid_document, error.what());
     }
   } else
     frame = EncodeProjectRequest(name, prepared, 1);
@@ -948,11 +961,11 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
   if (stop.stop_requested()) throw Cancelled();
   if (result.error) {
     if (!submitted && result.error.code == client::ErrorCode::InvalidArgument)
-      throw Failure("invalid_request", result.error.message);
+      throw Failure(FailureCode::invalid_request, result.error.message);
     if (!submitted || IsReadOnlyProjectRequest(name) ||
         (name == "evaluate_nix" && !json::Bool(json::Get(json::Object(prepared), "build", "false"))))
-      throw Failure("unavailable", result.error.message);
-    throw Failure("outcome_unknown", result.error.message);
+      throw Failure(FailureCode::unavailable, result.error.message);
+    throw Failure(FailureCode::outcome_unknown, result.error.message);
   }
   if (raw)
     raw->assign(reinterpret_cast<const char*>(result.bytes.data()),
@@ -996,7 +1009,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
                     "value"));
     } else {
       if (waiting->closed)
-        throw Failure("unavailable",
+        throw Failure(FailureCode::unavailable,
                       "Project connection lost while waiting for the run; the "
                       "core may have stopped or restarted");
       lock.unlock();
@@ -1053,7 +1066,8 @@ auto Tools::ApproveOperation(const std::string& project,
   db.prepare("UPDATE decisions SET state='applying' WHERE id=? AND state='allowed'")
       .bind(1, approval->id).run();
   if (!db.changes())
-    throw Failure("outcome_unknown", "This approval was already claimed");
+    throw Failure(FailureCode::outcome_unknown,
+                  "This approval was already claimed");
 }
 
 auto Tools::HelperReader(
@@ -1074,7 +1088,7 @@ auto Tools::HelperReader(
     const auto at_rev = std::to_string(base.revision);
     if (!revision.empty() && json::UInt(json::String(revision, revision)) !=
                                  json::UInt(json::String(at_rev, at_rev)))
-      throw Failure("revision_conflict",
+      throw Failure(FailureCode::revision_conflict,
                     "The project changed; read the project again and "
                     "re-apply your input.");
     if (!context->policy) context->policy = ExclusionsFor(project, base);
@@ -1095,15 +1109,16 @@ auto Tools::HelperReader(
           project, "project_file_read", json::Encode(args), stop));
       if (json::Text(reply, "reply") == "Failure") {
         const auto failure = json::Object(json::Get(reply, "value", "{}"));
-        const auto kind = json::Text(failure, "kind");
-        if (kind == "not_found") {
+        const auto kind = host::FailureCodeNamed(json::Text(failure, "kind"));
+        if (kind == FailureCode::not_found) {
           cache.emplace(path, "");
           return std::string{};
         }
         throw Failure(kind, json::Text(failure, "diagnostic"));
       }
       if (json::Text(reply, "reply") != "FileContent")
-        throw Failure("internal_error", "Expected a helper file page");
+        throw Failure(FailureCode::internal_error,
+                      "Expected a helper file page");
       const auto value = json::Object(json::Get(reply, "value", "{}"));
       // Catalog replies expose byte vectors as UTF-8 text or base64 objects.
       const auto raw = json::Get(value, "bytes");
@@ -1112,11 +1127,12 @@ auto Tools::HelperReader(
         page = json::String(raw);
       else if (!crypto::base64_decode(json::Text(json::Object(raw), "base64"),
                                       page))
-        throw Failure("unavailable", "Invalid helper Card metadata encoding");
+        throw Failure(FailureCode::unavailable,
+                      "Invalid helper Card metadata encoding");
       bytes += page;
       if (json::Bool(json::Get(value, "eof"))) break;
       if (page.empty())
-        throw Failure("unavailable",
+        throw Failure(FailureCode::unavailable,
                       "Helper scope metadata read made no progress");
     }
     cache.emplace(path, bytes);
@@ -1166,7 +1182,7 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
 
 auto Tools::RequireHelperPermission(const HelperScope& boundary) -> void {
   if (!boundary.scoped() && !host_settings->AllowUnscopedHelpers())
-    throw Failure("permission_denied",
+    throw Failure(FailureCode::permission_denied,
                   "Unscoped helpers are disabled; ask the parent for "
                   "explicit read_cards, write_cards and run_cards");
 }
@@ -1201,9 +1217,9 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
             {}}, "", false, false};
   }
   const auto* spec = catalog.Find(call.name);
-  if (!spec) throw Failure("not_found", "Unknown tool");
+  if (!spec) throw Failure(FailureCode::not_found, "Unknown tool");
   if (project.empty())
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "Select a project before using project tools");
   // A helper sees a result as its scope allows; the receipt keeps it whole.
   const auto Scoped = [&](ToolResult output) {
@@ -1238,7 +1254,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     const auto read = HelperReader(project, stop, revision,
                                    inspected ? &*inspected : nullptr);
     if (boundary->scoped() && call.name == "nix_path_lock_update")
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "A scoped helper cannot update a project lock");
     if (call.name != "project_edit" && call.name != "project_connect" &&
         call.name != "project_make_subgraph" &&
@@ -1249,7 +1265,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       const auto rev = std::to_string(inspected->revision);
       if (json::UInt(json::String(rev, rev)) !=
           json::UInt(json::String(revision, revision)))
-        throw Failure("revision_conflict",
+        throw Failure(FailureCode::revision_conflict,
                       "The project changed; read it again");
       for (const auto& card : EvaluationCards(inspected->tool_view,
                                               json::Get(args, "card", "{}"))) {
@@ -1291,7 +1307,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       (!execution && spec->mutating) ||
       call.name == "card_id";
   if (guide && (changes_project || execution))
-    throw Failure("permission_denied", "The guide cannot change projects");
+    throw Failure(FailureCode::permission_denied,
+                  "The guide cannot change projects");
   std::string folder_resource;
   if (call.name == "attached_folder_read" ||
       (call.name == "project_copy" &&
@@ -1302,7 +1319,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         db.prepare("SELECT id FROM folders WHERE project=? AND path=?");
     folder.bind(1, project).bind(2, json::Text(args, "folder"));
     if (!folder.step())
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "The person has not attached this folder");
     folder_resource = folder.text(0);
   }
@@ -1330,7 +1347,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   {
     if (const auto old = record.receipt()) {
       if (old->digest != digest)
-        throw Failure("conflict",
+        throw Failure(FailureCode::conflict,
                       "The operation ID was reused for different arguments");
       if (old->state == "completed")
         return {Scoped(ToolOutput(old->result, old->error, {})), old->result,
@@ -1350,11 +1367,12 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
             decisions.Wait(pending, approval.text(1), false, stop);
           }
           if (state == "denied")
-            throw Failure("permission_denied",
+            throw Failure(FailureCode::permission_denied,
                           "The user declined this operation. Nothing was "
                           "changed; continue without retrying it.");
           if (state == "stale")
-            throw Failure("conflict", "Approval targets changed; propose a new call.");
+            throw Failure(FailureCode::conflict,
+                          "Approval targets changed; propose a new call.");
           if (state == "pending" || state == "allowed") {
             prior_approval =
                 host::Decisions::ReadApproval(approval.blob(2)).permissions;
@@ -1390,8 +1408,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
             });
           });
     } catch (const Failure& failure) {
-      if (failure.code != "revision_conflict") throw;
-      return LayoutToolFailure("revision_conflict", failure.what());
+      if (failure.code != FailureCode::revision_conflict) throw;
+      return LayoutToolFailure(FailureCode::revision_conflict, failure.what());
     }
   };
   // An interrupted mutation can only be resolved by its durable receipt.
@@ -1401,10 +1419,12 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   if (prior_approval) {
     // Resume the approved attempt directly. An unapproved retry could now
     // succeed if the on-disk permission widening disappeared while waiting.
-    result = LayoutToolFailure("approval_required", "Resume permission decision");
+    result = LayoutToolFailure(FailureCode::approval_required,
+                               "Resume permission decision");
   } else if (view_tool) {
     if (interrupted && call.name == "view_input")
-      throw Failure("outcome_unknown", "The earlier view input may have been delivered");
+      throw Failure(FailureCode::outcome_unknown,
+                    "The earlier view input may have been delivered");
     auto windows = dependencies.view_windows(project);
     const auto policy = Exclusions(project, stop);
     std::erase_if(windows.windows, [&](const auto& window) {
@@ -1425,12 +1445,14 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       if (std::ranges::none_of(windows.windows, [&](const auto& window) {
             return window->session == session;
           }))
-        throw Failure("not_found", "The Card view is no longer open");
+        throw Failure(FailureCode::not_found,
+                      "The Card view is no longer open");
       const bool snapshot = call.name == "view_snapshot";
       const auto type = snapshot ? "ViewSnapshot" : json::Text(args, "action_type");
       if (!snapshot && type != "ViewPointer" && type != "ViewKey" &&
           type != "ViewText" && type != "ViewGamepad")
-        throw Failure("invalid_request", "Unknown Card view input type");
+        throw Failure(FailureCode::invalid_request,
+                      "Unknown Card view input type");
       const auto request = catalog.HostRequest(
           "view_action",
           json::Encode(json::Members{
@@ -1480,7 +1502,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         json::Encode(json::Members{{"op_id", json::Quote(op_id)}}), stop);
     auto value = json::Object(json::Get(json::Object(result), "value", "{}"));
     if (json::Text(value, "state") != "completed")
-      throw Failure("outcome_unknown",
+      throw Failure(FailureCode::outcome_unknown,
                     "The earlier operation has no terminal receipt");
     auto receipt = json::Object(json::Get(value, "receipt", "{}"));
     result = json::Encode(
@@ -1542,7 +1564,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                  ProjectCall(project, name, json::Encode(query), stop));
              const auto value = json::Object(json::Get(reply, "value", "{}"));
              if (json::Text(reply, "reply") == "Failure")
-               throw Failure(json::Text(value, "kind"),
+               throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
                              json::Text(value, "diagnostic"));
              return value;
            })}});
@@ -1552,7 +1574,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         result = catalog.HostReply(host::LayoutHandle(
             *H::GetMessage(bytes.data())->payload_as_Request(), 1));
       } catch (const host::LayoutFailure& error) {
-        result = LayoutToolFailure("invalid_request", error.what());
+        result = LayoutToolFailure(FailureCode::invalid_request, error.what());
       }
     } else {
       result = project_call();
@@ -1586,7 +1608,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       permissions.erase(std::unique(permissions.begin(), permissions.end()),
                         permissions.end());
       if (permissions.empty())
-        throw Failure("approval_unavailable",
+        throw Failure(FailureCode::approval_unavailable,
                       "The project reported no permissions to approve");
       ApproveOperation(project, conversation, call, digest, wait, stop,
                        permissions, record);
@@ -1623,7 +1645,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         std::lock_guard lock(mutex);
         db.prepare("UPDATE decisions SET state='stale' WHERE conversation=? AND call=? AND state='applying'")
             .bind(1, conversation).bind(2, call.id).run();
-        throw Failure("conflict", "Approval targets changed; propose a new call.");
+        throw Failure(FailureCode::conflict,
+                      "Approval targets changed; propose a new call.");
       }
     }
   }
@@ -1709,7 +1732,8 @@ auto Tools::FindScope(const std::string& conversation,
   std::lock_guard lock(mutex);
   const auto found = scopes.find({conversation, identity});
   if (found == scopes.end())
-    throw Failure("internal_error", "The helper's scope is not open");
+    throw Failure(FailureCode::internal_error,
+                  "The helper's scope is not open");
   return found->second;
 }
 

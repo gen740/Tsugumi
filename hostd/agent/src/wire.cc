@@ -56,7 +56,8 @@ auto Event(const RuntimeEvent& source) -> A::EventT {
   auto event = Event(source.kind, source.text);
   event.message = source.text;
   event.input_json = source.text;
-  event.code = source.code;
+  event.code = source.error.code;
+  event.provider_code = source.error.provider_code;
   event.id = source.id;
   event.name = source.name;
   event.ok = source.ok;

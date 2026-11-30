@@ -61,7 +61,7 @@ using agent::Tools;
 namespace {
 
 using host::Failure;
-auto Failed(uint64_t id, std::string_view code, std::string_view message,
+auto Failed(uint64_t id, FailureCode code, std::string_view message,
             std::string_view request = {}) -> std::string {
   S::FailureT failure;
   failure.code = code;
@@ -69,7 +69,7 @@ auto Failed(uint64_t id, std::string_view code, std::string_view message,
   failure.request_id = request;
   return wire::AgentReply(id, std::move(failure));
 }
-auto HostFailed(uint64_t id, std::string_view code, std::string_view message,
+auto HostFailed(uint64_t id, FailureCode code, std::string_view message,
                 std::string_view request = {}) -> std::string {
   S::FailureT failure;
   failure.code = code;
@@ -220,9 +220,11 @@ struct Service::State {
                         measured->result()->UnPack()));
               if (const auto* failure = reply->value_as_Failure();
                   failure && failure->diagnostic())
-                throw Failure("unavailable", failure->diagnostic()->str());
+                throw Failure(FailureCode::unavailable,
+                              failure->diagnostic()->str());
             }
-            throw Failure("unavailable", "Unexpected project probe reply");
+            throw Failure(FailureCode::unavailable,
+                          "Unexpected project probe reply");
           },
           [this] {
             const auto support = options.vm.support.empty()
@@ -486,7 +488,8 @@ struct Service::State {
   auto Release(ConnId connection) -> void {
     {
       std::lock_guard lock(mutex);
-      if (stopping) throw Failure("unavailable", "Host service is stopping");
+      if (stopping)
+        throw Failure(FailureCode::unavailable, "Host service is stopping");
       std::lock_guard guard(release_mutex);
       released.insert(connection);
       stop_when_unused = true;
@@ -655,7 +658,8 @@ struct Service::State {
       const auto config =
           Locked([&] { return host_providers.resolve(selection); });
       if (!config.access_token)
-        throw Failure("unavailable", "This provider has no account token");
+        throw Failure(FailureCode::unavailable,
+                      "This provider has no account token");
       return json::Quote(config.access_token(text("refused")));
     }
     if (method.starts_with("turn.")) {
@@ -771,7 +775,8 @@ struct Service::State {
     if (method == "host.project_call")
       return json::Quote(tools->RawProjectCall(text("project"), text("name"),
                                                text("arguments"), stop));
-    throw Failure("invalid_request", "Unknown host link method " + method);
+    throw Failure(FailureCode::invalid_request,
+                  "Unknown host link method " + method);
   }
   // An Agent RPC request answered by the Agent process, whole frames.
   auto Relay(const RequestIn& request, bool human) -> std::string {
@@ -818,17 +823,19 @@ struct Service::State {
     if (p.path() && p.path()->size()) {
       const std::filesystem::path folder = p.path()->str();
       if (!folder.is_absolute())
-        throw Failure("invalid_request", "The project folder must be absolute");
+        throw Failure(FailureCode::invalid_request,
+                      "The project folder must be absolute");
       try {
         result.path = host_projects.Remember(folder.string()).path;
       } catch (const host::ProjectFailure& e) {
-        if (e.code != "invalid_project" || !p.create()) throw;
+        if (e.code != FailureCode::invalid_project || !p.create()) throw;
         auto location = host_projects.Create(folder.parent_path().string(),
                                              folder.filename().string());
         result.path = host_projects.Remember(location.path).path;
       }
     } else if (!card.empty()) {
-      throw Failure("invalid_request", "A Card is shown in a project");
+      throw Failure(FailureCode::invalid_request,
+                    "A Card is shown in a project");
     }
     lock.unlock();
     const auto url = web->Url();
@@ -839,7 +846,8 @@ struct Service::State {
     }
     if (!result.path.empty()) {
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       // The page's origin may connect to the project core.
       H::EnvironmentRequestT start;
       start.project = result.path;
@@ -853,15 +861,15 @@ struct Service::State {
           state.startup_error->kind == "stale_project_state") {
         result.stale_project_state = true;
         if (!human)
-          throw Failure("stale_project_state",
+          throw Failure(FailureCode::stale_project_state,
                         state.startup_error->message +
                             ". Ask the person to move the old state aside and "
                             "open this project.");
       } else if (state.phase != H::EnvironmentPhase::Ready ||
                  state.project_id.empty())
-        throw Failure("unavailable", state.message.empty()
-                                         ? "Project core is not ready"
-                                         : state.message);
+        throw Failure(FailureCode::unavailable,
+                      state.message.empty() ? "Project core is not ready"
+                                            : state.message);
       result.project_id = state.project_id;
     }
     const auto shown = web->Show(result.path, card, p.browser());
@@ -880,13 +888,14 @@ struct Service::State {
     if ((request.discard() && request.discard()->size()) ||
         (request.database() && request.database()->size())) {
       if (!human)
-        throw RecoveryFailure("permission_denied",
+        throw RecoveryFailure(FailureCode::permission_denied,
                               "Only the user may discard saved state");
       std::unique_ptr<S::SavedStateRequestT> confirmed(request.UnPack());
       if (!stale || confirmed->database != stale->database ||
           confirmed->discard != stale->tables)
         throw RecoveryFailure(
-            "conflict", "Check the saved state again before discarding it");
+            FailureCode::conflict,
+            "Check the saved state again before discarding it");
       OpenStores(*confirmed);
     }
     S::SavedStateT result;
@@ -902,7 +911,7 @@ struct Service::State {
     if (stale) throw *stale;
     if (startup_failed)
       throw Failure(
-          "unavailable",
+          FailureCode::unavailable,
           "Host startup failed after resetting saved state. Restart the host.");
   }
 
@@ -926,7 +935,8 @@ struct Service::State {
                    json::Quote(configure->conversation_id()->str())}}))),
           "role");
     std::unique_lock lock(mutex);
-    if (stopping) throw Failure("unavailable", "Host service is stopping");
+    if (stopping)
+      throw Failure(FailureCode::unavailable, "Host service is stopping");
     if (const auto* recovery = r->value_as_SavedStateRequest())
       return wire::AgentReply(request.request_id, SavedState(*recovery, human));
     const auto* show = r->value_as_ShowRequest();
@@ -964,14 +974,16 @@ struct Service::State {
       case A::RequestPayload::DecisionListRequest:
         return decisions->Handle(request, human);
       default:
-        throw Failure("invalid_request", "Unsupported Agent request");
+        throw Failure(FailureCode::invalid_request,
+                      "Unsupported Agent request");
     }
   }
   auto HandleHost(const RequestIn& request) -> std::string {
     const bool human = true;
     const auto* r = H::GetMessage(request.frame->data())->payload_as_Request();
     std::unique_lock lock(mutex);
-    if (stopping) throw Failure("unavailable", "Host service is stopping");
+    if (stopping)
+      throw Failure(FailureCode::unavailable, "Host service is stopping");
     if (const auto* recovery = r->value_as_SavedStateRequest())
       return wire::HostReply(request.request_id, SavedState(*recovery, human));
     if (host::WebPages::Handles(r->value_type())) {
@@ -1003,7 +1015,8 @@ struct Service::State {
     CheckStores();
     if (const auto* report = r->value_as_ViewPresentationRequest()) {
       if (!events->host_connections.contains(request.conn))
-        throw Failure("disconnected", "View presentation connection closed");
+        throw Failure(FailureCode::disconnected,
+                      "View presentation connection closed");
       if (!report->closed()) registry.Root(report->project_id()->str());
       views.Report(request.conn, *report);
       return wire::HostReply(request.request_id, S::AcknowledgementT{});
@@ -1028,10 +1041,10 @@ struct Service::State {
     }
     if (const auto* debug = r->value_as_HostTraceRequest()) {
       if (!trace::LaunchEnabled())
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "Host was started without RPC tracing");
       if (request.websocket)
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "RPC capture requires local host access");
       lock.unlock();
       auto result = debug_trace.Handle(request.conn, *debug, [this] {
@@ -1068,7 +1081,8 @@ struct Service::State {
       auto input = std::unique_ptr<H::AttachFoldersRequestT>(attach->UnPack());
       lock.unlock();
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       H::AttachedFoldersT result;
       auto state = environments->Attach(
           *input, [&](const auto& ready, const auto& folders) {
@@ -1093,7 +1107,8 @@ struct Service::State {
     }
     if (r->value_as_EnvironmentListRequest()) {
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       lock.unlock();
       return wire::HostReply(request.request_id, environments->List());
     }
@@ -1127,13 +1142,15 @@ struct Service::State {
           std::unique_ptr<H::EnvironmentRequestT>(environment->UnPack());
       lock.unlock();
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       return wire::HostReply(request.request_id, environments->Handle(*input));
     }
     if (r->value_as_HostRuntimeRequest()) {
       lock.unlock();
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       auto input = std::unique_ptr<H::HostRuntimeRequestT>(
           r->value_as_HostRuntimeRequest()->UnPack());
       auto result = environments->Runtime(*input);
@@ -1149,12 +1166,13 @@ struct Service::State {
     }
     if (const auto* terminal = r->value_as_HostTerminalRequest()) {
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       auto input = std::unique_ptr<H::HostTerminalRequestT>(terminal->UnPack());
       if (input->action != H::TerminalAction::Open &&
           (!events->terminals.contains(input->session) ||
            events->terminals.at(input->session) != request.conn))
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "This terminal belongs to another connection");
       lock.unlock();
       auto result = environments->Terminal(*input);
@@ -1179,7 +1197,8 @@ struct Service::State {
       auto* broker = execution_broker.get();
       lock.unlock();
       if (!broker)
-        throw Failure("unavailable", "Execution broker is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Execution broker is not running");
       return broker->Handle(*r, request.request_id);
     }
     if (r->value_type() == H::RequestPayload::BinaryCachesGetRequest ||
@@ -1226,7 +1245,7 @@ struct Service::State {
       try {
         return host::LayoutHandle(*r, request.request_id);
       } catch (const host::LayoutFailure& error) {
-        throw Failure("invalid_request", error.what());
+        throw Failure(FailureCode::invalid_request, error.what());
       }
     }
     if (host::Projects::Handles(r->value_type()))
@@ -1238,10 +1257,11 @@ struct Service::State {
                    kind = input->kind()->str();
         registry.Lookup(project);
         if (kind != "note" && kind != "group" && kind != "comment")
-          throw Failure("invalid_request", "Unknown annotation kind");
+          throw Failure(FailureCode::invalid_request,
+                        "Unknown annotation kind");
         const auto scope = input->scope() ? input->scope()->str() : "";
         if ((kind == "comment") != !scope.empty())
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         "Only comments require a Card scope");
         std::vector<std::string> occupied;
         if (input->occupied())
@@ -1295,7 +1315,9 @@ struct Service::State {
         const auto* deletion = r->value_as_RunCategoryDeleteRequest();
         const auto project = deletion->project_id()->str();
         const auto* category = R::EnumNameRunRecordCategory(deletion->category());
-        if (!*category) throw Failure("invalid_request", "Unknown run record category");
+        if (!*category)
+          throw Failure(FailureCode::invalid_request,
+                        "Unknown run record category");
         json::Members args{{"run_id", json::Quote(deletion->run_id()->str())},
                            {"category", json::Quote(category)},
                            {"op_id", json::Quote(deletion->op_id()->str())}};
@@ -1306,7 +1328,8 @@ struct Service::State {
             json::Encode(args), shutdown.get_token(), &bytes));
         if (json::Text(envelope, "reply") == "Failure") {
           const auto failure = json::Object(json::Get(envelope, "value"));
-          throw Failure(json::Text(failure, "kind"), json::Text(failure, "diagnostic"));
+          throw Failure(host::FailureCodeNamed(json::Text(failure, "kind")),
+                        json::Text(failure, "diagnostic"));
         }
         if (!bytes.empty()) {
           const auto* reply = R::GetMessage(bytes.data())->payload_as_Reply();
@@ -1316,7 +1339,8 @@ struct Service::State {
           }
 
         }
-        throw Failure("unavailable", "Unexpected project history reply");
+        throw Failure(FailureCode::unavailable,
+                      "Unexpected project history reply");
       }
       case H::RequestPayload::ProjectOperateRequest: {
         Human(human);
@@ -1326,7 +1350,8 @@ struct Service::State {
         const auto reply = tools->OperateProject(*operation, {"ui", {}, {}, {}},
                                                  shutdown.get_token());
         if (reply.wire.empty())
-          throw Failure("unavailable", "operation returned no typed outcome");
+          throw Failure(FailureCode::unavailable,
+                        "operation returned no typed outcome");
         H::ProjectOperationResultT result;
         result.reply.reset(Tsugumi::RPC::GetMessage(reply.wire.data())
                                ->payload_as_Reply()
@@ -1353,7 +1378,7 @@ struct Service::State {
       case H::RequestPayload::ModelsListRequest:
         return models->Handle(request, human, lock);
       default:
-        throw Failure("invalid_request", "Unsupported Host request");
+        throw Failure(FailureCode::invalid_request, "Unsupported Host request");
     }
   }
 };
@@ -1424,10 +1449,11 @@ auto Service::hello(const RequestIn& request) -> std::pair<std::string, bool> {
       !host &&
       crypto::equal_secret(p->token()->str(), state_->options.external_token);
   if (!human && !external)
-    return {
-        fail(request.request_id, host ? "permission_denied" : "unauthenticated",
-             "Invalid service credential", {}),
-        false};
+    return {fail(request.request_id,
+                 host ? FailureCode::permission_denied
+                      : FailureCode::unauthenticated,
+                 "Invalid service credential", {}),
+            false};
   {
     std::lock_guard lock(state_->mutex);
     if (host) {
@@ -1513,14 +1539,14 @@ auto Service::dispatch(RequestIn request) -> void {
       bytes = host ? state_->HandleHost(invocation)
                    : state_->Handle(invocation, human);
     } catch (const Cancelled&) {
-      bytes = fail(request.request_id, "cancelled",
+      bytes = fail(request.request_id, FailureCode::cancelled,
                    "The operation was cancelled", {});
     } catch (const State::RecoveryFailure& e) {
       bytes = fail(request.request_id, e.code, e.what(), {});
     } catch (const sql::StaleSchema& e) {
       // Contains only application-owned schema names. Redaction itself reads
       // the credential store, which may be the table awaiting recovery.
-      bytes = fail(request.request_id, "stale_state",
+      bytes = fail(request.request_id, FailureCode::stale_state,
                    std::string(e.what()) +
                        ". Open Settings or run tsugumi state to review it.",
                    {});
@@ -1542,11 +1568,14 @@ auto Service::dispatch(RequestIn request) -> void {
       bytes = fail(request.request_id, e.code, state_->Scrub(e.what()),
                    e.request_id);
     } catch (const agent::ProviderError& e) {
-      const auto code = e.reason_code();
-      bytes = fail(request.request_id, code.empty() ? "invalid_request" : code,
-                   state_->Scrub(e.what()), {});
+      S::FailureT failure;
+      failure.code = e.reason_code();
+      failure.message = state_->Scrub(e.what());
+      failure.provider_code = state_->Scrub(e.provider_code());
+      bytes = host ? wire::HostReply(request.request_id, std::move(failure))
+                   : wire::AgentReply(request.request_id, std::move(failure));
     } catch (const std::exception& e) {
-      bytes = fail(request.request_id, "invalid_request",
+      bytes = fail(request.request_id, FailureCode::invalid_request,
                    state_->Scrub(e.what()), {});
     }
     server->reply(request.conn, std::move(bytes));
@@ -1577,7 +1606,7 @@ auto Service::dispatch(RequestIn request) -> void {
       std::lock_guard lock(state_->mutex);
       state_->tool_stops.erase({request.conn, request.request_id});
     }
-    server->reply(request.conn, fail(request.request_id, "busy",
+    server->reply(request.conn, fail(request.request_id, FailureCode::busy,
                                      "Service request queue is full", {}));
   }
 }

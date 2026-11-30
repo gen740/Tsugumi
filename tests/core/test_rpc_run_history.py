@@ -21,6 +21,7 @@ from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
 from Tsugumi.RPC.RunRecordCategory import RunRecordCategory
+from Tsugumi.Service.FailureCode import FailureCode
 
 
 CONTENTS = "retained history 日本語\n" * 500
@@ -271,7 +272,7 @@ def test_category_deletion_preserves_other_categories_and_summary(core_factory, 
     with closing(Host(tmp_path / "host")) as host:
         with pytest.raises(HostFailure) as denied:
             HostConnection(dict(host.ready, user_token=host.ready["external_token"]))
-        assert denied.value.code == "permission_denied"
+        assert denied.value.code == FailureCode.permission_denied
         host.call("RegisterProjectRequest", projectId=project_id, endpoint=f"unix:{daemon.unix}")
         args = dict(projectId=project_id, runId=source)
         bodies = project / ".tsugumi/runs" / source

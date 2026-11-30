@@ -17,7 +17,7 @@ TEST(AgentCatalog, InvalidRequestShapeIsRejectedByTheProtocolParser) {
         1);
     FAIL() << "Wrong tool shape was accepted";
   } catch (const host::Failure& error) {
-    EXPECT_EQ(error.code, "invalid_request");
+    EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::invalid_request);
     EXPECT_FALSE(std::string(error.what()).empty());
   }
 }
@@ -106,6 +106,9 @@ TEST_F(ToolArguments, NullableErrorCodeKeepsTheActualReason) {
     FAIL() << "Refused model call was accepted";
   } catch (const agent::ProviderError& error) {
     EXPECT_EQ(error.code, "invalid_request_error");
+    EXPECT_EQ(error.reason_code(),
+              Tsugumi::Service::FailureCode::provider_error);
+    EXPECT_EQ(error.provider_code(), "invalid_request_error");
     EXPECT_TRUE(
         std::string(error.what()).contains("This model is unavailable"));
   }

@@ -590,7 +590,7 @@ TEST_F(ConversationStoreTest,
     Create("linked", "project");
     FAIL() << "A linked state folder was accepted";
   } catch (const host::Failure& error) {
-    EXPECT_EQ(error.code, "invalid_request");
+    EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::invalid_request);
   }
   std::filesystem::remove(root / ".tsugumi");
   Write(root / ".tsugumi/project-id", "project");
@@ -605,7 +605,8 @@ TEST_F(ConversationStoreTest,
     WithRequest(list, [&](const auto& value) { return store->List(value, true); });
     FAIL() << "A foreign project's conversation records were accepted";
   } catch (const host::Failure& error) {
-    EXPECT_EQ(error.code, "conversation_identity_mismatch");
+    EXPECT_EQ(error.code,
+              Tsugumi::Service::FailureCode::conversation_identity_mismatch);
   }
 }
 TEST_F(ConversationStoreTest,
@@ -640,7 +641,8 @@ TEST_F(ConversationStoreTest,
         list, [&](const auto& request) { return store->List(request, true); });
     FAIL() << "Foreign records were accepted";
   } catch (const host::Failure& error) {
-    EXPECT_EQ(error.code, "conversation_identity_mismatch");
+    EXPECT_EQ(error.code,
+              Tsugumi::Service::FailureCode::conversation_identity_mismatch);
   }
   // The foreign records are left as they were: their turn is not repaired.
   EXPECT_EQ(Read(broken), lines);

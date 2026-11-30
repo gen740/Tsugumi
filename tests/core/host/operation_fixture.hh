@@ -103,7 +103,7 @@ inline auto ExecuteTestOperation(
         const auto envelope = json::Object(inspection.json);
         const auto value = json::Object(envelope.at("value"));
         if (json::Text(envelope, "reply") == "Failure")
-          throw Failure(json::Text(value, "kind"),
+          throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
                         json::Text(value, "diagnostic"));
         return CaptureSaveBase(value);
       });

@@ -1,4 +1,5 @@
 // Reading an interrupted conversation never starts work.
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
 import { L } from '../src/i18n'
 
@@ -54,7 +55,7 @@ console.log('Interrupted chat: opening/refresh/reconnect only read; Resume and n
 const lockMessage = L('{0}（PID {1}）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。', 'Tsugumi Dev', 2345)
 let locked = true
 globalThis.fetch = (async (url: string) => {
-  if (locked) return { ok: false, json: async () => ({ code: 'busy', error: lockMessage }) } as Response
+  if (locked) return { ok: false, json: async () => ({ code: FailureCode.busy, error: lockMessage }) } as Response
   if (url === '/api/chat/sessions')
     return { ok: true, json: async () => [{ id: 's' }] } as Response
   assert.equal(url, '/api/chat/conversation')

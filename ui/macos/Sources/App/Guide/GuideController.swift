@@ -208,12 +208,12 @@ final class GuideController {
   @ObservationIgnored private var observed: String?
   @ObservationIgnored private var highlightTask: Task<Void, Never>?
 
-  @ObservationIgnored private let availability: () async throws -> (usable: Bool, code: String?)
+  @ObservationIgnored private let availability: () async throws -> (usable: Bool, code: FailureCode)
   @ObservationIgnored private var availabilityTask: Task<Bool, Never>?
   @ObservationIgnored private var availabilityRevision = 0
   @ObservationIgnored private var connectionMessage: String?
 
-  init(availability: @escaping () async throws -> (usable: Bool, code: String?) = {
+  init(availability: @escaping () async throws -> (usable: Bool, code: FailureCode) = {
     try await CoreHostClient.shared.availability(await AgentSettings.guide())
   }, observeHost: Bool = true) {
     self.availability = availability
@@ -609,7 +609,7 @@ final class GuideController {
       queued = []
     case .cancelled:
       endWithMessage(String(localized: "回答を止めました。"), failed: false)
-    case .error(let message, let code):
+    case .error(let message, let code, _):
       let text = ChatGPTError.localizedMessage(message, code: code)
       endWithMessage(String(localized: "うまく答えられませんでした: \(text)"), failed: true)
       refreshAvailability(fresh: true)

@@ -15,7 +15,9 @@ inline auto SettingBytes(const std::string& text) -> std::vector<uint8_t> {
 inline auto SettingText(std::span<const uint8_t> bytes) -> std::string {
   const auto value = flat::decode<Tsugumi::Host::StructuredValue>(
       {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
-  if (!value) throw host::Failure("invalid_request", "Invalid setting value");
+  if (!value)
+    throw host::Failure(Tsugumi::Service::FailureCode::invalid_request,
+                        "Invalid setting value");
   return host::StructuredText(*value);
 }
 

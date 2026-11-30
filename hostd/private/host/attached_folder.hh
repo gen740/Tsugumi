@@ -4,15 +4,17 @@
 #include <stdexcept>
 #include <string>
 
+#include "tsugumi/protocol/service_common_generated.h"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::host {
 
 class AgentExclude;
+using FailureCode = Tsugumi::Service::FailureCode;
 struct FolderReadFailure : std::runtime_error {
-  FolderReadFailure(std::string kind, std::string message)
-      : std::runtime_error(std::move(message)), code(std::move(kind)) {}
-  std::string code;
+  FolderReadFailure(FailureCode kind, std::string message)
+      : std::runtime_error(std::move(message)), code(kind) {}
+  FailureCode code;
 };
 
 // The caller must authorize this registered root and recheck the grant before

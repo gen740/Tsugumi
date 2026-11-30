@@ -367,10 +367,11 @@ auto ValidateHooks(const RuntimeHooks& hooks) -> void {
 
 }  // namespace
 
-auto RuntimeErrorCode(const std::exception& error) -> std::string {
-  if (dynamic_cast<const ContextFull*>(&error)) return "context_full";
+auto RuntimeErrorCode(const std::exception& error) -> RuntimeError {
+  if (dynamic_cast<const ContextFull*>(&error))
+    return {Tsugumi::Service::FailureCode::context_full, {}};
   if (const auto* provider = dynamic_cast<const ProviderError*>(&error))
-    return provider->reason_code();
+    return {provider->reason_code(), provider->provider_code()};
   return {};
 }
 

@@ -4,6 +4,7 @@ import * as H from '../../shared/gen/tsugumi/host'
 // The chat of one project: several conversations (sessions), each an Agent
 // run by the host server with its own persisted transcript.
 import { api, onServerEvent } from '../api'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import type { ChatRow } from '../../shared/chatPresentation'
 import { s, uuid } from '../wire/rpc'
 import type { AppModel } from './app'
@@ -728,8 +729,9 @@ export class ChatController extends Observable {
         }
         this.busy = false
         this.failed = e.kind === 'error'
-        this.usageLimited = e.kind === 'error' && e.code === 'subscription_sharing_usage_limit_exceeded'
-        this.contextFull = e.kind === 'error' && e.code === 'context_full'
+        this.usageLimited = e.kind === 'error' && e.code === FailureCode.provider_error &&
+          e.providerCode === 'subscription_sharing_usage_limit_exceeded'
+        this.contextFull = e.kind === 'error' && e.code === FailureCode.context_full
         this.status = e.kind === 'cancelled' ? L('回答を停止しました（Workflow の実行は止めていません）。')
           : this.usageLimited ? L('Usage limit reached: ChatGPT の設定で、プランかこのアプリの利用上限を確かめてください。')
           : this.contextFull ? L('この会話はモデルの文脈に収まらなくなりました。新しい会話を始めてください（この会話は一覧に残ります）。')

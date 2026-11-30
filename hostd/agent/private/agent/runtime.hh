@@ -26,6 +26,13 @@ struct ToolResult {
   std::vector<std::string> resource_ids;
 };
 
+// Why a turn failed: a service failure code, and the model provider's own
+// code when that is provider_error.
+struct RuntimeError {
+  Tsugumi::Service::FailureCode code{};
+  std::string provider_code{};
+};
+
 struct RuntimeEvent {
   // text, toolInput, toolStarted, toolFinished, retrying, discardText,
   // compacting, compacted, error, finished, cancelled.
@@ -36,10 +43,10 @@ struct RuntimeEvent {
   bool ok = true;
   uint32_t index = 0;
   Usage usage;
-  std::string code{};
+  RuntimeError error{};
 };
 
-auto RuntimeErrorCode(const std::exception& error) -> std::string;
+auto RuntimeErrorCode(const std::exception& error) -> RuntimeError;
 
 struct RuntimeHooks {
   // Durable service-owned sequence, including across transcript compaction.

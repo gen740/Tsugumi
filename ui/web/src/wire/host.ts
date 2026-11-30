@@ -18,7 +18,7 @@ export class HostConnection {
     const reply = H.Message.getRootAsMessage(new ByteBuffer(response)).unpack().payload as H.ReplyT
     if (reply.valueType === H.ReplyPayload.Failure) {
       const failure = reply.value as import('../../shared/gen/tsugumi/service/failure').FailureT
-      throw new Error(modelErrorMessage(s(failure.message), s(failure.code)))
+      throw new Error(modelErrorMessage(s(failure.message), failure.code))
     }
     if (reply.valueType !== expected) throw new RPCError('protocol', 'Unexpected Host RPC reply')
     return reply.value as T

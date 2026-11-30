@@ -7,7 +7,89 @@ table HelloResult { server_id:string (required); principal:string (required); }
 // Present when project conversations are locked. Identity is optional when
 // the contender cannot verify the process that holds the lock.
 table ConversationLock { pid:uint; application:string; }
-table Failure { code:string (required); message:string (required); request_id:string; conversation_lock:ConversationLock; }
+/// Why a Host or Agent call failed. Values spelled like a name of
+/// Tsugumi.Data.FailureKind are the core's failure forwarded unchanged (a test
+/// keeps every FailureKind name here); the rest are the services' own. People
+/// and external agents read these names as text (CLI and MCP JSON "code").
+enum FailureCode:ubyte {
+  unspecified = 0,
+  // Tsugumi.Data.FailureKind
+  invalid_request,
+  unauthenticated,
+  permission_denied,
+  not_found,
+  invalid_path,
+  invalid_range,
+  invalid_cursor,
+  revision_conflict,
+  hash_conflict,
+  external_change,
+  operation_conflict,
+  busy,
+  timeout,
+  resource_limit,
+  invalid_document,
+  validation_failed,
+  input_missing,
+  execution_limit,
+  cancelled,
+  interrupted,
+  nix_failed,
+  worker_failed,
+  output_invalid,
+  persistence_failed,
+  integrity_error,
+  recording_disabled,
+  unsupported,
+  internal_error,
+  approval_required,
+  value_conflict,
+  source_changed,
+  input_invalid,
+  // Host and Agent
+  unavailable,
+  conflict,
+  target_missing,
+  outcome_unknown,
+  limit_exceeded,
+  resource_exhausted,
+  not_configured,
+  stale_state,
+  stale_project_state,
+  view_error,
+  helper_failed,
+  template_import_failed,
+  decision_required,
+  approval_unavailable,
+  conversation_identity_mismatch,
+  context_full,
+  // Projects
+  invalid_project,
+  invalid_project_name,
+  invalid_language,
+  demo_not_found,
+  folder_not_empty,
+  project_too_large,
+  project_io_error,
+  // Model providers: provider_error carries the provider's own code in
+  // provider_code.
+  provider_error,
+  chatgpt_sign_in_required,
+  chatgpt_plan_disabled,
+  chatgpt_account_changed,
+  // MCP OAuth endpoint (RFC 6749 / 7591 error names)
+  invalid_client,
+  invalid_client_metadata,
+  invalid_grant,
+  temporarily_unavailable,
+  // Made by a client about its own connection, never sent by a service.
+  disconnected,
+  protocol_error,
+  host_state_locked,
+}
+// provider_code: the model provider's own error code when code is
+// provider_error (open text from the provider).
+table Failure { code:FailureCode; message:string (required); request_id:string; conversation_lock:ConversationLock; provider_code:string; }
 // Empty request inspects schema metadata. Discard requires the human principal
 // and exactly the database and table names reported by the service.
 table SavedStateRequest { database:string; discard:[string]; }

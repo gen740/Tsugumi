@@ -117,9 +117,8 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
     auto old_readme = Readme(before, readme_path);
     auto new_readme = Readme(after, readme_path);
     auto fail = [&](const std::string& why) {
-      throw host::Failure(
-          "validation_failed",
-          comments::card_of(path).value_or(path) + ": " + why);
+      throw host::Failure(FailureCode::validation_failed,
+                          comments::card_of(path).value_or(path) + ": " + why);
     };
     if (!Blank(old_readme.fields["description"]) &&
         old_readme.fields["description"] != new_readme.fields["description"])

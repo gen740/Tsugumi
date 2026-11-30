@@ -9,6 +9,7 @@ public typealias FailureKind = Tsugumi_Data_FailureKind
 // These generated enums contain only raw integer values.
 extension Tsugumi_Data_FailureKind: @unchecked Sendable {}
 extension Tsugumi_Trace_Mode: @unchecked Sendable {}
+extension Tsugumi_Service_FailureCode: @unchecked Sendable {}
 
 /// A structured failure returned by tsugumid (never matched by its text).
 public struct RPCFailure: LocalizedError, CustomStringConvertible, Sendable {

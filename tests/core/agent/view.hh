@@ -85,9 +85,10 @@ inline auto View(const Tsugumi::Service::HelloResult* value) -> std::string {
 }
 inline auto View(const Tsugumi::Service::Failure* value) -> std::string {
   if (!value) return "null";
-  return Object({{"code", View(value->code())},
-                 {"message", View(value->message())},
-                 {"request_id", View(value->request_id())}});
+  return Object(
+      {{"code", Quote(Tsugumi::Service::EnumNameFailureCode(value->code()))},
+       {"message", View(value->message())},
+       {"request_id", View(value->request_id())}});
 }
 inline auto View(const Tsugumi::Service::Acknowledgement* value)
     -> std::string {

@@ -472,7 +472,7 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
     ExecuteTestOperation(request, {"agent", {}, {}, {}}, call);
     FAIL() << "stale second end must refuse the entire plan";
   } catch (const Failure& failure) {
-    EXPECT_EQ(failure.code, "value_conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::value_conflict);
   }
   EXPECT_EQ(saves, 1);
   EXPECT_EQ(base.files.at("tsugumi.json"), before);
@@ -702,7 +702,9 @@ TEST(ProjectEdit, AuthorizesEveryReadBeforeMaterializingIt) {
                      return "secret";
                    },
                    [](const auto&) {
-                     throw Failure("permission_denied", "outside read set");
+                     throw Failure(
+                         Tsugumi::Service::FailureCode::permission_denied,
+                         "outside read set");
                    }),
                Failure);
   EXPECT_FALSE(read);
@@ -800,7 +802,7 @@ TEST(ProjectEdit, LastCommentDeletesMetadataWithAFileGuard) {
     PrepareProjectEdits(edits, base, read);
     FAIL() << "Stale document deletion was accepted";
   } catch (const Failure& failure) {
-    EXPECT_EQ(failure.code, "value_conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::value_conflict);
   }
 }
 

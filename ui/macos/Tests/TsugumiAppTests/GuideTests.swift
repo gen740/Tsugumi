@@ -113,7 +113,7 @@ import TsugumiRPC
       failures -= 1
       throw URLError(.cannotConnectToHost)
     }
-    return (true, nil)
+    return (true, .unspecified)
   }, observeHost: false)
   #expect(await guide.checkAvailability())
   #expect(guide.connected)

@@ -34,7 +34,7 @@ auto Number(const json::Members& args, const char* key, uint64_t fallback)
   const auto result =
       std::from_chars(value.data(), value.data() + value.size(), number);
   if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   std::string(key) + " must be an unsigned integer");
   return number;
 }
@@ -44,32 +44,34 @@ auto ReadAttachedFolder(const std::filesystem::path& root,
                         const json::Members& arguments,
                         const AgentExclude* policy) -> std::string {
   if (!root.is_absolute() || root.string().contains('\0'))
-    throw Failure("invalid_path", "Attached folder must be an absolute path");
+    throw Failure(FailureCode::invalid_path,
+                  "Attached folder must be an absolute path");
   const auto path = json::Text(arguments, "path");
   if (!path.empty() && !fs::valid_relative_path(path))
-    throw Failure("invalid_path", "Invalid attached-folder relative path");
+    throw Failure(FailureCode::invalid_path,
+                  "Invalid attached-folder relative path");
   if (policy) policy->Check(root / path);
   const auto offset = Number(arguments, "offset", 0);
   const auto limit = Number(arguments, "limit_bytes", 262144);
   if (!limit || limit > (1u << 20))
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "limit_bytes must be between 1 and 1048576");
   Descriptor file{
       ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
   if (file.value < 0)
-    throw Failure("not_found", "Attached folder is unavailable");
+    throw Failure(FailureCode::not_found, "Attached folder is unavailable");
   for (const auto& component : std::filesystem::path(path)) {
     const int next = ::openat(file.value, component.c_str(),
                               O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (next < 0)
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "Cannot read attached path without following links");
     ::close(file.value);
     file.value = next;
   }
   struct stat status{};
   if (::fstat(file.value, &status) != 0)
-    throw Failure("not_found", "Cannot inspect attached path");
+    throw Failure(FailureCode::not_found, "Cannot inspect attached path");
   std::string bytes;
   if (S_ISDIR(status.st_mode)) {
     struct CloseDirectory {
@@ -77,11 +79,11 @@ auto ReadAttachedFolder(const std::filesystem::path& root,
     };
     const int dup_fd = ::fcntl(file.value, F_DUPFD_CLOEXEC, 0);
     if (dup_fd < 0)
-      throw Failure("not_found", "Cannot list attached directory");
+      throw Failure(FailureCode::not_found, "Cannot list attached directory");
     std::unique_ptr<DIR, CloseDirectory> directory(::fdopendir(dup_fd));
     if (!directory) {
       ::close(dup_fd);
-      throw Failure("not_found", "Cannot list attached directory");
+      throw Failure(FailureCode::not_found, "Cannot list attached directory");
     }
     std::vector<std::string> names;
     while (const auto* entry = ::readdir(directory.get())) {
@@ -89,7 +91,7 @@ auto ReadAttachedFolder(const std::filesystem::path& root,
       if (name == "." || name == "..") continue;
       if (policy && policy->Contains(root / path / name)) continue;
       if (names.size() == 5000)
-        throw Failure("limit_exceeded",
+        throw Failure(FailureCode::limit_exceeded,
                       "Attached directory exceeds 5000 entries");
       struct stat child{};
       const bool directory_entry = ::fstatat(file.value, name.c_str(), &child,
@@ -101,7 +103,7 @@ auto ReadAttachedFolder(const std::filesystem::path& root,
     for (const auto& name : names) bytes += name + "\n";
   } else if (S_ISREG(status.st_mode)) {
     if (status.st_size < 0)
-      throw Failure("invalid_path", "Invalid attached file size");
+      throw Failure(FailureCode::invalid_path, "Invalid attached file size");
     const auto size = static_cast<uint64_t>(status.st_size);
     const auto begin = std::min(offset, size);
     bytes.resize(std::min(limit, size - begin));
@@ -110,13 +112,15 @@ auto ReadAttachedFolder(const std::filesystem::path& root,
       const auto count = ::pread(file.value, bytes.data() + position,
                                  bytes.size() - position, begin + position);
       if (count < 0 && errno == EINTR) continue;
-      if (count < 0) throw Failure("not_found", "Cannot read attached file");
+      if (count < 0)
+        throw Failure(FailureCode::not_found, "Cannot read attached file");
       if (!count) break;
       position += static_cast<size_t>(count);
     }
     bytes.resize(position);
   } else {
-    throw Failure("invalid_path", "Attached path must be a file or directory");
+    throw Failure(FailureCode::invalid_path,
+                  "Attached path must be a file or directory");
   }
   const auto size = S_ISREG(status.st_mode)
                         ? static_cast<uint64_t>(status.st_size)

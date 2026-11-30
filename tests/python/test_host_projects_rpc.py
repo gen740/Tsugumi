@@ -221,10 +221,10 @@ def host(tmp_path, request):
                     peer.settimeout(10)
                     peer.connect(ready["host_socket"])
                     hello = exchange(peer, 1, "HelloRequest", {"token": ready["external_token" if external else "user_token"]})
-                    if hello.valueType == ReplyPayload.Failure: return {"code": hello.value.code.decode()}
+                    if hello.valueType == ReplyPayload.Failure: return {"code": hello.value.code}
                     assert hello.valueType == ReplyPayload.HelloResult
                     reply = exchange(peer, 2, method, fields or {})
-                    if reply.valueType == ReplyPayload.Failure: return {"code": reply.value.code.decode()}
+                    if reply.valueType == ReplyPayload.Failure: return {"code": reply.value.code}
                     value = view(reply.value)
                     # An empty vector is absent from the unpacked reply.
                     lists = {"HostRecentListRequest": "projects", "HostDemoListRequest": "demos", "ModelsListRequest": "models"}
@@ -257,12 +257,13 @@ def host(tmp_path, request):
     """), "execution.sqlite", ["services"], "project_registry"),
 ], indirect=["host"])
 def test_old_state_requires_confirmation_and_preserves_other_tables(host, database, affected, preserved):
+    from Tsugumi.Service.FailureCode import FailureCode
     call, _, state = host
     status = {"database": database, "tables": affected}
     assert call("SavedStateRequest") == status
-    assert call("SettingsGetRequest", {"profile": "desktop"}) == {"code": "stale_state"}
-    assert call("SavedStateRequest", {"database": database, "discard": [preserved]}) == {"code": "conflict"}
-    assert call("SavedStateRequest", external=True) == {"code": "permission_denied"}
+    assert call("SettingsGetRequest", {"profile": "desktop"}) == {"code": FailureCode.stale_state}
+    assert call("SavedStateRequest", {"database": database, "discard": [preserved]}) == {"code": FailureCode.conflict}
+    assert call("SavedStateRequest", external=True) == {"code": FailureCode.permission_denied}
     if CLI.exists():
         env = dict(os.environ, TSUGUMI_HOST_STATE=str(state))
         args = [str(CLI), "call", "SavedStateRequest"]
@@ -285,7 +286,7 @@ def test_old_state_requires_confirmation_and_preserves_other_tables(host, databa
     else:
         assert call("SavedStateRequest", confirmation) == {}
     assert call("SavedStateRequest") == {}
-    assert call("SavedStateRequest", confirmation) == {"code": "conflict"}
+    assert call("SavedStateRequest", confirmation) == {"code": FailureCode.conflict}
     assert "revision" in call("SettingsGetRequest", {"profile": "desktop"})
     with sqlite3.connect(state / database) as db:
         assert db.execute(f"SELECT * FROM {preserved}").fetchall() == [("kept", "unchanged")]
@@ -300,15 +301,17 @@ def test_host_can_quit_while_awaiting_a_reset(host):
 
 
 def test_failure_while_redacting_a_handler_error_still_replies(host):
+    from Tsugumi.Service.FailureCode import FailureCode
     call, _, state = host
     # Simulate a second exception after dispatch, during exception translation.
     with sqlite3.connect(state / "host.sqlite") as db:
         db.execute("ALTER TABLE credentials RENAME COLUMN record TO json")
-    assert call("HostProjectInfoRequest", {"path": "relative"}) == {"code": "internal_error"}
+    assert call("HostProjectInfoRequest", {"path": "relative"}) == {"code": FailureCode.internal_error}
     assert "code" not in call("HostActivityRequest")
 
 
 def test_only_the_person_can_move_old_project_state(host, tmp_path):
+    from Tsugumi.Service.FailureCode import FailureCode
     from Tsugumi.Host.EnvironmentAction import EnvironmentAction
     from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
 
@@ -318,7 +321,7 @@ def test_only_the_person_can_move_old_project_state(host, tmp_path):
         db.execute("CREATE TABLE runs(old TEXT)")
     old = database.read_bytes()
     request = {"project": str(project), "action": EnvironmentAction.MoveAsideAndOpen}
-    assert call("EnvironmentRequest", request, external=True) == {"code": "permission_denied"}
+    assert call("EnvironmentRequest", request, external=True) == {"code": FailureCode.permission_denied}
     env = dict(os.environ, TSUGUMI_HOST_STATE=str(state))
     def cli(*args):
         return subprocess.run([str(CLI), *args], env=env, capture_output=True, text=True, timeout=30)
@@ -351,6 +354,7 @@ def test_creation_writes_all_project_values(host, tmp_path):
 
 
 def test_demo_and_duplicate_are_writable_and_drop_run_state(host, tmp_path):
+    from Tsugumi.Service.FailureCode import FailureCode
     call, source, _ = host
     for p in source.rglob("*"):
         p.chmod(0o555 if p.is_dir() else 0o444)
@@ -359,8 +363,8 @@ def test_demo_and_duplicate_are_writable_and_drop_run_state(host, tmp_path):
     demo = call("HostDemoListRequest", {"type": "code", "language": Language.Ja})[0]
     assert demo["id"] == "sample" and demo["description"] == "" and demo.get("tags", []) == []
     assert "field" not in demo
-    assert call("HostDemoListRequest", {"type": "code", "language": 7})["code"] == "invalid_language"
-    assert call("HostDemoCopyRequest", {"parent": str(tmp_path), "id": "missing"})["code"] == "demo_not_found"
+    assert call("HostDemoListRequest", {"type": "code", "language": 7})["code"] == FailureCode.invalid_language
+    assert call("HostDemoCopyRequest", {"parent": str(tmp_path), "id": "missing"})["code"] == FailureCode.demo_not_found
     for method, fields in (
         ("HostDemoCopyRequest", {"id": "sample"}),
         ("HostProjectDuplicateRequest", {"path": str(source), "name": "duplicate"}),

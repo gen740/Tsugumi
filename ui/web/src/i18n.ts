@@ -5,6 +5,7 @@
 // reloads the page.
 import { translate } from '../shared/i18n'
 import { Language as HostLanguage } from '../shared/gen/tsugumi/host/language'
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 
 export type Language = 'ja' | 'en'
 
@@ -42,12 +43,12 @@ export function adoptLanguage(l: unknown) {
 }
 
 /** Known host authentication states use the same wording in chat and the guide. */
-export function modelErrorMessage(message: string, code?: string): string {
-  if (code === 'stale_state') return L('ホストの保存データが古い形式です。設定を開いて対象を確認してください。')
-  if (code === 'internal_error' && message === 'The service could not complete the request')
+export function modelErrorMessage(message: string, code?: FailureCode): string {
+  if (code === FailureCode.stale_state) return L('ホストの保存データが古い形式です。設定を開いて対象を確認してください。')
+  if (code === FailureCode.internal_error && message === 'The service could not complete the request')
     return L('サービスが要求を処理できませんでした。')
-  if (code === 'chatgpt_sign_in_required') return L('ChatGPT にもう一度サインインしてください。')
-  if (code === 'chatgpt_plan_disabled')
+  if (code === FailureCode.chatgpt_sign_in_required) return L('ChatGPT にもう一度サインインしてください。')
+  if (code === FailureCode.chatgpt_plan_disabled)
     return L('このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。')
   return message
 }

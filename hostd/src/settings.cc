@@ -616,10 +616,10 @@ struct Settings::State {
         const auto v = flat::decode<HS::Account>(q.blob(0)).value();
         if (v.active) {
           if (!v.signed_in) {
-            out.code = "chatgpt_sign_in_required";
+            out.code = S::FailureCode::chatgpt_sign_in_required;
             out.message = "Sign in to ChatGPT again";
           } else if (!v.plan_enabled) {
-            out.code = "chatgpt_plan_disabled";
+            out.code = S::FailureCode::chatgpt_plan_disabled;
             out.message =
                 "The ChatGPT plan is not enabled for this registration";
           }
@@ -630,7 +630,7 @@ struct Settings::State {
       }
       if (out.configured) {
         out.source = "oauth";
-        out.code.clear();
+        out.code = S::FailureCode::unspecified;
         out.message.clear();
       } else if (out.message.empty()) {
         out.message = "Sign in to ChatGPT first";
@@ -1037,7 +1037,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         if (surface.empty()) throw std::runtime_error("Missing settings surface");
         if (s.Revision() != p.revision()->string_view()) {
           S::FailureT f;
-          f.code = "conflict";
+          f.code = S::FailureCode::conflict;
           f.message = "Settings changed; read the latest revision";
           return agent::wire::HostReply(id, std::move(f));
         }
@@ -1048,7 +1048,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
               !account.signed_in ||
               !account.plan_enabled) {
             S::FailureT f;
-            f.code = "chatgpt_account_changed";
+            f.code = S::FailureCode::chatgpt_account_changed;
             f.message =
                 "The ChatGPT account has changed. Sign in again to finish "
                 "setup.";
@@ -1353,7 +1353,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
     }
   } catch (...) {
     S::FailureT f;
-    f.code = "invalid_request";
+    f.code = S::FailureCode::invalid_request;
     f.message = "Host settings operation failed";
     return agent::wire::HostReply(id, std::move(f));
   }
@@ -1671,7 +1671,10 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
       if (a->active && a->signed_in && a->plan_enabled) client = a->client_id;
     if (client.empty()) {
       const auto status = s.ProviderStatus(account_profile, "chatgpt");
-      throw agent::ProviderError(status.message, false, 0, {}, status.code);
+      agent::ProviderError failure(status.message);
+      if (status.code != S::FailureCode::unspecified)
+        failure.code = S::EnumNameFailureCode(status.code);
+      throw failure;
     }
     c.base_url = s.Account(account_profile, client).resource;
     if (c.base_url.empty()) c.base_url = "https://api.openai.com/v1";

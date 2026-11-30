@@ -36,7 +36,7 @@ auto Request(T value, uint64_t id = 7) -> std::string {
 auto FailureReply() -> std::string {
   flatbuffers::FlatBufferBuilder builder;
   S::FailureT error;
-  error.code = "invalid_request";
+  error.code = S::FailureCode::invalid_request;
   error.message = "No such request";
   H::ReplyT reply;
   reply.value.Set(std::move(error));

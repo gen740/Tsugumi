@@ -257,7 +257,7 @@ template <class Shape>
 auto Decode(const Dom& value, std::string_view field) {
   Shape shape;
   if (const auto error = schema::decode(value, shape))
-    throw host::Failure("invalid_request",
+    throw host::Failure(FailureCode::invalid_request,
                         std::string(field) + ": " + error->message);
   return std::move(shape.value());
 }
@@ -309,15 +309,15 @@ auto Number(const Dom& value, reflection::BaseType type, int enum_index,
       if (!choices.empty()) choices += ", ";
       choices += entry->name()->str();
     }
-    throw host::Failure("invalid_request", field.name()->str() +
-                                               " must be one of " + choices +
-                                               " (got \"" + text + "\")");
+    throw host::Failure(FailureCode::invalid_request,
+                        field.name()->str() + " must be one of " + choices +
+                            " (got \"" + text + "\")");
   }
   if (type == reflection::Bool && (text == "true" || text == "false"))
     return static_cast<T>(text == "true");
   T number{};
   if (text.contains('\0') || !F::StringToNumber(text.c_str(), &number))
-    throw host::Failure("invalid_request",
+    throw host::Failure(FailureCode::invalid_request,
                         "Invalid scalar for " + field.name()->str());
   return number;
 }
@@ -340,7 +340,7 @@ auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
       schema::v::String encoded;
       if (input["/base64"].decode_into(encoded) ||
           !crypto::base64_decode(encoded.value(), bytes))
-        throw host::Failure("invalid_request",
+        throw host::Failure(FailureCode::invalid_request,
                             field.name()->str() + ": invalid base64");
     }
     return builder
@@ -393,7 +393,7 @@ auto WriteEditorDocument(F::FlatBufferBuilder& builder,
                       *F::GetRoot<F::Table>(buffer.data()))
       .Union();
 } catch (const DocumentError& error) {
-  throw host::Failure(error.code, error.what());
+  throw host::Failure(host::FailureCodeNamed(error.code), error.what());
 }
 
 auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
@@ -411,7 +411,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
     if (field) {
       const auto editor = EditorField(owner, key);
       if (!editor.empty())
-        throw host::Failure("invalid_request",
+        throw host::Failure(FailureCode::invalid_request,
                             "Expected " + std::string(editor));
     } else {
       const auto found =
@@ -420,7 +420,8 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
                    EditorField(owner, candidate->name()->string_view()) == key;
           });
       if (found == object.fields()->end())
-        throw host::Failure("invalid_request", "Unknown field: " + key);
+        throw host::Failure(FailureCode::invalid_request,
+                            "Unknown field: " + key);
       field = *found;
     }
     if (value[""].source() != "null")
@@ -434,7 +435,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
     const auto it = members.find(name);
     if (it == members.end()) {
       if (field->required())
-        throw host::Failure("invalid_request",
+        throw host::Failure(FailureCode::invalid_request,
                             "Missing required field: " +
                                 (editor.empty() ? name : std::string(editor)));
       continue;
@@ -473,14 +474,14 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
         const auto key = name + "_type";
         const auto tag = members.find(key);
         if (tag == members.end())
-          throw host::Failure("invalid_request", "Missing " + key);
+          throw host::Failure(FailureCode::invalid_request, "Missing " + key);
         const auto n =
             Number<uint8_t>(*tag->second, reflection::UType, type.index(),
                             *object.fields()->LookupByKey(key.c_str()));
         const auto* member =
             Schema().enums()->Get(type.index())->values()->LookupByKey(n);
         if (!member || !n)
-          throw host::Failure("invalid_request", "Invalid " + key);
+          throw host::Failure(FailureCode::invalid_request, "Invalid " + key);
         offset = WriteTable(
             builder, *Schema().objects()->Get(member->union_type()->index()),
             value, name);
@@ -504,7 +505,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
         if (type.base_type() == reflection::UType && number != 0 &&
             !members.contains(
                 name.substr(0, name.size() - std::string_view("_type").size())))
-          throw host::Failure("invalid_request",
+          throw host::Failure(FailureCode::invalid_request,
                               "Missing union value for " + name);
         if (field.optional())
           builder.AddElement(field.offset(), number);
@@ -860,7 +861,7 @@ auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
   const auto families = Families();
   const auto found = families.find(std::string(family));
   if (found == families.end())
-    throw host::Failure("invalid_request", "Unknown tool family");
+    throw host::Failure(FailureCode::invalid_request, "Unknown tool family");
   const auto all = AllSpecs();
   std::vector<ToolSpec> result;
   for (const auto& [action, name] : found->second) {
@@ -885,7 +886,7 @@ auto Catalog::FamilyTool(std::string_view family, std::string_view action,
         tool != actions->second.end())
       name = tool->second;
   if (name.empty() || !Allows(name, role))
-    throw host::Failure("permission_denied",
+    throw host::Failure(FailureCode::permission_denied,
                         "Tool action unavailable for this role");
   return name;
 }
@@ -996,8 +997,9 @@ auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
   F::FlatBufferBuilder builder;
   Dom input;
   if (const auto error = input.assign(arguments))
-    throw host::Failure("invalid_request", std::string(name) + ": " +
-                                               schema::detail::describe(error));
+    throw host::Failure(
+        FailureCode::invalid_request,
+        std::string(name) + ": " + schema::detail::describe(error));
   const auto value = WriteTable(builder, object, input, name);
   namespace H = Tsugumi::Host;
   namespace R = Tsugumi::RPC;

@@ -76,12 +76,10 @@ import TsugumiRPC
 }
 
 @Test func conversationIdentityFailureExplainsHowToPreserveHistory() {
-  #expect(!HostProjectError(code: "folder_not_empty").description.isEmpty)
-  let failure = CoreHostFailure(code: "conversation_identity_mismatch", message: "internal diagnostic")
+  #expect(!HostProjectError(code: .folderNotEmpty).description.isEmpty)
+  let failure = CoreHostFailure(code: .conversationIdentityMismatch, message: "internal diagnostic")
   #expect(failure.description.contains(".tsugumi"))
   #expect(failure.description.contains("sessions"))
   #expect(failure.errorDescription == failure.description)
   #expect(!failure.description.contains("internal diagnostic"))
-  let stale = CoreHostFailure(code: "stale_project", message: "internal diagnostic")
-  #expect(!stale.description.contains("internal diagnostic"))
 }

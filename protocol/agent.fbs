@@ -128,7 +128,8 @@ table ConversationList { conversations:[ConversationEntry]; }
 table Event {
   kind:string (required); text:string; message:string; input_json:string;
   id:string; name:string; ok:bool = true; index:uint;
-  asked:[string]; event:Event; code:string; call_id:string;
+  asked:[string]; event:Event; code:Tsugumi.Service.FailureCode; call_id:string;
+  provider_code:string;
 }
 table SequencedEvent { seq:ulong; event:Event (required); }
 // Apply indexed replacements, then use row_count as the resulting length.

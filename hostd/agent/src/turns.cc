@@ -31,6 +31,7 @@ namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 namespace S = Tsugumi::Service;
 using host::Failure;
+using host::FailureCode;
 namespace {
 using host::Human;
 using host::Text;
@@ -204,7 +205,8 @@ auto Turns::SkillContent(const std::string& id,
         dependencies.exclusions) {
       if (!exclusions) exclusions = dependencies.exclusions(c.project, stop);
       if (exclusions->Contains(skill->path)) {
-        if (!automatic) throw Failure("not_found", "Skill not found");
+        if (!automatic)
+          throw Failure(FailureCode::not_found, "Skill not found");
         continue;
       }
     }
@@ -214,10 +216,11 @@ auto Turns::SkillContent(const std::string& id,
             (std::filesystem::path(path) / "skills").string())
       *trusted_project = path;
     if (skill->status != "ready")
-      throw Failure("unavailable", "The selected Skill is " + skill->status +
-                                       (skill->status == "invalid_scope"
-                                            ? ": " + skill->description
-                                            : ""));
+      throw Failure(
+          FailureCode::unavailable,
+          "The selected Skill is " + skill->status +
+              (skill->status == "invalid_scope" ? ": " + skill->description
+                                                : ""));
     std::string bytes;
     if (skill->path.starts_with("builtin:")) {
       bytes = host::BundledSkill(skill->path);
@@ -232,7 +235,7 @@ auto Turns::SkillContent(const std::string& id,
         resource = preparation.with([&](auto& state) {
           auto folder = state.host.folder_id(c.project, skill->source_folder);
           if (!folder)
-            throw Failure("permission_denied",
+            throw Failure(FailureCode::permission_denied,
                           "The user has not attached this Skill folder");
           return *folder;
         });
@@ -243,7 +246,7 @@ auto Turns::SkillContent(const std::string& id,
     result.text += "\n[Skill " + skill->name + "]\n" + bytes;
   }
   if (!automatic && !names.empty())
-    throw Failure("invalid_request", "Unknown selected Skill");
+    throw Failure(FailureCode::invalid_request, "Unknown selected Skill");
   return result;
 }
 
@@ -255,7 +258,7 @@ auto Turns::AutomaticSkills(const std::string& id, std::stop_token stop,
     hooks.check_project_trust = [this, project = std::move(trusted_project)] {
       std::lock_guard lock(mutex);
       if (!host_access.project_trusted(project))
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "Project Skill trust was revoked; start a new turn");
     };
   }
@@ -315,14 +318,14 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
       const auto path = preparation.with([&](auto& state) {
         auto folder = state.host.folder_path(c.project, resource->str());
         if (!folder)
-          throw Failure("permission_denied",
+          throw Failure(FailureCode::permission_denied,
                         "Attached resource is not registered for this project");
         return *folder;
       });
       if (!exclusions && !c.project.empty() && dependencies.exclusions)
         exclusions = dependencies.exclusions(c.project, stop);
       if (exclusions && exclusions->Contains(path))
-        throw Failure("not_found", "Folder not found");
+        throw Failure(FailureCode::not_found, "Folder not found");
       resources.push_back(resource->str());
       text += "\n[User-authorized attached folder] " + path;
     }
@@ -346,12 +349,13 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
   if (!turn.empty()) {
     if (const auto* old = conversations->State(id).Turn(turn)) {
       if (old->digest != digest)
-        throw Failure("conflict", "The turn ID was reused for another message");
+        throw Failure(FailureCode::conflict,
+                      "The turn ID was reused for another message");
       return;
     }
   }
   if (running.contains(id))
-    throw Failure("busy", "The conversation is already running");
+    throw Failure(FailureCode::busy, "The conversation is already running");
   const auto config = providers->ForConversation(id);
   auto messages = ParseMessages(c.messages);
   if (!text.empty() || !pending_frame.empty()) {
@@ -365,7 +369,8 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
     messages.push_back(std::move(message));
   }
   if (messages.empty())
-    throw Failure("invalid_request", "The conversation has no messages");
+    throw Failure(FailureCode::invalid_request,
+                  "The conversation has no messages");
   size_t pending_index = messages.size() - 1;
   auto active_turn = turn;
   std::optional<std::string> approval_digest;
@@ -378,9 +383,10 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
       const bool scoped = previous.approval_digest.has_value();
       const bool resume = turn.empty() && action == A::Action::Resume;
       if (state == "interrupted" && has_frame && !resume)
-        throw Failure("busy", "Resume or cancel the pending message first");
+        throw Failure(FailureCode::busy,
+                      "Resume or cancel the pending message first");
       if (resume && scoped && state != "interrupted")
-        throw Failure("conflict",
+        throw Failure(FailureCode::conflict,
                       "Resend the message to start a new Skill turn");
       if (resume &&
           (state == "interrupted" || (state == "failed" && has_frame))) {
@@ -401,18 +407,19 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
         reinterpret_cast<const uint8_t*>(pending_frame.data()),
         pending_frame.size());
     if (!A::VerifyMessageBuffer(verifier) || pending_index >= messages.size())
-      throw Failure("invalid_request", "The pending message is damaged");
+      throw Failure(FailureCode::invalid_request,
+                    "The pending message is damaged");
     const auto* request =
         A::GetMessage(pending_frame.data())->payload_as_Request();
     if (!request || !request->value_as_ConversationSendRequest())
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "The pending message has an invalid operation");
     try {
       task = ScopedSkillTask(request->value_as_ConversationSendRequest(), c);
     } catch (const std::exception& error) {
       if (!approval_digest) throw;
       throw Failure(
-          "conflict",
+          FailureCode::conflict,
           "The pending Skill is unavailable. Cancel and resend the message: " +
               std::string(error.what()));
     }
@@ -420,7 +427,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                                     flat::encode<A::HelperTask>(*task))}
                               : std::nullopt;
     if (turn.empty() && approval_digest != current)
-      throw Failure("conflict",
+      throw Failure(FailureCode::conflict,
                     "The pending Skill changed. Cancel and resend the message");
     approval_digest = current;
   }
@@ -486,7 +493,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                   if (stop.stop_requested()) throw Cancelled();
                   if (const auto error = json::Text(result, "error");
                       !error.empty())
-                    throw Failure("helper_failed", error);
+                    throw Failure(FailureCode::helper_failed, error);
                   auto answer = Helpers::LastAnswer(
                       ParseMessages(json::Get(result, "messages", "[]")));
                   if (!answer.content.empty()) {
@@ -540,7 +547,9 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                 final_state = "failed";
                 try {
                   auto event = wire::Event("error");
-                  event.code = RuntimeErrorCode(error);
+                  auto failure = RuntimeErrorCode(error);
+                  event.code = failure.code;
+                  event.provider_code = std::move(failure.provider_code);
                   event.message = error.what();
                   dependencies.event(id, std::move(event));
                 } catch (...) {
@@ -623,7 +632,7 @@ auto Turns::Handle(const RequestIn& request, bool human,
     case A::RequestPayload::ConversationSendRequest: {
       auto p = r->value_as_ConversationSendRequest();
       if (p->turn_id()->size() == 0 || p->turn_id()->size() > 256)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "A turn needs a nonempty ID of at most 256 bytes");
       conversations->OwnConversation(p->conversation_id()->str(), human);
       if (p->scoped_skill()) Human(human);
@@ -637,13 +646,15 @@ auto Turns::Handle(const RequestIn& request, bool human,
     case A::RequestPayload::ConversationActionRequest: {
       auto p = r->value_as_ConversationActionRequest();
       if (p->action() > A::Action::MAX)
-        throw Failure("invalid_request", "Unknown conversation action");
+        throw Failure(FailureCode::invalid_request,
+                      "Unknown conversation action");
       const auto id = p->conversation_id()->str();
       conversations->OwnConversation(id, human);
       if (p->action() == A::Action::Reset) {
         Human(human);
         if (running.contains(id))
-          throw Failure("busy", "Cancel before clearing the conversation");
+          throw Failure(FailureCode::busy,
+                        "Cancel before clearing the conversation");
         ConversationStore::Batch tx(*conversations, id);
         conversations->SaveMessages(id, {});
         for (auto cleared : conversations->State(id).turns) {
@@ -723,7 +734,7 @@ auto Turns::Handle(const RequestIn& request, bool human,
       }
     }
     default:
-      throw Failure("invalid_request", "Unsupported turn request");
+      throw Failure(FailureCode::invalid_request, "Unsupported turn request");
   }
 }
 }  // namespace tsugumi::agent

@@ -7,8 +7,9 @@
 // decision a failure names (request).
 // Cancel stops the call with the same id. The link has no versions: both
 // ends are built together.
+include "service_common.fbs";
 namespace Tsugumi.AgentLink;
 enum Kind:ubyte { Call, Reply, Failure, Cancel }
-table Frame { id:ulong; kind:Kind; method:string; body:[ubyte]; code:string; message:string; request:string; }
+table Frame { id:ulong; kind:Kind; method:string; body:[ubyte]; code:Tsugumi.Service.FailureCode; message:string; request:string; }
 root_type Frame;
 file_identifier "TALK";

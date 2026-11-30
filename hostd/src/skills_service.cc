@@ -23,9 +23,10 @@ auto SkillsService::Handle(const RequestIn& request, bool human,
     const auto path = std::filesystem::canonical(trust->path()->str()).string();
     if (!std::filesystem::is_regular_file(std::filesystem::path(path) /
                                           "tsugumi.json"))
-      throw Failure("invalid_request", "Choose a project folder");
+      throw Failure(FailureCode::invalid_request, "Choose a project folder");
     if (trust->decision() > H::ProjectTrustDecision::MAX)
-      throw Failure("invalid_request", "Unknown project trust decision");
+      throw Failure(FailureCode::invalid_request,
+                    "Unknown project trust decision");
     if (trust->decision() != H::ProjectTrustDecision::Unknown) {
       SetProjectTrust(db, path, trust->decision());
     }

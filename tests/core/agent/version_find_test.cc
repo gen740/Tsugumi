@@ -58,7 +58,8 @@ struct Fake {
       if (name == "version_note") {
         const auto found = notes.find(json::Text(args, "commit"));
         if (found == notes.end())
-          throw host::Failure("not_found", "no run definition changes");
+          throw host::Failure(Tsugumi::Service::FailureCode::not_found,
+                              "no run definition changes");
         return json::Object(found->second);
       }
       if (name == "artifact_list") {
@@ -72,7 +73,8 @@ struct Fake {
       EXPECT_EQ(json::Get(args, "card"), R"({"segments":["peaks"]})");
       const auto found = records.find(json::Text(args, "run_id"));
       if (found == records.end())
-        throw host::Failure("not_found", "Run not found");
+        throw host::Failure(Tsugumi::Service::FailureCode::not_found,
+                            "Run not found");
       return json::Object(found->second);
     };
   }

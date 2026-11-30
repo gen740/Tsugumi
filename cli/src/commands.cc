@@ -275,9 +275,10 @@ auto RunCall(const f::path& executable, const std::vector<std::string>& args) ->
     std::cout << tools.Request(args[0], args.size() == 2 ? args[1] : "{}") << '\n';
     return 0;
   } catch (const RpcFailure& e) {
-    std::cout << json::Encode(json::Members{{"code", json::Quote(e.code)},
-                                            {"message", json::Quote(e.what())},
-                                            {"request_id", json::Quote(e.request_id)}})
+    std::cout << json::Encode(
+                     json::Members{{"code", json::Quote(FailureName(e.code))},
+                                   {"message", json::Quote(e.what())},
+                                   {"request_id", json::Quote(e.request_id)}})
               << '\n';
     return 1;
   }

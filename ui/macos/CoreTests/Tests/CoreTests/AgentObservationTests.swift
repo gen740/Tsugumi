@@ -57,7 +57,7 @@ struct AgentObservationTests {
     var interrupted = false
     for await event in events.stream {
       if case .interrupted = event { interrupted = true; break }
-      if case .error(let message, _) = event { Issue.record("Observation failed: \(message)"); break }
+      if case .error(let message, _, _) = event { Issue.record("Observation failed: \(message)"); break }
     }
     await agent.detach()
     #expect(interrupted)

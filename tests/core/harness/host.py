@@ -25,7 +25,7 @@ from Tsugumi.Trace.Client import Client
 
 class HostFailure(RuntimeError):
     def __init__(self, failure):
-        self.code = string(failure.code)
+        self.code = failure.code  # Tsugumi.Service.FailureCode
         self.request_id = failure.requestId
         super().__init__(string(failure.message))
 

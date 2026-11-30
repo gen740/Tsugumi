@@ -16,7 +16,7 @@ auto Credentials::Get(const std::string& id) -> HS::CredentialT {
   auto q = db.prepare("SELECT record FROM credentials WHERE id=?");
   q.bind(1, id);
   if (!q.step())
-    throw Failure("not_configured",
+    throw Failure(FailureCode::not_configured,
                   "Sign in to the selected model account first");
   return flat::decode<HS::Credential>(q.blob(0)).value();
 }

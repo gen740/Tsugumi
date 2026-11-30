@@ -1,5 +1,6 @@
 // Stopping an answer and sending at once: the stopped answer's end comes after
 // the next one began, and that one is not shown as stopped.
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
 
 // The session's module reads the page when it loads, and listens to the server.
@@ -28,7 +29,7 @@ const chat = () => {
   c.reloadCurrent = () => {}
   c.handle({ kind: 'compacted' })
   assert.equal(c.status, undefined)
-  c.handle({ kind: 'error', code: 'context_full', message: 'Context is full' })
+  c.handle({ kind: 'error', code: FailureCode.context_full, message: 'Context is full' })
   assert.equal(c.busy, false)
   assert.equal(c.contextFull, true)
   assert.ok(c.status)

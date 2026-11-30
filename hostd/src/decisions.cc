@@ -42,7 +42,8 @@ auto Decisions::ReadApproval(std::string_view bytes)
     -> Tsugumi::HostState::OperationApprovalT {
   auto approval = flat::decode<Tsugumi::HostState::OperationApproval>(bytes);
   if (!approval)
-    throw Failure("internal_error", "Invalid stored operation approval");
+    throw Failure(FailureCode::internal_error,
+                  "Invalid stored operation approval");
   return std::move(*approval);
 }
 
@@ -72,7 +73,7 @@ auto Decisions::Find(const std::string& conversation, const std::string& call,
   q.bind(1, conversation).bind(2, call);
   if (!q.step()) return std::nullopt;
   if (q.text(1) != digest)
-    throw Failure("conflict",
+    throw Failure(FailureCode::conflict,
                   "A decision cannot be used with different arguments");
   return Decision{q.text(0)};
 }
@@ -110,18 +111,20 @@ auto Decisions::Wait(std::unique_lock<std::recursive_mutex>& lock,
     if (stop.stop_requested() || stopping) throw Cancelled();
     auto query = db.prepare("SELECT state,approval FROM decisions WHERE id=?");
     query.bind(1, id);
-    if (!query.step()) throw Failure("not_found", "Decision not found");
+    if (!query.step())
+      throw Failure(FailureCode::not_found, "Decision not found");
     const auto state = query.text(0);
     if (state == "denied")
-      throw Failure("permission_denied", "The person declined this request");
+      throw Failure(FailureCode::permission_denied,
+                    "The person declined this request");
     if (state == "allowed") return true;
     if (state != "pending")
       throw Failure(
-          "outcome_unknown",
+          FailureCode::outcome_unknown,
           "This decision was already used; consult the recorded outcome");
     if (!wait)
       throw Failure(
-          "decision_required",
+          FailureCode::decision_required,
           "Waiting for the person's approval in Tsugumi: " +
               Summary(ReadApproval(query.blob(1))) +
               ". Nothing was changed. Only the person can answer, in the "
@@ -144,9 +147,11 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       auto q =
           db.prepare("SELECT conversation,state FROM decisions WHERE id=?");
       q.bind(1, id);
-      if (!q.step()) throw Failure("not_found", "Decision not found");
+      if (!q.step())
+        throw Failure(FailureCode::not_found, "Decision not found");
       if (q.text(1) != "pending")
-        throw Failure("conflict", "This decision was already answered");
+        throw Failure(FailureCode::conflict,
+                      "This decision was already answered");
       const auto conversation = q.text(0);
       const bool allow = p->allow();
       auto update = db.prepare("UPDATE decisions SET state=? WHERE id=?");
@@ -166,7 +171,7 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       const auto id = Text(filter->conversation_id());
       const auto request_id = Text(filter->request_id());
       if (!human && id.empty())
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "External clients must name their conversation");
       A::DecisionListT result;
       size_t remaining = kPageBytes;
@@ -201,7 +206,7 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
           entry->asked.clear();
           bytes = EntryBytes(measure, *entry);
           if (bytes > kPageBytes)
-            throw Failure("resource_exhausted",
+            throw Failure(FailureCode::resource_exhausted,
                           "Decision metadata exceeds the RPC frame size");
         }
         if (bytes > remaining) {
@@ -214,7 +219,8 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       return wire::AgentReply(request.request_id, std::move(result));
     }
     default:
-      throw Failure("invalid_request", "Unsupported decision request");
+      throw Failure(FailureCode::invalid_request,
+                    "Unsupported decision request");
   }
 }
 }  // namespace tsugumi::host

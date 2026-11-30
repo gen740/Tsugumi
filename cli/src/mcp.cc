@@ -173,7 +173,7 @@ class Server final : public McpSession {
           const auto p = json::Object(params);
           result = Call(stop.get_token(), json::Text(p, "name"), json::Get(p, "arguments", "{}"));
         } catch (const RpcFailure& e) {
-          result = FailureContent(e.code, e.what());
+          result = FailureContent(FailureName(e.code), e.what());
         } catch (const std::exception& e) {
           // The host connection broke or the host restarted: the next call
           // connects again.
@@ -220,9 +220,11 @@ class Server final : public McpSession {
     try {
       o = tools_.Show(dir.string(), create, browser);
     } catch (const RpcFailure& e) {
-      if (e.code == "invalid_project" && !create)
-        return FailureContent(e.code, std::string(e.what()) +
-            ". To create a project, choose a new or empty folder and pass create: true.");
+      if (e.code == FailureCode::invalid_project && !create)
+        return FailureContent(FailureName(e.code),
+                              std::string(e.what()) +
+                                  ". To create a project, choose a new or "
+                                  "empty folder and pass create: true.");
       throw;
     }
     // No page URL: it opens only with the key the host gives the page it opens itself.

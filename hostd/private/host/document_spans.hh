@@ -79,6 +79,6 @@ class Spans {
 inline auto ValidJson(const std::string& value) -> void {
   schema::Json parsed;
   if (auto error = schema::decode(value, parsed))
-    throw Failure("validation_failed", error->message);
+    throw Failure(FailureCode::validation_failed, error->message);
 }
 }  // namespace tsugumi::host

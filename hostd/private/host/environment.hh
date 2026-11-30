@@ -13,17 +13,19 @@
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/protocol/tsugumi_generated.h"
+#include "tsugumi/protocol/vm_host_generated.h"
 
 namespace tsugumi::host {
 
 struct EnvironmentFailure : std::runtime_error {
   std::string log;
-  std::string code;  // no_project_slot: every VM project slot is taken
-  EnvironmentFailure(std::string message, std::string log,
-                     std::string code = {})
+  Tsugumi::VMHost::FailureCode code;
+  EnvironmentFailure(
+      std::string message, std::string log,
+      Tsugumi::VMHost::FailureCode code = Tsugumi::VMHost::FailureCode::none)
       : std::runtime_error(std::move(message)),
         log(std::move(log)),
-        code(std::move(code)) {}
+        code(code) {}
 };
 
 struct EnvironmentAuthorization {

@@ -4,6 +4,7 @@
 import { modelChoices } from '../../shared/agentShared'
 import type { ProviderConfig } from './types'
 import { CoreHost } from './coreHost'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { Environments, projectKey } from './environment'
 import { L, type Language } from '../i18n'
 
@@ -168,10 +169,10 @@ async function providerInfo() {
            modelNames: p.auth === 'chatgpt' ? (await modelCatalogs()).modelNames : {} }
 }
 
-function providerConnectionMessage(code?: string): string | undefined {
+function providerConnectionMessage(code?: FailureCode): string | undefined {
   switch (code) {
-    case 'chatgpt_sign_in_required': return L('ChatGPT にもう一度サインインしてください。')
-    case 'chatgpt_plan_disabled': return L('このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。')
+    case FailureCode.chatgpt_sign_in_required: return L('ChatGPT にもう一度サインインしてください。')
+    case FailureCode.chatgpt_plan_disabled: return L('このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。')
   }
 }
 
@@ -210,8 +211,8 @@ function chatGPTState(status: SignInStatus) {
   const active = status.accounts.find(a => a.active)
   return { accounts: status.accounts, signingIn: ['pending', 'committing'].includes(status.state),
     attemptId: status.attempt_id, outcome, usageURL: 'https://chatgpt.com/settings/usage',
-    connectionMessage: active && providerConnectionMessage(!active.signedIn ? 'chatgpt_sign_in_required'
-      : !active.planEnabled ? 'chatgpt_plan_disabled' : undefined) }
+    connectionMessage: active && providerConnectionMessage(!active.signedIn ? FailureCode.chatgpt_sign_in_required
+      : !active.planEnabled ? FailureCode.chatgpt_plan_disabled : undefined) }
 }
 
 // ---- The guide -----------------------------------------------------------------
@@ -237,10 +238,10 @@ async function guideProvider(): Promise<ProviderConfig> { return purposeProvider
 
 /** Whether the chosen provider can be used: a key (Anthropic, OpenAI), a
  *  signed-in ChatGPT plan, or the local fixture. */
-async function guideAvailability(): Promise<{ configured: boolean; code?: string }> {
+async function guideAvailability(): Promise<{ configured: boolean; code?: FailureCode }> {
   const p = await guideProvider()
   const selected = await core.provider(p)
-  const status = await core.user.call<{ configured: boolean; code?: string }>('ProviderStatusRequest', {
+  const status = await core.user.call<{ configured: boolean; code?: FailureCode }>('ProviderStatusRequest', {
     profile: p.auth === 'chatgpt' ? selected.account_profile ?? selected.profile : selected.profile,
     id: selected.provider_id,
   })

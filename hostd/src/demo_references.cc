@@ -45,11 +45,11 @@ auto DemoReferences::ListFiles() -> std::string {
 auto DemoReferences::Read(const std::string& path, const AgentExclude* policy)
     -> std::string {
   if (directory.empty() || !fs::valid_relative_path(path))
-    throw Failure("not_found", "Demo reference not found");
+    throw Failure(FailureCode::not_found, "Demo reference not found");
   if (policy) policy->Check(directory / path);
   auto value = fs::read_beneath(directory, path);
   if (value.size() > (1u << 20))
-    throw Failure("limit_exceeded", "Demo reference is too large");
+    throw Failure(FailureCode::limit_exceeded, "Demo reference is too large");
   if (policy && (path == "ja/index.json" || path == "en/index.json")) {
     auto index = demo_index::Parse(path, value);
     std::erase_if(index.demos, [&](const auto& demo) {
@@ -64,7 +64,7 @@ auto DemoReferences::Project(const std::string& name,
     -> std::filesystem::path {
   // Use the catalog's language-qualified paths, exactly as demo_list does.
   if (!fs::valid_relative_path(name))
-    throw Failure("not_found", "Demo not found");
+    throw Failure(FailureCode::not_found, "Demo not found");
   for (const auto* language : {"ja", "en"}) {
     if (policy && policy->Contains(directory / language / "index.json"))
       continue;
@@ -79,6 +79,6 @@ auto DemoReferences::Project(const std::string& name,
       return folder;
     }
   }
-  throw Failure("not_found", "Demo not found");
+  throw Failure(FailureCode::not_found, "Demo not found");
 }
 }  // namespace tsugumi::host

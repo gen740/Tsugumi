@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "agent/wire.hh"
+#include "host/failure.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
@@ -15,10 +16,11 @@ auto Text(const flatbuffers::String* s) -> std::string {
   return s ? s->str() : "";
 }
 
-auto Fail(uint64_t id, std::string code) -> std::string {
+// The OAuth error name is both the code and the message.
+auto Fail(uint64_t id, FailureCode code) -> std::string {
   Tsugumi::Service::FailureT failure;
   failure.code = code;
-  failure.message = std::move(code);
+  failure.message = FailureName(code);
   return agent::wire::HostReply(id, std::move(failure));
 }
 
@@ -126,7 +128,7 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
     const auto method = Text(p->auth_method());
     if (method != "none" && method != "client_secret_basic" &&
         method != "client_secret_post")
-      return Fail(id, "invalid_client_metadata");
+      return Fail(id, FailureCode::invalid_client_metadata);
     // A burst of anonymous registrations must not reserve the client table
     // for a month. At capacity, recycle the oldest unused registration.
     db.exec(
@@ -149,7 +151,7 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
         .bind(4, method)
         .bind(5, sha256_hex(out.secret))
         .run();
-    if (!db.changes()) return Fail(id, "temporarily_unavailable");
+    if (!db.changes()) return Fail(id, FailureCode::temporarily_unavailable);
     return reply(std::move(out));
   }
   if (auto p = request.value_as_McpAuthorizeRequest()) {
@@ -162,7 +164,7 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
         .bind(2, Text(p->resource()))
         .bind(3, RedirectKey(Text(p->redirect_uri())))
         .run();
-    if (!db.changes()) return Fail(id, "invalid_request");
+    if (!db.changes()) return Fail(id, FailureCode::invalid_request);
     H::McpWaitingT out;
     out.handle = crypto::random_token(32);
     out.match_code = crypto::random_token(4);
@@ -182,7 +184,7 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
         .bind(6, Text(p->state()))
         .bind(7, Text(p->challenge()))
         .run();
-    if (!db.changes()) return Fail(id, "temporarily_unavailable");
+    if (!db.changes()) return Fail(id, FailureCode::temporarily_unavailable);
     return reply(std::move(out));
   }
   if (auto p = request.value_as_McpPollRequest()) {
@@ -194,7 +196,7 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
     row.bind(1, Text(p->resource()))
         .bind(2, sha256_hex(Text(p->handle())))
         .bind(3, Text(p->match_code()));
-    if (!row.step()) return Fail(id, "invalid_request");
+    if (!row.step()) return Fail(id, FailureCode::invalid_request);
     H::McpAuthorizationT out;
     out.status = row.text(1);
     if (out.status != "pending") {
@@ -220,7 +222,7 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
   registered.bind(1, client).bind(2, Text(p.resource()));
   if (!registered.step() || registered.text(0) != Text(p.auth_method()) ||
       !crypto::equal_secret(registered.text(1), sha256_hex(Text(p.secret()))))
-    return Fail(id, "invalid_client");
+    return Fail(id, FailureCode::invalid_client);
   const auto digest = sha256_hex(Text(p.credential()));
   auto grant = db.prepare(
       p.refresh()
@@ -239,12 +241,12 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
           .run();
       tx.commit();
     }
-    return Fail(id, "invalid_grant");
+    return Fail(id, FailureCode::invalid_grant);
   }
   if (!p.refresh() && (grant.text(2) != Text(p.redirect_uri()) ||
                        !crypto::equal_secret(
                            grant.text(1), Challenge(Text(p.code_verifier())))))
-    return Fail(id, "invalid_grant");
+    return Fail(id, FailureCode::invalid_grant);
   const auto grant_id = grant.text(0);
   if (p.refresh())
     db.prepare("INSERT INTO mcp_spent VALUES(?,?)")

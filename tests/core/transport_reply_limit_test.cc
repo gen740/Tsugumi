@@ -125,7 +125,7 @@ TEST(TransportReplyLimit, OversizedReplyFailsOnlyItsRequest) {
                               ->payload_as_Reply()
                               ->value_as_Failure();
     ASSERT_NE(failure, nullptr);
-    EXPECT_EQ(failure->code()->str(), "resource_limit");
+    EXPECT_EQ(failure->code(), Tsugumi::Service::FailureCode::resource_limit);
 
     for (auto size : {1, 2}) {
       const auto failed = ToolCall(connection, size);
@@ -134,7 +134,7 @@ TEST(TransportReplyLimit, OversizedReplyFailsOnlyItsRequest) {
                               ->payload_as_Reply()
                               ->value_as_Failure();
       ASSERT_NE(error, nullptr);
-      EXPECT_EQ(error->code()->str(), "internal_error");
+      EXPECT_EQ(error->code(), Tsugumi::Service::FailureCode::internal_error);
       EXPECT_EQ(error->message()->str(),
                 "The service could not complete the request");
     }

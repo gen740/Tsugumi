@@ -44,12 +44,16 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
     return read(bytes.data())->request_id();
   };
   options.codec.failure = [wrap](uint64_t id, AdmissionFailure reason) {
-    const auto* kind =
-        reason == AdmissionFailure::AlreadyHello      ? "invalid_request"
-        : reason == AdmissionFailure::Unauthenticated ? "unauthenticated"
-        : reason == AdmissionFailure::HandlerFailed   ? "internal_error"
-        : reason == AdmissionFailure::ReplyTooLarge   ? "resource_limit"
-                                                      : "busy";
+    using Tsugumi::Service::FailureCode;
+    const auto kind = reason == AdmissionFailure::AlreadyHello
+                          ? FailureCode::invalid_request
+                      : reason == AdmissionFailure::Unauthenticated
+                          ? FailureCode::unauthenticated
+                      : reason == AdmissionFailure::HandlerFailed
+                          ? FailureCode::internal_error
+                      : reason == AdmissionFailure::ReplyTooLarge
+                          ? FailureCode::resource_limit
+                          : FailureCode::busy;
     const auto* message =
         reason == AdmissionFailure::AlreadyHello ? "Hello was already sent"
         : reason == AdmissionFailure::Unauthenticated
@@ -60,8 +64,7 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
             ? "the reply exceeds the connection's frame limit; ask for less"
             : "too many requests in flight on this connection";
     flatbuffers::FlatBufferBuilder b;
-    auto f = Tsugumi::Service::CreateFailure(b, b.CreateString(kind),
-                                             b.CreateString(message));
+    auto f = Tsugumi::Service::CreateFailure(b, kind, b.CreateString(message));
     wrap(b, id, f);
     return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
                        b.GetSize());

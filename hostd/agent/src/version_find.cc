@@ -12,6 +12,7 @@
 namespace tsugumi::agent {
 namespace {
 using host::Failure;
+using host::FailureCode;
 
 // The core's graph limit is larger; 500 versions is several months of saves.
 constexpr uint32_t kScannedVersions = 500;
@@ -36,7 +37,7 @@ auto CardPath(const std::string& key) -> std::string {
     const auto end = std::min(key.find('/', start), key.size());
     const auto segment = std::string_view(key).substr(start, end - start);
     if (!valid_name(segment))
-      throw Failure("invalid_request", "Invalid Card path: " + key);
+      throw Failure(FailureCode::invalid_request, "Invalid Card path: " + key);
     segments.push_back(json::Quote(segment));
     start = end + 1;
   }
@@ -111,10 +112,10 @@ class Finder {
                                     {"follow_latest", "true"}});
     } catch (const Failure& failure) {
       return seen_[run] = unverified(
-                 failure.code == "not_found"
+                 failure.code == FailureCode::not_found
                      ? "The run's record is not kept (deleted or never "
                        "recorded)"
-                     : failure.code + ": " + failure.what());
+                     : host::FailureName(failure.code) + ": " + failure.what());
     }
     if (!json::Bool(json::Get(record, "exists"), true))
       return seen_[run] = unverified("This Card did not run in this run");
@@ -221,7 +222,8 @@ auto RunExtent(const json::Members& run) -> Extent {
 auto FindVersions(const json::Members& args, const ProjectRead& read)
     -> std::string {
   const auto card = json::Text(args, "card");
-  if (card.empty()) throw Failure("invalid_request", "card is required");
+  if (card.empty())
+    throw Failure(FailureCode::invalid_request, "card is required");
   const auto observe = json::Text(args, "observe", card);
   (void)CardPath(card);
   (void)CardPath(observe);

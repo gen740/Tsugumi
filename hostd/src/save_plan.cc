@@ -54,7 +54,8 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
                                std::initializer_list<std::string_view> names) {
     for (const auto& [key, _] : fields)
       if (!std::ranges::contains(names, key))
-        throw Failure("invalid_request", "Unknown save field: " + key);
+        throw Failure(FailureCode::invalid_request,
+                      "Unknown save field: " + key);
   };
   std::vector<std::string> core_changes;
   plan.changes.resize(changes.size());
@@ -65,7 +66,7 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
     const auto string = [&](const char* key) {
       const auto raw = json::Get(value, key);
       if (!raw.starts_with('"'))
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       std::string("Expected string for ") + key);
       return json::String(raw);
     };
@@ -96,7 +97,7 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
         const auto raw = json::Get(value, key);
         if (raw == "true") return true;
         if (raw == "false" || raw == "null") return false;
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       std::string("Expected boolean for ") + key);
       };
       def.keep_readme = flag("keep_readme");
@@ -167,7 +168,7 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
     else if (auto v = change->value_as_RemoveDefinition())
       unpack(v);
     else
-      throw Failure("invalid_request", "Missing save change");
+      throw Failure(FailureCode::invalid_request, "Missing save change");
   }
   return plan;
 }
@@ -188,7 +189,7 @@ auto PackDocument(flatbuffers::FlatBufferBuilder& builder,
                              *schema.objects()->LookupByKey(name), table)
           .o);
 } catch (const DocumentError& error) {
-  throw Failure(error.code, error.what());
+  throw Failure(FailureCodeNamed(error.code), error.what());
 }
 auto PackChanges(flatbuffers::FlatBufferBuilder& b, const SavePlan& plan) {
   std::vector<flatbuffers::Offset<R::DocumentChange>> changes;

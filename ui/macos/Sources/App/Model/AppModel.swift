@@ -278,25 +278,24 @@ final class AppModel {
   }
 
   private func createdProject(_ result: [String: Any]) throws -> URL {
-    guard let path = result["path"] as? String else { throw HostProjectError(code: "protocol") }
+    guard let path = result["path"] as? String else { throw HostProjectError(code: .protocolError) }
     return URL(fileURLWithPath: path)
   }
 }
 
 /// Presentation only: the core chooses the failure code.
 struct HostProjectError: LocalizedError, CustomStringConvertible {
-  let code: String
+  let code: FailureCode
   var errorDescription: String? { description }
   var description: String {
     switch code {
-    case "invalid_project_name": return String(localized: "フォルダ名に使えない文字が含まれているか、名前が空です。")
-    case "project_defaults_unavailable": return String(localized: "このビルドには既定の Nixpkgs が設定されていません。")
-    case "folder_not_empty": return String(localized: "作成先は空ではありません。空のフォルダか新しい名前を選んでください。")
-    case "project_too_large": return String(localized: "プロジェクトが大きすぎます（64 MB まで）。")
-    case "invalid_project": return String(localized: "有効なプロジェクトのフォルダを指定してください。複製先は元のフォルダの外にしてください。")
-    case "demo_not_found": return String(localized: "デモが見つかりません。")
-    case "invalid_language": return String(localized: "デモの言語が正しくありません。")
-    case "permission_denied": return String(localized: "この操作にはユーザーの権限が必要です。")
+    case .invalidProjectName: return String(localized: "フォルダ名に使えない文字が含まれているか、名前が空です。")
+    case .folderNotEmpty: return String(localized: "作成先は空ではありません。空のフォルダか新しい名前を選んでください。")
+    case .projectTooLarge: return String(localized: "プロジェクトが大きすぎます（64 MB まで）。")
+    case .invalidProject: return String(localized: "有効なプロジェクトのフォルダを指定してください。複製先は元のフォルダの外にしてください。")
+    case .demoNotFound: return String(localized: "デモが見つかりません。")
+    case .invalidLanguage: return String(localized: "デモの言語が正しくありません。")
+    case .permissionDenied: return String(localized: "この操作にはユーザーの権限が必要です。")
     default: return String(localized: "プロジェクトの操作に失敗しました。")
     }
   }

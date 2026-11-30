@@ -38,7 +38,7 @@ TEST(AgentCatalog, InvalidArgumentsIdentifyTheField) {
       EncodeProjectRequest(tool, args, 1);
       ADD_FAILURE() << "Accepted " << args;
     } catch (const host::Failure& error) {
-      EXPECT_EQ(error.code, "invalid_request");
+      EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::invalid_request);
       EXPECT_EQ(error.what(), diagnostic);
     }
   };
@@ -105,7 +105,7 @@ TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {
         R"({"run_id":"r","card":{"segments":["a"]},"stream":"stdout"})", 1);
     ADD_FAILURE() << "accepted an unknown stream";
   } catch (const host::Failure& error) {
-    EXPECT_EQ(error.code, "invalid_request");
+    EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::invalid_request);
     EXPECT_TRUE(std::string(error.what())
                     .contains("stream must be one of output, journal, build"))
         << error.what();

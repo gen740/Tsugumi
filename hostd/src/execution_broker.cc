@@ -1401,7 +1401,7 @@ auto ExecutionBroker::Handle(const H::Request& request, uint64_t id)
     return agent::wire::HostReply(id, state_->List());
   } catch (const std::exception& e) {
     Tsugumi::Service::FailureT failure;
-    failure.code = "invalid_request";
+    failure.code = Tsugumi::Service::FailureCode::invalid_request;
     failure.message = e.what();
     return agent::wire::HostReply(id, std::move(failure));
   }

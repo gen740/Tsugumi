@@ -1,5 +1,6 @@
 import { modelErrorMessage } from './i18n'
 import { pageRoutes, RouteError } from './host/routes'
+import type { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 export { RouteError }
 // Calls to hostd (files, processes, the Agent), assembled in the page.
 
@@ -25,7 +26,7 @@ export async function api<T = any>(path: string, body?: unknown, signal?: AbortS
     v = transport ? await transport.call(path, body, signal) : await local().call(body === undefined ? 'GET' : 'POST', path, body, signal)
   } catch (e) {
     if (e instanceof RouteError) throw new RouteError(e.status, modelErrorMessage(e.message, e.code), e.code)
-    if (transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: string }).code))
+    if (transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: FailureCode }).code))
     throw e
   }
   if (path === '/api/settings' && body !== undefined) emit({ type: 'settingsChanged', provider: v.chatProvider })

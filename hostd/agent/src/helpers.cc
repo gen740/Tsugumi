@@ -19,6 +19,7 @@
 
 namespace tsugumi::agent {
 using host::Failure;
+using host::FailureCode;
 Helpers::Helpers(host::StateGate& gate, ConversationStore& conversations,
                  Providers& providers, ToolDispatch& tools, Turns& turns,
                  Dependencies dependencies)
@@ -126,7 +127,7 @@ auto Helpers::RunHelper(const std::string& conversation,
     if (const auto* old =
             conversations->State(conversation).Helper(parent_call, index)) {
       if (old->digest != digest)
-        throw Failure("conflict",
+        throw Failure(FailureCode::conflict,
                       "A helper ID was reused for different instructions");
       messages = ParseMessages(old->messages);
       if (old->state == "completed") return old->result;
@@ -244,7 +245,7 @@ auto Helpers::RunHelper(const std::string& conversation,
         for (const auto& resource : block.resource_ids)
           conversations->RememberResource(conversation, resource);
     if (!conversations->State(conversation).Helper(parent_call, index))
-      throw Failure("not_found", "Missing helper checkpoint");
+      throw Failure(FailureCode::not_found, "Missing helper checkpoint");
     // The store archives the displaced originals with the replacement,
     // including equal-sized replacements. The result remains the helper's
     // final report.

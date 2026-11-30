@@ -31,18 +31,21 @@ namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 namespace S = Tsugumi::Service;
 using host::Failure;
+using host::FailureCode;
 using json::Quote;
 namespace {
 auto Object(std::initializer_list<std::pair<const std::string, std::string>>
                 members) -> std::string {
   return json::Encode(json::Members(members));
 }
-auto Failed(uint64_t id, std::string_view code, std::string_view message,
-            std::string_view request = {}) -> std::string {
+auto Failed(uint64_t id, FailureCode code, std::string_view message,
+            std::string_view request = {}, std::string_view provider_code = {})
+    -> std::string {
   S::FailureT failure;
   failure.code = code;
   failure.message = message;
   failure.request_id = request;
+  failure.provider_code = provider_code;
   return wire::AgentReply(id, std::move(failure));
 }
 
@@ -101,7 +104,8 @@ struct Daemon {
                Object({{"conversation", Quote(conversation)}})));
     };
     out.configure = [](const std::string&, const S::ProviderSelectionT&) {
-      throw Failure("internal_error", "The host keeps provider selections");
+      throw Failure(FailureCode::internal_error,
+                    "The host keeps provider selections");
     };
     out.resolve = [this](const S::ProviderSelectionT& selection) {
       const auto encoded = link::Encode(selection);
@@ -215,7 +219,7 @@ struct Daemon {
     const auto secrets = Secrets();
     for (auto* e = &event; e; e = e->event.get()) {
       for (auto* field : {&e->text, &e->message, &e->input_json, &e->id,
-                          &e->name, &e->code, &e->call_id})
+                          &e->name, &e->provider_code, &e->call_id})
         *field = host::Settings::Redact(std::move(*field), secrets);
       for (auto& field : e->asked)
         field = host::Settings::Redact(std::move(field), secrets);
@@ -314,7 +318,7 @@ struct Daemon {
     flatbuffers::Verifier verifier(
         reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     if (!A::VerifyMessageBuffer(verifier))
-      throw Failure("invalid_request", "Invalid Agent message");
+      throw Failure(FailureCode::invalid_request, "Invalid Agent message");
     RequestIn request;
     request.request_id = A::GetMessage(bytes.data())->request_id();
     request.frame = std::make_shared<const std::string>(std::move(bytes));
@@ -323,7 +327,7 @@ struct Daemon {
       if (stop.stop_requested()) throw Cancelled();
       return Dispatch(request, human);
     } catch (const Cancelled&) {
-      return Failed(request.request_id, "cancelled",
+      return Failed(request.request_id, FailureCode::cancelled,
                     "The operation was cancelled");
     } catch (const host::ProjectFailure& e) {
       return Failed(request.request_id, e.code, Scrub(e.what()));
@@ -341,17 +345,18 @@ struct Daemon {
       return Failed(request.request_id, e.code, Scrub(e.what()),
                     e.request_id);
     } catch (const ProviderError& e) {
-      const auto code = e.reason_code();
-      return Failed(request.request_id,
-                    code.empty() ? "invalid_request" : code, Scrub(e.what()));
+      return Failed(request.request_id, e.reason_code(), Scrub(e.what()), {},
+                    Scrub(e.provider_code()));
     } catch (const std::exception& e) {
-      return Failed(request.request_id, "invalid_request", Scrub(e.what()));
+      return Failed(request.request_id, FailureCode::invalid_request,
+                    Scrub(e.what()));
     }
   }
   auto Dispatch(const RequestIn& request, bool human) -> std::string {
     const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
     std::unique_lock lock(mutex);
-    if (stopping) throw Failure("unavailable", "The Agent is stopping");
+    if (stopping)
+      throw Failure(FailureCode::unavailable, "The Agent is stopping");
     switch (r->value_type()) {
       case A::RequestPayload::ConversationCreateRequest:
         return turns->ConversationResult(
@@ -396,7 +401,8 @@ struct Daemon {
       case A::RequestPayload::ToolCallRequest:
         return dispatch->Handle(request, human, lock);
       default:
-        throw Failure("invalid_request", "Unsupported Agent request");
+        throw Failure(FailureCode::invalid_request,
+                      "Unsupported Agent request");
     }
   }
 
@@ -404,7 +410,8 @@ struct Daemon {
   auto Handle(const std::string& method, const std::string& body,
               std::stop_token stop) -> std::string {
     if (method == "agent.request") {
-      if (body.empty()) throw Failure("invalid_request", "Empty Agent request");
+      if (body.empty())
+        throw Failure(FailureCode::invalid_request, "Empty Agent request");
       return Request(body.front() == 1, body.substr(1), stop);
     }
     const auto in = json::Object(body.empty() ? "{}" : body);
@@ -453,7 +460,8 @@ struct Daemon {
       std::lock_guard lock(mutex);
       return turns->running.empty() ? "false" : "true";
     }
-    throw Failure("invalid_request", "Unknown Agent link method " + method);
+    throw Failure(FailureCode::invalid_request,
+                  "Unknown Agent link method " + method);
   }
 
   auto Run() -> int {

@@ -23,13 +23,14 @@ auto VersionCall(agent::Tools& tools, const std::string& project,
       tools.RawProjectCall(project, method, json::Encode(args), {}, &bytes));
   if (json::Text(envelope, "reply") == "Failure") {
     const auto failure = json::Object(json::Get(envelope, "value"));
-    throw Failure(json::Text(failure, "kind"),
+    throw Failure(host::FailureCodeNamed(json::Text(failure, "kind")),
                   json::Text(failure, "diagnostic"));
   }
   const auto* reply = R::GetMessage(bytes.data())->payload_as_Reply();
   const auto* value = reply ? reply->value_as<Table>() : nullptr;
   if (!value)
-    throw Failure("unavailable", "Unexpected project reply to " + method);
+    throw Failure(FailureCode::unavailable,
+                  "Unexpected project reply to " + method);
   return std::unique_ptr<typename Table::NativeTableType>(value->UnPack());
 }
 }  // namespace

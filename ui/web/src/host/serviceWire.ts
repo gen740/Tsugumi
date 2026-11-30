@@ -69,11 +69,14 @@ import { HostRecentRememberRequestT as HHostRecentRememberRequest } from '../../
 import { HostRecentForgetRequestT as HHostRecentForgetRequest } from '../../shared/gen/tsugumi/host/host-recent-forget-request'
 
 import { GuideGetRequestT } from '../../shared/gen/tsugumi/host/guide-get-request'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { GuideAdvanceRequestT } from '../../shared/gen/tsugumi/host/guide-advance-request'
 import { GuideInputT } from '../../shared/gen/tsugumi/host/guide-input'
 
 export class CoreHostError extends Error {
-  constructor(readonly code: string, message: string, readonly requestId?: string, readonly path?: string) { super(message) }
+  /** providerCode: the model provider's own code when code is provider_error. */
+  constructor(readonly code: FailureCode, message: string, readonly requestId?: string, readonly path?: string,
+    readonly providerCode?: string) { super(message) }
 }
 
 function enumValue(e: any, value: unknown): number {
@@ -219,14 +222,14 @@ export function decodeReply(bytes: Uint8Array, host: boolean): { id: bigint; val
   const reply = message.payload as any
   if (reply.valueType === (host ? H.ReplyPayload.Failure : AgentReplyPayload.Failure)) {
     const failure = reply.value
-    const lock = failure.code === 'busy' ? failure.conversationLock : undefined
+    const lock = failure.code === FailureCode.busy ? failure.conversationLock : undefined
     const text = lock
       ? lock.application && lock.pid > 1
         ? L('{0}（PID {1}）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。', lock.application, lock.pid)
         : L('別の Tsugumi のホストサービスがこのプロジェクトの会話を開いています。そのホストサービスを終了してから再読込してください。')
       : failure.message
     return { id: message.requestId, value: undefined,
-      error: new CoreHostError(failure.code, text, failure.requestId ?? undefined) }
+      error: new CoreHostError(failure.code, text, failure.requestId ?? undefined, undefined, failure.providerCode ?? undefined) }
   }
   let value = view(reply.value)
   if (host) {

@@ -6,6 +6,7 @@
 #include "agent/wire.hh"
 #include "host/agent_exclude.hh"
 #include "host/demo_index.hh"
+#include "host/failure.hh"
 #include "host/skills.hh"
 #include "host/state_file.hh"
 #include "tsugumi/document/document.hh"
@@ -27,7 +28,7 @@ auto DemoLanguage(Tsugumi::Host::Language language) -> std::string {
     case Tsugumi::Host::Language::Ja: return "ja";
     case Tsugumi::Host::Language::En: return "en";
   }
-  throw ProjectFailure("invalid_language",
+  throw ProjectFailure(FailureCode::invalid_language,
                        "Choose ja or en for the demo catalog");
 }
 
@@ -41,20 +42,21 @@ auto Name(const std::string& name) -> void {
                std::string_view("/\\<>:\"|?*").find(c) !=
                    std::string_view::npos;
       }))
-    throw ProjectFailure("invalid_project_name",
+    throw ProjectFailure(FailureCode::invalid_project_name,
                          "Choose a non-empty folder name without separators, "
                          "control characters or reserved punctuation");
 }
 
 auto Path(const std::string& value) -> f::path {
   if (value.empty() || value.contains('\0'))
-    throw ProjectFailure("project_io_error", "A host folder path is required");
+    throw ProjectFailure(FailureCode::project_io_error,
+                         "A host folder path is required");
   return f::absolute(value).lexically_normal();
 }
 
 auto Info(const f::path& folder) -> A::ProjectInfoT {
   if (!f::is_regular_file(folder / "tsugumi.json"))
-    throw ProjectFailure("invalid_project",
+    throw ProjectFailure(FailureCode::invalid_project,
                          "Choose a folder containing tsugumi.json");
   const auto bytes = fs::read_beneath(folder, "tsugumi.json");
   parse_project_json(bytes);
@@ -79,18 +81,18 @@ auto HoldsNothing(const f::path& folder) -> bool {
 auto Prepare(const f::path& destination) -> bool {
   if (f::is_symlink(f::symlink_status(destination)))
     throw ProjectFailure(
-        "folder_not_empty",
+        FailureCode::folder_not_empty,
         "The destination must be a new or empty folder, not a symbolic link");
   if (f::exists(destination)) {
     if (!f::is_directory(destination) || !HoldsNothing(destination))
       throw ProjectFailure(
-          "folder_not_empty",
+          FailureCode::folder_not_empty,
           "The destination is not empty; choose an empty folder or a new name");
     return false;
   }
   f::create_directories(destination.parent_path());
   if (!f::create_directory(destination))
-    throw ProjectFailure("folder_not_empty",
+    throw ProjectFailure(FailureCode::folder_not_empty,
                          "The destination was created by another operation");
   return true;
 }
@@ -163,9 +165,9 @@ auto ProjectOperation(Action action) -> decltype(action()) {
   } catch (const ProjectFailure&) {
     throw;
   } catch (const DocumentError& e) {
-    throw ProjectFailure(e.code, e.what());
+    throw ProjectFailure(FailureCodeNamed(e.code), e.what());
   } catch (const std::exception& e) {
-    throw ProjectFailure("project_io_error", e.what());
+    throw ProjectFailure(FailureCode::project_io_error, e.what());
   }
 }
 }  // namespace
@@ -190,11 +192,11 @@ auto ReadProjectFiles(const std::string& path,
       [&](const auto& file, const auto& rel) {
         if (authorize) authorize(file.string());
         if (f::file_size(file) > kLimit - total || files.size() >= 65536)
-          throw ProjectFailure("project_too_large",
+          throw ProjectFailure(FailureCode::project_too_large,
                                "The project exceeds the import limit");
         auto bytes = fs::read_beneath(root, rel);
         if (bytes.size() > kLimit - total)
-          throw ProjectFailure("project_too_large",
+          throw ProjectFailure(FailureCode::project_too_large,
                                "The project exceeds the import limit");
         total += bytes.size();
         files.emplace(rel.generic_string(), std::move(bytes));
@@ -223,14 +225,14 @@ auto Projects::Catalog(const std::string& language) const
   try {
     index = demo_index::Read(root / "index.json");
   } catch (const std::runtime_error& e) {
-    throw ProjectFailure("demo_not_found", e.what());
+    throw ProjectFailure(FailureCode::demo_not_found, e.what());
   }
   if (!index) return {};
   for (auto& demo : index->demos) {
     Name(demo->id);
     if (!fs::valid_relative_path(demo->path) ||
         !fs::resolves_inside(root, root / demo->path))
-      throw ProjectFailure("demo_not_found",
+      throw ProjectFailure(FailureCode::demo_not_found,
                            "The bundled demo path is invalid");
     demo->path = (root / demo->path).string();
   }
@@ -323,7 +325,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
         Info(source);
         const auto destination = Path(p->parent()->str()) / p->name()->str();
         if (fs::resolves_inside(source, destination))
-          throw ProjectFailure("invalid_project",
+          throw ProjectFailure(FailureCode::invalid_project,
                                "The copy must be outside the source project");
         return reply(Populate(destination, [&] {
           Copy(source, destination);
@@ -343,7 +345,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
           const auto source = f::path(entry->path);
           Info(source);
           if (fs::resolves_inside(source, destination))
-            throw ProjectFailure("invalid_project",
+            throw ProjectFailure(FailureCode::invalid_project,
                                  "The copy must be outside the demo");
           auto location = Populate(destination, [&] {
             Copy(source, destination);
@@ -361,7 +363,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
               for (const auto& relative : counterparts) {
                 if (!fs::valid_relative_path(relative) ||
                     !fs::resolves_inside(demos_, demos_ / relative))
-                  throw ProjectFailure("demo_not_found",
+                  throw ProjectFailure(FailureCode::demo_not_found,
                                        "Invalid demo counterpart");
                 entries.push_back(f::canonical(demos_ / relative).string());
               }
@@ -376,7 +378,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
                             A::ProjectTrustDecision::Trusted);
           return reply(std::move(location));
         }
-        throw ProjectFailure("demo_not_found",
+        throw ProjectFailure(FailureCode::demo_not_found,
                              "The bundled demo was not found");
       }
       case A::RequestPayload::HostRecentListRequest: {
@@ -415,7 +417,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
         return reply(Tsugumi::Service::AcknowledgementT{});
       }
       default:
-        throw ProjectFailure("invalid_request",
+        throw ProjectFailure(FailureCode::invalid_request,
                              "Unsupported host project request");
     }
   });

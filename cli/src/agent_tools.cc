@@ -134,7 +134,11 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
     throw std::runtime_error("Unknown Agent operation: " + name);
   }
   const auto project = Current();
-  if (!project) throw RpcFailure("not_found", "No Tsugumi project is open: call tsugumi_open with its folder first.", "");
+  if (!project)
+    throw RpcFailure(
+        FailureCode::not_found,
+        "No Tsugumi project is open: call tsugumi_open with its folder first.",
+        "");
   const auto connection = Agent();
   auto& agent = *connection;
   const auto conversation = "external-" + project->project_id;
@@ -161,7 +165,7 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
     return out;
   } catch (const RpcFailure& e) {
     // A decision waits for the person in the Tsugumi app or Web UI.
-    if (e.code != "decision_required" || e.request_id.empty()) throw;
+    if (e.code != FailureCode::decision_required || e.request_id.empty()) throw;
     // The status call tells when the person has answered.
     const auto status = json::Encode(json::Members{
         {"tool", json::Quote("agent_decision_list")},
@@ -169,12 +173,13 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
                                                  {"request_id", json::Quote(e.request_id)}})},
         {"answered", json::Quote("its state is allowed or denied; after allowed, the same call with the same "
                                  "arguments applies the change")}});
-    return {json::Encode(json::Members{{"code", json::Quote(e.code)},
-                                       {"message", json::Quote(e.what())},
-                                       {"request_id", json::Quote(e.request_id)},
-                                       {"status", status}}),
-            true,
-            {}};
+    return {
+        json::Encode(json::Members{{"code", json::Quote(FailureName(e.code))},
+                                   {"message", json::Quote(e.what())},
+                                   {"request_id", json::Quote(e.request_id)},
+                                   {"status", status}}),
+        true,
+        {}};
   }
 }
 
@@ -210,7 +215,9 @@ auto AgentTools::Request(const std::string& request, const std::string& argument
   const auto value = json::Get(payload, "value", "{}");
   if (json::Text(payload, "value_type") == "Failure") {
     const auto failure = json::Object(value);
-    throw RpcFailure(json::Text(failure, "code"), json::Text(failure, "message"), json::Text(failure, "request_id"));
+    throw RpcFailure(FailureCodeNamed(json::Text(failure, "code")),
+                     json::Text(failure, "message"),
+                     json::Text(failure, "request_id"));
   }
   return value;
 }

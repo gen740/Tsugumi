@@ -26,6 +26,7 @@
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 using host::Failure;
+using host::FailureCode;
 using json::Quote;
 namespace {
 auto Text(const flatbuffers::String* value) -> std::string {
@@ -57,12 +58,16 @@ auto Bytes(const json::Members& record, std::string_view key) -> std::string {
 // Events are kept as readable JSON in the file and as flatbuffers in memory.
 auto EventJson(const A::EventT& event) -> std::string {
   json::Members out{{"kind", Quote(event.kind)}};
-  for (const auto& [key, value] :
-       {std::pair{"text", &event.text}, {"message", &event.message},
-        {"inputJson", &event.input_json}, {"id", &event.id},
-        {"name", &event.name}, {"code", &event.code},
-        {"callId", &event.call_id}})
+  for (const auto& [key, value] : {std::pair{"text", &event.text},
+                                   {"message", &event.message},
+                                   {"inputJson", &event.input_json},
+                                   {"id", &event.id},
+                                   {"name", &event.name},
+                                   {"providerCode", &event.provider_code},
+                                   {"callId", &event.call_id}})
     if (!value->empty()) out[key] = Quote(*value);
+  if (event.code != FailureCode::unspecified)
+    out["code"] = Quote(host::FailureName(event.code));
   if (!event.ok) out["ok"] = "false";
   if (event.index) out["index"] = Number(event.index);
   if (!event.asked.empty())
@@ -79,7 +84,9 @@ auto ParseEvent(std::string_view raw) -> A::EventT {
   event.input_json = json::Text(in, "inputJson");
   event.id = json::Text(in, "id");
   event.name = json::Text(in, "name");
-  event.code = json::Text(in, "code");
+  if (const auto code = json::Text(in, "code"); !code.empty())
+    event.code = host::FailureCodeNamed(code);
+  event.provider_code = json::Text(in, "providerCode");
   event.call_id = json::Text(in, "callId");
   event.ok = json::Bool(json::Get(in, "ok", "true"), true);
   event.index = static_cast<uint32_t>(json::UInt(json::Get(in, "index", "0")));
@@ -255,7 +262,7 @@ auto Append(const std::filesystem::path& path, std::string_view lines,
   const int fd = ::open(path.c_str(),
                         O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
   if (fd < 0)
-    throw Failure("persistence_failed",
+    throw Failure(FailureCode::persistence_failed,
                   "Cannot open " + path.filename().string() + ": " +
                       std::strerror(errno));
   size_t written = 0;
@@ -265,7 +272,7 @@ auto Append(const std::filesystem::path& path, std::string_view lines,
     if (n <= 0) {
       const auto error = errno;
       ::close(fd);
-      throw Failure("persistence_failed",
+      throw Failure(FailureCode::persistence_failed,
                     "Cannot write " + path.filename().string() + ": " +
                         std::strerror(error));
     }
@@ -274,13 +281,14 @@ auto Append(const std::filesystem::path& path, std::string_view lines,
   const bool failed = sync && ::fsync(fd) != 0;
   ::close(fd);
   if (failed)
-    throw Failure("persistence_failed",
+    throw Failure(FailureCode::persistence_failed,
                   "Cannot sync " + path.filename().string());
 }
 
 auto CheckNotLink(const std::filesystem::path& path) -> void {
   if (std::filesystem::is_symlink(std::filesystem::symlink_status(path)))
-    throw Failure("invalid_request", "Agent state must not be a symbolic link");
+    throw Failure(FailureCode::invalid_request,
+                  "Agent state must not be a symbolic link");
 }
 }  // namespace
 
@@ -322,7 +330,8 @@ struct ConversationStore::Session {
   auto Load() -> void {
     std::ifstream in(path, std::ios::binary);
     if (!in)
-      throw Failure("unavailable", "Cannot read " + path.filename().string());
+      throw Failure(FailureCode::unavailable,
+                    "Cannot read " + path.filename().string());
     std::stringstream buffer;
     buffer << in.rdbuf();
     const auto data = buffer.str();
@@ -336,7 +345,7 @@ struct ConversationStore::Session {
       if (end == std::string::npos) {
         log::warn("Cutting an unfinished line from " + path.string());
         if (::truncate(path.c_str(), static_cast<off_t>(start)) != 0)
-          throw Failure("persistence_failed",
+          throw Failure(FailureCode::persistence_failed,
                         "Cannot repair " + path.filename().string());
         break;
       }
@@ -348,16 +357,16 @@ struct ConversationStore::Session {
       } catch (const Failure&) {
         throw;
       } catch (const std::exception& error) {
-        throw Failure("unavailable",
+        throw Failure(FailureCode::unavailable,
                       "Conversation file " + path.filename().string() +
-                          " is damaged at line " + std::to_string(line) +
-                          ": " + error.what());
+                          " is damaged at line " + std::to_string(line) + ": " +
+                          error.what());
       }
     }
     if (line == 0)
-      throw Failure("unavailable",
-                    "Conversation file " + path.filename().string() +
-                        " is empty");
+      throw Failure(
+          FailureCode::unavailable,
+          "Conversation file " + path.filename().string() + " is empty");
   }
   auto Replay(std::string_view raw, bool first) -> void {
     if (first) {
@@ -395,9 +404,9 @@ struct ConversationStore::Session {
       Apply(state, json::Object(record));
     } catch (const std::exception& error) {
       Restore();
-      throw Failure("internal_error",
-                    std::string("Invalid conversation record: ") +
-                        error.what());
+      throw Failure(
+          FailureCode::internal_error,
+          std::string("Invalid conversation record: ") + error.what());
     }
     if (depth) {
       pending.push_back(std::move(record));
@@ -516,13 +525,15 @@ auto ConversationStore::ProjectFolder(const std::string& project, bool create)
   if (project.empty()) return &HomeFolder();
   const auto location = host_access.location(project);
   if (!location) {
-    if (create) throw Failure("unavailable", "The project has no host folder");
+    if (create)
+      throw Failure(FailureCode::unavailable, "The project has no host folder");
     return nullptr;
   }
   const std::filesystem::path root = *location;
   if (!std::filesystem::is_directory(root)) {
     if (create)
-      throw Failure("unavailable", "The project folder is unavailable");
+      throw Failure(FailureCode::unavailable,
+                    "The project folder is unavailable");
     return nullptr;
   }
   const auto state = std::filesystem::canonical(root) / ".tsugumi";
@@ -530,7 +541,7 @@ auto ConversationStore::ProjectFolder(const std::string& project, bool create)
   if (auto found = project_folders.find(project);
       found != project_folders.end()) {
     if (found->second->path != path)
-      throw Failure("conflict",
+      throw Failure(FailureCode::conflict,
                     "This project identity is already open in another folder");
     return found->second.get();
   }
@@ -558,7 +569,7 @@ auto ConversationStore::ProjectFolder(const std::string& project, bool create)
   for (const auto& [id, session] : folder->sessions)
     if (session->state.project != project)
       throw Failure(
-          "conversation_identity_mismatch",
+          FailureCode::conversation_identity_mismatch,
           "These conversation records belong to another project identity. "
           "Restore the matching .tsugumi folder from a backup. To start new "
           "conversations, close the project, move the sessions folder out of "
@@ -621,7 +632,8 @@ auto ConversationStore::Find(const std::string& id) -> Session* {
     auto* session = folder ? in(*folder) : nullptr;
     if (!session) continue;
     if (result)
-      throw Failure("conflict", "Conversation ID exists in multiple projects");
+      throw Failure(FailureCode::conflict,
+                    "Conversation ID exists in multiple projects");
     result = session;
   }
   return result;
@@ -631,11 +643,11 @@ auto ConversationStore::Get(const std::string& id) -> Session& {
   if (auto* session = Find(id)) return *session;
   for (auto* folder : {home.get()})
     if (folder && folder->damaged.contains(id))
-      throw Failure("unavailable", folder->damaged.at(id));
+      throw Failure(FailureCode::unavailable, folder->damaged.at(id));
   for (const auto& [project, folder] : project_folders)
     if (folder->damaged.contains(id))
-      throw Failure("unavailable", folder->damaged.at(id));
-  throw Failure("not_found", "Conversation not found");
+      throw Failure(FailureCode::unavailable, folder->damaged.at(id));
+  throw Failure(FailureCode::not_found, "Conversation not found");
 }
 
 auto ConversationStore::Contains(const std::string& id) -> bool {
@@ -660,7 +672,8 @@ auto ConversationStore::OwnConversation(const std::string& id, bool human)
     -> void {
   if (human) return;
   if (State(id).owner != "external")
-    throw Failure("permission_denied", "This conversation belongs to the user");
+    throw Failure(FailureCode::permission_denied,
+                  "This conversation belongs to the user");
 }
 
 auto ConversationStore::Resources(const std::string& id)
@@ -741,7 +754,8 @@ auto ConversationStore::NextCall(const std::string& id,
   const auto found = counters.find(scope);
   const int64_t current = found == counters.end() ? 0 : found->second;
   if (current == INT64_MAX)
-    throw Failure("persistence_failed", "Cannot allocate a tool call");
+    throw Failure(FailureCode::persistence_failed,
+                  "Cannot allocate a tool call");
   Change(id, json::Encode(json::Members{
                  {"type", Quote("counter")},
                  {"scope", Quote(scope)},
@@ -848,7 +862,8 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     if (row->result_json == "null") row->result_json.clear();
     row->state = helper.state;
     auto spec = flat::decode<A::HelperTask>(helper.spec);
-    if (!spec) throw Failure("internal_error", "Invalid stored helper task");
+    if (!spec)
+      throw Failure(FailureCode::internal_error, "Invalid stored helper task");
     row->spec = std::make_unique<A::HelperTaskT>(std::move(*spec));
     row->anchor = helper.anchor;
     out.helpers.push_back(std::move(row));
@@ -961,14 +976,15 @@ auto ConversationStore::Ensure(std::string id, const std::string& project,
     } while (Find(id));
   }
   if (!crypto::is_operation_id(id))
-    throw Failure("invalid_request", "Conversation ID must be a safe filename");
+    throw Failure(FailureCode::invalid_request,
+                  "Conversation ID must be a safe filename");
   if (!project.empty()) host_access.lookup(project);
   if (auto* existing = Find(id)) {
     if (!human && existing->state.owner != "external")
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "This conversation belongs to the user");
     if (existing->state.project != project)
-      throw Failure("conflict",
+      throw Failure(FailureCode::conflict,
                     "A conversation belongs to its original project");
     return id;
   }
@@ -986,7 +1002,7 @@ auto ConversationStore::Ensure(std::string id, const std::string& project,
                         O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
                         0600);
   if (fd < 0)
-    throw Failure("persistence_failed",
+    throw Failure(FailureCode::persistence_failed,
                   "Cannot create the conversation file: " +
                       std::string(std::strerror(errno)));
   ::close(fd);
@@ -1023,13 +1039,14 @@ auto ConversationStore::List(const A::ConversationListRequest& request,
 
 auto ConversationStore::Delete(const std::string& id) -> void {
   if (is_running(id))
-    throw Failure("busy", "Cancel the conversation before deleting it");
+    throw Failure(FailureCode::busy,
+                  "Cancel the conversation before deleting it");
   auto& session = Get(id);
   // Remove the host's records: provider choice, Skill catalog, decisions.
   host_access.forget(id);
   const auto path = session.path;
   if (std::error_code error; !std::filesystem::remove(path, error) && error)
-    throw Failure("persistence_failed",
+    throw Failure(FailureCode::persistence_failed,
                   "Cannot delete the conversation file: " + error.message());
   fs::fsync_dir(path.parent_path());
   if (home) home->sessions.erase(id);

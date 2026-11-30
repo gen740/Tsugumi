@@ -32,7 +32,7 @@ struct Scratch {
   explicit Scratch(const f::path& parent) {
     auto pattern = (parent / ".tsugumi-template-XXXXXX").string();
     if (!::mkdtemp(pattern.data()))
-      throw Failure("unavailable",
+      throw Failure(FailureCode::unavailable,
                     "Cannot create a template staging directory");
     path = pattern;
   }
@@ -46,10 +46,10 @@ struct Scratch {
 auto Read(const f::path& root, const f::path& relative,
           const TemplatePathCheck& check = {}) -> TemplateFiles {
   if (!f::is_directory(f::symlink_status(root)))
-    throw Failure("not_found", "Template folder not found");
+    throw Failure(FailureCode::not_found, "Template folder not found");
   const auto listing = fs::list_beneath(root, relative, kTemplateEntries);
   if (!listing.links.empty() || !listing.special.empty())
-    throw Failure("invalid_path",
+    throw Failure(FailureCode::invalid_path,
                   "Templates may contain only files and folders");
   TemplateFiles files;
   size_t used = 0;
@@ -57,7 +57,8 @@ auto Read(const f::path& root, const f::path& relative,
     if (f::path(path).filename() == ".DS_Store") continue;
     const auto source = relative / path;
     if (!Document::valid_version_path(path) || path.contains(".tsugumi-tmp-"))
-      throw Failure("invalid_path", "Invalid template file path: " + path);
+      throw Failure(FailureCode::invalid_path,
+                    "Invalid template file path: " + path);
     if (check) check((root / source).string());
     std::string bytes;
     used += fs::stream_beneath(root, source, kTemplateBytes - used,
@@ -78,14 +79,15 @@ auto GitTemplate(const H::TemplateGitT& source, std::stop_token stop)
       rest.find_first_of("?#\\") != std::string_view::npos ||
       std::ranges::any_of(rest,
                           [](unsigned char c) { return c <= 32 || c == 127; }))
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "Use a public HTTPS Git URL without credentials");
   if (source.ref.empty() || source.ref.starts_with('-') ||
       source.ref.find_first_of(":*") != std::string::npos ||
       source.ref.contains('\0'))
-    throw Failure("invalid_request", "Choose a Git branch, tag or commit");
+    throw Failure(FailureCode::invalid_request,
+                  "Choose a Git branch, tag or commit");
   if (!Document::valid_version_path(source.subdirectory))
-    throw Failure("invalid_path",
+    throw Failure(FailureCode::invalid_path,
                   "Choose a repository-relative template folder");
 
   std::string executable = TSUGUMI_TEMPLATE_GIT;
@@ -96,7 +98,7 @@ auto GitTemplate(const H::TemplateGitT& source, std::stop_token stop)
     _NSGetExecutablePath(nullptr, &size);
     std::string path(size, '\0');
     if (_NSGetExecutablePath(path.data(), &size) != 0)
-      throw Failure("unavailable", "Cannot locate host executable");
+      throw Failure(FailureCode::unavailable, "Cannot locate host executable");
     bundled_git =
         (f::canonical(f::path(path.c_str())).parent_path() / "../Resources/git")
             .lexically_normal();
@@ -134,7 +136,7 @@ auto GitTemplate(const H::TemplateGitT& source, std::stop_token stop)
         },
         2048);
     if (!proc::exited_ok(result.status) || result.cancelled || result.timed_out)
-      throw Failure("template_import_failed",
+      throw Failure(FailureCode::template_import_failed,
                     result.cancelled   ? "Git import cancelled"
                     : result.timed_out ? "Git import timed out"
                                        : diagnostic);
@@ -149,7 +151,8 @@ auto GitTemplate(const H::TemplateGitT& source, std::stop_token stop)
 }  // namespace
 
 auto BuiltinCard(H::BuiltinCard kind, const std::string& id) -> TemplateFiles {
-  if (!valid_name(id)) throw Failure("invalid_request", "Invalid Card id");
+  if (!valid_name(id))
+    throw Failure(FailureCode::invalid_request, "Invalid Card id");
   const auto card = [&](std::string_view definition) -> TemplateFiles {
     return {{"_card.json", std::string(definition)},
             {"README.md", CardReadme(id)}};
@@ -169,7 +172,7 @@ auto BuiltinCard(H::BuiltinCard kind, const std::string& id) -> TemplateFiles {
       return card(
           R"({"type":"checkpoint","symbol":"none","maxRuns":1,"recordIO":"project","notification":{"title":"","body":"","sound":"dekita"}})");
   }
-  throw Failure("invalid_request", "Unknown built-in Card kind");
+  throw Failure(FailureCode::invalid_request, "Unknown built-in Card kind");
 }
 
 auto TemplateName(const std::string& name) -> bool {
@@ -188,31 +191,34 @@ auto CheckTemplate(TemplateFiles files) -> DocumentTemplate {
   size_t used = 0;
   for (const auto& [path, bytes] : files) {
     if (!Document::valid_version_path(path) || path.contains(".tsugumi-tmp-"))
-      throw Failure("invalid_path", "Invalid template file path: " + path);
+      throw Failure(FailureCode::invalid_path,
+                    "Invalid template file path: " + path);
     if (bytes.size() > kTemplateBytes - used || files.size() > kTemplateEntries)
-      throw Failure("resource_limit", "Template exceeds the import limit");
+      throw Failure(FailureCode::resource_limit,
+                    "Template exceeds the import limit");
     used += bytes.size();
     const auto split = path.find('/');
     if (split != std::string::npos) cards.insert(path.substr(0, split));
   }
   if (cards.empty())
     throw Failure(
-        "invalid_document",
+        FailureCode::invalid_document,
         "Choose a template folder containing Card definition directories");
   for (const auto& id : cards) {
     if (!valid_name(id) || !files.contains(id + "/_card.json"))
-      throw Failure("invalid_document",
+      throw Failure(FailureCode::invalid_document,
                     "Invalid Card definition in template: " + id);
     const auto path = id + "/_card.json";
     const auto& bytes = files.at(path);
     parse_card_json(id, bytes);
     const auto readme = files.find(id + "/README.md");
     if (readme == files.end())
-      throw Failure("invalid_document", id + "/README.md is required");
+      throw Failure(FailureCode::invalid_document,
+                    id + "/README.md is required");
     check_readme(readme->first, readme->second);
     if (json::Text(json::Object(bytes), "type") == "subgraph")
       throw Failure(
-          "invalid_document",
+          FailureCode::invalid_document,
           path + ": a definition template does not contain child projects");
   }
   // Inspect the layout while keeping the stored bytes for both template stores.
@@ -221,15 +227,17 @@ auto CheckTemplate(TemplateFiles files) -> DocumentTemplate {
     try {
       layout = json::Object(LayoutView(files.at("layout.bin")));
     } catch (const std::exception&) {
-      throw Failure("invalid_document", "Template layout.bin is not a layout");
+      throw Failure(FailureCode::invalid_document,
+                    "Template layout.bin is not a layout");
     }
     if (layout.contains("displays") || layout.contains("frames"))
-      throw Failure("invalid_document", "Template layout must be frame-free");
+      throw Failure(FailureCode::invalid_document,
+                    "Template layout must be frame-free");
     for (const auto& [id, raw] :
          json::Object(json::Get(layout, "cards", "{}"))) {
       const auto point = json::Object(raw);
       if (!cards.contains(id))
-        throw Failure("invalid_document",
+        throw Failure(FailureCode::invalid_document,
                       "Template layout refers to an unknown Card: " + id);
       for (const auto* axis : {"x", "y"}) {
         if (!point.contains(axis)) continue;
@@ -241,7 +249,8 @@ auto CheckTemplate(TemplateFiles files) -> DocumentTemplate {
         } catch (const std::logic_error&) {
           // Invalid or out-of-range JSON coordinate.
         }
-        throw Failure("invalid_document", "Invalid template Card position");
+        throw Failure(FailureCode::invalid_document,
+                      "Invalid template Card position");
       }
     }
   }
@@ -253,16 +262,17 @@ auto CheckTemplate(TemplateFiles files) -> DocumentTemplate {
     std::set<std::string> placed;
     for (const auto& raw : json::Array(canvas.at("cards")))
       if (!placed.insert(json::Text(json::Object(raw), "id")).second)
-        throw Failure("invalid_document", "Duplicate Card in template canvas");
+        throw Failure(FailureCode::invalid_document,
+                      "Duplicate Card in template canvas");
     if (placed != cards)
-      throw Failure("invalid_document",
+      throw Failure(FailureCode::invalid_document,
                     "Template canvas and definition folders must match");
     for (const auto& raw : json::Array(canvas.at("connections"))) {
       const auto wire = json::Object(raw);
       for (const auto* end : {"from", "to"}) {
         const auto endpoint = json::Object(json::Get(wire, end, "{}"));
         if (!cards.contains(json::Text(endpoint, "card")))
-          throw Failure("invalid_document",
+          throw Failure(FailureCode::invalid_document,
                         "Template connection leaves the template");
       }
     }
@@ -273,11 +283,12 @@ auto CheckTemplate(TemplateFiles files) -> DocumentTemplate {
 auto ReadTemplateSource(const H::TemplateAddT& request, std::stop_token stop,
                         const TemplatePathCheck& check) -> DocumentTemplate {
   if (!TemplateName(request.name))
-    throw Failure("invalid_request", "Choose a valid template name");
+    throw Failure(FailureCode::invalid_request, "Choose a valid template name");
   if (const auto* folder = request.source.AsTemplateFolder()) {
     const f::path path(folder->path);
     if (!path.is_absolute() || folder->path.contains('\0'))
-      throw Failure("invalid_path", "Choose an absolute host folder path");
+      throw Failure(FailureCode::invalid_path,
+                    "Choose an absolute host folder path");
     // Canonicalize the parent (including system aliases such as /tmp on macOS).
     const auto normalized = path.lexically_normal();
     if (check) check(normalized.string());
@@ -287,16 +298,16 @@ auto ReadTemplateSource(const H::TemplateAddT& request, std::stop_token stop,
   }
   if (const auto* git = request.source.AsTemplateGit())
     return CheckTemplate(GitTemplate(*git, stop));
-  throw Failure("invalid_request", "Choose a template source");
+  throw Failure(FailureCode::invalid_request, "Choose a template source");
 }
 
 auto ReadHostTemplate(const f::path& store, const std::string& name,
                       const TemplatePathCheck& check) -> DocumentTemplate {
   if (!TemplateName(name))
-    throw Failure("invalid_request", "Choose a valid template name");
+    throw Failure(FailureCode::invalid_request, "Choose a valid template name");
   if (check) check((store / name).string());
   if (!f::is_directory(f::symlink_status(store / name)))
-    throw Failure("not_found", "Host template not found");
+    throw Failure(FailureCode::not_found, "Host template not found");
   return CheckTemplate(Read(store, name, check));
 }
 
@@ -324,7 +335,7 @@ auto HostTemplateNames(const f::path& store, const TemplatePathCheck& check)
     } catch (const fs::Error&) {
       // A folder may disappear between enumeration and opening.
     } catch (const Failure& error) {
-      if (error.code != "not_found") throw;
+      if (error.code != FailureCode::not_found) throw;
     }
   }
   std::ranges::sort(names);
@@ -335,11 +346,12 @@ auto AddHostTemplate(const f::path& store, const std::string& name,
                      const DocumentTemplate& contents) -> void {
   f::create_directories(store);
   if (!f::is_directory(f::symlink_status(store)))
-    throw Failure("invalid_path",
+    throw Failure(FailureCode::invalid_path,
                   "The host template store must be a directory");
   const auto destination = store / name;
   if (f::exists(f::symlink_status(destination)))
-    throw Failure("value_conflict", "A Host template already has this name");
+    throw Failure(FailureCode::value_conflict,
+                  "A Host template already has this name");
   Scratch staging(store);
   for (const auto& [path, bytes] : contents.files)
     fs::write_atomic(staging.path / path, bytes);

@@ -4,6 +4,7 @@ import { permissionCatalog } from './permissions'
 // windows (floating inside the page, like the macOS app's own windows).
 import { agentAppearance } from './agentAppearance'
 import { api, onServerEvent, RouteError, Status } from '../api'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { uuid } from '../wire/rpc'
 import { ChatController } from './chat'
 import { Observable } from './observable'
@@ -66,7 +67,7 @@ export class AppModel extends Observable {
       this.status = await api<Status>('/api/status')
       this.staleHostState = false
     } catch (e) {
-      this.staleHostState = e instanceof RouteError && e.code === 'stale_state'
+      this.staleHostState = e instanceof RouteError && e.code === FailureCode.stale_state
       if (!this.staleHostState) this.error = String((e as Error).message ?? e)
     }
     this.changed()

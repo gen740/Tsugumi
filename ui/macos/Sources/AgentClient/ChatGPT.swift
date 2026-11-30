@@ -31,17 +31,17 @@ public enum ChatGPTError: LocalizedError, CustomStringConvertible, Equatable {
     switch self { case .failed(let message): return "ChatGPT: \(message)" }
   }
 
-  public static func localizedMessage(_ message: String, code: String?) -> String {
+  public static func localizedMessage(_ message: String, code: FailureCode) -> String {
     providerMessage(code) ?? message
   }
 
-  public static func providerMessage(_ code: String?) -> String? {
+  public static func providerMessage(_ code: FailureCode) -> String? {
     switch code {
-    case "chatgpt_sign_in_required":
+    case .chatgptSignInRequired:
       return String(localized: "ChatGPT にもう一度サインインしてください。")
-    case "chatgpt_account_changed":
+    case .chatgptAccountChanged:
       return String(localized: "使用中の ChatGPT アカウントが変わりました。セットアップを完了するには、もう一度サインインしてください。")
-    case "chatgpt_plan_disabled":
+    case .chatgptPlanDisabled:
       return String(localized: "このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。")
     default: return nil
     }
@@ -83,7 +83,7 @@ public actor ChatGPTAuth {
     public var result: SignInResult?
     public var message: String? = nil
   }
-  private static let reauthenticationMessage = ChatGPTError.providerMessage("chatgpt_sign_in_required")
+  private static let reauthenticationMessage = ChatGPTError.providerMessage(.chatgptSignInRequired)
 
   public func status() async -> Status {
     let value = (try? await request()) ?? [:]

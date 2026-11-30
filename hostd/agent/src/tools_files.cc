@@ -15,6 +15,7 @@
 namespace tsugumi::agent {
 namespace {
 using host::Failure;
+using host::FailureCode;
 namespace H = Tsugumi::Host;
 const std::set<std::string> kProtected{
     "tsugumi.json", "layout.bin",   "_card.json",  "README.md",
@@ -168,7 +169,7 @@ auto Tools::FileOperation(const std::string& conversation,
   };
   check_cancelled();
   if (name == "project_copy" && !args.contains("base_rev"))
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "project_copy requires base_rev from project_inspect");
   if (args.contains("base_rev")) {
     const auto raw = json::String(args.at("base_rev"), args.at("base_rev"));
@@ -176,7 +177,7 @@ auto Tools::FileOperation(const std::string& conversation,
     const auto number =
         std::from_chars(raw.data(), raw.data() + raw.size(), parsed);
     if (number.ec != std::errc{} || number.ptr != raw.data() + raw.size())
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "base_rev must be an unsigned decimal integer");
   }
   const auto inspected = host::CaptureSaveBase(InspectProject(project, stop));
@@ -188,7 +189,7 @@ auto Tools::FileOperation(const std::string& conversation,
   if (args.contains("base_rev") &&
       json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))) !=
           json::UInt(json::String(revision, revision)))
-    throw Failure("revision_conflict",
+    throw Failure(FailureCode::revision_conflict,
                   "The document changed since base_rev; inspect and retry");
   std::filesystem::path root;
   {
@@ -225,8 +226,9 @@ auto Tools::FileOperation(const std::string& conversation,
       item->x = std::stod(json::Get(args, "x", "0"));
       item->y = std::stod(json::Get(args, "y", "0"));
       if (attached_card ? item->folder.empty() : item->demo.empty())
-        throw Failure("invalid_request", attached_card ? "folder is required"
-                                                       : "demo is required");
+        throw Failure(FailureCode::invalid_request, attached_card
+                                                        ? "folder is required"
+                                                        : "demo is required");
       copy.items.push_back(std::move(item));
       request.body.Set(std::move(copy));
     }
@@ -286,13 +288,14 @@ auto Tools::FileOperation(const std::string& conversation,
     check_cancelled();
     if (!SourcePath(path))
       throw Failure(
-          "permission_denied",
+          FailureCode::permission_denied,
           "Files go into an existing Card's sources (definitions/<id>/<file>); "
           "copy a whole Card with card + id: " +
               path);
     const auto card = CardRoot(path);
     if (!hashes.contains(card + "/_card.json"))
-      throw Failure("not_found", "Destination Card does not exist: " + card);
+      throw Failure(FailureCode::not_found,
+                    "Destination Card does not exist: " + card);
     check(path, true);
     json::Members transfer{{"path", json::Quote(path)},
                            {"from", json::Quote(from)}};
@@ -310,7 +313,7 @@ auto Tools::FileOperation(const std::string& conversation,
     const auto files = json::Array(json::Get(args, "files", "[]"));
     if (files.empty())
       throw Failure(
-          "invalid_request",
+          FailureCode::invalid_request,
           "Supply a non-empty explicit list of files with from and to paths");
     std::set<std::string> destinations;
     for (const auto& raw : files) {
@@ -318,10 +321,11 @@ auto Tools::FileOperation(const std::string& conversation,
       const auto file = json::Object(raw);
       const auto from = json::Text(file, "from"), to = json::Text(file, "to");
       if (!destinations.insert(to).second)
-        throw Failure("invalid_request", "Duplicate destination: " + to);
+        throw Failure(FailureCode::invalid_request,
+                      "Duplicate destination: " + to);
       if (!SourcePath(to))
         throw Failure(
-            "permission_denied",
+            FailureCode::permission_denied,
             "Files go into an existing Card's sources "
             "(definitions/<id>/<file>); copy a whole Card with card + id: " +
                 to);
@@ -340,27 +344,29 @@ auto Tools::FileOperation(const std::string& conversation,
             const auto type =
                 std::filesystem::symlink_status(root / from, error);
             if (!error && std::filesystem::is_directory(type))
-              throw Failure("invalid_path",
+              throw Failure(FailureCode::invalid_path,
                             from +
                                 " is a folder; list its files or copy the "
                                 "whole Card with card + id");
             if (!error && std::filesystem::exists(type) &&
                 !std::filesystem::is_regular_file(type))
               throw Failure(
-                  "invalid_path",
+                  FailureCode::invalid_path,
                   from +
                       " is not a regular file; choose a regular file to copy");
           }
-          throw Failure("not_found", "Not a confirmed Card source: " + from);
+          throw Failure(FailureCode::not_found,
+                        "Not a confirmed Card source: " + from);
         }
         stage(to, from, "", hashes.at(from));
       } else if (source == "scratch") {
         policy.Check(root / scratch_path / from);
         if (!fs::valid_relative_path(from))
-          throw Failure("invalid_path", "Invalid scratch path: " + from);
+          throw Failure(FailureCode::invalid_path,
+                        "Invalid scratch path: " + from);
         stage(to, scratch_path + '/' + from);
       } else
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "source must be attached, card or scratch");
     }
   } else {
@@ -372,7 +378,7 @@ auto Tools::FileOperation(const std::string& conversation,
     // data.
     if (std::filesystem::exists(work))
       throw Failure(
-          "outcome_unknown",
+          FailureCode::outcome_unknown,
           "This shell workspace already exists; inspect its previous outcome");
     std::filesystem::create_directories(work / "attached");
     std::filesystem::create_directories(work / "scratch");
@@ -423,7 +429,7 @@ auto Tools::FileOperation(const std::string& conversation,
         }
       }
       if (!matches)
-        throw Failure("external_change",
+        throw Failure(FailureCode::external_change,
                       "Reload external edits before running shell: " + path);
       initial[path] = disk_hash;
       bool may_write = SourcePath(path, true);
@@ -532,7 +538,7 @@ auto Tools::FileOperation(const std::string& conversation,
       const auto listing = fs::list_beneath(work, area);
       if (!listing.links.empty() || !listing.special.empty())
         throw Failure(
-            "invalid_path",
+            FailureCode::invalid_path,
             "Shell sources cannot contain symbolic links or special files");
       for (const auto& rel : listing.files) {
         const auto path = std::string(area) + '/' + rel;
@@ -545,7 +551,7 @@ auto Tools::FileOperation(const std::string& conversation,
         if (initial.contains(path) && initial.at(path) == digest.finish_hex())
           continue;
         if (!SourcePath(path, true))
-          throw Failure("permission_denied",
+          throw Failure(FailureCode::permission_denied,
                         "Shell changed a structural file: " + path);
         stage(path, work_path + '/' + path);
       }
@@ -553,7 +559,7 @@ auto Tools::FileOperation(const std::string& conversation,
     for (const auto& [path, hash] : initial)
       if (!seen.contains(path)) {
         if (!SourcePath(path, true))
-          throw Failure("permission_denied",
+          throw Failure(FailureCode::permission_denied,
                         "Shell removed a structural file: " + path);
         check(path, true);
         removals.push_back(json::Encode(json::Members{

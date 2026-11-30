@@ -26,7 +26,8 @@ class AgentExcludeTest : public testing::Test {
   const std::filesystem::path root = temporary.path / "project";
   auto SetUp() -> void override { std::filesystem::create_directories(root); }
   auto Refused(const std::function<void()>& call,
-               const std::string& code = "not_found") -> void {
+               Tsugumi::Service::FailureCode code =
+                   Tsugumi::Service::FailureCode::not_found) -> void {
     try {
       call();
       FAIL() << "expected refusal";
@@ -151,7 +152,7 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
                               {{"json", j::Quote(R"({"agentExclude":[]})")}})),
             base);
       },
-      "permission_denied");
+      Tsugumi::Service::FailureCode::permission_denied);
   Refused([&] {
     policy.CheckSave(
         ReadSavePlan(plan(
@@ -192,7 +193,8 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   const auto expanded = PrepareProjectEdits(
       edits, base, [](const auto&) -> std::optional<std::string> { return {}; },
       {});
-  Refused([&] { policy.CheckSave(expanded, base); }, "permission_denied");
+  Refused([&] { policy.CheckSave(expanded, base); },
+          Tsugumi::Service::FailureCode::permission_denied);
 }
 TEST_F(AgentExcludeTest, ExclusionDoesNotIdentifyARun) {
   Write(root / "tsugumi.json",

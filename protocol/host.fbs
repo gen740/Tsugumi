@@ -144,7 +144,7 @@ table ProviderStatusRequest { profile:string (required); id:string (required); }
 table ModelSelectionRequest { profile:string (required); purpose:string (required); }
 table ModelSelection { provider:Tsugumi.Service.ProviderSelection (required); }
 // source: hostd (a stored key) or oauth (a signed-in ChatGPT plan).
-table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:string; message:string; code:string; }
+table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:string; message:string; code:Tsugumi.Service.FailureCode; }
 table SignInBeginRequest { profile:string (required); client_id:string; consent:bool; issuer:string; resource:string; replace_pending:bool; }
 table SignInBegin { attempt_id:string (required); url:string (required, trace_secret); }
 table SignInActionRequest { profile:string (required); attempt_id:string; action:string (required); client_id:string; }

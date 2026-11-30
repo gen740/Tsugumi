@@ -37,7 +37,8 @@ auto Environments::Impl::LaunchInSlot(Entry& entry,
     try {
       return options.process->Launch(launch);
     } catch (const EnvironmentFailure& failure) {
-      if (failure.code != "no_project_slot" || launch.stop.stop_requested())
+      if (failure.code != Tsugumi::VMHost::FailureCode::no_project_slot ||
+          launch.stop.stop_requested())
         throw;
       if (waits % 30 == 0 && !FreeSlot(entry)) {
         auto holders = Holders(entry);

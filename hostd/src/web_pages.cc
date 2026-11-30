@@ -64,7 +64,8 @@ auto Listing(const std::filesystem::path& dir) -> H::FolderListingT {
   std::error_code error;
   const auto real = f::canonical(dir, error);
   if (error || !f::is_directory(real))
-    throw Failure("invalid_request", "Not a folder: " + dir.string());
+    throw Failure(FailureCode::invalid_request,
+                  "Not a folder: " + dir.string());
   H::FolderListingT out;
   out.path = real.string();
   if (real.has_parent_path() && real.parent_path() != real)
@@ -122,7 +123,7 @@ auto WebPages::Serve(const std::filesystem::path& root, int port,
   struct stat st{};
   if (root.empty() || ::stat((root / "index.html").c_str(), &st) != 0 ||
       !S_ISREG(st.st_mode))
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "The Web UI folder has no index.html: " + root.string());
   WebEdgeOptions options;
   options.root = root;
@@ -277,11 +278,11 @@ auto WebPages::Handle(const RequestIn& request, const H::Request& r)
     std::replace(name.begin(), name.end(), '/', '-');
     std::replace(name.begin(), name.end(), '\\', '-');
     if (name.empty() || name == "." || name == "..")
-      throw Failure("invalid_request", "Invalid folder name");
+      throw Failure(FailureCode::invalid_request, "Invalid folder name");
     const auto dir = f::path(create->parent()->str()) / name;
     std::error_code error;
     if (!f::create_directory(dir, error))
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "Cannot create " + dir.string() +
                         (error ? ": " + error.message() : ": it exists"));
     return wire::HostReply(request.request_id, Listing(dir));

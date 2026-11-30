@@ -1,4 +1,5 @@
 // The browser projects core replies; it has no script or transition fixtures.
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -115,7 +116,7 @@ console.log('Guide UI: core events and presentation, absent lists, no model or l
       CoreHost.prototype.getSettings = async function () {
         this.user.call = async <T = any>(method: string): Promise<T> => {
           if (method === 'ModelSelectionRequest') return { provider: { providerId: 'chatgpt', profile: 'desktop', model: 'fixture' } } as T
-          if (method === 'ProviderStatusRequest') return { configured: false, code: 'chatgpt_sign_in_required' } as T
+          if (method === 'ProviderStatusRequest') return { configured: false, code: FailureCode.chatgpt_sign_in_required } as T
           if (method === 'GuideAdvanceRequest') return {} as T
           throw new Error(`Unexpected request: ${method}`)
         }

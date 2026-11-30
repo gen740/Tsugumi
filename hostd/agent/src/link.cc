@@ -44,7 +44,7 @@ auto Link::Close() -> void {
     open_ = false;
     for (auto& [id, pending] : pending_) {
       pending->done = pending->failed = true;
-      pending->code = "unavailable";
+      pending->code = FailureCode::unavailable;
       pending->body = "The Agent process is not running";
     }
     for (auto& [id, stop] : serving_) stop->request_stop();
@@ -54,7 +54,7 @@ auto Link::Close() -> void {
 }
 
 auto Link::Send(uint64_t id, uint8_t kind, std::string_view method,
-                std::string_view body, std::string_view code,
+                std::string_view body, FailureCode code,
                 std::string_view message, std::string_view request) -> void {
   flatbuffers::FlatBufferBuilder builder;
   const auto frame = L::CreateFrame(
@@ -62,8 +62,7 @@ auto Link::Send(uint64_t id, uint8_t kind, std::string_view method,
       method.empty() ? 0 : builder.CreateString(method),
       builder.CreateVector(reinterpret_cast<const uint8_t*>(body.data()),
                            body.size()),
-      code.empty() ? 0 : builder.CreateString(code),
-      message.empty() ? 0 : builder.CreateString(message),
+      code, message.empty() ? 0 : builder.CreateString(message),
       request.empty() ? 0 : builder.CreateString(request));
   L::FinishFrameBuffer(builder, frame);
   std::lock_guard lock(write_);
@@ -81,7 +80,8 @@ auto Link::Call(std::string_view method, std::string body,
   {
     std::lock_guard lock(mutex_);
     if (!open_)
-      throw host::Failure("unavailable", "The Agent process is not running");
+      throw host::Failure(FailureCode::unavailable,
+                          "The Agent process is not running");
     id = next_++;
     pending_[id] = pending;
   }
@@ -97,7 +97,8 @@ auto Link::Call(std::string_view method, std::string body,
     Send(id, static_cast<uint8_t>(L::Kind::Call), method, body);
   } catch (const std::exception&) {
     Close();
-    throw host::Failure("unavailable", "The Agent process is not running");
+    throw host::Failure(FailureCode::unavailable,
+                        "The Agent process is not running");
   }
   std::stop_callback cancel(stop, [this, id] {
     try {
@@ -108,7 +109,7 @@ auto Link::Call(std::string_view method, std::string body,
   std::unique_lock lock(mutex_);
   changed_.wait(lock, [&] { return pending->done; });
   if (pending->failed) {
-    if (pending->code == "cancelled") throw Cancelled();
+    if (pending->code == FailureCode::cancelled) throw Cancelled();
     throw host::Failure(pending->code, pending->body, pending->request);
   }
   return std::move(pending->body);
@@ -122,7 +123,8 @@ auto Link::Serve(uint64_t id, std::string method, std::string body) -> void {
     if (!open_) stop->request_stop();
   }
   uint8_t kind = static_cast<uint8_t>(L::Kind::Reply);
-  std::string result, code, request;
+  std::string result, request;
+  FailureCode code{};
   try {
     result = handler_(method, body, stop->get_token());
   } catch (const host::Failure& failure) {
@@ -132,11 +134,11 @@ auto Link::Serve(uint64_t id, std::string method, std::string body) -> void {
     request = failure.request_id;
   } catch (const Cancelled&) {
     kind = static_cast<uint8_t>(L::Kind::Failure);
-    code = "cancelled";
+    code = FailureCode::cancelled;
     result = "cancelled";
   } catch (const std::exception& error) {
     kind = static_cast<uint8_t>(L::Kind::Failure);
-    code = "internal_error";
+    code = FailureCode::internal_error;
     result = error.what();
   }
   try {
@@ -202,7 +204,7 @@ auto Link::Read() -> void {
           auto& pending = *found->second;
           pending.done = true;
           pending.failed = in->kind() == L::Kind::Failure;
-          pending.code = Text(in->code());
+          pending.code = in->code();
           pending.body = pending.failed ? Text(in->message()) : body;
           pending.request = Text(in->request());
         }

@@ -21,6 +21,7 @@ from tsugumi_client import Client, RpcFailure, make, new_id, text
 from Tsugumi.Host.EnvironmentAction import EnvironmentAction
 from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
 from Tsugumi.Host.EventPayload import EventPayload
+from Tsugumi.Service.FailureCode import FailureCode
 from Tsugumi.Host.Setting import SettingT
 from Tsugumi.Host.StructuredValue import StructuredValueT
 from Tsugumi.Host.ValueKind import ValueKind
@@ -130,7 +131,7 @@ def test_trace_traffic_including_failures_is_excluded(debug_core, tmp_path):
 
         with pytest.raises(HostFailure) as failure:
             host.call("HostTraceRequest", source="missing")
-        assert failure.value.code == "unavailable"
+        assert failure.value.code == FailureCode.unavailable
         with pytest.raises(RpcFailure) as failure:
             core.wait_reply(core.send("CoreTraceRequest", CoreTraceRequestT()))
         assert failure.value.kind == "busy"
@@ -210,7 +211,7 @@ def test_host_refuses_trace_without_debug_launch(tmp_path):
         for fields in ({"mode": Mode.Capture}, {"source": ""}):
             with pytest.raises(HostFailure) as failure:
                 host.call("HostTraceRequest", **fields)
-            assert failure.value.code == "permission_denied"
+            assert failure.value.code == FailureCode.permission_denied
         assert not host.call("HostActivityRequest").busy
 
 

@@ -41,10 +41,11 @@ public enum LauncherError: LocalizedError, CustomStringConvertible, Sendable {
   /// "The operation couldn't be completed (LauncherError error 1)".
   public var errorDescription: String? { description }
 
-  /// A failure hostd acts on: no_project_slot lets it free a slot.
-  public var code: String? {
-    if case .noProjectSlot = self { return "no_project_slot" }
-    return nil
+  /// A failure hostd acts on (VMHost.FailureCode no_project_slot): it lets
+  /// hostd free a slot.
+  public var noSlot: Bool {
+    if case .noProjectSlot = self { return true }
+    return false
   }
 
   private static func reasonText(_ r: String) -> String {

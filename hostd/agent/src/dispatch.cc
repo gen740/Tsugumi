@@ -19,17 +19,19 @@
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 using host::Failure;
+using host::FailureCode;
 namespace {
 auto Text(const flatbuffers::String* value) -> std::string {
   return value ? value->str() : "";
 }
-auto LayoutToolFailure(const std::string& kind, const std::string& message)
+auto LayoutToolFailure(FailureCode kind, const std::string& message)
     -> std::string {
   return json::Encode(json::Members{
       {"reply", json::Quote("Failure")},
-      {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
-                                           {"diagnostic", json::Quote(message)},
-                                           {"args", "[]"}})}});
+      {"value", json::Encode(json::Members{
+                    {"kind", json::Quote(host::FailureName(kind))},
+                    {"diagnostic", json::Quote(message)},
+                    {"args", "[]"}})}});
 }
 auto ToolOutput(std::string_view raw, bool error,
                 std::vector<std::string> resources) -> ToolResult {
@@ -57,7 +59,7 @@ auto ToolDispatch::Specs(bool guide) -> std::vector<ToolSpec> {
 auto ToolDispatch::RequireHelperPermission(const HelperScope& boundary)
     -> void {
   if (!boundary.scoped() && !host.allow_unscoped())
-    throw Failure("permission_denied",
+    throw Failure(FailureCode::permission_denied,
                   "Unscoped helpers are disabled; ask the parent for "
                   "explicit read_cards, write_cards and run_cards");
 }
@@ -109,7 +111,8 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
   const auto call = catalog.ResolveCall(requested_call, role);
   if (c.role == "guide" && call.name != "tools" &&
       !catalog.Allows(call.name, role))
-    throw Failure("permission_denied", "Tool unavailable for the guide role");
+    throw Failure(FailureCode::permission_denied,
+                  "Tool unavailable for the guide role");
   auto args = json::Object(call.arguments);
   // A model-side view choice (ModelView), not a project request field.
   if (call.name == "project_inspect") args.erase("detail");
@@ -155,7 +158,8 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
         const auto offset = json::UInt(json::Get(args, "offset"),
                                        json::UInt(json::Text(args, "offset")));
         if (offset > block.text.size())
-          throw Failure("invalid_request", "Result offset exceeds total_bytes");
+          throw Failure(FailureCode::invalid_request,
+                        "Result offset exceeds total_bytes");
         const auto limit = std::clamp(
             json::UInt(json::Get(args, "limit_bytes"), kResultPageBytes),
             uint64_t{1}, uint64_t{kResultPageBytes});
@@ -183,7 +187,8 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
             block.resource_ids};
       }
     }
-    throw Failure("not_found", "No saved tool result with this call_id");
+    throw Failure(FailureCode::not_found,
+                  "No saved tool result with this call_id");
   }
   // Model-facing defaults belong to the host. UI/core paging is unchanged.
   if (call.name == "run_value_read" || call.name == "artifact_read" ||
@@ -198,7 +203,8 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
   }
   if (call.name == "guide_show") {
     if (c.role != "guide" || helper)
-      throw Failure("permission_denied", "Only the guide can show guidance");
+      throw Failure(FailureCode::permission_denied,
+                    "Only the guide can show guidance");
     auto event = wire::Event("toolStarted");
     event.id = call.id;
     event.name = call.name;
@@ -221,13 +227,13 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
         HelperScope::Validate(spec, policy);
         if (boundary) boundary->CheckChild(spec);
       } catch (const std::exception& error) {
-        throw Failure("invalid_request", error.what());
+        throw Failure(FailureCode::invalid_request, error.what());
       }
       const auto& spec = tasks.back();
       if (spec.name.size() > 128 || spec.instruction.empty() ||
           spec.name.empty() || !names.insert(spec.name).second)
         throw Failure(
-            "invalid_request",
+            FailureCode::invalid_request,
             "Each helper needs a unique name and a nonempty instruction");
     }
     if (boundary) {
@@ -237,7 +243,7 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
       if (const auto* previous =
               stored.Delegation(boundary->identity, call.id)) {
         if (previous->digest != digest)
-          throw Failure("conflict",
+          throw Failure(FailureCode::conflict,
                         "Delegation ID reused with different tasks");
       } else {
         uint64_t total = 0;
@@ -246,7 +252,7 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
             total += delegation.count;
         if (total > boundary->count() ||
             tasks.size() > boundary->count() - total)
-          throw Failure("permission_denied",
+          throw Failure(FailureCode::permission_denied,
                         "Helper lifetime child count exhausted");
         conversations->PutDelegation(
             conversation,
@@ -360,7 +366,7 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
     } catch (const Failure& error) {
       // Host invariant failures terminate the turn; the model cannot repair
       // them by changing its arguments or retrying the operation.
-      if (error.code == "internal_error") throw;
+      if (error.code == FailureCode::internal_error) throw;
       return ToolResult{
           LayoutToolFailure(error.code, error.what()), true, {}, {}};
     } catch (const std::exception& error) {
@@ -448,7 +454,7 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
           if (!reserved) return std::nullopt;
           if (reserved->digest != crypto::sha256_hex(call.arguments) ||
               reserved->count != tasks.size())
-            throw Failure("conflict",
+            throw Failure(FailureCode::conflict,
                           "Delegation ID reused with different tasks");
           return reconcile(call);
         }
@@ -500,7 +506,8 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       const auto conversation = input->conversation_id()->str();
       if (input->project_id()) {
         if (conversation != "external-" + input->project_id()->str())
-          throw Failure("invalid_request", "Expected the external project conversation");
+          throw Failure(FailureCode::invalid_request,
+                        "Expected the external project conversation");
         conversations->Ensure(conversation, input->project_id()->str(), "worker", false);
       } else {
         conversations->OwnConversation(conversation, human);
@@ -548,7 +555,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
     case A::RequestPayload::ToolCallRequest: {
       auto p = r->value_as_ToolCallRequest();
       if (p->op_id()->size() == 0 || p->op_id()->size() > 256)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "A tool call needs a nonempty ID of at most 256 bytes");
       const auto id = p->conversation_id()->str(),
                  project = Text(p->project_id());
@@ -563,7 +570,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
           call.name == "template_add" || call.name == "template_import" ||
           call.name == "run_status" || call.name == "run") {
         if (file_calls.contains(shell_key))
-          throw Failure("busy", "This tool call is already running");
+          throw Failure(FailureCode::busy, "This tool call is already running");
         shell_stop = std::make_shared<std::stop_source>();
         file_calls.emplace(
             shell_key, FileCall{project.empty()
@@ -638,7 +645,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       return wire::AgentReply(request.request_id, std::move(reply));
     }
     default:
-      throw Failure("invalid_request", "Unsupported tool request");
+      throw Failure(FailureCode::invalid_request, "Unsupported tool request");
   }
 }
 }  // namespace tsugumi::agent

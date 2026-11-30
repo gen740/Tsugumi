@@ -223,7 +223,7 @@ TEST(ProjectOperationUndo, UnrelatedWriterChangesSurviveAndConflictsBlockUndo) {
     PrepareProjectEdits(inverse, current, read);
     FAIL() << "Undo must refuse a conflicting writer";
   } catch (const Failure& failure) {
-    EXPECT_EQ(failure.code, "value_conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::value_conflict);
   }
 }
 
@@ -944,7 +944,7 @@ TEST(ProjectOperationTransform, AgentCannotDropOrRelocateAnExcludedTree) {
         project.Apply(std::move(body));
         FAIL() << "expected refusal";
       } catch (const Failure& failure) {
-        EXPECT_EQ(failure.code, "not_found");
+        EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::not_found);
       }
       EXPECT_EQ(project.saves, 0);
       EXPECT_EQ(project.files, before);

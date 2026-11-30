@@ -1200,8 +1200,19 @@ ProviderError::ProviderError(std::string message, bool retryable_value,
       code(std::move(code_value)),
       curl_code(curl_code_value) {}
 
-auto ProviderError::reason_code() const -> std::string {
-  return sign_in_required ? "chatgpt_sign_in_required" : code;
+auto ProviderError::reason_code() const -> Tsugumi::Service::FailureCode {
+  using Tsugumi::Service::FailureCode;
+  if (sign_in_required ||
+      code == EnumNameFailureCode(FailureCode::chatgpt_sign_in_required))
+    return FailureCode::chatgpt_sign_in_required;
+  if (code == EnumNameFailureCode(FailureCode::chatgpt_plan_disabled))
+    return FailureCode::chatgpt_plan_disabled;
+  return FailureCode::provider_error;
+}
+
+auto ProviderError::provider_code() const -> std::string {
+  return reason_code() == Tsugumi::Service::FailureCode::provider_error ? code
+                                                                        : "";
 }
 
 auto ValidToolArguments(std::string_view json) -> bool {

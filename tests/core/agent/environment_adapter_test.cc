@@ -665,7 +665,7 @@ class SlotDouble final : public host::EnvironmentProcess {
         static_cast<std::ptrdiff_t>(slots))
       throw host::EnvironmentFailure(
           "the shared VM runs at most 2 projects at once", "",
-          "no_project_slot");
+          Tsugumi::VMHost::FailureCode::no_project_slot);
     const auto control = std::find(launch.arguments.begin(),
                                    launch.arguments.end(), "--control-dir");
     Tsugumi::State::ServerReadyT ready;

@@ -265,7 +265,7 @@ import TsugumiTestSupport
           try await setSearch(false, on: shared, expected: stale)
           Issue.record("Accepted an edit from the previous store")
         } catch let failure as CoreHostFailure {
-          #expect(failure.code == "conflict")
+          #expect(failure.code == .conflict)
         }
         let current = try await shared.call("SettingsGetRequest", ["profile": "desktop"])
         let values = try #require(current["values"] as? [[String: Any]])

@@ -336,7 +336,7 @@ Thread.detachNewThread {
             catch {
               let failure = Tsugumi_VMHost_FailureT()
               failure.message = (error as? LauncherError)?.english ?? "\(error)"
-              failure.code = (error as? LauncherError)?.code
+              failure.code = (error as? LauncherError)?.noSlot == true ? .noProjectSlot : .none_
               peer.emit(encode(failure, reply: .failure, id: message.requestId))
             }
           }

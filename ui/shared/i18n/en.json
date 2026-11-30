@@ -396,8 +396,6 @@
   "このタブで開く": "Open in This Tab",
   "このデバイスのトークンは消しましたが、OpenAI 側での取り消しを確かめられませんでした。ChatGPT の設定で Tsugumi の接続を解除できます。": "The tokens on this device were removed, but the revocation at OpenAI could not be confirmed. You can disconnect Tsugumi in ChatGPT settings.",
   "このデモを開く": "Open This Demo",
-  "このビルドには既定の Nixpkgs が設定されていません。": "This build has no default Nixpkgs pin.",
-  "このフォルダのプロジェクト ID が変更または削除されました。このプロジェクトを閉じて開き直し、現在の ID で登録してください。会話の記録は削除していません。": "This folder's project identity changed or was removed. Close and reopen this project to register its current identity. Conversation records have not been deleted.",
   "このフォルダの選択を解除": "Deselect this folder",
   "このフォルダを追加": "Add this folder",
   "このフォルダ内のプロジェクトを、下の階層も含めて信頼します。シンボリックリンクの参照先が外にあるプロジェクトは含みません。": "Trust projects in these folders at every depth. Projects reached through symbolic links that point outside them are excluded.",

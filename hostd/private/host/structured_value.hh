@@ -44,11 +44,13 @@ inline auto StructuredText(const Tsugumi::Host::StructuredValueT& node)
 inline auto StructuredMembers(const Tsugumi::Host::StructuredValueT& node)
     -> json::Members {
   if (node.kind != Tsugumi::Host::ValueKind::Object)
-    throw Failure("invalid_request", "selector match must be an object");
+    throw Failure(FailureCode::invalid_request,
+                  "selector match must be an object");
   json::Members members;
   for (const auto& child : node.children)
     if (!members.emplace(child->key, StructuredText(*child)).second)
-      throw Failure("invalid_request", "duplicate selector match member");
+      throw Failure(FailureCode::invalid_request,
+                    "duplicate selector match member");
   return members;
 }
 inline auto StructuredText(const Tsugumi::Host::StructuredValueT& node)
@@ -59,7 +61,8 @@ inline auto StructuredText(const Tsugumi::Host::StructuredValueT& node)
       std::string text = "{";
       for (const auto& child : node.children) {
         if (!keys.insert(child->key).second)
-          throw Failure("invalid_request", "duplicate object member");
+          throw Failure(FailureCode::invalid_request,
+                        "duplicate object member");
         if (text.size() > 1) text += ',';
         text += json::Quote(child->key) + ':' + StructuredText(*child);
       }
@@ -81,11 +84,11 @@ inline auto StructuredText(const Tsugumi::Host::StructuredValueT& node)
       return json::Quote(node.text);
     case Tsugumi::Host::ValueKind::Number:
       if (node.text.find_first_of("-0123456789") != 0)
-        throw Failure("invalid_request", "invalid selector number");
+        throw Failure(FailureCode::invalid_request, "invalid selector number");
       ValidJson(node.text);
       return node.text;
   }
-  throw Failure("invalid_request", "unknown selector match kind");
+  throw Failure(FailureCode::invalid_request, "unknown selector match kind");
 }
 inline auto ParseStructuredValue(const std::string& text)
     -> std::unique_ptr<Tsugumi::Host::StructuredValueT> {

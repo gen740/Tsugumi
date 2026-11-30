@@ -10,7 +10,7 @@ inline auto Text(const flatbuffers::String* value) -> std::string {
 }
 inline auto Human(bool human) -> void {
   if (!human)
-    throw Failure("permission_denied",
+    throw Failure(FailureCode::permission_denied,
                   "This operation requires the authenticated user");
 }
 }  // namespace tsugumi::host

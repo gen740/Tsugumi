@@ -5,12 +5,13 @@ import { chatRoutes, chatStatus, hostRequest } from './chat'
 import { CoreHost, CoreHostError } from './coreHost'
 import { hostEnvironments } from './environment'
 import { hostProjectErrorText } from './hostProjects'
+import type { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { language } from '../i18n'
 
 type Handler = (b: any, url: URL, signal?: AbortSignal) => unknown | Promise<unknown>
 
 export class RouteError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly code?: FailureCode) { super(message) }
 }
 
 interface Home {

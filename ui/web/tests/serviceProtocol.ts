@@ -1,6 +1,7 @@
 import * as H from '../shared/gen/tsugumi/host'
 import { HostConnection } from '../src/wire/host'
 import { AcknowledgementT } from '../shared/gen/tsugumi/service/acknowledgement'
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import { ProjectTrust } from '../shared/gen/tsugumi/host/project-trust'
 import { PermissionKinds } from '../shared/gen/tsugumi/host/permission-kinds'
 import { Settings } from '../shared/gen/tsugumi/host/settings'
@@ -65,12 +66,12 @@ assert.equal(decoded.id, high)
 assert.equal(decoded.value.next_seq, high)
 assert.equal(decoded.value.events[0].seq, high)
 assert.equal(decoded.value.events[0].event.input, '{"x":1}')
-const failure = decodeReply(reply(ReplyPayload.Failure, new FailureT('decision_required', 'Waiting for the person', 'decision-1')), false)
+const failure = decodeReply(reply(ReplyPayload.Failure, new FailureT(FailureCode.decision_required, 'Waiting for the person', 'decision-1')), false)
 assert.ok(failure.error instanceof CoreHostError)
 assert.equal(failure.error.requestId, 'decision-1')
 const locked = decodeReply(reply(ReplyPayload.Failure,
-  new FailureT('busy', 'Internal diagnostic', null, new ConversationLockT(2345, 'Tsugumi Dev'))), false).error!
-assert.equal(locked.code, 'busy')
+  new FailureT(FailureCode.busy, 'Internal diagnostic', null, new ConversationLockT(2345, 'Tsugumi Dev'))), false).error!
+assert.equal(locked.code, FailureCode.busy)
 assert.equal(hostProjectErrorText(locked.code, locked.message), language() === 'en'
   ? "Tsugumi Dev (PID 2345) has this project's conversations open. Quit that process, then reload to open them here."
   : 'Tsugumi Dev（PID 2345）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。')
@@ -295,9 +296,7 @@ const { ExecutionServicesT } = await import('../shared/gen/tsugumi/host/executio
 
 // A project's conversation failure keeps a recovery action in both languages.
 {
-  const text = hostProjectErrorText('conversation_identity_mismatch')
+  const text = hostProjectErrorText(FailureCode.conversation_identity_mismatch)
   assert.ok(text.trim())
-  assert.notEqual(text, hostProjectErrorText('stale_project'))
-  assert.notEqual(text, hostProjectErrorText('unknown'))
-  assert.notEqual(hostProjectErrorText('stale_project'), hostProjectErrorText('unknown'))
+  assert.notEqual(text, hostProjectErrorText(FailureCode.unspecified))
 }

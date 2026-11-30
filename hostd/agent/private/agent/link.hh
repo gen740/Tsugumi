@@ -16,6 +16,8 @@
 #include <string_view>
 #include <thread>
 
+#include "tsugumi/protocol/service_common_generated.h"
+
 namespace tsugumi::agent {
 class Link {
  public:
@@ -44,12 +46,12 @@ class Link {
   struct Pending {
     bool done = false;
     bool failed = false;
-    std::string code;
+    Tsugumi::Service::FailureCode code{};
     std::string body;
     std::string request;
   };
   auto Send(uint64_t id, uint8_t kind, std::string_view method,
-            std::string_view body, std::string_view code = {},
+            std::string_view body, Tsugumi::Service::FailureCode code = {},
             std::string_view message = {}, std::string_view request = {})
       -> void;
   auto Read() -> void;

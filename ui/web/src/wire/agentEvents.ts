@@ -23,7 +23,7 @@ async function openAgent(): Promise<Read> {
     const reply = A.Message.getRootAsMessage(new ByteBuffer(response)).unpack().payload as A.ReplyT
     if (reply.valueType === A.ReplyPayload.Failure) {
       const failure = reply.value as FailureT
-      throw new Error(modelErrorMessage(s(failure.message), s(failure.code)))
+      throw new Error(modelErrorMessage(s(failure.message), failure.code))
     }
     if (reply.valueType !== expected) throw new RPCError('protocol', 'Unexpected Agent RPC reply')
     return reply.value
@@ -63,7 +63,7 @@ function eventFields(e: A.EventT) {
   return {
     kind: s(e.kind), text: s(e.text), message: s(e.message), input: s(e.inputJson), id: s(e.id), name: s(e.name),
     arguments: s(e.inputJson ?? e.text), delta: s(e.inputJson ?? e.text), index: e.index, ok: e.ok,
-    asked: e.asked.map(s), code: sOpt(e.code),
+    asked: e.asked.map(s), code: e.code, providerCode: sOpt(e.providerCode),
   }
 }
 

@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/protocol/service_common_generated.h"
+
 namespace tsugumi::agent {
 
 enum class ProviderAPI { AnthropicMessages, OpenAIResponses };
@@ -121,10 +123,15 @@ class ProviderError final : public std::runtime_error {
   bool retryable;
   int status;
   std::chrono::milliseconds retry_after;
+  // The provider's own error code, or a host-defined ChatGPT account state
+  // (chatgpt_sign_in_required, chatgpt_plan_disabled).
   std::string code;
   int curl_code;
   bool sign_in_required = false;
-  auto reason_code() const -> std::string;
+  // The failure the services report: a ChatGPT account state, otherwise
+  // provider_error with provider_code() carrying the provider's own code.
+  auto reason_code() const -> Tsugumi::Service::FailureCode;
+  auto provider_code() const -> std::string;
 };
 
 // Runs one HTTP streaming request on the caller's worker thread. The callback

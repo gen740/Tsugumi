@@ -110,10 +110,11 @@ auto offset_of(const std::string& text, uint64_t line, uint64_t col)
 auto Format(const H::FileFormatRequestT& request) -> H::FileFormatResultT {
   const auto& rel = request.path;
   if (!fs::valid_relative_path(rel))
-    throw ProjectFailure("invalid_path", "invalid path " + rel);
+    throw ProjectFailure(FailureCode::invalid_path, "invalid path " + rel);
   const auto extension = stdfs::path(rel).extension();
   if (extension != ".json" && extension != ".nix")
-    throw ProjectFailure("unsupported", "Formatting supports .json and .nix");
+    throw ProjectFailure(FailureCode::unsupported,
+                         "Formatting supports .json and .nix");
   H::FileFormatResultT result;
   auto text = request.text;
   auto syntax = [&](const std::string& message,
@@ -143,7 +144,8 @@ auto Format(const H::FileFormatRequestT& request) -> H::FileFormatResultT {
       _NSGetExecutablePath(nullptr, &size);
       std::string path(size, '\0');
       if (_NSGetExecutablePath(path.data(), &size) != 0)
-        throw ProjectFailure("unavailable", "Cannot locate host executable");
+        throw ProjectFailure(FailureCode::unavailable,
+                             "Cannot locate host executable");
       exe = (stdfs::canonical(stdfs::path(path.c_str())).parent_path() /
              "../Resources/formatters" / exe.substr(8))
                 .lexically_normal()
@@ -151,7 +153,7 @@ auto Format(const H::FileFormatRequestT& request) -> H::FileFormatResultT {
     }
 #endif
     if (exe.empty() || !stdfs::path(exe).is_absolute())
-      throw ProjectFailure("unsupported",
+      throw ProjectFailure(FailureCode::unsupported,
                            "This host build does not provide nixfmt");
     auto dir =
         stdfs::temp_directory_path() / ("tsugumi-format-" + crypto::uuid4());

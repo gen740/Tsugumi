@@ -47,7 +47,9 @@ auto Failure(const Reply& reply) -> std::string_view {
     if constexpr (requires { error->kind(); }) {
       return D::EnumNameFailureKind(error->kind());
     } else if constexpr (requires { error->code(); }) {
-      return error->code()->string_view();
+      // Service and VM helper failure codes; found by argument lookup.
+      if (static_cast<int>(error->code()) == 0) return "failure";
+      return EnumNameFailureCode(error->code());
     } else {
       return "failure";
     }

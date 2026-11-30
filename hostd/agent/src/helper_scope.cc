@@ -19,7 +19,7 @@ namespace {
 auto Deny(const std::string& detail,
           const std::string& next = "Ask the parent to delegate the required "
                                     "Cards") -> void {
-  throw host::Failure("permission_denied",
+  throw host::Failure(FailureCode::permission_denied,
                       "Helper scope denied: " + detail + ". " + next + ".");
 }
 // A wire list is a set of edges; its order is not an authority boundary.

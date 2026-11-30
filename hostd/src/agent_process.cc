@@ -52,7 +52,8 @@ auto AgentProcess::Reap() -> void {
 
 auto AgentProcess::Ensure() -> std::shared_ptr<agent::Link> {
   std::lock_guard lock(mutex_);
-  if (stopped_) throw Failure("unavailable", "Host service is stopping");
+  if (stopped_)
+    throw Failure(FailureCode::unavailable, "Host service is stopping");
   if (link_ && link_->Open()) return link_;
   if (link_) {
     // The previous Agent has gone away; it is started again below.
@@ -61,7 +62,7 @@ auto AgentProcess::Ensure() -> std::shared_ptr<agent::Link> {
   }
   int ends[2];
   if (::socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0)
-    throw Failure("unavailable", "Cannot open the Agent link");
+    throw Failure(FailureCode::unavailable, "Cannot open the Agent link");
   ::fcntl(ends[0], F_SETFD, FD_CLOEXEC);
   ::fcntl(ends[1], F_SETFD, FD_CLOEXEC);
   proc::Spec spec;
@@ -79,9 +80,9 @@ auto AgentProcess::Ensure() -> std::shared_ptr<agent::Link> {
   } catch (const std::exception& error) {
     ::close(ends[0]);
     ::close(ends[1]);
-    throw Failure("unavailable",
-                  std::string("Cannot start the Agent process: ") +
-                      error.what());
+    throw Failure(
+        FailureCode::unavailable,
+        std::string("Cannot start the Agent process: ") + error.what());
   }
   ::close(ends[1]);
   link_ = std::make_shared<agent::Link>(ends[0], handler_);

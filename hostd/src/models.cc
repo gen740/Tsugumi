@@ -98,7 +98,8 @@ auto Models::Handle(const RequestIn& request, bool human,
   const auto* p = r->value_as_ModelsListRequest();
   const auto key = p->provider_id()->str();
   if (key.empty())
-    throw Failure("invalid_request", "A model catalog needs a provider ID");
+    throw Failure(FailureCode::invalid_request,
+                  "A model catalog needs a provider ID");
   const CatalogKey connection{key, flatbuffers::GetStringView(p->profile()),
                               flatbuffers::GetStringView(p->account_profile())};
   if (p->refresh()) {

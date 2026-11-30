@@ -10,6 +10,7 @@
 
 #include "tsugumi/protocol/demo_index_generated.h"
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/protocol/service_common_generated.h"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
@@ -25,10 +26,11 @@ auto ReadProjectFiles(
 // folder name.
 auto ProjectDisplayName(const std::filesystem::path& folder) -> std::string;
 
+using FailureCode = Tsugumi::Service::FailureCode;
 struct ProjectFailure : std::runtime_error {
-  ProjectFailure(std::string c, std::string message)
-      : std::runtime_error(std::move(message)), code(std::move(c)) {}
-  std::string code;
+  ProjectFailure(FailureCode c, std::string message)
+      : std::runtime_error(std::move(message)), code(c) {}
+  FailureCode code;
 };
 
 // Called under the host's request mutex. The daemon is the only registry
