@@ -2042,7 +2042,7 @@ void Service::history_delete(RequestIn& req) {
           }
           db.prepare("INSERT INTO pending_history_deletions VALUES(?,?,?,?,?)")
               .bind(1, op_id)
-              .bind(2, digest)
+              .bind_blob(2, History::digest_blob(digest))
               .bind(3, json::Encode(encoded))
               .bind(4, files)
               .bind(5, before)

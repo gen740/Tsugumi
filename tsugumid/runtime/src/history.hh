@@ -153,6 +153,8 @@ class History {
       -> std::vector<std::pair<std::string, std::string>>;
   static auto output_artifact_ids(const types::Type& type, std::string_view bytes)
       -> std::set<ArtifactKey>;
+  // A request digest (lowercase hexadecimal) as the bytes stored.
+  static auto digest_blob(const std::string& hex) -> std::string;
   static void put_receipt(sql::Db& db, const std::string& op_id,
                           const std::string& kind, const std::string& digest,
                           const std::string& bytes);

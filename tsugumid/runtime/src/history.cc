@@ -6,6 +6,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include "history_log.hh"
 #include "history_terminal.hh"
 #include "history_zstd.hh"
+#include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -384,6 +386,22 @@ auto schema_path(const std::string& hash) -> std::string {
   return "schemas/" + hash + ".bfbs";
 }
 
+// Lowercase hexadecimal text kept as its bytes ("" stays empty).
+auto hex_bytes(std::string_view hex) -> std::string {
+  if (hex.size() % 2 ||
+      hex.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+    throw sql::Error("invalid hexadecimal identifier");
+  std::string bytes(hex.size() / 2, '\0');
+  for (size_t i = 0; i < bytes.size(); ++i)
+    std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2,
+                    reinterpret_cast<uint8_t&>(bytes[i]), 16);
+  return bytes;
+}
+
+auto bytes_hex(std::string_view bytes) -> std::string {
+  return crypto::hex(bytes.data(), bytes.size());
+}
+
 // A SHA-256 kept as its 32 bytes.
 auto digest_bytes(std::string_view hex) -> std::string {
   if (!crypto::is_sha256_hex(hex)) throw sql::Error("invalid SHA-256");
@@ -478,7 +496,7 @@ auto put_schema(sql::Db& db, const types::Type& t) -> std::string {
 constexpr const char* kRunSummaryColumns =
     "run_id, state, rev, execution_rev, accepted_at, started_at, ended_at, "
     "source_hash, target, propagate, "
-    "(SELECT commit_id FROM run_commits c WHERE c.run_id = runs.run_id), "
+    "(SELECT commit_id FROM run_commits c WHERE c.run = runs.seq), "
     "partial_run, uses_partial_result";
 
 auto run_row(const sql::Stmt& st) -> RunSummaryData {
@@ -490,10 +508,10 @@ auto run_row(const sql::Stmt& st) -> RunSummaryData {
   s.status.accepted_at = st.opt_i64(4);
   s.status.started_at = st.opt_i64(5);
   s.status.ended_at = st.opt_i64(6);
-  s.source_hash = st.text(7);
+  s.source_hash = bytes_hex(st.blob(7));
   s.target = path_from_key(st.text(8));
   s.propagate = st.i64(9) != 0;
-  if (!st.is_null(10)) s.status.commit = st.text(10);
+  if (!st.is_null(10)) s.status.commit = bytes_hex(st.blob(10));
   s.status.partial_run = st.i64(11) != 0;
   s.status.uses_partial_result = st.i64(12) != 0;
   return s;
@@ -657,7 +675,7 @@ CREATE TABLE IF NOT EXISTS runs(
   run_id TEXT NOT NULL UNIQUE,
   state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
-  source_hash TEXT NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
+  source_hash BLOB NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
   partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS run_cards(
   run INTEGER NOT NULL, card INTEGER NOT NULL, path TEXT NOT NULL, definition BLOB,
@@ -667,7 +685,7 @@ CREATE TABLE IF NOT EXISTS run_batches(
   first_invocation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
   execution_list INTEGER NOT NULL, complete INTEGER NOT NULL, failed INTEGER NOT NULL, outputs BLOB NOT NULL,
   PRIMARY KEY(run, card, activation)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS run_commits(run INTEGER PRIMARY KEY, commit_id BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS invocations(
   run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   activation INTEGER, state INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
@@ -698,7 +716,7 @@ CREATE TABLE IF NOT EXISTS view_pictures(
 CREATE TABLE IF NOT EXISTS checkpoints(
   run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   reached_at INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
-  sound TEXT NOT NULL,
+  sound NOT NULL,
   PRIMARY KEY(run, card, invocation));
 CREATE TABLE IF NOT EXISTS invocation_counter(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
@@ -713,10 +731,10 @@ CREATE TABLE IF NOT EXISTS remote_releases(
 CREATE TABLE IF NOT EXISTS last_inputs(
   card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_history_deletions(
-  op_id TEXT PRIMARY KEY, digest TEXT NOT NULL, ids TEXT NOT NULL,
+  op_id TEXT PRIMARY KEY, digest BLOB NOT NULL, ids TEXT NOT NULL,
   artifact_bytes INTEGER NOT NULL, database_bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(
-  op_id TEXT PRIMARY KEY, kind TEXT NOT NULL, digest TEXT NOT NULL, result BLOB NOT NULL, path TEXT, size INTEGER NOT NULL);
+  op_id TEXT PRIMARY KEY, kind INTEGER NOT NULL, digest BLOB NOT NULL, result BLOB NOT NULL, path TEXT, size INTEGER NOT NULL);
 )SQL");
 }
 
@@ -874,7 +892,7 @@ void History::insert_run(sql::Db& db, const RunSummaryData& s) {
       .bind(6, s.status.started_at)
       .bind(7, s.status.ended_at)
       .bind_null(8)
-      .bind(9, s.source_hash)
+      .bind_blob(9, hex_bytes(s.source_hash))
       .bind(10, path_key(s.target))
       .bind(11, s.propagate)
       .bind(12, s.status.partial_run)
@@ -882,9 +900,9 @@ void History::insert_run(sql::Db& db, const RunSummaryData& s) {
       .run();
   if (s.status.commit)
     db.prepare(
-          "INSERT OR REPLACE INTO run_commits(run_id, commit_id) VALUES(?,?)")
-        .bind(1, *s.status.run_id)
-        .bind(2, *s.status.commit)
+          "INSERT OR REPLACE INTO run_commits(run, commit_id) VALUES(?,?)")
+        .bind(1, keys::run(db, *s.status.run_id))
+        .bind_blob(2, hex_bytes(*s.status.commit))
         .run();
   if (s.status.failure) update_run(db, s.status);
 }
@@ -1250,6 +1268,31 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
       .run();
 }
 
+namespace {
+// receipts.kind: the operations whose replies the run history keeps.
+constexpr std::array<std::string_view, 7> kReceiptKinds{
+    "run",     "version",        "checkout",
+    "cache_clear", "history_delete", "history_category_delete",
+    "shell"};
+
+auto receipt_kind(std::string_view kind) -> int {
+  const auto found = std::ranges::find(kReceiptKinds, kind);
+  if (found == kReceiptKinds.end())
+    throw sql::Error("unknown receipt kind " + std::string(kind));
+  return static_cast<int>(found - kReceiptKinds.begin()) + 1;
+}
+
+auto receipt_kind_name(int64_t kind) -> std::string {
+  if (kind < 1 || kind > static_cast<int64_t>(kReceiptKinds.size()))
+    throw sql::Error("invalid receipt kind");
+  return std::string(kReceiptKinds[kind - 1]);
+}
+}  // namespace
+
+auto History::digest_blob(const std::string& hex) -> std::string {
+  return hex_bytes(hex);
+}
+
 void History::put_receipt(sql::Db& db, const std::string& op_id,
                           const std::string& kind, const std::string& digest,
                           const std::string& bytes) {
@@ -1266,8 +1309,8 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
         "size) "
         "VALUES(?,?,?,?,?,?)")
       .bind(1, op_id)
-      .bind(2, kind)
-      .bind(3, digest)
+      .bind(2, receipt_kind(kind))
+      .bind_blob(3, hex_bytes(digest))
       .bind_blob(4, path ? std::string_view("") : std::string_view(bytes))
       .bind(5, path)
       .bind(6, static_cast<uint64_t>(bytes.size()))
@@ -1281,20 +1324,22 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
   std::vector<int64_t> expired;
   {
     auto rows = db.prepare(R"sql(
-      SELECT rowid, kind, CASE WHEN kind = 'shell' THEN result END, path FROM receipts
+      SELECT rowid, kind, CASE WHEN kind = ?3 THEN result END, path FROM receipts
       WHERE rowid IN (
         SELECT rowid FROM (
           SELECT rowid, row_number() OVER recent AS count,
             sum(size + length(CAST(op_id AS BLOB)) +
-                length(kind) + length(digest)) OVER recent AS size
+                length(digest) + 1) OVER recent AS size
           FROM receipts WHERE size > 0
           WINDOW recent AS (ORDER BY rowid DESC)
-        ) WHERE count > 1 AND (count > ? OR size > ?)
+        ) WHERE count > 1 AND (count > ?1 OR size > ?2)
       )
     )sql");
-    rows.bind(1, kReceiptCount).bind(2, kReceiptBytes);
+    rows.bind(1, kReceiptCount)
+        .bind(2, kReceiptBytes)
+        .bind(3, receipt_kind("shell"));
     while (rows.step()) {
-      if (rows.text(1) == "shell") {
+      if (rows.i64(1) == receipt_kind("shell")) {
         const auto result =
             rows.is_null(3) ? rows.blob(2)
                             : history_files::read_registered(db, rows.text(3));
@@ -1433,12 +1478,13 @@ std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
                                                     const std::string& op_id) {
   auto st = db.prepare(
       "SELECT kind, digest, result, path FROM receipts WHERE op_id=?1 "
-      "UNION ALL SELECT 'history_delete', digest, NULL, NULL "
+      "UNION ALL SELECT ?2, digest, NULL, NULL "
       "FROM pending_history_deletions WHERE op_id=?1");
-  st.bind(1, op_id);
+  st.bind(1, op_id).bind(2, receipt_kind("history_delete"));
   if (!st.step()) return std::nullopt;
-  if (st.is_null(2))
-    return ReceiptRow{st.text(0), st.text(1), {}, true};
+  const auto kind = receipt_kind_name(st.i64(0));
+  const auto digest = bytes_hex(st.blob(1));
+  if (st.is_null(2)) return ReceiptRow{kind, digest, {}, true};
   auto bytes = st.is_null(3) ? st.blob(2)
                              : history_files::read_registered(db, st.text(3));
   if (bytes.empty()) {
@@ -1453,7 +1499,7 @@ std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
     bytes.assign(reinterpret_cast<const char*>(builder.GetBufferPointer()),
                  builder.GetSize());
   }
-  return ReceiptRow{st.text(0), st.text(1), std::move(bytes)};
+  return ReceiptRow{kind, digest, std::move(bytes)};
 }
 
 std::vector<InvocationSummaryData> History::latest_invocations(
@@ -2305,15 +2351,23 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
 auto History::put_checkpoint(sql::Db& db, const Checkpoint& checkpoint)
     -> void {
   const auto run = keys::run(db, checkpoint.run_id);
-  db.prepare("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?,?)")
-      .bind(1, run)
+  auto insert =
+      db.prepare("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?,?)");
+  insert.bind(1, run)
       .bind(2, keys::card(db, run, path_key(checkpoint.card)))
       .bind(3, static_cast<int64_t>(checkpoint.invocation))
       .bind(4, checkpoint.reached_at)
       .bind(5, checkpoint.title)
-      .bind(6, checkpoint.body)
-      .bind(7, checkpoint.sound)
-      .run();
+      .bind(6, checkpoint.body);
+  // A preset sound by its number in kPresetSounds, a sound file by its path.
+  const auto preset =
+      std::ranges::find(checkpoint::kPresetSounds, checkpoint.sound);
+  if (preset != std::end(checkpoint::kPresetSounds))
+    insert.bind(7, static_cast<int64_t>(
+                       preset - std::begin(checkpoint::kPresetSounds) + 1));
+  else
+    insert.bind(7, checkpoint.sound);
+  insert.run();
 }
 
 namespace {
@@ -2325,14 +2379,16 @@ auto checkpoint_row(sql::Stmt& row, const std::string& run_id)
           row.i64(2),
           row.text(3),
           row.text(4),
-          row.text(5)};
+          row.i64(6) ? std::string(checkpoint::kPresetSounds[row.i64(5) - 1])
+                     : row.text(5)};
 }
 }  // namespace
 
 auto History::checkpoints(sql::Db& db, const std::string& run_id)
     -> std::vector<Checkpoint> {
   auto rows = db.prepare(
-      "SELECT c.path, k.invocation, k.reached_at, k.title, k.body, k.sound "
+      "SELECT c.path, k.invocation, k.reached_at, k.title, k.body, k.sound, "
+      "typeof(k.sound)='integer' "
       "FROM checkpoints k JOIN run_cards c ON c.run=k.run AND c.card=k.card "
       "WHERE k.run=" RUN_KEY(1)
       " ORDER BY k.reached_at, c.path, k.invocation");
@@ -2346,7 +2402,8 @@ auto History::checkpoint(sql::Db& db, const std::string& run_id,
                          const CardPath& card, uint64_t invocation)
     -> std::optional<Checkpoint> {
   auto row = db.prepare(
-      "SELECT ?2, invocation, reached_at, title, body, sound FROM "
+      "SELECT ?2, invocation, reached_at, title, body, sound, "
+      "typeof(sound)='integer' FROM "
       "checkpoints WHERE run=" RUN_KEY(1) " AND card=" CARD_KEY(1, 2)
       " AND invocation=?3");
   row.bind(1, run_id).bind(2, path_key(card)).bind(
@@ -2439,11 +2496,11 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
   // be needed by them.
   for (const auto* table :
        {"run_cards", "run_batches", "invocations", "ivalues", "log_ends",
-        "checkpoints"})
+        "checkpoints", "run_commits"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run IN (SELECT seq FROM temp.deleting_runs)");
   for (const auto* table :
-       {"history_files", "runs", "run_commits", "log_frames", "log_tails",
+       {"history_files", "runs", "log_frames", "log_tails",
         "log_truncations", "artifacts",
         "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +

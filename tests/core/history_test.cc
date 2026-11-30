@@ -33,14 +33,14 @@ TEST(RunHistory, CompactsRepliesWithoutLosingOperationIdentity) {
       builder.GetSize());
   const std::string large(1200 * 1024, 'x');
   history.write_sync([&](sql::Db& db) {
-    History::put_receipt(db, "uncertain", "shell", "request-1", uncertain);
-    History::put_receipt(db, "old", "run", "request-2", large);
-    History::put_receipt(db, "new", "version", "request-3", large);
+    History::put_receipt(db, "uncertain", "shell", std::string(64, '1'), uncertain);
+    History::put_receipt(db, "old", "run", std::string(64, '2'), large);
+    History::put_receipt(db, "new", "version", std::string(64, '3'), large);
   });
   history.read([&](sql::Db& db) {
     const auto expired = History::receipt(db, "old");
     ASSERT_TRUE(expired);
-    EXPECT_EQ(expired->digest, "request-2");
+    EXPECT_EQ(expired->digest, std::string(64, '2'));
     const auto* receipt =
         flatbuffers::GetRoot<R::OperationReceipt>(expired->bytes.data());
     ASSERT_NE(receipt->result_as_Failure(), nullptr);
@@ -443,14 +443,14 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
     input.status.accepted_at = 100;
     input.status.started_at = 200;
     input.status.ended_at = 300;
-    input.status.commit = "a1234567890123456789012345678901234567890";
+    input.status.commit = "a123456789012345678901234567890123456789";
     if (state != RunState::succeeded) {
       input.status.failure = FailureData::make(
           FailureKind::cancelled, "diagnostic", {{"reason", "test"}});
       input.status.failure->current_rev = 19;
       input.status.failure->retry_after_ms = 50;
     }
-    input.source_hash = "source fingerprint";
+    input.source_hash = std::string(64, 'a');
     input.target = {"scope", "card"};
     input.propagate = false;
     original.write_sync([&](sql::Db& db) {
@@ -893,6 +893,31 @@ TEST(RunHistory, CardIndexesBelongToTheirRun) {
     // A Card the run lists but never ran has no records.
     EXPECT_FALSE(History::run_has_card(db, "2", {"idle"}));
     EXPECT_FALSE(History::invocation(db, "1", {"idle"}, 1));
+  });
+}
+
+TEST(RunHistory, CheckpointSoundsKeepPresetsAsNumbersAndFilesAsPaths) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  const std::vector<std::string> sounds{"dekita", "sounds/bell.wav", ""};
+  history.write_sync([&](sql::Db& db) {
+    accept_run(db, "1", {});
+    for (size_t i = 0; i < sounds.size(); ++i)
+      History::put_checkpoint(
+          db, {"1", {"gate"}, i + 1, static_cast<int64_t>(i), "t", "b",
+               sounds[i]});
+  });
+  history.read([&](sql::Db& db) {
+    const auto stored = History::checkpoints(db, "1");
+    ASSERT_EQ(stored.size(), sounds.size());
+    for (size_t i = 0; i < sounds.size(); ++i)
+      EXPECT_EQ(stored[i].sound, sounds[i]);
+    auto types = db.prepare(
+        "SELECT typeof(sound) FROM checkpoints ORDER BY invocation");
+    ASSERT_TRUE(types.step());
+    EXPECT_EQ(types.text(0), "integer");
+    ASSERT_TRUE(types.step());
+    EXPECT_EQ(types.text(0), "text");
   });
 }
 
