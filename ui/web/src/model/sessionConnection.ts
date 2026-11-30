@@ -22,7 +22,6 @@ export type Notification = Parameters<NonNullable<RPCClient['onNotification']>>[
 export abstract class SessionConnection extends Observable {
   abstract readonly dir: string
   abstract readonly viewId: string
-  /** Made or copied by this page: it becomes a repository when it connects. */
   abstract makeRepositoryOnConnect: boolean
   protected abstract readonly documentRevisions: DocumentRevisions
   protected abstract applyOpen(opened: R.OpenResultT): void

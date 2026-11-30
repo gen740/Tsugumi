@@ -1,15 +1,14 @@
-import { SessionCanvas } from './sessionCanvas'
+import { SessionVersions } from './sessionVersions'
 import { type Notification } from './sessionConnection'
 import { fileProject } from '../../shared/gen/document-values'
 import { readViewState, writeViewState } from '../../shared/clientViewState'
 import { H } from '../wire/hostLayout'
-import { VersionCommentT } from '../../shared/gen/tsugumi/rpc/version-comment'
 import { LiveView } from './liveViews'
 import { onServerEvent } from '../api'
 import { onHostEvent } from '../wire/host'
 import { environmentProgress, environmentState } from '../wire/environment'
 import { clone, obj } from '../../shared/json'
-import { D, R, LiveDisplayUpdate, RPCError, RPCFailure, s, segs, uuid, rpcErrorText } from '../wire/rpc'
+import { D, R, LiveDisplayUpdate, RPCFailure, s, segs, uuid } from '../wire/rpc'
 import { type CardKey, key, path } from './documentValues'
 import { L } from '../i18n'
 
@@ -18,7 +17,7 @@ import { L } from '../i18n'
 // undo/redo, run progress, displays and logs. Every edit is saved at once:
 // the draft holds only what is on its way to the core, or what could not be
 // saved (a run in progress, a lost connection).
-export class ProjectSession extends SessionCanvas {
+export class ProjectSession extends SessionVersions {
   readonly viewId: string
   readonly origin: string
   private subscription?: string
@@ -234,97 +233,5 @@ export class ProjectSession extends SessionCanvas {
         if (e instanceof RPCFailure && e.kind === D.FailureKind.revision_conflict) this.viewRev = e.currentRev ?? this.viewRev
       }
     }, 600)
-  }
-
-  /** The project's versions as last read (tsugumid/runtime/src/versions.cc). */
-  versionComments = new Map<string, VersionCommentT[]>()
-  versionGraphRevision = 0
-  versionGraph?: R.VersionGraphT
-  /** Why the last read of it failed. */
-  versionGraphError?: string
-  /** Made or copied by this page: it becomes a repository when it connects. */
-  makeRepositoryOnConnect = false
-
-  async refreshVersions() {
-    if (!this.client || !this.projectId) return
-    const revision = this.versionGraphRevision
-    try {
-      const graph = await this.projectHost.graph(this.projectId)
-      if (revision !== this.versionGraphRevision) return
-      this.versionGraph = graph
-      this.versionGraphError = undefined
-    } catch (e) {
-      if (revision !== this.versionGraphRevision) return
-      this.versionGraphError = rpcErrorText(e)
-    }
-    this.changed()
-  }
-
-  /** A version's Cards and wires (a commit never changes: read once). */
-  versionCanvases = new Map<string, H.VersionCanvasT>()
-  versionNoteBusy = new Set<string>()
-  versionNoteErrors = new Map<string, string>()
-  versionNotes = new Map<string, string>()
-  private versionNoteRequests = new Map<string, string>()
-
-  async loadVersionCanvas(commit: string) {
-    if (!this.client || this.versionCanvases.has(commit)) return
-    try {
-      this.versionCanvases.set(commit, await this.layoutHost.versionCanvas(await this.client.versionCanvas(commit)))
-      this.changed()
-    } catch {}
-  }
-
-  async loadVersionComments(commit: string) {
-    if (!this.projectId || this.versionComments.has(commit)) return
-    this.versionComments.set(commit, await this.projectHost.comments(this.projectId, commit))
-    this.changed()
-  }
-
-  /** Read a version's change record from hostd; no model is called. */
-  async loadVersionNote(commit: string) {
-    if (!this.client || !this.projectId) return
-    const request = uuid()
-    this.versionNoteRequests.set(commit, request)
-    this.versionNoteBusy.add(commit)
-    this.versionNoteErrors.delete(commit)
-    this.changed()
-    try {
-      await this.loadVersionComments(commit)
-      const text = await this.projectHost.note(this.projectId, commit)
-      if (this.versionNoteRequests.get(commit) === request) this.versionNotes.set(commit, text)
-    } catch (e) {
-      if (this.versionNoteRequests.get(commit) === request) this.versionNoteErrors.set(commit, String((e as Error)?.message ?? e))
-    } finally {
-      if (this.versionNoteRequests.get(commit) === request) {
-        this.versionNoteBusy.delete(commit)
-        this.versionNoteRequests.delete(commit)
-      }
-      this.changed()
-    }
-  }
-
-  async makeRepository() {
-    if (!this.client) throw new RPCError('disconnected', L('接続していません'))
-    await this.client.versionInit(uuid(), 'ui')
-    await this.refreshVersions()
-  }
-
-  /** Names what is saved now as a version (a commit and an annotated tag). */
-  async markVersion(name: string, message: string) {
-    if (!this.client) throw new RPCError('disconnected', L('接続していません'))
-    if (this.dirty) await this.save()
-    if (this.dirty) throw new Error(L('未保存の変更があります。保存してから選んでください。'))
-    await this.client.versionMark(uuid(), 'ui', name, message)
-    await this.refreshVersions()
-  }
-
-  /** Starts from `commit`: the documents become that version's; a change and
-   *  run from there opens a branch, and nothing later is lost. */
-  async startFrom(commit: string) {
-    if (!this.client) throw new RPCError('disconnected', L('接続していません'))
-    if (this.dirty) throw new Error(L('未保存の変更があります。保存してから選んでください。'))
-    await this.client.versionCheckout(this.rev, uuid(), 'ui', commit)
-    await this.refreshVersions()
   }
 }
