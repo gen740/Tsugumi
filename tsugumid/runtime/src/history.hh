@@ -137,6 +137,9 @@ class History {
   static auto put_remote_job(sql::Db& db, const RemoteJobRecord& job) -> void;
   static auto has_remote_jobs(sql::Db& db) -> bool;
   void complete_invocation(sql::Db& db, const InvocationRecordData& r) const;
+  // Writes a final record for an invocation whose own final record could not
+  // be written (no values, no remote job release).
+  static void record_unfinished(sql::Db& db, const InvocationRecordData& r);
   // Waits until every write submitted before this call has been committed or
   // failed.
   void flush();

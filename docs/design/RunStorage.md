@@ -10,16 +10,30 @@ is copied or moved only while its environment is stopped. History keeps what
 is known only at run time; what a definition determines (dependencies, for
 example) is evaluated when asked and not recorded.
 
-The primary database is `.tsugumi/runs.sqlite`. The core stores file paths
-relative to its state folder. Each row in `history_files` identifies the
-owning run and deletion category and the last committed file size. Below
-`runs/<run>/`, `logs/{output,build,journal}.log` preserve writer order across
-Cards, `values/<card path>/@<invocation>/{in,out}/<port>.fb` holds recorded
+The primary database is `.tsugumi/runs.sqlite`. The database stores no file
+paths: each row in `history_files` records a file by its kind, the integer
+keys of its owner (run sequence, Card index, invocation, a port or stream key)
+and, where a file is named by one, a digest or UUID, with the last committed
+file size. One function derives the path relative to the state folder from
+that key, and every write, read, retirement and recovery goes through it.
+The deletion categories follow from the kind. Below `runs/<run ID>/`,
+`logs/{output,build,journal}.log` preserve writer order across Cards (a tail
+generation is `.log.partial-<uuid>`),
+`values/<card path>/@<invocation>/{in,out}/<port index>.fb` holds recorded
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
-run-list entry and view. Long failure diagnostics live under `diagnostics/`.
-The `checkpoints` table holds each checkpoint a run reached, with its expanded text and sound ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. Last saved inputs have independent generations
-under `last-inputs/`, with reflection schemas under `schemas/`. Large
-operation replies live under `receipts/` until their normal replay expiry.
+run-list entry and view. Long failure diagnostics live under
+`diagnostics/<sha256>.txt`; the recorded failure keeps the digest.
+The `checkpoints` table holds each checkpoint a run reached, with its expanded text and its sound, a preset's number or a `sounds/` file's path ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. Last saved inputs have independent generations
+under `last-inputs/<uuid>`, with reflection schemas under `schemas/<sha256>.bfbs`.
+Large operation replies live under `receipts/<uuid>` until their normal replay
+expiry. Identifiers and digests the core computes are kept as bytes: the
+run's source hash and commit, artifact tree hashes, receipt and deletion
+request digests, remote job IDs and fingerprints. Text stays where another
+party chose the value (a remote worker's instance, a client's operation ID)
+and where it names something the history may outlive: saved inputs keep the
+producing run's ID, since they outlive that run and only its ID still names
+it. Artifacts are keyed by run and Card index; their directory,
+`.tsugumi/artifacts/<run ID>/<card path>/@<invocation>/<counter>`, is derived.
 
 ### Per-invocation layout
 
@@ -71,11 +85,13 @@ Cards by their path; the core converts at the edge.
 - `ivalues(run, card, invocation, side, port, type, generation, hash)` refers
   to a port by index and to its schema and root type by a `value_types` row;
   the hash is 32 bytes. The value's path is derived from these keys
-  (`runs/<run>/values/<card path>/@<invocation>/{in,out}/<port>.fb`, with
-  `.<generation>` after a rewrite) in one place and used for every file
-  operation.
-- `log_ends`, `checkpoints` and `remote_jobs` use the same run and Card keys;
-  index 0 is the run's own log scope.
+  (`runs/<run ID>/values/<card path>/@<invocation>/{in,out}/<port index>.fb`,
+  with `.<generation>` after a rewrite).
+- `log_ends`, `log_truncations`, `log_frames`, `log_tails`, `checkpoints`,
+  `artifacts`, `view_pictures` and `remote_jobs` use the same run and Card
+  keys; index 0 is the run's own log scope. A view picture's session is kept
+  as 16 bytes; its entry index and label keep each run-list entry's views
+  apart.
 
 Measured with `dbstat` on a Collatz loop of 2880 invocations (no logs,
 recordIO off), the rows written per invocation take about 145 bytes of
@@ -89,8 +105,9 @@ their references. Readers use the committed ends in their SQLite snapshot.
 A failed transaction restores the previous file ends before a retry. Opening
 a project checks those ends, truncates unpublished tails, removes unpublished
 files in the managed directories and reports a missing or short committed
-file as broken. A category or run deletion records its unlinks in the same
-transaction as the row deletion. The core checkpoints that transaction and
+file as broken. A category or run deletion records its unlinks (the derived
+paths, taken before the owners' rows go) in the same transaction as the row
+deletion. The core checkpoints that transaction and
 waits for readers of earlier snapshots before reclaiming the files. The Logs
 category removes output. Full run deletion also removes build and journal.
 Last saved inputs remain available after their producing run is deleted.
@@ -199,7 +216,10 @@ Tsugumi logs the number of artifact directories removed.
 ## Interrupted runs
 
 A run belongs to the project core process that accepted it. Startup records an
-unfinished invocation as `failed` with failure kind `interrupted`. It makes a
+unfinished invocation as `failed` with failure kind `interrupted`. A run that
+ends while an invocation's final record could not be written keeps that
+invocation the same way, as `failed` with `persistence_failed`: what ran
+matters to the trial, so it stays. It makes a
 best-effort request to cancel the corresponding remote job and then releases
 it, which erases the job's scratch on the worker once the job has stopped.
 [Remote job lifecycle](RemoteWorker.md#journal-and-scratch-lifetime) describes

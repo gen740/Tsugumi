@@ -1158,6 +1158,11 @@ auto History::has_remote_jobs(sql::Db& db) -> bool {
   return st.step();
 }
 
+void History::record_unfinished(sql::Db& db, const InvocationRecordData& r) {
+  history_log::seal(db, r.summary.run_id);
+  put_invocation(db, r.summary, &r);
+}
+
 void History::complete_invocation(sql::Db& db,
                                   const InvocationRecordData& r) const {
   if (fault_ == "history_invocation")

@@ -2609,17 +2609,34 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
       svc_.expire_artifacts(db, *sum.status.run_id, detached);
       History::update_run(db, sum.status);
       History::interrupt_batches(db, *sum.status.run_id);
-      // Detached external invocations are still pending after the local
-      // graph ends. Startup records interruption before remote cleanup.
-      // Withdraw progress for invocations whose final record failed to commit.
-      db.prepare(
-            "DELETE FROM invocations WHERE run=" TSUGUMI_RUN_KEY(1)
-            " AND record=0 AND NOT EXISTS ("
-            "SELECT 1 FROM remote_jobs AS j WHERE "
-            "j.run=invocations.run AND j.card=invocations.card "
-            "AND j.invocation=invocations.invocation)")
-          .bind(1, *sum.status.run_id)
-          .run();
+      // An invocation whose final record failed to commit still ran: it
+      // stays as a failure, as after a crash. Detached external invocations
+      // are still pending after the local graph ends; startup records their
+      // interruption before remote cleanup.
+      auto unfinished = db.prepare(
+          "SELECT c.path, i.invocation FROM invocations i JOIN run_cards c "
+          "ON c.run=i.run AND c.card=i.card WHERE i.run=" TSUGUMI_RUN_KEY(1)
+          " AND i.record=0 AND NOT EXISTS (SELECT 1 FROM remote_jobs AS j "
+          "WHERE j.run=i.run AND j.card=i.card AND j.invocation=i.invocation)");
+      unfinished.bind(1, *sum.status.run_id);
+      std::vector<InvocationRecordData> records;
+      const auto ended = now_ms();
+      while (unfinished.step()) {
+        auto summary = History::status(db, *sum.status.run_id,
+                                       path_from_key(unfinished.text(0)),
+                                       unfinished.u64(1));
+        if (!summary) continue;
+        auto& record = records.emplace_back();
+        record.summary = std::move(*summary);
+        record.summary.state = CardState::failed;
+        record.summary.ended_at = ended;
+        stage_close(record.summary, StageOutcome::failed);
+        record.summary.failure = FailureData::make(
+            FailureKind::persistence_failed,
+            "the invocation's final record could not be written",
+            {{"card", path_key(record.summary.card)}});
+      }
+      for (const auto& record : records) History::record_unfinished(db, record);
     });
     committed = true;
   } catch (const Failed&) {
