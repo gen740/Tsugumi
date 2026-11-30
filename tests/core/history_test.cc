@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 #include <zstd.h>
 
+#include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "wire.hh"
 
@@ -138,6 +140,65 @@ TEST(RunHistory, InvocationsShareTheirExactWorkerProbeSetAndOmitEmptyWaiting) {
     ASSERT_TRUE(remaining);
     ASSERT_EQ(remaining->summary.worker_probes.size(), 2u);
     EXPECT_EQ(remaining->summary.worker_probes.back().failure, "timed out");
+  });
+}
+
+TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
+  namespace S = Tsugumi::State;
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("tsugumi-invocation-detail-" + crypto::uuid4());
+  std::filesystem::create_directory(root);
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() { std::filesystem::remove_all(path); }
+  } cleanup{root};
+  History history(root / "runs.sqlite");
+  InvocationRecordData record;
+  auto& s = record.summary;
+  s.run_id = "1";
+  s.card = {"step"};
+  s.invocation = 1;
+  s.worker_reused = false;
+  history.write_sync([&](sql::Db& db) {
+    History::put_status(db, s);
+    s.ready_at = 100;
+    History::update_detail(db, s);
+    const auto status = History::status(db, "1", {"step"}, 1);
+    ASSERT_TRUE(status);
+    EXPECT_EQ(status->ready_at, s.ready_at);
+    EXPECT_EQ(status->worker_reused, s.worker_reused);
+    s.outputs_sent = {"next"};
+    history.complete_invocation(db, record);
+  });
+  history.read([&](sql::Db& db) {
+    S::InvocationDetailT detail;
+    detail.worker_reused = false;
+    detail.ready_at = 100;
+    detail.outputs_sent = {"next"};
+    const auto expected = flat::encode<S::InvocationDetail>(detail);
+    auto row = db.prepare("SELECT detail FROM invocations");
+    ASSERT_TRUE(row.step());
+    const auto packed = row.blob(0);
+    ASSERT_EQ(ZSTD_getFrameContentSize(packed.data(), packed.size()),
+              expected.size());
+    std::string plain(expected.size(), '\0');
+    ASSERT_EQ(ZSTD_decompress(plain.data(), plain.size(), packed.data(),
+                              packed.size()),
+              plain.size());
+    EXPECT_EQ(plain, expected);
+    const auto list = History::invocations(db, "1", {"step"}, 0, 1);
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_EQ(list.front().outputs_sent, s.outputs_sent);
+    const auto stored = History::invocation(db, "1", {"step"}, 1);
+    ASSERT_TRUE(stored);
+    EXPECT_EQ(stored->summary.outputs_sent, s.outputs_sent);
+    EXPECT_EQ(stored->summary.worker_reused, s.worker_reused);
+  });
+  history.write_sync([](sql::Db& db) {
+    db.exec("UPDATE invocations SET detail=substr(detail,1,length(detail)-1)");
+  });
+  history.read([](sql::Db& db) {
+    EXPECT_THROW(History::invocation(db, "1", {"step"}, 1), sql::Error);
   });
 }
 

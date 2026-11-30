@@ -8,6 +8,7 @@
 #include <ranges>
 
 #include "history_files.hh"
+#include "history_zstd.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/text.hh"
 
@@ -17,8 +18,10 @@ constexpr size_t kFrameText = 64 * 1024;
 constexpr auto kOutput =
     static_cast<int>(Tsugumi::RPC::RunRecordCategory::Logs);
 
+constexpr auto kBrokenIndex = "broken history log index";
+
 [[noreturn]] auto broken() -> void {
-  throw sql::Error("broken history log index");
+  throw sql::Error(kBrokenIndex);
 }
 
 auto log_path(const std::string& run, LogStream stream) -> std::string {
@@ -80,23 +83,6 @@ auto shape(std::string_view text) -> std::string {
   }
   if (count) number(out, ((count - 1) << 2) | previous);
   return out;
-}
-
-auto compress(std::string_view bytes) -> std::string {
-  std::string packed(ZSTD_compressBound(bytes.size()), '\0');
-  const auto n = ZSTD_compress(packed.data(), packed.size(), bytes.data(),
-                               bytes.size(), 3);
-  if (ZSTD_isError(n)) throw sql::Error(ZSTD_getErrorName(n));
-  packed.resize(n);
-  return packed;
-}
-
-auto decompress(std::string_view packed, size_t size) -> std::string {
-  std::string plain(size, '\0');
-  const auto n =
-      ZSTD_decompress(plain.data(), plain.size(), packed.data(), packed.size());
-  if (n != size || ZSTD_isError(n)) broken();
-  return plain;
 }
 
 auto header(std::string_view card, uint64_t inv, std::string_view text,
@@ -262,7 +248,9 @@ struct PageReader {
       const auto& f = *frame;
       auto packed = history_files::read(db, f.path, f.offset + f.packed,
                                         f.offset, f.packed);
-      decoded = f.compressed ? decompress(packed, f.plain) : std::move(packed);
+      decoded = f.compressed
+                    ? history_zstd::decompress(packed, f.plain, kBrokenIndex)
+                    : std::move(packed);
       current = index;
     }
     return std::string_view(decoded).substr(part.global - frame->start,
@@ -305,10 +293,10 @@ auto store_frame(sql::Db& db, const std::string& run, LogStream stream,
                  std::string_view headers, std::string_view text) -> void {
   std::string directory;
   number(directory, headers.size());
-  directory += compress(headers);
+  directory += history_zstd::compress(headers, 3);
   auto bytes = envelope(directory);
   const uint64_t prefix = bytes.size();
-  bytes += compress(text);
+  bytes += history_zstd::compress(text, 3);
   const auto offset =
       history_files::append(db, log_path(run, stream), bytes, run,
                             stream == LogStream::output ? kOutput : -1);
@@ -527,7 +515,8 @@ auto extend(sql::Db& db, Scope& scope, const ScopeKey& key,
       const auto size = number(directory);
       if (ZSTD_getFrameContentSize(directory.data(), directory.size()) != size)
         broken();
-      const auto headers = decompress(directory, size);
+      const auto headers =
+          history_zstd::decompress(directory, size, kBrokenIndex);
       const auto lf = index_headers(
           scope, {path, scope.closed_text, start + prefix, packed, plain, true},
           headers, key.card, key.inv, key.terminal);

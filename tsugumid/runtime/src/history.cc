@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <flatbuffers/reflection.h>
 #include <unistd.h>
+#include <zstd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -15,6 +16,7 @@
 #include "history_files.hh"
 #include "history_log.hh"
 #include "history_terminal.hh"
+#include "history_zstd.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -154,15 +156,21 @@ auto detail_bytes(sql::Db& db, const InvocationSummaryData& s) -> std::string {
     output->value_path = artifact.value_path;
     d.artifact_outputs.push_back(std::move(output));
   }
-  return flat::encode<S::InvocationDetail>(d);
+  return history_zstd::compress(flat::encode<S::InvocationDetail>(d), 1);
 }
 
 enum class InvocationRead { list, record };
 
 auto detail_into(sql::Db& db, const std::string& bytes,
                  InvocationSummaryData& s, InvocationRead view) -> void {
-  const auto decoded = flat::decode<S::InvocationDetail>(bytes);
-  if (!decoded) return;
+  const auto size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
+  // Unknown and invalid frame sizes also exceed the FlatBuffer size limit.
+  if (size >= FLATBUFFERS_MAX_BUFFER_SIZE)
+    throw sql::Error("invalid invocation detail size");
+  const auto plain =
+      history_zstd::decompress(bytes, size, "broken invocation detail");
+  const auto decoded = flat::decode<S::InvocationDetail>(plain);
+  if (!decoded) throw sql::Error("broken invocation detail");
   const auto& d = *decoded;
   s.stages.clear();
   for (const auto& j : d.stages) {
