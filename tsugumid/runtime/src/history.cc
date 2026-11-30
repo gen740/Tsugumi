@@ -1,5 +1,8 @@
 #include "history.hh"
 
+#include "history_files.hh"
+#include "history_log.hh"
+
 #include <fcntl.h>
 #include <flatbuffers/reflection.h>
 #include <unistd.h>
@@ -59,7 +62,17 @@ std::vector<WaitingInputData> waiting_from(const std::string& s) {
   return out;
 }
 
-std::string detail_bytes(const InvocationSummaryData& s) {
+constexpr size_t kInlineHistoryBytes = 4096;
+
+auto put_diagnostic(sql::Db& db, const std::string& run, std::string_view bytes,
+                    std::string_view extension) -> std::string {
+  const auto path = "runs/" + run + "/diagnostics/" + crypto::sha256_hex(bytes) + std::string(extension);
+  if (!db.prepare("SELECT 1 FROM history_files WHERE path=?").bind(1, path).step())
+    history_files::create(db, path, bytes, run);
+  return path;
+}
+
+auto detail_bytes(sql::Db& db, const InvocationSummaryData& s) -> std::string {
   S::InvocationDetailT d;
   for (const auto& st : s.stages) {
     auto j = std::make_unique<S::StageT>();
@@ -104,8 +117,7 @@ std::string detail_bytes(const InvocationSummaryData& s) {
     d.build_push = std::make_unique<Tsugumi::Data::BuildPushT>(*s.build_push);
   if (s.cpu_ms) d.cpu_ms = *s.cpu_ms;
   for (const auto& probe : s.worker_probes)
-    d.worker_probes.push_back(
-        std::make_unique<Tsugumi::Data::WorkerProbeResultT>(probe));
+    d.worker_probe_files.push_back(put_diagnostic(db, s.run_id, flat::encode<Tsugumi::Data::WorkerProbeResult>(probe), ".probe.fb"));
   for (const auto& artifact : s.artifact_outputs) {
     auto output = std::make_unique<S::InvocationArtifactOutputT>();
     output->artifact_id.assign(artifact.id.begin(), artifact.id.end());
@@ -116,7 +128,7 @@ std::string detail_bytes(const InvocationSummaryData& s) {
   return flat::encode<S::InvocationDetail>(d);
 }
 
-void detail_into(const std::string& bytes, InvocationSummaryData& s) {
+auto detail_into(sql::Db& db, const std::string& bytes, InvocationSummaryData& s) -> void {
   const auto decoded = flat::decode<S::InvocationDetail>(bytes);
   if (!decoded) return;
   const auto& d = *decoded;
@@ -142,7 +154,11 @@ void detail_into(const std::string& bytes, InvocationSummaryData& s) {
         static_cast<ExecutionActivity>(d.execution_last_activity);
   if (d.cpu_ms) s.cpu_ms = *d.cpu_ms;
   s.worker_probes.clear();
-  for (const auto& probe : d.worker_probes) s.worker_probes.push_back(*probe);
+  for (const auto& path : d.worker_probe_files) {
+    auto probe = flat::decode<Tsugumi::Data::WorkerProbeResult>(history_files::read_registered(db, path));
+    if (!probe) throw sql::Error("broken recorded worker probe");
+    s.worker_probes.push_back(std::move(*probe));
+  }
   for (const auto& artifact : d.artifact_outputs) {
     s.artifact_outputs.push_back({ArtifactKey(artifact->artifact_id.begin(),
                                               artifact->artifact_id.end()),
@@ -198,29 +214,47 @@ std::vector<InputSourceData> sources_from(const std::string& s) {
   return out;
 }
 
-void bind_failure(sql::Stmt& st, int i, const std::optional<FailureData>& f) {
-  if (f)
-    st.bind_blob(i, f->to_bytes());
-  else
+auto bind_failure(sql::Db& db, sql::Stmt& st, int i, const std::string& run,
+                  const std::optional<FailureData>& failure) -> void {
+  if (!failure) {
     st.bind_null(i);
+    return;
+  }
+  S::RecordedFailureT record;
+  auto fields = *failure;
+  if (fields.diagnostic && fields.diagnostic->size() > kInlineHistoryBytes) {
+    record.diagnostic_file = put_diagnostic(db, run, *fields.diagnostic, ".txt");
+    fields.diagnostic.reset();
+  }
+  const auto bytes = fields.to_bytes();
+  record.fields.assign(bytes.begin(), bytes.end());
+  st.bind_blob(i, flat::encode<S::RecordedFailure>(record));
 }
 
-std::optional<FailureData> col_failure(const sql::Stmt& st, int c) {
+auto col_failure(sql::Db& db, const sql::Stmt& st, int c) -> std::optional<FailureData> {
   if (st.is_null(c)) return std::nullopt;
-  return FailureData::from_bytes(st.blob(c));
+  const auto record = flat::decode<S::RecordedFailure>(st.blob(c));
+  if (!record) throw sql::Error("broken recorded failure");
+  auto failure = FailureData::from_bytes({record->fields.begin(), record->fields.end()});
+  if (!failure) throw sql::Error("broken failure fields");
+  if (!record->diagnostic_file.empty())
+    failure->diagnostic = history_files::read_registered(db, record->diagnostic_file);
+  return failure;
 }
 
 std::string put_schema(sql::Db& db, const types::Type& t) {
   // Types do not change: their hash is computed once, where they are made.
   std::string h = t.hash.empty() ? crypto::sha256_hex(t.bfbs) : t.hash;
-  db.prepare("INSERT OR IGNORE INTO schemas(hash, bfbs) VALUES(?,?)")
+  const auto path = "schemas/" + h + ".bfbs";
+  db.prepare("INSERT OR IGNORE INTO schemas(hash, path, size) VALUES(?,?,?)")
       .bind(1, h)
-      .bind_blob(2, t.bfbs)
+      .bind(2, path).bind(3, static_cast<uint64_t>(t.bfbs.size()))
       .run();
+  if (db.changes()) history_files::create(db, path, t.bfbs);
   return h;
 }
 
-RunSummaryData run_row(const sql::Stmt& st) {
+RunSummaryData run_row(sql::Db& db, const sql::Stmt& st) {
   // Columns: run_id, state, rev, execution_rev, accepted_at, started_at,
   // ended_at,
   //          failure, source_hash, target, propagate, commit_id, partial_run,
@@ -233,7 +267,7 @@ RunSummaryData run_row(const sql::Stmt& st) {
   s.status.accepted_at = st.opt_i64(4);
   s.status.started_at = st.opt_i64(5);
   s.status.ended_at = st.opt_i64(6);
-  s.status.failure = col_failure(st, 7);
+  s.status.failure = col_failure(db, st, 7);
   s.source_hash = st.text(8);
   s.target = unkey(st.text(9));
   s.propagate = st.i64(10) != 0;
@@ -276,7 +310,7 @@ auto invocation_rows(sql::Db& db, const std::string& selection,
       "FROM (" + selection + ") AS r " + order);
 }
 
-auto inv_row(const sql::Stmt& st, const std::string& run_id, int truncation_col,
+auto inv_row(sql::Db& db, const sql::Stmt& st, const std::string& run_id, int truncation_col,
              int cached_col, int detail_col) -> InvocationSummaryData {
   // Columns: card, invocation, state, phase, started_at, ended_at, duration_ms,
   // failure, waiting
@@ -290,12 +324,12 @@ auto inv_row(const sql::Stmt& st, const std::string& run_id, int truncation_col,
   s.started_at = st.opt_i64(4);
   s.ended_at = st.opt_i64(5);
   s.duration_ms = st.opt_u64(6);
-  s.failure = col_failure(st, 7);
+  s.failure = col_failure(db, st, 7);
   s.waiting = waiting_from(st.blob(8));
   if (cached_col >= 0 && !st.is_null(cached_col))
     s.build_cached = st.i64(cached_col) != 0;
   if (detail_col >= 0 && !st.is_null(detail_col))
-    detail_into(st.blob(detail_col), s);
+    detail_into(db, st.blob(detail_col), s);
   return s;
 }
 
@@ -623,6 +657,7 @@ History::History(const std::filesystem::path& db_path, std::string fault)
           .bind(1, last_run)
           .run();
   });
+  history_files::recover(*writer_db_);
   writer_ = std::thread([this] { writer_loop(); });
 }
 
@@ -636,7 +671,8 @@ History::~History() {
 }
 
 void History::init_schema(sql::Db& db) {
-  db.exec(kLogTables);
+  history_files::initialize(db);
+  history_log::initialize(db);
   db.exec(R"SQL(
 CREATE TABLE IF NOT EXISTS run_counter(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
@@ -659,11 +695,11 @@ CREATE TABLE IF NOT EXISTS invocations(
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
   input_sources BLOB, build_cached INTEGER, detail BLOB,
   PRIMARY KEY(run_id, card, invocation));
-CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, bfbs BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ivalues(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, side INTEGER NOT NULL,
   port TEXT NOT NULL, schema_hash TEXT NOT NULL, root_type TEXT NOT NULL,
-  size INTEGER NOT NULL, bytes BLOB, hash TEXT NOT NULL,
+  size INTEGER NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL,
   PRIMARY KEY(run_id, card, invocation, side, port));
 CREATE TABLE IF NOT EXISTS artifacts(
   id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
@@ -676,7 +712,7 @@ CREATE TABLE IF NOT EXISTS view_pictures(
   run_id TEXT NOT NULL, card TEXT NOT NULL, implementation_index INTEGER NOT NULL,
   implementation_label TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL,
   mode INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
-  png BLOB NOT NULL,
+  path TEXT NOT NULL,
   PRIMARY KEY(run_id, card, implementation_index, implementation_label, name),
   UNIQUE(run_id, session));
 CREATE TABLE IF NOT EXISTS run_definition_paths(
@@ -693,12 +729,12 @@ CREATE TABLE IF NOT EXISTS remote_releases(
   job_id TEXT PRIMARY KEY, service TEXT NOT NULL,
   instance TEXT NOT NULL, fingerprint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS last_inputs(
-  card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, inputs BLOB NOT NULL);
+  card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_history_deletions(
   op_id TEXT PRIMARY KEY, digest TEXT NOT NULL, ids TEXT NOT NULL,
   artifact_bytes INTEGER NOT NULL, database_bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(
-  op_id TEXT PRIMARY KEY, kind TEXT NOT NULL, digest TEXT NOT NULL, result BLOB NOT NULL);
+  op_id TEXT PRIMARY KEY, kind TEXT NOT NULL, digest TEXT NOT NULL, result BLOB NOT NULL, path TEXT, size INTEGER NOT NULL);
 )SQL");
 }
 
@@ -794,9 +830,14 @@ void History::writer_loop() {
     } level(*writer_db_, durable);
     bool ok = true;
     try {
-      sql::Transaction t(*writer_db_);
-      for (auto& queued : batch) queued.work(*writer_db_);
-      t.commit();
+      history_files::write(*writer_db_, file_readers_, [&] {
+        for (auto& queued : batch) queued.work(*writer_db_);
+      });
+    } catch (const history_files::ReclamationError& error) {
+      log::error(std::string("history file deletion pending: ") + error.what());
+      for (auto& queued : batch)
+        if (queued.done) queued.done(false);
+      continue;
     } catch (const std::exception& e) {
       log::error(std::string("history batch failed, retrying individually: ") +
                  e.what());
@@ -807,9 +848,7 @@ void History::writer_loop() {
       for (auto& [work, done, _] : batch) {
         bool one = true;
         try {
-          sql::Transaction t(*writer_db_);
-          work(*writer_db_);
-          t.commit();
+          history_files::write(*writer_db_, file_readers_, [&] { work(*writer_db_); });
         } catch (const std::exception& e) {
           log::error(std::string("history write failed: ") + e.what());
           one = false;
@@ -869,7 +908,7 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
   st.bind(1, static_cast<int>(s.state))
       .bind(2, s.started_at)
       .bind(3, s.ended_at);
-  bind_failure(st, 4, s.failure);
+  bind_failure(db, st, 4, *s.run_id, s.failure);
   st.bind(5, s.partial_run)
       .bind(6, s.uses_partial_result)
       .bind(7, *s.run_id)
@@ -902,14 +941,14 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
       .bind(6, s.started_at)
       .bind(7, s.ended_at)
       .bind(8, s.duration_ms);
-  bind_failure(st, 9, s.failure);
+  bind_failure(db, st, 9, s.run_id, s.failure);
   st.bind_blob(10, waiting_bytes(s.waiting));
   if (record) {
     st.bind(11, record->record_io)
         .bind_blob(12, sources_bytes(record->input_sources))
         .bind(13, s.build_cached);
   }
-  st.bind_blob(14, detail_bytes(s)).run();
+  st.bind_blob(14, detail_bytes(db, s)).run();
   db.prepare("INSERT OR IGNORE INTO run_cards(run_id, card) VALUES(?,?)")
       .bind(1, s.run_id)
       .bind(2, key(s.card))
@@ -1013,10 +1052,18 @@ void History::complete_invocation(sql::Db& db,
   }
   {
     auto put = [&](const Value& v, int side) {
+      auto path = "runs/" + s.run_id + "/values/" + key(s.card) + "/@" +
+                  std::to_string(s.invocation) + (side ? "/out/" : "/in/") + v.name + ".fb";
+      auto old = db.prepare("SELECT path FROM ivalues WHERE run_id=? AND card=? AND invocation=? AND side=? AND port=?");
+      if (old.bind(1, s.run_id).bind(2, key(s.card)).bind(3, s.invocation).bind(4, side).bind(5, v.name).step()) {
+        history_files::retire(db, old.text(0));
+        path += "." + crypto::uuid4();
+      }
+      history_files::create(db, path, v.bytes, s.run_id, static_cast<int>(R::RunRecordCategory::Values));
       const auto schema = v.type ? put_schema(db, *v.type) : "";
       db.prepare(
             "INSERT OR REPLACE INTO ivalues(run_id, card, invocation, "
-            "side, port, schema_hash, root_type, size, bytes, hash) "
+            "side, port, schema_hash, root_type, size, path, hash) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)")
           .bind(1, s.run_id)
           .bind(2, key(s.card))
@@ -1026,7 +1073,7 @@ void History::complete_invocation(sql::Db& db,
           .bind(6, schema)
           .bind(7, v.type ? v.type->root_type : std::string())
           .bind(8, static_cast<uint64_t>(v.bytes.size()))
-          .bind_blob(9, v.bytes)
+          .bind(9, path)
           .bind(10, crypto::sha256_hex(v.bytes))
           .run();
     };
@@ -1055,13 +1102,18 @@ auto History::put_last_input(sql::Db& db, const CardPath& card,
     }
     list.groups.push_back(std::move(entry));
   }
+  const auto path = "last-inputs/" + crypto::uuid4();
+  const auto bytes = flat::encode<S::SavedInputs>(list);
+  history_files::create(db, path, bytes);
+  auto old = db.prepare("SELECT path FROM last_inputs WHERE card=?");
+  if (old.bind(1, key(card)).step()) history_files::retire(db, old.text(0));
   db.prepare(
         "INSERT OR REPLACE INTO last_inputs(card, run_id, invocation, "
-        "inputs) VALUES(?,?,?,?)")
+        "path,size) VALUES(?,?,?,?,?)")
       .bind(1, key(card))
       .bind(2, run_id)
       .bind(3, activation)
-      .bind_blob(4, flat::encode<S::SavedInputs>(list))
+      .bind(4, path).bind(5, static_cast<uint64_t>(bytes.size()))
       .run();
 }
 
@@ -1087,13 +1139,21 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
 void History::put_receipt(sql::Db& db, const std::string& op_id,
                           const std::string& kind, const std::string& digest,
                           const std::string& bytes) {
+  auto old = db.prepare("SELECT path FROM receipts WHERE op_id=? AND path IS NOT NULL");
+  if (old.bind(1, op_id).step()) history_files::retire(db, old.text(0));
+  std::optional<std::string> path;
+  if (bytes.size() > kInlineHistoryBytes) {
+    path = "receipts/" + crypto::uuid4();
+    history_files::create(db, *path, bytes);
+  }
   db.prepare(
-        "INSERT OR REPLACE INTO receipts(op_id, kind, digest, result) "
-        "VALUES(?,?,?,?)")
+        "INSERT OR REPLACE INTO receipts(op_id, kind, digest, result, path, size) "
+        "VALUES(?,?,?,?,?,?)")
       .bind(1, op_id)
       .bind(2, kind)
       .bind(3, digest)
-      .bind_blob(4, bytes)
+      .bind_blob(4, path ? std::string_view("") : std::string_view(bytes))
+      .bind(5, path).bind(6, static_cast<uint64_t>(bytes.size()))
       .run();
 
   // Bound replay payloads the same way as document receipts. Shell
@@ -1104,13 +1164,13 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
   std::vector<int64_t> expired;
   {
     auto rows = db.prepare(R"sql(
-      SELECT rowid, kind, CASE WHEN kind = 'shell' THEN result END FROM receipts
+      SELECT rowid, kind, CASE WHEN kind = 'shell' THEN result END, path FROM receipts
       WHERE rowid IN (
         SELECT rowid FROM (
           SELECT rowid, row_number() OVER recent AS count,
-            sum(length(result) + length(CAST(op_id AS BLOB)) +
+            sum(size + length(CAST(op_id AS BLOB)) +
                 length(kind) + length(digest)) OVER recent AS size
-          FROM receipts WHERE length(result) > 0
+          FROM receipts WHERE size > 0
           WINDOW recent AS (ORDER BY rowid DESC)
         ) WHERE count > 1 AND (count > ? OR size > ?)
       )
@@ -1118,7 +1178,7 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
     rows.bind(1, kReceiptCount).bind(2, kReceiptBytes);
     while (rows.step()) {
       if (rows.text(1) == "shell") {
-        const auto result = rows.blob(2);
+        const auto result = rows.is_null(3) ? rows.blob(2) : history_files::read_registered(db, rows.text(3));
         flatbuffers::Verifier verifier(
             reinterpret_cast<const uint8_t*>(result.data()), result.size());
         if (!verifier.VerifyBuffer<R::OperationReceipt>(nullptr)) continue;
@@ -1127,11 +1187,12 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
         const auto* failure = receipt->result_as_Failure();
         if (failure && failure->kind() == FailureKind::interrupted) continue;
       }
+      if (!rows.is_null(3)) history_files::retire(db, rows.text(3));
       expired.push_back(rows.i64(0));
     }
   }
   // Keep the idempotency key even after discarding the reply payload.
-  auto remove = db.prepare("UPDATE receipts SET result=X'' WHERE rowid=?");
+  auto remove = db.prepare("UPDATE receipts SET result=X'', path=NULL, size=0 WHERE rowid=?");
   for (const auto row : expired) {
     remove.reset();
     remove.bind(1, row).run();
@@ -1143,6 +1204,8 @@ std::vector<LogEnd> History::append_log(sql::Db& db, const std::string& run_id,
                                         uint64_t invocation, LogStream stream,
                                         const std::string& text) {
   if (text.empty()) return {};
+  if (auto* file = sqlite3_db_filename(db.get(), "main"); file && *file)
+    return history_log::append(db, run_id, card, invocation, stream, text);
   int s = static_cast<int>(stream);
   std::string ck = key(card);
   auto load = [&](const char* sql_text, bool with_card, bool with_inv) {
@@ -1238,7 +1301,7 @@ std::optional<RunSummaryData> History::run(sql::Db& db,
                        " FROM runs WHERE run_id=?");
   st.bind(1, run_id);
   if (!st.step()) return std::nullopt;
-  return run_row(st);
+  return run_row(db, st);
 }
 
 std::optional<RunSummaryData> History::latest_run(sql::Db& db) {
@@ -1246,20 +1309,20 @@ std::optional<RunSummaryData> History::latest_run(sql::Db& db) {
       db.prepare(std::string("SELECT ") + kRunCols +
                  " FROM runs ORDER BY seq DESC LIMIT 1");
   if (!st.step()) return std::nullopt;
-  return run_row(st);
+  return run_row(db, st);
 }
 
 std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
                                                     const std::string& op_id) {
   auto st =
-      db.prepare("SELECT kind, digest, result FROM receipts WHERE op_id=?1 "
-                 "UNION ALL SELECT 'history_delete', digest, NULL "
+      db.prepare("SELECT kind, digest, result, path FROM receipts WHERE op_id=?1 "
+                 "UNION ALL SELECT 'history_delete', digest, NULL, NULL "
                  "FROM pending_history_deletions WHERE op_id=?1");
   st.bind(1, op_id);
   if (!st.step()) return std::nullopt;
   if (st.is_null(2))
     return ReceiptRow{st.text(0), st.text(1), {}, true};
-  auto bytes = st.blob(2);
+  auto bytes = st.is_null(3) ? st.blob(2) : history_files::read_registered(db, st.text(3));
   if (bytes.empty()) {
     flatbuffers::FlatBufferBuilder builder;
     const auto failure = wire::failure(
@@ -1287,7 +1350,7 @@ std::vector<InvocationSummaryData> History::latest_invocations(
       "ORDER BY card");
   st.bind(1, run_id);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) out.push_back(inv_row(st, run_id, 11, 9, 10));
+  while (st.step()) out.push_back(inv_row(db, st, run_id, 11, 9, 10));
   return out;
 }
 
@@ -1351,7 +1414,7 @@ std::vector<InvocationSummaryData> History::invocations(
       "ORDER BY invocation");
   st.bind(1, run_id).bind(2, key(card)).bind(3, after).bind(4, limit);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) out.push_back(inv_row(st, run_id, 11, 9, 10));
+  while (st.step()) out.push_back(inv_row(db, st, run_id, 11, 9, 10));
   return out;
 }
 
@@ -1367,7 +1430,7 @@ std::optional<InvocationRecordData> History::invocation(
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
   InvocationRecordData r;
-  r.summary = inv_row(st, run_id, 13, 11, 12);
+  r.summary = inv_row(db, st, run_id, 13, 11, 12);
   r.record_io = st.i64(9) != 0;
   r.input_sources = sources_from(st.blob(10));
   return r;
@@ -1385,7 +1448,7 @@ std::optional<InvocationSummaryData> History::status(sql::Db& db,
       "WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io IS NULL");
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
-  return inv_row(st, run_id, 11, 9, 10);
+  return inv_row(db, st, run_id, 11, 9, 10);
 }
 
 std::optional<uint64_t> History::latest_invocation(sql::Db& db,
@@ -1463,7 +1526,7 @@ std::optional<FailureData> History::latest_failure(sql::Db& db,
       .bind(2, key(card))
       .bind(3, static_cast<int>(CardState::failed));
   if (!st.step()) return std::nullopt;
-  return col_failure(st, 0);
+  return col_failure(db, st, 0);
 }
 
 namespace {
@@ -1608,13 +1671,13 @@ auto History::artifact_outputs(sql::Db& db, const ArtifactData& a)
   if (!inv->summary.artifact_outputs.empty() || !inv->record_io) return outputs;
 
   auto st = db.prepare(
-      "SELECT v.port, s.bfbs, v.bytes FROM ivalues v JOIN schemas s ON "
+      "SELECT v.port, s.path, v.path, s.size, v.size FROM ivalues v JOIN schemas s ON "
       "s.hash=v.schema_hash WHERE v.run_id=? AND v.card=? AND "
-      "v.invocation=? AND v.side=1 AND v.bytes IS NOT NULL ORDER BY v.port");
+      "v.invocation=? AND v.side=1 ORDER BY v.port");
   st.bind(1, a.run_id).bind(2, key(a.card)).bind(3, a.invocation);
   while (st.step())
     for (const auto& [id, path] :
-         recorded_artifact_paths(st.blob(1), st.blob(2)))
+         recorded_artifact_paths(history_files::read(db, st.text(1), st.u64(3)), history_files::read(db, st.text(2), st.u64(4))))
       if (id == a.id) outputs.emplace_back(st.text(0), path);
   return outputs;
 }
@@ -1623,7 +1686,7 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
                           const CardPath& card, uint64_t n, bool input,
                           size_t& inline_budget) -> std::vector<StoredValueMeta> {
   auto st = db.prepare(
-      "SELECT v.port, s.bfbs, v.root_type, v.size, v.bytes, v.hash "
+      "SELECT v.port, s.path, v.root_type, v.size, v.path, v.hash, s.size "
       "FROM ivalues v "
       "LEFT JOIN schemas s ON s.hash=v.schema_hash WHERE run_id=? AND "
       "card=? AND invocation=? AND side=? "
@@ -1633,13 +1696,13 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
   while (st.step()) {
     StoredValueMeta m;
     m.name = st.text(0);
-    if (!st.is_null(1)) m.bfbs = st.blob(1);
+    if (!st.is_null(1)) m.bfbs = history_files::read(db, st.text(1), st.u64(6));
     m.root_type = st.text(2);
     m.size_bytes = st.u64(3);
     const bool inspect = m.bfbs.contains("tsugumi.ArtifactId");
     const bool fits = m.size_bytes <= inline_budget;
     std::optional<std::string> bytes;
-    if ((inspect || fits) && !st.is_null(4)) bytes = st.blob(4);
+    if ((inspect || fits) && !st.is_null(4)) bytes = history_files::read(db, st.text(4), m.size_bytes);
     if (inspect && bytes) {
       std::set<ArtifactKey> ids;
       for (const auto& [id, _] : recorded_artifact_paths(m.bfbs, *bytes))
@@ -1670,18 +1733,12 @@ std::optional<History::ValuePage> History::value_page(
     sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n,
     bool input, const std::string& port, uint64_t offset, uint64_t limit) {
   auto st = db.prepare(
-      "SELECT substr(bytes, ?, ?), size, hash FROM ivalues "
+      "SELECT path, size, hash FROM ivalues "
       "WHERE run_id=? AND card=? AND invocation=? AND side=? AND port=?");
-  st.bind(1, offset + 1)
-      .bind(2, limit)
-      .bind(3, run_id)
-      .bind(4, key(card))
-      .bind(5, n)
-      .bind(6, input ? 0 : 1)
-      .bind(7, port);
+  st.bind(1, run_id).bind(2, key(card)).bind(3, n).bind(4, input ? 0 : 1).bind(5, port);
   if (!st.step()) return std::nullopt;
   ValuePage p;
-  if (!st.is_null(0)) p.bytes = st.blob(0);
+  p.bytes = history_files::read(db, st.text(0), st.u64(1), offset, limit);
   p.size = static_cast<uint64_t>(st.i64(1));
   p.hash = st.text(2);
   return p;
@@ -1765,7 +1822,7 @@ void History::update_detail(sql::Db& db, const InvocationSummaryData& s) {
   db.prepare(
         "UPDATE invocations SET detail=? WHERE run_id=? AND card=? AND "
         "invocation=?")
-      .bind_blob(1, detail_bytes(s))
+      .bind_blob(1, detail_bytes(db, s))
       .bind(2, s.run_id)
       .bind(3, key(s.card))
       .bind(4, s.invocation)
@@ -1775,13 +1832,13 @@ void History::update_detail(sql::Db& db, const InvocationSummaryData& s) {
 std::optional<History::LastInput> History::last_input(sql::Db& db,
                                                       const CardPath& card) {
   auto st = db.prepare(
-      "SELECT run_id, invocation, inputs FROM last_inputs WHERE card=?");
+      "SELECT run_id, invocation, path, size FROM last_inputs WHERE card=?");
   st.bind(1, key(card));
   if (!st.step()) return std::nullopt;
   LastInput li;
   li.run_id = st.text(0);
   li.invocation = st.u64(1);
-  const auto list = flat::decode<S::SavedInputs>(st.blob(2));
+  const auto list = flat::decode<S::SavedInputs>(history_files::read(db, st.text(2), st.u64(3)));
   if (!list) return std::nullopt;
   std::map<std::pair<std::string, std::string>, types::TypeRef> loaded_types;
   for (const auto& entry : list->groups) {
@@ -1799,11 +1856,11 @@ std::optional<History::LastInput> History::last_input(sql::Db& db,
       auto [type, inserted] = loaded_types.try_emplace(
           std::make_pair(value->schema, value->root_type));
       if (inserted) {
-        auto schema_row = db.prepare("SELECT bfbs FROM schemas WHERE hash=?");
+        auto schema_row = db.prepare("SELECT path,size FROM schemas WHERE hash=?");
         schema_row.bind(1, value->schema);
         if (!schema_row.step()) return std::nullopt;
         auto decoded = std::make_shared<types::Type>();
-        decoded->bfbs = schema_row.blob(0);
+        decoded->bfbs = history_files::read(db, schema_row.text(0), schema_row.u64(1));
         decoded->hash = value->schema;
         decoded->root_type = value->root_type;
         type->second = std::move(decoded);
@@ -1905,7 +1962,7 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
   st.bind(5, limit);
   std::vector<RunSummaryData> out;
   while (st.step()) {
-    out.push_back(run_row(st));
+    out.push_back(run_row(db, st));
     if (seqs)
       seqs->push_back(
           st.i64(14));  // after kRunCols, including both partial-run flags
@@ -1955,6 +2012,14 @@ LogRead History::read_log(sql::Db& db, const std::string& run_id,
     if (!out.log_truncated_at_bytes && stream == LogStream::journal)
       out.log_truncated_at_bytes = log_truncated_at(db, run_id, *card, *invocation);
   }
+  if (auto* file = sqlite3_db_filename(db.get(), "main"); file && *file)
+    try {
+      return history_log::page(db, run_id, card, invocation, stream, offset, tail, limit, before, terminal, since, std::move(out));
+    } catch (const Failed&) {
+      throw;
+    } catch (const std::exception& error) {
+      throw Failed(FailureKind::persistence_failed, error.what());
+    }
   {
     auto st = db.prepare(std::string("SELECT ") + col +
                          " + length(data) FROM logs WHERE " + where +
@@ -2076,9 +2141,14 @@ std::pair<int64_t, std::string> History::open_cursor(
 
 auto History::delete_category(sql::Db& db, const std::string& run_id,
                               R::RunRecordCategory category) -> void {
+  auto files = db.prepare("SELECT path FROM history_files WHERE run_id=? AND category=?");
+  files.bind(1, run_id).bind(2, static_cast<int>(category));
+  std::vector<std::string> paths;
+  while (files.step()) paths.push_back(files.text(0));
+  for (const auto& path : paths) history_files::retire(db, path);
   switch (category) {
     case R::RunRecordCategory::Logs:
-      for (const auto* table : {"logs", "log_terminal_ends", "log_terminal_tiles"})
+      for (const auto* table : {"log_frames", "log_ends"})
         db.prepare(std::string("DELETE FROM ") + table +
                    " WHERE run_id=? AND stream=?")
             .bind(1, run_id)
@@ -2105,6 +2175,7 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
 
 auto History::put_view_picture(sql::Db& db, const ViewPicture& picture)
     -> bool {
+  const auto path = "runs/" + picture.run_id + "/pictures/" + picture.session + ".png";
   db.prepare(
         "INSERT OR IGNORE INTO view_pictures SELECT ?,?,?,?,?,?,?,?,?,? "
         "WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=?1)")
@@ -2117,9 +2188,11 @@ auto History::put_view_picture(sql::Db& db, const ViewPicture& picture)
       .bind(7, static_cast<int64_t>(picture.mode))
       .bind(8, static_cast<int64_t>(picture.width))
       .bind(9, static_cast<int64_t>(picture.height))
-      .bind_blob(10, picture.png)
+      .bind(10, path)
       .run();
-  return db.changes() > 0;
+  if (!db.changes()) return false;
+  history_files::create(db, path, picture.png, picture.run_id, static_cast<int>(R::RunRecordCategory::Views));
+  return true;
 }
 
 auto History::view_pictures(sql::Db& db, const std::string& run_id)
@@ -2144,14 +2217,14 @@ auto History::view_pictures(sql::Db& db, const std::string& run_id)
 auto History::view_picture(sql::Db& db, const std::string& run_id,
                            const std::string& session)
     -> std::optional<std::string> {
-  auto row = db.prepare("SELECT png FROM view_pictures WHERE run_id=? AND session=?");
+  auto row = db.prepare("SELECT path FROM view_pictures WHERE run_id=? AND session=?");
   row.bind(1, run_id).bind(2, session);
   if (!row.step()) return std::nullopt;
-  return row.blob(0);
+  return history_files::read_registered(db, row.text(0));
 }
 
 // Delete the finished runs selected by the cutoff, in the primary database.
-auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
+auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before, uint64_t* file_bytes)
     -> std::vector<std::string> {
   std::vector<std::string> selected_ids;
   db.exec(
@@ -2170,12 +2243,21 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
   select.run();
   auto selected = db.prepare("SELECT run_id FROM temp.deleting_runs");
   while (selected.step()) selected_ids.push_back(selected.text(0));
+  if (file_bytes) {
+    auto total = db.prepare("SELECT coalesce(sum(size),0) FROM history_files WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
+    total.step();
+    *file_bytes = total.u64(0);
+  }
+  auto files = db.prepare("SELECT path FROM history_files WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
+  std::vector<std::string> paths;
+  while (files.step()) paths.push_back(files.text(0));
+  for (const auto& path : paths) history_files::retire(db, path);
   // Saved inputs intentionally outlive deleted runs; schema objects may still
   // be needed by them.
   for (const auto* table :
        {"runs", "run_cards", "run_batches",
         "run_commits", "invocations",
-        "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
+        "ivalues", "log_frames", "log_ends",
         "log_truncations", "artifacts", "run_definition_paths",
         "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +

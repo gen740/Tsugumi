@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -285,7 +286,7 @@ class History {
 
   // Deletes the finished runs that ended before the cutoff (all when omitted)
   // from .tsugumi/runs.sqlite.
-  static auto delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
+  static auto delete_runs(sql::Db& db, std::optional<int64_t> ended_before, uint64_t* file_bytes = nullptr)
       -> std::vector<std::string>;
 
  private:
@@ -316,6 +317,7 @@ class History {
   std::deque<Queued> wq_;
   bool stopping_ = false;
   std::thread writer_;
+  std::shared_mutex file_readers_;
   std::mutex rmu_;
   std::vector<std::unique_ptr<sql::Db>> reader_pool_;
   struct LogPosition {
@@ -345,6 +347,7 @@ class History {
 
 template <class F>
 auto History::read(F&& f) -> decltype(f(std::declval<sql::Db&>())) {
+  std::shared_lock lock(file_readers_);
   auto lease = acquire_reader();
   sql::Transaction t(*lease, false);
   return f(*lease);

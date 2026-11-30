@@ -20,7 +20,7 @@ The root project's `runWorkerLimit` sets the total number of worker invocations 
 
 The project settings control what new invocations record. Project creation writes `recordLogs: true` and a combined `logLimitBytes` of 128 MiB per invocation. Set the limit in bytes from 0 through 1 GiB. A zero limit leaves the output available only while the run is active. Build logs and journals keep their own limits.
 
-Project creation writes `recordIO: false`. What a Card sends to its views is not recorded, but when a run ends each view stops at its last screen, and project creation writes `recordViews: true` so the run keeps that picture of each view (PNG, at most 12 MiB, in `runs.sqlite`, keyed by the Card, its run-list entry and the view name). A view its Card closed itself has no picture, and neither has a view no UI was showing ([Views](CardGuide.md#views)). A project without `recordViews` records them. Where a Card supports recording, it writes `project` to inherit the setting or `on` or `off` to override it. The Agent writes `on` in a Code Card it creates or copies, so the record shows what that Card received and produced; set it to `project` or `off` to change that. Each nested project uses its own settings. A run keeps the policy accepted when it started, along with its summary, failure details, timings and versions.
+Project creation writes `recordIO: false`. What a Card sends to its views is not recorded, but when a run ends each view stops at its last screen, and project creation writes `recordViews: true` so the run keeps that picture of each view (PNG, at most 12 MiB, under `.tsugumi/runs/<run>/pictures/`, keyed by the Card, its run-list entry and the view name). A view its Card closed itself has no picture, and neither has a view no UI was showing ([Views](CardGuide.md#views)). A project without `recordViews` records them. Where a Card supports recording, it writes `project` to inherit the setting or `on` or `off` to override it. The Agent writes `on` in a Code Card it creates or copies, so the record shows what that Card received and produced; set it to `project` or `off` to change that. Each nested project uses its own settings. A run keeps the policy accepted when it started, along with its summary, failure details, timings and versions.
 
 For example, open **Visualization → report**, run it, and inspect a figure Card's input and output. A stopped or failed invocation can have a log and status even when there is no output.
 
@@ -56,7 +56,7 @@ When the Agent cites a result in a chat reply, open its evidence link to inspect
 
 ## Copy or delete history
 
-Run records are written directly to `.tsugumi/runs.sqlite`. Copy the whole project, including its hidden `.tsugumi` directory, to keep its saved run records and files. There is no second history database or import/export pass. The project's git history holds versions of its document and code; outputs and logs live in run history.
+Run records are written directly to `.tsugumi/runs.sqlite`. Stop the project environment and copy or move the whole project, including its hidden `.tsugumi` directory, to keep its saved run records and files. There is no second history database or import/export pass. The project's git history holds versions of its document and code; outputs and logs live in run history.
 
 In a Card's **Run History**, use **Delete Records…** to remove a finished run's
 logs, recorded values, artifacts or view pictures. Selecting a run there also

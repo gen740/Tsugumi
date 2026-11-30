@@ -130,6 +130,9 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
     deleted = client.call("RunHistoryDeleteRequest", opId=operation, endedBefore=cutoff)
     assert deleted.deletedRuns == 2 and deleted.freedBytes > 0
     assert listed(client) == [run_ids[2]]
+    bodies = project / ".tsugumi/runs"
+    assert all(not (bodies / removed).exists() for removed in run_ids[:2])
+    assert (bodies / run_ids[2]).is_dir()
     for run_id, artifact_id in zip(run_ids[:2], artifact_ids[:2]):
         with pytest.raises(RpcFailure) as failure:
             client.call("RunRecordRequest", runId=run_id, card=path("work"))
@@ -213,7 +216,11 @@ def test_category_deletion_preserves_other_categories_and_summary(core_factory, 
         assert denied.value.code == "permission_denied"
         host.call("RegisterProjectRequest", projectId=project_id, endpoint=f"unix:{daemon.unix}")
         args = dict(projectId=project_id, runId=source)
+        bodies = project / ".tsugumi/runs" / source
+        output = bodies / "logs/output.log"
+        assert output.stat().st_size > 0
         host.call("RunCategoryDeleteRequest", **args, category=RunRecordCategory.Logs, opId=new_id())
+        assert not output.exists()
         assert not client.call("LogRangeRequest", runId=source, stream=1).exists
         assert client.call("LogRangeRequest", runId=source, stream=2).exists
         artifact, = client.call("ArtifactListRequest", runId=source).artifacts
@@ -236,6 +243,7 @@ def test_category_deletion_preserves_other_categories_and_summary(core_factory, 
         assert gone.value.kind == "not_found"
         host.call("RunCategoryDeleteRequest", **args, category=RunRecordCategory.Values, opId=new_id())
 
+    assert not (bodies / "values").exists()
     after = client.call("RunRecordRequest", runId=source, card=path("work")).record
     assert not after.outputs
     assert after.summary.state == before.summary.state

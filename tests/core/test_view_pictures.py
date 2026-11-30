@@ -106,6 +106,8 @@ def test_run_end_freezes_views_and_keeps_the_first_picture(project, tmp_path, co
     assert text(listed.name) == "page"
     assert (listed.mode, listed.width, listed.height) == (1, 800, 600)
     content = web.call("RunViewPictureReadRequest", runId=run_id, session=session)
+    png = project / ".tsugumi/runs" / run_id / "pictures" / f"{session}.png"
+    assert png.read_bytes() == FIRST
     assert bytes(content.png) == FIRST
 
     # The pictures survive a restart, and deleting the category removes only them.
@@ -114,6 +116,7 @@ def test_run_end_freezes_views_and_keeps_the_first_picture(project, tmp_path, co
     client.open()
     assert len(client.call("RunViewPicturesRequest", runId=run_id).pictures) == 1
     client.call("RunCategoryDeleteRequest", runId=run_id, category=RunRecordCategory.Views, opId=new_id())
+    assert not png.exists()
     assert not client.call("RunViewPicturesRequest", runId=run_id).pictures
     with pytest.raises(RpcFailure) as exc:
         client.call("RunViewPictureReadRequest", runId=run_id, session=session)

@@ -160,7 +160,7 @@ in
     assert_accepted_log(build)
     assert build.split("after invalid bytes\n", 1)[1].split("builder line 0000\n", 1)[0].strip()
     with closing(sqlite3.connect(project / ".tsugumi" / "runs.sqlite")) as db:
-        writes, = db.execute("SELECT count(*) FROM logs WHERE run_id=? AND stream=?",
+        writes, = db.execute("SELECT appends FROM log_ends WHERE run_id=? AND stream=? AND card='' AND invocation=0",
                              (run_id, LogStream.build)).fetchone()
     # The reader collects lines across pipe reads and delivers them on an
     # interval, so writes follow elapsed time, not how the OS splits reads

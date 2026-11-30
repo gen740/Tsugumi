@@ -155,13 +155,19 @@ table InvocationDetail {
   secrets:[string];
   /// Artifact references are retained independently of recording value bytes.
   artifact_outputs:[InvocationArtifactOutput];
-  worker_probes:[Tsugumi.Data.WorkerProbeResult];
+  worker_probe_files:[string];
   build_substituter:string;
   build_pushed:bool = null;
   build_push:Tsugumi.Data.BuildPush;
   execution_last_activity:int;
   /// The invocation's last CPU time (InvocationSummary.cpu_ms).
   cpu_ms:ulong = null;
+}
+
+/// Failure fields and a reference when the diagnostic exceeds the inline budget.
+table RecordedFailure {
+  fields:[ubyte] (required);
+  diagnostic_file:string;
 }
 
 table InputSource {
@@ -186,7 +192,7 @@ table SavedInputGroup {
   values:[SavedInput];
   partial_result:bool;
 }
-/// last_inputs.inputs.
+/// A generation under .tsugumi/last-inputs/.
 table SavedInputs {
   groups:[SavedInputGroup];
 }

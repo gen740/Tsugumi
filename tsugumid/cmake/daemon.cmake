@@ -10,6 +10,8 @@ add_library(tsugumi_core STATIC
   ${_tsugumi_core_worker_sources}
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/store.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/history.cc
+  runtime/src/history_files.cc
+  runtime/src/history_log.cc
   ${_tsugumi_core_transport_sources}
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/nix.cc
   runtime/src/packed_builds.cc

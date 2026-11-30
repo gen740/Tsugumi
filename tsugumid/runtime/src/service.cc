@@ -2823,7 +2823,7 @@ void Service::history_delete(RequestIn& req) {
       }
       before = sizes();
       files = 0;
-      ids = History::delete_runs(db, r->ended_before());
+      ids = History::delete_runs(db, r->ended_before(), &files);
       std::vector<std::string> encoded;
       const auto root = store_->state_dir() / "artifacts";
       if (stdfs::is_symlink(root))

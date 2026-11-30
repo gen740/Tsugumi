@@ -4,11 +4,29 @@ See [Run history and artifacts](../RunHistory.md) for inspection, recording poli
 
 ## History storage
 
-The primary database is `.tsugumi/runs.sqlite`. It also holds the pictures of a
-run's views taken at its end (`view_pictures`): one PNG per Card, run-list entry
-and view name. A picture is one blob the core receives over RPC, not a file tree
-a Card made, so it lives beside the recorded values rather than with the
-artifacts. Created artifacts live under
+The primary database is `.tsugumi/runs.sqlite`. The core stores file paths
+relative to its state folder. Each row in `history_files` identifies the
+owning run and deletion category and the last committed file size. Below
+`runs/<run>/`, `logs/{output,build,journal}.log` preserve writer order across
+Cards, `values/<card path>/@<invocation>/{in,out}/<port>.fb` holds recorded
+port bytes, and `pictures/<session>.png` holds the first picture of a Card's
+run-list entry and view. Long failure diagnostics and worker measurements
+live under `diagnostics/`. Last saved inputs have independent generations
+under `last-inputs/`, with reflection schemas under `schemas/`. Large
+operation replies live under `receipts/` until their normal replay expiry.
+
+The single writer syncs file contents and directory entries before committing
+their references. Readers use the committed ends in their SQLite snapshot.
+A failed transaction restores the previous file ends before a retry. Opening
+a project checks those ends, truncates unpublished tails, removes unpublished
+files in the managed directories and reports a missing or short committed
+file as broken. A category or run deletion records its unlinks in the same
+transaction as the row deletion. The core checkpoints that transaction and
+waits for readers of earlier snapshots before reclaiming the files. The Logs
+category removes output. Full run deletion also removes build and journal.
+Last saved inputs remain available after their producing run is deleted.
+
+Created artifacts live under
 `.tsugumi/artifacts/<run>/<card path>/@<invocation index>/<counter>/`. The database
 maps UUIDs to their location, KEEP flag, size and sealed tree hash. Run History
 can show IDs found by schema reflection in recorded values. IDs hidden in
