@@ -9,8 +9,7 @@
 //
 // Everything is plain arithmetic on doubles in a fixed order (no map or set is
 // iterated, sorts are total orders, and the files are built without floating
-// point contraction), so the same scene gives the same answer on every machine:
-// tests/fixtures/layout-golden.json holds it to the last digit.
+// point contraction), so the same scene gives the same answer on every machine.
 #pragma once
 
 #include <optional>
@@ -156,8 +155,7 @@ auto junctions(const Scene& scene, const Proposal& arranged,
 auto untangle(const Scene& scene, const std::vector<std::string>& around)
     -> Proposal;
 
-// ---- The steps (layout_place.cc, layout_wires.cc), also used by the tests
-// ----
+// The steps of Arrange and Untangle Wires (layout_place.cc, layout_wires.cc).
 
 auto sorted_unique(std::vector<double> coordinates) -> std::vector<double>;
 
