@@ -333,7 +333,7 @@ final class CardEditorModel {
       return false
     }
     let executable = kind == .code
-    let hasMaxRuns = executable || [.merge, .collect].contains(kind)
+    let hasMaxRuns = executable || [.merge, .collect, .checkpoint].contains(kind)
     if executable && (systems.isEmpty || Set(systems).count != systems.count || !systems.allSatisfy(cardSystems.contains)) {
       message = String(localized: "対応システムを重複なしで 1 つ以上選択してください。")
       return false
@@ -471,7 +471,7 @@ struct CardSettingsEditor: View {
     switch m.kind {
     case .code: return CardEditorCategory.allCases
     case .draft, .invalid: return [.general, .notes]
-    case .subgraph: return [.general, .ports, .executions, .notes]
+    case .subgraph, .checkpoint: return [.general, .ports, .executions, .notes]
     default: return [.general, .ports, .log, .executions, .artifacts, .notes]
     }
   }
@@ -654,7 +654,7 @@ private struct GeneralCategory: View {
       if model.session.kind(model.cardKey) == .draft {
         Section {
           Picker("種類", selection: Binding(get: { model.implementation }, set: { model.implementAs($0) })) {
-            ForEach(["draft", "code", "trigger", "merge", "collect"], id: \.self) { value in
+            ForEach(["draft", "code", "trigger", "merge", "collect", "checkpoint"], id: \.self) { value in
               if value == "code" {
                 Text("コード").tag(value)
               } else {
@@ -665,6 +665,9 @@ private struct GeneralCategory: View {
         } header: { Text("Draft を手動で実装") }
           footer: { Text("定義と wire の実ポート名を同じ適用で保存します。コード Card はソースと出力スキーマも作成してください。") }
       }
+      if model.kind == .checkpoint, model.definition != nil {
+        CheckpointSettings(model: model)
+      }
       if definitionKind(model.definition) == model.session.kind(model.cardKey) {
         let parameters = model.session.resolution[model.cardKey]?.parameters ?? []
         if !parameters.isEmpty {
@@ -673,7 +676,7 @@ private struct GeneralCategory: View {
           }
         }
       }
-      if executable || [.merge, .collect].contains(model.kind) {
+      if executable || [.merge, .collect, .checkpoint].contains(model.kind) {
         Section("実行") {
           numberField("maxRuns", label: "最大発火回数")
             .help("実行リスト内の呼び出しはまとめて 1 回の発火として数えます。")
@@ -1029,7 +1032,7 @@ private struct PortsCategory: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       OutputPortsSection(model: model)
-      if [.code, .merge, .collect].contains(model.kind) {
+      if [.code, .merge, .collect, .checkpoint].contains(model.kind) {
         Section {
           if model.kind == .code { projectOverride("recordLogs", label: "標準出力と標準エラーを記録") }
           projectOverride("recordIO", label: "入出力の値を記録")

@@ -1,0 +1,299 @@
+import AppKit
+import Foundation
+import TsugumiLauncher
+import TsugumiRPC
+import UserNotifications
+
+/// A checkpoint a run reached, as the core recorded it. The core has already
+/// expanded the text; the app only shows it.
+struct Checkpoint: Equatable, Hashable {
+  let run: String
+  let card: CardKey
+  let invocation: UInt64
+  /// Core clock, ms since 1970.
+  let reachedAt: Int64
+  let title: String
+  let body: String
+  /// "", a preset sound name or a project-relative path.
+  let sound: String
+
+  init(run: String, card: CardKey, invocation: UInt64, reachedAt: Int64, title: String, body: String, sound: String) {
+    self.run = run
+    self.card = card
+    self.invocation = invocation
+    self.reachedAt = reachedAt
+    self.title = title
+    self.body = body
+    self.sound = sound
+  }
+
+  init(run: String, _ c: Tsugumi_RPC_CheckpointReachedT) {
+    self.init(run: run, card: key(c.card.path), invocation: c.invocation, reachedAt: c.reachedAt,
+              title: c.title, body: c.body, sound: c.sound)
+  }
+}
+
+/// What a checkpoint pill says of the latest run: when it was reached, that an
+/// upstream failure kept the run from reaching it, or nothing.
+func checkpointMark(_ data: CardNodeData) -> (text: String, reached: Bool)? {
+  if data.state == .succeeded, let ended = data.endedAt {
+    let f = DateFormatter()
+    f.locale = Locale.current
+    f.setLocalizedDateFormatFromTemplate("HH:mm")
+    return (f.string(from: ended), true)
+  }
+  if data.state == .blocked { return (String(localized: "届かず"), false) }
+  return nil
+}
+
+// MARK: - Sounds
+
+/// The sounds every UI ships (ui/shared/sounds), in the order offered.
+enum CheckpointSounds {
+  static let presets: [(id: String, label: String)] = [
+    ("dekita", String(localized: "できた")),
+    ("kirari", String(localized: "きらり")),
+    ("pokon", String(localized: "ぽこん")),
+    ("fuwari", String(localized: "ふわり")),
+    ("tonton", String(localized: "とんとん")),
+  ]
+  static let defaultSound = "dekita"
+  /// Sound files of the project the app can play (the core accepts the same).
+  static let extensions: Set<String> = ["wav", "aif", "aiff", "caf", "mp3", "m4a"]
+
+  static func isPreset(_ sound: String) -> Bool { presets.contains { $0.id == sound } }
+  static func isSoundFile(_ path: String) -> Bool {
+    extensions.contains((path as NSString).pathExtension.lowercased())
+  }
+
+  static func label(_ sound: String) -> String {
+    if sound.isEmpty { return String(localized: "なし") }
+    return presets.first { $0.id == sound }?.label ?? sound
+  }
+
+  enum Kind: Equatable { case none, preset, project }
+  struct Choice: Equatable, Identifiable {
+    var id: String { "\(kind)/\(value)" }
+    let value: String
+    let label: String
+    let kind: Kind
+  }
+
+  /// The sounds whose name contains every word typed: "none", the presets and
+  /// the project's sound files (`files`: project-relative paths the core lists).
+  static func search(_ query: String, files: [String]) -> [Choice] {
+    let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    func matches(_ names: String...) -> Bool {
+      words.allSatisfy { w in names.contains { $0.lowercased().contains(w) } }
+    }
+    var out: [Choice] = []
+    let none = String(localized: "なし")
+    if matches(none, "none") { out.append(Choice(value: "", label: none, kind: .none)) }
+    for p in presets where matches(p.label, p.id) { out.append(Choice(value: p.id, label: p.label, kind: .preset)) }
+    for f in files.filter(isSoundFile).sorted() where matches(f) { out.append(Choice(value: f, label: f, kind: .project)) }
+    return out
+  }
+
+  /// A preset's file in the app bundle (copied there by build-app.sh).
+  static func presetURL(_ id: String) -> URL? {
+    Bundle.main.url(forResource: id, withExtension: "wav")
+  }
+
+  /// Plays a sound in the app: a preset from the bundle, a project file read
+  /// through the core. Nothing when it cannot.
+  @MainActor static func play(_ sound: String, read: ((String) async throws -> Data)?) async {
+    guard !sound.isEmpty else { return }
+    if isPreset(sound) {
+      if let url = presetURL(sound) { NSSound(contentsOf: url, byReference: true)?.play() }
+      return
+    }
+    guard let read, let data = try? await read(sound) else { return }
+    NSSound(data: data)?.play()
+  }
+}
+
+// MARK: - Notifications
+
+/// What the app posts for one checkpoint, and where a click on it leads.
+struct CheckpointNotice {
+  let checkpoint: Checkpoint
+  /// The project folder.
+  let project: URL
+  let projectName: String
+  let cardName: String
+  var read: ((String) async throws -> Data)?
+
+  var subtitle: String { "\(projectName) · \(cardName)" }
+  var identifier: String { "checkpoint/\(project.path)/\(checkpoint.run)/\(checkpoint.card)/\(checkpoint.invocation)" }
+}
+
+/// Where a click on a checkpoint notification leads: the Card in its project's
+/// window, with the run's log of that invocation.
+struct CheckpointTarget: Equatable {
+  let project: URL
+  let card: CardKey
+  let run: String
+  let invocation: UInt64
+
+  var userInfo: [String: Any] {
+    ["tsugumiCheckpoint": true, "project": project.path, "card": card, "run": run, "invocation": String(invocation)]
+  }
+
+  init(project: URL, card: CardKey, run: String, invocation: UInt64) {
+    self.project = project
+    self.card = card
+    self.run = run
+    self.invocation = invocation
+  }
+
+  init?(userInfo: [AnyHashable: Any]) {
+    guard userInfo["tsugumiCheckpoint"] as? Bool == true, let project = userInfo["project"] as? String,
+          let card = userInfo["card"] as? String, let run = userInfo["run"] as? String,
+          let invocation = (userInfo["invocation"] as? String).flatMap(UInt64.init) else { return nil }
+    self.init(project: URL(fileURLWithPath: project), card: card, run: run, invocation: invocation)
+  }
+}
+
+/// The part of UNUserNotificationCenter the notifier uses, so tests can stand in for it.
+@MainActor protocol CheckpointNotificationCenter: AnyObject {
+  func authorizationStatus() async -> UNAuthorizationStatus
+  func requestAuthorization() async -> Bool
+  func add(_ request: UNNotificationRequest) async throws
+}
+
+/// The system's notification center. Asks for permission the ordinary way,
+/// the first time a checkpoint needs it; the person decides in the system's
+/// own dialog and settings.
+@MainActor final class SystemCheckpointCenter: NSObject, CheckpointNotificationCenter, UNUserNotificationCenterDelegate {
+  private let center: UNUserNotificationCenter
+  var onOpen: ((CheckpointTarget) -> Void)?
+
+  init(center: UNUserNotificationCenter = .current()) {
+    self.center = center
+    super.init()
+    center.delegate = self
+  }
+
+  func authorizationStatus() async -> UNAuthorizationStatus {
+    await center.notificationSettings().authorizationStatus
+  }
+
+  func requestAuthorization() async -> Bool {
+    (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+  }
+
+  func add(_ request: UNNotificationRequest) async throws { try await center.add(request) }
+
+  // Shown also while the app is in front: the person may be in another window.
+  nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
+    async -> UNNotificationPresentationOptions {
+    [.banner, .list, .sound]
+  }
+
+  nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    guard let target = CheckpointTarget(userInfo: response.notification.request.content.userInfo) else { return }
+    await MainActor.run { self.onOpen?(target) }
+  }
+}
+
+/// Posts checkpoints. Presets play through the notification itself (their WAV
+/// files are in the bundle); a project's sound file is played by the app, since
+/// the system only plays sounds from the bundle or the Library's Sounds folder.
+@MainActor final class CheckpointNotifier {
+  static let shared = CheckpointNotifier()
+
+  /// nil without an app bundle (`swift run`, tests): the system center needs one.
+  var center: CheckpointNotificationCenter?
+  var play: (String, ((String) async throws -> Data)?) async -> Void = { await CheckpointSounds.play($0, read: $1) }
+  var soundForPreset: (String) -> UNNotificationSound? = { id in
+    UNNotificationSound(named: UNNotificationSoundName(rawValue: "\(id).wav"))
+  }
+
+  init(center: CheckpointNotificationCenter? = nil) {
+    self.center = center
+  }
+
+  /// Installs the system center and what a click on a notification does.
+  func start(onOpen: @escaping (CheckpointTarget) -> Void) {
+    guard center == nil, Bundle.main.bundleIdentifier != nil else { return }
+    let system = SystemCheckpointCenter()
+    system.onOpen = onOpen
+    center = system
+  }
+
+  func request(for notice: CheckpointNotice) -> UNNotificationRequest {
+    let c = notice.checkpoint
+    let content = UNMutableNotificationContent()
+    content.title = c.title
+    content.subtitle = notice.subtitle
+    content.body = c.body
+    content.threadIdentifier = notice.project.path
+    if CheckpointSounds.isPreset(c.sound) { content.sound = soundForPreset(c.sound) }
+    content.userInfo = CheckpointTarget(project: notice.project, card: c.card, run: c.run, invocation: c.invocation).userInfo
+    return UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
+  }
+
+  /// Posts the notification; returns whether the system took it.
+  @discardableResult
+  func post(_ notice: CheckpointNotice) async -> Bool {
+    let sound = notice.checkpoint.sound
+    let projectSound = !sound.isEmpty && !CheckpointSounds.isPreset(sound)
+    guard let center else {
+      await play(sound, notice.read)
+      return false
+    }
+    var status = await center.authorizationStatus()
+    if status == .notDetermined {
+      status = await center.requestAuthorization() ? .authorized : .denied
+    }
+    guard status == .authorized || status == .provisional else {
+      // No notification: the sound still says a checkpoint was reached.
+      await play(sound, notice.read)
+      return false
+    }
+    do {
+      try await center.add(request(for: notice))
+    } catch {
+      await play(sound, notice.read)
+      return false
+    }
+    if projectSound { await play(sound, notice.read) }
+    return true
+  }
+}
+
+extension AppModel {
+  /// A click on a checkpoint notification: the project's window comes forward
+  /// with the Card selected and that run's log open. A project no window
+  /// shows opens in a Home window, or in a new one.
+  func openCheckpoint(_ target: CheckpointTarget) {
+    let id = try? ProjectIdentity(url: target.project).id
+    if let w = mainWindows.first(where: { $0.session?.identity.id == id && id != nil }) {
+      w.reveal(target)
+      return
+    }
+    pendingCheckpoints[id ?? target.project.path] = target
+    if let home = mainWindows.first(where: { $0.session == nil }) {
+      show(target.project, in: home)
+      home.bringForward()
+    } else {
+      NSApp.activate()
+      let configuration = NSWorkspace.OpenConfiguration()
+      NSWorkspace.shared.open([target.project], withApplicationAt: Bundle.main.bundleURL, configuration: configuration)
+    }
+  }
+
+  /// The checkpoint a project's window shows once it opens.
+  func takePendingCheckpoint(for s: ProjectSession) -> CheckpointTarget? {
+    pendingCheckpoints.removeValue(forKey: s.identity.id)
+  }
+}
+
+extension Workspace {
+  func reveal(_ target: CheckpointTarget) {
+    revealCard = target.card
+    revealPendingCard()
+    showLog(for: target.card, invocation: target.invocation, runId: target.run)
+    bringForward()
+  }
+}

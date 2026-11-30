@@ -152,6 +152,7 @@ final class ProjectSession {
         runBatches = [:]
         cardStates = [:]
         timeline = []
+        checkpoints = []
       }
       if oldValue?.runId != currentRunId || !runActive || runStatus?.state == .cancelling {
         stopError = nil
@@ -170,6 +171,8 @@ final class ProjectSession {
   var runBatches: [CardKey: Tsugumi_RPC_RunBatchT] = [:]
   /// Invocations of the current (or last) run, for the timeline.
   var timeline: [TimelineEntry] = []
+  /// The checkpoints the current (or last) run reached, in the order reached.
+  var checkpoints: [Checkpoint] = []
   /// Mac clock minus core clock (ms), estimated from event timestamps: the
   /// smallest difference seen (an event is never received before it happened).
   var coreClockOffset: Int64?

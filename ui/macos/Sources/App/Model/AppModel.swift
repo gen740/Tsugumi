@@ -43,6 +43,8 @@ final class AppModel {
   var mainWindows: [Workspace] = []
   /// What the next new main windows do first.
   @ObservationIgnored var pendingWindowIntents: [MainWindowIntent] = []
+  /// Checkpoint notifications clicked for projects no window showed yet, by project id.
+  @ObservationIgnored var pendingCheckpoints: [String: CheckpointTarget] = [:]
   private(set) var agentExcludeDefaults: [String] = []
   private(set) var setup: EnvironmentManager.SetupStatus?
   private(set) var checkingSetup = false

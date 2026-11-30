@@ -118,6 +118,9 @@ extension ProjectSession {
     else { return }
     for inv in page.records.compactMap({ $0 }) { noteInvocation(inv) }
     for batch in page.batches.compactMap({ $0 }) { noteBatch(batch) }
+    if let reached = try? await c.checkpoints(runId: run), runStatus?.runId == run {
+      checkpoints = reached.map { Checkpoint(run: run, $0) }
+    }
     if !runActive { await showRunPictures(run) }
   }
 
@@ -154,6 +157,16 @@ extension ProjectSession {
       if let batch = (v.value as? Tsugumi_RPC_RunBatchChangedT)?.batch {
         batchHistoryRevision += 1
         if e.runId == currentRunId { noteBatch(batch) }
+      }
+    case .runcheckpointreached:
+      if let point = (v.value as? Tsugumi_RPC_RunCheckpointReachedT)?.checkpoint {
+        let reached = Checkpoint(run: e.runId, point)
+        if reached.run == currentRunId { checkpoints.append(reached) }
+        let client = rpc, rev = rev
+        let notice = CheckpointNotice(
+          checkpoint: reached, project: identity.url, projectName: scopeName([]), cardName: displayName(reached.card),
+          read: client.map { c in { path in try await c.readFile(path: path, atRev: rev) } })
+        Task { await CheckpointNotifier.shared.post(notice) }
       }
     case .runfinished:
       if let s = (v.value as? Tsugumi_RPC_RunFinishedT)?.summary.status { runStatus = s }

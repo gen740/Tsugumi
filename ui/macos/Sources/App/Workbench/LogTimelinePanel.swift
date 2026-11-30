@@ -58,11 +58,11 @@ struct LogTimelinePanel: View {
           ContentUnavailableView("実行履歴はありません", systemImage: "text.alignleft", description: Text("実行するとここにログが表示されます。"))
         }
       case .timeline:
-        RunTimelineView(session: session, runId: runId, run: runs.first { $0.status.runId == runId }?.status, onSelect: { k in
+        RunTimelineView(session: session, runId: runId, run: runs.first { $0.status.runId == runId }?.status, onSelect: { k, invocation in
           let scope = Array(path(k).dropLast())
           tab.enter(scope)
           tab.selection = [k]
-          workspace.showLog(for: k)
+          workspace.showLog(for: k, invocation: invocation, runId: invocation != nil ? runId : nil)
         })
       case .terminal:
         EmptyView()
@@ -147,8 +147,11 @@ struct RunTimelineView: View {
   let runId: String?
   /// Status of the chosen run (past runs); the current run uses the session's.
   var run: Tsugumi_RPC_RunStatusT?
-  let onSelect: (CardKey) -> Void
+  /// A Card, and the invocation when a checkpoint's flag was clicked.
+  let onSelect: (CardKey, UInt64?) -> Void
   @State private var entries: [TimelineEntry] = []
+  /// The checkpoints a past run reached; the current run's are the session's.
+  @State private var reached: [Checkpoint] = []
   @State private var loading = false
   @State private var readError: String?
   /// Shown time range in ms from the start of the run (nil: the whole run).
@@ -206,11 +209,15 @@ struct RunTimelineView: View {
                   .frame(width: Self.labelWidth - 12, height: Self.rowHeight, alignment: .leading)
                   .padding(.leading, 8)
                   .help(k)
-                  .onTapGesture { onSelect(k) }
+                  .onTapGesture { onSelect(k, nil) }
                 }
               }
               GeometryReader { g in
                 chart(list: list, rows: rows, start: start, live: live, now: now, shown: shown, total: total, width: g.size.width)
+                  .overlay(alignment: .topLeading) {
+                    flags(runId == session.currentRunId ? session.checkpoints : reached, start: start, shown: shown,
+                          width: g.size.width, height: CGFloat(rows.count) * Self.rowHeight)
+                  }
               }
               .frame(height: CGFloat(rows.count) * Self.rowHeight)
             }
@@ -219,6 +226,40 @@ struct RunTimelineView: View {
       }
     }
     .task(id: live ? nil : runId) { window = nil; await load() }
+    .task(id: runId) { await loadCheckpoints() }
+  }
+
+  /// A flag at the time each checkpoint was reached, labelled with its title;
+  /// a click shows the checkpoint and that invocation's log.
+  private func flags(_ points: [Checkpoint], start: Int64, shown: ClosedRange<Double>, width: CGFloat,
+                     height: CGFloat) -> some View {
+    let span = max(1, shown.upperBound - shown.lowerBound)
+    return ZStack(alignment: .topLeading) {
+      ForEach(points, id: \.self) { f in
+        let fx = CGFloat((Double(f.reachedAt - start) - shown.lowerBound) / span) * width
+        if fx >= 0, fx <= width {
+          Button { onSelect(f.card, f.invocation) } label: {
+            HStack(alignment: .top, spacing: 2) {
+              Rectangle().fill(Color.accentColor).frame(width: 1.5, height: height)
+              Label(f.title, systemImage: "flag.fill").labelStyle(.titleAndIcon).font(.caption2)
+                .padding(.horizontal, 3).background(.background, in: RoundedRectangle(cornerRadius: 3))
+            }
+            .foregroundStyle(Color.accentColor)
+          }
+          .buttonStyle(.plain)
+          .help([f.title, f.body].filter { !$0.isEmpty }.joined(separator: "\n"))
+          .accessibilityLabel(String(localized: "チェックポイント \(f.title)"))
+          .offset(x: fx)
+        }
+      }
+    }
+  }
+
+  private func loadCheckpoints() async {
+    reached = []
+    guard let runId, runId != session.currentRunId, let rpc = session.rpc,
+          let points = try? await rpc.checkpoints(runId: runId) else { return }
+    reached = points.map { Checkpoint(run: runId, $0) }
   }
 
   private func chart(list: [TimelineEntry], rows: [CardKey], start: Int64, live: Bool, now: Int64,
@@ -275,7 +316,7 @@ struct RunTimelineView: View {
         dragFrom = nil
         dragTo = nil
       })
-    .onTapGesture { if let h = hovered { onSelect(h.card) } }
+    .onTapGesture { if let h = hovered { onSelect(h.card, nil) } }
     .overlay(HorizontalScrollCatcher { dx in
       // Sideways scroll moves along time (only when zoomed in).
       guard let w = window else { return }

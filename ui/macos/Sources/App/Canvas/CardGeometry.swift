@@ -2,11 +2,15 @@ import SwiftUI
 
 /// Outline of a Card on the canvas.
 enum CardShape {
-  case card, merge, collect, start
+  case card, merge, collect, start, checkpoint
+
+  /// The round pills: the start Card and checkpoints.
+  var isPill: Bool { self == .start || self == .checkpoint }
 
   init(_ kind: CardKind) {
     switch kind {
     case .trigger: self = .start
+    case .checkpoint: self = .checkpoint
     case .merge: self = .merge
     case .collect: self = .collect
     default: self = .card
@@ -96,6 +100,10 @@ struct CardGeometry {
     case .start:
       guard let grid else { return CGSize(width: 116, height: 34) }
       return CGSize(width: Self.gridLength(near: 116, grid), height: 34)
+    // A checkpoint: its flag, its name and when the last run reached it.
+    case .checkpoint:
+      guard let grid else { return CGSize(width: 168, height: 34) }
+      return CGSize(width: Self.gridLength(near: 168, grid), height: 34)
     case .card: return .zero
     }
   }
@@ -188,7 +196,7 @@ struct CardGeometry {
   var bottomLabels: CGFloat { shape == .card && showLabels(input: false) ? Self.portRow : 0 }
 
   var size: CGSize {
-    if shape == .start { return routingSize }
+    if shape.isPill { return routingSize }
     if shape != .card {
       let r = routingSize
       return CGSize(width: r.width, height: bandIn + r.height + bandOut)
@@ -205,7 +213,7 @@ struct CardGeometry {
   /// The outline's frame inside the Card's box.
   var outlineRect: CGRect {
     let s = size
-    guard shape != .card, shape != .start else { return CGRect(origin: .zero, size: s) }
+    guard shape != .card, !shape.isPill else { return CGRect(origin: .zero, size: s) }
     return CGRect(x: 0, y: bandIn, width: s.width, height: s.height - bandIn - bandOut)
   }
 
@@ -215,7 +223,7 @@ struct CardGeometry {
     switch shape {
     case .card:
       return Path(roundedRect: r, cornerRadius: 9 * cornerScale)
-    case .start:
+    case .start, .checkpoint:
       // Round ends. A rounded rectangle's default (continuous) corners flatten
       // at half the height, and each end drew a short straight upright.
       return Capsule(style: .circular).path(in: r)
@@ -247,7 +255,7 @@ struct CardGeometry {
   /// The segment ports of one side are spread along: an x range at a fixed y.
   private func edgeSpan(input: Bool) -> (start: CGFloat, width: CGFloat, at: CGFloat) {
     switch shape {
-    case .card, .start:
+    case .card, .start, .checkpoint:
       return (0, shape == .card ? cardWidth : routingSize.width, 0)
     case .merge, .collect:
       let w = routingSize.width
@@ -275,7 +283,7 @@ struct CardGeometry {
     guard !list.isEmpty else { return false }
     // Draft attachment points have no labels.
     if draft { return false }
-    if shape == .start { return false }
+    if shape.isPill { return false }
     // Routing marks name their ports on hover.
     if shape == .merge || shape == .collect { return false }
     return spacing(input: input) >= Self.minLabel
@@ -301,9 +309,9 @@ struct CardGeometry {
     let i = CGFloat(index)
     let n = CGFloat(max(list.count, 1))
     let r = outlineRect
-    if shape == .start {
-      // Its one output, in the middle of the downstream edge.
-      return CGPoint(x: r.midX, y: r.maxY)
+    if shape.isPill {
+      // Its one output (and a checkpoint's one input), in the middle of its edge.
+      return CGPoint(x: r.midX, y: output ? r.maxY : r.minY)
     }
     let y = output ? r.maxY : r.minY
     if let along = alongGrid(index, of: list.count, output: output) { return CGPoint(x: along, y: y) }

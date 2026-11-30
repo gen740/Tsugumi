@@ -218,6 +218,14 @@ public extension RPCClient {
     let _: Tsugumi_RPC_AckT = try await call(.viewpicturerequest, r)
   }
 
+  /// The checkpoints a run reached, in the order reached.
+  func checkpoints(runId: String) async throws -> [Tsugumi_RPC_CheckpointReachedT] {
+    let r = Tsugumi_RPC_RunCheckpointsRequestT()
+    r.runId = runId
+    let reply: Tsugumi_RPC_RunCheckpointsT = try await call(.runcheckpointsrequest, r)
+    return reply.checkpoints.compactMap { $0 }
+  }
+
   /// The pictures a run kept of its views.
   func runViewPictures(runId: String) async throws -> [Tsugumi_RPC_RunViewPictureT] {
     let r = Tsugumi_RPC_RunViewPicturesRequestT()

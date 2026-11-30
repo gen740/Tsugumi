@@ -139,6 +139,9 @@ mkdir -p "$app/Contents/Resources/tsugumi-vm"
 cp "$vm/tsugumi-vm.tar.gz" "$vm/vm-manifest.bin" "$app/Contents/Resources/tsugumi-vm/"
 # App icon: generated from docs/assets/tsugumi-icon.svg by tools/make_icon.swift.
 cp "$repo/ui/macos/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+# Checkpoint preset sounds: linear PCM WAV, which UNNotificationSound plays
+# from the bundle as it is (ui/shared/sounds/README.md).
+cp "$repo"/ui/shared/sounds/*.wav "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

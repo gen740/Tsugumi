@@ -64,6 +64,7 @@ struct CardNodeView: View {
       switch g.shape {
       case .card: cardBody(g)
       case .start: startBody(outline: outline)
+      case .checkpoint: checkpointBody(outline: outline)
       default: routingBody(g, outline: outline)
       }
       path.stroke(borderColor, style: StrokeStyle(lineWidth: selected ? 2.4 : 1, dash: data.isDraft ? [5 * z, 3 * z] : []))
@@ -326,6 +327,29 @@ struct CardNodeView: View {
     .help(stop ? tip(String(localized: "Workflow の実行を停止（チャットの回答停止とは別の操作です）"), .stop)
                : rootStart ? tip(run, .run) : run)
     if rootStart { button.guideTarget("run", radius: s(10), zoom: zoom) } else { button }
+  }
+
+  // MARK: Checkpoint
+
+  /// A flag, its name and, after a run, when it was reached ("届かず" when an
+  /// upstream failure kept the run from it).
+  private func checkpointBody(outline: CGRect) -> some View {
+    let mark = checkpointMark(data)
+    let state = data.state ?? .notStarted
+    return HStack(spacing: s(6)) {
+      Image(systemName: data.symbol ?? "flag").font(font(11, .semibold))
+      Text(data.title).font(font(12, .semibold)).lineLimit(1).truncationMode(.tail)
+      if let mark {
+        Text("· " + mark.text).font(font(12, mark.reached ? .semibold : .regular))
+          .foregroundStyle(mark.reached ? Color.accentColor : Color.secondary)
+          .lineLimit(1).fixedSize()
+      }
+      Spacer(minLength: 0)
+      if [.waiting, .ready, .preparing, .running].contains(state) { RunGear(size: s(11)) }
+    }
+    .foregroundStyle(mark?.reached == true ? Color.accentColor : Color.primary)
+    .padding(.horizontal, s(10))
+    .frame(width: outline.width, height: outline.height)
   }
 
   // MARK: Routing Card

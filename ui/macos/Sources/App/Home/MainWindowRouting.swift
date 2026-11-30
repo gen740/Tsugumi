@@ -189,6 +189,7 @@ extension AppModel {
       let s = try session(for: url)
       hold(s)
       w.open(s)
+      if let target = takePendingCheckpoint(for: s) { w.reveal(target) }
     } catch {
       report("\(error)", in: w)
     }

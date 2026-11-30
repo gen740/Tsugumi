@@ -215,6 +215,14 @@ struct CardExecutionView: View {
   @ViewBuilder private var detailForm: some View {
     if let r = record {
       Form {
+        if let c = r.record?.checkpoint {
+          Section("チェックポイント") {
+            LabeledContent("届いた時刻", value: formatMillis(c.reachedAt))
+            LabeledContent("タイトル", value: c.title)
+            if !c.body.isEmpty { LabeledContent("本文") { Text(c.body).textSelection(.enabled) } }
+            LabeledContent("音", value: CheckpointSounds.label(c.sound))
+          }
+        }
         infoSection(r)
         if !ioRecorded, r.record?.inputs.isEmpty != false, r.record?.outputs.isEmpty != false {
           Section {

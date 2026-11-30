@@ -251,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
     if let icon, let image = NSImage(contentsOf: icon) { NSApp.applicationIconImage = image }
     Task { @MainActor in
+      CheckpointNotifier.shared.start { AppModel.shared.openCheckpoint($0) }
       AppPreferences.shared.applyTheme()
       SmokeTest.runIfRequested(AppModel.shared)
       UIScript.runIfRequested()

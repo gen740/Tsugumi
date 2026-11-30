@@ -7,10 +7,10 @@ import TsugumiRPC
 /// What a Card is, for choosing what the canvas and the editor offer.
 /// `invalid`: its _card.json has no type or one this build does not know.
 enum CardKind: String {
-  case trigger, merge, collect, draft, subgraph, code, invalid
+  case trigger, checkpoint, merge, collect, draft, subgraph, code, invalid
 
   /// The _card.json "type" names.
-  static let types: [CardKind] = [.trigger, .merge, .collect, .draft, .subgraph, .code]
+  static let types: [CardKind] = [.trigger, .checkpoint, .merge, .collect, .draft, .subgraph, .code]
 
   /// A kind by its _card.json "type" name (also VersionCanvasCard.kind, empty
   /// for a definition the daemon cannot read). Anything else is `invalid`: the
@@ -27,6 +27,7 @@ enum CardKind: String {
   var label: String {
     switch self {
     case .trigger: return String(localized: "開始")
+    case .checkpoint: return String(localized: "チェックポイント")
     case .merge: return String(localized: "合流")
     case .collect: return String(localized: "収集")
     case .draft: return "Draft"
@@ -39,6 +40,7 @@ enum CardKind: String {
   var symbol: String {
     switch self {
     case .trigger: return "play.circle"
+    case .checkpoint: return "flag"
     case .merge: return "arrow.triangle.merge"
     case .collect: return "line.3.horizontal.decrease"
     case .draft: return "pencil.and.outline"
@@ -62,7 +64,7 @@ func definitionIcon(_ def: JSONValue?) -> String {
 /// gets a definition folder of its own (definitions/<id>/).
 enum DefinitionTemplate: String, CaseIterable, Identifiable {
   case draft, trigger
-  case merge, collect
+  case merge, collect, checkpoint
 
   var id: String { rawValue }
   var kind: Tsugumi_Host_BuiltinCard {
@@ -71,6 +73,7 @@ enum DefinitionTemplate: String, CaseIterable, Identifiable {
     case .trigger: .trigger
     case .merge: .merge
     case .collect: .collect
+    case .checkpoint: .checkpoint
     }
   }
   var label: String {
@@ -79,6 +82,7 @@ enum DefinitionTemplate: String, CaseIterable, Identifiable {
     case .trigger: String(localized: "トリガー")
     case .merge: String(localized: "合流")
     case .collect: String(localized: "収集")
+    case .checkpoint: String(localized: "チェックポイント")
     }
   }
   var symbol: String {

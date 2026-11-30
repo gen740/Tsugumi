@@ -9,9 +9,12 @@ let cardSystems = ["aarch64-linux", "x86_64-linux", "aarch64-darwin", "x86_64-da
 /// Values written when converting a Draft in the editor.
 func implementedCard(_ kind: CardKind, symbol: String, systems: [String]) -> JSONValue {
   var definition: JSONValue = .object([("type", .string(kind.rawValue)), ("symbol", .string(symbol))])
-  if [.code, .merge, .collect].contains(kind) {
+  if [.code, .merge, .collect, .checkpoint].contains(kind) {
     definition["maxRuns"] = .number("1")
     definition["recordIO"] = .string(RecordSetting.project.rawValue)
+  }
+  if kind == .checkpoint {
+    definition["notification"] = .object([("title", .string("")), ("body", .string("")), ("sound", .string("dekita"))])
   }
   if kind == .merge {
     definition["inputs"] = .array(["a", "b"].map { .object([("name", .string($0))]) })
