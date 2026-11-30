@@ -54,6 +54,7 @@
 
 #include "nix_call_scope.hh"
 #include "nix_eval.hh"
+#include "nix_evaluator_wire.hh"
 #include "tsugumi/protocol/nix_evaluator_generated.h"
 #include "tsugumi/protocol/vm_project_generated.h"
 #include "tsugumi/util/fs.hh"
@@ -74,8 +75,16 @@ using nix_eval::CallScope;
 using nix_eval::g_logger;
 using nix_eval::interrupted;
 using nix_eval::interruption;
+using nix_eval::kCoreLifetime;
+using nix_eval::kEvaluatorSocket;
 using nix_eval::message;
+using nix_eval::pack_scope;
+using nix_eval::pack_source;
+using nix_eval::receive;
+using nix_eval::send;
 using nix_eval::translated;
+using nix_eval::unpack_scope;
+using nix_eval::unpack_source;
 using nix_eval::WakeOnStop;
 
 constexpr size_t kExpressionBytes = 8u << 20;
@@ -1243,75 +1252,6 @@ struct EvaluationState {
     return false;
   }
 };
-
-template <class Table>
-auto receive(nix::Source& source) -> typename Table::NativeTableType {
-  const auto bytes = nix::readString(source);
-  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(bytes.data()),
-                                 bytes.size());
-  if (!verifier.VerifyBuffer<Table>(nullptr))
-    throw std::runtime_error("invalid Nix evaluator message");
-  typename Table::NativeTableType result;
-  flatbuffers::GetRoot<Table>(bytes.data())->UnPackTo(&result);
-  return result;
-}
-
-template <class Table, class Message>
-auto send(nix::FdSink& sink, Message&& message, std::string system = {})
-    -> void {
-  typename Table::NativeTableType envelope;
-  if constexpr (std::is_same_v<Table, E::Request>)
-    envelope.system = std::move(system);
-  envelope.body.Set(std::forward<Message>(message));
-  flatbuffers::FlatBufferBuilder builder;
-  builder.Finish(Table::Pack(builder, &envelope));
-  sink << std::string_view(
-      reinterpret_cast<const char*>(builder.GetBufferPointer()),
-      builder.GetSize());
-  sink.flush();
-}
-
-auto pack_source(const std::string& name, const NixSource& source)
-    -> Tsugumi::Document::LockEntryT {
-  Tsugumi::Document::LockEntryT result;
-  result.name = name;
-  result.url = source.url;
-  result.rev = source.rev;
-  result.narHash = source.nar_hash;
-  return result;
-}
-
-auto unpack_source(const Tsugumi::Document::LockEntryT& source) -> NixSource {
-  return {source.url, source.rev, source.narHash};
-}
-
-auto pack_scope(const NixCall& call) -> std::unique_ptr<E::ScopeT> {
-  auto result = std::make_unique<E::ScopeT>();
-  for (const auto& definition : call.definitions) {
-    auto entry = std::make_unique<E::DefinitionScopeT>();
-    entry->directory = definition.directory;
-    entry->card = definition.card;
-    entry->files = definition.files;
-    entry->generated_inputs = definition.generated_inputs;
-    entry->digest = definition.digest;
-    result->definitions.push_back(std::move(entry));
-  }
-  for (const auto& [name, source] : call.locked_nix_path)
-    result->entries.push_back(std::make_unique<Tsugumi::Document::LockEntryT>(
-        pack_source(name, source)));
-  return result;
-}
-
-auto unpack_scope(const E::ScopeT& data, NixCall& call) -> void {
-  for (const auto& def : data.definitions)
-    call.definitions.push_back({def->directory, def->card, def->files,
-                                def->generated_inputs, def->digest});
-  for (const auto& source : data.entries)
-    call.locked_nix_path.emplace(source->name, unpack_source(*source));
-}
-
-constexpr int kEvaluatorSocket = 3;
-constexpr int kCoreLifetime = 4;
 
 auto executable_path() -> std::filesystem::path {
 #ifdef __APPLE__
