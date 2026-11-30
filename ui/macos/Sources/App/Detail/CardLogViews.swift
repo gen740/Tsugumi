@@ -82,6 +82,7 @@ struct CardLogView: View {
 
 struct DependenciesCategory: View {
   @Bindable var model: CardEditorModel
+  @State private var showDependencies = false
   private var hasDefinition: Bool { model.files.contains { $0.hasSuffix("/default.nix") } }
 
   var body: some View {
@@ -96,9 +97,96 @@ struct DependenciesCategory: View {
             Text("default.nix がありません").foregroundStyle(.secondary)
           }
         }
+        if model.session.kind(model.cardKey) == .code {
+          DisclosureGroup("依存を表示", isExpanded: $showDependencies) {
+            if showDependencies {
+              CardDependencyView(model: model)
+            }
+          }
+        }
       }
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
+enum CardDependencyInspection {
+  struct Plan {
+    let system: String
+    let derivation: String
+    let output: String
+    /// Nil until the output is built.
+    let paths: [String]?
+
+    func matchingPaths(_ query: String) -> [String]? {
+      paths.map { query.isEmpty ? $0 : $0.filter { $0.localizedCaseInsensitiveContains(query) } }
+    }
+  }
+
+  case ready(Plan), unsupported(String), failed(String)
+
+  static func load(_ request: () async throws -> Tsugumi_RPC_CardDependenciesResultT) async -> Self {
+    do {
+      let result = try await request()
+      return .ready(Plan(system: result.system, derivation: result.derivation, output: result.output,
+                         paths: result.built ? result.paths.compactMap { $0 } : nil))
+    } catch let error as RPCFailure where error.kind == .unsupported {
+      return .unsupported(error.localizedDescription)
+    } catch {
+      return .failed(error.localizedDescription)
+    }
+  }
+}
+
+private struct CardDependencyView: View {
+  let model: CardEditorModel
+  @State private var inspection: CardDependencyInspection?
+  @State private var query = ""
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      switch inspection {
+      case nil: ProgressView().controlSize(.small)
+      case .failed(let message): Text(message)
+      case .unsupported(let reason):
+        Text("この Card の依存を照会できません")
+        Text(reason).foregroundStyle(.secondary).textSelection(.enabled)
+      case .ready(let plan):
+        LabeledContent("システム") { Text(verbatim: plan.system) }
+        LabeledContent("Derivation パス") { Text(verbatim: plan.derivation) }
+        LabeledContent("出力パス") { Text(verbatim: plan.output) }
+        if let paths = plan.matchingPaths(query) {
+          TextField("依存パスを検索", text: $query)
+          if paths.isEmpty { Text("一致するパスがありません").foregroundStyle(.secondary) }
+          LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(paths, id: \.self) { path in
+              HStack {
+                Text(verbatim: path).font(.system(.callout, design: .monospaced))
+                Spacer()
+                Button {
+                  NSPasteboard.general.clearContents()
+                  NSPasteboard.general.setString(path, forType: .string)
+                } label: {
+                  Label("パスをコピー", systemImage: "doc.on.doc").labelStyle(.iconOnly)
+                }
+                .help("パスをコピー")
+              }
+            }
+          }
+        } else {
+          Text("この Card はまだビルドされていません。ビルド後に依存一覧を表示できます。")
+        }
+      }
+    }
+    .textSelection(.enabled)
+    .task {
+      guard let rpc = model.session.rpc else {
+        inspection = .failed(String(localized: "実行環境に接続していません"))
+        return
+      }
+      let result = await CardDependencyInspection.load { try await rpc.cardDependencies(card: path(model.cardKey)) }
+      if !Task.isCancelled { inspection = result }
     }
   }
 }

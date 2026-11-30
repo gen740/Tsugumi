@@ -76,6 +76,7 @@ await import("./definitionErrors")
 
 await import("./nixPath")
 await import("./nixEvaluation")
+await import("./cardDependencies")
 await import("./cardTemplates")
 
 await import("./sessionRestore")
