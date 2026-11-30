@@ -62,6 +62,13 @@ def marked_service_process(pid, root):
     return f'TSUGUMI_TEST_RUN_ROOT={root}' in result.stdout.split()
 
 
+# The index of pid in Tsugumi.Host.HostReady (protocol/host.fbs) and
+# Tsugumi.State.ServerReady (protocol/runtime_state.fbs). Update these with
+# the schemas: a stale index reads no pid, and the services stay running.
+HOST_READY_PID = 8
+SERVER_READY_PID = 4
+
+
 def flatbuffer_long(data, field):
     """A long field of a FlatBuffer's root table, by its index in the schema
     (0 when absent). The runner reads the pid of hostd's host.ready
@@ -81,7 +88,7 @@ def stop_services(root, group=None):
     recorded = set()
     for directory, _, files in os.walk(root, followlinks=False):
         # Project daemons carry the test directory in their arguments.
-        for name, field in (('host.ready', 9), ('server.ready', 4)):
+        for name, field in (('host.ready', HOST_READY_PID), ('server.ready', SERVER_READY_PID)):
             if name in files and not (Path(directory) / name).is_symlink():
                 try:
                     pid = flatbuffer_long((Path(directory) / name).read_bytes(), field)

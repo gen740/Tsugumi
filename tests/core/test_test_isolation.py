@@ -103,7 +103,8 @@ def test_cleanup_stops_detached_services_but_leaves_unrelated_processes(tmp_path
     monkeypatch.setattr(runner, 'marked_service_process', lambda pid, root: False)
     try:
         runner.stop_services(tmp_path, owned.pid if with_group else None)
-        assert owned.wait() == -signal.SIGTERM
+        # A pid the runner cannot read leaves the service running: fail, not hang.
+        assert owned.wait(timeout=30) == -signal.SIGTERM
         assert unrelated.poll() is None
     finally:
         for child in (owned, unrelated):
@@ -138,7 +139,7 @@ def test_cleanup_includes_a_replacement_started_during_shutdown(tmp_path, monkey
     monkeypatch.setattr(runner, 'processes', inventory)
     try:
         runner.stop_services(tmp_path, children[0].pid)
-        assert all(child.wait() == -signal.SIGTERM for child in children)
+        assert all(child.wait(timeout=30) == -signal.SIGTERM for child in children)
     finally:
         for child in children:
             if child.poll() is None:
