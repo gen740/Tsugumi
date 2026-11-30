@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server.browser'
 import { ProjectSession } from '../src/model/session'
 import { parse } from '../shared/json'
 import { D } from '../src/wire/rpc'
-import { CardEditorModel } from '../src/ui/cardSettings'
+import { CardEditorModel } from '../src/model/cardEditor'
 import { FailureSourceLink } from '../src/ui/history'
 
 const session = new ProjectSession('/p', 'marimo', 'marimo')

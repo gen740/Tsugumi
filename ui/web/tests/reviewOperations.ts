@@ -277,7 +277,7 @@ for (const kind of ['note', 'group', 'comment'] as const) {
 }
 
 // Card settings include both JSON and source guards. Both are frozen at conflict time.
-const { CardEditorModel } = await import('../src/ui/cardSettings')
+const { CardEditorModel } = await import('../src/model/cardEditor')
 for (const source of [false, true]) {
   for (const third of [false, true]) {
     const s = session(), file = 'definitions/a/main.py'

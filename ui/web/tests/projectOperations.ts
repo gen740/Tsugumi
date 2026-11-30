@@ -235,7 +235,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
 
 // The remaining editor/form/selection paths share the operation transport.
 {
-  const { CardEditorModel } = await import('../src/ui/cardSettings')
+  const { CardEditorModel } = await import('../src/model/cardEditor')
   const { RevisionEdit } = await import('../src/ui/revisionEdit')
   const s = new ProjectSession('/test', 'cutover', 'test') as any
   s.projectId = 'p'; s.client = {}; s.connected = true
@@ -289,7 +289,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   const dir = s.definitionDir(card)!
   await s.operateFields([new H.ProjectEditT(H.ProjectEditValue.ProjectFilePut,
     new H.ProjectFilePutT(dir + 'data.bin', null, true, binary))])
-  const { CardEditorModel } = await import('../src/ui/cardSettings')
+  const { CardEditorModel } = await import('../src/model/cardEditor')
   const editor = new CardEditorModel(s, card)
   const client = (s as any).client, read = client.readFile
   let reads = 0

@@ -12,7 +12,8 @@ page.window = globalThis
 page.matchMedia = () => ({ matches: false, addEventListener() {} })
 page.EventSource = class { addEventListener() {} close() {} }
 const { ProjectSession } = await import('../src/model/session')
-const { CardEditorModel, CardSettingsEditor } = await import('../src/ui/cardSettings')
+const { CardEditorModel } = await import('../src/model/cardEditor')
+const { CardSettingsEditor } = await import('../src/ui/cardSettings')
 
 const session = cardIds(new ProjectSession('/p', 'k', 'p'))
 session.project = parse(projectFixture({"name":"t","canvas":{"cards":[],"connections":[]}}))

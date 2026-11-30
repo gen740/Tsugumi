@@ -12,7 +12,7 @@ page.matchMedia = () => ({ matches: false, addEventListener() {} })
 page.EventSource = class { addEventListener() {} close() {} }
 const { CardGeometry } = await import('../src/model/canvasKit')
 const { ProjectSession } = await import('../src/model/session')
-const { CardEditorModel } = await import('../src/ui/cardSettings')
+const { CardEditorModel } = await import('../src/model/cardEditor')
 
 const session = () => {
   const s = cardIds(new ProjectSession('/p', 'k', 'p'))

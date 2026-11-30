@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer'
 import { L } from '../src/i18n'
 import { D, R, RPCFailure } from '../src/wire/rpc'
 import { ProjectSession } from '../src/model/session'
-import { CardEditorModel } from '../src/ui/cardSettings'
+import { CardEditorModel } from '../src/model/cardEditor'
 import { Button } from '../src/ui/controls'
 import { DependenciesCategory } from '../src/ui/cardLog'
 
