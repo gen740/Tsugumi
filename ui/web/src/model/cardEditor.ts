@@ -35,8 +35,6 @@ export class CardEditorModel extends Observable {
   message?: string
   applying = false
   readonly revisionEdit = new RevisionEdit()
-  /** Settings and files changed both here and elsewhere since the copy was taken. */
-  conflicts: string[] = []
   /** Category shown in the window (kept with the model, so edits and the place survive switching). */
   category: CardEditorCategory = 'general'
   loads = new Map<string, SourceLoad>()
@@ -178,7 +176,6 @@ export class CardEditorModel extends Observable {
     this.renameDestinations = new Map()
     this.rebindings.clear()
     this.message = undefined
-    this.conflicts = []
     this.revisionEdit.reload(this.session.rev)
     this.changed()
   }
