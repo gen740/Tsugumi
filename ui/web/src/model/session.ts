@@ -1,30 +1,26 @@
-import { SessionDocument } from './sessionDocument'
+import { SessionEditing } from './sessionEditing'
 import { type Notification } from './sessionConnection'
 import { errorMessage } from '../errorMessage'
 import { fileProject } from '../../shared/gen/document-values'
 import { structuredValue } from "../../shared/structuredValue"
-import type { InlineDraft, SyncState, UndoEntry } from './sessionState'
 import { type CardRunState, cardState, executionActivityText, livenessText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
 import { BUILTIN_CARDS, cardIcon, type DefinitionTemplate, definitionKind, templateBaseName } from './cardDefinition'
 import { cardComments } from './cardComments'
 import { JUNCTION_INPUTS, junctionPlace, type JunctionPlace } from './junctions'
 import { validName } from './names'
-import { projectOperation, operationInverse } from './projectOperation'
 import { readViewState, writeViewState } from '../../shared/clientViewState'
 import { H, sceneRequest } from '../wire/hostLayout'
 import { VersionCommentT } from '../../shared/gen/tsugumi/rpc/version-comment'
-import { RevisionEdit } from '../ui/revisionEdit'
 import { LiveView, LiveViews } from './liveViews'
 import { api, onServerEvent } from '../api'
 import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } from '../wire/host'
 import { decodeViewInput } from '../wire/hostViews'
 import { environmentProgress, environmentState } from '../wire/environment'
-import { arr, clone, dbl, get, isObj, J, jeq, JObj, obj, real, serialize, str } from '../../shared/json'
+import { arr, clone, dbl, get, isObj, J, JObj, obj, real, str } from '../../shared/json'
 import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, uuid, rpcErrorText } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
-import { type CardKey, cloneDef, type DefinitionDraft, key, path, portTypeName } from './documentValues'
-import { parseReadme, printReadme, splitCardNotes } from './documents'
+import { type CardKey, cloneDef, key, path, portTypeName } from './documentValues'
 import { prefs } from './prefs'
 import { runMark } from './runMark'
 import { failureText, notStartedText } from './workerSelection'
@@ -39,24 +35,12 @@ const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.R
 // undo/redo, run progress, displays and logs. Every edit is saved at once:
 // the draft holds only what is on its way to the core, or what could not be
 // saved (a run in progress, a lost connection).
-export class ProjectSession extends SessionDocument {
+export class ProjectSession extends SessionEditing {
   readonly viewId: string
   readonly origin: string
   private subscription?: string
   private lastSeq = 0n
-  /** The Draft being written on the canvas (geometry opens its Card up). */
-  inlineDraft?: InlineDraft
-  private draftFinishTask?: Promise<void>
-  get hasUnsavedEdits() {
-    const e = this.inlineDraft
-    return this.dirty || !!this.draftFinishTask || !!e && e.content !== e.initialContent
-  }
-  undoStack: UndoEntry[] = []
-  redoStack: UndoEntry[] = []
-  saveError?: string
   cacheUsage?: R.ProjectCacheUsageResultT
-  operateProject = projectOperation
-  private operationTask?: Promise<R.SaveResultT>
 
   // View state saved with ViewSave: the active tab's scope and selection.
   initialScope: string[] = []
@@ -262,13 +246,6 @@ export class ProjectSession extends SessionDocument {
     if (coreMs === null || coreMs === undefined) return
     const d = Date.now() - Number(coreMs)
     if (this.coreClockOffset === undefined || d < this.coreClockOffset) this.coreClockOffset = d
-  }
-
-  get dirty(): boolean { return !!this.operationTask }
-  get syncState(): SyncState {
-    if (!this.connected) return { kind: 'offline' }
-    if (this.saveError) return { kind: 'failed', message: this.saveError }
-    return this.dirty ? { kind: 'saving' } : { kind: 'saved' }
   }
 
   get runActive(): boolean {
@@ -565,169 +542,6 @@ export class ProjectSession extends SessionDocument {
     }
   }
 
-  /** Applies an edit and saves it at once. One call is one step of undo
-   *  (none when the edit changed nothing). */
-  edit(change: (s: this) => void): void {
-    void this.applyMutation(change).catch(e => this.cardEditFailed(e))
-  }
-
-  private commandEdits?: H.ProjectEditT[]
-
-  jsonEdit(file: string, before: J | undefined, after: J | undefined): H.ProjectEditT {
-    return new H.ProjectEditT(H.ProjectEditValue.ProjectJSONEdit, new H.ProjectJSONEditT(file,
-      new H.ProjectValueT(before !== undefined, before === undefined ? null : serialize(before)),
-      new H.ProjectValueT(after !== undefined, after === undefined ? null : serialize(after))))
-  }
-
-  /** Edits of a Card's notes: its README.md (as a JSON string) and _comments.json. */
-  notesEdits(dir: string, before: J | undefined, after: J | undefined): H.ProjectEditT[] {
-    const was = splitCardNotes(before), now = splitCardNotes(after)
-    const edits: H.ProjectEditT[] = []
-    if (was.readme !== now.readme) edits.push(this.jsonEdit(dir + 'README.md', was.readme, now.readme))
-    if (!jeq(was.comments, now.comments)) edits.push(this.jsonEdit(dir + '_comments.json', was.comments, now.comments))
-    return edits
-  }
-
-  private editNotes(dir: string, before: J | undefined, after: J | undefined) {
-    const edits = this.notesEdits(dir, before, after)
-    if (!edits.length) return
-    if (this.commandEdits) this.commandEdits.push(...edits)
-    else void this.operateFields(edits).catch(e => this.cardEditFailed(e))
-  }
-
-  private editJSON(file: string, before: J | undefined, after: J | undefined) {
-    if (jeq(before, after)) return
-    const edit = this.jsonEdit(file, before, after)
-    if (this.commandEdits) this.commandEdits.push(edit)
-    else void this.operateFields([edit]).catch(e => this.cardEditFailed(e))
-  }
-
-  appendEdits(edits: H.ProjectEditT[]) {
-    if (!this.commandEdits) throw new Error('Missing operation builder')
-    this.commandEdits.push(...edits)
-  }
-
-  async applyMutation(change: (s: this) => void): Promise<bigint> {
-    const result = await this.operate(H.ProjectOperationBody.ProjectEdits, () => {
-      this.commandEdits = []
-      try { change(this); return new H.ProjectEditsT(this.commandEdits) }
-      finally { this.commandEdits = undefined }
-    })
-    return result.rev ?? this.rev
-  }
-
-  setProjectField(name: string, value: J | undefined, scope = '') {
-    const before = clone(scope ? this.external(scope)?.project : this.project), after = clone(before)
-    if (!isObj(after)) throw new Error('Invalid project')
-    after.set(name, value)
-    this.editJSON(scope + 'tsugumi.json', before, after)
-  }
-
-  async replaceDocuments(expectedRev: bigint, documents: [string, J | undefined][]) {
-    const result = await this.operate(H.ProjectOperationBody.ProjectReplaceDocuments,
-      new H.ProjectReplaceDocumentsT(expectedRev, documents.map(([file, value]) => new H.ProjectDocumentT(file, value !== undefined, value === undefined ? null : serialize(value)))))
-    return result.rev ?? this.rev
-  }
-
-  async undo() { await this.revert(true) }
-  async redo() { await this.revert(false) }
-
-  private async revert(undo: boolean) {
-    try {
-      await this.operate(H.ProjectOperationBody.ProjectEdits, () =>
-        (undo ? this.undoStack : this.redoStack).at(-1)?.operation ?? new H.ProjectEditsT(), false, result => {
-          const inverse = operationInverse(result)
-          ;(undo ? this.undoStack : this.redoStack).pop()
-          if (inverse.edits.length) (undo ? this.redoStack : this.undoStack).push({ operation: inverse })
-        })
-    } catch (error) { this.saveError = rpcErrorText(error); this.changed() }
-  }
-
-  discardDraft() { this.inlineDraft = undefined; this.changed() }
-
-  async settleBeforeLeaving(giveUp: (reason: string) => Promise<boolean>): Promise<boolean> {
-    await this.finishDraftEdit()
-    await this.save()
-    if (!this.hasUnsavedEdits) return true
-    if (!await giveUp(this.saveError ?? this.connectionMessage ?? L('変更を保存できませんでした。'))) return false
-    this.discardDraft()
-    return true
-  }
-
-  /** Submit one action, then complete only after its reply is in the confirmed state. */
-  async operate(bodyType: H.ProjectOperationBody, body: H.ProjectOperateRequestT['body'] | (() => H.ProjectOperateRequestT['body']), record = true, applied?: (result: R.SaveResultT) => void): Promise<R.SaveResultT> {
-    const previous = this.operationTask
-    const task = (async () => {
-      await previous?.catch(() => undefined)
-      const client = this.client
-      if (!this.connected || !client || !this.projectId) throw new RPCError('disconnected', L('接続していません'))
-      const payload = typeof body === 'function' ? body() : body
-      if (bodyType === H.ProjectOperationBody.ProjectEdits && !(payload as H.ProjectEditsT).edits.length)
-        return Object.assign(new R.SaveResultT(), { rev: this.rev })
-      const request = new H.ProjectOperateRequestT(this.projectId, uuid(), bodyType, payload)
-      const result = await this.operateProject(request)
-      if (!this.connected || this.client !== client) throw new RPCError('disconnected', L('接続していません'))
-      if (result.delta) this.applyDelta(result.delta)
-      await this.documentRevisions.applied(result.rev ?? this.rev)
-      const inverse = record ? operationInverse(result) : new H.ProjectEditsT()
-      if (record && inverse.edits.length) {
-        this.undoStack.push({ operation: inverse })
-        if (this.undoStack.length > 500) this.undoStack.shift()
-        this.redoStack = []
-      }
-      applied?.(result)
-      this.saveError = undefined
-      this.changed()
-      return result
-    })()
-    this.operationTask = task
-    try { return await task }
-    finally { if (this.operationTask === task) this.operationTask = undefined }
-  }
-
-  /** Field values are captured at the gesture, never diffed against an editor save base. */
-  fieldEdit(file: string, selector: (string | JObj)[], oldValue: J | undefined, newValue: J | undefined): H.ProjectEditT {
-    return new H.ProjectEditT(H.ProjectEditValue.ProjectFieldEdit,
-      new H.ProjectFieldEditT(file, selector.map(step => typeof step === 'string'
-        ? new H.ProjectSelectorT(step) : new H.ProjectSelectorT(null, structuredValue(step))),
-      new H.ProjectValueT(oldValue !== undefined, oldValue === undefined ? null : serialize(oldValue)),
-      new H.ProjectValueT(newValue !== undefined, newValue === undefined ? null : serialize(newValue))))
-  }
-
-  async operateFields(edits: H.ProjectEditT[] | (() => H.ProjectEditT[])) {
-    if (typeof edits === 'function') await this.operate(H.ProjectOperationBody.ProjectEdits, () => new H.ProjectEditsT(edits()))
-    else if (edits.length) await this.operate(H.ProjectOperationBody.ProjectEdits, new H.ProjectEditsT(edits))
-  }
-
-  /** Wait for submitted actions; editors retain any rejected text themselves. */
-  async save() { await this.operationTask?.catch(e => { this.saveError = rpcErrorText(e) }) }
-
-  reloadApproval?: { baseRev: bigint; permissions: string[] }
-  reloadingExternal = false
-
-  async answerReloadApproval(allow: boolean, selected: string[]) {
-    const request = this.reloadApproval
-    this.reloadApproval = undefined
-    this.changed()
-    if (allow && request) await this.reloadExternal(request.permissions.filter(p => selected.includes(p)), request.baseRev)
-  }
-
-  async reloadExternal(approved: string[] = [], baseRev = this.rev) {
-    if (!this.client || this.reloadingExternal) return
-    this.reloadingExternal = true
-    this.changed()
-    try {
-      await this.operate(H.ProjectOperationBody.ProjectReload, new H.ProjectReloadT(baseRev, approved), false)
-      this.saveError = undefined
-    } catch (e) {
-      if (e instanceof RPCFailure && e.kind === D.FailureKind.approval_required && e.permissions.length) {
-        this.reloadApproval = { baseRev, permissions: [...new Set([...approved, ...e.permissions])] }
-        this.saveError = undefined
-      } else this.saveError = rpcErrorText(e)
-    } finally { this.reloadingExternal = false }
-    this.changed()
-  }
-
   saveViewSoon(scope: string[], selection: Set<CardKey>) {
     clearTimeout(this.viewSaveTimer)
     this.viewSaveTimer = setTimeout(async () => {
@@ -807,36 +621,6 @@ export class ProjectSession extends SessionDocument {
     this.changed()
   }
 
-  /** Mutates a scope's canvas in the draft (inside a Card in Card: its external's). */
-  updateGraph(scope: string[], fn: (g: JObj) => void) {
-    const prefix = this.projectPrefix(scope)
-    if (prefix === undefined) return
-    const before = prefix ? this.externals.get(prefix)?.project : this.project
-    if (!before) return
-    const after = clone(before), graph = clone(get(before, 'canvas')) ?? obj()
-    if (!isObj(after) || !isObj(graph)) return
-    fn(graph); after.set('canvas', graph)
-    this.editJSON(prefix + 'tsugumi.json', before, after)
-  }
-
-  /** Sets a Card's definition files in the draft (undefined removes them). */
-  setCardDefinition(k: CardKey, d: DefinitionDraft | undefined) {
-    const dir = this.definitionDir(k), before = this.cardDefinitionDraft(k)
-    if (!dir || !d) return
-    this.editJSON(dir + '_card.json', before?.card, d.card)
-    this.editNotes(dir, before?.meta, d.meta)
-  }
-
-  /** Changes a Card's notes in the draft. */
-  updateMeta(k: CardKey, fn: (m: JObj) => void) {
-    const d = this.cardDefinitionDraft(k)
-    if (!d) return
-    const n = cloneDef(d)
-    if (!isObj(n.meta)) n.meta = obj()
-    fn(n.meta as JObj)
-    this.setCardDefinition(k, n)
-  }
-
   /** Changes comments through the common definition setter. */
   private changeComments(k: CardKey, fn: (list: J[]) => J[]) {
     const d = this.cardDefinitionDraft(k)
@@ -896,11 +680,6 @@ export class ProjectSession extends SessionDocument {
 
   deleteSelection(cards: Set<CardKey>, notes: Set<string>, scope: string[]) {
     this.selectOperation(H.ProjectSelectionAction.Delete, scope, cards, notes)
-  }
-
-  cardEditFailed(e: unknown) {
-    this.notice = rpcErrorText(e)
-    this.changed()
   }
 
   /** A replaceable RPC boundary for clients that embed the session. */
@@ -1000,63 +779,6 @@ export class ProjectSession extends SessionDocument {
   /** A new Card must not display the result or run state of a previous owner of its ID. */
   private forgetResult(k: CardKey) {
     this.cardStates.delete(k)
-    this.changed()
-  }
-
-  /** Starts writing a Draft's content on its Card. */
-  async startDraftEdit(k: CardKey, revision?: RevisionEdit) {
-    if (!revision && this.inlineDraft) {
-      if (this.inlineDraft.card === k) return
-      await this.finishDraftEdit()
-      if (this.inlineDraft) return
-    }
-    revision ??= new RevisionEdit()
-    const content = str(get(this.cardMeta(k), 'content')) ?? ''
-    revision.reload(this.rev)
-    this.inlineDraft = { card: k, content, initialContent: content, initialReadme: splitCardNotes(this.cardMeta(k)).readme, revision }
-    this.changed()
-  }
-
-  setDraftEdit(change: Partial<Pick<InlineDraft, 'content'>>) {
-    if (!this.inlineDraft) return
-    this.inlineDraft = { ...this.inlineDraft, ...change }
-    this.changed()
-  }
-
-  /** Saves the Draft text and keeps the edit open if saving fails. */
-  async finishDraftEdit(overwrite = false): Promise<void> {
-    if (this.draftFinishTask) return this.draftFinishTask
-    if (!this.inlineDraft) return
-    const task = (async () => {
-      do {
-        await this.finishDraftEditOnce(overwrite)
-        const current = this.inlineDraft
-        if (!current || current.revision.conflictRev !== undefined || current.revision.error) break
-      } while (true)
-    })()
-    this.draftFinishTask = task
-    try { return await task } finally { this.draftFinishTask = undefined; this.changed() }
-  }
-
-  private async finishDraftEditOnce(overwrite: boolean): Promise<void> {
-    const e = this.inlineDraft
-    if (!e) return
-    if (!this.instance(e.card) || e.content === e.initialContent) {
-      this.inlineDraft = undefined; this.changed(); return
-    }
-    const dir = this.definitionDir(e.card)
-    if (!dir) return
-    // The README.md as it was when writing began (or as the conflict found it).
-    const base = e.revision.jsonBase(dir + 'README.md', e.initialReadme, overwrite)
-    const before = typeof base === 'string' ? base : undefined
-    const readme = parseReadme(before ?? '')
-    if (!readme) return
-    const after = printReadme({ ...readme, body: e.content })
-    const ok = await e.revision.apply(this, x => x.appendEdits([x.jsonEdit(dir + 'README.md', before, after)]))
-    if (ok && this.inlineDraft?.revision === e.revision) {
-      if (this.inlineDraft.content === e.content) this.inlineDraft = undefined
-      else this.inlineDraft = { ...this.inlineDraft, initialContent: e.content, initialReadme: after }
-    }
     this.changed()
   }
 
