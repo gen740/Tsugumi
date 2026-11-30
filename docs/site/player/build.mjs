@@ -470,7 +470,8 @@ async function main() {
     const assets = path.join(data, 'assets')
     fs.cpSync(ASSETS, assets, { recursive: true })
     for (const name of fs.readdirSync(assets)) {
-      if (name.endsWith('.run.json') && !fs.existsSync(path.join(ASSETS, name))) fs.unlinkSync(path.join(assets, name))
+      const recordingAsset = name.endsWith('.run.json') || /^(en|ja)-.+\.png$/.test(name)
+      if (recordingAsset && !fs.existsSync(path.join(ASSETS, name))) fs.unlinkSync(path.join(assets, name))
     }
   }
 

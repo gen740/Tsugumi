@@ -966,7 +966,7 @@ ${subgraphs.map((id) => `<div class="b-row b-child${id === data.card ? ' on' : '
   })
 }
 
-// The demos in the pinned catalog with a recorded run (player-data/index.json says which).
+// Render the English catalog's recorded demos.
 const shipped = new Set(JSON.parse(fs.readFileSync(path.join(demosDir(), 'en', 'index.json'), 'utf8')).demos.map((d) => d.id))
 const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'en-index.json'), 'utf8')).demos.filter((d) => d.recorded && shipped.has(d.id)).map((d) => d.id)
 const ids = process.argv.slice(2).length ? process.argv.slice(2) : recorded
