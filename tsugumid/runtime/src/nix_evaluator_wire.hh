@@ -2,6 +2,7 @@
 // (protocol/nix_evaluator.fbs): one verified FlatBuffer per Nix string.
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <nix/util/serialise.hh>
 #include <stdexcept>
@@ -21,6 +22,10 @@ namespace E = Tsugumi::NixEvaluator;
 // whose end tells it the core is gone.
 constexpr int kEvaluatorSocket = 3;
 constexpr int kCoreLifetime = 4;
+
+// The bytes of an expression's JSON value, and of its built files' paths and
+// contents.
+inline constexpr size_t kExpressionBytes = 8u << 20;
 
 template <class Table>
 auto receive(nix::Source& source) -> typename Table::NativeTableType {

@@ -2,6 +2,7 @@ add_library(tsugumi_nix_eval STATIC
   runtime/src/nix_eval.cc
   runtime/src/nix_build.cc
   runtime/src/nix_call_scope.cc
+  runtime/src/nix_evaluator_process.cc
   runtime/src/nix_evaluator_wire.cc
   runtime/src/nix_source_fetcher.cc
   runtime/src/nix_params.cc)
