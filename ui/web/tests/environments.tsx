@@ -1,10 +1,8 @@
 // Recorded packages: read from what an invocation recorded, never from the
 // current definition.
 import assert from 'node:assert/strict'
-import { setImmediate } from 'node:timers/promises'
-import { act, create } from 'react-test-renderer'
+import { create } from 'react-test-renderer'
 import { EnvironmentSource, environmentPaths, findEnvironment, storeName } from '../src/model/environments'
-import type { ProjectSession } from '../src/model/session'
 import { R } from '../src/wire/rpc'
 import { recordedEnvironmentSource } from '../src/ui/environments'
 
@@ -25,8 +23,6 @@ const source: EnvironmentSource = {
 // and nothing is worked out from the definition as it is now.
 assert.equal(await findEnvironment(source, 'run', ''), undefined)
 assert.deepEqual(calls, [])
-let touched = 0
-const untouchable = new Proxy({}, { get() { touched++; return undefined } }) as unknown as ProjectSession
 
 // A recorded environment is found by walking the run's own pages, and stops there.
 assert.equal((await findEnvironment(source, 'run', 'c'))?.id, 'c')
@@ -69,61 +65,28 @@ assert.equal(storeName('/nix/store/' + 'a'.repeat(32) + '-python-3.13'), 'python
 assert.equal(storeName('/nix/store/short-name'), 'short-name')
 console.log('recorded packages: passed')
 
-// Navigation, search and comparison stay on the selected run's recorded pages.
-const { environmentPage, environmentChange } = await import('../src/model/environments')
-const { EnvironmentComparison, recordedEnvironmentUses, StorePath } = await import('../src/ui/environments')
-assert.deepEqual((await environmentPage(source, 'imported-run', 2n)).environments.map(e => e.id), ['c'])
-assert.equal(environmentChange('a', 'a'), 'same')
-assert.equal(environmentChange('a', 'b'), 'changed')
-assert.equal(environmentChange('a', ''), 'unknown')
-const differenceCalls: Record<string, unknown>[] = []
+const { recordedEnvironmentUses, StorePath } = await import('../src/ui/environments')
+const callsToCore: Record<string, unknown>[] = []
 const historyRPC = {
   async call(type: number, request: Record<string, unknown>) {
-    differenceCalls.push({ type, ...request })
+    callsToCore.push({ type, ...request })
     if (type === R.RequestPayload.RunEnvironmentUsesRequest) return Object.assign(new R.EnvironmentUsePageT(), {
       uses: [Object.assign(new R.EnvironmentUseT(), { card: request.offset === 0n ? 'deleted-card' : 'other-card', invocation: 9n })],
       nextOffset: request.offset === 0n ? 100n : null,
     })
     return Object.assign(new R.EnvironmentPathPageT(), {
-      paths: [request.excludingRunId === 'left' ? '/nix/store/added' : '/nix/store/removed'],
+      paths: ['/nix/store/package'],
       total: 200n, nextOffset: request.offset === 0n ? 100n : null,
     })
   },
 }
-const diffSource = recordedEnvironmentSource(historyRPC as never)
-const removed = await environmentPaths(diffSource, 'left', 'old-env', 0n, '', { run: 'right', id: 'new-env' })
-assert.deepEqual(removed.paths, ['/nix/store/removed'])
-assert.equal(removed.next, 100n)
-await environmentPaths(diffSource, 'left', 'old-env', removed.next!, 'Python', { run: 'right', id: 'new-env' })
-assert.deepEqual(differenceCalls.at(-1), {
-  type: R.RequestPayload.RunEnvironmentPathsRequest, runId: 'left', environmentId: 'old-env', offset: 100n,
-  limit: 100, query: 'Python', excludingRunId: 'right', excludingEnvironmentId: 'new-env',
-})
-assert.deepEqual((await environmentPaths(diffSource, 'right', 'new-env', 0n, '', { run: 'left', id: 'old-env' })).paths, ['/nix/store/added'])
 const users = await recordedEnvironmentUses(historyRPC as never, 'imported-run', 'shared', 0n)
 assert.equal(users.uses[0].card, 'deleted-card')
 assert.equal(users.nextOffset, 100n)
 const moreUsers = await recordedEnvironmentUses(historyRPC as never, 'imported-run', 'shared', users.nextOffset!)
 assert.equal(moreUsers.uses[0].card, 'other-card')
 assert.equal(moreUsers.nextOffset, null)
-assert.equal(differenceCalls.at(-1)!.runId, 'imported-run')
-// A known change reads the closure difference in both directions.
-const session = { rpc: historyRPC } as unknown as ProjectSession
-differenceCalls.length = 0
-let comparison!: ReturnType<typeof create>
-act(() => { comparison = create(<EnvironmentComparison session={session} left={{ run: 'left', id: 'old' }} right={{ run: 'right', id: 'new' }} />) })
-await setImmediate()
-assert.ok(comparison.root.findAllByType('code').some(node => node.props.children === '/nix/store/removed'))
-assert.ok(comparison.root.findAllByType('code').some(node => node.props.children === '/nix/store/added'))
-assert.deepEqual(new Map(differenceCalls.map(call => [call.runId, call.excludingRunId])), new Map([['left', 'right'], ['right', 'left']]))
-comparison.unmount()
-
-const missing = create(<EnvironmentComparison session={untouchable} left={{ run: 'left', id: '' }} right={{ run: 'right', id: 'new' }} />)
-assert.ok(missing.root.findByType('p').props.children)
-assert.equal(missing.root.findAllByType('input').length, 0)
-assert.equal(touched, 0)
-missing.unmount()
-
+assert.equal(callsToCore.at(-1)!.runId, 'imported-run')
 const fullPath = '/nix/store/' + 'a'.repeat(32) + '-python-3.13'
 const pathDetails = create(<StorePath value={fullPath} />)
 assert.equal(pathDetails.root.findByType('summary').props.children, 'python-3.13')

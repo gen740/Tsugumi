@@ -542,11 +542,6 @@ public actor CoreHostClient {
     return try await hostCall(.hostversiongraphrequest, request)
   }
 
-  public func versionDiff(project: String, commit: String, from: String?) async throws -> Tsugumi_RPC_VersionDiffT {
-    let request = Tsugumi_Host_HostVersionDiffRequestT(); request.project = project; request.commit = commit; request.fromCommit = from
-    return try await hostCall(.hostversiondiffrequest, request)
-  }
-
   public func permissionKinds(language: String) async throws -> [Tsugumi_Service_PermissionKindT] {
     let request = Tsugumi_Host_PermissionKindsRequestT(); request.language = language
     let result: Tsugumi_Host_PermissionKindsT = try await hostCall(.permissionkindsrequest, request)

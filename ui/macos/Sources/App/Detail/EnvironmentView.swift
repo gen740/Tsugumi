@@ -15,7 +15,6 @@ struct RecordedDependencyPaths: View {
   var source: EnvironmentHistorySource? = nil
   let session: ProjectSession
   let identity: RecordedEnvironmentIdentity
-  var excluding: RecordedEnvironmentIdentity?
   @State private var query = ""
   @State private var offsets: [UInt64] = [0]
   @State private var page: Tsugumi_RPC_EnvironmentPathPageT?
@@ -24,7 +23,6 @@ struct RecordedDependencyPaths: View {
 
   private struct Query: Equatable {
     let identity: RecordedEnvironmentIdentity
-    let excluding: RecordedEnvironmentIdentity?
     let query: String
     let offset: UInt64
     let attempt: Int
@@ -46,11 +44,11 @@ struct RecordedDependencyPaths: View {
         Text(String(offsets.count))
         Button("次へ") { if let next = page?.nextOffset { offsets.append(next) } }.disabled(page == nil || page?.nextOffset == nil)
       }
-    }.task(id: Query(identity: identity, excluding: excluding, query: query, offset: offsets.last ?? 0, attempt: attempt)) {
+    }.task(id: Query(identity: identity, query: query, offset: offsets.last ?? 0, attempt: attempt)) {
       page = nil; error = nil
       guard let rpc = session.rpc else { error = String(localized: "実行環境に接続していません"); return }
       do {
-        let result = try await (source ?? EnvironmentHistorySource(rpc: rpc)).paths(identity, offset: offsets.last ?? 0, query: query, excluding: excluding)
+        let result = try await (source ?? EnvironmentHistorySource(rpc: rpc)).paths(identity, offset: offsets.last ?? 0, query: query)
         try Task.checkCancellation()
         page = result
       } catch { if !Task.isCancelled { self.error = String(describing: error) } }
@@ -129,38 +127,6 @@ struct RecordedEnvironmentView: View {
         environment = result
       } catch { if !Task.isCancelled { self.error = String(describing: error) } }
     }
-  }
-}
-
-struct RecordedEnvironmentComparison: View {
-  var source: EnvironmentHistorySource? = nil
-  let session: ProjectSession
-  let left: RecordedEnvironmentIdentity
-  let right: RecordedEnvironmentIdentity
-  private var difference: ComparedDifference { EnvironmentHistorySource.change(left.id, right.id) }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Text("環境").bold()
-        if difference == .changed { Text("環境が変わった Card") }
-        else if difference == .unknown { Text("比較できません") }
-        else { Text("同じ環境です") }
-      }
-      if difference == .unknown { Text("この呼び出しの環境は記録されていません") }
-      if difference == .changed {
-        Text("実行時の closure は、ビルド時の依存関係の完全な一覧ではありません。")
-        HStack(alignment: .top, spacing: 12) {
-          VStack(alignment: .leading) {
-            Text("削除された実行時の依存パス").bold()
-            RecordedDependencyPaths(source: source, session: session, identity: left, excluding: right)
-          }.frame(maxWidth: .infinity, alignment: .leading)
-          VStack(alignment: .leading) {
-            Text("追加された実行時の依存パス").bold()
-            RecordedDependencyPaths(source: source, session: session, identity: right, excluding: left)
-          }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-      }
-    }.padding(6).background(difference == .changed ? Color.accentColor.opacity(0.09) : .clear)
   }
 }
 

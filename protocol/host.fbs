@@ -706,7 +706,6 @@ table InputTypes { rev:ulong = null; inputs:[InputType]; }
 table FileFormatRequest { path:string (required); text:string (required); }
 table FileFormatResult { text:string (required); diagnostics:[Tsugumi.Data.Diagnostic]; }
 // Language applies on every read, including commits/runs created by another client.
-table HostVersionDiffRequest { project:string (required); commit:string (required); from_commit:string; }
 table HostVersionGraphRequest { project:string (required); language:string; limit:uint = 500; }
 
 // Reference demos and version notes do not depend on a conversation.
@@ -732,7 +731,7 @@ union RequestPayload {
   ExecutionServicesRequest, ExecutionServicePutRequest, ExecutionServiceRemoveRequest, ExecutionProjectAuthorizeRequest, ExecutionProjectRevokeRequest,
   RegisterProjectRequest, RegisterFolderRequest, AttachFoldersRequest, SkillsListRequest, ProjectTrustRequest, ModelsListRequest, HostProjectDefaultsRequest, HostProjectInfoRequest, HostProjectCreateRequest, HostProjectDuplicateRequest, HostDemoListRequest, HostDemoCopyRequest, HostRecentListRequest, HostRecentRememberRequest, HostRecentForgetRequest,
   LayoutValidateRequest, VersionCanvasRequest,
-  FileFormatRequest, HostVersionGraphRequest, HostVersionDiffRequest,
+  FileFormatRequest, HostVersionGraphRequest,
   PermissionKindsRequest,
   ProjectOperateRequest,
 
@@ -756,7 +755,7 @@ union ReplyPayload {
   BinaryCaches, GuideState, EnvironmentState, AttachedFolders, HostRuntime, HostTerminal, ExecutionServices, ExecutionAuthorization, Settings, ProviderStatus, SignInBegin, SignInStatus, ProjectDefaults, ProjectInfo, ProjectLocation, RecentProject,
   RecentList, DemoList, SkillsList, ProjectTrust, ModelList, Failure:Tsugumi.Service.Failure,
   LayoutValidated, VersionCanvas,
-  FileFormatResult, VersionDiff:Tsugumi.RPC.VersionDiff, VersionGraph:Tsugumi.RPC.VersionGraph,
+  FileFormatResult, VersionGraph:Tsugumi.RPC.VersionGraph,
   PermissionKinds,
   ModelSelection, DemoPaths, TextResult:Tsugumi.Service.TextResult, Identifier, InputTypes, HostActivity,
   HostTrace:Tsugumi.Trace.HostTrace, EnvironmentList, HostHome, FolderListing,

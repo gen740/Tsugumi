@@ -11,7 +11,7 @@ include "worker_types.fbs";
 
 namespace Tsugumi.Data;
 
-/// Values captured at run start, formatted for the comparison view.
+/// Values captured at run start, stored in the invocation record.
 table InvocationParam {
   name:string (required);
   value:string (required);

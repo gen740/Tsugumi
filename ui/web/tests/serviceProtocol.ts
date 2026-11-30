@@ -218,8 +218,6 @@ assert.deepEqual(interruptedView.interruptedOperation, { kind: 'tool', id: 'call
 // Formatting and version reads use the same generated Host request objects.
 const format = new H.FileFormatRequestT('x.json', '{"a":1}')
 assert.deepEqual((await browserRequest(H.RequestPayload.FileFormatRequest, format)).value, format)
-const diff = new H.HostVersionDiffRequestT('project', 'after', 'before')
-assert.deepEqual((await browserRequest(H.RequestPayload.HostVersionDiffRequest, diff)).value, diff)
 
 // Flatc goldens are shared with Swift and C++ so union renumbering cannot
 // silently send a moved Host method to the external Agent listener.

@@ -624,16 +624,6 @@ auto Service::run_environment_paths(RequestIn& req) -> void {
   if (offset > INT64_MAX)
     throw Failed(FailureKind::invalid_request, "offset is too large");
   const auto query = r->query() ? r->query()->str() : std::string{};
-  if (bool(r->excluding_run_id()) != bool(r->excluding_environment_id()))
-    throw Failed(FailureKind::invalid_request,
-                 "both excluded run and environment are required");
-  if (r->excluding_run_id())
-    require_run_id(*r->excluding_run_id(), "excluding_run_id");
-  const auto excluded_run =
-      r->excluding_run_id() ? r->excluding_run_id()->str() : std::string{};
-  const auto excluded_id = r->excluding_environment_id()
-                               ? r->excluding_environment_id()->str()
-                               : std::string{};
   FBB b;
   std::vector<flatbuffers::Offset<flatbuffers::String>> paths;
   uint64_t total = 0;
@@ -652,45 +642,20 @@ auto Service::run_environment_paths(RequestIn& req) -> void {
     if (actual.u64(0) != recorded_count)
       throw Failed(FailureKind::integrity_error,
                    "recorded environment has missing store paths");
-    if (r->excluding_run_id()) {
-      auto other = db.prepare(
-          "SELECT path_count FROM build_environments WHERE run_id=? AND id=?");
-      other.bind(1, excluded_run).bind(2, excluded_id);
-      if (!other.step())
-        throw Failed(FailureKind::not_found,
-                     "unknown excluded run environment");
-      actual.reset();
-      actual.bind(1, excluded_run).bind(2, excluded_id);
-      actual.step();
-      if (actual.u64(0) != other.u64(0))
-        throw Failed(FailureKind::integrity_error,
-                     "excluded environment has missing store paths");
-    }
-    // EXCEPT computes the exact store-path difference without materializing
-    // closures in a client.
-    const auto predicate = std::string{
-        "FROM (SELECT path FROM environment_paths WHERE run_id=?1 "
-        "AND environment_id=?2 "
-        "EXCEPT SELECT path FROM environment_paths WHERE run_id=?4 "
-        "AND environment_id=?5) "
-        "WHERE instr(lower(path), lower(?3))>0 "};
+    const std::string predicate =
+        "FROM environment_paths WHERE run_id=?1 AND environment_id=?2 "
+        "AND instr(lower(path), lower(?3))>0 ";
     auto count = db.prepare("SELECT count(*) " + predicate);
-    count.bind(1, run)
-        .bind(2, id)
-        .bind(3, query)
-        .bind(4, excluded_run)
-        .bind(5, excluded_id);
+    count.bind(1, run).bind(2, id).bind(3, query);
     count.step();
     total = count.u64(0);
     auto q = db.prepare("SELECT path " + predicate +
-                        "ORDER BY path LIMIT ?6 OFFSET ?7");
+                        "ORDER BY path LIMIT ?4 OFFSET ?5");
     q.bind(1, run)
         .bind(2, id)
         .bind(3, query)
-        .bind(4, excluded_run)
-        .bind(5, excluded_id)
-        .bind(6, static_cast<int>(limit))
-        .bind(7, offset);
+        .bind(4, static_cast<int>(limit))
+        .bind(5, offset);
     while (q.step()) {
       const auto path = q.text(0);
       if (path.size() + 16 > kPagePayload)

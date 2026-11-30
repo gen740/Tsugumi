@@ -69,14 +69,6 @@ auto Versions::HandleHost(const RequestIn& request, bool human,
     host::PresentGraph(*result, english);
     return wire::HostReply(request.request_id, std::move(*result));
   }
-  if (const auto* diff = r->value_as_HostVersionDiffRequest()) {
-    lock.unlock();
-    auto result = VersionCall<R::VersionDiff>(
-        *tools, diff->project()->str(), "version_diff",
-        {{"commit", json::Quote(diff->commit()->str())},
-         {"from_commit", json::Quote(Text(diff->from_commit()))}});
-    return wire::HostReply(request.request_id, std::move(*result));
-  }
   Human(human);
   const auto* p = r->value_as_VersionCommentsRequest();
   lock.unlock();

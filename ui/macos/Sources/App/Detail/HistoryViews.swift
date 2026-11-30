@@ -57,7 +57,6 @@ struct CardExecutionView: View {
   @State private var recordError: String?
   @State private var error: String?
   @State private var loaded = false
-  @State private var comparing = false
 
   enum Filter: String, CaseIterable, Identifiable {
     case all, succeeded, failed
@@ -86,7 +85,6 @@ struct CardExecutionView: View {
       await loadRuns()
     }
     .task { await observeBatchHistory(session) { batchRevision = $0 } }
-    .sheet(isPresented: $comparing) { RunComparisonView(session: session, runs: runs, initial: runId) { comparing = false } }
   }
 
   private struct DetailRefresh: Equatable {
@@ -116,12 +114,6 @@ struct CardExecutionView: View {
         VStack(spacing: 0) {
           Picker("", selection: $filter) { ForEach(Filter.allCases) { Text($0.title).tag($0) } }
             .pickerStyle(.segmented).labelsHidden().padding(6)
-          if runs.count > 1 {
-            HStack {
-              Spacer()
-              Button("実行を比較") { comparing = true }.fixedSize()
-            }.padding(6).fixedSize(horizontal: false, vertical: true)
-          }
           List(selection: Binding(get: { runId }, set: pickRun)) {
             ForEach(filtered, id: \.status.runId) { r in
               if let id = r.status.runId {

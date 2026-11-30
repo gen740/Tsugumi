@@ -1,6 +1,6 @@
-import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { L } from '../i18n'
-import { EnvironmentIdentity, EnvironmentSource, RecordedEnvironment, environmentChange, environmentPaths, findEnvironment, storeName } from '../model/environments'
+import { EnvironmentIdentity, EnvironmentSource, RecordedEnvironment, environmentPaths, findEnvironment, storeName } from '../model/environments'
 import { ProjectSession } from '../model/session'
 import { R, RPCClient, s } from '../wire/rpc'
 import { Button } from './controls'
@@ -12,41 +12,12 @@ export function recordedEnvironmentSource(rpc: RPCClient): EnvironmentSource {
         Object.assign(new R.RunEnvironmentsRequestT(), { runId, offset, limit: 100 }))
       return { environments: page.environments.map(e => ({ id: s(e.id), manifest: s(e.manifest), derivation: s(e.derivation), system: s(e.system), pathCount: e.pathCount })), next: page.nextOffset }
     },
-    async paths(runId, environmentId, offset, query, excluding) {
+    async paths(runId, environmentId, offset, query) {
       const page = await rpc.call<R.EnvironmentPathPageT>(R.RequestPayload.RunEnvironmentPathsRequest,
-        Object.assign(new R.RunEnvironmentPathsRequestT(), { runId, environmentId, offset, limit: 100, query, excludingRunId: excluding?.run ?? null, excludingEnvironmentId: excluding?.id ?? null }))
+        Object.assign(new R.RunEnvironmentPathsRequestT(), { runId, environmentId, offset, limit: 100, query }))
       return { paths: page.paths.map(s), next: page.nextOffset, total: page.total }
     },
   }
-}
-
-const EnvironmentReads = createContext<EnvironmentSource | undefined>(undefined)
-export function EnvironmentReadScope({ rpc, children }: { rpc?: RPCClient; children: ReactNode }) {
-  const source = useMemo(() => {
-    if (!rpc) return undefined
-    const original = recordedEnvironmentSource(rpc)
-    const pages = new Map<string, ReturnType<EnvironmentSource['environments']>>()
-    const paths = new Map<string, ReturnType<EnvironmentSource['paths']>>()
-    return {
-      environments(run, offset) {
-        const key = `${run}:${offset}`
-        let page = pages.get(key)
-        if (!page) { page = original.environments(run, offset).catch(e => { pages.delete(key); throw e }); pages.set(key, page) }
-        return page
-      },
-      paths(run, environment, offset, query, excluding) {
-        const key = JSON.stringify([run, environment, String(offset), query, excluding])
-        let page = paths.get(key)
-        if (!page) { page = original.paths(run, environment, offset, query, excluding).finally(() => paths.delete(key)); paths.set(key, page) }
-        return page
-      },
-    } satisfies EnvironmentSource
-  }, [rpc])
-  return <EnvironmentReads.Provider value={source}>{children}</EnvironmentReads.Provider>
-}
-function useEnvironmentSource(rpc?: RPCClient) {
-  const scoped = useContext(EnvironmentReads)
-  return useMemo(() => scoped ?? (rpc ? recordedEnvironmentSource(rpc) : undefined), [scoped, rpc])
 }
 
 function useHistoryPage<T>(read: (offset: bigint) => Promise<{ value: T; next: bigint | null }>, dependencies: unknown[]) {
@@ -71,14 +42,14 @@ export function StorePath({ value }: { value: string }) {
 }
 
 /** Every navigation replaces the page; closures are never accumulated in memory. */
-export function DependencyPaths({ session, identity, excluding }: { session: ProjectSession; identity: EnvironmentIdentity; excluding?: EnvironmentIdentity }) {
-  const source = useEnvironmentSource(session.rpc)
+export function DependencyPaths({ session, identity }: { session: ProjectSession; identity: EnvironmentIdentity }) {
+  const source = useMemo(() => session.rpc && recordedEnvironmentSource(session.rpc), [session.rpc])
   const [query, setQuery] = useState('')
   const paging = useHistoryPage(async offset => {
     if (!source) throw Error(L('実行環境に接続していません'))
-    const page = await environmentPaths(source, identity.run, identity.id, offset, query, excluding)
+    const page = await environmentPaths(source, identity.run, identity.id, offset, query)
     return { value: page, next: page.next }
-  }, [source, identity.run, identity.id, excluding?.run, excluding?.id, query])
+  }, [source, identity.run, identity.id, query])
   const { page, error } = paging
   return <section className="col gap8">
     <label>{L('依存パスを検索')}<input value={query} onChange={e => { setQuery(e.target.value); paging.reset() }} /></label>
@@ -137,20 +108,6 @@ export function EnvironmentView({ session, runId, environmentId }: { session: Pr
       <h4>{L('実行時の依存パス')} ({String(environment.pathCount)})</h4>
       <p>{L('実行時の closure は、ビルド時の依存関係の完全な一覧ではありません。')}</p>
       <DependencyPaths key={`${runId}:${environmentId}`} session={session} identity={{ run: runId, id: environmentId }} />
-    </>}
-  </section>
-}
-
-export function EnvironmentComparison({ session, left, right }: { session: ProjectSession; left: EnvironmentIdentity; right: EnvironmentIdentity }) {
-  const difference = environmentChange(left.id, right.id)
-  return <section className={difference === 'changed' ? 'comparison-field changed' : 'comparison-field'}>
-    <h4>{L('環境')} · {difference === 'unknown' ? L('比較できません') : difference === 'changed' ? L('環境が変わった Card') : L('同じ環境です')}</h4>
-    {difference === 'unknown' ? <p>{L('この呼び出しの環境は記録されていません')}</p> : difference === 'changed' && <>
-      <p>{L('実行時の closure は、ビルド時の依存関係の完全な一覧ではありません。')}</p>
-      <div className="comparison-pair">
-        <div><h4>{L('削除された実行時の依存パス')}</h4><DependencyPaths session={session} identity={left} excluding={right} /></div>
-        <div><h4>{L('追加された実行時の依存パス')}</h4><DependencyPaths session={session} identity={right} excluding={left} /></div>
-      </div>
     </>}
   </section>
 }

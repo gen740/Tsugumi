@@ -430,8 +430,6 @@ No fields.
 | `offset` | `uint64` |  |  |
 | `limit` | `uint32` |  |  |
 | `query` | `string` |  | Case-insensitive substring filter; offset and total count matches. |
-| `excluding_run_id` | `string` |  | Together with excluding_environment_id, exclude paths in that recorded environment. |
-| `excluding_environment_id` | `string` |  |  |
 
 ### RunEnvironmentUses
 
@@ -694,14 +692,13 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `VersionCanvasRequest` | `layout: [ubyte]` (required), `cards: [VersionCanvasCard]`, `wires: [VersionCanvasWire]` |
 | `FileFormatRequest` | `path: string` (required), `text: string` (required) |
 | `HostVersionGraphRequest` | `project: string` (required), `language: string`, `limit: uint` |
-| `HostVersionDiffRequest` | `project: string` (required), `commit: string` (required), `from_commit: string` |
 | `PermissionKindsRequest` | `language: string` |
 | `ProjectOperateRequest` | `project_id: string` (required), `op_id: string` (required), `body: ProjectOperationBody` |
 | `ModelSelectionRequest` | `profile: string` (required), `purpose: string` (required) |
 | `DemoListRequest` | None |
 | `DemoReadRequest` | `path: string` (required) |
 | `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: string` (required) |
-| `LayoutCompleteRequest` | `project_json: string` (required), `layout: string` (required), `definitions: [LayoutDefinition]` (required) |
+| `LayoutCompleteRequest` | `project_json: string` (required), `positions: [CardPosition]`, `notes: [LayoutBox]`, `definitions: [LayoutDefinition]` (required) |
 | `IdentifierReserveRequest` | `project_id: string` (required), `kind: string` (required), `scope: string`, `occupied: [string]` |
 | `InputTypesRequest` | `project: string` (required), `card: CardPath` (required), `output_port: string`, `at_rev: ulong` |
 | `HostActivityRequest` | None |
@@ -728,4 +725,4 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `CachePushTargetPutRequest` | `kind: CachePushKind`, `endpoint: string`, `cache_name: string`, `credential_user: string`, `credential_secret: string`, `clear_credentials: bool` |
 | `HostReleaseRequest` | None |
 
-Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionDiff`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`.
+Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`.

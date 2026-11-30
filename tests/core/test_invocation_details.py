@@ -1,6 +1,4 @@
-"""What comparing two retained runs reads from core, checked through public RPC:
-the parameters each invocation ran with, whatever its outcome, the digest that
-tells two recorded values apart, and both surviving a copy of the project."""
+"""Parameters and value digests in retained invocation records."""
 
 import json
 import shutil
@@ -8,11 +6,9 @@ import shutil
 from harness.fixtures import add_worker
 from harness.scenario import Gate, Project, run, wait_run
 from harness.document import set_param
-from tsugumi_client import change, new_id, path, text
+from tsugumi_client import path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.RunState import RunState
-
-
 
 
 def recorded_params(client, run_id, card):

@@ -32,7 +32,7 @@ const char* card_type_name(CardType t);
 CardType card_type_of(const DefinitionDoc& def);
 struct ParamDef {
   Tsugumi::RPC::CardParameterT parameter;
-  std::string recorded_value;  // Text kept for run comparisons.
+  std::string recorded_value;  // Text kept in the invocation record.
 };
 
 auto parameter_type(Tsugumi::RPC::ParameterValue type) -> std::string_view;

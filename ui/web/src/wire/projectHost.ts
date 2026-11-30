@@ -12,11 +12,6 @@ export const projectHost = {
   graph: (project: string) =>
     hostCall<R.VersionGraphT>(H.RequestPayload.HostVersionGraphRequest,
       new H.HostVersionGraphRequestT(project, language()), H.ReplyPayload.VersionGraph),
-  async diff(project: string, commit: string, from?: string) {
-    const result = await hostCall<R.VersionDiffT>(H.RequestPayload.HostVersionDiffRequest,
-      new H.HostVersionDiffRequestT(project, commit, from ?? null), H.ReplyPayload.VersionDiff)
-    return { text: s(result.text), truncated: result.truncated }
-  },
   async note(project: string, commit: string) {
     const result = await hostCall<TextResultT>(H.RequestPayload.VersionNoteRequest,
       new H.VersionNoteRequestT(project, commit, language()), H.ReplyPayload.TextResult)

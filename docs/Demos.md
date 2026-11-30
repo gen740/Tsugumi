@@ -85,8 +85,8 @@ vector and shows three detections out of six comparisons.
 **Try**
 
 - Add a value to **score**'s `values`, for example `[ 8 12 16 20 ]`, and run again.
-- Add a threshold such as `12` to `thresholds` and compare the two runs. Members
-  with the same combination of value and threshold keep the same label.
+- Add `12` to `thresholds` and run again. Open **score**'s batch history to
+  find the new members by their threshold labels.
 
 [Run lists and Collect](design/Workflow.md#run-lists-and-collect)
 

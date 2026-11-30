@@ -2367,11 +2367,6 @@ export class ProjectSession extends Observable {
   /** Made or copied by this page: it becomes a repository when it connects. */
   makeRepositoryOnConnect = false
 
-  async versionDiff(commit: string, from?: string) {
-    if (!this.projectId) throw new RPCError('disconnected', L('接続していません'))
-    return this.projectHost.diff(this.projectId, commit, from)
-  }
-
   async refreshVersions() {
     if (!this.client || !this.projectId) return
     const revision = this.versionGraphRevision

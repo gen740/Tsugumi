@@ -10,7 +10,7 @@ from harness.fixtures import SCRIPTED_WORKER_SANDBOX
 from harness.scenario import STRING_OUTPUT, Project, run, wait_run
 from test_run_lists import mock_plan, scripted_implementations
 from Tsugumi.Data.RunState import RunState
-from tsugumi_client import RpcFailure, new_id, path, text
+from tsugumi_client import RpcFailure, path, text
 
 
 def worker_project(client, project, directory, actions):
@@ -121,8 +121,6 @@ def test_environment_queries_reject_invalid_ranges(client):
         ("RunEnvironmentsRequest", {"offset": 2**64 - 1}),
         ("RunEnvironmentPathsRequest", {"environmentId": "missing", "limit": 0}),
         ("RunEnvironmentPathsRequest", {"environmentId": "missing", "offset": 2**64 - 1}),
-        ("RunEnvironmentPathsRequest", {"environmentId": "missing", "excludingRunId": new_id()}),
-        ("RunEnvironmentPathsRequest", {"environmentId": "missing", "excludingEnvironmentId": "other"}),
         ("RunEnvironmentUsesRequest", {"environmentId": "missing", "limit": 0}),
         ("RunEnvironmentUsesRequest", {"environmentId": "missing", "offset": 2**64 - 1}),
     ):
@@ -189,35 +187,6 @@ def test_cards_share_one_environment_and_changed_builds_get_separate_entries(cor
     assert environments[ids["a"]] == original_environment
     assert environments[ids["b"]] != original_environment
     assert len(client.call("RunEnvironmentsRequest", runId=first).environments) == 1
-    changed_id = ids["b"]
-    def closure(run_id, environment_id):
-        return {text(p) for p in client.call("RunEnvironmentPathsRequest", runId=run_id,
-                                           environmentId=environment_id).paths}
-    old_paths, new_paths = closure(first, original_id), closure(second, changed_id)
-    for run_id, environment_id, other_run, other_id, expected in [
-        (first, original_id, second, changed_id, old_paths - new_paths),
-        (second, changed_id, first, original_id, new_paths - old_paths),
-        (first, original_id, second, ids["a"], []),
-    ]:
-        for query in ["", "NIX", "%", "no-such-dependency"]:
-            matching = [p for p in expected if query.lower() in p.lower()]
-            offset, found = 0, []
-            while True:
-                page = client.call("RunEnvironmentPathsRequest", runId=run_id, environmentId=environment_id,
-                                   excludingRunId=other_run, excludingEnvironmentId=other_id,
-                                   query=query, offset=offset, limit=1)
-                assert page.total == len(matching)
-                found.extend(text(p) for p in page.paths)
-                if page.nextOffset is None:
-                    break
-                assert page.nextOffset > offset
-                offset = page.nextOffset
-            assert len(found) == len(matching)
-            assert set(found) == set(matching)
-    with pytest.raises(RpcFailure) as error:
-        client.call("RunEnvironmentPathsRequest", runId=first, environmentId=original_id,
-                    excludingRunId=second, excludingEnvironmentId="missing")
-    assert error.value.kind == "not_found"
 
 
 @pytest.mark.parametrize(("method", "statement", "needs_environment"), [

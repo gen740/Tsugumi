@@ -711,9 +711,6 @@ table RunEnvironmentPathsRequest {
   limit:uint32 = null (id: 3);
   /// Case-insensitive substring filter; offset and total count matches.
   query:string (id: 4);
-  /// Together with excluding_environment_id, exclude paths in that recorded environment.
-  excluding_run_id:string (id: 5);
-  excluding_environment_id:string (id: 6);
 }
 
 /// -> EnvironmentUsePage. Recorded users of a shared environment, ordered by Card and invocation.

@@ -16,11 +16,6 @@ extension ProjectSession {
     } catch { if revision == versionGraphRevision { versionGraph = nil } }
   }
 
-  func versionDiff(commit: String, from: String?) async throws -> Tsugumi_RPC_VersionDiffT {
-    guard let project = try await RPCToolTransport(session: self).project() else { throw RPCError.disconnected }
-    return try await CoreHostClient.shared.versionDiff(project: project.id, commit: commit, from: from)
-  }
-
   func loadVersionCanvas(_ commit: String) async {
     guard let rpc, versionCanvases[commit] == nil else { return }
     do {

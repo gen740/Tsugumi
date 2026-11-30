@@ -9,7 +9,6 @@ struct LogTimelinePanel: View {
   let session: ProjectSession
   let tab: WorkflowTab
   @State private var runs: [Tsugumi_RPC_RunSummaryT] = []
-  @State private var comparing = false
   private var runId: String? { workspace.logRunId }
 
   var body: some View {
@@ -43,7 +42,6 @@ struct LogTimelinePanel: View {
           .frame(maxWidth: 240)
         }
         Spacer()
-        Button("実行を比較") { comparing = true }.disabled(runs.count < 2)
         Button { workspace.showBottom = false } label: { Image(systemName: "xmark").font(.caption) }
           .buttonStyle(.borderless).help("閉じる（下部のアイコンでも開閉できます）")
       }
@@ -71,7 +69,6 @@ struct LogTimelinePanel: View {
       }
     }
     .task(id: session.lastFinished) { await loadRuns() }
-    .sheet(isPresented: $comparing) { RunComparisonView(session: session, runs: runs, initial: runId) { comparing = false } }
     .onChange(of: session.runStatus?.runId) { _, id in
       if let id {
         selectRun(id)

@@ -884,8 +884,7 @@ struct Service::State {
                              tools->InputTypesQuery(project, std::move(args),
                                                     shutdown.get_token()));
     }
-    if (r->value_as_HostVersionGraphRequest() ||
-        r->value_as_HostVersionDiffRequest())
+    if (r->value_as_HostVersionGraphRequest())
       return versions->HandleHost(request, human, lock);
     if (const auto* attach = r->value_as_AttachFoldersRequest()) {
       Human(human);

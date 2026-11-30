@@ -86,7 +86,6 @@ await import("./demoReplay")
 await import("./evidence")
 await import('./environments')
 
-await import('./runComparison')
 
 
 

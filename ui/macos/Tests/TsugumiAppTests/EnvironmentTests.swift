@@ -46,7 +46,7 @@ import Testing
     let source = EnvironmentHistorySource(environments: { _ in Tsugumi_RPC_BuildEnvironmentPageT() }, paths: { request in
       pathCalls.append(request)
       let page = Tsugumi_RPC_EnvironmentPathPageT()
-      page.paths = [request.excludingRunId == "left" ? "/nix/store/added" : "/nix/store/removed"]
+      page.paths = ["/nix/store/package"]
       page.total = 201; page.nextOffset = request.offset == 0 ? 100 : nil
       return page
     }, uses: { request in
@@ -57,24 +57,19 @@ import Testing
       page.uses = [use]; page.nextOffset = request.offset == 0 ? 100 : nil
       return page
     })
-    let left = RecordedEnvironmentIdentity(run: "left", id: "old"), right = RecordedEnvironmentIdentity(run: "right", id: "new")
-    let first = try await source.paths(left, offset: 0, query: "", excluding: right)
-    #expect(first.paths == ["/nix/store/removed"] && first.nextOffset == 100)
-    let second = try await source.paths(left, offset: first.nextOffset!, query: "", excluding: right)
+    let left = RecordedEnvironmentIdentity(run: "left", id: "old")
+    let first = try await source.paths(left, offset: 0, query: "")
+    #expect(first.paths == ["/nix/store/package"] && first.nextOffset == 100)
+    let second = try await source.paths(left, offset: first.nextOffset!, query: "")
     #expect(second.nextOffset == nil)
-    _ = try await source.paths(left, offset: 0, query: "Python", excluding: right)
+    _ = try await source.paths(left, offset: 0, query: "Python")
     #expect(pathCalls.map { $0.offset } == [0, 100, 0])
     #expect(pathCalls.last?.query == "Python" && pathCalls.last?.limit == 100)
-    #expect(pathCalls.last?.excludingRunId == "right" && pathCalls.last?.excludingEnvironmentId == "new")
-    #expect(try await source.paths(right, offset: 0, query: "", excluding: left).paths == ["/nix/store/added"])
     let users = try await source.uses(left, offset: 0)
     #expect(users.uses.first??.card == "removed-card")
     let moreUsers = try await source.uses(left, offset: users.nextOffset!)
     #expect(moreUsers.uses.first??.card == "other-card" && moreUsers.nextOffset == nil)
     #expect(useCalls == [0, 100])
-    #expect(EnvironmentHistorySource.change("old", "new") == .changed)
-    #expect(EnvironmentHistorySource.change("old", "old") == .same)
-    #expect(EnvironmentHistorySource.change("", "new") == .unknown)
   }
 
   @Test func historyRequestsPropagateCoreFailures() async {

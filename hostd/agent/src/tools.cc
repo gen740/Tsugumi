@@ -568,8 +568,6 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
   };
   if (recorded && args.contains("run_id"))
     check_recorded(json::Text(args, "run_id"), json::Get(args, "card"));
-  if (name == "run_environment_paths" && args.contains("excluding_run_id"))
-    check_recorded(json::Text(args, "excluding_run_id"), "");
   const auto check_artifact = [&](const json::Members& artifact,
                                   std::string_view member = {}) {
     policy.CheckArtifact(artifact, member);
@@ -1735,8 +1733,6 @@ auto Tools::ExecuteTool(const std::string& conversation,
         throw Failure(error.code, error.what());
       }
     } else if (call.name == "version_diff") {
-      // The project core applies the same allowlisted, size-limited diff as
-      // Compare Runs.
       result = RawProjectCall(
           project, "version_diff",
           json::Encode(json::Members{
