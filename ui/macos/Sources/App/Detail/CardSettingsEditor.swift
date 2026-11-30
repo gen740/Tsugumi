@@ -687,7 +687,7 @@ private struct GeneralCategory: View {
             Toggle("worker の状態を残す", isOn: Binding(
               get: { model.definition?["reuseWorker"]?.bool == true },
               set: { model.definition?["reuseWorker"] = .bool($0) }))
-              .help("オン: 読み込んだ worker を次の呼び出しや次の実行でも使い、状態（static 変数など）を残します。オフ: 呼び出しごとに新しい worker です。")
+              .help("オン: 読み込んだ worker をその実行の次の呼び出しでも使い、状態（static 変数など）を残します。worker は実行の一部で、実行とともに終わります。オフ: 呼び出しごとに新しい worker です。")
             Toggle("ファイルアクセスを制限", isOn: Binding(
               get: { model.definition?["sandbox"]?["filesystem"]?.bool == true },
               set: { if $0 { setNested("sandbox", "filesystem", .bool(true)) } else { confirmSandboxOff = true } }))

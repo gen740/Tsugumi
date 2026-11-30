@@ -120,7 +120,7 @@ export function GeneralCategory({ model }: { model: CardEditorModel }) {
               <Row><span className="caption">{L('このプロジェクトのフォルダで作成時刻を取得できないため、外部の実行サービスを使用できません。')}</span></Row>
             )}
             <Row label={L('worker の状態を残す')}
-              help={L('オン: 読み込んだ worker を次の呼び出しや次の実行でも使い、状態（static 変数など）を残します。オフ: 呼び出しごとに新しい worker です。')}>
+              help={L('オン: 読み込んだ worker をその実行の次の呼び出しでも使い、状態（static 変数など）を残します。worker は実行の一部で、実行とともに終わります。オフ: 呼び出しごとに新しい worker です。')}>
               <Toggle checked={bool(get(def, 'reuseWorker'))!} onChange={value => model.setSetting('reuseWorker', value)} />
             </Row>
             {resource('cpu', L('CPU 使用量の強制上限（コア）'), Math.min(256, Math.max(0,

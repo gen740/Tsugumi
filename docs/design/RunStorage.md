@@ -168,12 +168,15 @@ root, and a remote job's folder on its worker. The runtime erases it when the
 invocation ends, whether it succeeded, failed, was cancelled or was
 interrupted. It erases after the outputs, values and logs are recorded and the
 artifacts are sealed into `.tsugumi/artifacts`, so nothing the record needs
-stays behind. A resident worker (`reuseWorker`) keeps its working directory as
-[worker state](../CardGuide.md#worker-state), not as scratch.
+stays behind. A resident worker (`reuseWorker`) is part of its run and keeps
+its working directory as [worker state](../CardGuide.md#worker-state) between
+the run's calls; the runtime erases it when the run ends, and a core that
+starts erases what an earlier process left.
 
-Scratch is tmp and is cleaned up by design; to keep files, a Card mounts a host
-folder (`grants.hostPaths`). Reruns use the recorded inputs in history, never
-an earlier run's scratch.
+Scratch is one call's working paper, not a result. Writing to a host folder
+(`grants.hostPaths`) is a [side effect](../CardGuide.md#side-effects) the
+person manages. Reruns use the recorded inputs in history, never an earlier
+run's scratch or workers.
 
 Run data (records, values, logs and artifacts) is still never deleted
 automatically. Only an unkept artifact, which exists for its run, expires with

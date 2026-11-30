@@ -125,7 +125,7 @@ in the run list otherwise. Each successful
 The first open sets the mode, flags, and size. Later opens ignore those
 arguments while the session is live. Opening after a close gives the Card a
 new session. Between calls in a resident process, `view_open` uses the last
-invocation's run and variant, and fails once that run has ended.
+invocation's run and variant; the process ends with that run.
 
 A session lives until a Card holding its UUID calls `view_close` or its run
 ends. The end of a run ends every session it opened, even while processes of

@@ -16,9 +16,10 @@ See [Card ABI](CardABI.md#effects-and-their-lifetimes).
 ## The unit of isolation is the Card
 
 Each worker has its own home and working directory. A resident worker
-(`reuseWorker`) takes one call at a time and can retain its state between
-invocations and runs of the same Card. It is replaced when the definition
-or execution settings change, or after a failure, cancellation or timeout.
+(`reuseWorker`) is part of the run it serves: it takes one call at a time,
+keeps its state between that run's invocations of the Card, and ends with the
+run, with its working directory. Runs never share one. It is replaced when a
+secret value changes, or after a failure, cancellation or timeout.
 An active invocation records the definition it used. See [Worker state](../CardGuide.md#worker-state).
 
 ## Directories
@@ -102,5 +103,6 @@ and [remote worker eligibility](RemoteWorker.md#worker-selection).
 ## Card secrets
 
 The worker receives the declared secret values at process launch and exposes
-them as environment variables. Changing a value replaces a resident worker.
+them as environment variables. Changing a value replaces a resident worker
+for the run's next call.
 See [secret handling](security.md#card-secrets) and [remote delivery](RemoteWorker.md#card-secrets).

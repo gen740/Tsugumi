@@ -21,8 +21,10 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 
 | Term | Meaning |
 | --- | --- |
-| **Run** | One execution of a Workflow. Records the version (commit) at its start |
-| **Invocation** | One execution of a Card within a Run. In a loop, the same Card is invoked many times |
+| **Run** | One execution of a Workflow from its definition and its inputs, separate from every other run. Records the version (commit) at its start ([Philosophy](Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept)) |
+| **Invocation** | One call of a Card within a Run. A Card in a loop is invoked many times in one run. An invocation is not a run |
+| **Action** | What a run does as its own, kept in its record: the record itself, its values and the files a person chose to keep |
+| **Side effect** | What a Card does outside the run: the network, files in a host folder (`grants.hostPaths`), the screen. A person manages it ([Side effects](CardGuide.md#side-effects)) |
 | **Batch** | An ordered set of values sent together on one wire. A run list or a batch input can produce several invocations for one trigger. An ordinary FlatBuffers vector is one value, not a batch |
 | **Implementation label** | The name of one implementation: a run list entry's `label`. Shown in the history and used to pair members when comparing runs |
 | **Stage** | A step within an invocation: schema generation, Nix evaluation, build, run, output validation, saving ([Inspect a stage](RunHistory.md#inspect-an-invocation)) |
@@ -30,7 +32,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **`blocked`** | A Card that cannot run because of a failed, blocked or cancelled upstream Card. Comes with a reason. Drafts and paths requiring their outputs receive no execution state |
 | **`interrupted`** | A local or remote run left unfinished when its submitting `tsugumid` ended; recorded as `failed` with failure kind `interrupted`, with no result rescue or automatic rerun |
 | **Partial run (single run)** | Running only the chosen Cards, or "from here". Uses saved inputs ([Rerunning from the middle](design/Rationale.md#rerunning-from-the-middle)) |
-| **Saved inputs** | The full set of inputs of the latest trigger, including any batches. Partial runs use these inputs independently of `recordIO` |
+| **Saved inputs** | The full set of inputs of the latest trigger, including any batches. Partial runs use these inputs independently of `recordIO`. They let a person check or try a single Card; a result is settled only by a whole run |
 | **`recordIO`** | A setting that keeps the input and output values of every invocation of a Card in the history |
 | **Artifact** | A file or folder a Card output |
 | **View** | A display surface a Card declares in its `default.nix`: a name, a type (`html` or `dawn`) and one file ([Views](design/CoreAndSDK.md#views)) |
@@ -53,7 +55,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **tsugumi-kit** | The repository of the eight default language SDKs (C++, Python, Go, Rust, C#, Julia, R, Ruby) and example templates, pinned by Tsugumi |
 | **Template** | A folder of Card definitions to copy into a Workflow, from the project's `templates/` or the host's store ([Templates](design/CoreAndSDK.md#templates)) |
 | **Card ABI** | The contract between the core and a language SDK: `tsugumi_main` in `lib/card.so` plus `card.fbs`, version 0 while unstable ([Card ABI](design/CardABI.md)) |
-| **Worker** | The core's process that loads a Card's `lib/card.so` and calls it. Can stay resident across runs with `reuseWorker` ([The sandbox contract](design/SandboxContract.md#the-unit-of-isolation-is-the-card)) |
+| **Worker** | The core's process that loads a Card's `lib/card.so` and calls it. Serves one call, or with `reuseWorker` the Card's invocations in one run, as part of that run; it ends with the run ([Worker state](CardGuide.md#worker-state)) |
 | **bubblewrap / Seatbelt** | How Cards are isolated: bubblewrap inside the VM and on Linux, Seatbelt in a Web UI run directly on a Mac from the repository |
 | **nixPath** | Named Nix sources declared in `tsugumi.json` and resolved by Cards through `<name/path>` |
 | **tsugumi.lock** | The project document that maps each Nix source name to a URL pinned by revision and NAR hash |

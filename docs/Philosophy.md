@@ -62,6 +62,10 @@ Some things a machine can say are the same.
 Code and the environment it runs in are fixed by their definition, and are the same wherever and whenever they are built.
 Those the machine may build once, share and reuse without asking anyone.
 
+A run is separate from every other run. It starts from its definition and its inputs, and what it does is the run's own action: its record, its values and the files a person chose to keep.
+What a Card does to anything outside the run — the network, files in a host folder, the screen — is a side effect. A person manages it, the way they manage the instruments on the bench.
+A Card called many times within one run is still inside that run. Running a single Card again from saved inputs is for checking and trying; a result is settled only by running the whole workflow.
+
 Results are different. What a result means, and whether it is worth keeping, is not something a machine can say.
 So Tsugumi keeps the record of what ran, and the inputs of the last run so that you can try again. Beyond that, it keeps only the values and files a person chose to keep.
 It may suggest clearing old runs. It should not decide on its own what to keep, what to reuse in place of a new run, or what to throw away.

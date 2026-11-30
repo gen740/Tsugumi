@@ -66,7 +66,7 @@ Each `definitions/<card id>/_card.json` uses the fields for its type. **R** mean
 | `secrets` | O | — | — | — | — | — | — | `[]` |
 | `notification` | — | — | — | O | — | — | — | `{"title": "", "body": "", "sound": "dekita"}` |
 
-- `type` is the lowercase kind name. `symbol` is the icon's symbol name, or `"none"` for the UI's own icon for the kind. Tsugumi writes `"none"` when it creates a Card. `inputs` is an array of objects with a `name` field. `maxRuns` bounds activations per run. `reuseWorker` lets the worker keep state across invocations and runs.
+- `type` is the lowercase kind name. `symbol` is the icon's symbol name, or `"none"` for the UI's own icon for the kind. Tsugumi writes `"none"` when it creates a Card. `inputs` is an array of objects with a `name` field. `maxRuns` bounds activations per run. `reuseWorker` lets one worker keep state across the Card's invocations within a run; it ends with the run.
 - `timeoutSeconds` limits a Card call and `buildTimeoutSeconds` limits the build. A positive value is in seconds. Zero means no limit.
 - `recordLogs`, `recordIO` and `recordViews` use `"project"` to inherit the owning project's value, `"on"` to enable recording, or `"off"` to disable it.
 - `pushOutputs` uses `"project"` to inherit the owning project's value, `"on"` to publish build outputs, or `"off"` to stop future uploads. Already published paths stay in the cache.

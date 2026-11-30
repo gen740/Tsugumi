@@ -249,18 +249,20 @@ See [Views](design/CoreAndSDK.md#views) for the display protocol and Dawn contra
 
 ## Worker state
 
-With `reuseWorker: false`, each call starts with a fresh worker. Set `reuseWorker: true` to keep one worker for the Card: memory, loaded libraries and files in its working directory survive across calls and runs. One worker takes one call at a time. There is no hook at the start of a run, so a Card that keeps state decides from its inputs when to reset it, for example starting over when a loop's initial value arrives. Resident workers have no count, idle-time or memory eviction limit, including workers used for monitoring. They live until the project's environment stops or the Card's definition, SDK, grants or a secret value changes; a call already running when the definition changes finishes on the old version. A failed, cancelled or timed-out call always discards its worker; the next call starts fresh and the run journal records the reason, as it does after a crash. Each invocation records whether its worker already held state (`worker_reused`). Ordinary fresh workers prepared for speed remain limited to 32, ten minutes idle and 2 GiB each.
+A worker is part of the run it serves. With `reuseWorker: false` (the default), each call starts with a fresh worker. With `reuseWorker: true`, one resident worker serves the run's invocations of the Card: memory, loaded libraries and files in its working directory stay from one call to the next, so a Card called many times in a run, such as a step in a loop, loads once and can accumulate values across its invocations. The resident worker ends with the run, however the run ends (succeeded, failed, cancelled, or interrupted and recorded at the next start), together with its working directory. The next run has its own worker; two runs never share one, and no worker outlives its run.
+
+A resident worker takes one call at a time. A failed, cancelled or timed-out call discards it, and so does a change of a secret value; the next call starts fresh and the run journal records the reason, as it does after a crash. Each invocation records whether its worker already held state (`worker_reused`). Fresh workers started ahead for speed are part of their run too and end with it; at most 32 wait at a time, and one over 2 GiB ends.
 A resident worker can open and create artifacts. When a call returns, the
 paths of its artifacts are gone, and the next call opens its own
 ([artifact access](design/SandboxContract.md#artifact-access)).
 
 | Location | Use | Lifetime |
 | --- | --- | --- |
-| Working directory, also `HOME` | The Card's files and caches. New outputs are created here. | The worker. A reused worker keeps the contents. |
+| Working directory, also `HOME` | The Card's files and caches. New outputs are created here. | The worker: one call, or the calls of one run with `reuseWorker`. Erased when the worker ends. |
 | `TMPDIR` | Scratch. Read the path from the environment. | Erased when each call ends, whether it succeeded, failed or was cancelled. |
 | `/tmp` | On Linux workers, the shared VM and remote workers, the same scratch as `TMPDIR`. | On native macOS only `TMPDIR` is scratch. |
 
-Scratch is tmp and is cleaned up by design; to keep files, a Card mounts a host folder ([`grants.hostPaths`](#code-card-settings)). A Card's results still go in its outputs and artifacts.
+Scratch is one call's working paper, not a result, and is erased when the call ends. A Card's results go in its outputs and artifacts. Writing to a host folder ([`grants.hostPaths`](#side-effects)) is a side effect the person manages.
 
 The worker sets the working directory, `HOME`, `TMPDIR` and the environment at launch. An opened artifact's path is valid only during its call. A cache in `HOME` should be safe to rebuild when a later call finds it missing. The Card's process gets no shell and no `PATH` of its own: there is no implicit `/bin/sh`. A Card that runs other programs declares them to its SDK's builder, for example `sdk.pythonCard (common // { src = ./src; tools = [ pkgs.coreutils pkgs.ripgrep ]; })`, and the builder puts exactly those on the Card's `PATH`. Packages come from the project's pinned nixpkgs.
 
@@ -318,6 +320,10 @@ In Card settings, choose the declared name and enable writes if needed. In `_car
 
 Connection details and credentials belong to the host; see [Remote execution](RemoteExecution.md). Worker state follows the [worker state rules](#worker-state).
 
+### Side effects
+
+What a Card does outside the run is a side effect: what it sends or fetches over the network, the files it reads or writes in a host folder (`grants.hostPaths`), what it shows on the screen. The person who grants that access manages it ([Philosophy](Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept)).
+
 ### Card secrets
 
 A Card that needs a credential declares only its names: `"secrets": ["database_password"]`. A name is `[a-z][a-z0-9_]{0,63}`. Set the value in the project's **Settings > Card secrets** in the Mac app or the Web UI; this host's hostd keeps it for that project only and never shows it again. At launch the Card's process receives it as an environment variable of the same name, the same way in every language:
@@ -327,7 +333,7 @@ import os
 password = os.environ["database_password"]
 ```
 
-The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. When a secret changes, the next run starts a fresh worker. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
+The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. When a secret changes, the Card's next call starts a fresh worker. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
 
 What the Card does with the value is its author's responsibility: child processes inherit the environment, and a value the Card prints, logs or writes to an output is recorded like any other. Pass it on only where it is needed (to a subprocess, in its environment rather than its command line), and never send it to a view or write it to an output. See [Card secrets](design/security.md#card-secrets).
 

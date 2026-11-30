@@ -81,9 +81,10 @@ Recorded runs remain until a person deletes them.
 
 Run scratch is not part of history. It is a working folder that the runtime
 erases when each invocation ends, whether it succeeded, failed or was
-cancelled, after its outputs are recorded. Scratch is tmp and is cleaned up by
-design; to keep files, a Card mounts a host folder (`grants.hostPaths`). A
-rerun uses the recorded inputs, not an earlier run's scratch. Run data
+cancelled, after its outputs are recorded. Scratch is one call's working
+paper, not a result. Writing to a host folder (`grants.hostPaths`) is a
+[side effect](CardGuide.md#side-effects) the person manages. A rerun uses the
+recorded inputs, not an earlier run's scratch or workers. Run data
 (records, values, logs and artifacts) is never deleted automatically.
 
 See [build cache space](Usage.md#manage-build-cache-space), [run scratch](design/RunStorage.md#run-scratch) and [history storage](design/RunStorage.md#history-storage).

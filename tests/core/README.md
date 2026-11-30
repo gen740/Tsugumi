@@ -160,7 +160,7 @@ reuse after an input edit and reversion. SDK cases edit a private copy at the
 same path, both with a resident daemon and after restart. A second target
 system requires an advertised runnable system; that case skips otherwise.
 The resident SDK cases are strict xfails: the next run retains the old stdout
-or view bundle, environment identity and resident worker. Restart cases pass;
+or view bundle and environment identity. Restart cases pass;
 the defect concerns a mutable SDK path, not an immutable Nix store deployment.
 Flake cases serve pinned fixtures over local HTTPS and need Nix, openssl and
 downloads. The second nixpkgs pin is fixed, never resolved from a moving branch.
@@ -168,8 +168,8 @@ downloads. The second nixpkgs pin is fixed, never resolved from a moving branch.
 `test_definition_evaluation_economy.py` counts complete evaluator entries through
 the existing test-only Nix adapter. Its strict xfails specify cross-run reuse
 of full Card evaluation; the control distinguishes a store hit from skipped
-evaluation. A fresh execution still has to happen: the resident worker double
-reports invocation counts 1 then 2. No test reuses a previous run's data or uses
+evaluation. A fresh execution still has to happen: each run gets its own
+resident worker double. No test reuses a previous run's data or uses
 elapsed time to infer evaluation counts.
 
 The counter assumes each entry to `NixEvaluator::evaluate` performs full Card

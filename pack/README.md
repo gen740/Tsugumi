@@ -10,6 +10,9 @@ dist/tsugumi-pack/bin/tsugumi-pack "$demos_dir/en/glowroot" --output Glowroot.ap
 open Glowroot.app
 ```
 
+tsugumi-pack packages a Project as an app. A packed app is not a workbench
+and is not part of Tsugumi's record-keeping, rerunnable runs.
+
 The exported app runs its Workflow with the definitions and parameter values
 fixed at export. The trigger can be selected with `--start` when the Project
 has multiple triggers. A PANEL view opens in the app's main window. Separate
@@ -35,7 +38,7 @@ Developer ID signing and notarization.
 ## Execution modes
 
 - **Default.** Cards run in local processes under the Darwin worker's
-  Seatbelt rules. The runtime honors `reuseWorker`. The host lends a shared
+  Seatbelt rules. The runtime honors `reuseWorker` within each run. The host lends a shared
   result mapping, then passes read-only spans into that mapping to downstream
   workers. The mapping lives as long as a reader holds it.
 - **Fast (`--fast`).** Every Card's `lib/card.inprocess.so` is loaded at
@@ -51,7 +54,10 @@ Developer ID signing and notarization.
   are bundled with the Card's own closure, as in the default mode. Fast Cards
   share the process's privileges and address space.
   Cancellation is cooperative. An invocation that runs past its hard deadline
-  terminates the packed app with a diagnostic.
+  terminates the packed app with a diagnostic. `--fast` promises none of
+  Tsugumi's run guarantees: the libraries stay loaded for the life of the app,
+  so what a Card keeps in memory, whatever its `reuseWorker` setting, reaches
+  its later invocations and later runs.
 
 Packed execution trusts its bundled Cards to hand off results when they
 return. The app author fixes and ships those implementations together. The

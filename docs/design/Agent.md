@@ -53,7 +53,7 @@ Only runs the Agent started in that conversation count; external tool calls (MCP
 
 ## Edits during a run
 
-A run executes the document it was accepted with (`RunStatus.rev`, `execution_rev`); saves made while it runs create new revisions that the next run uses. The core still reads one thing from the project folder after acceptance: each Card's definition directory (with its project's `tsugumi.lock`) when the run first evaluates that Card. A save that changes those files for a Card in the active run's plan, or a Card whose Nix exports it reads, is refused (`busy`, naming the run and the Card) until the run ends. README, comments and `_card.json` are taken from the run's document, so they can change. Resident workers changed by a save are retired when the run ends, so the run keeps its own.
+A run executes the document it was accepted with (`RunStatus.rev`, `execution_rev`); saves made while it runs create new revisions that the next run uses. The core still reads one thing from the project folder after acceptance: each Card's definition directory (with its project's `tsugumi.lock`) when the run first evaluates that Card. A save that changes those files for a Card in the active run's plan, or a Card whose Nix exports it reads, is refused (`busy`, naming the run and the Card) until the run ends. README, comments and `_card.json` are taken from the run's document, so they can change. A run's resident workers end with the run, so a save never reaches them.
 
 ## Choosing Claude's features by purpose
 
