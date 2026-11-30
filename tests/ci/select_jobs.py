@@ -25,6 +25,7 @@ WEB = {"docs", "web-typecheck", "web-contracts", "adapters"}
 ALL = CORE | PACK | WEB | {"demos", "prompt"}
 ADAPTER_TESTS = {
     "tests/python/test_claude_code_plugin.py",
+    "tests/python/test_mcp_http.py",
     "tests/python/test_web_server.py",
     "tests/python/test_cli.py",
 }

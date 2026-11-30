@@ -123,7 +123,7 @@ case "$suite" in
         nix build .#ci-mock --out-link build-ci-mock
         export TSUGUMI_MOCK_DAEMON="$root/build-ci-mock/libexec/tsugumi-tests/tsugumid-mock"
       fi
-      run python3 -m pytest -q tests/python/test_claude_code_plugin.py tests/python/test_web_server.py tests/python/test_cli.py
+      run python3 -m pytest -q tests/python/test_claude_code_plugin.py tests/python/test_mcp_http.py tests/python/test_web_server.py tests/python/test_cli.py
     else
       run python3 -m pytest -q -m package_smoke tests/python/test_web_server.py tests/python/test_cli.py
     fi
