@@ -9,7 +9,7 @@ export const path = (k: CardKey): string[] => (k ? k.split('/') : [])
 export interface Diagnostic {
   id: string
   error: boolean
-  code: string
+  code: D.DiagnosticCode
   message: string
   card?: string[]
   path?: string
@@ -17,9 +17,12 @@ export interface Diagnostic {
 }
 
 export const diag = (d: D.DiagnosticT): Diagnostic => ({
-  id: uuid(), error: d.severity !== D.Severity.warning, code: s(d.code), message: s(d.message),
+  id: uuid(), error: d.severity !== D.Severity.warning, code: d.code, message: s(d.message),
   card: d.card ? segs(d.card) : undefined, path: sOpt(d.path), offset: d.offset ?? undefined,
 })
+
+/** The code as the core names it (invalid_graph), shown next to the message. */
+export const diagnosticCodeName = (code: D.DiagnosticCode): string => D.DiagnosticCode[code]
 
 export interface PortInfo {
   name: string

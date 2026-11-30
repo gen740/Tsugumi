@@ -2490,8 +2490,6 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   std::vector<std::string> errors;
   for (const auto& d : plan.diagnostics) {
     if (!d.error) continue;
-    // A partial run's start Card gets its inputs from the saved inputs.
-    if (d.code == "input_missing" && d.card && *d.card == p.card) continue;
     errors.push_back((d.card ? path_key(*d.card) + ": " : "") + d.message);
   }
   if (!errors.empty()) {

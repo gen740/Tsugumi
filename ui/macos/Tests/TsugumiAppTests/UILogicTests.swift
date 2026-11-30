@@ -647,7 +647,7 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
     let out = Tsugumi_Data_PortT(); out.name = "out"; r.outputs = [out]
     if id == "old" {
       let d = Tsugumi_Data_DiagnosticT()
-      d.severity = .error; d.code = "invalid_document"; d.message = missing; d.card = cardPath([id]); d.path = "definitions/old/_card.json"
+      d.severity = .error; d.code = .invalidGraph; d.message = missing; d.card = cardPath([id]); d.path = "definitions/old/_card.json"
       r.diagnostics = [d]
     }
     return r

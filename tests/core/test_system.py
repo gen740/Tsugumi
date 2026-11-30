@@ -20,8 +20,9 @@ from harness import remote_worker as R
 from harness.daemon import Daemon, StartupFailure
 from harness.scenario import run
 from projects import MSG_FBS, card, conn, run_and_wait, write
-from tsugumi_client import RpcFailure, path, text
+from tsugumi_client import RpcFailure, enum_name, path, text
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.ExecutionServiceKind import ExecutionServiceKind
@@ -54,11 +55,11 @@ def emulator_registered(system: str) -> bool:
 
 def diagnostics(c, card_id: str) -> list[str]:
     snapshot = c.call("ProjectInspectRequest")
-    service = [text(d.code) for d in snapshot.diagnostics
+    service = [enum_name(DiagnosticCode, d.code) for d in snapshot.diagnostics
                if d.card is not None and [text(s) for s in d.card.segments] == [card_id]]
     for r in snapshot.resolution:
         if [text(s) for s in r.card.segments] == [card_id]:
-            return service + [text(d.code) for d in r.diagnostics]
+            return service + [enum_name(DiagnosticCode, d.code) for d in r.diagnostics]
     raise KeyError(card_id)
 
 

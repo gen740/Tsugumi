@@ -4,7 +4,8 @@
 from harness.document import (
     card_document, card_readme, card_table, document_fields, layout_bytes, project_table,
 )
-from tsugumi_client import change, new_id, text
+from tsugumi_client import change, enum_name, new_id, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 
 
 def test_wired_drafts_can_be_saved_written(client, daemon):
@@ -38,7 +39,7 @@ def test_wired_drafts_can_be_saved_written(client, daemon):
     assert set(resolved) == {"p", "q", "r"}
     assert all(not card.inputs and not card.outputs for card in resolved.values())
     assert document_fields(saved.delta.project) == project
-    assert not any(text(d.code) == "unknown_port" for card in resolved.values() for d in (card.diagnostics or []))
+    assert not any(enum_name(DiagnosticCode, d.code) == "unknown_port" for card in resolved.values() for d in (card.diagnostics or []))
     # Replaying copies the same saved resolution into a fresh RPC response.
     replayed = client.call("ProjectSaveRequest", baseRev=before.rev, opId=op, origin="ui:test", changes=changes)
     assert replayed.replayed and replayed.rev == saved.rev

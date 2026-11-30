@@ -360,10 +360,10 @@ auto NixRunner::configure_call(NixCall& call, const Document& doc,
       source_hash.update(it->second.hash);
     }
     for (const auto& diagnostic : owner.diags)
-      if (diagnostic.code == "invalid_param")
+      if (diagnostic.code == Tsugumi::Data::DiagnosticCode::invalid_param)
         throw std::runtime_error(diagnostic.message);
     for (const auto& diagnostic : owner.exec_diags)
-      if (diagnostic.code == "invalid_inputs")
+      if (diagnostic.code == Tsugumi::Data::DiagnosticCode::invalid_inputs)
         throw std::runtime_error(diagnostic.message);
     if (owner.generated_inputs) source_hash.update(*owner.generated_inputs);
     const auto digest = source_hash.finish_hex();

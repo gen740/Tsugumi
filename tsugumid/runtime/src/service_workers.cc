@@ -794,7 +794,8 @@ auto Service::execution_diagnostic(const Node& node,
   const auto& settings = node.settings;
   if (node.kind != CardType::Code) return std::nullopt;
   const auto error = [&](std::string message) -> Diag {
-    return {true, "invalid_setting", std::move(message), node.path, {}, {}};
+    return {true, Tsugumi::Data::DiagnosticCode::invalid_setting,
+            std::move(message), node.path, {}, {}};
   };
   const auto unavailable = [&](const RemoteTarget& target) {
     return error(target.unavailable_reason.empty()
@@ -808,7 +809,7 @@ auto Service::execution_diagnostic(const Node& node,
       return error(std::move(message));
     if (auto message = effective_local_options(settings); !message.empty())
       return Diag{false,
-                  "sandbox_effective_settings",
+                  Tsugumi::Data::DiagnosticCode::sandbox_effective_settings,
                   std::move(message),
                   node.path,
                   {},

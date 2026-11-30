@@ -27,9 +27,31 @@ table CardPath {
   segments:[string] (id: 0, required);
 }
 
+/// What a Diagnostic is about. Agent tools show the name as text.
+enum DiagnosticCode : ubyte {
+  unspecified = 0,
+  invalid_inputs = 1,
+  invalid_param = 2,
+  missing_outputs = 3,
+  external_change = 4,
+  invalid_outputs = 5,
+  missing_nix = 6,
+  draft = 7,
+  invalid_graph = 8,
+  unknown_port = 9,
+  unknown_card = 10,
+  input_already_connected = 11,
+  invalid_type = 12,
+  checkpoint_field = 13,
+  checkpoint_sound = 14,
+  invalid_setting = 15,
+  sandbox_effective_settings = 16,
+  syntax_error = 17,
+}
+
 table Diagnostic {
   severity:Severity (id: 0);
-  code:string (id: 1, required);
+  code:DiagnosticCode (id: 1);
   message:string (id: 2, required);
   card:CardPath (id: 3);
   path:string (id: 4);

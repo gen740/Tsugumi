@@ -740,7 +740,7 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
     std::vector<std::string> diagnostics;
     for (const auto& d : formatted.diagnostics) {
       json::Members diag{{"severity", json::Quote("error")},
-                         {"code", json::Quote(d->code)},
+                         {"code", json::Quote(Tsugumi::Data::EnumNameDiagnosticCode(d->code))},
                          {"message", json::Quote(d->message)},
                          {"path", json::Quote(d->path)}};
       if (d->offset) diag["offset"] = json::Quote(std::to_string(*d->offset));

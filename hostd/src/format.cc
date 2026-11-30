@@ -121,7 +121,7 @@ auto Format(const H::FileFormatRequestT& request) -> H::FileFormatResultT {
                     std::optional<uint64_t> offset) {
     auto d = std::make_unique<D::DiagnosticT>();
     d->severity = D::Severity::error;
-    d->code = "syntax_error";
+    d->code = D::DiagnosticCode::syntax_error;
     d->message = message;
     d->path = rel;
     d->offset = offset ? flatbuffers::Optional<uint64_t>(*offset)

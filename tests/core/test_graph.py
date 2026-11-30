@@ -3,7 +3,8 @@
 import pytest
 
 from projects import card, card_in_card, conn, write
-from tsugumi_client import change, new_id, path, text
+from tsugumi_client import change, enum_name, new_id, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 
 
 NUMBER = 'namespace t; table Number { value:ulong; } table Outputs { out:Number (required); } root_type Outputs;'
@@ -27,7 +28,7 @@ def inspect_graph(core_factory, project, definitions, connections, cards=None):
 
 
 def codes(node):
-    return {text(diagnostic.code) for diagnostic in node.diagnostics}
+    return {enum_name(DiagnosticCode, diagnostic.code) for diagnostic in node.diagnostics}
 
 
 @pytest.mark.parametrize("destination", ["right", "left"], ids=["distinct-input", "duplicate-wire"])

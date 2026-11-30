@@ -38,7 +38,7 @@ const { parse, get, numText } = await import('../shared/json')
 
 const missing = 'definitions/old/_card.json: "type" is required (one of code, draft, trigger, merge, collect, subgraph)'
 const diagnostic = (id: string, message: string) => Object.assign(new DT.DiagnosticT(), {
-  severity: DT.Severity.error, code: 'invalid_document', message, card: Object.assign(new DT.CardPathT(), { segments: [id] }),
+  severity: DT.Severity.error, code: DT.DiagnosticCode.invalid_graph, message, card: Object.assign(new DT.CardPathT(), { segments: [id] }),
   path: `definitions/${id}/_card.json`,
 })
 const resolved = (id: string, diagnostics: DT.DiagnosticT[] = []) =>

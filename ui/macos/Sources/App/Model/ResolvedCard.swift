@@ -9,7 +9,7 @@ func path(_ key: CardKey) -> [String] { key.isEmpty ? [] : key.split(separator: 
 struct Diagnostic: Identifiable, Hashable {
   let id = UUID()
   let error: Bool
-  let code: String
+  let code: Tsugumi_Data_DiagnosticCode
   let message: String
   let card: [String]?
   let path: String?
@@ -22,6 +22,13 @@ struct Diagnostic: Identifiable, Hashable {
     card = d.card?.path
     path = d.path
     offset = d.offset
+  }
+
+  /// The code as the core names it (invalid_graph), shown next to the message.
+  var codeName: String {
+    String(describing: code).reduce(into: "") { name, c in
+      name += c.isUppercase ? "_" + c.lowercased() : String(c)
+    }
   }
 }
 

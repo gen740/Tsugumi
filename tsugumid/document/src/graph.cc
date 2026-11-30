@@ -197,11 +197,13 @@ std::vector<Diag> Resolution::all_diagnostics(bool executable) const {
 
 namespace {
 
-Diag diag(const CardPath& card, std::string code, std::string message,
+using Code = Tsugumi::Data::DiagnosticCode;
+
+Diag diag(const CardPath& card, Code code, std::string message,
           bool error = true, std::optional<std::string> path = std::nullopt) {
   Diag d;
   d.error = error;
-  d.code = std::move(code);
+  d.code = code;
   d.message = std::move(message);
   d.card = card;
   d.path = std::move(path);
@@ -230,7 +232,7 @@ class Builder {
       try {
         node.generated_inputs = generated_input_schema(*res_, node);
       } catch (const std::runtime_error& error) {
-        node.exec_diags.push_back(diag(node.path, "invalid_inputs", error.what(),
+        node.exec_diags.push_back(diag(node.path, Code::invalid_inputs, error.what(),
                                        true, node.def_dir + "_inputs.fbs"));
       }
     }
@@ -307,7 +309,7 @@ class Builder {
   void read_params(Node& n) {
     const auto rel = n.def_dir + "params.nix";
     const auto invalid = [&](const std::string& message) {
-      n.diags.push_back(diag(n.path, "invalid_param", message, true, rel));
+      n.diags.push_back(diag(n.path, Code::invalid_param, message, true, rel));
     };
     const auto source = doc_.sources.find(rel);
     if (source == doc_.sources.end() || !read_params_) return;
@@ -329,7 +331,7 @@ class Builder {
     if (!doc_.sources.count(rel)) {
       if (n.kind == CardType::Code)
         n.exec_diags.push_back(
-            diag(n.path, "missing_outputs", rel + " is missing", true, rel));
+            diag(n.path, Code::missing_outputs, rel + " is missing", true, rel));
       return;
     }
     // Included definition schemas participate in the same cache key.
@@ -348,7 +350,7 @@ class Builder {
     if (!cat) {
       auto text = read_(rel);
       if (!text) {
-        n.diags.push_back(diag(n.path, "external_change",
+        n.diags.push_back(diag(n.path, Code::external_change,
                                rel + " could not be read", true, rel));
         return;
       }
@@ -361,7 +363,7 @@ class Builder {
       parsed[key] = *cat;
     }
     for (const auto& e : cat->errors)
-      n.diags.push_back(diag(n.path, "invalid_outputs", e, true, rel));
+      n.diags.push_back(diag(n.path, Code::invalid_outputs, e, true, rel));
     n.outputs = cat->ports;
   }
 
@@ -416,7 +418,7 @@ class Builder {
       switch (n.kind) {
         case CardType::Code:
           if (!doc_.sources.count(n.def_dir + "default.nix"))
-            n.exec_diags.push_back(diag(n.path, "missing_nix",
+            n.exec_diags.push_back(diag(n.path, Code::missing_nix,
                                         "default.nix is missing", true,
                                         n.def_dir + "default.nix"));
           load_catalog(n);
@@ -438,7 +440,7 @@ class Builder {
           // declares ports until the Card is implemented.
           n.inputs.clear();
           n.exec_diags.push_back(
-              diag(n.path, "draft",
+              diag(n.path, Code::draft,
                    "draft cards are not implemented and cannot run"));
           break;
         case CardType::Subgraph:
@@ -455,7 +457,7 @@ class Builder {
         const auto ext = prefix + "externals/" + id + "/";
         if (depth >= 15) {
           res_->nodes[idx].diags.push_back(
-              diag(inner_scope, "invalid_graph",
+              diag(inner_scope, Code::invalid_graph,
                    "Card in Card nesting deeper than 15", true, ext));
         } else {
           const auto path = ext + "tsugumi.json";
@@ -498,7 +500,7 @@ class Builder {
           if (e->name == port) ep = e.get();
       if (!ep) {
         if (diagnose)
-          n.diags.push_back(diag(n.path, "unknown_port",
+          n.diags.push_back(diag(n.path, Code::unknown_port,
                                  wire + ": subgraph has no boundary " +
                                      (output ? "output " : "input ") + port));
         return std::nullopt;
@@ -507,7 +509,7 @@ class Builder {
       port = ep->port;
       if (!res_->index.count(path_key(path))) {
         if (diagnose)
-          n.diags.push_back(diag(n.path, "unknown_card",
+          n.diags.push_back(diag(n.path, Code::unknown_card,
                                  wire + ": boundary " + port +
                                      " points to unknown card " +
                                      path_key(path)));
@@ -515,7 +517,7 @@ class Builder {
       }
     }
     if (diagnose)
-      res_->diags.push_back(diag(report_on, "invalid_graph",
+      res_->diags.push_back(diag(report_on, Code::invalid_graph,
                                  "subgraph boundary nesting too deep"));
     return std::nullopt;
   }
@@ -594,7 +596,7 @@ class Builder {
                    card + " and write " + side + ".port with its name";
         }
         node.diags.push_back(
-            diag(node.path, "unknown_port", wire + ": " + fix));
+            diag(node.path, Code::unknown_port, wire + ": " + fix));
         ok = false;
       };
       check(sn, src->second, true);
@@ -602,7 +604,7 @@ class Builder {
       if (!ok) continue;
       if (dn.kind != CardType::Draft &&
           !wired_inputs.emplace(dst->first, dst->second).second) {
-        dn.diags.push_back(diag(dn.path, "input_already_connected",
+        dn.diags.push_back(diag(dn.path, Code::input_already_connected,
                                 wire + ": input " + dst->second +
                                     " already has a wire; use a Merge Card "
                                     "to combine arrivals"));
@@ -625,7 +627,7 @@ class Builder {
         node.outputs.front().type = *std::move(type);
       else
         node.diags.push_back(
-            diag(node.path, "invalid_type", "collect type: " + type.error()));
+            diag(node.path, Code::invalid_type, "collect type: " + type.error()));
     }
     for (size_t i = 0; i < res_->nodes.size(); ++i) {
       auto& node = res_->nodes[i];
@@ -674,14 +676,14 @@ class Builder {
       for (const auto& text : {notice.title, notice.body})
         for (const auto& field :
              checkpoint::unknown_references(text, candidates))
-          node.diags.push_back(diag(node.path, "checkpoint_field",
+          node.diags.push_back(diag(node.path, Code::checkpoint_field,
                                     field + ": the input has no such field",
                                     false, node.def_dir + "_card.json"));
       const auto& sound = notice.sound;
       if (!sound.empty() && !checkpoint::preset_sound(sound) &&
           (!checkpoint::project_sound(sound) ||
            !doc_.sources.contains(node.project_dir + sound)))
-        node.diags.push_back(diag(node.path, "checkpoint_sound",
+        node.diags.push_back(diag(node.path, Code::checkpoint_sound,
                                   sound + ": no such sound in sounds/",
                                   false, node.def_dir + "_card.json"));
     }

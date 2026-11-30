@@ -5,6 +5,7 @@ import { clone, get, isObj, obj, str, type JObj } from '../../shared/json'
 import type { CardEditorModel } from '../model/cardEditor'
 import { playSound, searchSounds, soundLabel } from '../model/checkpoints'
 import type { Diagnostic } from '../model/documentValues'
+import { D } from '../wire/rpc'
 import { Button, Row, Section, TextField } from './controls'
 import { Icon } from './icons'
 import { L } from '../i18n'
@@ -13,8 +14,8 @@ import { L } from '../i18n'
 export function checkpointWarnings(diagnostics: Diagnostic[]): string[] {
   return diagnostics.flatMap((d) => {
     const subject = d.message.split(': ')[0]
-    if (d.code === 'checkpoint_field') return [L('{0}: 入力にこのフィールドがありません（空になります）', subject)]
-    if (d.code === 'checkpoint_sound') return [L('{0}: プロジェクトの sounds/ にこの音のファイルがありません', subject)]
+    if (d.code === D.DiagnosticCode.checkpoint_field) return [L('{0}: 入力にこのフィールドがありません（空になります）', subject)]
+    if (d.code === D.DiagnosticCode.checkpoint_sound) return [L('{0}: プロジェクトの sounds/ にこの音のファイルがありません', subject)]
     return []
   })
 }

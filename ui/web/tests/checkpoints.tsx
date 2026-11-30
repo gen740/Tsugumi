@@ -81,9 +81,9 @@ const pill = (state?: number, endedAt?: number): Data => ({
 {
   // The core's warnings in the page's words.
   assert.deepEqual(checkpointWarnings([
-    { id: '1', error: false, code: 'checkpoint_field', message: '${input.loss}: the input has no such field' },
-    { id: '2', error: false, code: 'checkpoint_sound', message: 'sounds/a.wav: no such sound in sounds/' },
-    { id: '3', error: true, code: 'other', message: 'x' },
+    { id: '1', error: false, code: D.DiagnosticCode.checkpoint_field, message: '${input.loss}: the input has no such field' },
+    { id: '2', error: false, code: D.DiagnosticCode.checkpoint_sound, message: 'sounds/a.wav: no such sound in sounds/' },
+    { id: '3', error: true, code: D.DiagnosticCode.invalid_graph, message: 'x' },
   ]), ['${input.loss}: 入力にこのフィールドがありません（空になります）', 'sounds/a.wav: プロジェクトの sounds/ にこの音のファイルがありません'])
 }
 {

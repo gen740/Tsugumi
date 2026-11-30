@@ -5,7 +5,8 @@ import flatbuffers
 from harness.scenario import Project
 from projects import run_and_wait
 from test_rpc_scheduler import add_code, record, records
-from tsugumi_client import path, text
+from tsugumi_client import enum_name, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
@@ -45,7 +46,7 @@ def reached(c, run):
 def diagnostics(c, card):
     for r in c.call("ProjectInspectRequest").resolution:
         if [text(s) for s in r.card.segments] == [card]:
-            return {text(d.code): text(d.message) for d in r.diagnostics}
+            return {enum_name(DiagnosticCode, d.code): text(d.message) for d in r.diagnostics}
     raise KeyError(card)
 
 

@@ -7,7 +7,7 @@ import { ReactNode, useEffect, useRef, useState } from 'react'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
 import { prefs, ShortcutAction } from '../model/prefs'
-import { CardKey, key, path } from '../model/documentValues'
+import { CardKey, diagnosticCodeName, key, path } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
 import { cardState, runState } from '../model/cardRunState'
 import { canvasFor } from '../model/canvas'
@@ -500,7 +500,7 @@ export function IssueList({ workspace, session, tab, onDone }: { workspace: Work
     }
   }
   for (const d of session.diagnostics) {
-    issues.push({ id: d.id, error: d.error, title: d.message, detail: [d.card ? session.displayPath(d.card) : undefined, d.path, d.code].filter(Boolean).join(' · '), card: d.card, run: false })
+    issues.push({ id: d.id, error: d.error, title: d.message, detail: [d.card ? session.displayPath(d.card) : undefined, d.path, diagnosticCodeName(d.code)].filter(Boolean).join(' · '), card: d.card, run: false })
   }
   if (!issues.length) return <Empty title={L('問題はありません')} icon="checkmark.seal" />
   const reveal = (card: string[]) => {

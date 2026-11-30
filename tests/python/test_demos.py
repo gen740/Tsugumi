@@ -22,7 +22,8 @@ from harness.values import reference_json
 from harness.views import return_credit
 from projects import start_run, wait_for_display, wait_invocation, wait_run
 from harness.document import set_param as set_typed_param
-from tsugumi_client import change, new_id, path, text
+from tsugumi_client import change, enum_name, new_id, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
@@ -76,7 +77,7 @@ def test_every_listed_demo_resolves(tmp_path):
                 rev = client.call("ProjectReloadRequest", baseRev=rev, opId=new_id(), origin="test").rev
                 snapshot = client.call("ProjectInspectRequest")
                 assert snapshot.resolution, (language, demo)
-                codes = {text(d.code) for row in snapshot.resolution for d in row.diagnostics}
+                codes = {enum_name(DiagnosticCode, d.code) for row in snapshot.resolution for d in row.diagnostics}
                 assert codes == ({"draft"} if demo.endswith("-draft") else set()), (language, demo, codes)
     finally:
         daemon.cleanup()

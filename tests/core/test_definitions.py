@@ -14,7 +14,8 @@ from harness.document import (
 )
 from harness.values import recorded_input_json
 from projects import MSG_FBS, MSG_SOURCE_NIX, SINK, builtin_project, card, conn, put, run_and_wait
-from tsugumi_client import RpcFailure, change, new_id, path, text
+from tsugumi_client import RpcFailure, change, enum_name, new_id, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.RunState import RunState
 from harness.daemon import StartupFailure
 from harness.nix_path import declarations, test_lock_entries as fixture_locks, write_lock
@@ -29,7 +30,7 @@ def diagnostics(c, card: list[str]) -> list[str]:
     snap = c.call("ProjectInspectRequest")
     for r in snap.resolution:
         if [text(s) for s in r.card.segments] == card:
-            return [text(d.code) for d in r.diagnostics]
+            return [enum_name(DiagnosticCode, d.code) for d in r.diagnostics]
     raise KeyError(card)
 
 

@@ -251,8 +251,8 @@ TEST_F(DocumentStorage, PortAndParamDiagnosticsNameWhatFixesThem) {
   ASSERT_NE(node, nullptr);
   bool port = false, param = false;
   for (const auto& d : node->diags) {
-    port |= d.code == "unknown_port";
-    param |= d.code == "invalid_param";
+    port |= d.code == Tsugumi::Data::DiagnosticCode::unknown_port;
+    param |= d.code == Tsugumi::Data::DiagnosticCode::invalid_param;
   }
   EXPECT_TRUE(port);
   EXPECT_TRUE(param);
@@ -402,7 +402,8 @@ TEST_F(DocumentStorage, ASecondWireSuggestsMerge) {
   ASSERT_EQ(graph.edges.size(), 1u);
   const auto& diagnostics = graph.find({"sink"})->diags;
   ASSERT_EQ(diagnostics.size(), 1u);
-  EXPECT_EQ(diagnostics.front().code, "input_already_connected");
+  EXPECT_EQ(diagnostics.front().code,
+            Tsugumi::Data::DiagnosticCode::input_already_connected);
   EXPECT_TRUE(diagnostics.front().message.contains("Merge"));
 }
 

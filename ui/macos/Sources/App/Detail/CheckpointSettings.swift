@@ -6,8 +6,8 @@ func checkpointWarnings(_ diagnostics: [Diagnostic]) -> [String] {
   diagnostics.compactMap { d in
     let subject = d.message.components(separatedBy: ": ").first ?? d.message
     switch d.code {
-    case "checkpoint_field": return String(localized: "\(subject): 入力にこのフィールドがありません（空になります）")
-    case "checkpoint_sound": return String(localized: "\(subject): プロジェクトの sounds/ にこの音のファイルがありません")
+    case .checkpointField: return String(localized: "\(subject): 入力にこのフィールドがありません（空になります）")
+    case .checkpointSound: return String(localized: "\(subject): プロジェクトの sounds/ にこの音のファイルがありません")
     default: return nil
     }
   }

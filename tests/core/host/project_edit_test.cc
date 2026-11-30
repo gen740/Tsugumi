@@ -414,7 +414,8 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
         return {};
       });
   for (const auto& diagnostic : resolved->all_diagnostics(false))
-    EXPECT_NE(diagnostic.code, "unknown_port") << diagnostic.message;
+    EXPECT_NE(diagnostic.code, Tsugumi::Data::DiagnosticCode::unknown_port)
+        << diagnostic.message;
   ASSERT_EQ(resolved->edges.size(), 1u);
 
   H::ProjectOperateRequestT request;
@@ -570,8 +571,8 @@ TEST(ProjectEditDiagnostics, NamesTheWireEndAndTheDefinitionFieldsToWrite) {
     bool found = false;
     for (const auto& diagnostic : resolved->all_diagnostics(false)) {
       if (diagnostic.code != (std::string(scenario) == "unknown_param"
-                                  ? "invalid_param"
-                                  : "unknown_port"))
+                                  ? Tsugumi::Data::DiagnosticCode::invalid_param
+                                  : Tsugumi::Data::DiagnosticCode::unknown_port))
         continue;
       ASSERT_TRUE(diagnostic.card);
       EXPECT_EQ(*diagnostic.card, CardPath{"compare"});

@@ -21,6 +21,7 @@
 
 #include "tsugumi/document/definition_values.hh"
 #include "tsugumi/document/text.hh"
+#include "tsugumi/protocol/data_generated.h"
 
 namespace tsugumi {
 
@@ -29,7 +30,7 @@ CardPath path_from_key(const std::string& key);
 
 struct Diag {
   bool error = true;
-  std::string code;
+  Tsugumi::Data::DiagnosticCode code = Tsugumi::Data::DiagnosticCode::unspecified;
   std::string message;
   std::optional<CardPath> card;
   std::optional<std::string> path;

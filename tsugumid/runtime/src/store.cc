@@ -965,7 +965,7 @@ void check_ports(const Resolution& resolution) {
   // Endpoint validity is a document invariant, including when a Draft becomes
   // implemented. Never infer a port, even if there is only one candidate.
   for (const auto& diagnostic : resolution.all_diagnostics(false))
-    if (diagnostic.code == "unknown_port")
+    if (diagnostic.code == Tsugumi::Data::DiagnosticCode::unknown_port)
       throw Failed(FailureKind::validation_failed, diagnostic.message);
 }
 }  // namespace
@@ -980,9 +980,6 @@ Store::Staged Store::stage_reload(const std::string& op_id,
         resolve(*doc, source_reader(checkout, *doc),
                 evaluate_literal_params);
     doc->resolution_key = doc->execution_fingerprint;
-    for (const auto& diagnostic : doc->resolution->all_diagnostics(false))
-      if (diagnostic.code == "invalid_document")
-        throw Failed(FailureKind::invalid_document, diagnostic.message);
   }
   Staged st;
   if (!doc->resolution) finalize(doc, nullptr, base.get());

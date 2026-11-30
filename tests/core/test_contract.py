@@ -14,7 +14,8 @@ from harness.native_card import native_card
 from harness.proxy import ReplyProxy
 from harness.scenario import Project, STRING_OUTPUT, wait_run
 from projects import builtin_project, start_run, wait_for_log
-from tsugumi_client import Client, RpcFailure, change, make, new_id, path, text
+from tsugumi_client import Client, RpcFailure, change, enum_name, make, new_id, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.OperationState import OperationState
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
@@ -390,12 +391,12 @@ def test_ui_layout_fields_and_draft_outputs(client):
         change("SetProject", project=project_table(doc)),
     ])
     plan = next(r for r in res2.delta.resolution if [text(s) for s in r.card.segments] == ["plan"])
-    assert [text(p.name) for p in plan.outputs] == [], [(text(d.code), text(d.message)) for d in plan.diagnostics]
+    assert [text(p.name) for p in plan.outputs] == [], [(enum_name(DiagnosticCode, d.code), text(d.message)) for d in plan.diagnostics]
     assert [text(p.name) for p in plan.inputs] == []
     meta = next(d for d in res2.delta.definitionsUpsert if text(d.id) == "plan")
     assert text(meta.readme) == card_readme("Plan", "d", "p")
     v = client.call("ProjectValidateRequest", atRev=res2.rev, targets=[path("plan")])
-    assert "draft" in [text(d.code) for d in v.diagnostics]
+    assert "draft" in [enum_name(DiagnosticCode, d.code) for d in v.diagnostics]
 
 
 def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
@@ -410,14 +411,14 @@ def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
                           change("PutDefinition", id="b", card=card_table(card_document({"type": "code"})), readme=card_readme("B")),
                           change("PutSource", path=source, bytes=raw)])
     node = next(r for r in res.delta.resolution if text(r.card.segments[0]) == "b")
-    assert "invalid_param" not in [text(x.code) for x in node.diagnostics]
+    assert "invalid_param" not in [enum_name(DiagnosticCode, x.code) for x in node.diagnostics]
     assert node.parameters[0].value.value == 9223372036854775807
     base = c.call("ProjectFileStatRequest", path=source)
     raw = raw.replace(b"9223372036854775807", b"9223372036854775808")
     bad = c.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t",
                  changes=[change("PutSource", path=source, baseHash=text(base.hash), bytes=raw)])
     node = next(r for r in bad.delta.resolution if text(r.card.segments[0]) == "b")
-    assert "invalid_param" in [text(x.code) for x in node.diagnostics]
+    assert "invalid_param" in [enum_name(DiagnosticCode, x.code) for x in node.diagnostics]
 
 
 def test_filtered_file_listing_preserves_directory_existence(builtin_client):
@@ -747,8 +748,7 @@ def test_empty_readme_keeps_the_file(client):
     card["symbol"] = "more"
     blank = change("PutDefinition", id="plan", card=card_table(card), readme="")
     # The same in a check and in a save.
-    v = client.call("ProjectValidateRequest", changes=[blank])
-    assert "invalid_document" not in [text(d.code) for d in v.diagnostics]
+    client.call("ProjectValidateRequest", changes=[blank])
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[blank])
     saved = next(d for d in res.delta.definitionsUpsert if text(d.id) == "plan")
     assert document_fields(saved.card)["symbol"] == "more"

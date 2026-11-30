@@ -28,13 +28,12 @@ CardPath card_arg(const D::CardPath* p, const char* field) {
 }
 
 Off<D::Diagnostic> diagnostic(FBB& b, const Diag& d) {
-  auto code = b.CreateString(d.code);
   auto msg = b.CreateString(d.message);
   auto card = d.card ? path(b, *d.card) : Off<D::CardPath>();
   auto p = d.path ? b.CreateString(*d.path) : Off<flatbuffers::String>();
   D::DiagnosticBuilder db(b);
   db.add_severity(d.error ? D::Severity::error : D::Severity::warning);
-  db.add_code(code);
+  db.add_code(d.code);
   db.add_message(msg);
   if (d.card) db.add_card(card);
   if (d.path) db.add_path(p);

@@ -26,7 +26,8 @@ TEST(HostFormat, JsonAndDiagnosticsNeverReadOrWriteAProject) {
   const auto bad = Format(request);
   ASSERT_FALSE(bad.diagnostics.empty());
   EXPECT_EQ(bad.text, request.text);
-  EXPECT_EQ(bad.diagnostics.front()->code, "syntax_error");
+  EXPECT_EQ(bad.diagnostics.front()->code,
+            Tsugumi::Data::DiagnosticCode::syntax_error);
   EXPECT_EQ(bad.diagnostics.front()->path, request.path);
   request.path = "../outside.json";
   EXPECT_THROW(Format(request), ProjectFailure);
