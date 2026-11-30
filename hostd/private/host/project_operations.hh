@@ -44,9 +44,13 @@ struct OperationContext {
       reserve_template_id = {};
 };
 class ProjectOperations {
+  using BaseReader = SaveBase(const OperationReply&);
+  static auto ReadSaveBase(const OperationReply& reply) -> SaveBase;
+
  public:
   auto Execute(const Tsugumi::Host::ProjectOperateRequestT& operation,
                const OperationContext& context, const OperationCall& call,
-               const SaveCall& save) -> OperationReply;
+               const SaveCall& save, BaseReader* read_base = ReadSaveBase)
+      -> OperationReply;
 };
 }  // namespace tsugumi::host

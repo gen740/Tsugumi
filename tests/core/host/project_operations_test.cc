@@ -23,6 +23,77 @@ namespace tsugumi::host {
 namespace {
 namespace H = Tsugumi::Host;
 namespace json = ::tsugumi::json;
+TEST(ProjectOperations, BuildsTheSaveBaselineFromTheWireSnapshotAlone) {
+  namespace R = Tsugumi::RPC;
+  namespace D = Tsugumi::Document;
+  R::ProjectSnapshotT snapshot;
+  snapshot.project_id = "p";
+  constexpr uint64_t kRevision = (uint64_t{1} << 53) + 1;
+  snapshot.rev = kRevision;
+  snapshot.project = std::make_unique<D::ProjectT>();
+  snapshot.project->name = "Inspected";
+  snapshot.project->canvas = std::make_unique<D::GraphT>();
+  snapshot.run = std::make_unique<R::RunStatusT>();
+  auto& definition =
+      snapshot.definitions.emplace_back(std::make_unique<R::DefinitionT>());
+  definition->id = "draft";
+  definition->card = std::make_unique<D::CardT>();
+  definition->card->type = D::CardType::draft;
+  definition->comments = std::make_unique<D::CommentsT>();
+  auto& source =
+      snapshot.sources.emplace_back(std::make_unique<R::SourceInfoT>());
+  source->path = "externals/child/definitions/a/README.md";
+  source->hash = "hash";
+  source->size_bytes = 3;
+  source->document = {'a', 0, 'b'};
+
+  R::ReplyT reply;
+  reply.value.Set(std::move(snapshot));
+  R::MessageT message;
+  message.payload.Set(std::move(reply));
+  flatbuffers::FlatBufferBuilder b;
+  R::FinishMessageBuffer(b, R::Message::Pack(b, &message));
+  H::ProjectOperateRequestT operation;
+  H::ProjectReplaceDocumentsT replacement;
+  replacement.expected_rev = kRevision;
+  operation.body.Set(std::move(replacement));
+  OperationContext context;
+  context.origin = "ui";
+  context.authorize = [&](SavePlan&, const SaveBase& base) {
+    EXPECT_EQ(base.revision, kRevision);
+    EXPECT_EQ(json::Text(json::Object(base.files.at("tsugumi.json")), "name"),
+              "Inspected");
+    EXPECT_EQ(
+        json::Text(json::Object(base.files.at("definitions/draft/_card.json")),
+                   "type"),
+        "draft");
+    EXPECT_TRUE(base.files.contains("definitions/draft/_comments.json"));
+    EXPECT_FALSE(base.files.contains("definitions/draft/README.md"));
+    const auto* path = "externals/child/definitions/a/README.md";
+    EXPECT_EQ(base.files.at(path), std::string("a\0b", 3));
+    EXPECT_EQ(base.sources.at(path).hash, "hash");
+    EXPECT_EQ(base.sources.at(path).size_bytes, 3u);
+  };
+  bool saved = false;
+  ProjectOperations().Execute(
+      operation, context,
+      [&](const auto& method, const auto&) -> OperationReply {
+        if (method == "operation_get")
+          return {R"({"reply":"OperationResult","value":{"state":"unknown"}})",
+                  {}};
+        EXPECT_EQ(method, "project_inspect");
+        return {
+            {},
+            {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()}};
+      },
+      [&](const SavePlan& plan) -> OperationReply {
+        EXPECT_EQ(plan.base_rev, kRevision);
+        saved = true;
+        return {};
+      });
+  EXPECT_TRUE(saved);
+}
+
 TEST(ProjectOperations, CoreRejectsInvalidOperationIdentity) {
   H::ProjectOperateRequestT request;
   request.project_id = "p";

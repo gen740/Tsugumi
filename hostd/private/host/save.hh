@@ -37,5 +37,6 @@ struct SaveBase {
 };
 using SaveRead = std::function<::tsugumi::json::Members(
     const std::string&, const ::tsugumi::json::Members&)>;
+auto CaptureSaveBase(const Tsugumi::RPC::ProjectSnapshot& snapshot) -> SaveBase;
 auto CaptureSaveBase(const ::tsugumi::json::Members& snapshot) -> SaveBase;
 }  // namespace tsugumi::host

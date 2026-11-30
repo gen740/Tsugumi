@@ -1,5 +1,6 @@
 #pragma once
 
+#include "host/failure.hh"
 #include "host/project_operations.hh"
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
@@ -94,8 +95,17 @@ inline auto ExecuteTestOperation(
     const OperationContext& context, const OperationCall& call)
     -> OperationReply {
   return ProjectOperations().Execute(
-      request, context, call, [&](const SavePlan& plan) {
+      request, context, call,
+      [&](const SavePlan& plan) {
         return call("project_save", SaveArguments(plan));
+      },
+      [](const OperationReply& inspection) {
+        const auto envelope = json::Object(inspection.json);
+        const auto value = json::Object(envelope.at("value"));
+        if (json::Text(envelope, "reply") == "Failure")
+          throw Failure(json::Text(value, "kind"),
+                        json::Text(value, "diagnostic"));
+        return CaptureSaveBase(value);
       });
 }
 }  // namespace tsugumi::host

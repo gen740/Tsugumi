@@ -5,6 +5,7 @@
 
 #include "host/layout_file.hh"
 #include "tsugumi/document/document.hh"
+#include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/text.hh"
@@ -92,6 +93,66 @@ auto SourcePatches::Project(std::string_view source,
       .first->second;
 }
 
+namespace {
+using Layouts = std::map<std::string, LayoutFiles>;
+
+auto CaptureDocument(SaveBase& base, Layouts& layouts, const std::string& path,
+                     std::string bytes) -> void {
+  if (Document::is_note_file(path)) {
+    const auto prefix = path.substr(0, path.rfind("notes/"));
+    if (const auto id = NoteId(prefix, path))
+      layouts[prefix].notes[*id] = std::move(bytes);
+  } else if (path.ends_with("layout.bin") &&
+             Document::is_external_document_file(path)) {
+    layouts[path.substr(0, path.size() - 10)].layout = std::move(bytes);
+  } else {
+    base.files[path] = std::move(bytes);
+  }
+}
+
+auto CaptureLayouts(SaveBase& base, const Layouts& layouts) -> void {
+  for (const auto& [prefix, files] : layouts) {
+    if (!prefix.empty() && files.layout.empty() && files.notes.empty())
+      continue;
+    try {
+      base.files[prefix + "layout.bin"] = LayoutView(files.layout, files.notes);
+    } catch (const std::exception&) {
+      base.files[prefix + "layout.bin"] = "{}";
+    }
+  }
+}
+}  // namespace
+
+auto CaptureSaveBase(const Tsugumi::RPC::ProjectSnapshot& snapshot)
+    -> SaveBase {
+  SaveBase base;
+  base.revision = snapshot.rev().value_or(0);
+  base.files["tsugumi.json"] = document_text::print(*snapshot.project());
+  for (const auto* def : *snapshot.definitions()) {
+    const auto dir = "definitions/" + def->id()->str() + '/';
+    base.files[dir + "_card.json"] = document_text::print(*def->card());
+    if (const auto* readme = def->readme(); readme && readme->size())
+      base.files[dir + "README.md"] = readme->str();
+    if (const auto* comments = def->comments())
+      base.files[dir + "_comments.json"] = document_text::print(*comments);
+  }
+  Layouts layouts;
+  layouts[""].layout.assign(snapshot.layout()->begin(),
+                            snapshot.layout()->end());
+  for (const auto* source : *snapshot.sources()) {
+    const auto path = source->path()->str();
+    auto& info = base.sources[path];
+    info.path = path;
+    info.hash = flatbuffers::GetString(source->hash());
+    info.size_bytes = source->size_bytes();
+    if (const auto* doc = source->document())
+      CaptureDocument(base, layouts, path, {doc->begin(), doc->end()});
+  }
+  CaptureLayouts(base, layouts);
+  return base;
+}
+
+// Agent tool callers supply the snapshot as it was exposed to the model.
 auto CaptureSaveBase(const json::Members& snapshot) -> SaveBase {
   SaveBase base;
   const auto revision = json::Get(snapshot, "rev");
@@ -103,20 +164,17 @@ auto CaptureSaveBase(const json::Members& snapshot) -> SaveBase {
   for (const auto& raw :
        json::Array(json::Get(snapshot, "definitions", "[]"))) {
     const auto definition = json::Object(raw);
-    for (const auto& [key, file] :
-         {std::pair{"card_json", "_card.json"},
-          {"readme", "README.md"},
-          {"comments_json", "_comments.json"}}) {
+    for (const auto& [key, file] : {std::pair{"card_json", "_card.json"},
+                                    {"readme", "README.md"},
+                                    {"comments_json", "_comments.json"}}) {
       const auto text = json::Text(definition, key);
       if (!text.empty())
         base.files["definitions/" + json::Text(definition, "id") + '/' + file] =
             text;
     }
   }
-  // Each project's layout.bin and notes/<id>.md are one JSON view.
-  std::map<std::string, std::string> layouts;  // prefix -> layout.bin
-  std::map<std::string, std::map<std::string, std::string>> notes;
-  layouts[""] = DecodeSourceBytes(json::Get(snapshot, "layout", "\"\""));
+  Layouts layouts;
+  layouts[""].layout = DecodeSourceBytes(json::Get(snapshot, "layout", "\"\""));
   for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]"))) {
     const auto source = json::Object(raw);
     const auto path = json::Text(source, "path");
@@ -126,28 +184,11 @@ auto CaptureSaveBase(const json::Members& snapshot) -> SaveBase {
     const auto length = json::Get(source, "size_bytes");
     if (!length.empty())
       info.size_bytes = json::UInt(json::String(length, length));
-    if (!source.contains("document")) continue;
-    const auto bytes = DecodeSourceBytes(source.at("document"));
-    const auto notes_at = path.rfind("notes/");
-    if (Document::is_note_file(path) && notes_at != std::string::npos) {
-      const auto prefix = path.substr(0, notes_at);
-      if (const auto id = NoteId(prefix, path)) notes[prefix][*id] = bytes;
-    } else if (path.ends_with("layout.bin") &&
-               Document::is_external_document_file(path)) {
-      layouts[path.substr(0, path.size() - 10)] = bytes;
-    } else {
-      base.files[path] = bytes;
-    }
+    if (source.contains("document"))
+      CaptureDocument(base, layouts, path,
+                      DecodeSourceBytes(source.at("document")));
   }
-  for (const auto& [prefix, _] : notes) layouts.try_emplace(prefix);
-  for (const auto& [prefix, layout] : layouts) {
-    if (!prefix.empty() && layout.empty() && !notes.contains(prefix)) continue;
-    try {
-      base.files[prefix + "layout.bin"] = LayoutView(layout, notes[prefix]);
-    } catch (const std::exception&) {
-      base.files[prefix + "layout.bin"] = "{}";
-    }
-  }
+  CaptureLayouts(base, layouts);
   return base;
 }
 

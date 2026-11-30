@@ -983,10 +983,27 @@ auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
   return {save(plan), std::move(comments)};
 }
 
+auto ProjectOperations::ReadSaveBase(const OperationReply& result) -> SaveBase {
+  namespace R = Tsugumi::RPC;
+  flatbuffers::Verifier verifier(
+      reinterpret_cast<const uint8_t*>(result.wire.data()), result.wire.size());
+  if (R::VerifyMessageBuffer(verifier)) {
+    if (const auto* reply =
+            R::GetMessage(result.wire.data())->payload_as_Reply()) {
+      if (const auto* snapshot = reply->value_as_ProjectSnapshot())
+        return CaptureSaveBase(*snapshot);
+      if (const auto* failure = reply->value_as_Failure())
+        throw Failure(Tsugumi::Data::EnumNameFailureKind(failure->kind()),
+                      flatbuffers::GetString(failure->diagnostic()));
+    }
+  }
+  throw Failure("unavailable", "Project inspection returned no snapshot");
+}
+
 auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
                                 const OperationContext& context,
-                                const OperationCall& call, const SaveCall& save)
-    -> OperationReply {
+                                const OperationCall& call, const SaveCall& save,
+                                BaseReader* read_base) -> OperationReply {
   if (const auto* reload = operation.body.AsProjectReload()) {
     if (context.origin != "ui")
       throw Failure("invalid_request", "External reload is a human action");
@@ -1014,8 +1031,7 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
     return save(replay);
   }
   try {
-    const auto snapshot = Value(call("project_inspect", {}));
-    const auto base = CaptureSaveBase(snapshot);
+    const auto base = read_base(call("project_inspect", {}));
     auto read = [&](const std::string& path) -> std::optional<std::string> {
       const auto info = base.sources.find(path);
       if (info == base.sources.end()) return std::nullopt;
@@ -1024,12 +1040,13 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
       std::string bytes;
       uint64_t offset = 0;
       for (;;) {
-        const auto page = Value(
-            call("project_file_read", {{"path", json::Quote(path)},
-                                       {"at_rev", json::Get(snapshot, "rev")},
-                                       {"if_hash", json::Quote(hash)},
-                                       {"offset", std::to_string(offset)},
-                                       {"limit_bytes", "1048576"}}));
+        const auto page =
+            Value(call("project_file_read",
+                       {{"path", json::Quote(path)},
+                        {"at_rev", json::Quote(std::to_string(base.revision))},
+                        {"if_hash", json::Quote(hash)},
+                        {"offset", std::to_string(offset)},
+                        {"limit_bytes", "1048576"}}));
         const auto chunk = DecodeFilePageBytes(json::Get(page, "bytes"));
         bytes += chunk;
         if (json::Bool(json::Get(page, "eof"))) break;
