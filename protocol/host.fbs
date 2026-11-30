@@ -25,7 +25,6 @@ table HostReady {
   user_token:string;
   external_token:string;
   server_id:string;
-  web_url:string;
   pid:long;
 }
 

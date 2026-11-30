@@ -259,7 +259,6 @@ auto Readiness(ChildProcess& process, const std::filesystem::path& path,
           {"user_token", json::Quote(host->user_token)},
           {"external_token", json::Quote(host->external_token)},
           {"server_id", json::Quote(host->server_id)},
-          {"web_url", json::Quote(host->web_url)},
           {"pid", std::to_string(host->pid)},
       });
     }

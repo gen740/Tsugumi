@@ -42,7 +42,7 @@ def read_startup_error(path):
 
 
 _HOST_READY = ("endpoint", "unix_socket", "host_endpoint", "host_socket", "execution_broker",
-               "user_token", "external_token", "server_id", "web_url")
+               "user_token", "external_token", "server_id")
 
 
 def _camel(name):

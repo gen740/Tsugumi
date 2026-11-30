@@ -296,7 +296,6 @@ auto RunHost(int argc, char** argv) -> int {
     ready.user_token = options.user_token;
     ready.external_token = options.external_token;
     ready.server_id = options.server_id;
-    ready.web_url = host.web().Url();
     ready.pid = ::getpid();
     fs::write_atomic(ready_file, flat::encode<H::HostReady>(ready), 0600);
     starting.reset();
