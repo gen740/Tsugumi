@@ -97,7 +97,7 @@ const kindOf = (def, id) => {
   return def.type
 }
 
-/** As paramText in ui/web/src/model/session.ts. */
+/** As paramText in ui/web/src/model/cardParameters.ts. */
 const paramText = (v) => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : Array.isArray(v) ? JSON.stringify(v) : '')
 
 
