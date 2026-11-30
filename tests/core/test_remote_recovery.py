@@ -112,7 +112,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.log_offsets = []
         self.live_displays = {}
 
-    def finish(self, job, *, result_fault=None, logs=None, log_truncated=False):
+    def finish(self, job, *, result_fault=None, logs=None):
         def blob(data):
             digest = hashlib.sha256(data).hexdigest()
             self.results[digest] = data
@@ -129,7 +129,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
             "environment": R.pack(R.ResultEnvironmentT(
                 realized=True,
                 directories=["artifacts", "artifacts/0"],
-                built=True, logTruncated=log_truncated,
+                built=True,
             )),
             "logs": R.log_entries((LogStream.output, "one recovered message\n")),
         }

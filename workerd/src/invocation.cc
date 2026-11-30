@@ -857,7 +857,6 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
   info.push_bytes = pushed.bytes;
   info.push_skipped = pushed.skipped;
   info.push_error = pushed.error;
-  info.log_truncated = invocation_log.truncated();
   const auto files = result_dir / "files";
   if (stdfs::is_directory(files)) {
     for (const auto& entry : stdfs::recursive_directory_iterator(files))

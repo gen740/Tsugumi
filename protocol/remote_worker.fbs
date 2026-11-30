@@ -225,7 +225,7 @@ table Invocation {
 table ResultEnvironment {
   /// The worker obtained the runtime closure, including on a cache hit.
   realized:bool;
-  directories:[string]; built:bool; log_truncated:bool;
+  directories:[string]; built:bool;
   substituter:string;
   // The upload of the build outputs after the Card ran (JobSpec.push_outputs):
   // whether the target accepted every path it lacked, how many paths and NAR
