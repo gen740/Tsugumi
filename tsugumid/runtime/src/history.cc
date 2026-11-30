@@ -1263,7 +1263,7 @@ History::Aggregate History::aggregate(sql::Db& db, const std::string& run_id,
                                       const CardPath& card) {
   auto st = db.prepare(
       "SELECT COUNT(*), SUM(state=?3), SUM(state=?4), "
-      "SUM(state=?5), COALESCE(SUM(duration_ms),0) "
+      "SUM(state=?5) "
       "FROM invocations WHERE run_id=?1 AND card=?2 AND record_io IS NOT NULL");
   st.bind(1, run_id)
       .bind(2, path_key(card))
@@ -1276,7 +1276,6 @@ History::Aggregate History::aggregate(sql::Db& db, const std::string& run_id,
     a.succeeded = st.is_null(1) ? 0 : st.u64(1);
     a.failed = st.is_null(2) ? 0 : st.u64(2);
     a.cancelled = st.is_null(3) ? 0 : st.u64(3);
-    a.total_ms = st.u64(4);
   }
   return a;
 }

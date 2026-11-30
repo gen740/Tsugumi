@@ -192,7 +192,6 @@ class History {
     uint64_t succeeded = 0;
     uint64_t failed = 0;
     uint64_t cancelled = 0;
-    uint64_t total_ms = 0;
   };
   static Aggregate aggregate(sql::Db& db, const std::string& run_id,
                              const CardPath& card);

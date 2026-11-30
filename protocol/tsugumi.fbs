@@ -1244,7 +1244,6 @@ table Aggregate {
   succeeded:uint64 = null (id: 1);
   failed:uint64 = null (id: 2);
   cancelled:uint64 = null (id: 3);
-  total_duration_ms:uint64 = null (id: 4);
 }
 
 table RecordResult {

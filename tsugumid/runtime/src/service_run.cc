@@ -730,7 +730,7 @@ void Service::run_record(RequestIn& req) {
   if (time) hb.add_time(*time);
   auto hs = hb.Finish();
   auto agg = R::CreateAggregate(b, o.agg.calls, o.agg.succeeded, o.agg.failed,
-                                o.agg.cancelled, o.agg.total_ms);
+                                o.agg.cancelled);
   R::RecordResultBuilder res(b);
   if (o.selected && exists) res.add_selected_invocation(*o.selected);
   if (exists) res.add_record(rec);
