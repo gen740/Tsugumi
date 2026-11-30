@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { Icon } from './icons'
 import { L } from '../i18n'
 
-type BtnStyle = 'bordered' | 'prominent' | 'borderless' | 'link' | 'destructive' | 'danger'
+type BtnStyle = 'bordered' | 'prominent' | 'borderless' | 'destructive' | 'danger'
 
 export function Button(props: {
   children?: ReactNode

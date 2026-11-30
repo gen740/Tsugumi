@@ -106,11 +106,6 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .terminal { flex: 1; min-height: 0; padding: 4px 0 0 8px; background: var(--text-bg); }
 .stage-log { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .stage-log > .panel-bar { border-bottom: 1px solid var(--separator); }
-.stage-chips { flex: none; padding: 6px 8px; overflow-x: auto; }
-.stage-chip { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; font-size: 11px; border: 0; border-radius: 6px; padding: 4px 8px;
-  background: color-mix(in srgb, var(--secondary) 8%, transparent); color: inherit; }
-.stage-chip.selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.stage-streams { flex: none; padding: 4px 8px; }
 .stage-notice { flex: none; padding: 0 8px 2px; }
 
 /* timeline */

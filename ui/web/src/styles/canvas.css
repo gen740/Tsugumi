@@ -68,8 +68,6 @@
 .cv-draft-text.placeholder { opacity: 0.6; }
 .cv-draft-edit { flex: none; box-sizing: border-box; display: flex; flex-direction: column; pointer-events: auto; }
 .cv-draft-edit textarea { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; resize: none; outline: none; border: 0; padding: 0; margin: 0; overflow: auto; font-family: inherit; color: var(--secondary); background: none; scrollbar-width: thin; }
-.cv-draft-name { flex: 1; min-width: 0; font-weight: 600; pointer-events: auto; outline: none; border: 0; background: none; color: inherit; padding: 0; }
-.cv-draft-problem { color: var(--red); flex: none; }
 .cv-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .cv-start { flex-direction: row; align-items: center; box-sizing: border-box; }
 .cv-start-run { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; cursor: pointer; }
