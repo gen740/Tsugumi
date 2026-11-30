@@ -29,9 +29,9 @@ final class ThoughtSummarizer {
     task = Task { [weak self] in
       while !Task.isCancelled {
         guard let self, self.presence.working, self.conversationID == id else { return }
-        if Self.enabled, let config = Self.config(), let id {
+        if Self.enabled, Self.config() != nil, let id {
           do {
-            let reply = try await Self.summarize(conversationID: id, config: config, usage: {
+            let reply = try await Self.summarize(conversationID: id, usage: {
               self.usage.inputTokens += $0.inputTokens
               self.usage.outputTokens += $0.outputTokens
             })
@@ -55,7 +55,7 @@ final class ThoughtSummarizer {
     return AgentSettings.selected(selected)
   }
 
-  static func summarize(conversationID: String, config: ProviderConfig, usage: @escaping (Usage) -> Void) async throws -> String {
+  static func summarize(conversationID: String, usage: @escaping (Usage) -> Void) async throws -> String {
     let client = CoreHostClient.shared
     let config = AgentSettings.selected(try await client.modelSelection("summary"))
     let value = try await client.call("ConversationSummarizeRequest", ["conversation_id": conversationID,
