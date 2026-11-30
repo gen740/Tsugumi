@@ -316,9 +316,13 @@ auto check_tracked_paths(const D::Project& p, const std::string& where) -> void 
               {{"path", path->str()}});
 }
 
-auto check_log_limit(const D::Project& p, const std::string& where) -> void {
+auto check_limits(const D::Project& p, const std::string& where) -> void {
   if (const auto limit = p.logLimitBytes(); limit && *limit > kMaxLogLimitBytes)
     invalid(where + ": logLimitBytes must be between 0 and 1073741824",
+            {{"path", where}});
+  if (const auto limit = p.maxConcurrency();
+      limit && (*limit < 1 || *limit > kMaxMaxConcurrency))
+    invalid(where + ": maxConcurrency must be between 1 and 64",
             {{"path", where}});
 }
 
@@ -339,6 +343,7 @@ auto initial_project_json(const std::string& name,
              ",\"outputLimitEntries\":" +
              std::to_string(kDefaultOutputLimitEntries) +
              ",\"runWorkerLimit\":" + std::to_string(kDefaultRunWorkerLimit) +
+             ",\"maxConcurrency\":" + std::to_string(kDefaultMaxConcurrency) +
              R"(,"canvas":{"cards":[],"connections":[]}})")
       .text;
 }
@@ -394,7 +399,7 @@ auto parse_external_project(const std::string& rel, const std::string& text)
   }
   check_nix_path(p.nixPath(), rel);
   check_tracked_paths(p, rel);
-  check_log_limit(p, rel);
+  check_limits(p, rel);
   check_graph_shape(*p.canvas(), rel + " canvas");
   check_boundary(p, rel);
   return doc;

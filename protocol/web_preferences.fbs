@@ -9,7 +9,6 @@ enum Motion:ubyte { system, on, off }
 
 // This browser's saved settings. localStorage carries the bytes as base64.
 table WebPreferences {
-  max_concurrency:uint = 4;
   send_key:SendKey;
   theme:Theme;
   show_grid:bool = true;

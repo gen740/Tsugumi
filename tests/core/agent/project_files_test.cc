@@ -48,6 +48,7 @@ TEST(HostProjectFiles, CreationUsesTheCoreInitialDocumentAndCopiesPreserveIt) {
   EXPECT_EQ(json::UInt(initial.at("outputLimitBytes")), 68719476736ULL);
   EXPECT_EQ(json::UInt(initial.at("outputLimitEntries")), 1000u);
   EXPECT_EQ(json::UInt(initial.at("runWorkerLimit")), 4096u);
+  EXPECT_EQ(json::UInt(initial.at("maxConcurrency")), 4u);
   EXPECT_EQ(json::Array(initial.at("agentExclude")).size(),
             pin->agent_exclude()->size());
 

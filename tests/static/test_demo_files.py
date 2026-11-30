@@ -145,6 +145,9 @@ def test_demo_project_files_are_explicit(manifest):
     if "runWorkerLimit" in doc:
         optional.append("runWorkerLimit")
         assert type(doc["runWorkerLimit"]) is int and 0 <= doc["runWorkerLimit"] < 2**64
+    if "maxConcurrency" in doc:
+        optional.append("maxConcurrency")
+        assert type(doc["maxConcurrency"]) is int and 1 <= doc["maxConcurrency"] <= 64
     assert list(doc) == PROJECT_FIELDS + optional
     paths = doc.get("hostPaths", [])
     assert all(entry.keys() == {"name", "description"} and NAME.fullmatch(entry["name"])

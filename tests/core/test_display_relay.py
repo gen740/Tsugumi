@@ -13,7 +13,7 @@ from harness.native_card import STATIC_RESULT_ENTRY, native_card
 from harness.scenario import Project, run
 from harness.views import (EMPTY_OUTPUTS, MESSAGE_MAX, NATIVE_VIEW_SETTINGS,
                            declaration, display, open_view, return_credit)
-from projects import wait_run, wait_run_notification
+from projects import set_max_concurrency, wait_run, wait_run_notification
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
@@ -647,7 +647,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
 
     # The owner's resident process stays registered after its call returns,
     # while the run goes on with the Cards that register on its window.
-    batch = run(ui, "owner", maxConcurrency=2, propagate=True)
+    set_max_concurrency(ui, 2)
+    batch = run(ui, "owner", propagate=True)
     session = text(open_view(ui).session)
     assert bytes(display(ui, session).bytes) == b"o"
     with pytest.raises(RpcFailure) as exc:
@@ -701,7 +702,8 @@ def test_views_reuse_within_each_card_and_variant_in_a_batch(project, tmp_path, 
     graph.save(ui)
     ui.open()
 
-    run_id = run(ui, "seed", propagate=True, maxConcurrency=8)
+    set_max_concurrency(ui, 8)
+    run_id = run(ui, "seed", propagate=True)
     status = wait_run(ui, run_id)
     assert status.state == RunState.succeeded, status.failure
     sessions = {}

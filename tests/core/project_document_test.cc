@@ -83,7 +83,22 @@ TEST(ProjectDocument, RequiresMandatoryFieldsAndAcceptsAnOmittedWorkerLimit) {
   }
   auto without_limit = complete;
   ASSERT_EQ(without_limit.erase("runWorkerLimit"), 1u);
+  ASSERT_EQ(without_limit.erase("maxConcurrency"), 1u);
   EXPECT_NO_THROW(parse_project_json(json::Encode(without_limit)));
+}
+
+TEST(ProjectDocument, MaxConcurrencyIsOneToSixtyFour) {
+  auto project = json::Object(test::project_json());
+  EXPECT_EQ(json::UInt(project.at("maxConcurrency")), kDefaultMaxConcurrency);
+  for (const auto* valid : {"1", "64"}) {
+    project["maxConcurrency"] = valid;
+    EXPECT_NO_THROW(parse_project_json(json::Encode(project))) << valid;
+  }
+  for (const auto* invalid : {"0", "65"}) {
+    project["maxConcurrency"] = invalid;
+    Invalid([&] { parse_project_json(json::Encode(project)); },
+            "maxConcurrency must be between 1 and 64", "tsugumi.json");
+  }
 }
 
 TEST(ProjectDocument, RefusesALayoutWithAnotherIdentifier) {

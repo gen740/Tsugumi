@@ -165,11 +165,12 @@ def make_project(root, scenario, remote_system=None):
         cards.insert(0, card("source", "source"))
         connections.append(conn("source", "out", "work", "doc"))
     write(root, definitions, cards, connections, files, name="Execution baseline")
+    filename = root / "tsugumi.json"
+    project = json.loads(filename.read_text())
+    project["maxConcurrency"] = 1
     if scenario == "directory-10000":
-        filename = root / "tsugumi.json"
-        project = json.loads(filename.read_text())
         project["outputLimitEntries"] = 11000
-        filename.write_text(json.dumps(project))
+    filename.write_text(json.dumps(project))
     return root
 
 

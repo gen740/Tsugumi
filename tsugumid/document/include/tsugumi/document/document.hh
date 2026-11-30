@@ -57,6 +57,9 @@ inline constexpr uint64_t kMaxLogLimitBytes = uint64_t{1} << 30;
 inline constexpr uint64_t kDefaultOutputLimitBytes = uint64_t{64} << 30;
 inline constexpr uint64_t kDefaultOutputLimitEntries = 1000;
 inline constexpr uint64_t kDefaultRunWorkerLimit = 4096;
+// The root project's maxConcurrency: invocations running at once in a run.
+inline constexpr uint32_t kDefaultMaxConcurrency = 4;
+inline constexpr uint32_t kMaxMaxConcurrency = 64;
 
 // definitions/<id>/: required _card.json and README.md, and optional
 // _comments.json.

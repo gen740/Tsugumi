@@ -17,7 +17,7 @@ from conftest import real_environment
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import (ENVIRONMENT_MAIN, NUM, ONE_MAIN, TXT, check_process_environment, log,
                                 python_card, txt_main)
-from projects import card, conn, run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
+from projects import card, conn, run_and_wait, set_max_concurrency, start_run, wait_for_log, wait_run, write_nix_project as write
 from test_worker_loading import DIRECTORY, native_card, pulse_card
 from tsugumi_client import RpcFailure, new_id, path, text
 from Tsugumi.Data.CardState import CardState
@@ -370,8 +370,9 @@ def test_skipped_card_is_not_evaluated(env):
     c = load(env, defs,
              [card("start", "trigger"), card("omit", "omit"), card("never", "broken")],
              [conn("omit", "out", "never", "in")])
+    set_max_concurrency(c, 2)
     snap = c.call("ProjectInspectRequest")
-    acc = c.call("RunRequest", baseRev=snap.rev, opId=new_id(), origin="t", card=path("start"), maxConcurrency=2)
+    acc = c.call("RunRequest", baseRev=snap.rev, opId=new_id(), origin="t", card=path("start"))
     run_id = text(acc.run.runId)
     st = wait_run(c, run_id)
     assert st.state == RunState.succeeded, st.failure and text(st.failure.diagnostic)

@@ -311,15 +311,21 @@ function projectRecording(project: J) {
     pushOutputs: bool(get(project, 'pushOutputs')) ?? true,
   }
 }
+// [key, label, min, max, value when the optional field is absent]
 const limitFields = [
-  ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 1073741824n],
-  ['outputLimitBytes', L('出力の保存上限（バイト）'), 18446744073709551615n],
-  ['outputLimitEntries', L('出力の保存件数上限'), 18446744073709551615n],
-  ['runWorkerLimit', L('実行ごとのワーカー呼び出し上限'), 18446744073709551615n],
+  ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 0n, 1073741824n, ''],
+  ['outputLimitBytes', L('出力の保存上限（バイト）'), 0n, 18446744073709551615n, ''],
+  ['outputLimitEntries', L('出力の保存件数上限'), 0n, 18446744073709551615n, ''],
+  ['runWorkerLimit', L('実行ごとのワーカー呼び出し上限'), 0n, 18446744073709551615n, '4096'],
+  ['maxConcurrency', L('並列実行数'), 1n, 64n, '4'],
 ] as const
 type LimitKey = typeof limitFields[number][0]
+const limitHelp: Partial<Record<LimitKey, string>> = {
+  logLimitBytes: L('0〜1073741824。0 の場合もログは実行中に表示されます。'),
+  maxConcurrency: L('同時に動かす呼び出しの上限です。1〜64、既定は 4。実行は開始したときの値を使います。'),
+}
 const projectLimits = (project: J) => Object.fromEntries(
-  limitFields.map(([key]) => [key, numText(get(project, key)) ?? (key === 'runWorkerLimit' ? '4096' : '')])
+  limitFields.map(([key, , , , absent]) => [key, numText(get(project, key)) ?? absent])
 ) as Record<LimitKey, string>
 
 function GeneralProjectSettings({ session }: { session: ProjectSession }) {
@@ -335,7 +341,7 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
   const changedRecording = recordingKeys.filter(k => recording[k] !== savedRecording[k])
   const savedLimits = projectLimits(selectedProject)
   const changedLimits = limitFields.filter(([key]) => limits[key] !== savedLimits[key])
-  const validLimits = limitFields.every(([key, , max]) => /^\d+$/.test(limits[key]) && BigInt(limits[key]) <= max)
+  const validLimits = limitFields.every(([key, , min, max]) => /^\d+$/.test(limits[key]) && BigInt(limits[key]) >= min && BigInt(limits[key]) <= max)
   const [message, setMessage] = useState<string>()
   const [revisionEdit] = useState(() => { const e = new RevisionEdit(); e.reload(session.rev); return e })
   useObserve(revisionEdit)
@@ -401,8 +407,7 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
             <Row label={L('標準出力と標準エラーを記録')}><Toggle checked={recording.recordLogs} onChange={recordLogs => setRecording({ ...recording, recordLogs })} /></Row>
             <Row label={L('入出力の値を記録')}><Toggle checked={recording.recordIO} onChange={recordIO => setRecording({ ...recording, recordIO })} /></Row>
             <Row label={L('実行終了時のビューの画像を記録')}><Toggle checked={recording.recordViews} onChange={recordViews => setRecording({ ...recording, recordViews })} /></Row>
-            {limitFields.map(([key, label]) => <Row key={key} label={label}
-              help={key === 'logLimitBytes' ? L('0〜1073741824。0 の場合もログは実行中に表示されます。') : undefined}>
+            {limitFields.map(([key, label]) => <Row key={key} label={label} help={limitHelp[key]}>
               <TextField value={limits[key]} onChange={value => setLimits(current => ({ ...current, [key]: value }))} mono />
             </Row>)}
             <Row><span className="secondary caption">{L('実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。')}</span></Row>

@@ -87,6 +87,9 @@ table Project {
   /// Optional. The root project's worker invocation budget for the entire run.
   /// Defaults to 4096. Zero prevents any worker invocation from starting.
   runWorkerLimit:ulong = null;
+  /// Optional. The root project's limit on invocations running at once in a
+  /// run, 1..64. Defaults to 4. A run reads it when it starts.
+  maxConcurrency:ulong = null;
 }
 
 root_type Project;

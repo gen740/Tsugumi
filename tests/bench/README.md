@@ -25,7 +25,7 @@ Only the resident scenario sets `reuseWorker: true`.
 
 The existing `tests/core/harness/daemon.py` starts a real `tsugumid`, with its
 ordinary worker and Nix implementation. Each repetition has a new project and
-daemon. The harness fixes two daemon CPUs; requests use `maxConcurrency: 1`, and
+daemon. The harness fixes two daemon CPUs; the projects set `maxConcurrency: 1`, and
 the default one Nix job/core. There are no hidden warmups, sleeps between calls,
 cache-clearing operations, mock builds or replacement workers. Daemon startup
 and project opening are outside invocation timing. Existing Nix store contents,

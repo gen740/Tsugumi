@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 
-from projects import wait_invocation, wait_run_notification
+from projects import set_max_concurrency, wait_invocation, wait_run_notification
 from harness.document import project_document
 from harness.file_events import changes
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
@@ -306,7 +306,8 @@ def test_output_batch_limit_withholds_successful_members(core_factory, project, 
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, propagate=True, maxConcurrency=1)
+    set_max_concurrency(client, 1)
+    run_id = run(client, propagate=True)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed and status.failure.kind == FailureKind.execution_limit
     batch, = invocation_page(client, run_id, "work").batches
@@ -389,7 +390,8 @@ def test_failed_batch_keeps_individual_history_and_cancels_its_sibling(core_fact
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, "work", propagate=True, maxConcurrency=3)
+    set_max_concurrency(client, 3)
+    run_id = run(client, "work", propagate=True)
     wait_batch_gate(client, run_id, failure)
     wait_batch_gate(client, run_id, hanging)
     wait_invocation(client, run_id, "work", lambda row: row.state == CardState.succeeded)
@@ -414,7 +416,8 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                           plan=mock_plan(implementations, execution_list=True)).save(client)
     client.call("VersionInitRequest", opId=new_id(), origin="test")
-    run_id = run(client, maxConcurrency=2)
+    set_max_concurrency(client, 2)
+    run_id = run(client)
     try:
         for gate in gates:
             wait_batch_gate(client, run_id, gate)
@@ -448,7 +451,8 @@ def test_collect_keeps_input_order_when_members_finish_in_reverse(core_factory, 
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, propagate=True, maxConcurrency=3)
+    set_max_concurrency(client, 3)
+    run_id = run(client, propagate=True)
     for gate in gates:
         wait_batch_gate(client, run_id, gate)
     for index in reversed(range(len(gates))):
@@ -470,7 +474,8 @@ def test_eight_worker_cap_and_user_cancel_leave_no_partial_batch(core_factory, p
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, propagate=True, maxConcurrency=limit)
+    set_max_concurrency(client, limit)
+    run_id = run(client, propagate=True)
     for gate in gates[:slots]:
         wait_batch_gate(client, run_id, gate)
     assert not gates[slots].entered.exists()

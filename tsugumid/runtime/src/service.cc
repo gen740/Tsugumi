@@ -64,7 +64,6 @@ const std::map<std::string, std::string>& digest_defaults() {
       {"Tsugumi.RPC.ProjectFileReadRequest.limit_bytes", "262144"},
       {"Tsugumi.RPC.RunPlanRequest.propagate", "1"},
       {"Tsugumi.RPC.RunRequest.propagate", "1"},
-      {"Tsugumi.RPC.RunRequest.max_concurrency", "4"},
   };
   return d;
 }

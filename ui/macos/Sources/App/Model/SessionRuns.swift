@@ -205,9 +205,8 @@ extension ProjectSession {
       throw RPCFailure(kind: .validationFailed, diagnostic: saveError ?? String(localized: "変更を保存できないため実行できません。"))
     }
     let op = UUID()
-    let parallel = UInt32(max(1, min(64, AppPreferences.shared.maxConcurrency)))
     do {
-      let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate, maxConcurrency: parallel)
+      let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate)
       // A fast or empty run may already have reported newer state.
       if currentRunId != accepted.run.runId {
         runStatus = accepted.run

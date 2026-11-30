@@ -309,11 +309,13 @@ private struct GeneralProjectSettings: View {
   @State private var recording: [String: Bool] = [:]
   @State private var limits: [String: String] = [:]
   private let recordingKeys = ["recordLogs", "recordIO", "recordViews", "pushOutputs"]
-  private let limitFields: [(key: String, label: LocalizedStringKey, max: UInt64)] = [
-    ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 1073741824),
-    ("outputLimitBytes", "出力の保存上限（バイト）", .max),
-    ("outputLimitEntries", "出力の保存件数上限", .max),
-    ("runWorkerLimit", "実行ごとのワーカー呼び出し上限", .max),
+  /// `absent` is shown when the optional field is not in tsugumi.json.
+  private let limitFields: [(key: String, label: LocalizedStringKey, min: UInt64, max: UInt64, absent: String, help: LocalizedStringKey)] = [
+    ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 0, 1073741824, "", "0〜1073741824。0 の場合もログは実行中に表示されます。"),
+    ("outputLimitBytes", "出力の保存上限（バイト）", 0, .max, "", ""),
+    ("outputLimitEntries", "出力の保存件数上限", 0, .max, "", ""),
+    ("runWorkerLimit", "実行ごとのワーカー呼び出し上限", 0, .max, "4096", ""),
+    ("maxConcurrency", "並列実行数", 1, 64, "4", "同時に動かす呼び出しの上限です。1〜64、既定は 4。実行は開始したときの値を使います。"),
   ]
 
   private func recordingValues(_ project: JSONValue) -> [String: Bool] {
@@ -324,7 +326,7 @@ private struct GeneralProjectSettings: View {
 
   private func limitValues(_ project: JSONValue) -> [String: String] {
     Dictionary(uniqueKeysWithValues: limitFields.map { field in
-      (field.key, project[field.key]?.numberText ?? (field.key == "runWorkerLimit" ? "4096" : ""))
+      (field.key, project[field.key]?.numberText ?? field.absent)
     })
   }
 
@@ -332,7 +334,7 @@ private struct GeneralProjectSettings: View {
     limitFields.allSatisfy { field in
       guard let text = limits[field.key], let value = UInt64(text),
             text.utf8.allSatisfy({ (48...57).contains($0) }) else { return false }
-      return value <= field.max
+      return value >= field.min && value <= field.max
     }
   }
 
@@ -376,7 +378,7 @@ private struct GeneralProjectSettings: View {
           ForEach(limitFields.indices, id: \.self) { i in
             let field = limitFields[i]
             TextField(field.label, text: Binding(get: { limits[field.key] ?? "" }, set: { limits[field.key] = $0 }))
-              .help(field.key == "logLimitBytes" ? "0〜1073741824。0 の場合もログは実行中に表示されます。" : "")
+              .help(field.help)
           }
         } header: { Text("実行と記録の設定") } footer: {
           Text("実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。").font(.caption).foregroundStyle(.secondary)

@@ -124,7 +124,6 @@ export const SEND_KEY_LABELS: Record<SendKey, string> = {
 }
 
 interface Stored {
-  maxConcurrency: number
   sendKey: SendKey
   theme: Theme
   showGrid: boolean
@@ -203,7 +202,6 @@ export class AppPreferences extends Observable {
     this.changed()
   }
 
-  get maxConcurrency() { return this.v.maxConcurrency }
   get sendKey() { return this.v.sendKey }
   get theme() { return this.v.theme }
   get showGrid() { return this.v.showGrid }

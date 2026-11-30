@@ -6,7 +6,6 @@ import { hostCall } from '../wire/host'
 import { D, R, RPCClient, RPCError, RPCFailure, s, segs, sOpt, uuid, rpcErrorText } from '../wire/rpc'
 import { StageProgress } from './canvasKit'
 import { type CardKey, key } from './documentValues'
-import { prefs } from './prefs'
 import { failureText, notStartedText } from './workerSelection'
 import { L } from '../i18n'
 import { stageProgressOf } from './stagePipeline'
@@ -254,9 +253,8 @@ export abstract class SessionRuns extends SessionViews {
     if (!client) throw new RPCError('disconnected', L('接続していません'))
     if (this.dirty) await this.save()
     if (this.dirty) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: this.saveError ?? L('変更を保存できないため実行できません。') })
-    const parallel = Math.max(1, Math.min(64, prefs.maxConcurrency))
     try {
-      const accepted = await client.run(this.rev, uuid(), card, propagate, parallel)
+      const accepted = await client.run(this.rev, uuid(), card, propagate)
       // A fast or empty run may already have reported newer state.
       if (this.currentRunId !== sOpt(accepted.run?.runId)) {
         this.runStatus = accepted.run ?? undefined

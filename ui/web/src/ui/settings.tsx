@@ -171,9 +171,6 @@ function GeneralSettings() {
         <Row label={L('言語')} help={L('変えるとページを読み込み直します。プロジェクトの git に書く実行の記録もこの言語になります。')}>
           <Select<Language> value={language()} onChange={(v) => void api('/api/settings', { language: v }).then(() => adoptLanguage(v))} options={[{ value: 'ja', label: '日本語' }, { value: 'en', label: 'English' }]} />
         </Row>
-        <Row help={L('別々の Card を同時に実行する上限です（同じ Card は常に直列）。次の実行から使われます。')}>
-          <Stepper label={L('並列実行数: {0}', prefs.maxConcurrency)} value={prefs.maxConcurrency} min={1} max={64} onChange={(v) => prefs.set('maxConcurrency', v)} />
-        </Row>
         <Row label={L('チャットの送信キー')}>
           <Select<SendKey> value={prefs.sendKey} onChange={(v) => prefs.set('sendKey', v)} options={options(SEND_KEY_LABELS)} />
         </Row>

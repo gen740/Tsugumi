@@ -187,12 +187,8 @@ void Service::run(RequestIn& req) {
     p.digest = digest;
     p.card = wire::card_arg(r->card());
     p.propagate = r->propagate().value_or(true);
-    p.max_concurrency = r->max_concurrency().value_or(4);
     if (auto jobs = r->nix_jobs()) p.nix_jobs = *jobs;
     if (auto cores = r->nix_cores()) p.nix_cores = *cores;
-    if (p.max_concurrency < 1 || p.max_concurrency > 64)
-      throw Failed(FailureKind::invalid_request,
-                   "max_concurrency must be 1..64");
     const auto invalid_parallelism = [&](std::optional<uint32_t> value) {
       return value && (*value < 1 || *value > opts_.env_cpus);
     };
@@ -208,6 +204,11 @@ void Service::run(RequestIn& req) {
       f.current_rev = doc->rev;
       throw Failed(f);
     }
+    // The project setting as of the run's revision; validated with the
+    // document (1..64).
+    p.max_concurrency =
+        static_cast<uint32_t>(doc->project().maxConcurrency().value_or(
+            kDefaultMaxConcurrency));
     if (store_->halted())
       throw Failed(FailureKind::persistence_failed,
                    "changes are halted after a persistence failure");
