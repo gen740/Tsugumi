@@ -600,7 +600,7 @@ struct ChatPanel: View {
   /// shows the saved lists at once, and each new list when it comes; a
   /// connection that fails or is slow keeps what it has.
   private func refreshModels() {
-    UIScript.shared.note("model menu opened")
+    UIScript.shared.say("model menu opened")
     let wasOn = connections.contains { $0.id == "chatgpt" }
     let lists = modelLists
     let show = showConnections
@@ -619,7 +619,7 @@ struct ChatPanel: View {
         var ids = ["anthropic", "openai"].filter { ProviderCredentials.exists(account: AgentSettings.config(for: $0).name) }
         if chatGPT { ids.append("chatgpt") }
         lists.refresh(ids) { id, outcome in
-          UIScript.shared.note("model list \(id): \(outcome)")
+          UIScript.shared.say("model list \(id): \(outcome)")
           show(chatGPT)
         }
       }
