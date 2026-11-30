@@ -41,9 +41,14 @@ Developer ID signing and notarization.
 - **Fast (`--fast`).** All Card libraries are loaded together at startup
   with `RTLD_LOCAL` and stay resident. Each invocation calls the library
   directly and borrows input spans from producer results. Independent branches
-  can run concurrently. Fast export shares a bundled copy of each declared
-  language runtime and rejects conflicting versions and multiple Go
-  libraries. Fast Cards share the process's privileges and address space.
+  can run concurrently. Fast export decides from what each Card's build
+  output declares in `share/tsugumi/runtime.json` (the SDKs' [runtime
+  metadata](https://github.com/gen740/tsugumi-kit/blob/main/docs/sdk-contract.md#runtime-metadata)),
+  not from a Card language, which Tsugumi does not record. It shares a
+  bundled copy of each declared shared runtime and rejects conflicting
+  versions. A library declared under `singleInstanceRuntimes` (such as the
+  Go SDK's `lib/go-card.so`, which embeds the Go runtime) may be loaded by
+  only one Card, so two such Cards are rejected. Fast Cards share the process's privileges and address space.
   Cancellation is cooperative. An invocation that runs past its hard deadline
   terminates the packed app with a diagnostic.
 

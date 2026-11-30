@@ -10,24 +10,9 @@ struct NativeExportPlan {
     let plan: String
     let closure: [String]
     let system: String
-    let language: String?
     let reuseWorker: Bool
     let executionList: Bool
     let implementationLabels: [String]
-  }
-
-  private struct RuntimeMetadata: Decodable {
-    struct Runtime: Decodable {
-      let name: String
-      let roots: Set<String>
-    }
-    let runtimes: [Runtime]
-
-    static func read(_ package: URL) throws -> [Runtime] {
-      let file = package.appendingPathComponent("share/tsugumi/runtime.json")
-      guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-      return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file)).runtimes
-    }
   }
 
   static let target = "aarch64-darwin"
@@ -48,7 +33,7 @@ struct NativeExportPlan {
       system: plan.system,
       cards: plan.cards.compactMap { $0 }.map {
         Card(card: $0.card, plan: $0.plan, closure: $0.closure.compactMap { $0 }, system: $0.system,
-             language: $0.language, reuseWorker: $0.reuseWorker, executionList: $0.executionList,
+             reuseWorker: $0.reuseWorker, executionList: $0.executionList,
              implementationLabels: $0.implementationLabels.compactMap { $0 })
       },
       hostPaths: plan.hostPaths.compactMap { $0 })
@@ -60,9 +45,7 @@ struct NativeExportPlan {
     let relativeBase = "cards"
     let base = resources.appendingPathComponent(relativeBase, isDirectory: true)
     var seenCards = Set<String>()
-    var fastGoCard: String?
-
-    var runtimes: [String: (roots: Set<String>, card: String)] = [:]
+    var runtimes = ProcessRuntimes(mode: mode)
     let plans = try cards.map { card in
       guard seenCards.insert(card.card).inserted, card.system == Self.target else {
         throw PackError("Invalid native build entry for Card \(card.card) (\(card.system))")
@@ -76,51 +59,19 @@ struct NativeExportPlan {
         guard !plan.runs.isEmpty, plan.runs.count == card.implementationLabels.count else {
           throw PackError("The implementation labels do not match the build plan")
         }
-        var declared = Set<String>()
-        func register(_ runtime: RuntimeMetadata.Runtime) throws {
-          declared.insert(runtime.name)
-          guard mode == .fast else { return }
-          if let prior = runtimes[runtime.name], prior.roots != runtime.roots {
-            throw PackError("Fast mode cannot share conflicting \(runtime.name) runtimes (Cards \(prior.card) and \(card.card))")
-          }
-          runtimes[runtime.name] = (runtime.roots, card.card)
-        }
-        var goImages = Set<String>()
+        var packages: [URL] = []
         for package in Set(plan.runs).sorted() {
           guard let root = storeRoot(package), roots.contains(root) else {
             throw PackError("Implementation is outside the packaged closure: \(package)")
           }
-          let location = URL(fileURLWithPath: package, isDirectory: true).appendingPathComponent("lib")
-          let entry = location.appendingPathComponent("main.so")
+          let entry = URL(fileURLWithPath: package, isDirectory: true).appendingPathComponent("lib/main.so")
           guard fm.fileExists(atPath: entry.path) else {
             throw PackError("Missing lib/main.so in \(package)")
           }
           try validatePackedCardEntry(entry)
-          let goLibrary = location.appendingPathComponent("go-card.so")
-          if fm.fileExists(atPath: goLibrary.path) {
-            goImages.insert(goLibrary.resolvingSymlinksInPath().path)
-          } else if card.language == "go" {
-            goImages.insert(entry.resolvingSymlinksInPath().path)
-          }
-          for runtime in try RuntimeMetadata.read(URL(fileURLWithPath: package)) {
-            guard !runtime.name.isEmpty, !runtime.roots.isEmpty, runtime.roots.isSubset(of: roots) else {
-              throw PackError("Invalid runtime metadata for \(runtime.name) in \(package)")
-            }
-            try register(runtime)
-          }
+          packages.append(URL(fileURLWithPath: package, isDirectory: true))
         }
-        if mode == .fast {
-          for runtime in sdkRuntimes(in: roots) where !declared.contains(runtime.name) {
-            try register(runtime)
-          }
-        }
-        if mode == .fast, !goImages.isEmpty {
-          guard goImages.count == 1, fastGoCard == nil else {
-            let owners = fastGoCard.map { "Cards \($0) and \(card.card)" } ?? "Card \(card.card)"
-            throw PackError("Fast mode can load only one Go library (\(owners))")
-          }
-          fastGoCard = card.card
-        }
+        try runtimes.add(card: card.card, packages: packages, closure: roots)
         return plan
       } catch {
         throw PackError("Card \(card.card): \(error.localizedDescription)")
@@ -128,7 +79,7 @@ struct NativeExportPlan {
     }
 
     var shared: [String: URL] = [:]
-    let runtimeRoots = Set(runtimes.values.flatMap(\.roots))
+    let runtimeRoots = runtimes.sharedRoots
     if !runtimeRoots.isEmpty {
       let closure = try packedRuntimeClosure(runtimeRoots)
       let knownRoots = Set(cards.flatMap(\.closure))
@@ -188,25 +139,6 @@ struct NativeExportPlan {
     packedBuilds.cards = builds
     packedBuilds.hostPaths = hostPaths
     return packedBuilds
-  }
-  // The Kit's native shims own process-wide runtime state. Keep the shims and
-  // their dependencies together even when the package emits no descriptor.
-  private func sdkRuntimes(in roots: Set<String>) -> [RuntimeMetadata.Runtime] {
-    let shims = [
-      "tsugumi-java-vm": "java", "tsugumi-julia-process": "julia",
-      "tsugumi-node-process": "node", "tsugumi-r-process": "r",
-      "tsugumi-ruby-process": "ruby",
-    ]
-    return roots.sorted().compactMap { root in
-      let outputName = URL(fileURLWithPath: root).lastPathComponent.split(separator: "-", maxSplits: 1).last
-      if let outputName, let name = shims[String(outputName)] {
-        return RuntimeMetadata.Runtime(name: name, roots: [root])
-      }
-      if FileManager.default.fileExists(atPath: root + "/share/dotnet/host/fxr") {
-        return RuntimeMetadata.Runtime(name: "dotnet", roots: [root])
-      }
-      return nil
-    }
   }
 }
 

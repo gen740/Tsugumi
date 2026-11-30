@@ -65,6 +65,7 @@ What a language SDK might otherwise have described lives elsewhere:
 - Highlighting by file extension is UI presentation.
 - hostd formats JSON and Nix, chosen by file extension. For other languages, use the source language’s tools.
 - `InputTypes` describes the connected ports. The generated API files (for example `card.hh`) show the SDK's interface. See [Host presentation services](HostPresentation.md).
+- Nothing records a Card's language. Only tsugumi-pack's fast export, which loads every Card library into one process, reads what a run package declares about its runtimes in `share/tsugumi/runtime.json`: shared runtimes, and libraries that embed a runtime a process can hold only once ([pack](../../pack/README.md#execution-modes), [runtime metadata](https://github.com/gen740/tsugumi-kit/blob/main/docs/sdk-contract.md#runtime-metadata)).
 
 ### Port schemas
 
