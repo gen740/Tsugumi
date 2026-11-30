@@ -27,7 +27,7 @@ from harness.observations import decode_scalar, read_output
 from harness.real_cards import (ENVIRONMENT_MAIN, TXT, accept_in_background, check_process_environment,
                                 python_card, txt_main)
 from test_resident_workers import check_resident_artifacts
-from test_worker_loading import DIRECTORY, native_card
+from test_worker_loading import DIRECTORY, native_card, pulse_card
 from tsugumi_client import path, text
 from Tsugumi.Data.RunState import RunState
 
@@ -312,20 +312,16 @@ def test_a_sandboxed_card_runs_only_what_it_declared(core_factory, tmp_path):
 
 def test_a_reused_worker_keeps_its_process_environment(core_factory, tmp_path):
     """What the module's top set reaches run through os.environ and the C
-    environment, and what a run changes is still there in the next run of
-    the reused worker: nothing is reset per call."""
+    environment, and what a call changes is still there in the next call of
+    the run's reused worker: nothing is reset per call."""
     root = tmp_path / "p"
     show = python_card(ENVIRONMENT_MAIN, outputs=TXT, inputs=["start"], reuseWorker=True, recordIO="on")
-    write(root, {"start": {"type": "trigger"}, "show": show},
-          [card("start", "start"), card("show", "show")], [conn("start", "out", "show", "start")])
+    write(root, {"pulses": pulse_card(2), "show": show},
+          [card("pulses", "pulses"), card("show", "show")], [conn("pulses", "out", "show", "start")])
     c = core_factory(project_root=root).connect()
-    seen = []
-    for _ in range(2):
-        run_id, st = run_and_wait(c, "start")
-        assert st.state == RunState.succeeded, log_of(c, run_id, "show")
-        seen.append(json.loads(decode_scalar(read_output(c, run_id, card="show"))))
-    reused, = c.call("RunInvocationsRequest", runId=run_id, card=path("show")).records
-    assert reused.workerReused
+    run_id, st = run_and_wait(c, "pulses")
+    assert st.state == RunState.succeeded, log_of(c, run_id, "show")
+    seen = [json.loads(decode_scalar(read_output(c, run_id, card="show", invocation=i))) for i in (1, 2)]
     check_process_environment(*seen)
 
 

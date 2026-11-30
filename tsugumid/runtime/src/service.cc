@@ -279,6 +279,11 @@ void Service::open() {
   // (grants.hostPaths).
   if (!remove_run_scratch(run_scratch_ / "runs"))
     log::warn("cannot erase leftover run scratch in " + run_scratch_.string());
+  // The same holds for the workers of those runs: a resident's working
+  // directory is its state, and it never reaches a run of this process.
+  if (!remove_run_scratch(run_scratch_ / "workers"))
+    log::warn("cannot erase leftover worker folders in " +
+              run_scratch_.string());
   history_ = std::make_unique<History>(store_->state_dir() / "runs.sqlite",
                                        opts_.fault);
   execution_service_ =
@@ -1472,7 +1477,7 @@ void Service::save(RequestIn& req) {
     if (staged.effective) require_unread_by_run(*base, *staged.doc);
     const auto response =
         prepare_save_reply(staged, *base, r->operation_data());
-    complete_save(req, op_id, "save", digest, *base, staged, response,
+    complete_save(req, op_id, "save", digest, staged, response,
                   check_cancelled);
   } catch (const Failed& f) {
     // The caller can explicitly retry a host operation after a revision
@@ -1548,19 +1553,18 @@ void Service::require_unread_by_run(const Document& before,
 
 void Service::complete_save(RequestIn& req, const std::string& op_id,
                             const std::string& kind, const std::string& digest,
-                            const Document& base, Store::Staged& staged,
+                            Store::Staged& staged,
                             const PreparedSaveReply& response,
                             const std::function<void()>& check_cancelled) {
   store_->commit(
       staged, kind, digest, [&](const Delta*) { return response.receipt; },
       check_cancelled);
-  publish_save(req, op_id, base, staged, response);
+  publish_save(req, op_id, staged, response);
 }
 
 auto Service::publish_save(RequestIn& req, const std::string& op_id,
-                           const Document& base, Store::Staged& staged,
+                           Store::Staged& staged,
                            const PreparedSaveReply& response) -> void {
-  if (staged.delta.doc) scheduler_->document_changed(base, *staged.delta.doc);
   reply(req, receipt_reply(req.request_id, response.receipt, false));
   if (staged.delta.doc) {
     publish_delta(staged.delta, response.notification_bytes);
@@ -1593,7 +1597,7 @@ void Service::reload(RequestIn& req) {
           staged.effective ? *staged.doc->resolution : *base->resolution, approvals);
     }
     const auto response = prepare_save_reply(staged, *base);
-    complete_save(req, op_id, "reload", digest, *base, staged, response);
+    complete_save(req, op_id, "reload", digest, staged, response);
   } catch (const Failed& f) {
     store_failure_receipt(op_id, "reload", digest, f.failure);
     throw;
@@ -1722,7 +1726,7 @@ void Service::version_checkout(RequestIn& req) {
       store_->commit(staged, "checkout", digest,
                      [&](const Delta*) { return response.receipt; });
     }, opts_.fault);
-    publish_save(req, op_id, *base, staged, response);
+    publish_save(req, op_id, staged, response);
   } catch (const Failed& f) {
     if (Versions::checkout_pending(opts_.root)) {
       store_->halt();

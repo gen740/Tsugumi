@@ -10,6 +10,7 @@ from harness.daemon import WORKERD
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
 from harness.file_events import wait_for_exit
 from harness.scenario import Gate, Project, run, wait_run
+from test_run_scoped_workers import counter_project, observed
 from tsugumi_client import RpcFailure, path, text
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
@@ -59,38 +60,27 @@ def test_core_crash_ends_the_service_owning_an_active_worker(core_factory, proje
 
 
 def test_resident_connection_returns_with_its_call_counter(core_factory, project, tmp_path):
-    """Lending a resident connection again preserves its identity and ordered call IDs."""
+    """Within a run, lending a resident connection again preserves its
+    identity and ordered call IDs; the service that owns it is this core's."""
     launcher, service_marker = local_service(tmp_path)
     daemon = core_factory(mocked_builds=True, mocked_worker=True, args=["--workerd", str(launcher)])
     client = daemon.connect()
-    gate = Gate(tmp_path, "resident")
-    gate.release()
-    Project(project).card(
-        "work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "reuseWorker": True},
-        outputs="table Outputs {} root_type Outputs;", plan=mock_plan([str(project / "definitions/work")]),
-        sources={"scenario.json": json.dumps({"actions": [gate.action()]})},
-    ).save(client)
-    observations = []
-    for expected in (1, 2):
-        run_id = run(client)
-        assert wait_run(client, run_id).state == RunState.succeeded
-        observations.append(json.loads(gate.entered.read_text()))
-        record, = client.call("RunInvocationsRequest", runId=run_id, card=path("work")).records
-        assert record.workerReused == (expected == 2)
-        assert text(record.executionService) == "local"
-    assert observations[0]["pid"] == observations[1]["pid"]
-    assert observations[0]["parent_pid"] == observations[1]["parent_pid"]
-    assert [value["call"] for value in observations] == [1, 2]
+    counter_project(client, project, tmp_path / "home.json")
+    run_id = run(client, "seed", propagate=True)
+    assert wait_run(client, run_id).state == RunState.succeeded
+    assert len(set(observed(client, run_id, "pid"))) == 1
+    assert observed(client, run_id, "call") == [1, 2, 3]
+    records = client.call("RunInvocationsRequest", runId=run_id, card=path("work")).records
+    assert {text(record.executionService) for record in records} == {"local"}
     owner = json.loads(service_marker.read_text())
     assert owner["parent_pid"] == daemon.proc.pid
     daemon.stop(crash=True)
     wait_for_exit(owner["pid"])
     daemon.start()
     client = daemon.connect()
-    next_run = run(client)
+    next_run = run(client, "seed", propagate=True)
     assert wait_run(client, next_run).state == RunState.succeeded
-    record, = client.call("RunInvocationsRequest", runId=next_run, card=path("work")).records
-    assert not record.workerReused
+    assert observed(client, next_run, "call") == [1, 2, 3]
 
 
 def test_running_card_rejects_definition_edit_and_retires_after_save(core_factory, project, tmp_path):
@@ -161,27 +151,22 @@ def test_resident_worker_counts_cpu_time_from_its_call(core_factory, project, tm
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
     gate = Gate(tmp_path, "second")
-    Project(project).card(
-        "work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "reuseWorker": True},
-        outputs="table Outputs {} root_type Outputs;", plan=mock_plan([str(project / "definitions/work")]),
-        sources={"scenario.json": json.dumps({"actions": [
-            {"op": "spin", "seconds": 4, "call": 1}, {**gate.action(), "call": 2}]})},
-    ).save(client)
-    busy = run(client)
-    assert active_row(client, busy, lambda r: (r.cpuMs or 0) >= 1000).cpuMs >= 1000
-    assert wait_run(client, busy).state == RunState.succeeded
-    idle = run(client)
+    counter_project(client, project, tmp_path / "home.json", extra=[
+        {"op": "spin", "seconds": 4, "call": 1}, {**gate.action(), "call": 2}])
+    run_id = run(client, "seed", propagate=True)
+    busy = active_row(client, run_id, lambda r: r.invocation == 1 and (r.cpuMs or 0) >= 1000)
+    assert busy.cpuMs >= 1000
     gate.wait()
     try:
-        row = active_row(client, idle, lambda r: r.cpuMs is not None)
+        row = active_row(client, run_id, lambda r: r.invocation == 2 and r.cpuMs is not None)
         time.sleep(2.5)
-        later = active_row(client, idle, lambda r: True)
+        later = active_row(client, run_id, lambda r: r.invocation == 2)
         assert row.cpuMs < 1000 and later.cpuMs < 1000, (row.cpuMs, later.cpuMs)
     finally:
         gate.release()
-    assert wait_run(client, idle).state == RunState.succeeded
-    record, = client.call("RunInvocationsRequest", runId=idle, card=path("work")).records
-    assert record.workerReused
+    assert wait_run(client, run_id).state == RunState.succeeded
+    # Both calls ran in the same resident worker.
+    assert len(set(observed(client, run_id, "pid"))) == 1
 
 
 def test_local_cpu_time_includes_its_build_and_stays_in_history(core_factory, project, tmp_path):

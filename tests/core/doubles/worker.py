@@ -228,6 +228,13 @@ class Worker:
                 written = Path(os.environ["TMPDIR"]) / action["name"]
                 written.write_text("working file")
                 Path(action["record"]).write_text(str(written))
+            elif operation == "home_file":
+                # A file of the worker's own in its working directory, which a
+                # resident keeps between calls; `record` gets its path and the
+                # worker's process ID.
+                written = Path.cwd() / action["name"]
+                written.write_text(f"left by call {self.calls}")
+                Path(action["record"]).write_text(json.dumps({"path": str(written), "pid": os.getpid()}))
             elif operation == "log":
                 stream = sys.stderr if action.get("stream", "stdout") == "stderr" else sys.stdout
                 print(action["text"], file=stream, flush=True)
@@ -245,7 +252,7 @@ class Worker:
                 self.failure(action.get("kind", "worker_failed"), action.get("message", "scripted worker failure"))
                 return False
             elif operation == "output":
-                sources = {"calls": self.calls, "pid": os.getpid()}
+                sources = {"calls": self.calls, "pid": os.getpid(), "call_id": self.call_id}
                 value = sources[action["source"]] if "source" in action else action["value"]
                 outputs[action["port"]] = WorkerOutputT(name=action["port"], bytes=scalar(action["type"], value))
             elif operation == "echo":

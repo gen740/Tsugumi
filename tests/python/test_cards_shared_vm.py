@@ -18,7 +18,7 @@ from harness.observations import decode_scalar, read_output
 from harness.real_cards import (ENVIRONMENT_MAIN, NUM, ONE_MAIN, TXT, check_process_environment, log,
                                 python_card, txt_main)
 from projects import card, conn, run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
-from test_worker_loading import DIRECTORY, native_card
+from test_worker_loading import DIRECTORY, native_card, pulse_card
 from tsugumi_client import RpcFailure, new_id, path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
@@ -262,7 +262,7 @@ def test_card_limits_are_delegated_and_released(env):
     assert "card-limits 500000 1000000 / 33554432" in env.exec(terminal_probe)
 
     oom = python_card(OOM_MAIN, sandbox=limits, reuseWorker=True, timeoutSeconds=60)
-    # The old resident must be gone before running the replacement. Keep reuse
+    # The resident ended with its run, so its cgroup is gone. Keep reuse
     # enabled so no unused standby worker can hide a leaked cgroup.
     connection = load(env, {"limited": oom}, [card("limited", "limited")], [])
     assert "no-card-cgroup" in env.exec(terminal_probe).splitlines()
@@ -349,16 +349,14 @@ def test_python_card_has_a_home_and_a_directory_while_it_loads(env):
 
 
 def test_python_card_environment_lives_with_its_process(env):
-    defs = {"trigger": {"type": "trigger"},
-            "show": python_card(ENVIRONMENT_MAIN, outputs=TXT, reuseWorker=True, recordIO="on")}
-    c = load(env, defs, [card("start", "trigger"), card("show", "show")], [])
-    seen = []
-    for _ in range(2):
-        run_id, st = run_and_wait(c, "start")
-        assert st.state == RunState.succeeded, log(c, run_id, "show", 2)
-        seen.append(json.loads(shown(c, run_id)))
-    reused, = c.call("RunInvocationsRequest", runId=run_id, card=path("show")).records
-    assert reused.workerReused
+    """Two calls of one run share the resident's process environment."""
+    defs = {"pulses": pulse_card(2),
+            "show": python_card(ENVIRONMENT_MAIN, outputs=TXT, inputs=["pulse"], reuseWorker=True,
+                                recordIO="on")}
+    c = load(env, defs, [card("pulses", "pulses"), card("show", "show")], [conn("pulses", "out", "show", "pulse")])
+    run_id, st = run_and_wait(c, "pulses")
+    assert st.state == RunState.succeeded, log(c, run_id, "show", 2)
+    seen = [json.loads(decode_scalar(read_output(c, run_id, card="show", invocation=i))) for i in (1, 2)]
     check_process_environment(*seen)
 
 

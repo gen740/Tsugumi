@@ -52,7 +52,7 @@ auto WorkerPool::stop_threads() -> void {
 
 // Workers are started on the pool's own threads: bubblewrap's
 // --die-with-parent ends a worker when the *thread* that started it ends, and
-// a run's lanes end with the run while its workers stay resident.
+// a run's lanes end before the run hands its residents back.
 std::unique_ptr<WorkerProc> WorkerPool::spawn(WorkerSpawn sp) {
   {
     std::lock_guard<std::mutex> l(mu_);
@@ -75,40 +75,48 @@ std::unique_ptr<WorkerProc> WorkerPool::spawn(WorkerSpawn sp) {
   return result.get();
 }
 
-WorkerPool::Lease WorkerPool::acquire(const std::string& card,
+WorkerPool::Lease WorkerPool::acquire(const std::string& run,
+                                      const std::string& card,
                                       const std::string& key,
                                       const WorkerSpawn& sp, bool reuse) {
-  std::string standby_key = key;
+  // Standby workers are started ahead for one run too: a worker started
+  // while a run executes ends with that run, whether it served a call or not.
+  const Slot standby_key{run, key};
+  const Slot slot{run, card};
   Lease lease;
   std::vector<std::unique_ptr<WorkerProc>> ended;
   {
     std::lock_guard<std::mutex> l(mu_);
+    if (reuse && run.empty())
+      throw Failed(FailureKind::worker_failed,
+                   "a resident worker serves calls of one run");
+    if (!run.empty()) live_runs_.insert(run);
     if (reuse) {
-      if (active_residents_.contains(card))
+      if (active_residents_.contains(slot))
         throw Failed(FailureKind::busy,
                      "the Card's resident is already in use");
       lease.generation = ++lease_sequence_;
-      active_residents_[card] = lease.generation;
-      if (auto previous = resident_keys_.find(card);
+      active_residents_[slot] = lease.generation;
+      if (auto previous = resident_keys_.find(slot);
           previous != resident_keys_.end()) {
         lease.replaced = previous->second == key
                              ? "the resident worker died"
                              : "the Card definition changed";
       }
-      if (auto reason = resident_replacements_.find(card);
+      if (auto reason = resident_replacements_.find(slot);
           reason != resident_replacements_.end()) {
         if (lease.replaced.empty() ||
             lease.replaced == "the resident worker died")
           lease.replaced = reason->second;
         resident_replacements_.erase(reason);
       }
-      resident_keys_[card] = key;
+      resident_keys_[slot] = key;
     } else {
-      resident_keys_.erase(card);
-      resident_replacements_.erase(card);
+      resident_keys_.erase(slot);
+      resident_replacements_.erase(slot);
     }
     for (auto it = resident_.begin(); it != resident_.end();) {
-      if (it->card != card) {
+      if (it->run != run || it->card != card) {
         ++it;
         continue;
       }
@@ -142,31 +150,34 @@ WorkerPool::Lease WorkerPool::acquire(const std::string& card,
     } catch (...) {
       if (lease.generation) {
         std::lock_guard guard(mu_);
-        active_residents_.erase(card);
+        active_residents_.erase(slot);
       }
       throw;
     }
   }
-  if (!reuse && !sp.secrets) refill(standby_key, sp);
+  // A call outside any run (a worker probe) leaves no standby behind.
+  if (!reuse && !sp.secrets && !run.empty()) refill(standby_key, sp);
   return lease;
 }
 
-void WorkerPool::release(const std::string& card, uint64_t generation,
+void WorkerPool::release(const std::string& run, const std::string& card,
+                         uint64_t generation,
                          std::unique_ptr<WorkerProc> worker, bool keep,
                          const std::string& reason) {
   if (!worker || !generation) return;
   worker->set_logs(nullptr);
+  const Slot slot{run, card};
   std::lock_guard guard(mu_);
-  const auto active = active_residents_.find(card);
+  const auto active = active_residents_.find(slot);
   if (active == active_residents_.end() || active->second != generation) return;
   active_residents_.erase(active);
-  const auto key = resident_keys_.find(card);
+  const auto key = resident_keys_.find(slot);
   // Invalidation retired this version while the worker was on loan.
   if (key == resident_keys_.end()) return;
   if (keep && worker->alive()) {
-    resident_.push_back({card, key->second, std::move(worker)});
+    resident_.push_back({run, card, key->second, std::move(worker)});
   } else if (!reason.empty()) {
-    resident_replacements_[card] = reason;
+    resident_replacements_[slot] = reason;
   }
 }
 
@@ -179,7 +190,7 @@ auto WorkerPool::invalidate(const std::string& card, const std::string& reason)
   std::vector<std::unique_ptr<WorkerProc>> ended;
   std::lock_guard guard(mu_);
   for (auto it = resident_keys_.begin(); it != resident_keys_.end();) {
-    if (!belongs(it->first)) {
+    if (!belongs(it->first.second)) {
       ++it;
       continue;
     }
@@ -193,7 +204,34 @@ auto WorkerPool::invalidate(const std::string& card, const std::string& reason)
   });
 }
 
-void WorkerPool::refill(const std::string& key, WorkerSpawn sp) {
+auto WorkerPool::end_run(const std::string& run) -> void {
+  std::vector<std::unique_ptr<WorkerProc>> ended;
+  std::lock_guard guard(mu_);
+  const auto of_run = [&](const auto& entry) {
+    return entry.first.first == run;
+  };
+  std::erase_if(resident_keys_, of_run);
+  std::erase_if(resident_replacements_, of_run);
+  // A lease still out returns its worker to nobody (release finds no slot).
+  std::erase_if(active_residents_, of_run);
+  std::erase_if(resident_, [&](Idle& idle) {
+    if (idle.run != run) return false;
+    ended.push_back(std::move(idle.worker));
+    return true;
+  });
+  // Standby workers started ahead for the run end with it as well; one being
+  // started now is discarded when it arrives (the run is no longer live).
+  live_runs_.erase(run);
+  std::erase_if(standby_, [&](auto& entry) {
+    if (!of_run(entry)) return false;
+    ended.push_back(std::move(entry.second.worker));
+    return true;
+  });
+  std::erase_if(refilling_, of_run);
+  std::erase_if(pending_, of_run);
+}
+
+void WorkerPool::refill(const Slot& key, WorkerSpawn sp) {
   {
     std::lock_guard<std::mutex> l(mu_);
     if (stopping_ || standby_.contains(key) || refilling_.contains(key) ||
@@ -212,6 +250,7 @@ void WorkerPool::clear() {
   resident_.clear();
   resident_keys_.clear();
   resident_replacements_.clear();
+  active_residents_.clear();
   for (auto& [_, standby] : standby_)
     ended.push_back(std::move(standby.worker));
   standby_.clear();
@@ -256,8 +295,9 @@ void WorkerPool::reaper() {
       }
       l.lock();
       if (epoch == standby_epoch_) refilling_.erase(key);
-      if (w && epoch == standby_epoch_ && !stopping_ && !standby_.count(key))
-        standby_[key] = {"", key, std::move(w)};
+      if (w && epoch == standby_epoch_ && !stopping_ &&
+          live_runs_.contains(key.first) && !standby_.count(key))
+        standby_[key] = {key.first, "", key.second, std::move(w)};
       else if (w) {
         l.unlock();
         w.reset();

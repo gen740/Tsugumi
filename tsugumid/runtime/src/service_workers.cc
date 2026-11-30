@@ -831,12 +831,13 @@ auto Service::execution_diagnostic(const Node& node,
   return error("no registered worker supports the Card settings");
 }
 
-auto Service::invalidate_resident(const std::string& card) -> void {
+auto Service::end_run_workers(const std::string& run_id) -> void {
   {
+    // The core runs one run at a time: every affinity is this run's.
     std::lock_guard lock(worker_selection_mutex_);
-    resident_targets_.erase(card);
+    resident_targets_.clear();
   }
-  execution_service_->invalidate(card, "the Card definition changed");
+  execution_service_->end_run(run_id);
 }
 
 }  // namespace tsugumi

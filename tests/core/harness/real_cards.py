@@ -103,7 +103,7 @@ def log(c, run_id, card_id, stream=1, inv=1):
 
 
 # main.py reporting what its process environment holds: what the module's top
-# set, what an earlier run set, HOME, TMPDIR and the working directory, through
+# set, what an earlier call set, HOME, TMPDIR and the working directory, through
 # os.environ and the C environment (what native libraries read).
 ENVIRONMENT_MAIN = """import ctypes, json, os
 from card import Output
@@ -126,12 +126,13 @@ def run(input):
 
 
 def check_process_environment(first: dict, second: dict) -> None:
-    """Two runs of ENVIRONMENT_MAIN on one reused worker: the environment,
-    HOME, TMPDIR and the working directory (HOME) are the process's, set once
-    at launch and never reset per call."""
+    """Two calls of ENVIRONMENT_MAIN on one reused worker, in one run: the
+    environment, HOME, TMPDIR and the working directory (HOME) are the
+    process's, set once at launch and never reset per call. (The worker and
+    its working directory have ended with the run.)"""
     import os
     home = os.path.realpath(first["python"]["HOME"])
-    assert os.path.isdir(first["load"]) and os.path.realpath(first["load"]) == home, first
+    assert os.path.realpath(first["load"]) == home, first
     assert os.path.realpath(second["cwd"]) == home, second
     for seen, previous in ((first, None), (second, "run")):
         for values in (seen["python"], seen["native"]):

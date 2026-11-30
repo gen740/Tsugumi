@@ -21,9 +21,11 @@ from harness.daemon import StartupFailure
 from harness.definition_evaluation import local_plans
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
-from test_worker_loading import native_card
-from projects import card, run_and_wait, write_nix_project as write
+from harness.file_events import wait_for_file
+from test_worker_loading import native_card, pulse_card
+from projects import card, conn, run_and_wait, start_run, wait_invocation, wait_run, write_nix_project as write
 from tsugumi_client import path, text
+from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 
@@ -138,21 +140,35 @@ def test_invalid_secret_declarations_are_reported(core_factory, broker, tmp_path
 
 
 def test_secret_rotation_retires_resident(core_factory, broker, tmp_path):
+    """A secret that changes between two calls of a run retires the run's
+    resident: the third call starts a fresh worker with the new value."""
     root = tmp_path / "p"
+    # The second call has its secret and waits in its working directory
+    # (the only place the test and the sandboxed Card share) for the rotation.
     definition = native_card(r"""
         const auto* secret = std::getenv("database_password");
         if (!secret) return 1;
         static unsigned count = 0;
-        out.number(++count * 1000 + std::strlen(secret));
-    """, secrets=["database_password"], reuseWorker=True, recordIO="on")
-    write(root, {"use": definition}, [card("use", "use")], [])
+        if (++count == 1) {
+          printf("%s\n", std::getenv("HOME"));
+        } else if (count == 2) {
+          std::ofstream("waiting") << "second call";
+          while (!fs::exists("rotated")) usleep(10000);
+        }
+        out.number(count * 1000 + std::strlen(secret));
+    """, inputs=["pulse"], secrets=["database_password"], reuseWorker=True, recordIO="on")
+    write(root, {"pulses": pulse_card(3), "use": definition},
+          [card("pulses", "pulses"), card("use", "use")], [conn("pulses", "out", "use", "pulse")])
     client = core_factory(project_root=root).connect()
-    for count, rotates in ((1, False), (2, False), (1, True)):
-        if rotates:
-            broker[1]["database_password"] = SENTINEL + "-rotated"
-        run_id, status = run_and_wait(client, "use")
-        assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
-        invocation, = client.call("RunInvocationsRequest", runId=run_id, card=path("use")).records
-        assert invocation.workerReused == (count == 2)
-        observed = decode_scalar(read_output(client, run_id, card="use"), "uint64")
-        assert observed == count * 1000 + len(broker[1]["database_password"])
+    original = len(broker[1]["database_password"])
+    run_id = start_run(client, "pulses")
+    wait_invocation(client, run_id, "use", lambda row: row.invocation == 1 and row.state == CardState.succeeded)
+    home = Path(log(client, run_id, "use").strip())
+    wait_for_file(home / "waiting")
+    broker[1]["database_password"] = SENTINEL + "-rotated"
+    (home / "rotated").touch()
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
+    observed = [decode_scalar(read_output(client, run_id, card="use", invocation=i), "uint64") for i in (1, 2, 3)]
+    assert observed == [1000 + original, 2000 + original, 1000 + len(SENTINEL + "-rotated")]
+    assert "state started fresh: a Card secret changed" in log(client, run_id, "use", 2, inv=3)

@@ -5,7 +5,8 @@
 include "worker.fbs";
 namespace Tsugumi.LocalWorker;
 attribute "trace_secret";
-enum Action:ubyte { Acquire, Release, Clear, ClearScratch, Terminate, Invalidate }
+// EndRun ends every worker a run used or had started ahead (`run`).
+enum Action:ubyte { Acquire, Release, Clear, ClearScratch, Terminate, Invalidate, EndRun }
 table Bind { source:string (required); target:string (required); write:bool; name:string; }
 table Spawn {
   worker_binary:string (required); store_path:string (required);
@@ -26,6 +27,9 @@ table Message {
   reused:bool; replaced:string; scratch:string; call_id:ulong; error:string;
   error_kind:Tsugumi.Data.FailureKind = worker_failed;
   artifact_scratch:string;
+  /// The run an Acquire serves, or the run EndRun ends. Workers belong to
+  /// one run: runs never share one, and none outlives its run.
+  run:string;
   /// The leased worker's process (the root of the Card's process tree), for
   /// sampling its CPU time; never signalled through this id.
   worker_pid:int;

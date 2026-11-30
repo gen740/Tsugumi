@@ -879,7 +879,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     for (auto& t : pool_) t.join();
     worker_cv_.notify_all();
     for (auto& t : workers_) t.join();
-    // The environment owns residents until its run series ends.
+    // The run's workers end when finished() records its end.
     finalize();
   }
 
@@ -2589,63 +2589,12 @@ RunStatusData Scheduler::cancel(const std::string& run_id) {
   return r->status;
 }
 
-namespace {
-
-// What a Card is made of: its settings (whatever the spacing of their JSON, a
-// client writes its own) and the files of its definition folder.
-std::string card_content(const Document& doc, const Node& n) {
-  std::string out;
-  if (n.def_dir.empty()) return out;
-  if (n.project_dir.empty()) {
-    if (auto d = doc.definitions.find(n.path.back());
-        d != doc.definitions.end()) {
-      bool quoted = false, escaped = false;
-      for (char c : d->second.card_json) {
-        if (escaped)
-          escaped = false;
-        else if (quoted && c == '\\')
-          escaped = true;
-        else if (c == '"')
-          quoted = !quoted;
-        else if (!quoted && (c == ' ' || c == '\n' || c == '\t' || c == '\r'))
-          continue;
-        out += c;
-      }
-    }
-  }
-  for (auto s = doc.sources.lower_bound(n.def_dir);
-       s != doc.sources.end() && s->first.starts_with(n.def_dir); ++s) {
-    out += '\0' + s->first + '\0' + s->second.hash;
-  }
-  return out;
-}
-
-}  // namespace
-
-void Scheduler::document_changed(const Document& before,
-                                 const Document& after) {
-  if (!before.resolution || !after.resolution) return;
-  if (before.resolution == after.resolution) return;
-  std::vector<std::string> changed;
-  for (const auto& n : before.resolution->nodes) {
-    if (!n.settings.reuse_worker) continue;
-    const auto* next = after.resolution->find(n.path);
-    if (!next || card_content(before, n) != card_content(after, *next))
-      changed.push_back(path_key(n.path));
-  }
-  {
-    // The active run executes the revision it started with, residents
-    // included: retire them when it ends.
-    std::lock_guard lock(mu_);
-    if (active_) {
-      deferred_invalidations_.insert(changed.begin(), changed.end());
-      return;
-    }
-  }
-  for (const auto& card : changed) svc_.invalidate_resident(card);
-}
-
 auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
+  // Nothing a run's workers hold reaches another run. Every invocation of the
+  // run has ended: its resident workers and the workers started ahead for it
+  // end now with their working directories, whether it succeeded, failed or
+  // was cancelled, before its end is published and another run is admitted.
+  svc_.end_run_workers(*sum.status.run_id);
   std::unique_lock lock(mu_);
   Service::DetachedArtifacts detached;
   bool committed = false;
@@ -2654,7 +2603,6 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
   auto done = std::move(active_);
   active_reads_.reset();
   const auto evaluator_hold = std::move(evaluator_hold_);
-  const auto deferred = std::exchange(deferred_invalidations_, {});
   try {
     svc_.history().write_sync([&](sql::Db& db) {
       svc_.expire_artifacts(db, *sum.status.run_id, detached);
@@ -2688,7 +2636,6 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
       {std::move(done), std::move(sum.status), std::move(record)});
   finished_.notify_all();
   lock.unlock();
-  for (const auto& card : deferred) svc_.invalidate_resident(card);
   svc_.finish_artifact_expiry(detached, committed);
 }
 

@@ -159,8 +159,9 @@ class Service : public RequestSink {
   auto collect_interrupted_artifacts(const std::vector<std::string>& runs)
       -> void;
   auto remove_run_artifacts(const std::string& run_id) -> uint64_t;
-  // The backend that runs the Cards naming execution service `id`.
-  auto invalidate_resident(const std::string& card) -> void;
+  // Ends every local worker of the run (resident or started ahead) and its
+  // worker affinities. Called once the run has ended, however it ended.
+  auto end_run_workers(const std::string& run_id) -> void;
   void worker_probe_measure(RequestIn& req);
   auto measure_card_probe(const RemoteTarget& target, const Node& node,
                           const std::filesystem::path& directory,
@@ -219,11 +220,11 @@ class Service : public RequestSink {
   // Refuses a save that changes files the active run still reads.
   void require_unread_by_run(const Document& before, const Document& after);
   auto publish_save(RequestIn& req, const std::string& op_id,
-                    const Document& base, Store::Staged& staged,
-                    const PreparedSaveReply& response) -> void;
+                    Store::Staged& staged, const PreparedSaveReply& response)
+      -> void;
   void complete_save(
       RequestIn& req, const std::string& op_id, const std::string& kind,
-      const std::string& digest, const Document& base, Store::Staged& staged,
+      const std::string& digest, Store::Staged& staged,
       const PreparedSaveReply& response,
       const std::function<void()>& check_cancelled = [] {});
   auto version_operation(RequestIn& req,

@@ -129,6 +129,21 @@ auto LocalExecutionService::invalidate(const std::string& card,
   }
 }
 
+auto LocalExecutionService::end_run(const std::string& run_id) -> void {
+  {
+    std::lock_guard lock(secrets_mutex_);
+    std::erase_if(secret_versions_, [&](const auto& entry) {
+      return entry.first.starts_with(run_id + "\n");
+    });
+  }
+  try {
+    workers_.end_run(run_id);
+  } catch (const Failed& error) {
+    // The workerd connection is gone, and with it every worker it started.
+    log::warn("cannot end the workers of run " + run_id + ": " + error.what());
+  }
+}
+
 auto LocalExecutionService::prepare(const Node& node,
                                     const std::filesystem::path& /*directory*/,
                                     BuildRequest& build)
@@ -173,6 +188,9 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
       invalidate(card_key, "a Card secret is no longer available");
     throw;
   }
+  // A resident worker belongs to one run, so a secret change matters only
+  // between calls of the same run.
+  const auto secret_slot = s.run_id + "\n" + card_key;
   std::string secret_version;
   if (node.settings.reuse_worker && !secrets->values.empty()) {
     crypto::Sha256 digest;
@@ -191,7 +209,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
     bool changed = false;
     {
       std::lock_guard lock(secrets_mutex_);
-      if (auto prior = secret_versions_.find(card_key);
+      if (auto prior = secret_versions_.find(secret_slot);
           prior != secret_versions_.end()) {
         changed = prior->second != secret_version;
         if (secret_version.empty())
@@ -199,7 +217,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
         else
           prior->second = secret_version;
       } else if (!secret_version.empty()) {
-        secret_versions_.emplace(card_key, secret_version);
+        secret_versions_.emplace(secret_slot, secret_version);
       }
     }
     if (changed) invalidate(card_key, "a Card secret changed");
@@ -280,8 +298,8 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
     std::filesystem::create_directories(sp.artifact_store);
   }
 
-  // The resident worker of this Card, if it runs the same build under the same
-  // conditions.
+  // The resident worker of this Card in this run, if it runs the same build
+  // under the same conditions. No worker serves more than one run.
   std::string key =
       build.package + "|" + std::to_string(sp.sandbox.filesystem) +
       std::to_string(sp.sandbox.pid) + std::to_string(sp.sandbox.ipc) +
@@ -297,7 +315,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   const bool reuse = node.settings.reuse_worker;
   const auto worker_card =
       card_key + "|" + std::to_string(build.implementation_index);
-  auto lease = workers_.acquire(worker_card, key, sp, reuse);
+  auto lease = workers_.acquire(s.run_id, worker_card, key, sp, reuse);
   sp.secrets.reset();
   s.worker_reused = lease.reused;
   if (!lease.replaced.empty() && request.journal)

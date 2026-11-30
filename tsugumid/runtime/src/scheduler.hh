@@ -85,9 +85,6 @@ class Scheduler {
   std::optional<ActiveReads> active_reads();
   auto live_log(const std::string& run_id, const std::function<LogRead(sql::Db&)>& read) -> LogRead;
   RunStatusData cancel(const std::string& run_id);
-  // Invalidate resident workers whose Card definitions changed. While a run
-  // is active it keeps its own revision's workers; they retire when it ends.
-  void document_changed(const Document& before, const Document& after);
   void shutdown();
 
   // Called by RunExec.
@@ -103,7 +100,6 @@ class Scheduler {
   std::optional<ActiveReads> active_reads_;
   // Keeps the Nix evaluator process running while a run is active.
   std::shared_ptr<void> evaluator_hold_;
-  std::set<std::string> deferred_invalidations_;
   struct Completion {
     std::shared_ptr<RunExec> run;
     RunStatusData status;

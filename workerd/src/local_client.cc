@@ -110,11 +110,12 @@ auto LocalWorkers::command(size_t channel, L::Action action, uint64_t lease,
   exchange(channel, std::move(request), reply);
 }
 
-auto LocalWorkers::acquire(const std::string& card, const std::string& key,
-                           const WorkerSpawn& spawn, bool reuse)
-    -> WorkerPool::Lease {
+auto LocalWorkers::acquire(const std::string& run, const std::string& card,
+                           const std::string& key, const WorkerSpawn& spawn,
+                           bool reuse) -> WorkerPool::Lease {
   L::MessageT request;
   request.action = L::Action::Acquire;
+  request.run = run;
   request.card = card;
   request.key = key;
   request.reuse = reuse;
@@ -253,6 +254,17 @@ auto LocalWorkers::invalidate(const std::string& card,
   request.action = L::Action::Invalidate;
   request.card = card;
   request.reason = reason;
+  LocalPacket reply;
+  exchange(0, std::move(request), reply);
+  std::erase_if(idle_,
+                [](const auto& entry) { return !entry.second->alive(); });
+}
+auto LocalWorkers::end_run(const std::string& run) -> void {
+  std::lock_guard leases(leases_mutex_);
+  if (!started()) return;
+  L::MessageT request;
+  request.action = L::Action::EndRun;
+  request.run = run;
   LocalPacket reply;
   exchange(0, std::move(request), reply);
   std::erase_if(idle_,

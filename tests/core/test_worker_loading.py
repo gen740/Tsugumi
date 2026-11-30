@@ -685,6 +685,24 @@ def native_card(body, *, inputs=(), outputs=NUM, declarations="", views="[]", **
     }
 
 
+def run_list_card(body, count, *, outputs=NUM, declarations=""):
+    """A source whose run list runs one package `count` times in one run. A
+    Card wired to it is called once per entry, in that run: the way to call a
+    resident Card more than once while its worker lives."""
+    return {
+        "type": "code", "_outputs": outputs,
+        "_nix": "{ params, inputs }: let pkgs = import <nixpkgs> { }; card = " +
+        card_package(body, declarations=declarations) +
+        f"; in {{\n  run = map (i: {{ label = toString i; run = card; }}) (pkgs.lib.range 1 {count});\n"
+        "  views = [];\n}",
+    }
+
+
+def pulse_card(count):
+    """`count` pulses (out = 1) in one run."""
+    return run_list_card("out.number(1);", count)
+
+
 _CARD_PREAMBLE = r"""
 #include <cstdlib>
 #include <cstring>

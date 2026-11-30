@@ -36,12 +36,15 @@ class LocalWorkers {
  public:
   LocalWorkers(std::filesystem::path binary, std::filesystem::path scratch);
   ~LocalWorkers();
-  auto acquire(const std::string& card, const std::string& key,
-               const WorkerSpawn& spawn, bool reuse) -> WorkerPool::Lease;
+  auto acquire(const std::string& run, const std::string& card,
+               const std::string& key, const WorkerSpawn& spawn, bool reuse)
+      -> WorkerPool::Lease;
   auto release(std::unique_ptr<WorkerProc> worker, bool keep,
                const std::string& reason) -> void;
   auto clear() -> void;
   auto invalidate(const std::string& card, const std::string& reason) -> void;
+  // Ends every worker of the run, resident or started ahead.
+  auto end_run(const std::string& run) -> void;
 
  private:
   auto connect() -> void;
