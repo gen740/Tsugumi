@@ -36,6 +36,7 @@ using version_git::write_note;
 namespace {
 
 namespace D = Tsugumi::Document;
+using Kind = Tsugumi::RPC::VersionChangeKind;
 
 auto diff_reads(const std::string& path) -> bool {
   if (path == "tsugumi.json" || Document::is_lock_file(path))
@@ -122,7 +123,7 @@ auto Versions::note(const std::string& commit) -> VersionNoteData {
                               nullptr),
         "diff");
   std::set<std::string> added, removed;
-  std::map<std::string, std::set<std::string>> changed;
+  std::map<std::string, std::set<Kind>> changed;
   bool workflow = false;
   const auto project_at = [&](git_tree* tree, const std::string& path) {
     return project_document(file_at(r.get(), tree, path.c_str()), path);
@@ -184,12 +185,12 @@ auto Versions::note(const std::string& commit) -> VersionNoteData {
       all.insert(new_ids.begin(), new_ids.end());
       for (const auto& id : all)
         if (old_wires[id] != new_wires[id])
-          changed[prefix + id].insert("wiring");
+          changed[prefix + id].insert(Kind::wiring);
       if (settings(std::move(before)) != settings(std::move(after))) {
         if (card->empty())
           workflow = true;
         else
-          changed[*card].insert("definition");
+          changed[*card].insert(Kind::definition);
       }
     } else if (!source && filename == "_card.json") {
       const auto old_text = file_at(r.get(), theirs.get(), path.c_str());
@@ -199,11 +200,11 @@ auto Versions::note(const std::string& commit) -> VersionNoteData {
                                    *old_text) !=
               document_text::canonical(document_text::Schema::Card, path,
                                        *new_text))
-        changed[*card].insert("definition");
+        changed[*card].insert(Kind::definition);
     } else if (!source && filename == "params.nix") {
-      changed[*card].insert("parameters");
+      changed[*card].insert(Kind::parameters);
     } else {
-      changed[*card].insert(source ? "source" : "definition");
+      changed[*card].insert(source ? Kind::source : Kind::definition);
     }
   }
   for (const auto& id : added) changed.erase(id);

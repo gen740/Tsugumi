@@ -132,7 +132,7 @@ TEST_F(AgentSavePolicy, ResolutionRecordsWhoDidItAndTheChangedCardIds) {
             (std::vector<std::string>{json::Quote("plan")}));
   const auto& record = saved.comments.front();
   EXPECT_EQ(record.card, "plan");
-  EXPECT_EQ(record.change, "resolved");
+  EXPECT_EQ(record.change, Tsugumi::RPC::CommentChange::resolved);
   EXPECT_EQ(record.resolution, "Log y");
 }
 TEST_F(AgentSavePolicy, MetadataOnlyResolutionNamesNoChangedCards) {
@@ -154,7 +154,8 @@ TEST_F(AgentSavePolicy, AddEditRemoveAndDuplicateIdsAreStamped) {
   EXPECT_EQ(json::Text(comments[2], "author"), "agent");
   EXPECT_EQ(json::Text(comments[2], "state_by"), "agent");
   std::set<std::string> changes;
-  for (const auto& raw : saved.comments) changes.insert(raw.change);
+  for (const auto& raw : saved.comments)
+    changes.insert(Tsugumi::RPC::EnumNameCommentChange(raw.change));
   EXPECT_EQ(changes,
             (std::set<std::string>{"added", "edited", "resolved", "removed"}));
 }
@@ -180,7 +181,8 @@ TEST_F(AgentSavePolicy,
       Prepare({R"({"value_type":"RemoveDefinition","value":{"id":"plan"}})"});
   auto record = saved.comments;
   ASSERT_EQ(record.size(), 2u);
-  for (const auto& raw : record) EXPECT_EQ(raw.change, "removed");
+  for (const auto& raw : record)
+    EXPECT_EQ(raw.change, Tsugumi::RPC::CommentChange::removed);
 }
 TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStampedAndDraftIntentChecked) {
   files.clear();

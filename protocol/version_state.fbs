@@ -5,7 +5,8 @@ namespace Tsugumi.Version;
 
 table Run {
   run_id:string (required);
-  state:string (required);
+  /// succeeded, failed or cancelled.
+  state:Tsugumi.Data.RunState;
   ended:string (required);
   seconds:double;
   facts:[ubyte] (nested_flatbuffer: "Tsugumi.RPC.VersionRunFacts");

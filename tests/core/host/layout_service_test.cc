@@ -230,9 +230,9 @@ TEST(HostLayout, SavingClientRemovesOnlyDeletedCardReferences) {
 auto canvas(const std::string& layout) -> H::VersionCanvasT {
   flatbuffers::FlatBufferBuilder b;
   auto a = H::CreateVersionCanvasCard(b, b.CreateString("a"), 0, 0,
-                                      b.CreateString("input"));
+                                      Tsugumi::Document::CardType::code);
   auto c = H::CreateVersionCanvasCard(b, b.CreateString("b"), 0, 0,
-                                      b.CreateString("merge"), 3);
+                                      Tsugumi::Document::CardType::merge, 3);
   auto w =
       H::CreateVersionCanvasWire(b, b.CreateString("a"), b.CreateString("b"));
   const auto bytes = layout == "corrupt" ? layout : SplitLayoutView(layout).layout;

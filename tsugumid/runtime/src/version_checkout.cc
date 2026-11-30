@@ -369,7 +369,7 @@ auto Versions::checkout(const std::string& commit, const std::string& op_id,
     const auto id = commit_tree(
         r.get(), baseline_oid,
         before ? std::vector<git_oid>{*before} : std::vector<git_oid>{},
-        version_record::commit("checkout"), nullptr);
+        version_record::commit(version_record::Kind::checkout), nullptr);
     git_oid saved_oid;
     check(git_oid_fromstr(&saved_oid, id.c_str()), "checkout saved version");
     saved = saved_oid;

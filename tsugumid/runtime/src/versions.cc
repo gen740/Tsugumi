@@ -73,11 +73,21 @@ auto read_definition(git_repository* r, git_tree* tree,
     return;
   }
   const CardType kind = card_type_of(def);
-  card.kind = card_type_name(kind);
+  card.kind = *def.card().type();
   if (kind == CardType::Merge) {
     if (const auto* inputs = def.card().inputs())
       card.fan = static_cast<uint32_t>(inputs->size());
   }
+}
+
+// A terminal run state by its name, as a demo's history file writes it.
+auto parse_run_state(std::string_view name)
+    -> std::optional<Tsugumi::Data::RunState> {
+  using Tsugumi::Data::RunState;
+  for (const auto state :
+       {RunState::succeeded, RunState::failed, RunState::cancelled})
+    if (name == Tsugumi::Data::EnumNameRunState(state)) return state;
+  return std::nullopt;
 }
 
 auto encode_runs(const std::vector<VersionRunNote>& entries) -> std::string {
@@ -179,13 +189,14 @@ auto Versions::init() -> void {
   stdfs::remove(root_ / kHistoryFile, ec);
   auto tip = stage_project(r.get(), root_);
   if (!history) {
-    commit_tree(r.get(), tip, {}, version_record::commit("create"), "HEAD");
+    commit_tree(r.get(), tip, {}, version_record::commit(version_record::Kind::create), "HEAD");
     return;
   }
   // A demo's history: each commit is the files on disk with its differences,
   // built without touching the working tree, which is the head's tip.
   const VersionFiles version_files(root_);
-  // A FlatBuffer of Tsugumi.State.History (protocol/runtime_state.fbs).
+  // A FlatBuffer of Tsugumi.State.History (protocol/runtime_state.fbs). Its
+  // runs keep their state as text: the demos' history files are binary.
   const auto hf = flat::decode<Tsugumi::State::History>(*history);
   if (!hf)
     throw Failed(FailureKind::invalid_document,
@@ -228,8 +239,14 @@ auto Versions::init() -> void {
     ids[cid] = oid;
     if (!c->runs.empty()) {
       std::vector<VersionRunNote> runs;
-      for (const auto& run : c->runs)
-        runs.push_back({run->run_id, run->state, run->ended, run->seconds, {}});
+      for (const auto& run : c->runs) {
+        const auto state = parse_run_state(run->state);
+        if (!state)
+          throw Failed(FailureKind::invalid_document,
+                       std::string(kHistoryFile) + ": unknown run state " +
+                           run->state);
+        runs.push_back({run->run_id, *state, run->ended, run->seconds, {}});
+      }
       write_note(r.get(), kNotesRef, oid, encode_runs(runs), when);
     }
     if (!c->tag.empty()) {

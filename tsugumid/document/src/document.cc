@@ -488,7 +488,8 @@ auto parse_card_json(const std::string& id, const std::string& text,
 
   auto doc = parsed(Schema::Card, rel, json::Encode(fields));
   const auto& card = document_text::root<D::Card>(doc.buffer);
-  if (type != D::EnumNameCardType(*card.type()))
+  if (*card.type() == D::CardType::unspecified ||
+      type != D::EnumNameCardType(*card.type()))
     invalid(rel + ": type must be a Card type name");
   if (runs && *card.maxRuns() == 0)
     invalid(rel + ": maxRuns must be at least 1");

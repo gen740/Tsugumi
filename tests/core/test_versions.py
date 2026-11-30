@@ -21,9 +21,13 @@ from harness.daemon import Daemon
 from harness.demos import copy_demo
 from harness.file_events import wait_for_file
 from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn, run_and_wait, write, write_nix_project
-from tsugumi_client import RpcFailure, _request_class, change, new_id, path, text
+from tsugumi_client import RpcFailure, _request_class, change, enum_name, new_id, path, text
 from Tsugumi.Version.CheckoutJournal import CheckoutJournal
+from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.Document.CardType import CardType
+from Tsugumi.RPC.VersionChangeKind import VersionChangeKind
+from Tsugumi.RPC.VersionCommitKind import VersionCommitKind
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 
 
@@ -69,7 +73,7 @@ def test_opening_a_plain_folder_makes_it_a_repository_and_the_first_run_starts_f
     created, = g.commits
     first = text(g.head)
     assert text(created.id) == first and not g.dirty
-    assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
+    assert not created.message and created.facts.kind == VersionCommitKind.create and not created.facts.card
     assert "definitions/src/_card.json" in git(root, "ls-tree", "-r", "--name-only", first).split()
     _, st = run_and_wait(c, "start")
     assert st.state == RunState.succeeded and text(st.commit) == first
@@ -113,7 +117,7 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     c.wait_notification(lambda event: event.valueType == NotificationPayload.VersionRunRecorded
                         and text(event.value.runId) == run2, timeout=10)
     runs = next(entry.runs for entry in graph(c).commits if text(entry.id) == second)
-    assert {text(r.runId): text(r.state) for r in runs} == {run1: "succeeded", run2: "succeeded"}
+    assert {text(r.runId): r.state for r in runs} == {run1: RunState.succeeded, run2: RunState.succeeded}
     changed = next(x for x in graph(c).commits if text(x.id) == second).changed
     assert [text(k) for k in changed] == ["src"]
     # git selects versions by their runs' results, and names them by tags.
@@ -465,7 +469,7 @@ def test_a_demo_history_becomes_its_versions(tmp_path, core_factory):
     by = {text(x.summary): x for x in g.commits}
     assert set(by) == {"計画", "別の文を試す", "採用"}
     assert [text(t) for t in by["採用"].tags] == ["adopted"]
-    assert [text(r.state) for r in by["別の文を試す"].runs] == ["failed"]
+    assert [r.state for r in by["別の文を試す"].runs] == [RunState.failed]
     assert not by["別の文を試す"].runs[0].summary  # the history file gives none
     assert src_text(c) == "final"
 
@@ -481,7 +485,7 @@ def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     c = daemon.connect()
     g = graph(c)
     head = text(g.head)
-    assert any(text(run.state) == "failed" for entry in g.commits for run in entry.runs or [])
+    assert any(run.state == RunState.failed for entry in g.commits for run in entry.runs or [])
     # Going back to the plan gives the Drafts.
     plan = next(x for x in g.commits if not (x.parents or []))
     rev = c.call("ProjectInspectRequest").rev
@@ -527,7 +531,7 @@ def summary_of(c, root, st) -> dict:
     return {"whole": facts.whole, "card": text(facts.card), "propagate": facts.propagate,
             "saved_inputs": facts.savedInputs,
             "ran": [{"card": text(x.card), "count": x.count} for x in facts.ran or []],
-            "failures": [{"card": text(x.card), "kind": text(x.kind)} for x in facts.failures or []],
+            "failures": [{"card": text(x.card), "kind": enum_name(FailureKind, x.kind)} for x in facts.failures or []],
             "never": [text(x) for x in facts.never or []]}
 
 
@@ -555,7 +559,7 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     daemon = core_factory(project_root=root)
     c = daemon.connect()
     created = graph(c).commits[0]
-    assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
+    assert not created.message and created.facts.kind == VersionCommitKind.create and not created.facts.card
     _, st = run_and_wait(c, "both")
     assert summary_of(c, root, st) == run_facts(card="both", failed=[("both", "input_missing")], never=["sink"])
     set_text(c, "second")
@@ -565,7 +569,7 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     first_run, st = run_and_wait(c, "start")
     assert summary_of(c, root, st) == expected
     committed = next(entry for entry in graph(c).commits if text(entry.id) == text(st.commit))
-    assert not committed.message and text(committed.facts.kind) == "run" and text(committed.facts.card) == "start"
+    assert not committed.message and committed.facts.kind == VersionCommitKind.run and text(committed.facts.card) == "start"
     _, st = run_and_wait(c, "both")
     assert summary_of(c, root, st) == run_facts(card="both", saved=True, ran=[("both",1),("sink",1)])
     _, st = run_and_wait(c, "sink", propagate=False)
@@ -576,7 +580,7 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     second_run, st = run_and_wait(j, "start")
     assert summary_of(j, root, st) == expected
     committed = next(entry for entry in graph(j).commits if text(entry.id) == text(st.commit))
-    assert not committed.message and text(committed.facts.kind) == "run" and text(committed.facts.card) == "start"
+    assert not committed.message and committed.facts.kind == VersionCommitKind.run and text(committed.facts.card) == "start"
 
     daemon.restart()
     restored = daemon.connect()
@@ -597,7 +601,7 @@ def test_a_run_note_names_a_card_that_ran_and_failed(tmp_path, core_factory):
     assert st.state == RunState.failed
     summary = summary_of(c, root, st)
     assert summary == run_facts(card="feed", ran=[("feed",1),("both",2),("sink",1)], failed=[("both","execution_limit")]), summary
-    assert any(text(run.state) == "failed" for run in notes(c, root, text(st.commit), 1))
+    assert any(run.state == RunState.failed for run in notes(c, root, text(st.commit), 1))
 
 
 
@@ -618,7 +622,7 @@ def test_a_versions_canvas_says_what_each_card_is(tmp_path, core_factory):
     first = text(graph(c).head)
     canvas = c.call("VersionCanvasRequest", commit=first)
     cards = {text(k.id): k for k in canvas.cards}
-    assert {k: text(v.kind) for k, v in cards.items()} == {
+    assert {k: enum_name(CardType, v.kind) for k, v in cards.items()} == {
         "start": "trigger", "src": "code", "out": "collect", "wide": "merge", "m": "merge"}
     assert (cards["wide"].fan, cards["m"].fan, cards["out"].fan) == (3, 2, 0)
     write_layout(root, {"cards": {"out": {"x": 3, "y": 7}}})
@@ -626,9 +630,9 @@ def test_a_versions_canvas_says_what_each_card_is(tmp_path, core_factory):
     # An older version keeps what its Cards were.
     wide.write_text(json.dumps(card_document({"type": "merge", "inputs": [{"name": "a"}]})))
     now = {text(k.id): k for k in c.call("VersionCanvasRequest", commit=commit_all(root)).cards}
-    assert (text(now["wide"].kind), now["wide"].fan) == ("merge", 1)
+    assert (enum_name(CardType, now["wide"].kind), now["wide"].fan) == ("merge", 1)
     then = {text(k.id): k for k in c.call("VersionCanvasRequest", commit=first).cards}
-    assert (text(then["wide"].kind), then["wide"].fan) == ("merge", 3)
+    assert (enum_name(CardType, then["wide"].kind), then["wide"].fan) == ("merge", 3)
 
 
 
@@ -665,15 +669,15 @@ def test_a_version_has_its_canvas_and_neutral_change_record(tmp_path, core_facto
     facts = factual.changes
     record = {"added": [text(x) for x in facts.added or []],
               "removed": [text(x) for x in facts.removed or []],
-              "changed": [{"card": text(x.card), "kinds": [text(k) for k in x.kinds or []]} for x in facts.changed or []],
+              "changed": [{"card": text(x.card), "kinds": [enum_name(VersionChangeKind, k) for k in x.kinds or []]} for x in facts.changed or []],
               "workflow": facts.workflow}
     assert record == {"added": [], "removed": [], "changed": [{"card": "src", "kinds": ["parameters"]}], "workflow": False}
     from Tsugumi.RPC.VersionChanges import VersionChanges
     raw_note = subprocess.check_output(["git", "-C", str(root), "notes", "--ref=tsugumi-record", "show", second])
     cached = VersionChanges.GetRootAs(raw_note)
     assert cached.Changed(0).Card() == b"src"
-    assert cached.Changed(0).Kinds(0) == b"parameters"
-    assert all(text(run.state) == "succeeded" for run in notes(c, root, second, 1))
+    assert cached.Changed(0).Kinds(0) == VersionChangeKind.parameters
+    assert all(run.state == RunState.succeeded for run in notes(c, root, second, 1))
     # A commit that is not there is refused, and nothing is kept.
     try:
         c.call("VersionCanvasRequest", commit="0" * 40)

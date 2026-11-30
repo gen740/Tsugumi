@@ -23,8 +23,11 @@ auto ExpectChanges(
   EXPECT_EQ(record.added, added);
   EXPECT_EQ(record.removed, removed);
   std::map<std::string, std::vector<std::string>> found;
-  for (const auto& item : record.changed)
-    found.emplace(item->card, item->kinds);
+  for (const auto& item : record.changed) {
+    auto& kinds = found[item->card];
+    for (const auto kind : item->kinds)
+      kinds.push_back(Tsugumi::RPC::EnumNameVersionChangeKind(kind));
+  }
   EXPECT_EQ(found, changed);
 }
 class VersionNote : public ::testing::Test {
@@ -126,10 +129,12 @@ TEST_F(VersionNote, NeutralCommitsAndRunNotesSurviveReopening) {
   versions.init();
   const auto commit = versions.graph(1).head;
   const auto message = versions.graph(1).commits.front().message;
-  EXPECT_EQ(version_facts::commit(message)->kind, "create");
+  EXPECT_EQ(version_facts::commit(message)->kind,
+            Tsugumi::RPC::VersionCommitKind::create);
   Tsugumi::RPC::VersionRunFactsT record;
   record.whole = true;
-  VersionRunNote run{"run-id", "succeeded", "2026-11-15T00:00:00Z", 1.25,
+  VersionRunNote run{"run-id", Tsugumi::Data::RunState::succeeded,
+                     "2026-11-15T00:00:00Z", 1.25,
                      flat::encode<Tsugumi::RPC::VersionRunFacts>(record)};
   versions.note_run(commit, run);
   Versions reopened(root);
@@ -137,7 +142,8 @@ TEST_F(VersionNote, NeutralCommitsAndRunNotesSurviveReopening) {
   ASSERT_EQ(facts.commits.front().runs.size(), 1u);
   EXPECT_EQ(facts.commits.front().runs.front().seconds, 1.25);
   EXPECT_TRUE(version_facts::run(facts.commits.front().runs.front().facts)->whole);
-  EXPECT_EQ(facts.commits.front().runs.front().state, "succeeded");
+  EXPECT_EQ(facts.commits.front().runs.front().state,
+            Tsugumi::Data::RunState::succeeded);
 }
 TEST_F(VersionNote, DiffIncludesTextAcrossTheDefinitionAndExcludesData) {
   Put("tsugumi.json", initial_project_json("test", {".git", ".DS_Store"}));
@@ -186,9 +192,10 @@ TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
                std::exception);
 }
 TEST(VersionText, PublicFactsSeparatePersistenceFromPresentation) {
-  auto commit = version_facts::commit(version_record::commit("run", "card"));
+  auto commit = version_facts::commit(
+      version_record::commit(version_record::Kind::run, "card"));
   ASSERT_NE(commit, nullptr);
-  EXPECT_EQ(commit->kind, "run");
+  EXPECT_EQ(commit->kind, Tsugumi::RPC::VersionCommitKind::run);
   EXPECT_FALSE(host::CommitText(*commit, true).empty());
   EXPECT_EQ(version_facts::commit("A human message"), nullptr);
   Tsugumi::RPC::VersionRunFactsT persisted;
@@ -216,21 +223,21 @@ TEST_F(VersionNote,
   auto changes = versions.comment_changes(first);
   ASSERT_EQ(changes.size(), 1u);
   EXPECT_EQ(changes[0].card, "outer_id/inner_id");
-  EXPECT_EQ(changes[0].change, "added");
-  EXPECT_EQ(changes[0].by, "user");
+  EXPECT_EQ(changes[0].change, comments::ChangeKind::added);
+  EXPECT_EQ(changes[0].by, comments::Actor::user);
   Put(meta,
       R"({"comments":[{"id":"c1","text":"Ask","author":"user","resolved":true,"state_by":"agent","resolution":"Done","cards":["outer_id/inner_id"]}]})");
   changes = versions.comment_changes(versions.commit_all("Resolve"));
   ASSERT_EQ(changes.size(), 1u);
-  EXPECT_EQ(changes[0].change, "resolved");
-  EXPECT_EQ(changes[0].by, "agent");
+  EXPECT_EQ(changes[0].change, comments::ChangeKind::resolved);
+  EXPECT_EQ(changes[0].by, comments::Actor::agent);
   EXPECT_EQ(changes[0].resolution, "Done");
   EXPECT_EQ(changes[0].cards, (std::vector<std::string>{"outer_id/inner_id"}));
   std::filesystem::remove(root / meta);
   changes = versions.comment_changes(versions.commit_all("Remove"));
   ASSERT_EQ(changes.size(), 1u);
-  EXPECT_EQ(changes[0].change, "removed");
-  EXPECT_TRUE(changes[0].by.empty());
+  EXPECT_EQ(changes[0].change, comments::ChangeKind::removed);
+  EXPECT_EQ(changes[0].by, comments::Actor::none);
 }
 }  // namespace
 }  // namespace tsugumi

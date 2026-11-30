@@ -38,9 +38,9 @@ std::vector<Comment> parse(const std::string& card,
     o.text = c->text()->str();
     o.resolved = c->resolved().value_or(false);
     o.resolution = flatbuffers::GetString(c->resolution());
-    o.author = flatbuffers::GetString(c->author());
-    o.edited_by = flatbuffers::GetString(c->edited_by());
-    o.state_by = flatbuffers::GetString(c->state_by());
+    o.author = c->author();
+    o.edited_by = c->edited_by();
+    o.state_by = c->state_by();
     if (const auto* cards = c->cards())
       for (const auto* k : *cards) o.cards.push_back(k->str());
     out.push_back(std::move(o));
@@ -67,20 +67,21 @@ std::vector<Change> changes(const std::vector<Comment>& before,
     const Comment* was = find(before, c.card, c.id);
     if (!was) {
       if (c.resolved)
-        out.push_back(
-            {c.card, c.text, "resolved", c.state_by, c.resolution, c.cards});
+        out.push_back({c.card, c.text, ChangeKind::resolved, c.state_by,
+                       c.resolution, c.cards});
       else
-        out.push_back({c.card, c.text, "added", c.author, "", {}});
+        out.push_back({c.card, c.text, ChangeKind::added, c.author, "", {}});
     } else if (was->resolved != c.resolved) {
       if (c.resolved)
-        out.push_back(
-            {c.card, c.text, "resolved", c.state_by, c.resolution, c.cards});
+        out.push_back({c.card, c.text, ChangeKind::resolved, c.state_by,
+                       c.resolution, c.cards});
       else
-        out.push_back({c.card, c.text, "reopened", c.state_by, "", {}});
+        out.push_back(
+            {c.card, c.text, ChangeKind::reopened, c.state_by, "", {}});
     } else if (was->text != c.text) {
       out.push_back({c.card,
                      c.text,
-                     "edited",
+                     ChangeKind::edited,
                      c.edited_by,
                      c.resolved ? c.resolution : "",
                      {}});
@@ -88,7 +89,8 @@ std::vector<Change> changes(const std::vector<Comment>& before,
   }
   for (const auto& c : before)
     if (!find(after, c.card, c.id))
-      out.push_back({c.card, c.text, "removed", "", "", {}});
+      out.push_back(
+          {c.card, c.text, ChangeKind::removed, Actor::none, "", {}});
   std::stable_sort(
       out.begin(), out.end(),
       [](const Change& a, const Change& b) { return a.card < b.card; });

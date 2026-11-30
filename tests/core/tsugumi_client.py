@@ -309,3 +309,8 @@ def change(kind: str, **fields: Any):
 
 def text(v: Any) -> Any:
     return v.decode() if isinstance(v, bytes) else v
+
+
+def enum_name(enum: type, value: int) -> str:
+    """The name of a generated FlatBuffers enum's value, as JSON and logs show it."""
+    return next(name for name, v in vars(enum).items() if not name.startswith("_") and v == value)

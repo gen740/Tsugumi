@@ -1988,7 +1988,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (n.last_failure && n.last_failure->kind != FailureKind::cancelled) {
         auto failure = std::make_unique<Tsugumi::RPC::VersionRunFailureT>();
         failure->card = key;
-        failure->kind = failure_kind_name(n.last_failure->kind);
+        failure->kind = n.last_failure->kind;
         record.failures.push_back(std::move(failure));
       } else if (n.activations == 0 && (final[n.idx] == CardState::blocked ||
                                         final[n.idx] == CardState::cancelled)) {
@@ -2516,7 +2516,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   check_available();
   if (!svc_.packed_builds()) {
     s.status.commit = svc_.versions().commit_all(
-        version_record::commit("run", path_key(p.card)), doc.get());
+        version_record::commit(version_record::Kind::run, path_key(p.card)), doc.get());
     svc_.hold_run_definition(*s.status.commit, *doc);
   }
   // The accepted sequence and receipt commit together, before any processing.

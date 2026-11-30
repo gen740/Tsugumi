@@ -36,6 +36,16 @@ struct CardComment: Equatable, Identifiable {
     by == "agent" ? "Agent" : by == "user" ? String(localized: "あなた") : nil
   }
 
+  /// What a version did to a comment (VersionComment), and who did it when that is recorded.
+  static func change(_ change: Tsugumi_RPC_CommentChange, by: Tsugumi_Document_CommentActor) -> String {
+    let actor: String? = switch by {
+    case .agent: "agent"
+    case .user: "user"
+    default: nil
+    }
+    return Self.change(String(describing: change), by: actor)
+  }
+
   /// What a version or a save did to a comment, and who did it when that is recorded.
   static func change(_ change: String, by: String?) -> String {
     let what: String

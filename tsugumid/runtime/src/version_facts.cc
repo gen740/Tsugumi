@@ -11,12 +11,13 @@ auto commit(const std::string& raw) -> std::unique_ptr<R::VersionCommitFactsT> {
   auto out = std::make_unique<R::VersionCommitFactsT>();
   const auto text = std::string_view(raw).substr(0, raw.find('\n'));
   constexpr std::string_view run_prefix = "Run Tsugumi card ";
+  using Kind = R::VersionCommitKind;
   if (text == "Initialize Tsugumi project")
-    out->kind = "create";
+    out->kind = Kind::create;
   else if (text == "Restore Tsugumi version")
-    out->kind = "checkout";
+    out->kind = Kind::checkout;
   else if (text.starts_with(run_prefix)) {
-    out->kind = "run";
+    out->kind = Kind::run;
     out->card = text.substr(run_prefix.size());
   } else
     return {};

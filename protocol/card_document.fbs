@@ -18,8 +18,10 @@
 
 namespace Tsugumi.Document;
 
-/// What the Card is.
+/// What the Card is. unspecified is never a valid `type`: it stands for a
+/// definition that cannot be read (VersionCanvasCard.kind).
 enum CardType:ubyte {
+  unspecified,
   code,
   draft,
   trigger,

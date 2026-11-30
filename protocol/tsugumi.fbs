@@ -906,9 +906,13 @@ table VersionResult {
 
 /// A run's result as its commit's note records it (refs/notes/tsugumi).
 /// Mechanical version facts; persisted records are private to the project daemon.
-table VersionCommitFacts { kind:string (required); card:string (required); }
+
+/// What made a version commit: the project's creation, a checkout of an
+/// earlier version, or a run.
+enum VersionCommitKind : ubyte { unspecified = 0, create = 1, checkout = 2, run = 3 }
+table VersionCommitFacts { kind:VersionCommitKind; card:string (required); }
 table VersionInvocationCount { card:string (required); count:ulong; }
-table VersionRunFailure { card:string (required); kind:string (required); }
+table VersionRunFailure { card:string (required); kind:Tsugumi.Data.FailureKind; }
 table VersionRunFacts {
   whole:bool;
   card:string (required);
@@ -918,7 +922,11 @@ table VersionRunFacts {
   failures:[VersionRunFailure] (required);
   never:[string] (required);
 }
-table VersionCardChange { card:string (required); kinds:[string] (required); }
+/// What changed in a Card from the first parent: its definition
+/// (_card.json, or its settings in the Workflow), its parameters (params.nix),
+/// its source files, or its wiring.
+enum VersionChangeKind : ubyte { unspecified = 0, definition = 1, parameters = 2, source = 3, wiring = 4 }
+table VersionCardChange { card:string (required); kinds:[VersionChangeKind] (required); }
 table VersionChanges {
   added:[string] (required);
   removed:[string] (required);
@@ -928,7 +936,8 @@ table VersionChanges {
 
 table VersionRun {
   run_id:string (id: 0, required);
-  state:string (id: 1, required);
+  /// succeeded, failed or cancelled.
+  state:Tsugumi.Data.RunState (id: 1);
   ended:string (id: 2);
   seconds:double (id: 3);
   /// Localized by the Host from facts; absent on the project endpoint.
@@ -957,8 +966,8 @@ table VersionCommit {
 // Raw version definition data. Presentation is interpreted by the host.
 table VersionCanvasCard {
   id:string (id: 0, required);
-  /// The _card.json "type" in that version; empty when it cannot be read.
-  kind:string (id: 1, required);
+  /// The _card.json "type" in that version; unspecified when it cannot be read.
+  kind:Tsugumi.Document.CardType (id: 1);
   fan:uint32 (id: 2);
 }
 table VersionCanvasWire {
@@ -977,17 +986,19 @@ table VersionNote {
   commit:string (id: 1, required);
 }
 
+/// What a version or a save did to a comment. A comment written and
+/// resolved within one version is resolved.
+enum CommentChange : ubyte { unspecified = 0, added = 1, edited = 2, resolved = 3, reopened = 4, removed = 5 }
+
 /// A comment on a Card that a version or a save changed.
 table VersionComment {
   card:string (id: 0, required);
   text:string (id: 1, required);
-  /// added, edited, resolved, reopened or removed. A comment written and
-  /// resolved within one version is resolved.
-  change:string (id: 2, required);
+  change:CommentChange (id: 2);
   resolution:string (id: 3);
-  /// Who did it, as the comment records it: agent or user. Absent when it is
-  /// not recorded, as for a comment that is gone.
-  by:string (id: 4);
+  /// Who did it, as the comment records it. none when it is not recorded, as
+  /// for a comment that is gone.
+  by:Tsugumi.Document.CommentActor (id: 4);
   /// The Cards the save that resolved it changed.
   cards:[string] (id: 5);
 }

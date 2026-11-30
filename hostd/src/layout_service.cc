@@ -224,7 +224,7 @@ auto VersionCanvas(const R::VersionCanvasRequest& in) -> R::VersionCanvasT {
     for (const auto* entry : *in.cards()) {
       auto card = std::make_unique<R::VersionCanvasCardT>();
       card->id = entry->id()->str();
-      card->kind = entry->kind()->str();
+      card->kind = entry->kind();
       card->fan = entry->fan();
       const auto at = positions.find(card->id);
       const auto* position = at != positions.end() ? at->second : nullptr;

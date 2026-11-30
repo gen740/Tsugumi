@@ -29,11 +29,15 @@ def test_direct_rpc_does_not_stamp_comments_or_enforce_draft_intent(tmp_path, co
     assert document_fields(result.comments) == comments
     assert text(result.readme) == card_readme("Plan", "Updated plan")
     revision = client.call("ProjectInspectRequest").rev
-    for invalid in ('[]', 'null', '{'):
+    # Who did something is agent or user: any other name is not a comment.
+    unknown_actor = '{"comments":[{"text":"Ask","author":"bob"}]}'
+    for invalid in ('[]', 'null', '{', unknown_actor):
         (root / "definitions/plan/_comments.json").write_text(invalid)
         with pytest.raises(RpcFailure) as failure:
             client.call("ProjectReloadRequest", baseRev=revision, opId=new_id(), origin="test")
         assert failure.value.kind == "invalid_document"
+        if invalid == unknown_actor:
+            assert "_comments.json" in str(failure.value) and "bob" in str(failure.value), failure.value
         assert client.call("ProjectInspectRequest").rev == revision
 
 

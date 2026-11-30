@@ -11,6 +11,8 @@ import { useObserve } from '../model/observable'
 import { cardKindNamed, CardKind } from '../model/cardDefinition'
 import { commentChange } from '../model/cardComments'
 import { ProjectSession } from '../model/session'
+import { D } from '../wire/rpc'
+import { CardType, CommentActor } from '../../shared/gen/tsugumi/document'
 import { Button, Confirm, Empty, Sheet, TextField } from './controls'
 import { Icon } from './icons'
 import { L } from '../i18n'
@@ -62,8 +64,8 @@ function versionLayout(commits: { id: string; parents: string[] }[]): { rows: Ro
 }
 
 const LANE_COLORS = ['#3b82f6', '#a855f7', '#14b8a6', '#ec4899', '#6366f1', '#a16207']
-const stateColor = (s?: string | null) => (s === 'succeeded' ? 'var(--green)' : s === 'failed' ? 'var(--red)' : 'var(--secondary)')
-const stateLabel = (s?: string | null) => (s === 'succeeded' ? L('成功') : s === 'failed' ? L('失敗') : s === 'cancelled' ? L('停止') : s ?? '')
+const stateColor = (s: D.RunState) => (s === D.RunState.succeeded ? 'var(--green)' : s === D.RunState.failed ? 'var(--red)' : 'var(--secondary)')
+const stateLabel = (s: D.RunState) => (s === D.RunState.succeeded ? L('成功') : s === D.RunState.failed ? L('失敗') : s === D.RunState.cancelled ? L('停止') : D.RunState[s])
 /** Only a whole run that did not reuse saved inputs settles a result; any
  *  other run checks or explores and never gets the completed-trial mark. */
 const settles = (r: R.VersionRunT) => !!r.facts?.whole && !r.facts.savedInputs
@@ -117,7 +119,7 @@ const MAP_H = 132
 /** A version's Cards and how they connect; those it changed stand out. */
 function MiniMap({ canvas, changed, cardTitle }: { canvas: H.VersionCanvasT; changed: string[]; cardTitle: (id: string) => string }) {
   const cards = canvas.cards.filter((c): c is H.VersionCanvasCardT => !!c)
-    .map((c) => ({ id: str(c.id), x: c.x, y: c.y, kind: cardKindNamed(str(c.kind)), fan: c.fan }))
+    .map((c) => ({ id: str(c.id), x: c.x, y: c.y, kind: c.kind === CardType.unspecified ? 'invalid' : cardKindNamed(CardType[c.kind]), fan: c.fan }))
   const map = miniMapLayout(cards, MAP_W, MAP_H)
   const at = new Map(map.cards.map((c) => [c.id, c]))
   const touched = new Set(changed.map((k) => k.split('/')[0]))
@@ -261,7 +263,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                 return (
                   <g key={str(c.id)}>
                     {last
-                      ? <circle cx={x(r.lane)} cy={y(i)} r={6} fill={stateColor(str(last.state))} />
+                      ? <circle cx={x(r.lane)} cy={y(i)} r={6} fill={stateColor(last.state)} />
                       : <circle cx={x(r.lane)} cy={y(i)} r={6} fill="var(--bg, #fff)" stroke={LANE_COLORS[r.lane % LANE_COLORS.length]} strokeWidth={2} />}
                     {whole.length < runs.length && <circle cx={x(r.lane)} cy={y(i)} r={8.5} fill="none" stroke="var(--secondary)" strokeWidth={1} strokeDasharray="2 2" />}
                     {str(c.id) === head && <circle cx={x(r.lane)} cy={y(i)} r={10} fill="none" stroke="var(--accent)" strokeWidth={2} />}
@@ -275,8 +277,8 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                 const runs = (c.runs ?? []).filter((x): x is R.VersionRunT => !!x)
                 const whole = runs.filter(settles)
                 const last = whole[whole.length - 1]
-                const ok = whole.filter((x) => str(x.state) === 'succeeded').length
-                const ng = whole.filter((x) => str(x.state) === 'failed').length
+                const ok = whole.filter((x) => x.state === D.RunState.succeeded).length
+                const ng = whole.filter((x) => x.state === D.RunState.failed).length
                 const partial = runs.length - whole.length
                 return (
                   <div key={id} className={`version-row${selected === id ? ' selected' : ''}`} style={{ height: ROW }}>
@@ -288,7 +290,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                       <span className="caption secondary">{ago(Number(c.time ?? 0n))}</span>
                     </div>
                     <div className="row gap8 caption">
-                      {last && <span style={{ color: stateColor(str(last.state)) }}>{L('全体の実行 {0} 回（成功 {1}・失敗 {2}）· 最後: {3}', whole.length, ok, ng, stateLabel(str(last.state)))}</span>}
+                      {last && <span style={{ color: stateColor(last.state) }}>{L('全体の実行 {0} 回（成功 {1}・失敗 {2}）· 最後: {3}', whole.length, ok, ng, stateLabel(last.state))}</span>}
                       {partial > 0 && <span className="secondary">{L('部分実行 {0} 回（未確定）', partial)}</span>}
                       {list(c.changed).length > 0 && <span className="secondary ellipsis">{changedText(list(c.changed).map(card => versionCardTitle(session, id, card)))}</span>}
                     </div>
@@ -322,7 +324,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                   <div style={{ fontWeight: 600 }}>{L('コメント')}</div>
                   {(session.versionComments.get(str(sel.id)) ?? []).filter((x): x is VersionCommentT => !!x).map((c, i) => (
                     <div key={i} className="col caption">
-                      <div className="secondary">{versionCardTitle(session, str(sel.id), str(c.card))} · {commentChange(str(c.change), str(c.by) || undefined)}</div>
+                      <div className="secondary">{versionCardTitle(session, str(sel.id), str(c.card))} · {commentChange(R.CommentChange[c.change], c.by === CommentActor.none ? undefined : CommentActor[c.by])}</div>
                       <div className="selectable" style={{ whiteSpace: 'pre-wrap' }}>{str(c.text)}</div>
                       {str(c.resolution) && <div className="secondary selectable">{str(c.resolution)}</div>}
                       {list(c.cards).length > 0 && <div className="secondary selectable">{L('変更した Card: {0}', list(c.cards).map(card => versionCardTitle(session, str(sel.id), card)).join(L('、')))}</div>}
@@ -337,9 +339,9 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                     <div key={i} className="col caption">
                       <div className="row gap6">
                         {settles(r)
-                          ? <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(str(r.state)) }} />
+                          ? <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(r.state) }} />
                           : <span style={{ width: 6, height: 6, borderRadius: 4, border: '1px dashed var(--secondary)' }} />}
-                        <span>{stateLabel(str(r.state))}</span>
+                        <span>{stateLabel(r.state)}</span>
                         {!settles(r) && <span className="secondary">{L('部分実行・未確定')}</span>}
                         <span className="secondary">{L('{0} 秒', r.seconds.toFixed(1))}</span>
                         <span className="flex1" />

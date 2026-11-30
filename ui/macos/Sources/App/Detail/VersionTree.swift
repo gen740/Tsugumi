@@ -389,20 +389,20 @@ struct VersionTreeView: View {
     [Color.blue, .purple, .teal, .pink, .indigo, .brown][lane % 6].opacity(0.75)
   }
 
-  static func stateColor(_ s: String) -> Color {
+  static func stateColor(_ s: Tsugumi_Data_RunState) -> Color {
     switch s {
-    case "succeeded": return .green
-    case "failed": return .red
+    case .succeeded: return .green
+    case .failed: return .red
     default: return .gray
     }
   }
 
-  static func stateLabel(_ s: String) -> String {
+  static func stateLabel(_ s: Tsugumi_Data_RunState) -> String {
     switch s {
-    case "succeeded": return String(localized: "成功")
-    case "failed": return String(localized: "失敗")
-    case "cancelled": return String(localized: "停止")
-    default: return s
+    case .succeeded: return String(localized: "成功")
+    case .failed: return String(localized: "失敗")
+    case .cancelled: return String(localized: "停止")
+    default: return s.label
     }
   }
 
@@ -430,8 +430,8 @@ struct VersionTreeView: View {
         let whole = c.wholeRunList
         let partial = c.runList.count - whole.count
         if let last = whole.last {
-          let ok = whole.filter { $0.state == "succeeded" }.count
-          let ng = whole.filter { $0.state == "failed" }.count
+          let ok = whole.filter { $0.state == .succeeded }.count
+          let ng = whole.filter { $0.state == .failed }.count
           Text("全体の実行 \(whole.count) 回（成功 \(ok)・失敗 \(ng)）· 最後: \(Self.stateLabel(last.state))")
             .font(.caption).foregroundStyle(Self.stateColor(last.state))
         }

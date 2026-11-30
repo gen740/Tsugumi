@@ -16,14 +16,25 @@ def native_name(key):
     return re.sub(r"_(\w)", lambda match: match[1].upper(), key.replace("IO", "Io"))
 
 
+# flatc's Swift generator appends "_" to a case named like a Swift keyword.
+SWIFT_KEYWORDS = {"none", "default", "case", "true", "false", "nil", "self", "Type", "init"}
+
+
+def swift_case(case):
+    return case + "_" if case in SWIFT_KEYWORDS else case
+
+
 def swift_values(source):
     enums, tables = document_schema(source)
     lines = []
     for name, cases in enums.items():
         lines += [f"extension Tsugumi_Document_{name} {{",
                   "  fileprivate init?(fileName: String) {", "    switch fileName {"]
-        lines += [f'    case "{case}": self = .{case}' for case in cases]
-        lines += ["    default: return nil", "    }", "  }", "}"]
+        lines += [f'    case "{case}": self = .{swift_case(case)}' for case in cases]
+        lines += ["    default: return nil", "    }", "  }",
+                  "  fileprivate var fileName: String {", "    switch self {"]
+        lines += [f'    case .{swift_case(case)}: return "{case}"' for case in cases]
+        lines += ["    }", "  }", "}"]
     for name, fields in tables.items():
         write, read = [], []
         for key, kind, options in fields:
@@ -32,7 +43,7 @@ def swift_values(source):
             vector = kind.startswith("[")
             base = kind.strip("[]")
             forward = {"string": ".string(x)", "bool": ".bool(x)", "ulong": ".uint(x)",
-                       "double": ".documentDouble(x)"}.get(base, ".string(String(describing: x))" if base in enums else "x.fileValue")
+                       "double": ".documentDouble(x)"}.get(base, ".string(x.fileName)" if base in enums else "x.fileValue")
             reverse = {"string": "x.string", "bool": "x.bool", "ulong": "x.uint64", "double": "x.double"}.get(
                 base, f"x.string.flatMap(Tsugumi_Document_{base}.init(fileName:))" if base in enums
                 else f"Tsugumi_Document_{base}T(fileValue: x)")
@@ -44,6 +55,11 @@ def swift_values(source):
             if "= true" in options:
                 write.append(f'    if !{field} {{ value["{key}"] = .bool(false) }}')
                 read.append(f'    {field} = {j}?.bool ?? true')
+            elif base in enums and not vector and "= null" not in options:
+                # An enum with a default: its first case, which is not written.
+                first = "." + swift_case(enums[base][0])
+                write.append(f'    if {field} != {first} {{ let x = {field}; value["{key}"] = {forward} }}')
+                read.append(f'    {field} = {expr} ?? {first}')
             elif "required" in options:
                 write.append(f'    do {{ let x = {field}; value["{key}"] = {forward} }}')
                 read.append(f'    if let x = ({expr}) {{ {field} = x }}')
@@ -77,8 +93,12 @@ def ts_values(sources):
                 if vector:
                     forward = f"x.map(x => {forward})"
                 guard = "x !== true" if "= true" in options else "x != null"
-                write.append(f"  {{ const x = table.{field}; if ({guard}) value.set('{key}', {forward}) }}")
                 fallback = "true" if "= true" in options else "null"
+                if base in enums and not vector and "= null" not in options:
+                    # An enum with a default: its first case, which is not written.
+                    guard = fallback = f"D.{base}.{enums[base][0]}"
+                    guard = f"x !== {guard}"
+                write.append(f"  {{ const x = table.{field}; if ({guard}) value.set('{key}', {forward}) }}")
                 read.append(f"  {{ const x = {j}; if (x != null) table.{field} = {expr} ?? {fallback} }}")
             lines += [f"export function file{name}(table: D.{name}T) {{", "  const value = obj()", *write, "  return value", "}",
                       f"export function wire{name}(value: J): D.{name}T {{", f"  const table = new D.{name}T()", *read, "  return table", "}"]

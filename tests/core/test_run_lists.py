@@ -429,7 +429,7 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     version_graph = client.call("VersionGraphRequest")
     note, = [note for commit in version_graph.commits for note in commit.runs or []
              if text(note.runId) == run_id]
-    assert text(note.state) == "failed"
+    assert note.state == RunState.failed
     page = invocation_page(client, run_id, "work")
     assert [(row.batchActivation, row.batchIndex, row.batchSize) for row in page.records] == [(1, 1, 2), (1, 2, 2)]
     assert all(row.state == CardState.failed and row.failure.kind == FailureKind.interrupted for row in page.records)

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "tsugumi/document/comments.hh"
+#include "tsugumi/protocol/tsugumi_generated.h"
 
 namespace tsugumi {
 
@@ -22,7 +23,7 @@ struct Document;
 
 struct VersionRunNote {
   std::string run_id;
-  std::string state;  // succeeded, failed, cancelled
+  Tsugumi::Data::RunState state = Tsugumi::Data::RunState::unspecified;
   std::string ended;  // ISO 8601 (UTC)
   double seconds = 0;
   // Neutral FlatBuffers facts about what ran (RPC.VersionRunFacts).
@@ -50,7 +51,8 @@ struct VersionCommit {
 struct VersionCanvasData {
   struct Card {
     std::string id;
-    std::string kind = "code";
+    // unspecified: the definition cannot be read in this version.
+    Tsugumi::Document::CardType kind = Tsugumi::Document::CardType::unspecified;
     uint32_t fan = 0;  // a Merge's inputs
   };
   std::vector<Card> cards;

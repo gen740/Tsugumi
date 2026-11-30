@@ -1627,7 +1627,7 @@ void Service::note_run_end(const RunStatusData& s,
   if (!s.commit || !s.run_id || !s.terminal()) return;
   VersionRunNote n;
   n.run_id = *s.run_id;
-  n.state = Tsugumi::Data::EnumNameRunState(s.state);
+  n.state = s.state;
   int64_t end = s.ended_at.value_or(0);
   int64_t start = s.started_at.value_or(s.accepted_at.value_or(end));
   n.ended = Versions::iso_utc(end);
@@ -1723,10 +1723,8 @@ auto pack_comments(FBB& b, const std::vector<comments::Change>& changes) {
   std::vector<flatbuffers::Offset<R::VersionComment>> entries;
   for (const auto& c : changes)
     entries.push_back(R::CreateVersionComment(
-        b, b.CreateString(c.card), b.CreateString(c.text),
-        b.CreateString(c.change),
-        c.resolution.empty() ? 0 : b.CreateString(c.resolution),
-        c.by.empty() ? 0 : b.CreateString(c.by),
+        b, b.CreateString(c.card), b.CreateString(c.text), c.change,
+        c.resolution.empty() ? 0 : b.CreateString(c.resolution), c.by,
         b.CreateVectorOfStrings(c.cards)));
   return b.CreateVector(entries);
 }
@@ -1748,8 +1746,7 @@ void Service::version_graph(RequestIn& req) {
     for (const auto& n : c.runs) {
       const auto facts = version_facts::run(n.facts);
       runs.push_back(R::CreateVersionRun(
-          b, b.CreateString(n.run_id), b.CreateString(n.state),
-          b.CreateString(n.ended), n.seconds, 0,
+          b, b.CreateString(n.run_id), n.state, b.CreateString(n.ended), n.seconds, 0,
           facts ? R::VersionRunFacts::Pack(b, facts.get()) : 0));
     }
     const auto facts = version_facts::commit(c.message);
@@ -1777,8 +1774,8 @@ void Service::version_canvas(RequestIn& req) {
   FBB b;
   std::vector<flatbuffers::Offset<R::VersionCanvasCard>> cards;
   for (const auto& c : canvas.cards)
-    cards.push_back(R::CreateVersionCanvasCard(b, b.CreateString(c.id),
-                                               b.CreateString(c.kind), c.fan));
+    cards.push_back(
+        R::CreateVersionCanvasCard(b, b.CreateString(c.id), c.kind, c.fan));
   std::vector<flatbuffers::Offset<R::VersionCanvasWire>> wires;
   for (const auto& [from, to] : canvas.wires)
     wires.push_back(R::CreateVersionCanvasWire(b, b.CreateString(from),

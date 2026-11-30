@@ -2,6 +2,8 @@
 import { layoutBytes } from './documentFixture'
 import assert from 'node:assert/strict'
 import { VersionCommentT } from '../shared/gen/tsugumi/rpc/version-comment'
+import { CommentChange } from '../shared/gen/tsugumi/rpc/comment-change'
+import { CardType, CommentActor } from '../shared/gen/tsugumi/document'
 
 const page = globalThis as Record<string, unknown>
 page.document = { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -94,7 +96,7 @@ assert.equal(cardKindNamed('something new'), 'invalid')
 // The UI asks only for the change record. No client-side diff, model or note write.
 const { ProjectSession } = await import('../src/model/session')
 const { layoutHost } = await import('../src/wire/hostLayout')
-const rawCanvas = { layout: layoutBytes('{"cards":{"plan":{"x":120,"y":80}}}'), cards: [{ id: 'plan', kind: 'draft', fan: 0 }], wires: [] }
+const rawCanvas = { layout: layoutBytes('{"cards":{"plan":{"x":120,"y":80}}}'), cards: [{ id: 'plan', kind: CardType.draft, fan: 0 }], wires: [] }
 const hostCanvas = { cards: [card('plan', 120, 80, 'draft')], wires: [] }
 let failNote = false
 {
@@ -113,7 +115,7 @@ let failNote = false
     async comments(project: string, commit: string) {
       assert.equal(project, 'project')
       assert.equal(commit, 'version')
-      return [new VersionCommentT('plan', 'Ask', 'resolved', null, 'agent', ['plan'])]
+      return [new VersionCommentT('plan', 'Ask', CommentChange.resolved, null, CommentActor.agent, ['plan'])]
     },
   }, versionComments: new Map(), versionNoteRequests: new Map(), versionNoteBusy: new Set(), versionNoteErrors: new Map(), versionNotes: new Map(), changed() {} })
   await session.loadVersionCanvas('version')

@@ -5,7 +5,12 @@
 #include <string>
 #include <vector>
 
+#include "tsugumi/protocol/tsugumi_generated.h"
+
 namespace tsugumi::comments {
+
+using Actor = Tsugumi::Document::CommentActor;
+using ChangeKind = Tsugumi::RPC::CommentChange;
 
 struct Comment {
   std::string card;
@@ -13,10 +18,9 @@ struct Comment {
   std::string text;
   bool resolved = false;
   std::string resolution;
-  std::string
-      author;  // "agent" or "user"; empty: not recorded (written by hand)
-  std::string edited_by;           // who last changed the text
-  std::string state_by;            // who last resolved or reopened it
+  Actor author = Actor::none;  // none: not recorded (written by hand)
+  Actor edited_by = Actor::none;   // who last changed the text
+  Actor state_by = Actor::none;    // who last resolved or reopened it
   std::vector<std::string> cards;  // what the save that resolved it changed
 };
 
@@ -24,9 +28,8 @@ struct Comment {
 struct Change {
   std::string card;
   std::string text;
-  std::string change;  // added, edited, resolved, reopened or removed
-  std::string
-      by;  // "agent", "user" or empty (not recorded: always for removed)
+  ChangeKind change = ChangeKind::unspecified;
+  Actor by = Actor::none;  // not recorded: always for removed
   std::string resolution;
   std::vector<std::string> cards;
 };

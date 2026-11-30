@@ -17,14 +17,18 @@ auto Names(const std::vector<std::string>& names, bool en) -> std::string {
 
 auto CommitText(const Tsugumi::RPC::VersionCommitFactsT& record, bool en)
     -> std::string {
-  if (record.kind == "create")
-    return en ? "Create the project" : "プロジェクトを作成";
-  if (record.kind == "checkout")
-    return en ? "Changes in progress" : "作業中の変更";
-  if (record.kind == "run")
-    return std::string(en ? "Run: " : "実行: ") +
-           (record.card.empty() ? "Workflow" : record.card);
-  return record.kind;
+  using Kind = Tsugumi::RPC::VersionCommitKind;
+  switch (record.kind) {
+    case Kind::create:
+      return en ? "Create the project" : "プロジェクトを作成";
+    case Kind::checkout:
+      return en ? "Changes in progress" : "作業中の変更";
+    case Kind::run:
+      return std::string(en ? "Run: " : "実行: ") +
+             (record.card.empty() ? "Workflow" : record.card);
+    default:
+      return Tsugumi::RPC::EnumNameVersionCommitKind(record.kind);
+  }
 }
 auto RunText(const Tsugumi::RPC::VersionRunFactsT& record, bool en)
     -> std::string {
@@ -34,7 +38,8 @@ auto RunText(const Tsugumi::RPC::VersionRunFactsT& record, bool en)
                                      ? " ×" + std::to_string(count->count)
                                      : ""));
   for (const auto& failure : record.failures)
-    failed.push_back(failure->card + (en ? " (" : "（") + failure->kind +
+    failed.push_back(failure->card + (en ? " (" : "（") +
+                     Tsugumi::Data::EnumNameFailureKind(failure->kind) +
                      (en ? ")" : "）"));
   std::string out =
       en ? (record.whole ? "whole"
@@ -62,16 +67,17 @@ auto ChangeText(const Tsugumi::RPC::VersionChangesT& record, bool en)
     std::string entry = std::string(en ? "Changed " : "変更: ") +
                         (change->card.empty() ? "Workflow" : change->card) +
                         " (";
-    for (const auto& kind : change->kinds) {
-      std::string label = kind;
+    for (const auto kind : change->kinds) {
+      using Kind = Tsugumi::RPC::VersionChangeKind;
+      std::string label = Tsugumi::RPC::EnumNameVersionChangeKind(kind);
       if (!en) {
-        if (kind == "definition")
+        if (kind == Kind::definition)
           label = "定義";
-        else if (kind == "parameters")
+        else if (kind == Kind::parameters)
           label = "パラメータ";
-        else if (kind == "source")
+        else if (kind == Kind::source)
           label = "ソース";
-        else if (kind == "wiring")
+        else if (kind == Kind::wiring)
           label = "接続";
       }
       entry += (entry.back() == '(' ? "" : ", ") + label;

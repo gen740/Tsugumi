@@ -12,11 +12,25 @@ enum CardKind: String {
   /// The _card.json "type" names.
   static let types: [CardKind] = [.trigger, .checkpoint, .merge, .collect, .draft, .subgraph, .code]
 
-  /// A kind by its _card.json "type" name (also VersionCanvasCard.kind, empty
-  /// for a definition the daemon cannot read). Anything else is `invalid`: the
+  /// A kind by its _card.json "type" name. Anything else is `invalid`: the
   /// Card shows as a definition error, with no ports and no run.
   static func named(_ name: String?) -> CardKind {
     types.first { $0.rawValue == name } ?? .invalid
+  }
+
+  /// A version's Card type (VersionCanvasCard.kind); unspecified for a
+  /// definition the daemon cannot read is `invalid`.
+  static func named(_ type: Tsugumi_Document_CardType) -> CardKind {
+    switch type {
+    case .code: return .code
+    case .draft: return .draft
+    case .trigger: return .trigger
+    case .merge: return .merge
+    case .collect: return .collect
+    case .subgraph: return .subgraph
+    case .checkpoint: return .checkpoint
+    default: return .invalid
+    }
   }
 
   func displaySymbol(_ custom: String?) -> String {
