@@ -207,11 +207,6 @@ let
       umount /run/tsugumi/binary-caches
       echo "binary caches: the settings are not valid Nix configuration; starting with the default caches only"
     fi
-    # What the daemon will use, for the run records (URLs only; tsugumi-vmd
-    # hands the file to every project's tsugumid).
-    nix config show substituters 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) print $i }' > /run/tsugumi-substituters
-    chmod 0644 /run/tsugumi-substituters
-    echo "binary caches: $(wc -l < /run/tsugumi-substituters) configured"
     rm -f /nix/var/nix/daemon-socket/socket
     nix-daemon --daemon >/persist/nix-daemon.log 2>&1 &
     ${vm-system}/vmd --wait-daemon "$!" /nix/var/nix/daemon-socket/socket \

@@ -121,8 +121,6 @@ auto NixStore::store_dir() -> std::string {
   return dir && *dir ? dir : "/nix/store";
 }
 
-auto NixStore::substituters() -> std::vector<std::string> { return {}; }
-
 auto NixStore::closure(const std::string& path) -> std::vector<std::string> {
   return {path};
 }

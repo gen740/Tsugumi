@@ -51,7 +51,6 @@ struct Options {
   stdfs::path usage_file;
   stdfs::path host_folders;
   bool project_shell = false;
-  stdfs::path substituters_file;
   stdfs::path prepare_cards;
   stdfs::path prepare_native_cards;
   stdfs::path prepared_cards;
@@ -72,7 +71,7 @@ void usage() {
       "                [--scratch-dir DIR] [--run-scratch-dir DIR] "
       "[--usage-roots-dir DIR]\n"
       "                [--usage-file FILE]\n"
-      "                [--host-folders DIR] [--substituters-file FILE]\n"
+      "                [--host-folders DIR]\n"
       "       tsugumid --project DIR --prepare-cards FILE [options]\n"
       "                builds every Code Card without running any, writes one\n"
       "                FlatBuffer manifest to FILE and exits\n"
@@ -133,8 +132,6 @@ std::optional<Options> parse(int argc, char** argv) {
       o.host_folders = next();
     else if (a == "--project-shell")
       o.project_shell = true;
-    else if (a == "--substituters-file")
-      o.substituters_file = next();
     else if (a == "--prepare-cards")
       o.prepare_cards = next();
     else if (a == "--prepare-native-cards")
@@ -276,7 +273,6 @@ int run_daemon(int argc, char** argv) {
   so.usage_file = opt.usage_file;
   so.host_folders = opt.host_folders;
   so.project_shell = opt.project_shell;
-  so.substituters_file = opt.substituters_file;
   so.prepared_cards = opt.prepared_cards;
   so.packed_builds = opt.packed_builds;
   so.application_support = support;

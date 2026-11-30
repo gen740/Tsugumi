@@ -599,9 +599,7 @@ Catalog::Catalog() {
         tool.spec.description += " Agent pages default to 2048 bytes.";
       if (tool.spec.name == "run_history" ||
           tool.spec.name == "run_invocations" ||
-          tool.spec.name == "artifact_list" ||
-          tool.spec.name == "run_environments" ||
-          tool.spec.name == "run_environment_paths")
+          tool.spec.name == "artifact_list")
         tool.spec.description +=
             " Agent pages default to 8; continue with the "
             "returned cursor or next_offset.";
@@ -834,7 +832,6 @@ auto IsReadOnlyProjectRequest(std::string_view name) -> bool {
       "artifact_list", "artifact_read", "log_range", "input_types", "output_types",
       "version_graph", "version_canvas", "version_diff", "version_comments",
       "version_note", "nix_path_lock_source", "rewrite_param_literal", "run_latest_invocations",
-      "run_environments", "run_environment_paths", "run_environment_uses",
       "project_cache_usage", "project_host_requirements", "project_activity",
       "run_definition_paths", "card_view_read", "run_view_pictures",
       "run_view_picture_read"};

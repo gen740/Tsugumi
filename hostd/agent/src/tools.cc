@@ -1297,8 +1297,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
       args["limit_bytes"] = std::to_string(kResultPageBytes);
   }
   if (call.name == "run_history" || call.name == "run_invocations" ||
-      call.name == "artifact_list" || call.name == "run_environments" ||
-      call.name == "run_environment_paths") {
+      call.name == "artifact_list") {
     if (!args.contains("limit") && !args.contains("artifact_ids"))
       args["limit"] = "8";
   }

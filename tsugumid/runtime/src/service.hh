@@ -72,10 +72,6 @@ struct ServiceOptions {
   // they are (a tsugumid on the Mac itself).
   std::filesystem::path host_folders;
   bool project_shell = false;  // enabled by the isolated project launcher
-  // The binary caches of the Nix daemon that builds for this project, one URL
-  // per line, written by a launcher whose daemon reads settings this process
-  // cannot see (the shared VM). Empty: this process's own Nix configuration.
-  std::filesystem::path substituters_file;
   // Builds made ahead (--prepare-cards output). When set, no Card is
   // evaluated: each uses its prepared build, and a Card without one, or
   // whose definition changed since, fails.
@@ -112,9 +108,6 @@ class Service : public RequestSink {
   }
   auto packed_debug() const -> bool;
   auto packed_fast() const -> bool;
-  // The binary caches configured for this project's builds (URLs without
-  // credentials or query strings), fixed when the project opens.
-  const std::vector<std::string>& substituters() const { return substituters_; }
   NixRunner& nix() { return *nix_; }
   // Builds every Code Card the way a run would, without running any
   // (tsugumid --prepare-cards): a FlatBuffer consumed by --prepared-cards.
@@ -315,7 +308,6 @@ class Service : public RequestSink {
   std::optional<ViewRecord> load_view(const std::string& view_id);
 
   ServiceOptions opts_;
-  std::vector<std::string> substituters_;
   std::unique_ptr<Store> store_;
   std::unique_ptr<History> history_;
   std::unique_ptr<Versions> versions_;

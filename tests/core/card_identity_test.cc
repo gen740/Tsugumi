@@ -52,13 +52,11 @@ TEST(CoreLifecycle, NeverRunProjectDoesNotCreateRunScratch) {
     ~Cleanup() { std::filesystem::remove_all(root); }
   } cleanup{root};
   fs::write_atomic(root / "tsugumi.json", initial_project_json("test", {}));
-  fs::write_atomic(root / "substituters", "");
   ServiceOptions options;
   options.root = root;
   options.scratch_dir = root / "scratch";
   options.run_scratch_dir = root / "run-scratch";
   options.usage_file = root / "usage";
-  options.substituters_file = root / "substituters";
   Service service(options);
   Server server({}, &service);
   service.attach(&server);

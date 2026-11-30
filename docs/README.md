@@ -16,7 +16,7 @@ pre-1.0 releases. Use matching versions of Tsugumi and tsugumi-kit.
 | [Installation](INSTALL.md) | Install, update and build Tsugumi |
 | [Usage](Usage.md) | Canvas tools, runs, settings and Agent controls |
 | [Bundled demos](Demos.md) | Choose a demo, try a change and inspect the result |
-| [Run history](RunHistory.md) | Inspect runs, look up runtime packages and open artifacts |
+| [Run history](RunHistory.md) | Inspect runs and open artifacts |
 | [Versions](Versions.md) | Browse Git versions and start a new trial from a saved version |
 | [Before relying on a result](Limitations.md) | Check the conditions, evidence and permissions behind a result |
 | [Glossary](Glossary.md) | Cards, Drafts, runs, invocations and other terms |

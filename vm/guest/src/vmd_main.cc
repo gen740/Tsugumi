@@ -346,7 +346,6 @@ const std::string kRpc = "/run/tsugumi-rpc";
 std::string rpc_dir(const std::string& id) { return kRpc + "/" + id; }
 // The nix-daemon's binary caches, one URL per line (no keys, no credentials):
 // written by /init, readable by every project.
-const std::string kSubstituters = "/run/tsugumi-substituters";
 // Where a project's Nix build client asks for its builds' CPU time.
 const std::string kBuildCpu = "/run/tsugumi-build-cpu";
 
@@ -636,7 +635,6 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   // The binary caches of this VM's nix-daemon, for the run records. A project
   // cannot read the daemon's settings (they sit beside the caches' credentials
   // under /run/tsugumi, which its view replaces); /init wrote this list.
-  args.argv.insert(args.argv.end(), {"--substituters-file", kSubstituters});
   for (const auto& origin : request.origins)
     args.argv.insert(args.argv.end(), {"--allow-origin", origin});
   args.env = project_env(id);

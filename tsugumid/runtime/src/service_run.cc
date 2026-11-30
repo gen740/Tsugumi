@@ -572,19 +572,15 @@ auto Service::run_environments(RequestIn& req) -> void {
     throw Failed(FailureKind::invalid_request, "offset is too large");
   FBB b;
   std::vector<flatbuffers::Offset<R::BuildEnvironment>> rows;
-  std::vector<flatbuffers::Offset<flatbuffers::String>> caches;
   bool more = false;
   history_->read([&](sql::Db& db) {
     if (!History::run(db, run))
       throw Failed(FailureKind::not_found, "unknown run");
-    auto s = db.prepare(
-        "SELECT url FROM run_substituters WHERE run_id=? ORDER BY position");
-    s.bind(1, run);
-    while (s.step()) caches.push_back(b.CreateString(s.text(0)));
     auto q = db.prepare(
-        "SELECT id, derivation, manifest, system, path_count "
-        "FROM build_environments "
-        "WHERE run_id=? ORDER BY rowid LIMIT ? OFFSET ?");
+        "SELECT e.id, e.derivation, e.manifest, e.system, "
+        "(SELECT count(*) FROM environment_paths p WHERE p.run_id=e.run_id "
+        "AND p.environment_id=e.id) FROM build_environments e "
+        "WHERE e.run_id=? ORDER BY e.rowid LIMIT ? OFFSET ?");
     q.bind(1, run).bind(2, static_cast<int>(limit + 1)).bind(3, offset);
     while (q.step()) {
       const auto id = q.text(0), derivation = q.text(1), manifest = q.text(2),
@@ -604,10 +600,8 @@ auto Service::run_environments(RequestIn& req) -> void {
     }
   });
   auto values = b.CreateVector(rows);
-  auto substituters = b.CreateVector(caches);
   R::BuildEnvironmentPageBuilder page(b);
   page.add_environments(values);
-  page.add_substituters(substituters);
   if (more) page.add_next_offset(offset + rows.size());
   auto off = page.Finish();
   reply(req, wire::reply(b, req.request_id,
@@ -629,19 +623,10 @@ auto Service::run_environment_paths(RequestIn& req) -> void {
   uint64_t total = 0;
   history_->read([&](sql::Db& db) {
     auto environment = db.prepare(
-        "SELECT path_count FROM build_environments WHERE run_id=? AND id=?");
+        "SELECT 1 FROM build_environments WHERE run_id=? AND id=?");
     environment.bind(1, run).bind(2, id);
     if (!environment.step())
       throw Failed(FailureKind::not_found, "unknown run environment");
-    const auto recorded_count = environment.u64(0);
-    auto actual = db.prepare(
-        "SELECT count(*) FROM environment_paths WHERE "
-        "run_id=? AND environment_id=?");
-    actual.bind(1, run).bind(2, id);
-    actual.step();
-    if (actual.u64(0) != recorded_count)
-      throw Failed(FailureKind::integrity_error,
-                   "recorded environment has missing store paths");
     const std::string predicate =
         "FROM environment_paths WHERE run_id=?1 AND environment_id=?2 "
         "AND instr(lower(path), lower(?3))>0 ";

@@ -11,7 +11,6 @@
 #include <cerrno>
 #include <charconv>
 #include <cmath>
-#include <fstream>
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
@@ -221,34 +220,6 @@ std::string request_digest(const R::Request* req) {
 
 // ---------------------------------------------------------------------------
 
-namespace {
-
-// What a run records about its binary caches: where packages may have come
-// from, never how to authenticate there. A URL's userinfo and query string
-// (tokens, S3 profiles) are dropped; so is anything that is not one printable
-// line of a sane length.
-std::vector<std::string> configured_substituters(const stdfs::path& file) {
-  std::vector<std::string> raw;
-  if (file.empty()) {
-    raw = NixStore::substituters();
-  } else {
-    std::ifstream in(file);
-    if (!in)
-      log::error("cannot read the binary cache list " + file.string() +
-                 ": runs will record none");
-    for (std::string line; std::getline(in, line);) raw.push_back(line);
-  }
-  std::vector<std::string> urls;
-  for (auto url : raw) {
-    url = text::public_cache_endpoint(std::move(url));
-    if (!url.empty() && urls.size() < 64 && !std::ranges::contains(urls, url))
-      urls.push_back(url);
-  }
-  return urls;
-}
-
-}  // namespace
-
 Service::Service(ServiceOptions opts) : opts_(std::move(opts)) {
   mutation_lane_ = std::make_unique<Lane>(1);
   read_pool_ = std::make_unique<Lane>(6);
@@ -303,8 +274,6 @@ void Service::open() {
   nix_ = std::make_unique<NixRunner>(*this);
   versions_ = std::make_unique<Versions>(opts_.root);
 
-  if (!packed_builds_)
-    substituters_ = configured_substituters(opts_.substituters_file);
   run_scratch_ = disk_scratch_path(opts_.run_scratch_dir.empty()
                                        ? default_run_scratch(opts_.root)
                                        : opts_.run_scratch_dir);

@@ -20,13 +20,6 @@ auto NixStore::store_dir() -> std::string {
   return dir;
 }
 
-std::vector<std::string> NixStore::substituters() {
-  std::vector<std::string> urls;
-  for (const auto& ref : nix::settings.getWorkerSettings().substituters.get())
-    urls.push_back(ref.render(false));
-  return urls;
-}
-
 auto NixStore::closure(const std::string& path) -> std::vector<std::string> {
   auto store = nix::openStore();
   nix::StorePathSet closure;

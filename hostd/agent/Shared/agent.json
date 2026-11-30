@@ -26,8 +26,6 @@
     "VersionGraphRequest",
     "VersionCanvasRequest",
     "RunLatestInvocationsRequest",
-    "RunEnvironmentsRequest",
-    "RunEnvironmentPathsRequest",
     "ProjectShellRequest",
     "ProjectCacheUsageRequest",
     "ProjectCacheClearRequest",
@@ -508,14 +506,6 @@
           {
             "name": "value",
             "tool": "run_value_read"
-          },
-          {
-            "name": "environments",
-            "tool": "run_environments"
-          },
-          {
-            "name": "environment_paths",
-            "tool": "run_environment_paths"
           }
         ]
       },

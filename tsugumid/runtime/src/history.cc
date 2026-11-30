@@ -653,12 +653,10 @@ CREATE TABLE IF NOT EXISTS runs(
   partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS build_environments(
   run_id TEXT NOT NULL, id TEXT NOT NULL, derivation TEXT NOT NULL, manifest TEXT NOT NULL,
-  system TEXT NOT NULL, path_count INTEGER NOT NULL, PRIMARY KEY(run_id, id));
+  system TEXT NOT NULL, PRIMARY KEY(run_id, id));
 CREATE TABLE IF NOT EXISTS environment_paths(
   run_id TEXT NOT NULL, environment_id TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL,
   PRIMARY KEY(run_id, environment_id, position));
-CREATE TABLE IF NOT EXISTS run_substituters(
-  run_id TEXT NOT NULL, position INTEGER NOT NULL, url TEXT NOT NULL, PRIMARY KEY(run_id, position));
 CREATE TABLE IF NOT EXISTS run_cards(run_id TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY(run_id, card));
 CREATE TABLE IF NOT EXISTS run_batches(
   run_id TEXT NOT NULL, card TEXT NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
@@ -851,13 +849,12 @@ auto History::put_environment(sql::Db& db, const std::string& run_id,
   count.bind(1, run_id);
   count.step();
   const auto id = std::to_string(count.i64(0) + 1);
-  db.prepare("INSERT INTO build_environments VALUES(?,?,?,?,?,?)")
+  db.prepare("INSERT INTO build_environments VALUES(?,?,?,?,?)")
       .bind(1, run_id)
       .bind(2, id)
       .bind(3, e.derivation)
       .bind(4, e.manifest)
       .bind(5, e.system)
-      .bind(6, static_cast<uint64_t>(e.paths.size()))
       .run();
   auto insert = db.prepare("INSERT INTO environment_paths VALUES(?,?,?,?)");
   for (size_t i = 0; i < e.paths.size(); ++i) {
@@ -869,19 +866,6 @@ auto History::put_environment(sql::Db& db, const std::string& run_id,
     insert.reset();
   }
   return id;
-}
-
-auto History::put_substituters(sql::Db& db, const std::string& run_id,
-                               const std::vector<std::string>& urls) -> void {
-  auto insert =
-      db.prepare("INSERT OR IGNORE INTO run_substituters VALUES(?,?,?)");
-  for (size_t i = 0; i < urls.size(); ++i) {
-    insert.bind(1, run_id)
-        .bind(2, static_cast<uint64_t>(i))
-        .bind(3, urls[i])
-        .run();
-    insert.reset();
-  }
 }
 
 auto History::next_run_id(sql::Db& db) -> std::string {
@@ -2264,7 +2248,7 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
   // be needed by them.
   for (const auto* table :
        {"runs", "run_cards", "run_batches", "build_environments",
-        "environment_paths", "run_substituters", "run_commits", "invocations",
+        "environment_paths", "run_commits", "invocations",
         "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
         "log_truncations", "artifacts", "run_definition_paths",
         "view_pictures"})

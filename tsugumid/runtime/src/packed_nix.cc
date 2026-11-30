@@ -58,7 +58,6 @@ auto publish_to_relay_cache(const std::string&, const std::string&,
 }
 
 auto NixStore::store_dir() -> std::string { unavailable(); }
-auto NixStore::substituters() -> std::vector<std::string> { unavailable(); }
 auto NixStore::rooted_usage(const std::vector<std::vector<std::string>>&)
     -> std::vector<std::map<std::string, uint64_t>> {
   unavailable();

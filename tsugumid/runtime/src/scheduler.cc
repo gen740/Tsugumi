@@ -2503,7 +2503,6 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     }
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
-    History::put_substituters(db, *s.status.run_id, svc_.substituters());
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);
   });
   svc_.server()->broadcast(status_note(s.status, true));
