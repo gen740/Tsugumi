@@ -25,6 +25,7 @@
 #include "host/credentials.hh"
 #include "host/descriptor.hh"
 #include "host/models.hh"
+#include "host/mcp_oauth.hh"
 #include "host/skills.hh"
 #include "host/structured_value.hh"
 #include "tsugumi/util/c_handle.hh"
@@ -985,6 +986,7 @@ Settings::Settings(const std::filesystem::path& d, Credentials& credentials,
           std::move(publish))) {}
 Settings::~Settings() = default;
 auto Settings::Handles(H::RequestPayload type) -> bool {
+  if (HandlesMcpOAuth(type)) return true;
   switch (type) {
     case H::RequestPayload::ModelSelectionRequest:
     case H::RequestPayload::SettingsGetRequest:
@@ -1009,6 +1011,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
   auto& s = *state_;
   std::unique_lock lock(s.mutex);
   try {
+    if (HandlesMcpOAuth(request.value_type())) return McpOAuth(s.db, request, id);
     switch (request.value_type()) {
       case H::RequestPayload::ModelSelectionRequest: {
         const auto& p = *request.value_as_ModelSelectionRequest();

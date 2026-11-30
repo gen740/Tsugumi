@@ -725,6 +725,25 @@ table Identifier { id:string (required); }
 // identifier, which the page then presents in its HelloRequest.
 table PageConnection { user_token:string (required, trace_secret); }
 
+// Remote MCP OAuth. Only the local Host service handles these messages.
+// The browser sees the matching code. The independent browser handle proves
+// possession of the authorization request and never reaches the settings UI.
+table McpRegisterRequest { resource:string (required); auth_method:string (required); redirect_uris:[string] (required); }
+table McpRegistration { client_id:string (required); secret:string (trace_secret); }
+table McpAuthorizeRequest { client_id:string (required); resource:string (required); redirect_uri:string (required); challenge:string (required); state:string (trace_secret); }
+table McpWaiting { match_code:string (required); handle:string (required, trace_secret); }
+table McpPollRequest { match_code:string (required); handle:string (required, trace_secret); resource:string (required); }
+table McpAuthorization { status:string (required); redirect_uri:string; state:string (trace_secret); code:string (trace_secret); }
+table McpTokenRequest { client_id:string (required); resource:string (required); auth_method:string (required); secret:string (trace_secret); refresh:bool; credential:string (required, trace_secret); redirect_uri:string; code_verifier:string (trace_secret); }
+table McpTokens { access_token:string (required, trace_secret); refresh_token:string (required, trace_secret); expires_in:uint; }
+table McpInspectRequest { resource:string (required); token:string (required, trace_secret); }
+table McpIdentity { grant_id:string; }
+table McpConnectionsRequest {}
+enum McpAction:byte { Refuse, Approve, Revoke }
+table McpConnectionActionRequest { id:string (required); action:McpAction; }
+table McpConnection { id:string (required); client_id:string (required); redirect_uri:string (required); match_code:string; pending:bool; }
+table McpConnections { connections:[McpConnection]; }
+
 union RequestPayload {
   VersionCommentsRequest,
   BinaryCachesGetRequest, BinaryCachesPutRequest, GuideGetRequest, GuideAdvanceRequest, HelloRequest:Tsugumi.Service.HelloRequest, EnvironmentRequest, HostRuntimeRequest, HostTerminalRequest, SettingsGetRequest, SettingsUpdateRequest, ProviderSetRequest, ProviderStatusRequest, SignInBeginRequest, SignInActionRequest, SignInStatusRequest,
@@ -746,7 +765,8 @@ union RequestPayload {
   ExecutionProbeRemeasureRequest,
   CachePushTargetGetRequest, CachePushTargetPutRequest,
   HostReleaseRequest,
-  SavedStateRequest:Tsugumi.Service.SavedStateRequest
+  SavedStateRequest:Tsugumi.Service.SavedStateRequest,
+  McpRegisterRequest, McpAuthorizeRequest, McpPollRequest, McpTokenRequest, McpInspectRequest, McpConnectionsRequest, McpConnectionActionRequest
 }
 table Request { value:RequestPayload; }
 union ReplyPayload {
@@ -765,7 +785,8 @@ union ReplyPayload {
   TemplateList,
   ViewWindows, ViewActionResult,
   CachePushTarget, LayoutCompleted,
-  SavedState:Tsugumi.Service.SavedState
+  SavedState:Tsugumi.Service.SavedState,
+  McpRegistration, McpWaiting, McpAuthorization, McpTokens, McpIdentity, McpConnections
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply, Event }

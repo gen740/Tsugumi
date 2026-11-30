@@ -6,6 +6,14 @@ namespace tsugumi::host {
 namespace {
 auto HostSchema(sql::Db& db) -> void {
   db.exec(
+      "CREATE TABLE IF NOT EXISTS mcp_clients(id TEXT PRIMARY KEY, resource TEXT NOT NULL,"
+      "redirects TEXT NOT NULL, method TEXT NOT NULL, secret TEXT NOT NULL, used INTEGER NOT NULL);"
+      "CREATE TABLE IF NOT EXISTS mcp_grants(id TEXT PRIMARY KEY, client TEXT NOT NULL,"
+      "redirect TEXT NOT NULL, match_code TEXT UNIQUE, handle TEXT UNIQUE, state TEXT, challenge TEXT,"
+      "status TEXT NOT NULL, code TEXT UNIQUE, access TEXT UNIQUE, refresh TEXT UNIQUE,"
+      "access_until INTEGER, expires INTEGER NOT NULL);"
+      "CREATE TABLE IF NOT EXISTS mcp_spent(token TEXT PRIMARY KEY, grant_id TEXT NOT NULL);");
+  db.exec(
       "CREATE TABLE IF NOT EXISTS identifiers(scope TEXT NOT NULL, id TEXT "
       "NOT NULL, PRIMARY KEY(scope,id))");
   db.exec(
