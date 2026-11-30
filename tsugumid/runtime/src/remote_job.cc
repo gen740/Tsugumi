@@ -403,10 +403,19 @@ auto RemoteJobClient::catalog(std::stop_token stop, bool recent) const
   std::vector<RemoteTarget> targets;
   for (const auto& t : catalog->services) {
     const auto& c = *t->capabilities;
-    targets.push_back({t->id, c.native_system, c.systems, c.server_id,
-                       t->available, c.resource_limits, c.max_jobs,
-                       t->unavailable_reason, false, false, t->probe_revision,
-                       c.worker_contract.value_or(0)});
+    targets.push_back({t->id,
+                       c.native_system,
+                       c.systems,
+                       c.server_id,
+                       t->available,
+                       c.resource_limits,
+                       c.max_jobs,
+                       t->unavailable_reason,
+                       false,
+                       false,
+                       t->probe_revision,
+                       c.worker_contract.value_or(0),
+                       {c.cpu_capacity_millis, c.memory_capacity_bytes}});
   }
   if (recent) {
     std::lock_guard lock(settings_mutex_);
@@ -436,8 +445,10 @@ auto RemoteJobClient::probe(std::string_view service,
     throw Failed(FailureKind::unsupported,
                  "The remote worker's server ID changed. Verify the registered "
                  "endpoint.");
-  return {c.native_system, c.instance_id, c.systems,   c.resource_limits,
-          c.max_jobs,      c.active_jobs, c.probe_life};
+  return {c.native_system, c.instance_id,
+          c.systems,       c.resource_limits,
+          c.max_jobs,      c.active_jobs,
+          c.probe_life,    {c.cpu_capacity_millis, c.memory_capacity_bytes}};
 }
 auto RemoteJobClient::cache_settings(std::string_view service,
                                      std::stop_token stop) const

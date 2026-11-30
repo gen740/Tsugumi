@@ -17,6 +17,7 @@ TEST(RemoteExecutionCapabilities, FiltersUnsupportedLimits) {
   target.available = true;
   EXPECT_TRUE(Service::execution_diagnostic(node, {target}));
   target.resource_limits = true;
+  target.capacity = node.settings.sandbox.limits;
   EXPECT_FALSE(Service::execution_diagnostic(node, {target}));
 }
 TEST(RemoteExecutionCapabilities,

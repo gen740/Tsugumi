@@ -1058,7 +1058,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
         target.available, target.resource_limits,
         target.max_jobs ? flatbuffers::Optional(target.max_jobs)
                         : flatbuffers::nullopt,
-        sandbox));
+        sandbox, target.capacity.cpu_millis, target.capacity.memory_bytes));
   }
   auto execution_services = b.CreateVector(services);
   flatbuffers::Offset<flatbuffers::Vector<uint8_t>> view;

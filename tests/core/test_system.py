@@ -68,6 +68,7 @@ def registered_remote(monkeypatch, resource_limits):
         def handle(self):
             assert R.read_broker_request(self.rfile).bodyType == R.RequestBody.CatalogRequest
             caps = R.CapabilitiesT(serverId="2" * 64, nativeSystem=FOREIGN, systems=[FOREIGN],
+                                   cpuCapacityMillis=500, memoryCapacityBytes=256 << 20,
                                    resourceLimits=resource_limits, maxJobs=8, workerContract=R.WORKER_CONTRACT)
             self.wfile.write(R.frame(R.reply(R.ReplyBody.Catalog, R.CatalogT(
                 services=[
@@ -103,8 +104,10 @@ def registered_remote(monkeypatch, resource_limits):
     (True, {"systems": [NATIVE.split("-")[0] + "-linux"],
       "sandbox": {"limits": {"cpu": 0.5, "memoryMiB": 256}}}, True),
     (True, {"sandbox": {"limits": {"cpu": 0.5, "memoryMiB": 256}}}, True),
+    (True, {"sandbox": {"limits": {"cpu": 0.501}}}, False),
+    (True, {"sandbox": {"limits": {"memoryMiB": 257}}}, False),
     (False, {"sandbox": {"limits": {"cpu": 0.5, "memoryMiB": 256}}}, False),
-], ids=["unlimited", "gui", "no-filesystem", "no-pid", "isolation-switches", "empty-host-folders", "nonempty-host-folders", "wrong-system", "remote-native", "unsupported-limits"])
+], ids=["unlimited", "gui", "no-filesystem", "no-pid", "isolation-switches", "empty-host-folders", "nonempty-host-folders", "wrong-system", "remote-native", "over-cpu", "over-memory", "unsupported-limits"])
 def test_worker_validation_checks_sandbox_options_and_resources(
         project, core_factory, registered_remote, resource_limits, settings, valid):
     """Placement filters the broker catalog before a run starts."""
@@ -118,6 +121,7 @@ def test_worker_validation_checks_sandbox_options_and_resources(
     assert cluster.kind == ExecutionServiceKind.remote_daemon
     assert text(cluster.nativeSystem) == FOREIGN
     assert cluster.resourceLimits == resource_limits
+    assert cluster.cpuCapacityMillis == 500 and cluster.memoryCapacityBytes == 256 << 20
     assert cluster.maxJobs == 8
     validation = client.call("ProjectValidateRequest")
     if valid:

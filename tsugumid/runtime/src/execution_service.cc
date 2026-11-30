@@ -136,6 +136,10 @@ auto LocalExecutionService::prepare(const Node& node,
   if (node.settings.sandbox.limits.limited() && !worker_limits_available())
     throw Failed(FailureKind::unsupported,
                  "sandbox.limits requires a delegated cgroup v2 subtree");
+  if (node.settings.sandbox.limits.limited() &&
+      !node.settings.sandbox.limits.fits(local_worker_capacity()))
+    throw Failed(FailureKind::unsupported,
+                 "sandbox limits exceed worker capacity");
   if (node.settings.grants.gui &&
       (!service_.options().gcroots_dir.empty() || !worker_gui_available()))
     throw Failed(FailureKind::unsupported,

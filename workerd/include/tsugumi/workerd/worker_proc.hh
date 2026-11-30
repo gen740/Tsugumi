@@ -92,6 +92,8 @@ auto worker_has_bwrap() -> bool;
 #ifdef __APPLE__
 auto worker_has_seatbelt() -> bool;
 #endif
+auto worker_capacity(const std::filesystem::path& cgroup) -> ExecutionResources;
+auto local_worker_capacity() -> ExecutionResources;
 auto worker_limits_available() -> bool;
 auto worker_gui_available() -> bool;
 auto remove_card_cgroup(const std::filesystem::path& path) -> void;

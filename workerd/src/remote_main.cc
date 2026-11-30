@@ -578,6 +578,9 @@ class Daemon {
     c.instance_id = instance;
     c.native_system = system_;
     c.systems = {system_};
+    const auto capacity = worker_capacity(config_.cgroup);
+    c.cpu_capacity_millis = capacity.cpu_millis;
+    c.memory_capacity_bytes = capacity.memory_bytes;
     c.resource_limits = !config_.cgroup.empty();
     c.max_jobs = settings_.max_jobs();
     c.label = settings_.saved().name;
@@ -678,12 +681,19 @@ class Daemon {
             spec->memory_bytes > (uint64_t{1} << 40) ||
             (spec->memory_bytes && spec->memory_bytes < (uint64_t{1} << 20)))
           throw Error(R::ErrorCode::Rejected, "invalid sandbox limits");
-        if ((spec->cpu_millis || spec->memory_bytes) && config_.cgroup.empty())
-          throw Error(R::ErrorCode::Rejected,
-                      "sandbox limits require a delegated cgroup v2 subtree");
+        const ExecutionResources limits{static_cast<uint32_t>(spec->cpu_millis),
+                                        spec->memory_bytes};
+        std::string admission_error;
+        if (limits.limited() && config_.cgroup.empty())
+          admission_error =
+              "sandbox limits require a delegated cgroup v2 subtree";
+        else if (limits.limited() &&
+                 !limits.fits(worker_capacity(config_.cgroup)))
+          admission_error = "sandbox limits exceed worker capacity";
         std::lock_guard guard(channel_mutex_);
-        const auto submitted = journal->submit(
-            job, data, parse_input_blobs(*spec), q.core_life_id);
+        const auto submitted =
+            journal->submit(job, data, parse_input_blobs(*spec), q.core_life_id,
+                            admission_error);
         const auto channel = channel_key(*journal, job);
         if (submitted.state == R::JobState::Queued &&
             !cache_settings_.contains(channel)) {

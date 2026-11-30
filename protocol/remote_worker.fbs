@@ -165,6 +165,8 @@ table Capabilities {
   // The source revision the worker was built from (the flake's revision),
   // empty when the build does not say. Shown to people; never compared.
   revision:string;
+  // Total worker capacity, including visible cgroup ceilings. Not a reservation.
+  cpu_capacity_millis:uint; memory_capacity_bytes:ulong;
   // New fields go here, at the end: hostd stores this table and must still
   // read it from a worker built from another revision to say it is out of date.
 }

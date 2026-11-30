@@ -62,8 +62,8 @@ class Journal {
   auto log(const Sha256Hex& job, uint64_t offset, uint32_t limit,
            std::string_view core) const -> std::pair<uint64_t, std::string>;
   auto submit(const Sha256Hex& job, std::string_view bytes,
-              std::span<const Sha256Hex> input_blobs, std::string_view core)
-      -> Record;
+              std::span<const Sha256Hex> input_blobs, std::string_view core,
+              const std::string& admission_error = {}) -> Record;
   auto cancel(const Sha256Hex& job, const std::string& fingerprint) -> Record;
   auto release(const Sha256Hex& job, const std::string& fingerprint) -> void;
   auto claim(const Sha256Hex& job, uint64_t pid, uint64_t start,

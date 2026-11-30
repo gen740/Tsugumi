@@ -316,6 +316,8 @@ auto Public(const Entry& entry) -> std::unique_ptr<H::ExecutionServiceT> {
   c->server_id = entry.capabilities.server_id;
   c->native_system = entry.capabilities.native_system;
   c->systems = entry.capabilities.systems;
+  c->cpu_capacity_millis = entry.capabilities.cpu_capacity_millis;
+  c->memory_capacity_bytes = entry.capabilities.memory_capacity_bytes;
   c->resource_limits = entry.capabilities.resource_limits;
   c->max_concurrent_jobs = entry.capabilities.max_jobs;
   c->worker_contract = entry.capabilities.worker_contract.value_or(0);

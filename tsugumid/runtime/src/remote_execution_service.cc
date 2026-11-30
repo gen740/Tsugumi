@@ -790,6 +790,10 @@ auto RemoteExecutionService::prepare(const RemoteTarget& target,
   if (settings.sandbox.limits.limited() && !probe.resource_limits)
     throw Failed(FailureKind::unsupported,
                  "the remote execution daemon cannot enforce resource limits");
+  if (node.settings.sandbox.limits.limited() &&
+      !node.settings.sandbox.limits.fits(probe.capacity))
+    throw Failed(FailureKind::unsupported,
+                 "sandbox limits exceed worker capacity");
   if (!std::ranges::contains(probe.systems, system))
     throw Failed(
         FailureKind::unsupported,

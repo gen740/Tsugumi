@@ -138,6 +138,8 @@ table ExecutionService {
   /// The daemon's concurrent job capacity across its projects, when known.
   max_jobs:uint32 = null (id: 6);
   sandbox:SandboxCapabilities (id: 7);
+  cpu_capacity_millis:uint32 (id: 8);
+  memory_capacity_bytes:uint64 (id: 9);
 }
 
 table ProjectSnapshot {

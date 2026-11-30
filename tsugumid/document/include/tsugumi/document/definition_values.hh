@@ -11,6 +11,11 @@ auto path_key(const CardPath& path) -> std::string;
 struct ExecutionResources {
   uint32_t cpu_millis = 0;
   uint64_t memory_bytes = 0;
+  auto fits(const ExecutionResources& capacity) const -> bool {
+    return cpu_millis <= capacity.cpu_millis &&
+           memory_bytes <= capacity.memory_bytes;
+  }
+  auto operator==(const ExecutionResources&) const -> bool = default;
   auto limited() const -> bool { return cpu_millis || memory_bytes; }
 };
 struct SandboxOptions {

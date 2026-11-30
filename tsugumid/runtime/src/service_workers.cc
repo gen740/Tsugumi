@@ -77,6 +77,8 @@ auto unsupported_local_option(const Settings& settings,
 #endif
   if (settings.sandbox.limits.limited() && !target.resource_limits)
     return "sandbox.limits requires a delegated cgroup v2 subtree";
+  if (!settings.sandbox.limits.fits(target.capacity))
+    return "sandbox limits exceed worker capacity";
   if (settings.grants.gui && !target.gui)
     return "grants.gui requires a native Linux worker with an available GUI "
            "socket";
@@ -163,7 +165,8 @@ auto supports_target(const Settings& settings, const RemoteTarget& target)
   if (target.id == kLocalExecutionService)
     return unsupported_local_option(settings, target).empty();
   return supports_remote_options(settings) &&
-         (!settings.sandbox.limits.limited() || target.resource_limits);
+         (!settings.sandbox.limits.limited() || target.resource_limits) &&
+         settings.sandbox.limits.fits(target.capacity);
 }
 }  // namespace
 
@@ -198,7 +201,9 @@ auto Service::card_dependencies(RequestIn& req) -> void {
       auto live = remote_jobs_.probe(target.id, target.server_id, build.cancel);
       target.native_system = std::move(live.native_system);
       target.systems = std::move(live.systems);
-      if (settings.sandbox.limits.limited() && !live.resource_limits) continue;
+      if ((settings.sandbox.limits.limited() && !live.resource_limits) ||
+          !settings.sandbox.limits.fits(live.capacity))
+        continue;
     }
     ExecutionTarget candidate{local ? WorkerKind::native : WorkerKind::remote,
                               run_system(settings, target.native_system)};
@@ -530,8 +535,11 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
   // The same workers measure the same Card alike within a run.
   std::string probe_key = path_key(node.path);
   for (const auto& target : targets)
-    probe_key += "|" + target.id + ":" + target.server_id + ":" +
-                 (target.available ? "1" : "0") + ":" + target.probe_revision;
+    probe_key +=
+        "|" + target.id + ":" + target.server_id + ":" +
+        (target.available && supports_target(node.settings, target) ? "1"
+                                                                    : "0") +
+        ":" + target.probe_revision;
   bool measured = false;
   {
     std::unique_lock lock(probe_results_mutex_);
@@ -703,6 +711,7 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
       return a.id == b.id && a.server_id == b.server_id &&
              a.available == b.available && a.native_system == b.native_system &&
              a.resource_limits == b.resource_limits &&
+             a.capacity == b.capacity &&
              (!measured || a.probe_revision == b.probe_revision);
     };
     if (worker_restarted || !std::ranges::equal(targets, current, unchanged)) {
@@ -742,6 +751,7 @@ auto Service::remote_targets(std::stop_token stop, bool recent) const
     local.available = true;
     local.native_system = native_system();
     local.systems = NixRunner::execution_systems();
+    local.capacity = local_worker_capacity();
     local.resource_limits = worker_limits_available();
     local.namespace_isolation = worker_has_bwrap();
     local.gui = opts_.gcroots_dir.empty() && worker_gui_available();
@@ -810,9 +820,7 @@ auto Service::execution_diagnostic(const Node& node,
       local = &target;
       continue;
     }
-    if (!supports_remote_options(settings) ||
-        (settings.sandbox.limits.limited() && !target.resource_limits))
-      continue;
+    if (!supports_target(settings, target)) continue;
     if (target.available) return std::nullopt;
     if (!blocked) blocked = &target;
   }

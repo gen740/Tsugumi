@@ -155,6 +155,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.core_ids.add(R.string(q.coreLifeId))
         kind, body = q.bodyType, q.body
         caps = R.CapabilitiesT(serverId=self.registered_server, nativeSystem=self.system, systems=[self.system],
+                               cpuCapacityMillis=500, memoryCapacityBytes=256 << 20,
                                resourceLimits=self.resource_limits, maxJobs=8, workerContract=R.WORKER_CONTRACT)
         if kind == R.RequestBody.CatalogRequest:
             caps.resourceLimits = self.catalog_resource_limits
@@ -429,6 +430,8 @@ def running_job(project, remote_gateway, core_factory, tmp_path, request):
     ("workerContract", 1),
     ("serverId", "3" * 64),
     ("resourceLimits", False),
+    ("cpuCapacityMillis", 499),
+    ("memoryCapacityBytes", (256 << 20) - 1),
     ("maxJobs", 0),
 ])
 def test_incompatible_remote_gateway_prevents_upload(project, remote_gateway, core_factory, tmp_path, field, value):

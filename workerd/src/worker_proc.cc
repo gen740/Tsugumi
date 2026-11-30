@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -21,6 +22,7 @@
 #include "tsugumi/workerd/artifact_id.hh"
 #ifdef __APPLE__
 #include <libproc.h>
+#include <sys/sysctl.h>
 #else
 #include <sys/vfs.h>
 #endif
@@ -392,6 +394,86 @@ auto worker_has_seatbelt() -> bool {
   return ::access("/usr/bin/sandbox-exec", X_OK) == 0;
 }
 #endif
+
+auto worker_capacity(const std::filesystem::path& cgroup)
+    -> ExecutionResources {
+  ExecutionResources capacity;
+  const auto cpus = ::sysconf(_SC_NPROCESSORS_ONLN);
+  if (cpus > 0) capacity.cpu_millis = cpus * 1000;
+#ifdef __linux__
+  const auto pages = ::sysconf(_SC_PHYS_PAGES);
+  const auto page_size = ::sysconf(_SC_PAGESIZE);
+  if (pages > 0 && page_size > 0)
+    capacity.memory_bytes = static_cast<uint64_t>(pages) * page_size;
+
+  // Card processes inherit the daemon's affinity and enter a child of the
+  // delegated group. Its cpuset can differ from the daemon's own cpuset.
+  const auto cpu_set = [](std::string list) {
+    std::replace(list.begin(), list.end(), ',', ' ');
+    std::istringstream input(list);
+    std::set<unsigned> result;
+    for (unsigned first; input >> first;) {
+      auto last = first;
+      if (input.peek() == '-') {
+        input.get();
+        input >> last;
+      }
+      for (auto cpu = first; cpu <= last; ++cpu) result.insert(cpu);
+    }
+    return result;
+  };
+  std::ifstream status("/proc/thread-self/status");
+  std::string line;
+  std::set<unsigned> allowed;
+  while (std::getline(status, line))
+    if (line.starts_with("Cpus_allowed_list:"))
+      allowed = cpu_set(line.substr(line.find(':') + 1));
+  auto group = cgroup;
+  if (group.empty()) {
+    group = "/sys/fs/cgroup";
+    std::ifstream membership("/proc/self/cgroup");
+    while (std::getline(membership, line)) {
+      if (!line.starts_with("0::/")) continue;
+      auto member = group / line.substr(4);
+      if (std::ifstream(member / "cgroup.controllers")) group = member;
+      break;
+    }
+  }
+  std::ifstream cpuset(group / "cpuset.cpus.effective");
+  if (cpuset >> line) {
+    const auto effective = cpu_set(line);
+    std::erase_if(allowed, [&](auto cpu) { return !effective.contains(cpu); });
+  }
+  capacity.cpu_millis = allowed.size() * 1000;
+  // Both max files constrain all descendants. A child can say "max" while
+  // its parent limits it to a fraction of a CPU or of physical RAM.
+  std::error_code error;
+  group = std::filesystem::canonical(group, error);
+  while (!group.empty() && std::ifstream(group / "cgroup.controllers")) {
+    uint64_t quota, period, bytes;
+    if (std::ifstream(group / "cpu.max") >> quota >> period && period)
+      capacity.cpu_millis =
+          std::min<uint64_t>(capacity.cpu_millis, quota * 1000 / period);
+    if (std::ifstream(group / "memory.max") >> bytes)
+      capacity.memory_bytes = std::min(capacity.memory_bytes, bytes);
+    if (group == group.root_path()) break;
+    group = group.parent_path();
+  }
+#else
+  (void)cgroup;
+  size_t size = sizeof capacity.memory_bytes;
+  ::sysctlbyname("hw.memsize", &capacity.memory_bytes, &size, nullptr, 0);
+#endif
+  return capacity;
+}
+
+auto local_worker_capacity() -> ExecutionResources {
+#ifdef __linux__
+  return worker_capacity(delegated_root());
+#else
+  return worker_capacity({});
+#endif
+}
 
 auto worker_limits_available() -> bool {
 #ifdef __linux__

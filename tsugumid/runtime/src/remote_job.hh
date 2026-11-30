@@ -37,6 +37,7 @@ struct RemoteTarget {
   // The worker contract the worker reported when last verified; another one
   // than kContract makes the host list it as out of date.
   uint32_t worker_contract = 0;
+  ExecutionResources capacity{};
 };
 
 struct RemoteJobState {
@@ -75,6 +76,7 @@ struct RemoteProbe {
   bool resource_limits;
   uint32_t max_jobs = 0, active_jobs = 0;
   std::string probe_life;
+  ExecutionResources capacity{};
 };
 
 // An incomplete exchange is different from a response from the gateway.

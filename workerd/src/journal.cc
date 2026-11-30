@@ -355,7 +355,8 @@ auto Journal::log(const Sha256Hex& job, uint64_t offset, uint32_t limit,
 }
 auto Journal::submit(const Sha256Hex& job, std::string_view bytes,
                      std::span<const Sha256Hex> input_blobs,
-                     std::string_view core) -> Record {
+                     std::string_view core, const std::string& admission_error)
+    -> Record {
   const auto fingerprint = crypto::sha256_hex(bytes);
   Record result;
   locked(job, Access::NotifyScheduler, [&](const auto& dir) {
@@ -367,6 +368,9 @@ auto Journal::submit(const Sha256Hex& job, std::string_view bytes,
         throw Error(R::ErrorCode::Rejected, "job fingerprint conflict");
       return;
     }
+    // An accepted submission stays idempotent when the worker changes capacity.
+    if (!admission_error.empty())
+      throw Error(R::ErrorCode::Rejected, admission_error);
     for (const auto& blob : input_blobs) {
       const auto file = dir / "blobs" / blob.view();
       if (!stdfs::is_regular_file(stdfs::symlink_status(file)))
