@@ -189,6 +189,17 @@ TEST_F(DefinitionEvaluation,
   EXPECT_EQ(arm.derivation.path, eval->evaluate(call).derivation.path);
 }
 
+TEST_F(DefinitionEvaluation, ReusableEvaluationObservesNewlyRealisedOutput) {
+  put_source("value", crypto::uuid4());
+  auto eval = evaluator(R"(builtins.readFile (args.root + "/value"))");
+  const auto result = eval->evaluate(call);
+  EXPECT_FALSE(eval->realised_closure(call, result));
+  ASSERT_TRUE(eval->reuse(call, result, true));
+  EXPECT_FALSE(eval->realised_closure(call, result));
+  const auto built = eval->realise_native(call, result);
+  EXPECT_EQ(eval->realised_closure(call, result), built.closure);
+}
+
 TEST_F(DefinitionEvaluation, MissingDerivationIsAMiss) {
   auto eval = evaluator(R"(builtins.readFile (args.root + "/value"))");
   auto result = eval->realise_native(call, eval->evaluate(call));

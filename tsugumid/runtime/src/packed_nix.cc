@@ -20,7 +20,11 @@ NixEvaluator::NixEvaluator(std::string) { unavailable(); }
 NixEvaluator::~NixEvaluator() = default;
 
 auto NixEvaluator::evaluate(const NixCall&) -> NixResult { unavailable(); }
-auto NixEvaluator::reuse(const NixCall&, const NixResult&) -> bool {
+auto NixEvaluator::reuse(const NixCall&, const NixResult&, bool) -> bool {
+  unavailable();
+}
+auto NixEvaluator::realised_closure(const NixCall&, const NixResult&)
+    -> std::optional<std::vector<std::string>> {
   unavailable();
 }
 auto NixEvaluator::make_available(const NixCall&,

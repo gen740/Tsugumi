@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace nix {
@@ -16,6 +17,10 @@ enum class WorkerKind { native, remote };
 struct ExecutionTarget {
   WorkerKind kind = WorkerKind::native;
   std::string system;
+
+  auto needs_worker(std::string_view native) const -> bool {
+    return kind == WorkerKind::remote || system != native;
+  }
 };
 
 struct WorkerDerivation {

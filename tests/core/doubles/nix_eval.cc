@@ -201,8 +201,7 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   const bool cached = schema::get(plan.cached)
                           ? *schema::get(plan.cached)
                           : std::filesystem::exists(product);
-  result.derivation = {"/nix/store/00000000000000000000000000000000-mock.drv",
-                       "/nix/store/00000000000000000000000000000000-mock",
+  result.derivation = {product.string() + ".drv", product.string(),
                        call.system};
   result.built = !cached;
   if (const auto* cpu = schema::get(plan.build_cpu_ms))
@@ -214,8 +213,9 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   return result;
 }
 
-auto NixEvaluator::reuse(const NixCall&, const NixResult& result) -> bool {
-  return fs::resolves_inside(impl_->products, result.derivation.output) &&
+auto NixEvaluator::reuse(const NixCall&, const NixResult& result,
+                         bool allow_unbuilt) -> bool {
+  return allow_unbuilt ||
          std::filesystem::is_regular_file(result.derivation.output);
 }
 
@@ -242,6 +242,20 @@ auto publish_to_relay_cache(const std::string&, const std::string&,
   throw std::runtime_error("mock evaluator cannot publish a Nix closure");
 }
 
+auto NixEvaluator::realised_closure(const NixCall& call,
+                                    const NixResult& result)
+    -> std::optional<std::vector<std::string>> {
+  check_interrupted(call);
+  const auto& output = result.derivation.output;
+  if (!std::filesystem::is_regular_file(output)) return std::nullopt;
+  auto paths = result.closure;
+  paths.push_back(output);
+  paths.push_back(output + "-dependency");
+  std::ranges::sort(paths);
+  paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+  return paths;
+}
+
 auto NixEvaluator::realise_native(const NixCall& call, NixResult result)
     -> NixResult {
   const auto digest = crypto::sha256_hex(result.plan_json + call.system);
@@ -251,14 +265,7 @@ auto NixEvaluator::realise_native(const NixCall& call, NixResult result)
       result.built && call.on_build_cpu && cpu != impl_->build_cpu_ms.end())
     call.on_build_cpu(cpu->second);
   fs::write_atomic(product, result.plan_json, 0444);
-  result.derivation.output = product.string();
-  result.derivation.path = product.string() + ".drv";
-  result.closure.push_back(product.string());
-  result.closure.push_back(product.string() + "-dependency");
-  std::ranges::sort(result.closure);
-  result.closure.erase(
-      std::unique(result.closure.begin(), result.closure.end()),
-      result.closure.end());
+  result.closure = *realised_closure(call, result);
   if (!call.root_dir.empty()) {
     std::filesystem::create_directories(call.root_dir);
     const auto root =

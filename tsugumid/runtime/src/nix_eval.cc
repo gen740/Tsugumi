@@ -1275,6 +1275,17 @@ struct EvaluationState {
               : tsugumi::text::replace_invalid_utf8(result.out));
     return {built, std::move(substituter)};
   }
+  static auto runtime_closure(nix::Store& store, const nix::StorePath& out)
+      -> std::vector<std::string> {
+    nix::StorePathSet closure;
+    store.computeFSClosure(out, closure);
+    std::vector<std::string> paths;
+    for (const auto& path : closure)
+      paths.push_back(store.printStorePath(path));
+    std::ranges::sort(paths);
+    return paths;
+  }
+
   static auto realise_native(const NixCall& c, NixResult r) -> NixResult {
     auto store = nix::openStore();
     CallScope scope(c, dynamic_cast<nix::RemoteStore*>(&*store));
@@ -1293,12 +1304,7 @@ struct EvaluationState {
       std::tie(r.built, r.substituter) = build(c, r.derivation.path);
     }
     nix::checkInterrupt();
-    nix::StorePathSet closure;
-    r.closure.clear();
-    store->computeFSClosure(out, closure);
-    for (const auto& path : closure)
-      r.closure.push_back(store->printStorePath(path));
-    std::sort(r.closure.begin(), r.closure.end());
+    r.closure = runtime_closure(*store, out);
     if (!c.root_dir.empty()) {
       add_root(*store, r.derivation.output,
                c.root_dir / (c.root_prefix + std::string(out.to_string())));
@@ -1755,13 +1761,14 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   });
 }
 
-auto NixEvaluator::reuse(const NixCall& call, const NixResult& result) -> bool {
+auto NixEvaluator::reuse(const NixCall& call, const NixResult& result,
+                         bool allow_unbuilt) -> bool {
   E::ReuseT request;
   request.scope = pack_scope(call);
   request.epoch = result.evaluation_epoch;
   request.drv = result.derivation.path;
   request.out = result.derivation.output;
-  request.allow_unbuilt = call.probe_only;
+  request.allow_unbuilt = allow_unbuilt;
   return impl_->exchange(call, std::move(request), [&](auto& reply) {
     const auto* data = reply.AsReusable();
     if (!data) throw std::runtime_error("missing Nix reuse reply");
@@ -1899,6 +1906,19 @@ auto NixEvaluator::make_available(const NixCall& call,
                                   const WorkerDerivation& derivation) -> void {
   CallScope scope(call);
   translated(call, [&] { transport.send(derivation); });
+}
+
+auto NixEvaluator::realised_closure(const NixCall& call,
+                                    const NixResult& result)
+    -> std::optional<std::vector<std::string>> {
+  return translated(call, [&]() -> std::optional<std::vector<std::string>> {
+    auto store = nix::openStore();
+    CallScope scope(call, dynamic_cast<nix::RemoteStore*>(&*store));
+    const auto out = store->parseStorePath(result.derivation.output);
+    store->addTempRoot(out);
+    if (!store->isValidPath(out)) return std::nullopt;
+    return EvaluationState::runtime_closure(*store, out);
+  });
 }
 
 auto NixEvaluator::realise_native(const NixCall& call, NixResult result)

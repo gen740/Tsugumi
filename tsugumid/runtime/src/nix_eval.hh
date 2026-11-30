@@ -130,7 +130,10 @@ class NixEvaluator {
   // Throws NixInterrupted for cancellation/deadline, otherwise runtime_error.
   auto evaluate(const NixCall& call) -> NixResult;
   // Validate observed evaluation inputs and hold both store paths before reuse.
-  auto reuse(const NixCall& call, const NixResult& result) -> bool;
+  auto reuse(const NixCall& call, const NixResult& result,
+             bool allow_unbuilt = false) -> bool;
+  auto realised_closure(const NixCall& call, const NixResult& result)
+      -> std::optional<std::vector<std::string>>;
   // On the caller's thread; cancellation, deadlines and logs cover export too.
   auto make_available(const NixCall& call,
                       const DerivationClosureTransport& transport,

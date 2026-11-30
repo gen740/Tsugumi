@@ -83,6 +83,11 @@ struct BuildRequest {
   std::function<void(uint64_t cpu_ms)> on_build_cpu;
 };
 
+struct CardDependencies {
+  WorkerDerivation derivation;
+  std::optional<std::vector<std::string>> closure;
+};
+
 struct ExpressionRequest {
   DocumentPtr doc;
   CardPath card;
@@ -104,6 +109,7 @@ class NixRunner {
   explicit NixRunner(Service& svc);
   ~NixRunner();
 
+  auto dependencies(const BuildRequest& req) -> CardDependencies;
   auto build(const BuildRequest& req) -> CardBuildPlan;
   // Build only the declared view files on the UI's native store.
   auto declared_views(const BuildRequest& req) -> std::vector<schema::CardView>;
@@ -115,6 +121,9 @@ class NixRunner {
 
  private:
   auto build_plan(const BuildRequest& req, bool views_only) -> CardBuildPlan;
+  auto configure_plan(NixCall& call, const BuildRequest& req) -> void;
+  auto evaluate_plan(const Document& doc, const NixCall& call,
+                     bool allow_unbuilt) -> NixResult;
   auto configure_call(NixCall& call, const Document& doc, const Node& node,
                       bool expression_only = false) -> void;
   std::filesystem::path cache_dir() const;
