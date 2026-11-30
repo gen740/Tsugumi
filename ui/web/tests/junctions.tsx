@@ -23,6 +23,8 @@ const { cardMenu, GraphCanvas } = await import('../src/ui/canvas')
 const { layoutView } = await import('../src/model/documents')
 const { layoutFixture } = await import('./documentFixture')
 const originalGrid = prefs.showGrid
+// The root scope has no boundary, so a wire without a connection is an output's trunk to its junction.
+const isTrunk = (w: { connection?: number }) => w.connection === undefined
 prefs.set('showGrid', false)
 
 const s = cardIds(new ProjectSession('/p', 'k', 'p'))
@@ -64,7 +66,7 @@ assert.deepEqual(s.junctionOutputs(pair), ['out'], 'two inputs can branch at one
   const xs = targets.map((t) => scene.portWorld(t, 'in', false).x).sort((a, b) => a - b)
   assert.equal(j.x, xs[1], 'across the flow at the median of its inputs')
   // One trunk from the output to the junction; the branches start at the junction.
-  const trunks = scene.wires.filter((w) => w.trunk)
+  const trunks = scene.wires.filter(isTrunk)
   assert.equal(trunks.length, 1)
   assert.deepEqual(trunks[0].pts[0], port)
   assert.deepEqual(trunks[0].pts.at(-1), j)
@@ -104,7 +106,7 @@ assert.deepEqual(s.junctionOutputs(pair), ['out'], 'two inputs can branch at one
   remove.action()
   await s.save()
   assert.equal(s.junction(source, 'out'), undefined)
-  assert.equal(cv.scene().wires.filter((w) => w.trunk).length, 0, 'without one, wires go directly')
+  assert.equal(cv.scene().wires.filter(isTrunk).length, 0, 'without one, wires go directly')
   const add = label('分岐点を置く')
   assert.ok(add?.action)
   add.action()
@@ -125,7 +127,7 @@ assert.deepEqual(s.junctionOutputs(pair), ['out'], 'two inputs can branch at one
   add.action()
   await s.save()
   assert.ok(s.junction(pair, 'out'), 'placed by hand')
-  assert.equal(cv.scene().wires.filter((w) => w.trunk).length, 2, 'drawn with its trunk')
+  assert.equal(cv.scene().wires.filter(isTrunk).length, 2, 'drawn with its trunk')
   await cv.arrange()
   const kept = s.junction(pair, 'out')
   assert.ok(kept, 'Arrange keeps it')

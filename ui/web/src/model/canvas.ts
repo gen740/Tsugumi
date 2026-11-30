@@ -29,8 +29,6 @@ export interface RoutedWire {
   dotted?: boolean
   executionList?: boolean
   count?: number
-  /** From an output to its junction: drawn once for all the output's connections. */
-  trunk?: boolean
 }
 
 export interface BoundaryPort {
@@ -248,7 +246,7 @@ export class Scene {
     }
     for (const [fk, fp, at] of trunks.values()) {
       ends.push({ a: this.portWorld(fk, fp, true), b: at, wire: {
-        style: this.style(fk, fp, undefined), dotted: isDraftWire(kind, fk), executionList: s.executionWire(fk, fp).executionList, trunk: true,
+        style: this.style(fk, fp, undefined), dotted: isDraftWire(kind, fk), executionList: s.executionWire(fk, fp).executionList,
       } })
     }
     const routes = new WireRouter(obstacles).routeAll(ends)
