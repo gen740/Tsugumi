@@ -669,7 +669,7 @@ auto finished(const std::string& run_id, const CardPath& card,
   s.ended_at = *s.started_at + 5;
   s.stages = {{Phase::execute, StageOutcome::done, *s.started_at, s.ended_at}};
   s.outputs_sent = std::move(sent);
-  s.params = {{"limit", "3"}};
+  s.params = {std::pair<std::string, std::string>{"limit", "3"}};
   return record;
 }
 
