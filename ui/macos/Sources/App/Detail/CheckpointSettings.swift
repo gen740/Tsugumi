@@ -7,14 +7,14 @@ func checkpointWarnings(_ diagnostics: [Diagnostic]) -> [String] {
     let subject = d.message.components(separatedBy: ": ").first ?? d.message
     switch d.code {
     case "checkpoint_field": return String(localized: "\(subject): 入力にこのフィールドがありません（空になります）")
-    case "checkpoint_sound": return String(localized: "\(subject): プロジェクトにこの音のファイルがありません")
+    case "checkpoint_sound": return String(localized: "\(subject): プロジェクトの sounds/ にこの音のファイルがありません")
     default: return nil
     }
   }
 }
 
 /// A checkpoint's settings: the notification's title and text, and its sound,
-/// chosen by name from the presets and the project's sound files.
+/// chosen by name from the presets and the sound files in the project's sounds/.
 struct CheckpointSettings: View {
   @Bindable var model: CardEditorModel
 

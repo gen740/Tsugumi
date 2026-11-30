@@ -47,28 +47,34 @@ const pill = (state?: number, endedAt?: number): Data => ({
 }
 {
   // The sound picker finds sounds by name among "none", the presets and the
-  // project's sound files.
-  const files = ['definitions/done/bell.wav', 'definitions/done/README.md', 'sounds/Gong.AIFF', 'data/bell.csv']
+  // sound files under the project's sounds/, at any depth. Sound files
+  // elsewhere in the project are not offered.
+  const files = ['sounds/bell.wav', 'sounds/alarms/deep/Gong.AIFF', 'sounds/README.md',
+    'definitions/done/chime.wav', 'data/bell.csv', 'data/sounds/other.wav']
   const all = checkpoints.searchSounds('', files)
   assert.deepEqual(all.map((c) => c.value),
-    ['', 'dekita', 'kirari', 'pokon', 'fuwari', 'tonton', 'definitions/done/bell.wav', 'sounds/Gong.AIFF'])
-  assert.deepEqual(checkpoints.searchSounds('bell', files).map((c) => [c.value, c.kind]), [['definitions/done/bell.wav', 'project']])
+    ['', 'dekita', 'kirari', 'pokon', 'fuwari', 'tonton', 'sounds/alarms/deep/Gong.AIFF', 'sounds/bell.wav'])
+  assert.deepEqual(checkpoints.searchSounds('bell', files).map((c) => [c.value, c.kind]), [['sounds/bell.wav', 'project']])
+  assert.deepEqual(checkpoints.searchSounds('chime', files), [])
   assert.deepEqual(checkpoints.searchSounds('きら', files).map((c) => c.value), ['kirari'])
   assert.deepEqual(checkpoints.searchSounds('TON', files).map((c) => c.value), ['tonton'])
-  assert.deepEqual(checkpoints.searchSounds('gong', files).map((c) => c.value), ['sounds/Gong.AIFF'])
+  assert.deepEqual(checkpoints.searchSounds('gong', files).map((c) => c.value), ['sounds/alarms/deep/Gong.AIFF'])
   assert.deepEqual(checkpoints.searchSounds('なし', files).map((c) => c.kind), ['none'])
   assert.equal(checkpoints.soundLabel('dekita'), 'できた')
   assert.equal(checkpoints.soundLabel(''), 'なし')
 }
 {
-  // Presets play from the page; a project file is read through the core.
+  // Presets play from the page; a file under sounds/ is read through the
+  // core. A path outside sounds/ is not read.
   const played: string[] = []
   const make = (src: string) => ({ play: async () => { played.push(src) } })
   assert.equal(await checkpoints.playSound('pokon', undefined, make), true)
   const read: string[] = []
-  assert.equal(await checkpoints.playSound('definitions/done/bell.wav', async (p) => { read.push(p); return new Uint8Array([1]) }, make), true)
+  const readFile = async (p: string) => { read.push(p); return new Uint8Array([1]) }
+  assert.equal(await checkpoints.playSound('sounds/alarms/bell.wav', readFile, make), true)
+  assert.equal(await checkpoints.playSound('definitions/done/bell.wav', readFile, make), false)
   assert.equal(await checkpoints.playSound('', undefined, make), false)
-  assert.deepEqual(read, ['definitions/done/bell.wav'])
+  assert.deepEqual(read, ['sounds/alarms/bell.wav'])
   assert.equal(played[0], 'sounds/pokon.wav')
   assert.match(played[1], /^blob:/)
 }
@@ -76,9 +82,9 @@ const pill = (state?: number, endedAt?: number): Data => ({
   // The core's warnings in the page's words.
   assert.deepEqual(checkpointWarnings([
     { id: '1', error: false, code: 'checkpoint_field', message: '${input.loss}: the input has no such field' },
-    { id: '2', error: false, code: 'checkpoint_sound', message: 'a.wav: no such sound in the project' },
+    { id: '2', error: false, code: 'checkpoint_sound', message: 'sounds/a.wav: no such sound in sounds/' },
     { id: '3', error: true, code: 'other', message: 'x' },
-  ]), ['${input.loss}: 入力にこのフィールドがありません（空になります）', 'a.wav: プロジェクトにこの音のファイルがありません'])
+  ]), ['${input.loss}: 入力にこのフィールドがありません（空になります）', 'sounds/a.wav: プロジェクトの sounds/ にこの音のファイルがありません'])
 }
 {
   // A RunCheckpointReached event: the run keeps it for its timeline, and the

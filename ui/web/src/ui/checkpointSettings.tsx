@@ -1,5 +1,5 @@
 // A checkpoint's settings: the notification's title and text, and its sound,
-// chosen by name from the presets and the project's sound files.
+// chosen by name from the presets and the sound files in the project's sounds/.
 import { useState } from 'react'
 import { clone, get, isObj, obj, str, type JObj } from '../../shared/json'
 import type { CardEditorModel } from '../model/cardEditor'
@@ -14,7 +14,7 @@ export function checkpointWarnings(diagnostics: Diagnostic[]): string[] {
   return diagnostics.flatMap((d) => {
     const subject = d.message.split(': ')[0]
     if (d.code === 'checkpoint_field') return [L('{0}: 入力にこのフィールドがありません（空になります）', subject)]
-    if (d.code === 'checkpoint_sound') return [L('{0}: プロジェクトにこの音のファイルがありません', subject)]
+    if (d.code === 'checkpoint_sound') return [L('{0}: プロジェクトの sounds/ にこの音のファイルがありません', subject)]
     return []
   })
 }

@@ -1899,7 +1899,7 @@
   "${input} で届いた値の全体を、${input.loss} や ${input.metrics.loss} でそのフィールドを書けます。保存すると、入力にないフィールドを知らせます。": "Write ${input} for the whole value that arrived, or ${input.loss} and ${input.metrics.loss} for one of its fields. After saving, fields the input does not have are pointed out.",
   "例: loss ${input.loss}": "For example: loss ${input.loss}",
   "{0}: 入力にこのフィールドがありません（空になります）": {"text": "{0}: the input has no such field (it will be empty)", "mac": ["@"]},
-  "{0}: プロジェクトにこの音のファイルがありません": {"text": "{0}: the project has no such sound file", "mac": ["@"]},
+  "{0}: プロジェクトの sounds/ にこの音のファイルがありません": {"text": "{0}: no such sound file in the project's sounds/ folder", "mac": ["@"]},
   "ブラウザの通知で知らせる…": "Notify with Browser Notifications…",
   "チェックポイント {0}": {"text": "Checkpoint {0}", "mac": ["@"]},
   "届いた時刻": "Reached At",

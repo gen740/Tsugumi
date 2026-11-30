@@ -14,7 +14,7 @@ export interface Checkpoint {
   reachedAt: number
   title: string
   body: string
-  /** "", a preset sound name or a project-relative path. */
+  /** "", a preset sound name or a project-relative path under sounds/. */
   sound: string
 }
 
@@ -39,6 +39,10 @@ export const SOUND_EXTENSIONS = ['wav', 'aif', 'aiff', 'caf', 'mp3', 'm4a']
 
 export const isPresetSound = (sound: string) => PRESET_SOUNDS.some((p) => p.id === sound)
 export const isSoundFile = (path: string) => SOUND_EXTENSIONS.includes(path.split('.').pop()?.toLowerCase() ?? '')
+/** A project's own sounds live in its sounds/ folder and are named by their
+ *  project-relative path ("sounds/bell.wav"); files elsewhere are not sounds. */
+export const SOUNDS_FOLDER = 'sounds/'
+export const isProjectSound = (path: string) => path.startsWith(SOUNDS_FOLDER) && isSoundFile(path)
 
 export interface SoundChoice {
   /** What `notification.sound` holds. */
@@ -53,22 +57,24 @@ export function soundLabel(sound: string): string {
 }
 
 /** The sounds whose name contains every word typed: "none", the presets and
- *  the project's sound files (`files`: project-relative paths the core lists). */
+ *  the sound files under the project's sounds/ (`files`: project-relative
+ *  paths the core lists). */
 export function searchSounds(query: string, files: Iterable<string>): SoundChoice[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const matches = (...names: string[]) => words.every((w) => names.some((n) => n.toLowerCase().includes(w)))
   const out: SoundChoice[] = []
   if (matches(L('なし'), 'none')) out.push({ value: '', label: L('なし'), kind: 'none' })
   for (const p of PRESET_SOUNDS) if (matches(p.label, p.id)) out.push({ value: p.id, label: p.label, kind: 'preset' })
-  for (const f of [...files].filter(isSoundFile).sort()) if (matches(f)) out.push({ value: f, label: f, kind: 'project' })
+  for (const f of [...files].filter(isProjectSound).sort()) if (matches(f)) out.push({ value: f, label: f, kind: 'project' })
   return out
 }
 
 /** Where the page finds a preset's file (copied by scripts/build.mjs). */
 export const presetSoundUrl = (id: string) => `sounds/${id}.wav`
 
-/** Plays a sound: a preset from the page, a project file read through the
- *  core. Silently nothing when it cannot (autoplay refused, file gone). */
+/** Plays a sound: a preset from the page, a file under the project's sounds/
+ *  read through the core. Silently nothing when it cannot (autoplay refused,
+ *  file gone, a path outside sounds/). */
 export async function playSound(sound: string, readProjectFile?: (path: string) => Promise<Uint8Array>,
   make: (src: string) => { play(): Promise<void> } = (src) => new Audio(src)): Promise<boolean> {
   if (!sound) return false
@@ -77,7 +83,7 @@ export async function playSound(sound: string, readProjectFile?: (path: string) 
       await make(presetSoundUrl(sound)).play()
       return true
     }
-    if (!readProjectFile) return false
+    if (!readProjectFile || !isProjectSound(sound)) return false
     const bytes = await readProjectFile(sound)
     const url = URL.createObjectURL(new Blob([bytes as BlobPart]))
     try {

@@ -63,11 +63,11 @@ import TsugumiTestSupport
   let notifier = CheckpointNotifier(center: center)
   var played: [String] = []
   notifier.play = { sound, _ in played.append(sound) }
-  #expect(await notifier.post(notice(sound: "definitions/done/bell.wav")))
+  #expect(await notifier.post(notice(sound: "sounds/bell.wav")))
   #expect(center.added.first?.content.sound == nil)
   #expect(await notifier.post(notice(sound: "")))
   #expect(center.added.last?.content.sound == nil)
-  #expect(played == ["definitions/done/bell.wav"])
+  #expect(played == ["sounds/bell.wav"])
 }
 
 /// Without permission nothing is posted (system settings are the person's),
@@ -119,15 +119,19 @@ import TsugumiTestSupport
   #expect(checkpointMark(data)?.reached == false)
 }
 
-/// The picker finds sounds by name among "none", the presets and the
-/// project's sound files.
+/// The picker finds sounds by name among "none", the presets and the sound
+/// files under the project's sounds/, at any depth; sound files elsewhere in
+/// the project are not offered.
 @Test func soundsAreFoundByName() {
-  let files = ["definitions/done/bell.wav", "definitions/done/README.md", "sounds/Gong.AIFF", "data/bell.csv"]
+  let files = ["sounds/bell.wav", "sounds/alarms/deep/Gong.AIFF", "sounds/README.md",
+               "definitions/done/chime.wav", "data/bell.csv", "data/sounds/other.wav"]
   #expect(CheckpointSounds.search("", files: files).map(\.value)
-    == ["", "dekita", "kirari", "pokon", "fuwari", "tonton", "definitions/done/bell.wav", "sounds/Gong.AIFF"])
+    == ["", "dekita", "kirari", "pokon", "fuwari", "tonton", "sounds/alarms/deep/Gong.AIFF", "sounds/bell.wav"])
+  #expect(CheckpointSounds.search("bell", files: files).map(\.value) == ["sounds/bell.wav"])
   #expect(CheckpointSounds.search("bell", files: files).map(\.kind) == [.project])
+  #expect(CheckpointSounds.search("chime", files: files).isEmpty)
   #expect(CheckpointSounds.search("TON", files: files).map(\.value) == ["tonton"])
-  #expect(CheckpointSounds.search("gong", files: files).map(\.value) == ["sounds/Gong.AIFF"])
+  #expect(CheckpointSounds.search("gong", files: files).map(\.value) == ["sounds/alarms/deep/Gong.AIFF"])
   #expect(CheckpointSounds.label("dekita") != "dekita")
 }
 

@@ -14,7 +14,7 @@ struct Checkpoint: Equatable, Hashable {
   let reachedAt: Int64
   let title: String
   let body: String
-  /// "", a preset sound name or a project-relative path.
+  /// "", a preset sound name or a project-relative path under sounds/.
   let sound: String
 
   init(run: String, card: CardKey, invocation: UInt64, reachedAt: Int64, title: String, body: String, sound: String) {
@@ -65,6 +65,10 @@ enum CheckpointSounds {
   static func isSoundFile(_ path: String) -> Bool {
     extensions.contains((path as NSString).pathExtension.lowercased())
   }
+  /// A project's own sounds live in its sounds/ folder and are named by their
+  /// project-relative path ("sounds/bell.wav"); files elsewhere are not sounds.
+  static let folder = "sounds/"
+  static func isProjectSound(_ path: String) -> Bool { path.hasPrefix(folder) && isSoundFile(path) }
 
   static func label(_ sound: String) -> String {
     if sound.isEmpty { return String(localized: "なし") }
@@ -80,7 +84,8 @@ enum CheckpointSounds {
   }
 
   /// The sounds whose name contains every word typed: "none", the presets and
-  /// the project's sound files (`files`: project-relative paths the core lists).
+  /// the sound files under the project's sounds/ (`files`: project-relative
+  /// paths the core lists).
   static func search(_ query: String, files: [String]) -> [Choice] {
     let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     func matches(_ names: String...) -> Bool {
@@ -90,7 +95,7 @@ enum CheckpointSounds {
     let none = String(localized: "なし")
     if matches(none, "none") { out.append(Choice(value: "", label: none, kind: .none)) }
     for p in presets where matches(p.label, p.id) { out.append(Choice(value: p.id, label: p.label, kind: .preset)) }
-    for f in files.filter(isSoundFile).sorted() where matches(f) { out.append(Choice(value: f, label: f, kind: .project)) }
+    for f in files.filter(isProjectSound).sorted() where matches(f) { out.append(Choice(value: f, label: f, kind: .project)) }
     return out
   }
 
@@ -107,7 +112,7 @@ enum CheckpointSounds {
       if let url = presetURL(sound) { NSSound(contentsOf: url, byReference: true)?.play() }
       return
     }
-    guard let read, let data = try? await read(sound) else { return }
+    guard let read, isProjectSound(sound), let data = try? await read(sound) else { return }
     NSSound(data: data)?.play()
   }
 }
