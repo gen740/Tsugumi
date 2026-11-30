@@ -1,20 +1,11 @@
 #include "versions.hh"
 
-#include <fcntl.h>
 #include <git2.h>
-#include <unistd.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <ctime>
 #include <map>
-#include <ranges>
 #include <set>
-#include <sstream>
-#include <stdexcept>
 #include <system_error>
 
 #include "model.hh"
@@ -22,11 +13,8 @@
 #include "tsugumi/document/text.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/protocol/version_state_generated.h"
-#include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/log.hh"
-#include "tsugumi/util/text.hh"
 #include "version_files.hh"
 #include "version_git.hh"
 #include "version_record.hh"
@@ -92,30 +80,6 @@ void read_definition(git_repository* r, git_tree* tree,
   }
 }
 
-std::string iso(int64_t seconds) {
-  std::time_t t = static_cast<std::time_t>(seconds);
-  std::tm tm{};
-  gmtime_r(&t, &tm);
-  char buf[32];
-  std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
-  return buf;
-}
-
-}  // namespace
-
-Versions::Versions(stdfs::path root) : root_(std::move(root)) { init_once(); }
-Versions::~Versions() = default;
-
-bool Versions::enabled() const {
-  std::lock_guard<std::mutex> l(mu_);
-  Repo r;
-  return open(r, root_);
-}
-
-std::string Versions::iso_utc(int64_t ms) { return iso(ms / 1000); }
-
-namespace {
-
 auto encode_runs(const std::vector<VersionRunNote>& entries) -> std::string {
   Tsugumi::Version::RunsT runs;
   for (const auto& entry : entries) {
@@ -140,7 +104,49 @@ auto decode_runs(const std::string& bytes) -> std::vector<VersionRunNote> {
   return out;
 }
 
+auto commit_worktree(git_repository* repo, const stdfs::path& root,
+                     const std::string& message,
+                     const Document* accepted) -> std::string {
+  auto tree = stage_project(repo, root, true, accepted);
+  auto head = head_oid(repo);
+  if (head) {
+    Commit c;
+    check(git_commit_lookup(GitOut(c), repo, &*head), "head");
+    if (git_oid_equal(git_commit_tree_id(c.get()), &tree)) return hex(&*head);
+    if (git_repository_head_detached(repo) == 1) {
+      // Started from an older version: the new commit opens a branch.
+      auto name = new_branch_name(repo, hex(&*head));
+      Ref ref;
+      check(git_branch_create(GitOut(ref), repo, name.c_str(), c.get(), 0),
+            "branch");
+      check(git_repository_set_head(repo, ("refs/heads/" + name).c_str()),
+            "head");
+    }
+  }
+  std::vector<git_oid> parents;
+  if (head) parents.push_back(*head);
+  return commit_tree(repo, tree, parents, message, "HEAD");
+}
+
 }  // namespace
+
+Versions::Versions(stdfs::path root) : root_(std::move(root)) { init_once(); }
+Versions::~Versions() = default;
+
+bool Versions::enabled() const {
+  std::lock_guard<std::mutex> l(mu_);
+  Repo r;
+  return open(r, root_);
+}
+
+std::string Versions::iso_utc(int64_t ms) {
+  const auto t = static_cast<std::time_t>(ms / 1000);
+  std::tm tm{};
+  gmtime_r(&t, &tm);
+  char buf[32];
+  std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
+  return buf;
+}
 
 std::optional<std::string> Versions::card_of(const std::string& path) {
   if (path == "tsugumi.json" || path == "tsugumi.lock" ||
@@ -263,32 +269,6 @@ std::string Versions::init() {
   check(git_reset(r.get(), head.get(), GIT_RESET_MIXED, nullptr), "reset");
   return hex(&*h);
 }
-
-namespace {
-auto commit_worktree(git_repository* repo, const stdfs::path& root,
-                     const std::string& message,
-                     const Document* accepted = nullptr) -> std::string {
-  auto tree = stage_project(repo, root, true, accepted);
-  auto head = head_oid(repo);
-  if (head) {
-    Commit c;
-    check(git_commit_lookup(GitOut(c), repo, &*head), "head");
-    if (git_oid_equal(git_commit_tree_id(c.get()), &tree)) return hex(&*head);
-    if (git_repository_head_detached(repo) == 1) {
-      // Started from an older version: the new commit opens a branch.
-      auto name = new_branch_name(repo, hex(&*head));
-      Ref ref;
-      check(git_branch_create(GitOut(ref), repo, name.c_str(), c.get(), 0),
-            "branch");
-      check(git_repository_set_head(repo, ("refs/heads/" + name).c_str()),
-            "head");
-    }
-  }
-  std::vector<git_oid> parents;
-  if (head) parents.push_back(*head);
-  return commit_tree(repo, tree, parents, message, "HEAD");
-}
-}  // namespace
 
 std::string Versions::commit_all(const std::string& message,
                                  const Document* accepted) {
@@ -417,9 +397,7 @@ VersionGraphData Versions::graph(size_t limit, bool include_comments) {
         const auto* delta = git_diff_get_delta(d.get(), i);
         for (const char* p : {delta->old_file.path, delta->new_file.path})
           if (p)
-            if (auto k = card_of(p)) {
-              cards.insert(*k);
-            }
+            if (auto k = card_of(p)) cards.insert(*k);
       }
       vc.changed.assign(cards.begin(), cards.end());
     }
