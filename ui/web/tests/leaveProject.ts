@@ -69,5 +69,23 @@ const session = (dir = '/p', key = 'k') => {
   assert.equal(s.versionGraphError, undefined)
 }
 
+// Home also depends on host state. Its failed first read must leave a way
+// into Settings, and a successful retry restores Home without a page reload.
+{
+  const { RouteError } = await import('../src/api')
+  const model = new AppModel()
+  let stale = true
+  globalThis.fetch = (async (url: string) => {
+    if (stale && url === '/api/status') throw new RouteError(400, 'old accounts', 'stale_state')
+    return new Response('{}')
+  }) as typeof fetch
+  await model.refresh()
+  assert.equal(model.staleHostState, true)
+  stale = false
+  await model.refresh()
+  assert.equal(model.staleHostState, false)
+  assert.ok(model.status)
+}
+
 globalThis.fetch = realFetch
 console.log('leaving a project: passed')

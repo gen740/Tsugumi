@@ -3,7 +3,7 @@ import { permissionCatalog } from './permissions'
 // ProjectSession per project shared by all of its views, and the detail
 // windows (floating inside the page, like the macOS app's own windows).
 import { agentAppearance } from './agentAppearance'
-import { api, onServerEvent, Status } from '../api'
+import { api, onServerEvent, RouteError, Status } from '../api'
 import { uuid } from '../wire/rpc'
 import { ChatController } from './chat'
 import { Observable } from './observable'
@@ -40,6 +40,7 @@ const SIZES: Record<WindowKind['kind'], [number, number]> = {
 }
 
 export class AppModel extends Observable {
+  staleHostState = false
   status?: Status
   error?: string
   /** Menu commands for Home: ⌘N asks for the new project sheet, ⌘O for the folder chooser. */
@@ -63,8 +64,10 @@ export class AppModel extends Observable {
     void agentAppearance.reload()
     try {
       this.status = await api<Status>('/api/status')
+      this.staleHostState = false
     } catch (e) {
-      this.error = String((e as Error).message ?? e)
+      this.staleHostState = e instanceof RouteError && e.code === 'stale_state'
+      if (!this.staleHostState) this.error = String((e as Error).message ?? e)
     }
     this.changed()
   }

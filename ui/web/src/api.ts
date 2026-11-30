@@ -1,5 +1,6 @@
 import { modelErrorMessage } from './i18n'
 import { pageRoutes, RouteError } from './host/routes'
+export { RouteError }
 // Calls to hostd (files, processes, the Agent), assembled in the page.
 
 /** The page's host routes (src/host/routes.ts): Host and Agent RPC to hostd. */
@@ -23,7 +24,8 @@ export async function api<T = any>(path: string, body?: unknown, signal?: AbortS
   try {
     v = transport ? await transport.call(path, body, signal) : await local().call(body === undefined ? 'GET' : 'POST', path, body, signal)
   } catch (e) {
-    if (e instanceof RouteError || transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: string }).code))
+    if (e instanceof RouteError) throw new RouteError(e.status, modelErrorMessage(e.message, e.code), e.code)
+    if (transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: string }).code))
     throw e
   }
   if (path === '/api/settings' && body !== undefined) emit({ type: 'settingsChanged', provider: v.chatProvider })

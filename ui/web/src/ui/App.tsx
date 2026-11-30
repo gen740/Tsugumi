@@ -252,7 +252,11 @@ export function App() {
   }, [])
 
   let body: JSX.Element
-  if (!app.status) {
+  if (app.staleHostState) {
+    body = <Empty title={L('保存データが古い形式のため、読み込めません。')} icon="gearshape">
+      <Button onClick={() => app.openWindow(undefined, { kind: 'appSettings' })}>{L('設定')}</Button>
+    </Empty>
+  } else if (!app.status) {
     body = app.error ? <Empty title={L('サーバーに接続できません')} icon="network.slash" description={app.error}><Button onClick={() => void app.refresh()}>{L('再試行')}</Button></Empty>
       : <div className="center-fill"><Spinner /></div>
   } else if (app.setupNeeded) {

@@ -83,7 +83,7 @@ export function ApplicationSettings() {
       const result = await hostCall<SavedStateT>(H.RequestPayload.SavedStateRequest, request, H.ReplyPayload.SavedState)
       setSavedState(result)
       setRecoveryError('')
-      if (discard && !result.tables.length) location.reload()
+      if (discard && !result.tables.length) await app.refresh()
     } catch (error) { setRecoveryError(rpcErrorText(error)) }
     finally { setResetting(false) }
   }
