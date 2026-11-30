@@ -1,6 +1,5 @@
-import { SessionOperations } from './sessionOperations'
+import { SessionViews } from './sessionViews'
 import { type Notification } from './sessionConnection'
-import { errorMessage } from '../errorMessage'
 import { fileProject } from '../../shared/gen/document-values'
 import { type CardRunState, cardState, executionActivityText, livenessText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
 import { cardIcon, definitionKind } from './cardDefinition'
@@ -9,13 +8,12 @@ import { JUNCTION_INPUTS, junctionPlace, type JunctionPlace } from './junctions'
 import { readViewState, writeViewState } from '../../shared/clientViewState'
 import { H, sceneRequest } from '../wire/hostLayout'
 import { VersionCommentT } from '../../shared/gen/tsugumi/rpc/version-comment'
-import { LiveView, LiveViews } from './liveViews'
+import { LiveView } from './liveViews'
 import { api, onServerEvent } from '../api'
-import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } from '../wire/host'
-import { decodeViewInput } from '../wire/hostViews'
+import { hostCall, onHostEvent } from '../wire/host'
 import { environmentProgress, environmentState } from '../wire/environment'
 import { arr, clone, dbl, get, isObj, J, obj, real, str } from '../../shared/json'
-import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, uuid, rpcErrorText } from '../wire/rpc'
+import { D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, uuid, rpcErrorText } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
 import { type CardKey, key, path, portTypeName } from './documentValues'
@@ -33,7 +31,7 @@ const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.R
 // undo/redo, run progress, displays and logs. Every edit is saved at once:
 // the draft holds only what is on its way to the core, or what could not be
 // saved (a run in progress, a lost connection).
-export class ProjectSession extends SessionOperations {
+export class ProjectSession extends SessionViews {
   readonly viewId: string
   readonly origin: string
   private subscription?: string
@@ -75,7 +73,6 @@ export class ProjectSession extends SessionOperations {
       this.stopRunId = undefined
   }
   cardStates = new Map<CardKey, CardRunState>()
-  readonly liveViews = new LiveViews()
   lastFinished = 0
   remoteHistoryRevision = 0
   recordingRevision = 0
@@ -133,106 +130,6 @@ export class ProjectSession extends SessionOperations {
       } else return
       this.changed()
     })
-  }
-
-  private offHostOpen = onHostOpen(host => {
-    for (const view of this.liveViews.values()) if (view.live) this.reportLiveView(view, false, host)
-  })
-
-  private reportLiveView(view: LiveView, closed: boolean, host?: HostConnection) {
-    const project = this.projectId
-    if (!project) return
-    void (async () => {
-      const owner = host ?? await sharedHost()
-      if (!closed && this.liveViews.get(view.session) !== view) return
-      const window = new H.ViewWindowT(view.session, cardPath(path(view.card)), view.name,
-        view.type, view.mode, view.width, view.height, view.flags)
-      await owner.call(H.RequestPayload.ViewPresentationRequest,
-        new H.ViewPresentationRequestT(project, window, closed), H.ReplyPayload.Acknowledgement)
-      if (!closed && this.liveViews.get(view.session) !== view) {
-        await owner.call(H.RequestPayload.ViewPresentationRequest,
-          new H.ViewPresentationRequestT(project, window, true), H.ReplyPayload.Acknowledgement)
-      }
-    })().catch(() => {})
-  }
-
-  protected resetLiveViews() {
-    for (const view of this.liveViews.values()) if (view.live) this.reportLiveView(view, true)
-    this.liveViews.reset()
-  }
-
-  /** The run whose view pictures stand in the views' places. */
-  pictureRun?: string
-
-  /** Shows the pictures `runId` kept of its views in their places, instead of
-   *  any other run's. Live views stay; a live view of the same Card and name
-   *  hides its picture. */
-  async showRunPictures(runId: string | undefined) {
-    const c = this.client
-    this.pictureRun = runId
-    for (const [session, view] of [...this.liveViews]) if (view.picture && view.pictureRun !== runId) this.liveViews.close(session)
-    this.changed()
-    if (!c || !runId) return
-    const pictures = await c.runViewPictures(runId).catch(() => [] as R.RunViewPictureT[])
-    for (const picture of pictures) await this.addRecordedPicture(c, runId, picture)
-  }
-
-  private async addRecordedPicture(c: RPCClient, runId: string, picture: R.RunViewPictureT) {
-    const session = s(picture.session)
-    if (this.pictureRun !== runId || this.liveViews.has(session)) return
-    const card = key(segs(picture.card))
-    const name = s(picture.name)
-    // A live view of the same view replaces its picture.
-    if ([...this.liveViews.values()].some(view => view.live && view.card === card && view.name === name)) return
-    const png = await c.readRunViewPicture(runId, session).catch(() => undefined)
-    if (!png || this.client !== c || this.pictureRun !== runId || this.liveViews.has(session)) return
-    const view = new LiveView(session, card, name, 'picture', picture.mode, picture.width, picture.height)
-    view.recorded = true
-    view.freeze(png, runId)
-    this.liveViews.open(view)
-    this.changed()
-  }
-
-  /** The run ended: take the view's picture before it stops, show it in the
-   *  view's place, and send it for the run's record when the run keeps one. */
-  private async freezeLiveView(session: string, record: boolean, subscription: string) {
-    const view = this.liveViews.get(session)
-    if (!view || !view.live) return
-    const run = this.currentRunId
-    this.reportLiveView(view, true)
-    // An html view's page cannot be captured reliably: it has no picture here.
-    const png = view.type === 'dawn' ? await view.snapshot().catch(() => undefined) : undefined
-    if (this.liveViews.get(session) !== view) return
-    if (!png) {
-      this.liveViews.close(session)
-      this.changed()
-      // Another UI may still record a picture of it.
-      return
-    }
-    view.freeze(png, run)
-    this.pictureRun = run
-    this.changed()
-    if (record) void this.client?.sendViewPicture(subscription, session, png).catch(() => {})
-  }
-
-  private async handleViewAction(event: H.ViewActionDispatchT, host: HostConnection) {
-    if (this.closed || !this.connected || s(event.projectId) !== this.projectId) return
-    const session = s(event.session)
-    const view = this.liveViews.get(session)
-    if (!view?.live) return
-    const result = new H.ViewActionCompleteRequestT(s(event.request), session)
-    try {
-      if (event.actionType === H.ViewAction.ViewSnapshot) {
-        result.png = Array.from(await view.snapshot())
-      } else {
-        const input = decodeViewInput(event.action)
-        if (!input) throw new Error('Invalid Card view input')
-        await view.sendInput(input)
-      }
-    } catch (error) {
-      result.error = errorMessage(error)
-    }
-    await host.call(H.RequestPayload.ViewActionCompleteRequest, result, H.ReplyPayload.Acknowledgement).catch(() => {})
   }
 
   /** The core clock now (ms since 1970), for elapsed times of a running run. */
@@ -556,15 +453,6 @@ export class ProjectSession extends SessionOperations {
         if (e instanceof RPCFailure && e.kind === D.FailureKind.revision_conflict) this.viewRev = e.currentRev ?? this.viewRev
       }
     }, 600)
-  }
-
-  private removeLiveView(session: string): boolean {
-    const view = this.liveViews.get(session)
-    if (!view) return false
-    this.liveViews.close(session)
-    this.reportLiveView(view, true)
-    this.changed()
-    return true
   }
 
   hostPathPrompt?: { scope: string; name: string }
