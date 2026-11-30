@@ -15,7 +15,7 @@ import flatbuffers
 from Tsugumi.RPC.LockContent import LockContent
 from harness.document import card_readme, card_table, document_fields, lock_table, project_table
 from harness.definition_evaluation import (
-    EMPTY_OUTPUTS, completed_definition, edit_json, recorded_build, reload_project, synthetic_run, synthetic_sources,
+    EMPTY_OUTPUTS, completed_definition, edit_json, local_plans, reload_project, synthetic_run, synthetic_sources,
 )
 from harness.host import Host
 from harness.nix_path import test_lock_entries as fixture_locks, write_lock
@@ -225,7 +225,7 @@ def test_missing_params_file_evaluates_to_empty_set(core_factory, project):
     "entry", "import", "read-file", "file-added", "file-removed", "nix-param",
     "param-name", "output-schema",
 ])
-def test_changed_input_replaces_the_recorded_definition(core_factory, project, changed_input):
+def test_changed_input_runs_the_new_definition(core_factory, project, changed_input):
     """An input edit changes output and identity, and drops the old resident."""
     settings = definition()
     outputs = EMPTY_OUTPUTS
@@ -278,12 +278,13 @@ def test_changed_input_replaces_the_recorded_definition(core_factory, project, c
     reload_project(client)
     after = completed_definition(client, project)
     assert after[0] == second
-    assert after[1] != before[1]
+    assert after[1] - before[1]
     assert after[2].workerReused is False
     if original is not None:
         target.write_bytes(original)
         reload_project(client)
-        assert completed_definition(client, project)[:2] == before[:2]
+        output, plans, _ = completed_definition(client, project)
+        assert output == first and plans == after[1]
 
 
 @pytest.mark.parametrize("case", ["missing", "changed"])
@@ -403,7 +404,7 @@ def test_connected_input_change_replaces_downstream_definition(core_factory, pro
     expected = ("first\n", "second\n") if dependency_input == "export" else (
         "inputs.data.First\n", "inputs.data.Second\n")
     assert (before[0], after[0]) == expected
-    assert after[1] != before[1]
+    assert after[1] - before[1]
     assert after[2].workerReused is False
 
 
@@ -426,8 +427,7 @@ def test_run_and_explicit_views_are_in_the_plan_closure(core_factory, project, l
         entry, **{"notes.html": "<!doctype html><p>View</p>"})).save(client)
     run_id = run(client)
     assert wait_run(client, run_id).state == RunState.succeeded
-    _, manifest, _ = recorded_build(project, run_id)
-    plan_path = Path(manifest)
+    plan_path, = local_plans(project)
     plan = json.loads(plan_path.read_text())
     assert set(plan) == {"runs", "views"}
     assert len(plan["runs"]) == (2 if list_run else 1)
@@ -438,8 +438,8 @@ def test_run_and_explicit_views_are_in_the_plan_closure(core_factory, project, l
         assert Path(plan["views"][0]["blob"]).read_text() == "<!doctype html><p>View</p>"
         records = client.call("RunInvocationsRequest", runId=run_id, card=path("work")).records
         assert [text(row.implementationLabel) or "" for row in records] == ["first", "second"]
-    paths = subprocess.check_output(["nix-store", "--query", "--requisites", manifest], text=True).splitlines()
-    assert {manifest, *plan["runs"], *(v["blob"] for v in plan["views"])} <= set(paths)
+    paths = subprocess.check_output(["nix-store", "--query", "--requisites", plan_path], text=True).splitlines()
+    assert {str(plan_path), *plan["runs"], *(v["blob"] for v in plan["views"])} <= set(paths)
 
 
 @pytest.mark.parametrize("body, message", [
@@ -499,7 +499,7 @@ def test_root_and_external_cards_resolve_their_own_projects(core_factory, projec
 
 
 def test_target_system_change_selects_new_packages_and_definition(core_factory, project):
-    """Changing an available execution system changes the package set and recorded identity."""
+    """Changing an available execution system changes the package set and worker."""
     client = core_factory().connect()
     service, = client.call("ProjectInspectRequest").executionServices
     native = text(service.nativeSystem)
@@ -513,9 +513,10 @@ def test_target_system_change_selects_new_packages_and_definition(core_factory, 
     edit_json(project / "definitions/work/_card.json", lambda card: card.update(systems=[foreign]))
     reload_project(client)
     after = completed_definition(client, project)
-    assert after[0] == foreign + "\n" and after[1] != before[1]
+    assert after[0] == foreign + "\n"
     assert text(after[2].executionSystem) == foreign
-    plan = json.loads(Path(after[1][1]).read_text())
+    foreign_plan, = after[1] - before[1]
+    plan = json.loads(foreign_plan.read_text())
     assert plan["worker"].endswith("/bin/tsugumi-worker")
     assert Path(plan["worker"]).is_file()
     assert after[2].workerReused is False
@@ -546,7 +547,6 @@ def test_impure_file_read_cannot_fall_back_to_an_old_definition(core_factory, pr
     status = wait_run(client, run_id)
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.nix_failed
-    assert recorded_build(project, run_id) is None
 
 
 def test_local_tools_come_from_the_definition(core_factory, project):

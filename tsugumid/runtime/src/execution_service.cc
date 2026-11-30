@@ -10,7 +10,6 @@
 #include <stop_token>
 #include <thread>
 
-#include "history.hh"
 #include "remote_execution_service.hh"
 #include "run_scratch.hh"
 #include "service.hh"
@@ -208,15 +207,9 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   s.build_substituter = build.substituter;
   s.emulator = build.emulator;
   s.execution_service = kLocalExecutionService;
-  // The environment and its invocation association must survive a crash
-  // before the worker can execute any code, including a reused build.
   try {
-    request.start([&](sql::Db& db) {
-      s.environment_id =
-          History::put_environment(db, s.run_id, build.derivation);
-    });
+    request.start({});
   } catch (...) {
-    s.environment_id.clear();
     s.execution_service.clear();
     throw;
   }

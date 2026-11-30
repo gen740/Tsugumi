@@ -107,7 +107,7 @@ Build plans are ordinary fixture sources named `mock-build.json`;
 `product` uses the actual Card plan format: `runs` lists the packages (each a
 worker package such as a mock worker's folder) and `views` the declared views
 (`name`, `type`, `blob`). `executionList` makes `runs` a run list. `closure`
-adds paths to the recorded environment. `error` produces a build failure. `gate`
+adds paths to the mock build closure. `error` produces a build failure. `gate`
 pauses before the product is returned; use `Gate(daemon.gates, name)` to
 wait/release it. `cached` can explicitly control the external cache result.
 `CardViewRead` serves view files only from inside the Nix store; with mocked
@@ -155,7 +155,7 @@ nix develop -c python3 tests/run-isolated.py python3 -m pytest tests/core/integr
 ## Card definition evaluation
 
 `integration/test_definition_evaluation.py` uses the embedded Nix evaluator and
-real workers. It compares stdout, recorded environment identities and worker
+real workers. It compares stdout, rooted build plans and worker
 reuse after an input edit and reversion. SDK cases edit a private copy at the
 same path, both with a resident daemon and after restart. A second target
 system requires an advertised runnable system; that case skips otherwise.

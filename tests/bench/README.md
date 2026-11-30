@@ -180,8 +180,7 @@ versus Linux-remote also changes OS, architecture and isolation; this is not a
 controlled measurement of transport overhead alone.
 
 The report records the daemon binary SHA-256, build type supplied by the operator,
-revision/dirty state, platform, SDK/worker paths and remote identity. The actual
-Card environment ID is available in each invocation. Keep the JSON as the raw
+revision/dirty state, platform, SDK/worker paths and remote identity. Keep the JSON as the raw
 baseline; it is an observation, not a performance threshold or CI assertion.
 
 Projects, history, daemon logs, scratch and output data remain on disk. The JSON

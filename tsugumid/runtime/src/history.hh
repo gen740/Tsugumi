@@ -21,7 +21,6 @@
 #include "model.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/sqlite.hh"
-#include "tsugumi/workerd/derivation.hh"
 
 namespace tsugumi {
 
@@ -104,9 +103,6 @@ class History {
   auto read(F&& f) -> decltype(f(std::declval<sql::Db&>()));
 
   // --- write helpers (call inside a Work) ---
-  static auto put_environment(sql::Db& db, const std::string& run_id,
-                              const WorkerDerivation& build)
-      -> std::string;
   static auto next_run_id(sql::Db& db) -> std::string;
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);

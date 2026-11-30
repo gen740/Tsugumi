@@ -2184,7 +2184,7 @@ void Scheduler::recover_interrupted() {
         // In-progress invocations become interrupted failures; nothing is
         // re-run.
         auto st = db.prepare(
-            "SELECT card, invocation FROM listed_invocations WHERE run_id=? "
+            "SELECT card, invocation FROM invocations WHERE run_id=? "
             "AND record_io IS NULL");
         st.bind(1, run_id);
         std::vector<InvocationRecordData> recs;
@@ -2628,10 +2628,9 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
       History::interrupt_batches(db, *sum.status.run_id);
       // Detached external invocations are still pending after the local
       // graph ends. Startup records interruption before remote cleanup.
-      // A failed completion has no final record. Withdraw its progress while
-      // retaining the committed environment association for environment uses.
+      // Withdraw progress for invocations whose final record failed to commit.
       db.prepare(
-            "UPDATE invocations SET state=NULL WHERE run_id=? AND record_io IS "
+            "DELETE FROM invocations WHERE run_id=? AND record_io IS "
             "NULL AND NOT EXISTS ("
             "SELECT 1 FROM remote_jobs AS j WHERE "
             "j.run_id=invocations.run_id AND j.card=invocations.card "

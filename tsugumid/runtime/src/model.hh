@@ -96,7 +96,6 @@ struct InvocationSummaryData {
   // The program the kernel ran the Card's binaries with, for a Card built for
   // another system (binfmt_misc); "" when it ran natively.
   std::string emulator;
-  std::string environment_id;
   // The invocation's parameters, captured from its immutable document.
   std::optional<std::vector<std::pair<std::string, std::string>>> params;
   std::string execution_service;

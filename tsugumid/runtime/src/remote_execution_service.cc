@@ -471,7 +471,6 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   std::optional<WorkerViewReply> last_view_reply;
   bool view_reply_pending = false;
   std::optional<std::vector<schema::CardView>> views;
-  auto& history = service_.history();
   ExecutionResult output;
   LiveRemoteLog live_log(
       probe ? kProbeTransportBytes : kRemoteLogTransportBytes, request.log);
@@ -656,17 +655,13 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
                 request.transfer("download", name, done, total);
             },
             request.on_remote_validation);
-        if (!probe && result.environment) {
+        if (!probe && result.realized) {
           s.build_cached = !result.built;
           s.build_substituter = std::move(result.substituter);
           s.build_pushed = result.pushed;
           s.build_push = std::move(result.push);
           if (s.build_push && !s.build_push->error.empty() && request.journal)
             request.journal("push_failed", kPushFailedNote + s.build_push->error);
-          history.write_sync([&](sql::Db& db) {
-            s.environment_id =
-                History::put_environment(db, s.run_id, *result.environment);
-          });
         }
         if (!probe) service_.record_artifacts(s, result.created);
         output.outputs = std::move(result.outputs);

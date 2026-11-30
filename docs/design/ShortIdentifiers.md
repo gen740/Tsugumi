@@ -12,7 +12,6 @@ scope on every read or operation.
 | Run and invocation | A positive decimal run number within the project, and a Card path and invocation index within the run. An evidence link can address `run:12/outer/step#2`. The run counter survives deletion of run records because it is stored separately in project history. |
 | Log and saved value | Run, Card and invocation, with a stream and byte offset for a log, or an input/output port name for a value. [Evidence links](../RunHistory.md#follow-evidence-from-chat) open the associated record. |
 | Artifact | A 16-byte UUID carried in the value envelope. The project resolves it to a sealed tree. [Artifact access](SandboxContract.md#artifact-access) defines the scope. |
-| Recorded environment | A number within the run. Invocations with the same recorded derivation, manifest and system share a record. |
 | Conversation | A six-character random ID allocated by the host. The guide and external tool session use named conversations. |
 | Tool and helper calls | The host reserves decimal call IDs within a conversation. Helper call IDs include the parent call and task index, as in `1.0.2`. The counters persist across compaction and restart. |
 | Git version | A Git object ID. The host presents an abbreviation that Git resolves if unambiguous. |

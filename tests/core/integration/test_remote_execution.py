@@ -24,7 +24,6 @@ from pathlib import Path
 
 import pytest
 from harness import remote_worker as R
-from harness.definition_evaluation import recorded_build
 from Tsugumi.RemoteWorker.CacheMethod import CacheMethod
 from Tsugumi.RemoteWorker.WorkerReady import WorkerReady
 from harness.file_events import process_file
@@ -269,10 +268,10 @@ def forward_reply(request, downstream, client, response, upstream):
 
 
 @pytest.fixture
-def remote_results(remote_broker, monkeypatch, tmp_path):
-    """Observe the disposable worker's result set before the core releases it."""
+def remote_traffic(remote_broker, monkeypatch, tmp_path):
+    """Observe submitted job specs and results before the core releases them."""
     upstream = remote_broker["endpoint"].removeprefix("unix:")
-    results = {}
+    specs, results = {}, {}
 
     class Forward(socketserver.BaseRequestHandler):
         def handle(self):
@@ -281,6 +280,8 @@ def remote_results(remote_broker, monkeypatch, tmp_path):
                 size, = struct.unpack("<I", header)
                 payload = R.exact(downstream, size)
                 request = R.MessageT.InitFromPackedBuf(payload).payload.request
+                if request.bodyType == R.RequestBody.SubmitRequest:
+                    specs[text(request.jobId)] = R.JobSpecT.InitFromPackedBuf(bytes(request.body.spec))
                 if request.bodyType == R.RequestBody.GetBlobRequest:
                     job = text(request.jobId)
                     folders = list((tmp_path / "daemon-state/projects").glob(f"*/jobs/{job}/work/result"))
@@ -302,7 +303,7 @@ def remote_results(remote_broker, monkeypatch, tmp_path):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                yield results
+                yield specs, results
             finally:
                 server.shutdown()
                 thread.join()
@@ -497,7 +498,7 @@ def test_managed_cache_relays_derivations_and_reuses_only_published_outputs(
 
 
 def test_configured_file_push_publishes_remote_output(
-        project, core_factory, remote_broker, remote_daemon, tmp_path):
+        project, core_factory, remote_broker, remote_daemon, remote_traffic, tmp_path):
     if remote_daemon[2] is None:
         pytest.skip("requires a disposable worker and cache on the same machine")
 
@@ -539,7 +540,9 @@ def test_configured_file_push_publishes_remote_output(
             record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
             assert text(record.summary.executionService) == "remote-test"
             assert record.summary.buildPushed
-            derivation, plan, _ = recorded_build(project, run_id)
+            specs, _ = remote_traffic
+            spec = specs[text(record.summary.executionJobId)]
+            derivation, plan = text(spec.derivation), text(spec.output)
 
             def narinfo(store_path):
                 store_hash = Path(store_path).name.split("-", 1)[0]
@@ -631,7 +634,7 @@ def test_remote_card_roundtrip_and_reconnect(project, core_factory, remote_broke
     assert text(resumed.executionJobId) == text(started.executionJobId)
 
 
-def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_results, remote_gates):
+def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_traffic, remote_gates):
     if remote_gates is None:
         pytest.skip("requires the disposable worker's job folders")
     payload = b"remote-opaque-view-353e4f6c\x00\xff\x80"
@@ -680,7 +683,8 @@ def run(input):
     )
     status = wait_run(client, run_id)
     assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
-    result = remote_results[text(active.executionJobId)]
+    _, results = remote_traffic
+    result = results[text(active.executionJobId)]
     assert set(result) == {"worker.fb", "logs", "environment"}
     assert all(payload not in contents for contents in result.values())
 
@@ -853,7 +857,7 @@ def secret_leaks(tmp_path, core, host, derivations=()):
 
 
 def test_remote_card_receives_its_secret_and_no_file_keeps_it(secret_project, project, core_factory,
-                                                              remote_broker, remote_daemon, tmp_path):
+                                                              remote_broker, remote_daemon, remote_traffic, tmp_path):
     if remote_daemon[2] is None:
         pytest.skip("requires a disposable worker whose state folder the test can read")
     host = remote_broker["host"]
@@ -868,7 +872,8 @@ def test_remote_card_receives_its_secret_and_no_file_keeps_it(secret_project, pr
     assert text(summary.executionService) == "remote-test"
     assert [text(name) for name in summary.secrets] == ["database_password"]
     assert log(client, run_id, "use", LogStream.output) == "remote-card-ran\n"
-    derivation, _, _ = recorded_build(project, run_id, "use")
+    specs, _ = remote_traffic
+    derivation = text(specs[text(summary.executionJobId)].derivation)
     core.stop()
     assert not secret_leaks(tmp_path, core, host, [derivation])
 

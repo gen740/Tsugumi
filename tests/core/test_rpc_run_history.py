@@ -14,6 +14,7 @@ from harness.observations import read_output, read_pages
 from harness.scenario import FILE_OUTPUT, Project, run, wait_run
 from tsugumi_client import RpcFailure, new_id, path, text
 from Tsugumi.Data.ArtifactState import ArtifactState
+from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
@@ -241,8 +242,7 @@ def test_category_deletion_preserves_other_categories_and_summary(core_factory, 
     assert after.summary.durationMs == before.summary.durationMs
 
 
-def test_crash_recovery_preserves_the_workers_build(core_factory, project, tmp_path):
-    from harness.definition_evaluation import recorded_build
+def test_crash_recovery_marks_the_started_local_invocation_failed(core_factory, project, tmp_path):
     from harness.scenario import Gate
 
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
@@ -251,8 +251,6 @@ def test_crash_recovery_preserves_the_workers_build(core_factory, project, tmp_p
     worker_project(client, project, tmp_path, [gate.action()])
     run_id = run(client)
     gate.wait()
-    build = recorded_build(project, run_id)
-    assert build and all(build)
 
     daemon.stop(crash=True)
     daemon.start()
@@ -260,4 +258,4 @@ def test_crash_recovery_preserves_the_workers_build(core_factory, project, tmp_p
     assert client.call("RunStatusRequest", runId=run_id).state == RunState.failed
     record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
     assert text(record.summary.executionService) == "local"
-    assert recorded_build(project, run_id) == build
+    assert record.summary.state == CardState.failed

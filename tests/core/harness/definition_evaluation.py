@@ -1,14 +1,11 @@
 """Observations for definition correctness tests."""
 
 import json
-import sqlite3
-from contextlib import closing
 
 from harness.daemon import ROOT
 from harness.scenario import run, wait_run
 from tsugumi_client import new_id, path, text
 from Tsugumi.Data.RunState import RunState
-from Tsugumi.State.InvocationDetail import InvocationDetail
 
 
 EMPTY_OUTPUTS = "table Outputs {} root_type Outputs;"
@@ -25,24 +22,15 @@ def edit_json(file, edit):
     file.write_text(json.dumps(value))
 
 
-def recorded_build(project, run_id, card="work", invocation=1):
-    """Read the private build identity committed with this invocation."""
-    database = project / ".tsugumi/runs.sqlite"
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-        row = db.execute("SELECT detail FROM invocations WHERE run_id=? AND card=? AND invocation=?",
-                         (run_id, card, invocation)).fetchone()
-        if not row or not row[0]:
-            return None
-        environment = text(InvocationDetail.GetRootAs(row[0]).EnvironmentId())
-        if not environment:
-            return None
-        build, = db.execute("SELECT derivation, manifest, system FROM build_environments "
-                            "WHERE run_id=? AND id=?", (run_id, environment))
-        return build
+def local_plans(project, card="work"):
+    """The realized plan outputs rooted by this fixture's local Card."""
+    roots = project / ".tsugumi/cache/gcroots"
+    return {root.resolve(strict=True) for root in roots.glob(
+        f"{card.replace('/', '_')}-*--*-tsugumi-card-plan.json")}
 
 
 def completed_definition(client, project, card="work", *, start=None):
-    """Return a fresh run's output, actual definition identity and invocation."""
+    """Return the Card's output, its project's rooted plans and the invocation."""
     run_id = run(client, start or card)
     status = wait_run(client, run_id)
     card_path = path(*card.split("/"))
@@ -53,9 +41,7 @@ def completed_definition(client, project, card="work", *, start=None):
 
     assert status.state == RunState.succeeded, (status.failure and text(status.failure.diagnostic), log(2))
     invocation, = client.call("RunInvocationsRequest", runId=run_id, card=card_path).records
-    identity = recorded_build(project, run_id, card)
-    assert identity is not None
-    return log(1), identity, invocation
+    return log(1), local_plans(project, card), invocation
 
 
 def _result_literal(outputs):

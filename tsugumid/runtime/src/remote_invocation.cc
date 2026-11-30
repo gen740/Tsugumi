@@ -335,9 +335,7 @@ auto import_remote_result(
         text::strip_terminal_controls(environment->push_error).substr(0, 512));
     result.push = std::move(push);
   }
-  if (environment->realized)
-    result.environment =
-        WorkerDerivation{job->derivation, job->output, job->system};
+  result.realized = environment->realized;
   std::vector<RawOutput> raw;
   if (failure) {
     result.failure = wire::failure(failure->failure());

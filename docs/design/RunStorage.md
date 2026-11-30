@@ -14,14 +14,6 @@ maps UUIDs to their location, KEEP flag, size and sealed tree hash. Run History
 can show IDs found by schema reflection in recorded values. IDs hidden in
 opaque data, including Collect members and Any values, can still be opened by UUID.
 
-A local invocation commits its build identity before starting the worker. Its
-private invocation detail stores the environment ID. Together with the run ID,
-this identifies a row in `build_environments` whose `derivation`, `manifest`
-and `system` identify the build recipe, output and target system. Recovery
-preserves that association when completing an interrupted invocation. A remote
-result records the same identity from the job specification once the worker
-reports that it obtained the build.
-
 `ArtifactList` and `ArtifactRead` share a bounded in-memory cache of observed
 tree and member hashes and member sizes. A hit checks file and directory
 metadata. A miss hashes the current tree and checks its metadata again before

@@ -115,7 +115,7 @@ table WaitingInput {
   port:string;
   upstream:[Upstream];
 }
-/// invocations.waiting and statuses.waiting.
+/// invocations.waiting.
 table WaitingInputs {
   inputs:[WaitingInput];
 }
@@ -132,7 +132,7 @@ table InvocationArtifactOutput {
   value_path:string (required);
 }
 
-/// invocations.detail and statuses.detail: stage times, reuse and delivered
+/// invocations.detail: stage times, reuse and delivered
 /// outputs of an invocation.
 table InvocationDetail {
   stages:[Stage];
@@ -140,7 +140,6 @@ table InvocationDetail {
   outputs_sent:[string];
   ready_at:long = null;
   emulator:string;
-  environment_id:string;
   params:Tsugumi.Data.InvocationParams;
   execution_service:string;
   execution_job_id:string;

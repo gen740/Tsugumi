@@ -73,7 +73,6 @@ std::string detail_bytes(const InvocationSummaryData& s) {
   d.outputs_sent = s.outputs_sent;
   if (s.ready_at) d.ready_at = *s.ready_at;
   d.emulator = s.emulator;
-  d.environment_id = s.environment_id;
   if (s.params) {
     d.params = std::make_unique<Tsugumi::Data::InvocationParamsT>();
     for (const auto& [name, value] : *s.params) {
@@ -151,7 +150,6 @@ void detail_into(const std::string& bytes, InvocationSummaryData& s) {
   }
   if (d.ready_at) s.ready_at = *d.ready_at;
   s.emulator = d.emulator;
-  s.environment_id = d.environment_id;
   if (d.params) {
     auto& params = s.params.emplace();
     for (const auto& param : d.params->entries)
@@ -649,9 +647,6 @@ CREATE TABLE IF NOT EXISTS runs(
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   source_hash TEXT NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
   partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS build_environments(
-  run_id TEXT NOT NULL, id TEXT NOT NULL, derivation TEXT NOT NULL, manifest TEXT NOT NULL,
-  system TEXT NOT NULL, PRIMARY KEY(run_id, id));
 CREATE TABLE IF NOT EXISTS run_cards(run_id TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY(run_id, card));
 CREATE TABLE IF NOT EXISTS run_batches(
   run_id TEXT NOT NULL, card TEXT NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
@@ -660,7 +655,7 @@ CREATE TABLE IF NOT EXISTS run_batches(
 CREATE TABLE IF NOT EXISTS run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS invocations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  state INTEGER, phase INTEGER, started_at INTEGER, ended_at INTEGER,
+  state INTEGER NOT NULL, phase INTEGER, started_at INTEGER, ended_at INTEGER,
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
   input_sources BLOB, build_cached INTEGER, detail BLOB,
   PRIMARY KEY(run_id, card, invocation));
@@ -690,7 +685,6 @@ CREATE TABLE IF NOT EXISTS run_definition_paths(
 CREATE TABLE IF NOT EXISTS invocation_counter(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
 INSERT OR IGNORE INTO invocation_counter VALUES(1,0);
-CREATE VIEW IF NOT EXISTS listed_invocations AS SELECT * FROM invocations WHERE state IS NOT NULL;
 CREATE TABLE IF NOT EXISTS remote_jobs(
   job_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   instance TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -829,31 +823,6 @@ void History::writer_loop() {
   }
 }
 
-auto History::put_environment(sql::Db& db, const std::string& run_id,
-                              const WorkerDerivation& build) -> std::string {
-  auto existing = db.prepare(
-      "SELECT id FROM build_environments WHERE run_id=? "
-      "AND derivation=? AND manifest=? AND system=?");
-  existing.bind(1, run_id)
-      .bind(2, build.path)
-      .bind(3, build.output)
-      .bind(4, build.system);
-  if (existing.step()) return existing.text(0);
-  auto count =
-      db.prepare("SELECT count(*) FROM build_environments WHERE run_id=?");
-  count.bind(1, run_id);
-  count.step();
-  const auto id = std::to_string(count.i64(0) + 1);
-  db.prepare("INSERT INTO build_environments VALUES(?,?,?,?,?)")
-      .bind(1, run_id)
-      .bind(2, id)
-      .bind(3, build.path)
-      .bind(4, build.output)
-      .bind(5, build.system)
-      .run();
-  return id;
-}
-
 auto History::next_run_id(sql::Db& db) -> std::string {
   db.exec("INSERT OR IGNORE INTO run_counter VALUES(1,0)");
   auto q = db.prepare(
@@ -910,7 +879,6 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
 namespace {
 
 // A NULL record_io denotes a start whose final record has not committed.
-// Preparation may publish the start before the worker's environment is known.
 // A skipped Card or a preparation failure can have just a final record.
 auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
                     const InvocationRecordData* record) -> void {
@@ -1313,8 +1281,8 @@ std::vector<InvocationSummaryData> History::latest_invocations(
       db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, build_cached, detail "
-      "FROM listed_invocations i WHERE run_id=?1 AND invocation=(SELECT "
-      "MAX(invocation) FROM listed_invocations WHERE run_id=?1 AND "
+      "FROM invocations i WHERE run_id=?1 AND invocation=(SELECT "
+      "MAX(invocation) FROM invocations WHERE run_id=?1 AND "
       "card=i.card)",
       "ORDER BY card");
   st.bind(1, run_id);
@@ -1378,7 +1346,7 @@ std::vector<InvocationSummaryData> History::invocations(
       db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, build_cached, detail "
-      "FROM listed_invocations WHERE run_id=?1 AND card=?2 AND invocation>?3 "
+      "FROM invocations WHERE run_id=?1 AND card=?2 AND invocation>?3 "
       "ORDER BY invocation LIMIT ?4",
       "ORDER BY invocation");
   st.bind(1, run_id).bind(2, key(card)).bind(3, after).bind(4, limit);
@@ -1413,7 +1381,7 @@ std::optional<InvocationSummaryData> History::status(sql::Db& db,
       db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, build_cached, detail FROM "
-      "listed_invocations "
+      "invocations "
       "WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io IS NULL");
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
@@ -1425,7 +1393,7 @@ std::optional<uint64_t> History::latest_invocation(sql::Db& db,
                                                    const CardPath& card,
                                                    bool include_status) {
   std::string q =
-      "SELECT MAX(invocation) FROM listed_invocations WHERE run_id=?1 AND "
+      "SELECT MAX(invocation) FROM invocations WHERE run_id=?1 AND "
       "card=?2";
   if (!include_status) q += " AND record_io IS NOT NULL";
   auto st = db.prepare(q);
@@ -2205,7 +2173,7 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
   // Saved inputs intentionally outlive deleted runs; schema objects may still
   // be needed by them.
   for (const auto* table :
-       {"runs", "run_cards", "run_batches", "build_environments",
+       {"runs", "run_cards", "run_batches",
         "run_commits", "invocations",
         "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
         "log_truncations", "artifacts", "run_definition_paths",
