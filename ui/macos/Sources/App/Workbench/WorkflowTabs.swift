@@ -44,6 +44,11 @@ struct WorkflowTabs: View {
             ChatPanel(session: session, chat: model.chat(for: session), detached: false, tab: workspace.active,
                       shown: workspace.showChat, showList: $showChatList)
           }
+          // A load that failed while the project could not start (for example
+          // before its old state was moved aside) is retried once it connects.
+          .onChange(of: session.connected) { _, connected in
+            if connected { model.chat(for: session).hostConnected() }
+          }
         }
       }
     }

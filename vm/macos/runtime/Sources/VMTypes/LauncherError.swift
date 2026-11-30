@@ -1,7 +1,7 @@
 import Foundation
 
 /// Why starting, using or removing an execution environment failed.
-public enum LauncherError: Error, CustomStringConvertible, Sendable {
+public enum LauncherError: LocalizedError, CustomStringConvertible, Sendable {
   case imageMissing
   case startFailed(reason: String, log: String)
   case notReady(String)
@@ -36,6 +36,10 @@ public enum LauncherError: Error, CustomStringConvertible, Sendable {
     case .noProjectSlot(let count): return "the shared VM runs at most \(count) projects at once"
     }
   }
+
+  /// What localizedDescription shows: without it the app printed a generic
+  /// "The operation couldn't be completed (LauncherError error 1)".
+  public var errorDescription: String? { description }
 
   /// A failure hostd acts on: no_project_slot lets it free a slot.
   public var code: String? {
