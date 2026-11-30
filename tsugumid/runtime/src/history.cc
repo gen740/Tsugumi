@@ -215,11 +215,9 @@ std::optional<FailureData> col_failure(const sql::Stmt& st, int c) {
 std::string put_schema(sql::Db& db, const types::Type& t) {
   // Types do not change: their hash is computed once, where they are made.
   std::string h = t.hash.empty() ? crypto::sha256_hex(t.bfbs) : t.hash;
-  db.prepare(
-        "INSERT OR IGNORE INTO schemas(hash, root_type, bfbs) VALUES(?,?,?)")
+  db.prepare("INSERT OR IGNORE INTO schemas(hash, bfbs) VALUES(?,?)")
       .bind(1, h)
-      .bind(2, t.root_type)
-      .bind_blob(3, t.bfbs)
+      .bind_blob(2, t.bfbs)
       .run();
   return h;
 }
@@ -568,7 +566,7 @@ CREATE TABLE IF NOT EXISTS log_truncations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   limit_bytes INTEGER NOT NULL, PRIMARY KEY(run_id, card, invocation));
 CREATE TABLE IF NOT EXISTS logs(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, card TEXT NOT NULL,
+  run_id TEXT NOT NULL, card TEXT NOT NULL,
   invocation INTEGER NOT NULL, stream INTEGER NOT NULL,
   run_off INTEGER NOT NULL, card_off INTEGER NOT NULL, inv_off INTEGER NOT NULL,
   run_lf INTEGER NOT NULL, card_lf INTEGER NOT NULL, inv_lf INTEGER NOT NULL,
@@ -646,7 +644,7 @@ CREATE TABLE IF NOT EXISTS run_counter(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS runs(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  run_id TEXT NOT NULL UNIQUE, op_id TEXT NOT NULL,
+  run_id TEXT NOT NULL UNIQUE,
   state INTEGER NOT NULL, rev INTEGER, execution_rev INTEGER,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   source_hash TEXT NOT NULL, target TEXT NOT NULL, propagate INTEGER NOT NULL,
@@ -666,7 +664,7 @@ CREATE TABLE IF NOT EXISTS invocations(
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
   input_sources BLOB, build_cached INTEGER, detail BLOB, sequence INTEGER,
   PRIMARY KEY(run_id, card, invocation));
-CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, root_type TEXT NOT NULL, bfbs BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, bfbs BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ivalues(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, side INTEGER NOT NULL,
   port TEXT NOT NULL, schema_hash TEXT NOT NULL, root_type TEXT NOT NULL,
@@ -676,7 +674,7 @@ CREATE TABLE IF NOT EXISTS artifacts(
   id BLOB NOT NULL, run_id TEXT NOT NULL, card TEXT NOT NULL,
   invocation INTEGER NOT NULL, sequence INTEGER NOT NULL, counter INTEGER NOT NULL,
   keep INTEGER NOT NULL, location TEXT NOT NULL,
-  created_ms INTEGER NOT NULL, sealed_ms INTEGER, size_bytes INTEGER, tree_hash TEXT,
+  sealed_ms INTEGER, size_bytes INTEGER, tree_hash TEXT,
   PRIMARY KEY (id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run_id, card, invocation, counter);
 CREATE TABLE IF NOT EXISTS view_pictures(
@@ -865,28 +863,26 @@ auto History::next_run_id(sql::Db& db) -> std::string {
   return std::to_string(q.i64(0));
 }
 
-void History::insert_run(sql::Db& db, const RunSummaryData& s,
-                         const std::string& op_id) {
+void History::insert_run(sql::Db& db, const RunSummaryData& s) {
   db.prepare(
-        "INSERT INTO runs(run_id, op_id, state, rev, execution_rev, "
+        "INSERT INTO runs(run_id, state, rev, execution_rev, "
         "accepted_at, started_at, "
         "ended_at, failure, source_hash, target, propagate, "
         "partial_run, uses_partial_result) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
       .bind(1, *s.status.run_id)
-      .bind(2, op_id)
-      .bind(3, static_cast<int>(s.status.state))
-      .bind(4, s.status.rev)
-      .bind(5, s.status.execution_rev)
-      .bind(6, s.status.accepted_at)
-      .bind(7, s.status.started_at)
-      .bind(8, s.status.ended_at)
-      .bind_null(9)
-      .bind(10, s.source_hash)
-      .bind(11, key(s.target))
-      .bind(12, s.propagate)
-      .bind(13, s.status.partial_run)
-      .bind(14, s.status.uses_partial_result)
+      .bind(2, static_cast<int>(s.status.state))
+      .bind(3, s.status.rev)
+      .bind(4, s.status.execution_rev)
+      .bind(5, s.status.accepted_at)
+      .bind(6, s.status.started_at)
+      .bind(7, s.status.ended_at)
+      .bind_null(8)
+      .bind(9, s.source_hash)
+      .bind(10, key(s.target))
+      .bind(11, s.propagate)
+      .bind(12, s.status.partial_run)
+      .bind(13, s.status.uses_partial_result)
       .run();
   if (s.status.commit)
     db.prepare(
@@ -1106,9 +1102,8 @@ auto History::put_last_input(sql::Db& db, const CardPath& card,
 void History::put_artifact(sql::Db& db, const ArtifactData& a) {
   auto insert = db.prepare(
       "INSERT INTO artifacts(id, run_id, card, invocation, sequence, counter, "
-      "keep, location, "
-      "created_ms, sealed_ms, size_bytes, tree_hash) "
-      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+      "keep, location, sealed_ms, size_bytes, tree_hash) "
+      "VALUES(?,?,?,?,?,?,?,?,?,?,?)");
   insert.bind_blob(1, a.id)
       .bind(2, a.run_id)
       .bind(3, key(a.card))
@@ -1117,10 +1112,9 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
       .bind(6, a.counter)
       .bind(7, a.keep)
       .bind(8, a.location)
-      .bind(9, a.created_ms)
-      .bind(10, a.sealed_ms)
-      .bind(11, a.size_bytes)
-      .bind(12, a.tree_hash)
+      .bind(9, a.sealed_ms)
+      .bind(10, a.size_bytes)
+      .bind(11, a.tree_hash)
       .run();
 }
 
@@ -1859,7 +1853,7 @@ std::optional<History::LastInput> History::last_input(sql::Db& db,
 namespace {
 constexpr char kArtifactSelect[] =
     "SELECT id, run_id, card, invocation, sequence, counter, keep, location, "
-    "created_ms, sealed_ms, size_bytes, tree_hash FROM artifacts ";
+    "sealed_ms, size_bytes, tree_hash FROM artifacts ";
 
 ArtifactData artifact_row(const sql::Stmt& st) {
   ArtifactData a;
@@ -1871,10 +1865,9 @@ ArtifactData artifact_row(const sql::Stmt& st) {
   a.counter = st.u64(5);
   a.keep = st.i64(6) != 0;
   a.location = st.text(7);
-  a.created_ms = st.i64(8);
-  if (!st.is_null(9)) a.sealed_ms = st.i64(9);
-  if (!st.is_null(10)) a.size_bytes = st.u64(10);
-  if (!st.is_null(11)) a.tree_hash = st.text(11);
+  if (!st.is_null(8)) a.sealed_ms = st.i64(8);
+  if (!st.is_null(9)) a.size_bytes = st.u64(9);
+  if (!st.is_null(10)) a.tree_hash = st.text(10);
   return a;
 }
 }  // namespace

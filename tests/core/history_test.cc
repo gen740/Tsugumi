@@ -136,7 +136,7 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
     record.inputs = {value};
     record.outputs = {value};
     original.write_sync([&](sql::Db& db) {
-      History::insert_run(db, run, crypto::uuid4());
+      History::insert_run(db, run);
       History::put_artifact(db, {id,
                                  "1",
                                  {"card"},
@@ -145,7 +145,6 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
                                  0,
                                  true,
                                  ".tsugumi/artifacts/1/card/@1/example",
-                                 10,
                                  11,
                                  123,
                                  "tree:digest"});
@@ -205,13 +204,12 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
     input.source_hash = "source fingerprint";
     input.target = {"scope", "card"};
     input.propagate = false;
-    const auto op_id = crypto::uuid4();
     original.write_sync([&](sql::Db& db) {
-      History::insert_run(db, input, op_id);
+      History::insert_run(db, input);
       History::put_artifact(
           db,
           {crypto::uuid4().substr(0, 16), *input.status.run_id, input.target, 1,
-           1, 0, true, ".tsugumi/artifacts/test", 10, 11, 123, "tree:digest"});
+           1, 0, true, ".tsugumi/artifacts/test", 11, 123, "tree:digest"});
     });
     const auto before = original.read(
         [&](sql::Db& db) { return History::run(db, *input.status.run_id); });
@@ -250,12 +248,6 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
     EXPECT_EQ(after->source_hash, before->source_hash);
     EXPECT_EQ(after->target, before->target);
     EXPECT_EQ(after->propagate, before->propagate);
-    restored.read([&](sql::Db& db) {
-      auto st = db.prepare("SELECT op_id FROM runs WHERE run_id=?");
-      st.bind(1, *input.status.run_id);
-      ASSERT_TRUE(st.step());
-      EXPECT_EQ(st.text(0), op_id);
-    });
     // Both readers use kRunCols; the cursor sequence follows the two flags.
     for (auto* history : {&original, &restored}) {
       history->read([&](sql::Db& db) {
@@ -323,7 +315,7 @@ TEST(RunHistory, RetriedDeletionReturnsEachRunOnce) {
     RunSummaryData run;
     run.status.run_id = "1";
     run.status.state = RunState::succeeded;
-    History::insert_run(db, run, crypto::uuid4());
+    History::insert_run(db, run);
     sqlite3_commit_hook(
         db.get(),
         [](void* data) -> int {
@@ -362,7 +354,7 @@ TEST(RunHistory, DeletionTakesOnlyFinishedRunsBeforeTheCutoff) {
   running.status.state = RunState::running;
   history.write_sync([&](sql::Db& db) {
     for (const auto& run : {old, recent, running})
-      History::insert_run(db, run, crypto::uuid4());
+      History::insert_run(db, run);
   });
   {
     std::vector<std::string> deleted;

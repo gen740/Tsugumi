@@ -1017,8 +1017,7 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
          invocation.artifact_sequence, counter, artifact.keep,
          target.lexically_relative(store_->state_dir().parent_path())
              .generic_string(),
-         invocation.started_at.value_or(sealed), sealed,
-         fs::directory_size(target), "tree:" + fs::sha256_tree(target)});
+         sealed, fs::directory_size(target), "tree:" + fs::sha256_tree(target)});
   }
   std::vector<stdfs::path> expired;
   history_->write_sync([&](sql::Db& db) {

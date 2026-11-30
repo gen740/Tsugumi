@@ -2484,7 +2484,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     b.Finish(rc);
     receipt.assign(reinterpret_cast<const char*>(b.GetBufferPointer()),
                    b.GetSize());
-    History::insert_run(db, s, p.op_id);
+    History::insert_run(db, s);
     std::set<CardPath> cards;
     const auto include = [&](CardPath path) {
       while (!path.empty() && cards.insert(path).second) path.pop_back();

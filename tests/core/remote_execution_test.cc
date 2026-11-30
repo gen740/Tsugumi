@@ -80,7 +80,7 @@ TEST(RemoteExecutionLifetime,
         run.status.run_id = id;
         run.status.state =
             id == stopped_run ? RunState::failed : RunState::running;
-        History::insert_run(db, run, crypto::uuid4());
+        History::insert_run(db, run);
         if (id == stopped_run) {
           run.status.ended_at = stopped_at;
           run.status.failure = original_failure;
