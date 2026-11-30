@@ -4,6 +4,12 @@ See [Run history and artifacts](../RunHistory.md) for inspection, recording poli
 
 ## History storage
 
+Only the project's core reads or writes `.tsugumi`; the UIs, the Agent and
+other tools reach run history through the core's requests. A project folder
+is copied or moved only while its environment is stopped. History keeps what
+is known only at run time; what a definition determines (dependencies, for
+example) is evaluated when asked and not recorded.
+
 The primary database is `.tsugumi/runs.sqlite`. The core stores file paths
 relative to its state folder. Each row in `history_files` identifies the
 owning run and deletion category and the last committed file size. Below
