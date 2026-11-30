@@ -1,17 +1,10 @@
 #include "tsugumi/workerd/values.hh"
 
-#include <chrono>
 #include <cstring>
 
 #include "tsugumi/util/text.hh"
 
 namespace tsugumi {
-
-int64_t now_ms() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
 
 const char* failure_kind_name(FailureKind k) {
   return Tsugumi::Data::EnumNameFailureKind(k);

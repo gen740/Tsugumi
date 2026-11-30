@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -33,6 +32,7 @@
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "tsugumi/util/text.hh"
+#include "tsugumi/util/time.hh"
 
 namespace tsugumi::host {
 namespace HS = Tsugumi::HostState;
@@ -40,11 +40,6 @@ namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace j = ::tsugumi::json;
 namespace {
-auto Now() -> uint64_t {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
 auto B64(std::string s) -> std::string {
   auto out = crypto::base64(s);
   std::replace(out.begin(), out.end(), '+', '-');
@@ -234,7 +229,8 @@ auto Verify(const std::string& token, const std::string& issuer,
     for (const auto& item : j::Array(j::Get(claims, "aud")))
       audience |= j::String(item) == client;
   if (!verified || j::Text(claims, "iss") != issuer || !audience ||
-      j::UInt(j::Get(claims, "exp")) * 1000 + 120000 < Now() ||
+      j::UInt(j::Get(claims, "exp")) * 1000 + 120000 <
+          static_cast<uint64_t>(now_ms()) ||
       j::Text(claims, "nonce") != nonce || j::Text(claims, "sub").empty())
     throw std::runtime_error("ID token verification failed");
   return claims;
@@ -929,7 +925,8 @@ struct Settings::State {
         credential.token_endpoint = a->issuer + "/api/accounts/oauth/token";
         credential.revocation_endpoint = a->issuer + "/api/accounts/oauth/revoke";
         credential.resource = a->resource;
-        credential.expires_at_ms = Now() + j::UInt(j::Get(t, "expires_in"), 3600) * 1000;
+        credential.expires_at_ms = static_cast<uint64_t>(now_ms()) +
+                                   j::UInt(j::Get(t, "expires_in"), 3600) * 1000;
         std::lock_guard operation(credentials.credential_mutex);
         std::lock_guard guard(mutex);
         if (stop.stop_requested())

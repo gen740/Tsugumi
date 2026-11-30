@@ -44,6 +44,7 @@
 #include "tsugumi/util/require.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "tsugumi/util/text.hh"
+#include "tsugumi/util/time.hh"
 #include "tsugumi/workerd/log_limits.hh"
 #include "tsugumi/workerd/protocol.hh"
 
@@ -674,10 +675,7 @@ struct ExecutionBroker::State {
         if (item.probe.measurement)
           result.probe = item.probe.measurement->probe;
         result.failure = std::string(error.what()).substr(0, kProbeOutputBytes);
-        result.measured_at =
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch())
-                .count();
+        result.measured_at = now_ms();
       }
       std::lock_guard lock(mutex);
       const auto cache = probes.find(item.worker);

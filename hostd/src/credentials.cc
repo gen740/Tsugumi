@@ -1,20 +1,12 @@
 #include "host/credentials.hh"
 
-#include <chrono>
-
 #include "agent/provider.hh"
 #include "host/failure.hh"
 #include "tsugumi/util/flat_file.hh"
+#include "tsugumi/util/time.hh"
 
 namespace tsugumi::host {
 namespace HS = Tsugumi::HostState;
-namespace {
-auto Now() -> int64_t {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
-}  // namespace
 
 Credentials::Credentials(StateGate& g, sql::Db& database, std::stop_token token)
     : gate(g), db(database), stop(token) {}
@@ -81,7 +73,7 @@ auto Credentials::AccessToken(
   // Refresh before expiry so a token remains usable while issuing the request.
   if (!token.empty() &&
       ((!stale.empty() && token != stale) ||
-       (stale.empty() && expires > static_cast<uint64_t>(Now() + 300000))))
+       (stale.empty() && expires > static_cast<uint64_t>(now_ms() + 300000))))
     return token;
   agent::RefreshedCredential refreshed;
   try {
@@ -111,7 +103,7 @@ auto Credentials::AccessToken(
   }
   value.access_token = refreshed.access_token;
   value.refresh_token = refreshed.refresh_token;
-  value.expires_at_ms = Now() + static_cast<int64_t>(refreshed.expires_in) * 1000;
+  value.expires_at_ms = now_ms() + static_cast<int64_t>(refreshed.expires_in) * 1000;
   if (!refreshed.id_token.empty())
     value.id_token = refreshed.id_token;
   if (refreshed.has_scope) value.scope = refreshed.scope;

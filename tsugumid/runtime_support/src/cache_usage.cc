@@ -3,12 +3,12 @@
 #include <sys/stat.h>
 
 #include <algorithm>
-#include <chrono>
 #include <map>
 #include <set>
 
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/time.hh"
 #include "tsugumi/workerd/store.hh"
 
 namespace tsugumi {
@@ -101,9 +101,7 @@ auto CacheUsage::measure() -> R::ProjectCacheUsageResultT {
     result.store_available_bytes = disk.available;
   } else if (result.error.empty())
     result.error = "Store disk usage unavailable: " + error.message();
-  result.measured_at = std::chrono::duration_cast<std::chrono::milliseconds>(
-                           std::chrono::system_clock::now().time_since_epoch())
-                           .count();
+  result.measured_at = now_ms();
   return result;
 }
 

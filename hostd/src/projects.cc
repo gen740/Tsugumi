@@ -1,7 +1,6 @@
 #include "host/projects.hh"
 
 #include <algorithm>
-#include <chrono>
 #include <fstream>
 
 #include "agent/wire.hh"
@@ -13,6 +12,7 @@
 #include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/time.hh"
 
 namespace tsugumi::host {
 namespace {
@@ -277,9 +277,7 @@ auto Projects::Remember(const std::string& folder) -> A::RecentProjectT {
     auto entries = Recents();
     std::erase_if(entries,
                   [&](const auto& entry) { return entry->path == info.path; });
-    auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::system_clock::now().time_since_epoch())
-                   .count();
+    auto now = now_ms();
     // Strictly increasing times preserve order even within one clock tick.
     if (!entries.empty())
       now = std::max<int64_t>(now, entries.front()->opened_at + 1);
