@@ -1,5 +1,6 @@
 #include "project_fixture.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/system.hh"
 
 namespace tsugumi::test {
 namespace {
@@ -49,7 +50,9 @@ class AgentRunWaitFixture : public AgentProjectFixture {
  protected:
   auto Prepare() -> std::string {
     const auto dir = directory.path / "project/definitions/work";
-    Write(dir / "_card.json", FixtureCodeCard());
+    Write(dir / "_card.json",
+          FixtureCodeCard("{\"systems\":[" + json::Quote(native_system()) +
+                          "]}"));
     Write(dir / "README.md",
           "---\ntitle: work\ndescription: Wait fixture\n---\n\nRun completion");
     Write(dir / "_outputs.fbs", "table Outputs {} root_type Outputs;");
