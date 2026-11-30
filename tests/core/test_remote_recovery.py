@@ -694,8 +694,8 @@ def test_log_read_reports_corrupt_chunk_offsets(running_job, project):
     gateway.finish(job_id, logs=R.log_entries((LogStream.build, "x" * 70000)))
     assert wait_run(client, run_id).state == RunState.succeeded
     with sqlite3.connect(project / ".tsugumi" / "runs.sqlite") as db:
-        db.execute("UPDATE log_frames SET offset=offset+10 WHERE run_id=? AND stream=? AND offset>0",
-                   (run_id, LogStream.build))
+        db.execute("UPDATE log_frames SET offset=offset+10 WHERE run=(SELECT seq FROM runs WHERE run_id=?) "
+                   "AND stream=? AND offset>0", (run_id, LogStream.build))
 
     with pytest.raises(RpcFailure) as error:
         client.call("LogRangeRequest", runId=run_id, card=path("work"), invocation=1,

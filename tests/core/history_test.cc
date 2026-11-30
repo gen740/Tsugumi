@@ -1,4 +1,5 @@
 #include "history.hh"
+#include "history_files.hh"
 
 #include <gtest/gtest.h>
 #include <zstd.h>
@@ -275,9 +276,10 @@ TEST(RunHistory, FrameRolloversAndOpenTailMatchLivePages) {
   compare({}, {}, true, true, 0, {}, {});
   // Reopen while there is both a sealed frame and a readable raw tail.
   const auto tail_path = history->read([&](sql::Db& db) {
-    auto row = db.prepare("SELECT path FROM log_tails");
+    auto row = db.prepare("SELECT tail FROM log_tails");
     row.step();
-    return root / row.text(0);
+    return root / ("runs/1/logs/output.log.partial-" +
+                   history_files::uuid_text(row.blob(0)));
   });
   history.reset();
   const auto tail_bytes = fs::read_file_or_throw(tail_path);

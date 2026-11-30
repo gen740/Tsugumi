@@ -44,15 +44,49 @@ namespace keys = history_keys;
 
 constexpr size_t kInlineHistoryBytes = 4096;
 
-auto put_diagnostic(sql::Db& db, const std::string& run, std::string_view bytes,
-                    std::string_view extension) -> std::string {
-  const auto path = "runs/" + run + "/diagnostics/" +
-                    crypto::sha256_hex(bytes) + std::string(extension);
-  if (!db.prepare("SELECT 1 FROM history_files WHERE path=?")
-           .bind(1, path)
-           .step())
-    history_files::create(db, path, bytes, run);
-  return path;
+// Lowercase hexadecimal text kept as its bytes ("" stays empty).
+auto hex_bytes(std::string_view hex) -> std::string {
+  if (hex.size() % 2 ||
+      hex.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+    throw sql::Error("invalid hexadecimal identifier");
+  std::string bytes(hex.size() / 2, '\0');
+  for (size_t i = 0; i < bytes.size(); ++i)
+    std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2,
+                    reinterpret_cast<uint8_t&>(bytes[i]), 16);
+  return bytes;
+}
+
+auto bytes_hex(std::string_view bytes) -> std::string {
+  return crypto::hex(bytes.data(), bytes.size());
+}
+
+// A SHA-256 kept as its 32 bytes.
+auto digest_bytes(std::string_view hex) -> std::string {
+  if (!crypto::is_sha256_hex(hex)) throw sql::Error("invalid SHA-256");
+  std::string bytes(32, '\0');
+  for (size_t i = 0; i < bytes.size(); ++i)
+    std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2,
+                    reinterpret_cast<uint8_t&>(bytes[i]), 16);
+  return bytes;
+}
+
+auto digest_hex(std::string_view bytes) -> std::string {
+  if (bytes.size() != 32) throw sql::Error("invalid SHA-256");
+  return crypto::hex(bytes.data(), bytes.size());
+}
+
+auto diagnostic_path(const std::string& run, std::string_view digest)
+    -> std::string {
+  return "runs/" + run + "/diagnostics/" + std::string(digest) + ".txt";
+}
+
+// Returns the diagnostic's SHA-256, which names its file.
+auto put_diagnostic(sql::Db& db, const std::string& run, std::string_view bytes)
+    -> std::string {
+  const auto digest = crypto::sha256_hex(bytes);
+  const auto path = diagnostic_path(run, digest);
+  if (!history_files::size(db, path)) history_files::create(db, path, bytes);
+  return digest;
 }
 
 // The run's Card list (run_cards), read and extended through one statement
@@ -359,8 +393,8 @@ auto bind_failure(sql::Db& db, sql::Stmt& st, int i, const std::string& run,
   S::RecordedFailureT record;
   auto fields = *failure;
   if (fields.diagnostic && fields.diagnostic->size() > kInlineHistoryBytes) {
-    record.diagnostic_file =
-        put_diagnostic(db, run, *fields.diagnostic, ".txt");
+    const auto digest = digest_bytes(put_diagnostic(db, run, *fields.diagnostic));
+    record.diagnostic.assign(digest.begin(), digest.end());
     fields.diagnostic.reset();
   }
   const auto bytes = fields.to_bytes();
@@ -368,17 +402,19 @@ auto bind_failure(sql::Db& db, sql::Stmt& st, int i, const std::string& run,
   st.bind_blob(i, flat::encode<S::RecordedFailure>(record));
 }
 
-auto col_failure(sql::Db& db, const sql::Stmt& st, int c)
-    -> std::optional<FailureData> {
+auto col_failure(sql::Db& db, const sql::Stmt& st, int c,
+                 const std::string& run) -> std::optional<FailureData> {
   if (st.is_null(c)) return std::nullopt;
   const auto record = flat::decode<S::RecordedFailure>(st.blob(c));
   if (!record) throw sql::Error("broken recorded failure");
   auto failure =
       FailureData::from_bytes({record->fields.begin(), record->fields.end()});
   if (!failure) throw sql::Error("broken failure fields");
-  if (!record->diagnostic_file.empty())
-    failure->diagnostic =
-        history_files::read_registered(db, record->diagnostic_file);
+  if (!record->diagnostic.empty())
+    failure->diagnostic = history_files::read_registered(
+        db, diagnostic_path(run, digest_hex({reinterpret_cast<const char*>(
+                                                 record->diagnostic.data()),
+                                             record->diagnostic.size()})));
   return failure;
 }
 
@@ -386,45 +422,14 @@ auto schema_path(const std::string& hash) -> std::string {
   return "schemas/" + hash + ".bfbs";
 }
 
-// Lowercase hexadecimal text kept as its bytes ("" stays empty).
-auto hex_bytes(std::string_view hex) -> std::string {
-  if (hex.size() % 2 ||
-      hex.find_first_not_of("0123456789abcdef") != std::string_view::npos)
-    throw sql::Error("invalid hexadecimal identifier");
-  std::string bytes(hex.size() / 2, '\0');
-  for (size_t i = 0; i < bytes.size(); ++i)
-    std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2,
-                    reinterpret_cast<uint8_t&>(bytes[i]), 16);
-  return bytes;
-}
-
-auto bytes_hex(std::string_view bytes) -> std::string {
-  return crypto::hex(bytes.data(), bytes.size());
-}
-
-// A SHA-256 kept as its 32 bytes.
-auto digest_bytes(std::string_view hex) -> std::string {
-  if (!crypto::is_sha256_hex(hex)) throw sql::Error("invalid SHA-256");
-  std::string bytes(32, '\0');
-  for (size_t i = 0; i < bytes.size(); ++i)
-    std::from_chars(hex.data() + 2 * i, hex.data() + 2 * i + 2,
-                    reinterpret_cast<uint8_t&>(bytes[i]), 16);
-  return bytes;
-}
-
-auto digest_hex(std::string_view bytes) -> std::string {
-  if (bytes.size() != 32) throw sql::Error("invalid SHA-256");
-  return crypto::hex(bytes.data(), bytes.size());
-}
-
 // Where a recorded port value lives; a value written again for the same
 // invocation and port gets the next generation.
 auto value_path(const std::string& run_id, const CardPath& card,
-                uint64_t invocation, int64_t side, const std::string& port,
+                uint64_t invocation, int64_t side, int64_t port,
                 int64_t generation) -> std::string {
   auto path = "runs/" + run_id + "/values/" + path_key(card) + "/@" +
-              std::to_string(invocation) + (side ? "/out/" : "/in/") + port +
-              ".fb";
+              std::to_string(invocation) + (side ? "/out/" : "/in/") +
+              std::to_string(port) + ".fb";
   if (generation) path += "." + std::to_string(generation);
   return path;
 }
@@ -470,7 +475,8 @@ auto stored_values(sql::Db& db, const std::string& run_id,
                                  static_cast<uint32_t>(st.i64(2)));
     if (port && name != *port) continue;
     StoredValueRow row;
-    row.path = value_path(run_id, card, invocation, side, name, st.i64(5));
+    row.path =
+        value_path(run_id, card, invocation, side, st.i64(2), st.i64(5));
     row.port = std::move(name);
     if (!st.is_null(3)) {
       row.schema = digest_hex(st.blob(3));
@@ -486,10 +492,7 @@ auto stored_values(sql::Db& db, const std::string& run_id,
 auto put_schema(sql::Db& db, const types::Type& t) -> std::string {
   const auto hash = t.hash.empty() ? crypto::sha256_hex(t.bfbs) : t.hash;
   const auto path = schema_path(hash);
-  if (!db.prepare("SELECT 1 FROM history_files WHERE path=?")
-           .bind(1, path)
-           .step())
-    history_files::create(db, path, t.bfbs);
+  if (!history_files::size(db, path)) history_files::create(db, path, t.bfbs);
   return hash;
 }
 
@@ -520,8 +523,13 @@ auto run_row(const sql::Stmt& st) -> RunSummaryData {
 auto read_run(sql::Db& db, sql::Stmt& st) -> std::optional<RunSummaryData> {
   if (!st.step()) return std::nullopt;
   auto row = run_row(st);
-  row.status.failure = col_failure(db, st, 13);
+  row.status.failure = col_failure(db, st, 13, *row.status.run_id);
   return row;
+}
+
+auto is_file_db(sql::Db& db) -> bool {
+  const auto* file = sqlite3_db_filename(db.get(), "main");
+  return file && *file;
 }
 
 auto log_truncated_at(sql::Db& db, const std::string& run_id,
@@ -529,9 +537,13 @@ auto log_truncated_at(sql::Db& db, const std::string& run_id,
                       bool build = false) -> std::optional<uint64_t> {
   // The existing table has one row per invocation key. Build and journal
   // share a separate budget, represented by the negative invocation number.
+  // A live run's temporary database names the run and Card as text.
   auto st = db.prepare(
-      "SELECT limit_bytes FROM log_truncations WHERE "
-      "run_id=? AND card=? AND invocation=?");
+      is_file_db(db) ? "SELECT limit_bytes FROM log_truncations WHERE "
+                       "run=" RUN_KEY(1) " AND card=" CARD_KEY(1, 2)
+                       " AND invocation=?3"
+                     : "SELECT limit_bytes FROM log_truncations WHERE "
+                       "run_id=?1 AND card=?2 AND invocation=?3");
   st.bind(1, run_id)
       .bind(2, path_key(card))
       .bind(3, build ? -static_cast<int64_t>(invocation)
@@ -553,8 +565,8 @@ auto invocation_rows(sql::Db& db, const std::string& where,
                      const std::string& order = {}) -> sql::Stmt {
   return db.prepare(
       std::string("SELECT r.*, coalesce("
-      "(SELECT limit_bytes FROM log_truncations WHERE run_id=?1 AND card=r.card AND invocation=r.invocation),"
-      "(SELECT limit_bytes FROM log_truncations WHERE run_id=?1 AND card=r.card AND invocation=-r.invocation)) "
+      "(SELECT limit_bytes FROM log_truncations WHERE run=r.run AND card=r.card_index AND invocation=r.invocation),"
+      "(SELECT limit_bytes FROM log_truncations WHERE run=r.run AND card=r.card_index AND invocation=-r.invocation)) "
       "FROM (SELECT ") + kInvocationColumns + kInvocationFrom + where +
       ") AS r " + order);
 }
@@ -577,7 +589,7 @@ auto inv_row(sql::Db& db, RunCards& cards, const sql::Stmt& st,
   if (s.started_at && s.ended_at)
     s.duration_ms =
         static_cast<uint64_t>(std::max<int64_t>(0, *s.ended_at - *s.started_at));
-  s.failure = col_failure(db, st, 6);
+  s.failure = col_failure(db, st, 6, run_id);
   const auto run = st.i64(11);
   const auto card = st.i64(12);
   if (!st.is_null(7)) s.waiting = waiting_from(cards, run, card, st.blob(7));
@@ -706,12 +718,11 @@ CREATE TABLE IF NOT EXISTS artifacts(
   PRIMARY KEY (id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS artifacts_run ON artifacts(run, card, invocation, counter);
 CREATE TABLE IF NOT EXISTS view_pictures(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, implementation_index INTEGER NOT NULL,
-  implementation_label TEXT NOT NULL, name TEXT NOT NULL, session TEXT NOT NULL,
+  run INTEGER NOT NULL, card INTEGER NOT NULL, implementation_index INTEGER NOT NULL,
+  implementation_label TEXT NOT NULL, name TEXT NOT NULL, session BLOB NOT NULL,
   mode INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
-  path TEXT NOT NULL,
-  PRIMARY KEY(run_id, card, implementation_index, implementation_label, name),
-  UNIQUE(run_id, session));
+  PRIMARY KEY(run, card, implementation_index, implementation_label, name),
+  UNIQUE(run, session)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS checkpoints(
   run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   reached_at INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
@@ -1191,13 +1202,12 @@ void History::complete_invocation(sql::Db& db,
               .bind(5, port)
               .step()) {
         history_files::retire(db, value_path(s.run_id, s.card, s.invocation,
-                                              side, v.name, old.i64(0)));
+                                              side, port, old.i64(0)));
         generation = old.i64(0) + 1;
       }
       history_files::create(
-          db, value_path(s.run_id, s.card, s.invocation, side, v.name,
-                         generation),
-          v.bytes, s.run_id, static_cast<int>(R::RunRecordCategory::Values));
+          db, value_path(s.run_id, s.card, s.invocation, side, port, generation),
+          v.bytes);
       auto insert = db.prepare(
           "INSERT OR REPLACE INTO ivalues(run, card, invocation, side, port, "
           "type, generation, hash) VALUES(?,?,?,?,?,?,?,?)");
@@ -1469,12 +1479,15 @@ std::vector<LogEnd> History::append_log(sql::Db& db, const std::string& run_id,
 auto History::mark_log_truncated(sql::Db& db, const std::string& run_id,
                                  const CardPath& card, uint64_t invocation,
                                  uint64_t limit_bytes, bool build) -> void {
-  db.prepare(
-        "INSERT OR IGNORE INTO log_truncations(run_id, card, invocation, "
-        "limit_bytes) VALUES(?,?,?,?)")
-      .bind(1, run_id)
-      .bind(2, path_key(card))
-      .bind(3, build ? -static_cast<int64_t>(invocation)
+  auto insert = db.prepare(
+      "INSERT OR IGNORE INTO log_truncations VALUES(?,?,?,?)");
+  if (is_file_db(db)) {
+    const auto run = keys::run(db, run_id);
+    insert.bind(1, run).bind(2, keys::card(db, run, path_key(card)));
+  } else {
+    insert.bind(1, run_id).bind(2, path_key(card));
+  }
+  insert.bind(3, build ? -static_cast<int64_t>(invocation)
                      : static_cast<int64_t>(invocation))
       .bind(4, limit_bytes)
       .run();
@@ -1728,7 +1741,7 @@ std::optional<FailureData> History::latest_failure(sql::Db& db,
       .bind(2, path_key(card))
       .bind(3, static_cast<int>(CardState::failed));
   if (!st.step()) return std::nullopt;
-  return col_failure(db, st, 0);
+  return col_failure(db, st, 0, run_id);
 }
 
 namespace {
@@ -1886,17 +1899,16 @@ auto History::artifact_outputs(sql::Db& db, const ArtifactData& a)
 auto History::value_metas(sql::Db& db, const std::string& run_id,
                           const CardPath& card, uint64_t n, bool input,
                           size_t& inline_budget) -> std::vector<StoredValueMeta> {
-  auto size = db.prepare("SELECT size FROM history_files WHERE path=?");
   std::vector<StoredValueMeta> out;
   for (const auto& value : stored_values(db, run_id, card, n, input ? 0 : 1)) {
-    size.reset();
-    if (!size.bind(1, value.path).step()) continue;
+    const auto size = history_files::size(db, value.path);
+    if (!size) continue;
     StoredValueMeta m;
     m.name = value.port;
     if (!value.schema.empty())
       m.bfbs = history_files::read_registered(db, schema_path(value.schema));
     m.root_type = value.root_type;
-    m.size_bytes = size.u64(0);
+    m.size_bytes = *size;
     const bool inspect = m.bfbs.contains("tsugumi.ArtifactId");
     const bool fits = m.size_bytes <= inline_budget;
     std::optional<std::string> bytes;
@@ -1932,12 +1944,11 @@ std::optional<History::ValuePage> History::value_page(
     bool input, const std::string& port, uint64_t offset, uint64_t limit) {
   const auto values = stored_values(db, run_id, card, n, input ? 0 : 1, port);
   if (values.empty()) return std::nullopt;
-  auto size = db.prepare("SELECT size FROM history_files WHERE path=?");
-  if (!size.bind(1, values.front().path).step()) return std::nullopt;
+  const auto size = history_files::size(db, values.front().path);
+  if (!size) return std::nullopt;
   ValuePage p;
-  p.bytes = history_files::read(db, values.front().path, size.u64(0), offset,
-                                limit);
-  p.size = size.u64(0);
+  p.bytes = history_files::read(db, values.front().path, *size, offset, limit);
+  p.size = *size;
   p.hash = values.front().hash;
   return p;
 }
@@ -2336,21 +2347,35 @@ std::pair<int64_t, std::string> History::open_cursor(
 
 auto History::delete_category(sql::Db& db, const std::string& run_id,
                               R::RunRecordCategory category) -> void {
-  db.prepare("DELETE FROM history_files WHERE run_id=? AND category=?")
-      .bind(1, run_id)
-      .bind(2, static_cast<int>(category))
-      .run();
+  {
+    const auto run = keys::run(db, run_id);
+    switch (category) {
+      case R::RunRecordCategory::Logs:
+        history_files::retire_run(db, run, history_files::Category::logs);
+        break;
+      case R::RunRecordCategory::Values:
+        history_files::retire_run(db, run, history_files::Category::values);
+        break;
+      case R::RunRecordCategory::Views:
+        history_files::retire_run(db, run, history_files::Category::views);
+        break;
+      default:
+        break;
+    }
+  }
   switch (category) {
     case R::RunRecordCategory::Logs:
       for (const auto* scope :
-           {"log_frames WHERE run_id=?1", "log_tails WHERE run_id=?1",
+           {"log_frames WHERE run=" RUN_KEY(1), "log_tails WHERE run=" RUN_KEY(1),
             "log_ends WHERE run=" RUN_KEY(1)})
         db.prepare(std::string("DELETE FROM ") + scope + " AND stream=?2")
             .bind(1, run_id)
             .bind(2, static_cast<int>(LogStream::output))
             .run();
-      db.prepare("DELETE FROM log_truncations WHERE run_id=? AND invocation>0")
-          .bind(1, run_id).run();
+      db.prepare("DELETE FROM log_truncations WHERE run=" RUN_KEY(1)
+                 " AND invocation>0")
+          .bind(1, run_id)
+          .run();
       break;
     case R::RunRecordCategory::Values:
       db.prepare("DELETE FROM ivalues WHERE run=" RUN_KEY(1))
@@ -2363,7 +2388,7 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
           .run();
       break;
     case R::RunRecordCategory::Views:
-      db.prepare("DELETE FROM view_pictures WHERE run_id=?")
+      db.prepare("DELETE FROM view_pictures WHERE run=" RUN_KEY(1))
           .bind(1, run_id)
           .run();
       break;
@@ -2436,40 +2461,50 @@ auto History::checkpoint(sql::Db& db, const std::string& run_id,
   return checkpoint_row(row, run_id);
 }
 
+namespace {
+auto picture_path(const std::string& run_id, const std::string& session)
+    -> std::string {
+  return "runs/" + run_id + "/pictures/" + session + ".png";
+}
+}  // namespace
+
 auto History::put_view_picture(sql::Db& db, const ViewPicture& picture)
     -> bool {
-  const auto path =
-      "runs/" + picture.run_id + "/pictures/" + picture.session + ".png";
+  // The entry's index and label tell apart the views of a Card's run list
+  // entries: each keeps its own first picture.
+  auto run = db.prepare("SELECT seq FROM runs WHERE run_id=?");
+  if (!run.bind(1, picture.run_id).step()) return false;
+  const auto seq = run.i64(0);
   db.prepare(
-        "INSERT OR IGNORE INTO view_pictures SELECT ?,?,?,?,?,?,?,?,?,? "
-        "WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=?1)")
-      .bind(1, picture.run_id)
-      .bind(2, picture.card)
+        "INSERT OR IGNORE INTO view_pictures VALUES(?,?,?,?,?,?,?,?,?)")
+      .bind(1, seq)
+      .bind(2, keys::card(db, seq, picture.card))
       .bind(3, static_cast<int64_t>(picture.implementation_index))
       .bind(4, picture.implementation_label)
       .bind(5, picture.name)
-      .bind(6, picture.session)
+      .bind_blob(6, history_files::uuid_bytes(picture.session))
       .bind(7, static_cast<int64_t>(picture.mode))
       .bind(8, static_cast<int64_t>(picture.width))
       .bind(9, static_cast<int64_t>(picture.height))
-      .bind(10, path)
       .run();
   if (!db.changes()) return false;
-  history_files::create(db, path, picture.png, picture.run_id,
-                        static_cast<int>(R::RunRecordCategory::Views));
+  history_files::create(db, picture_path(picture.run_id, picture.session),
+                        picture.png);
   return true;
 }
 
 auto History::view_pictures(sql::Db& db, const std::string& run_id)
     -> std::vector<ViewPicture> {
   auto rows = db.prepare(
-      "SELECT session, card, name, mode, width, height FROM view_pictures "
-      "WHERE run_id=? ORDER BY card, implementation_index, implementation_label, name");
+      "SELECT v.session, c.path, v.name, v.mode, v.width, v.height FROM "
+      "view_pictures v JOIN run_cards c ON c.run=v.run AND c.card=v.card "
+      "WHERE v.run=" RUN_KEY(1) " ORDER BY c.path, v.implementation_index, "
+      "v.implementation_label, v.name");
   rows.bind(1, run_id);
   std::vector<ViewPicture> out;
   while (rows.step()) {
     auto& picture = out.emplace_back();
-    picture.session = rows.text(0);
+    picture.session = history_files::uuid_text(rows.blob(0));
     picture.card = rows.text(1);
     picture.name = rows.text(2);
     picture.mode = static_cast<uint32_t>(rows.i64(3));
@@ -2482,11 +2517,11 @@ auto History::view_pictures(sql::Db& db, const std::string& run_id)
 auto History::view_picture(sql::Db& db, const std::string& run_id,
                            const std::string& session)
     -> std::optional<std::string> {
-  auto row =
-      db.prepare("SELECT path FROM view_pictures WHERE run_id=? AND session=?");
-  row.bind(1, run_id).bind(2, session);
+  auto row = db.prepare("SELECT 1 FROM view_pictures WHERE run=" RUN_KEY(1)
+                        " AND session=?2");
+  row.bind(1, run_id).bind_blob(2, history_files::uuid_bytes(session));
   if (!row.step()) return std::nullopt;
-  return history_files::read_registered(db, row.text(0));
+  return history_files::read_registered(db, picture_path(run_id, session));
 }
 
 // Delete the finished runs selected by the cutoff, in the primary database.
@@ -2509,24 +2544,27 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
   select.run();
   auto selected = db.prepare("SELECT run_id FROM temp.deleting_runs");
   while (selected.step()) selected_ids.push_back(selected.text(0));
-  if (file_bytes) {
-    auto total = db.prepare(
-        "SELECT coalesce(sum(size),0) FROM history_files WHERE run_id IN "
-        "(SELECT run_id FROM temp.deleting_runs)");
-    total.step();
-    *file_bytes = total.u64(0);
+  {
+    std::vector<int64_t> runs;
+    auto seqs = db.prepare("SELECT seq FROM temp.deleting_runs");
+    while (seqs.step()) runs.push_back(seqs.i64(0));
+    uint64_t total = 0;
+    for (const auto run : runs) {
+      total += history_files::run_size(db, run);
+      history_files::retire_run(db, run, std::nullopt);
+    }
+    if (file_bytes) *file_bytes = total;
   }
   // Saved inputs intentionally outlive deleted runs; schema objects may still
   // be needed by them.
   for (const auto* table :
        {"run_cards", "run_batches", "invocations", "ivalues", "log_ends",
-        "checkpoints", "run_commits", "artifacts"})
+        "checkpoints", "run_commits", "artifacts", "log_frames", "log_tails",
+        "log_truncations", "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run IN (SELECT seq FROM temp.deleting_runs)");
   for (const auto* table :
-       {"history_files", "runs", "log_frames", "log_tails",
-        "log_truncations",
-        "view_pictures"})
+       {"runs"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
   return selected_ids;

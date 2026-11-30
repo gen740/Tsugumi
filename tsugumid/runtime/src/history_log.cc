@@ -16,9 +16,6 @@
 namespace tsugumi::history_log {
 namespace {
 constexpr size_t kFrameText = 64 * 1024;
-constexpr auto kOutput =
-    static_cast<int>(Tsugumi::RPC::RunRecordCategory::Logs);
-
 constexpr auto kBrokenIndex = "broken history log index";
 
 [[noreturn]] auto broken() -> void {
@@ -299,10 +296,9 @@ auto store_frame(sql::Db& db, const std::string& run, LogStream stream,
   const uint64_t prefix = bytes.size();
   bytes += history_zstd::compress(text, 3);
   const auto offset =
-      history_files::append(db, log_path(run, stream), bytes, run,
-                            stream == LogStream::output ? kOutput : -1);
+      history_files::append(db, log_path(run, stream), bytes);
   db.prepare("INSERT INTO log_frames VALUES(?,?,?,?,?,?,?)")
-      .bind(1, run)
+      .bind(1, history_keys::run(db, run))
       .bind(2, static_cast<int>(stream))
       .bind(3, offset)
       .bind(4, prefix)
@@ -317,14 +313,24 @@ struct Tail {
   uint64_t plain = 0, size = 0;
 };
 
+// A tail generation is named by a UUID, kept as its 16 bytes.
+auto tail_path(const std::string& run, LogStream stream,
+               std::string_view uuid) -> std::string {
+  return log_path(run, stream) + ".partial-" + std::string(uuid);
+}
+
 auto active_tail(sql::Db& db, const std::string& run, LogStream stream)
     -> Tail {
   auto row = db.prepare(
-      "SELECT path,plain,size FROM log_tails JOIN history_files USING(path) "
-      "WHERE log_tails.run_id=? AND stream=?");
+      "SELECT tail,plain FROM log_tails WHERE run=" TSUGUMI_RUN_KEY(1)
+      " AND stream=?2");
   if (!row.bind(1, run).bind(2, static_cast<int>(stream)).step()) return {};
   if (!row.u64(1) || row.u64(1) >= kFrameText) broken();
-  return {row.text(0), row.u64(1), row.u64(2)};
+  const auto path =
+      tail_path(run, stream, history_files::uuid_text(row.blob(0)));
+  const auto size = history_files::size(db, path);
+  if (!size) broken();
+  return {path, row.u64(1), *size};
 }
 
 // Tail records are append-only. Publishing a sealed frame retires the old
@@ -362,7 +368,11 @@ auto close_tail(sql::Db& db, const std::string& run, LogStream stream,
   if (text.empty()) return;
   store_frame(db, run, stream, headers, text);
   if (!tail.path.empty()) {
-    db.prepare("DELETE FROM log_tails WHERE path=?").bind(1, tail.path).run();
+    db.prepare("DELETE FROM log_tails WHERE run=" TSUGUMI_RUN_KEY(1)
+               " AND stream=?2")
+        .bind(1, run)
+        .bind(2, static_cast<int>(stream))
+        .run();
     history_files::retire(db, tail.path);
     tail = {};
   }
@@ -389,19 +399,19 @@ auto advance(sql::Db& db, const std::string& run, LogStream stream,
 auto initialize(sql::Db& db) -> void {
   db.exec(R"SQL(
 CREATE TABLE IF NOT EXISTS log_truncations(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  limit_bytes INTEGER NOT NULL, PRIMARY KEY(run_id,card,invocation));
+  run INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
+  limit_bytes INTEGER NOT NULL, PRIMARY KEY(run,card,invocation)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS log_ends(
   run INTEGER NOT NULL, stream INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   bytes INTEGER NOT NULL, lf INTEGER NOT NULL,
   PRIMARY KEY(run,stream,card,invocation)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS log_tails(
-  run_id TEXT NOT NULL, stream INTEGER NOT NULL, path TEXT NOT NULL, plain INTEGER NOT NULL,
-  PRIMARY KEY(run_id,stream)) WITHOUT ROWID;
+  run INTEGER NOT NULL, stream INTEGER NOT NULL, tail BLOB NOT NULL, plain INTEGER NOT NULL,
+  PRIMARY KEY(run,stream)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS log_frames(
-  run_id TEXT NOT NULL, stream INTEGER NOT NULL, offset INTEGER NOT NULL, prefix INTEGER NOT NULL,
+  run INTEGER NOT NULL, stream INTEGER NOT NULL, offset INTEGER NOT NULL, prefix INTEGER NOT NULL,
   packed INTEGER NOT NULL, plain INTEGER NOT NULL, lf INTEGER NOT NULL,
-  PRIMARY KEY(run_id,stream,offset)) WITHOUT ROWID;
+  PRIMARY KEY(run,stream,offset)) WITHOUT ROWID;
 )SQL");
 }
 
@@ -428,20 +438,19 @@ auto append(sql::Db& db, const std::string& run, const CardPath& card,
     if (full)
       close_tail(db, run, stream, tail, h, chunk);
     else {
-      if (tail.path.empty())
-        tail.path = log_path(run, stream) + ".partial-" + crypto::uuid4();
+      if (tail.path.empty()) tail.path = tail_path(run, stream, crypto::uuid4());
       auto entry = envelope(h);
       entry += chunk;
-      history_files::append(db, tail.path, entry, run,
-                            stream == LogStream::output ? kOutput : -1);
+      history_files::append(db, tail.path, entry);
       tail.size += entry.size();
       tail.plain += n;
       db.prepare(
-            "INSERT INTO log_tails VALUES(?,?,?,?) ON CONFLICT(run_id,stream) "
+            "INSERT INTO log_tails VALUES(?,?,?,?) ON CONFLICT(run,stream) "
             "DO UPDATE SET plain=excluded.plain")
-          .bind(1, run)
+          .bind(1, history_keys::run(db, run))
           .bind(2, static_cast<int>(stream))
-          .bind(3, tail.path)
+          .bind_blob(3, history_files::uuid_bytes(tail.path.substr(
+                            tail.path.size() - 36)))
           .bind(4, tail.plain)
           .run();
     }
@@ -494,9 +503,8 @@ auto extend(sql::Db& db, Scope& scope, const ScopeKey& key,
     scope.tail_path.clear();
     scope.tail_text = scope.tail_size = 0;
     auto frames = db.prepare(
-        "SELECT offset,prefix,packed,plain,lf FROM log_frames WHERE run_id=? "
-        "AND "
-        "stream=? AND offset>=? ORDER BY offset");
+        "SELECT offset,prefix,packed,plain,lf FROM log_frames WHERE run="
+        TSUGUMI_RUN_KEY(1) " AND stream=?2 AND offset>=?3 ORDER BY offset");
     frames.bind(1, run)
         .bind(2, static_cast<int>(stream))
         .bind(3, scope.closed_end);
@@ -545,8 +553,7 @@ auto extend(sql::Db& db, Scope& scope, const ScopeKey& key,
 auto indexed_scope(sql::Db& db, ScopeKey key) -> const Scope& {
   auto& cache = reader_cache(db);
   const auto path = log_path(key.run, key.stream);
-  auto file = db.prepare("SELECT size FROM history_files WHERE path=?");
-  const uint64_t end = file.bind(1, path).step() ? file.u64(0) : 0;
+  const uint64_t end = history_files::size(db, path).value_or(0);
   const auto pending = active_tail(db, key.run, key.stream);
   auto& scope = cache.scope;
   if (cache.key != key || end < scope.closed_end ||

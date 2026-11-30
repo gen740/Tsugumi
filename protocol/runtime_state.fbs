@@ -218,10 +218,11 @@ table InvocationDetail {
   input_sources:[InputSource];
 }
 
-/// Failure fields and a reference when the diagnostic exceeds the inline budget.
+/// Failure fields, and the SHA-256 of a diagnostic over the inline budget,
+/// kept in the run's diagnostics/ file named by it.
 table RecordedFailure {
   fields:[ubyte] (required);
-  diagnostic_file:string;
+  diagnostic:[ubyte];
 }
 
 
