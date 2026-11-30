@@ -144,8 +144,6 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
       record->reuse_worker = node.settings.reuse_worker;
       record->execution_list = plan.execution_list;
       record->implementation_labels = plan.implementation_labels;
-      if (doc->sources.contains(node.def_dir + "go.mod"))
-        record->language = "go";
       manifest.cards.push_back(std::move(record));
     } catch (const Failed& failure) {
       log::error("Card " + card + ": " +

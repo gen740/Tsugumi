@@ -90,7 +90,6 @@ def test_native_manifest_contains_resolved_leaves(project, core_factory, tmp_pat
         "work": {"type": "code", "systems": ["aarch64-linux", TARGET], "reuseWorker": True},
     }, "child_data")
     definition = child / "definitions" / "work"
-    (definition / "go.mod").write_text("module example.test/work\n")
     options = {"error": "mock failed"} if build_error else {}
     package = str(tmp_path / "package")
     (definition / "mock-build.json").write_text(json.dumps(mock_plan([package], **options)))
@@ -112,7 +111,6 @@ def test_native_manifest_contains_resolved_leaves(project, core_factory, tmp_pat
     card, = exported.cards
     assert card.card == b"sub/work"
     assert card.system == TARGET.encode() and card.reuseWorker is True
-    assert card.language == b"go"
     assert len(card.implementationLabels) == 1 and card.executionList is False
     assert card.plan in card.closure
     assert all(Path(path.decode()).is_absolute() for path in card.closure)

@@ -18,8 +18,6 @@ table ExportCard {
   /// The store paths the build needs, including the plan.
   closure:[string];
   system:string (required);
-  /// "go" when the definition has a go.mod.
-  language:string;
   reuse_worker:bool;
   execution_list:bool;
   implementation_labels:[string];
