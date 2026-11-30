@@ -37,8 +37,9 @@ Why the process itself must be kept, and not only a clean result, is in [Backgro
 5. **Records.**
    - Records come after reproducibility: anything that can be rebuilt from the definition needs no record, so with reproducibility, records are in principle unnecessary.
    - Keep only what is needed—only what matters to the trial.
-6. **People and AI.** AI is subordinate to people: it implements what a person instructed, as intended. From the side of execution, AI and people are not distinguished.
-7. **No exceptions.** This philosophy has no exceptions.
+6. **Explicitness.** A trial's structure, dependencies, and transformations are explicit: nothing that matters to its meaning happens implicitly or out of sight. What runs stays readable so a person can trace and check it.
+7. **People and AI.** AI is subordinate to people: it implements what a person instructed, as intended. From the side of execution, AI and people are not distinguished.
+8. **No exceptions.** This philosophy has no exceptions.
 
 ## The name
 

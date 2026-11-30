@@ -11,8 +11,9 @@ The full text is in [docs/Philosophy.md](docs/Philosophy.md). In short:
   3. A trial's invocations form a graph; each has actions (a pure action closes within the trial; random numbers follow from a seed and belong to the action) and side effects (real-world interactions, including any coupling they create across trials), which the user manages.
   4. Reproducibility means the same process can be followed and the same action described; whatever a definition fixes builds the same anywhere and may be built once, shared, and reused; a result is settled only by running the whole trial (running part of it from saved inputs is for checking and exploration); reproducing side effects is the user's responsibility.
   5. Records come after reproducibility: anything that can be rebuilt from the definition needs no record; keep only what is needed—only what matters to the trial.
-  6. AI is subordinate to people and implements what a person instructed, as intended; from the side of execution, AI and people are not distinguished.
-  7. This philosophy has no exceptions.
+  6. A trial's structure, dependencies and transformations are explicit: nothing that matters to its meaning happens implicitly or out of sight; what runs stays readable so a person can trace and check it.
+  7. AI is subordinate to people and implements what a person instructed, as intended; from the side of execution, AI and people are not distinguished.
+  8. This philosophy has no exceptions.
 
 The philosophy has no exceptions, only interpretations. When something seems not to fit, find how a principle applies; never add an exception.
 
