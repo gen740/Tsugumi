@@ -16,16 +16,20 @@ namespace tsugumi::agent {
 namespace {
 
 // Newest first: c3 changes bg's parameters, c2 only peaks, c1 bg's source.
+// r2p and r2s are c2's partial runs: from one Card, and whole but with saved
+// inputs. Their outputs are readable, yet neither settles a result.
 constexpr auto kGraph = R"({"enabled":true,"commits":[
   {"id":"c3","parents":["c2"],"message":"Lower the background","changed":["bg"],
-   "runs":[{"run_id":"r3","state":"succeeded","ended":"2026-01-04T00:00:00Z"}]},
+   "runs":[{"run_id":"r3","state":"succeeded","ended":"2026-01-04T00:00:00Z","facts":{"whole":true}}]},
   {"id":"c2","parents":["c1"],"changed":["peaks"],
-   "runs":[{"run_id":"r2a","state":"failed","ended":"2026-01-03T01:00:00Z"},
-           {"run_id":"r2b","state":"succeeded","ended":"2026-01-03T00:00:00Z"}]},
+   "runs":[{"run_id":"r2p","state":"succeeded","ended":"2026-01-03T03:00:00Z","facts":{"card":"peaks","propagate":true}},
+           {"run_id":"r2s","state":"succeeded","ended":"2026-01-03T02:00:00Z","facts":{"whole":true,"saved_inputs":true}},
+           {"run_id":"r2a","state":"failed","ended":"2026-01-03T01:00:00Z","facts":{"whole":true}},
+           {"run_id":"r2b","state":"succeeded","ended":"2026-01-03T00:00:00Z","facts":{"whole":true}}]},
   {"id":"c1","parents":["c0"],"changed":["bg"],
-   "runs":[{"run_id":"r1","state":"succeeded","ended":"2026-01-02T00:00:00Z"}]},
+   "runs":[{"run_id":"r1","state":"succeeded","ended":"2026-01-02T00:00:00Z","facts":{"whole":true}}]},
   {"id":"c0","changed":[""],
-   "runs":[{"run_id":"r0","state":"succeeded","ended":"2026-01-01T00:00:00Z"}]}]})";
+   "runs":[{"run_id":"r0","state":"succeeded","ended":"2026-01-01T00:00:00Z","facts":{"whole":true}}]}]})";
 
 auto Record(const std::string& invocation, const std::string& outputs)
     -> std::string {
@@ -41,6 +45,8 @@ struct Fake {
       {"r3", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"B"},{"name":"plot","root_type":"tsugumi.Artifact","content_hash":"uuid-b","artifacts":[{"id":"bb"}]}])")},
       {"r2b", Record("2", R"([{"name":"peaks","root_type":"Peaks","content_hash":"A"},{"name":"plot","root_type":"tsugumi.Artifact","content_hash":"uuid-a","artifacts":[{"id":"aa"}]}])")},
       {"r2a", R"({"exists":false})"},
+      {"r2p", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"P"}])")},
+      {"r2s", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"S"}])")},
       {"r1", Record("1", R"([{"name":"peaks","root_type":"Peaks","content_hash":"A"}])")}};
   std::map<std::string, std::string> trees;
   std::vector<std::string> calls;
@@ -89,12 +95,15 @@ TEST(VersionFind, ComparesEachChangeWithTheRunBeforeIt) {
   const auto& latest = candidates[0];
   EXPECT_EQ(json::Text(latest, "commit"), "c3");
   EXPECT_EQ(json::Get(latest, "changes"), R"(["parameters"])");
-  // The newest run of the parent that recorded peaks; r2a did not run it.
+  // The newest whole run of the parent that recorded peaks: the partial runs
+  // r2p and r2s are skipped, and r2a did not run it.
   const auto before = json::Object(latest.at("before"));
   EXPECT_EQ(json::Text(before, "run_id"), "r2b");
   EXPECT_EQ(json::Text(before, "link"), "run:r2b");
   const auto run = json::Object(json::Array(latest.at("runs")).at(0));
   EXPECT_EQ(json::Text(run, "link"), "run:r3");
+  EXPECT_EQ(json::Get(run, "whole"), "true");
+  EXPECT_EQ(json::Get(run, "saved_inputs"), "false");
   const auto observed = json::Object(run.at("observed"));
   EXPECT_EQ(json::Text(observed, "link"), "run:r3/peaks#1");
   const auto compared = json::Array(observed.at("compared"));

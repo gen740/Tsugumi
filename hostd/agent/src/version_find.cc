@@ -202,6 +202,20 @@ auto RunsNewestFirst(const json::Members& commit) -> std::vector<json::Members> 
   });
   return runs;
 }
+
+// Whether a run covered the whole trial without saved inputs. Only such a run
+// settles a result; a partial run checks or explores.
+struct Extent {
+  bool whole = false;
+  bool saved_inputs = false;
+  [[nodiscard]] auto Settles() const -> bool { return whole && !saved_inputs; }
+};
+
+auto RunExtent(const json::Members& run) -> Extent {
+  const auto facts = json::Object(json::Get(run, "facts", "{}"));
+  return {json::Bool(json::Get(facts, "whole")),
+          json::Bool(json::Get(facts, "saved_inputs"))};
+}
 }  // namespace
 
 auto FindVersions(const json::Members& args, const ProjectRead& read)
@@ -243,8 +257,8 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
                          " versions were scanned");
 
   Finder finder(read, observe);
-  // The nearest first-parent ancestor's newest run that recorded `observe`:
-  // the trial before the change.
+  // The nearest first-parent ancestor's newest whole run (without saved
+  // inputs) that recorded `observe`: the trial before the change.
   auto before = [&](const json::Members& commit)
       -> std::optional<std::pair<std::string, std::string>> {
     auto parents = Strings(json::Get(commit, "parents", "[]"));
@@ -253,6 +267,7 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
       if (found == index.end()) return std::nullopt;
       const auto& parent = commits[found->second];
       for (const auto& run : RunsNewestFirst(parent)) {
+        if (!RunExtent(run).Settles()) continue;
         const auto id = json::Text(run, "run_id");
         if (finder.Observe(id).outputs_available)
           return std::pair{json::Text(parent, "id"), id};
@@ -319,8 +334,8 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
           {"observed", baseline->json}});
     } else {
       notes.push_back(
-          "No earlier version's run recorded the observed Card, so there is "
-          "nothing to compare against");
+          "No earlier version's whole run recorded the observed Card, so "
+          "there is nothing to compare against");
     }
     std::vector<std::string> runs;
     for (const auto& run : RunsNewestFirst(commit)) {
@@ -329,6 +344,9 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
                         {"link", json::Quote("run:" + run_id)}};
       for (const auto* field : {"state", "ended"})
         if (run.contains(field)) row[field] = run.at(field);
+      const auto extent = RunExtent(run);
+      row["whole"] = extent.whole ? "true" : "false";
+      row["saved_inputs"] = extent.saved_inputs ? "true" : "false";
       const auto& observed = finder.Observe(run_id);
       auto observation = json::Object(observed.json);
       if (baseline && baseline->recorded && observed.recorded)

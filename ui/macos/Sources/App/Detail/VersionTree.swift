@@ -8,9 +8,17 @@ extension Tsugumi_RPC_VersionGraphT {
 extension Tsugumi_RPC_VersionCommitT {
   var parentIds: [String] { parents.compactMap { $0 } }
   var runList: [Tsugumi_RPC_VersionRunT] { runs.compactMap { $0 } }
+  /// The runs that settle a result: whole runs that did not reuse saved inputs.
+  var wholeRunList: [Tsugumi_RPC_VersionRunT] { runList.filter(\.settles) }
   var tagList: [String] { tags.compactMap { $0 } }
   var branchList: [String] { branches.compactMap { $0 } }
   var changedList: [String] { changed.compactMap { $0 } }
+}
+
+extension Tsugumi_RPC_VersionRunT {
+  /// Only a whole run that did not reuse saved inputs settles a result; any
+  /// other run checks or explores and never gets the completed-trial mark.
+  var settles: Bool { facts.map { $0.whole && !$0.savedInputs } ?? false }
 }
 
 /// Lanes of a version graph, newest first: each commit's column and, for each
@@ -368,11 +376,16 @@ struct VersionTreeView: View {
         let c = commits[i]
         let center = CGPoint(x: x(r.lane), y: y(i))
         let rect = CGRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
-        if let state = c.runList.last?.state {
+        let whole = c.wholeRunList
+        if let state = whole.last?.state {
           g.fill(Path(ellipseIn: rect), with: .color(Self.stateColor(state)))
         } else {
           g.fill(Path(ellipseIn: rect), with: .color(Color(nsColor: .windowBackgroundColor)))
           g.stroke(Path(ellipseIn: rect), with: .color(Self.laneColor(r.lane)), lineWidth: 2)
+        }
+        if whole.count < c.runList.count {
+          g.stroke(Path(ellipseIn: rect.insetBy(dx: -2.5, dy: -2.5)), with: .color(.secondary),
+                   style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
         }
         if c.id == head {
           g.stroke(Path(ellipseIn: rect.insetBy(dx: -4, dy: -4)), with: .color(.accentColor), lineWidth: 2)
@@ -423,12 +436,16 @@ struct VersionTreeView: View {
           .font(.caption2).foregroundStyle(.secondary)
       }
       HStack(spacing: 8) {
-        let runs = c.runList
-        if let last = runs.last {
-          let ok = runs.filter { $0.state == "succeeded" }.count
-          let ng = runs.filter { $0.state == "failed" }.count
-          Text("実行 \(runs.count) 回（成功 \(ok)・失敗 \(ng)）· 最後: \(Self.stateLabel(last.state))")
+        let whole = c.wholeRunList
+        let partial = c.runList.count - whole.count
+        if let last = whole.last {
+          let ok = whole.filter { $0.state == "succeeded" }.count
+          let ng = whole.filter { $0.state == "failed" }.count
+          Text("全体の実行 \(whole.count) 回（成功 \(ok)・失敗 \(ng)）· 最後: \(Self.stateLabel(last.state))")
             .font(.caption).foregroundStyle(Self.stateColor(last.state))
+        }
+        if partial > 0 {
+          Text("部分実行 \(partial) 回（未確定）").font(.caption).foregroundStyle(.secondary)
         }
         if !c.changedList.isEmpty {
           Text(Self.changedText(c.changedList.map { versionCardTitle($0, commit: c.id) })).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -491,8 +508,13 @@ struct VersionTreeView: View {
             Text("実行の結果").font(.subheadline.weight(.semibold))
             ForEach(Array(c.runList.enumerated()), id: \.offset) { _, r in
               HStack {
-                Circle().fill(Self.stateColor(r.state)).frame(width: 8, height: 8)
+                if r.settles {
+                  Circle().fill(Self.stateColor(r.state)).frame(width: 8, height: 8)
+                } else {
+                  Circle().stroke(Color.secondary, style: StrokeStyle(lineWidth: 1, dash: [2, 2])).frame(width: 8, height: 8)
+                }
                 Text(Self.stateLabel(r.state))
+                if !r.settles { Text("部分実行・未確定").foregroundStyle(.secondary) }
                 Text(Self.secondsText(r.seconds)).foregroundStyle(.secondary)
                 Spacer()
                 Text(r.ended ?? "").font(.caption2.monospaced()).foregroundStyle(.secondary)

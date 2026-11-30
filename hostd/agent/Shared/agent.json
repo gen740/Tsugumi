@@ -63,7 +63,7 @@
     },
     {
       "name": "version_find",
-      "description": "Narrow recorded history to past trials without a run id. Lists versions that changed card (a Card key; newest first, kinds narrows how), each version's runs and what observe (default card) recorded in them: its latest invocation's outputs by content hash, compared as same, changed or unknown with the newest run of an earlier version that recorded observe. Results carry card:, run: and invocation links and say what could not be read. A different hash says only that content differs; read the values with run_record and tools family runs action value. limit is the number of versions, default 10, max 30."
+      "description": "Narrow recorded history to past trials without a run id. Lists versions that changed card (a Card key; newest first, kinds narrows how), each version's runs (whole and saved_inputs say whether a run settles a result: only a whole run without saved inputs does) and what observe (default card) recorded in them: its latest invocation's outputs by content hash, compared as same, changed or unknown with the newest whole run without saved inputs of an earlier version that recorded observe. Results carry card:, run: and invocation links and say what could not be read. A different hash says only that content differs; read the values with run_record and tools family runs action value. limit is the number of versions, default 10, max 30."
     },
     {
       "name": "tool_result_read",

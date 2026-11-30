@@ -59,6 +59,8 @@ Select several Cards and choose **Group Selection** to keep them together on the
 
 Run the Workflow once to save its inputs. For example, open a copy of **Visualization → report**, run it, and change the aggregate Card's `offset`. Choose **Run from Here Downstream** on that Card to update the figures and report without running unrelated steps. Choose **Run Only This Card (Last Inputs)** to test just one figure using its saved input. A Card that needs an input without a saved value reports it as missing.
 
+A run from a Card, or one that uses saved inputs, is a partial run: it is for checking and exploring. It updates the figures and the report, but it never gets the completed-trial mark, and [Version History](Versions.md#the-version-tree) counts it apart from whole runs. Saved inputs are each Card's latest inputs, which a partial run may have replaced, so after changing upstream conditions, and before you rely on a result, run the whole Workflow from its trigger: only a whole trial settles a result.
+
 You can keep editing while a run is in progress. The run keeps the revision it started with, and the run control shows **Running rev N (edits apply to the next run)** once a later revision is saved. Files of a Card the run has yet to evaluate stay as they are until it ends: a save that changes them is refused with that reason.
 
 Use the bottom **Timeline** to see which steps ran. Select a Card there to inspect its log, or open **Card settings → Run History** to choose an earlier invocation. [Run history](RunHistory.md)

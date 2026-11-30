@@ -138,7 +138,9 @@ in the Card's settings and run again to inspect how sampling density changes.
 Downloads 32 seconds of public H1 and L1 strain data from GWOSC. `whiten`
 filters the two detectors' data and `chirp` constructs a spectrogram.
 Change `f_low` or `f_high` to compare the extracted waveform and detector
-overlap. Rerun the analysis using its saved inputs to reuse the download.
+overlap. Rerunning the analysis with its saved inputs reuses the download and
+is fine for trying a change; it is a partial run, not a settled trial. Run the
+whole Workflow to settle the result.
 
 ## Demos that compute locally
 

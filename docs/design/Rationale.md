@@ -76,7 +76,7 @@ Analysis software can require complex environments. Tsugumi uses Nix to pin each
 
 While you build an analysis, you often want to fix just this Card's processing or change just the conditions of a plot. Running everything from upstream each time makes the back-and-forth slow.
 
-In Tsugumi you can run only the Cards you choose, or from there downstream, with the latest saved inputs. [Run from a Card](../Usage.md#run-from-a-card) explains the operations and the need to run the whole Workflow after changing upstream conditions.
+In Tsugumi you can run only the Cards you choose, or from there downstream, with the latest saved inputs. [Run from a Card](../Usage.md#run-from-a-card) explains the operations and the need to run the whole Workflow after changing upstream conditions: a partial run is for checking and exploring, and only a whole run settles a result.
 
 ## Unpublished data
 

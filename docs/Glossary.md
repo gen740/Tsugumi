@@ -32,8 +32,8 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **`skipped`** | A Card whose connected input cannot arrive because its producer omitted the output or skipped |
 | **`blocked`** | A Card that cannot run because of a failed, blocked or cancelled upstream Card. Comes with a reason. Drafts and paths requiring their outputs receive no execution state |
 | **`interrupted`** | A local or remote run left unfinished when its submitting `tsugumid` ended; recorded as `failed` with failure kind `interrupted`, with no result rescue or automatic rerun |
-| **Partial run (single run)** | Running only the chosen Cards, or "from here". Uses saved inputs ([Rerunning from the middle](design/Rationale.md#rerunning-from-the-middle)) |
-| **Saved inputs** | The full set of inputs of the latest trigger, including any batches. Partial runs use these inputs independently of `recordIO`. They let a person check or try a single Card; a result is settled only by a whole run |
+| **Partial run (single run)** | Running only the chosen Cards, or "from here". Uses saved inputs. It checks or explores and never gets the completed-trial mark ([Rerunning from the middle](design/Rationale.md#rerunning-from-the-middle)) |
+| **Saved inputs** | The full set of inputs a Card received in its latest invocation, including any batches, whichever run (whole or partial) it was. Partial runs use these inputs independently of `recordIO`. They let a person check or try a single Card; a result is settled only by a whole run |
 | **`recordIO`** | A setting that keeps the input and output values of every invocation of a Card in the history |
 | **Artifact** | A file or folder a Card output |
 | **View** | A display surface a Card declares in its `default.nix`: a name, a type (`html` or `dawn`) and one file ([Views](design/CoreAndSDK.md#views)) |
