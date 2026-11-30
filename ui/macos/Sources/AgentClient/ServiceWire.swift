@@ -208,7 +208,7 @@ enum ServiceWire {
         let v = Tsugumi_Host_HostRecentForgetRequestT()
         v.paths = fields["paths"] as? [String] ?? []
         return (Tsugumi_Host_RequestPayload.hostrecentforgetrequest.rawValue, v)
-      default: throw CoreHostFailure(code: "protocol", message: "Unknown Host request: \(method)", requestID: nil)
+      default: throw CoreHostFailure(code: "protocol", message: "Unknown Host request: \(method)")
       }
     } else {
       switch method {
@@ -225,7 +225,7 @@ enum ServiceWire {
       case "ConfigureRequest":
         let v = Tsugumi_Agent_ConfigureRequestT()
         guard let provider = fields["provider"] as? Tsugumi_Service_ProviderSelectionT else {
-          throw CoreHostFailure(code: "invalid_request", message: "A provider configuration is required", requestID: nil)
+          throw CoreHostFailure(code: "invalid_request", message: "A provider configuration is required")
         }
         v.provider = provider
         v.conversationId = fields["conversation_id"] as? String ?? ""
@@ -306,11 +306,11 @@ enum ServiceWire {
         let v = Tsugumi_Agent_ConversationSummarizeRequestT()
         v.conversationId = fields["conversation_id"] as? String ?? ""
         guard let provider = fields["provider"] as? Tsugumi_Service_ProviderSelectionT else {
-          throw CoreHostFailure(code: "invalid_request", message: "A provider configuration is required", requestID: nil)
+          throw CoreHostFailure(code: "invalid_request", message: "A provider configuration is required")
         }
         v.provider = provider
         return (Tsugumi_Agent_RequestPayload.conversationsummarizerequest.rawValue, v)
-      default: throw CoreHostFailure(code: "protocol", message: "Unknown Agent request: \(method)", requestID: nil)
+      default: throw CoreHostFailure(code: "protocol", message: "Unknown Agent request: \(method)")
       }
     }
   }
@@ -353,12 +353,12 @@ enum ServiceWire {
       let root: Tsugumi_Agent_Message = getRoot(byteBuffer: &buffer)
       value = (Tsugumi_Agent_MessageT(root).payload?.value as? Tsugumi_Agent_ReplyT)?.value?.value
     }
-    guard let value else { throw CoreHostFailure(code: "protocol", message: "Missing service reply", requestID: nil) }
+    guard let value else { throw CoreHostFailure(code: "protocol", message: "Missing service reply") }
     if let failure = value as? Tsugumi_Service_FailureT {
       if failure.code == "busy", let lock = failure.conversationLock {
-        throw CoreHostFailure.conversationLock(application: lock.application, pid: lock.pid, requestID: failure.requestId)
+        throw CoreHostFailure.conversationLock(application: lock.application, pid: lock.pid)
       }
-      throw CoreHostFailure(code: failure.code, message: failure.message, requestID: failure.requestId)
+      throw CoreHostFailure(code: failure.code, message: failure.message)
     }
     return value
   }
@@ -642,7 +642,7 @@ enum ServiceWire {
     case let v as Tsugumi_Host_SkillsListT:
       return ["skills": try v.skills.compactMap { try $0.map { try view($0) } },
               "folders": try v.folders.compactMap { try $0.map { try view($0) } }]
-    default: throw CoreHostFailure(code: "protocol", message: "Unexpected service reply type", requestID: nil)
+    default: throw CoreHostFailure(code: "protocol", message: "Unexpected service reply type")
     }
   }
 }

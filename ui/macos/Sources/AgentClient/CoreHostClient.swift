@@ -11,7 +11,6 @@ public struct AgentProject: Sendable {
 public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable {
   public let code: String
   public let message: String
-  public let requestID: String?
   public var description: String {
     switch code {
     case "stale_state": return String(localized: "ホストの保存データが古い形式です。設定を開いて対象を確認してください。")
@@ -24,14 +23,14 @@ public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable
   }
   public var errorDescription: String? { description }
 
-  static func conversationLock(application: String?, pid: UInt32, requestID: String?) -> Self {
+  static func conversationLock(application: String?, pid: UInt32) -> Self {
     let message: String
     if let application, !application.isEmpty, pid > 1 {
       message = String(format: String(localized: "%@（PID %@）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。"), application, String(pid))
     } else {
       message = String(localized: "別の Tsugumi のホストサービスがこのプロジェクトの会話を開いています。そのホストサービスを終了してから再読込してください。")
     }
-    return Self(code: "busy", message: message, requestID: requestID)
+    return Self(code: "busy", message: message)
   }
 
   static func hostStateLocked(_ locked: Tsugumi_Host_HostStateLockedT) -> Self {
@@ -42,7 +41,7 @@ public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable
     } else {
       message = String(localized: "別の Tsugumi のホストサービスが状態フォルダを使用しています。そのホストサービスを終了してから再試行してください。")
     }
-    return Self(code: "host_state_locked", message: message, requestID: nil)
+    return Self(code: "host_state_locked", message: message)
   }
 }
 
@@ -178,7 +177,7 @@ public actor CoreHostClient {
       ?? Self.repository.appendingPathComponent("build")
     let built = build.appendingPathComponent(component).appendingPathComponent(name)
     guard FileManager.default.isExecutableFile(atPath: built.path) else {
-      throw CoreHostFailure(code: "unavailable", message: "The host service executable is missing: \(name)", requestID: nil)
+      throw CoreHostFailure(code: "unavailable", message: "The host service executable is missing: \(name)")
     }
     return built
   }
@@ -275,7 +274,7 @@ public actor CoreHostClient {
   /// The host service was not reached. Callers that wait for a restart treat
   /// the code like a closed connection.
   static var hostUnreachable: CoreHostFailure {
-    CoreHostFailure(code: "disconnected", message: String(localized: "ホストサービスに接続できませんでした"), requestID: nil)
+    CoreHostFailure(code: "disconnected", message: String(localized: "ホストサービスに接続できませんでした"))
   }
 
   private func ready(existingOnly: Bool = false) async throws -> Tsugumi_Host_HostReadyT {
@@ -325,7 +324,7 @@ public actor CoreHostClient {
       throw CoreHostFailure.hostStateLocked(locked)
     }
     guard let value = reply?.outcome?.value as? Tsugumi_Host_HostReadyT else {
-      throw CoreHostFailure(code: "unavailable", message: "The host service exited during startup; see \(log.path)", requestID: nil)
+      throw CoreHostFailure(code: "unavailable", message: "The host service exited during startup; see \(log.path)")
     }
     if log != stateLog, value.pid == Int64(daemon.processIdentifier) {
       if rename(log.path, stateLog.path) != 0 {
@@ -338,7 +337,7 @@ public actor CoreHostClient {
   public func traceConnection() async throws -> HostTraceConnection {
     let ready = try await ready(existingOnly: true)
     guard let socket = ready.hostSocket, let token = ready.userToken else {
-      throw CoreHostFailure(code: "protocol", message: "Invalid service endpoints", requestID: nil)
+      throw CoreHostFailure(code: "protocol", message: "Invalid service endpoints")
     }
     return await HostTraceConnection(socket: socket, token: token)
   }
@@ -363,7 +362,7 @@ public actor CoreHostClient {
     }
     guard let agentSocket = ready.unixSocket, let hostSocket = ready.hostSocket,
           let token = ready.userToken else {
-      throw CoreHostFailure(code: "protocol", message: "Invalid service endpoints", requestID: nil)
+      throw CoreHostFailure(code: "protocol", message: "Invalid service endpoints")
     }
     let identity = UUID()
     connectionID = identity
@@ -408,7 +407,7 @@ public actor CoreHostClient {
 
   private func exchangeFrame(_ method: String, _ fields: [String: Any], host: Bool) async throws -> Data {
     guard let transport = transports[host], nextID < UInt64.max else {
-      throw CoreHostFailure(code: "disconnected", message: "The service connection is closed", requestID: nil)
+      throw CoreHostFailure(code: "disconnected", message: "The service connection is closed")
     }
     nextID += 1
     let frame = try ServiceWire.encode(method, fields: fields, id: nextID, host: host)
@@ -460,7 +459,7 @@ public actor CoreHostClient {
     let frame = ServiceWire.encodeHost(type, value, id: nextID)
     let data = try await send(frame, via: transport, timeout: timeout)
     let result = try ServiceWire.decodeReply(data, host: true)
-    guard let result = result as? T else { throw CoreHostFailure(code: "protocol", message: "Invalid Host reply", requestID: nil) }
+    guard let result = result as? T else { throw CoreHostFailure(code: "protocol", message: "Invalid Host reply") }
     return result
   }
 

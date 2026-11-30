@@ -144,7 +144,7 @@ import TsugumiTestSupport
         Agent(id: id, transport: Transport(), provider: provider) { method, _ in
           guard method == "ConversationCreateRequest" else { throw RPCError.unexpectedReply(method) }
           if await holder.running {
-            throw CoreHostFailure.conversationLock(application: "Tsugumi Dev", pid: 2345, requestID: nil)
+            throw CoreHostFailure.conversationLock(application: "Tsugumi Dev", pid: 2345)
           }
           return snapshot(id, "Selected transcript")
         }

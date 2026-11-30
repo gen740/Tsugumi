@@ -439,18 +439,6 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertFalse(idle.busy)
   }
 
-  func testFailuresKeepTheApprovalRequestIdentity() throws {
-    let failure = Tsugumi_Service_FailureT()
-    failure.code = "decision_required"
-    failure.message = "Ask first"
-    failure.requestId = "permission-1"
-    failure.conversationLock = nil
-    XCTAssertThrowsError(try ServiceWire.decode(reply(failure, type: .failure), host: false)) { error in
-      XCTAssertEqual((error as? CoreHostFailure)?.code, "decision_required")
-      XCTAssertEqual((error as? CoreHostFailure)?.requestID, "permission-1")
-    }
-  }
-
   func testConversationLockNamesTheHolderAndExplainsReloading() throws {
     let lock = Tsugumi_Service_ConversationLockT()
     lock.application = "Tsugumi Dev"
