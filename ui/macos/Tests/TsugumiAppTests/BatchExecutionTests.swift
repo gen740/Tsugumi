@@ -33,7 +33,7 @@ import Testing
   event.value = Tsugumi_RPC_RunEventValueUnion(changed, type: .runcardchanged)
   session.applyRunEvent(event)
 
-  #expect(session.cardStates["a"]?.phase == .validate)
+  #expect(session.cardStates["a"]?.stages.map(\.stage) == [.validate])
 
   let batch = Tsugumi_RPC_RunBatchT()
   batch.card = card

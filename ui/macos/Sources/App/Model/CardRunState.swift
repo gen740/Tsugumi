@@ -13,7 +13,6 @@ struct CardRunState: Equatable {
   var state: Tsugumi_Data_CardState
   /// Number of the latest invocation in this run (1, 2, …); 0 = not run.
   var invocation: UInt64
-  var phase: Tsugumi_Data_Phase
   var failure: String?
   /// Each worker's reason, when no worker could be chosen and so the Card never started.
   var notStarted: String?
@@ -40,7 +39,6 @@ struct CardRunState: Equatable {
   var sentInRun: Set<String> = []
   var startedAt: Int64?
   var endedAt: Int64?
-  var readyAt: Int64?
 
   var stage: Stage? { stages.last.map(\.stage) ?? (state == .waiting || state == .ready ? .waiting : nil) }
 }

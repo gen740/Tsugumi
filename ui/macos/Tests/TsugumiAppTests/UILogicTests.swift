@@ -187,7 +187,7 @@ import TsugumiTestSupport
 }
 
 @Test func remoteWaitingIsNotRunning() {
-  var state = CardRunState(state: .running, invocation: 1, phase: .execute)
+  var state = CardRunState(state: .running, invocation: 1)
   #expect(ExecutionActivityText(state) == nil)
   state.executionActivity = .waitingStore
   #expect(ExecutionActivityText(state)?.waiting == true)
@@ -225,7 +225,7 @@ import TsugumiTestSupport
   // Running on a worker that builds the Card: the build circle runs (the
   // worker builds as part of execution), execution has not started yet.
   let records = [record(.prepare, .done, 0, 41_910), record(.evaluate, .done, 41_910, 49_000), record(.execute, .running, 49_000)]
-  var live = CardRunState(state: .running, invocation: 1, phase: .execute)
+  var live = CardRunState(state: .running, invocation: 1)
   live.executionService = "ttl"
   live.executionActivity = .building
   live.executionActivityDetail = "rcw86-nustar-events"
@@ -314,7 +314,7 @@ import TsugumiTestSupport
     #expect(try step(stopped, .execute).status == .cancelled && step(stopped, .execute).seconds == 290)
   }
   // The Card's face agrees with the pipeline line.
-  var ended = CardRunState(state: .cancelled, invocation: 1, phase: .execute)
+  var ended = CardRunState(state: .cancelled, invocation: 1)
   ended.executionService = "ttl"
   ended.executionLastActivity = .preparing
   ended.stages = [record(.prepare, .done, 0, 10), record(.evaluate, .done, 10, 20), record(.execute, .cancelled, 20, 290_020)]
@@ -350,7 +350,7 @@ import TsugumiTestSupport
   let records = [StageRecord(stage: .prepare, outcome: .done, start: 0, end: 10),
                  StageRecord(stage: .evaluate, outcome: .done, start: 10, end: 20),
                  StageRecord(stage: .execute, outcome: .running, start: 20)]
-  var live = CardRunState(state: .running, invocation: 1, phase: .execute)
+  var live = CardRunState(state: .running, invocation: 1)
   live.executionService = "ttl"
   live.stages = records
   func circles(_ activity: Tsugumi_Data_ExecutionActivity, queued: Bool = false) throws -> [Stage: StageProgress.Item] {
@@ -472,7 +472,7 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   let records = [StageRecord(stage: .prepare, outcome: .done, start: 0, end: 1_300),
                  StageRecord(stage: .evaluate, outcome: .done, start: 1_300, end: 5_420),
                  StageRecord(stage: .execute, outcome: .running, start: 5_420)]
-  var live = CardRunState(state: .running, invocation: 1, phase: .execute)
+  var live = CardRunState(state: .running, invocation: 1)
   live.executionService = "ttl"
   live.executionState = .running
   live.executionActivity = .building

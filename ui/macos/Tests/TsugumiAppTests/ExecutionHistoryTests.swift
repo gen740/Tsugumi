@@ -149,10 +149,9 @@ extension ChatResumeTests {
 }
 
 @Test func executionHistoryDetectsSilentBuildAndTerminationTransitions() {
-  var building = CardRunState(state: .running, invocation: 1, phase: .build)
+  var building = CardRunState(state: .running, invocation: 1)
   building.stages = [StageRecord(stage: .build, outcome: .running, start: 1)]
   var executing = building
-  executing.phase = .execute
   executing.stages = [StageRecord(stage: .build, outcome: .cached, start: 1, end: 2),
                       StageRecord(stage: .execute, outcome: .running, start: 2)]
   #expect(building != executing)

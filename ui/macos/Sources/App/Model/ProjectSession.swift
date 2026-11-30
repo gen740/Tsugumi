@@ -718,7 +718,7 @@ final class ProjectSession {
         PortInfo(name: x.name, rootType: x.rootType, mergeMemberTypes: x.mergeMemberTypes.compactMap { $0 })
       }
       let d = rc.diagnostics.compactMap { $0 }.map(Diagnostic.init)
-      r[key(p)] = ResolvedCard(path: p, inputs: rc.inputs.compactMap { $0 }.map(port),
+      r[key(p)] = ResolvedCard(inputs: rc.inputs.compactMap { $0 }.map(port),
                                outputs: rc.outputs.compactMap { $0 }.map(port), diagnostics: d,
                                parameters: rc.parameters.compactMap { $0 }.compactMap(CardParameter.init))
       all += d
@@ -733,7 +733,7 @@ final class ProjectSession {
     let prev = cardStates[k]
     let n = inv.invocation ?? 0
     if prev == nil || prev!.invocation <= n {
-      var next = CardRunState(state: inv.state, invocation: n, phase: (inv.stages.last ?? nil)?.phase ?? .unspecified, failure: inv.failure?.plainText)
+      var next = CardRunState(state: inv.state, invocation: n, failure: inv.failure?.plainText)
       next.notStarted = inv.failure?.notStartedText
       next.executionState = inv.executionState
       next.executionService = inv.executionService
@@ -755,7 +755,6 @@ final class ProjectSession {
       next.sentInRun = (prev?.sentInRun ?? []).union(next.sent)
       next.startedAt = inv.startedAt
       next.endedAt = inv.endedAt
-      next.readyAt = inv.readyAt
       cardStates[k] = next
     }
   }

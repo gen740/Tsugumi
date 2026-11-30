@@ -36,7 +36,6 @@ struct PortInfo: Hashable {
 }
 
 struct ResolvedCard {
-  let path: [String]
   let inputs: [PortInfo]
   let outputs: [PortInfo]
   let diagnostics: [Diagnostic]
