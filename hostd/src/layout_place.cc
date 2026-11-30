@@ -145,11 +145,6 @@ auto line_hits(const Line& l, const FlowRect& r, double room) -> bool {
          clip(dy, bottom - l.b);
 }
 
-auto sorted_unique(std::vector<double> list) -> std::vector<double> {
-  std::sort(list.begin(), list.end());
-  list.erase(std::unique(list.begin(), list.end()), list.end());
-  return list;
-}
 
 // The free place for a box nearest `near` that grows the drawing the least.
 auto place_box(double across_size, double along_size, const FlowRect& near,

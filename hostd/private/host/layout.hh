@@ -159,6 +159,8 @@ auto untangle(const Scene& scene, const std::vector<std::string>& around)
 // ---- The steps (layout_place.cc, layout_wires.cc), also used by the tests
 // ----
 
+auto sorted_unique(std::vector<double> coordinates) -> std::vector<double>;
+
 // A layered drawing of the graph, the way a person lays one out by hand: wires
 // that can be straight are, what comes after a split in the graph stays in its
 // own column, gaps follow the real size of each Card, and notes go in free room

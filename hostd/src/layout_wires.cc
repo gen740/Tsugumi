@@ -51,11 +51,6 @@ auto segment_enters(Point p, Point q, Rect o) -> bool {
   return axis(p.x, q.x, o.x + 2, o.x + o.width - 2) &&
          axis(p.y, q.y, o.y + 2, o.y + o.height - 2);
 }
-auto sorted_unique(std::vector<double> xs) -> std::vector<double> {
-  std::sort(xs.begin(), xs.end());
-  xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
-  return xs;
-}
 auto straightened(const std::vector<Point>& ps) -> std::vector<Point> {
   std::vector<Point> out;
   for (auto p : ps) {

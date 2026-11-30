@@ -8,6 +8,12 @@
 #include <utility>
 
 namespace tsugumi::layout {
+auto sorted_unique(std::vector<double> list) -> std::vector<double> {
+  std::sort(list.begin(), list.end());
+  list.erase(std::unique(list.begin(), list.end()), list.end());
+  return list;
+}
+
 namespace {
 auto card_of(std::vector<Card>& cards, const std::string& id) -> Card* {
   auto i = std::find_if(cards.begin(), cards.end(),
