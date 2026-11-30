@@ -4,10 +4,8 @@
 // have nothing to do with each other are laid out apart, then notes take the
 // free room nearest to what they belong to.
 #include <algorithm>
-#include <climits>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <optional>
 
 #include "host/layout.hh"
@@ -38,6 +36,11 @@ using placement::union_rect;
 constexpr double kShelfMin = 1200;
 
 auto tenth(double v) -> double { return round_near(v * 10) / 10 + 0; }
+
+// How wide a Card in Card draws a bar with this many ports.
+auto bar_width(size_t ports) -> double {
+  return static_cast<double>(ports) * 110 + 40;
+}
 
 struct Block {
   std::vector<int> list;
@@ -87,7 +90,7 @@ auto place(const Scene& scene) -> Proposal {
     if (std::none_of(list.begin(), list.end(),
                      [&](const BarEnd& e) { return card_index(e.card) >= 0; }))
       return;
-    const double width = static_cast<double>(list.size()) * 110 + 40;
+    const double width = bar_width(list.size());
     std::vector<double> slots;
     for (size_t k = 0; k < list.size(); k++)
       slots.push_back((width * static_cast<double>(k + 1)) /
@@ -129,15 +132,10 @@ auto place(const Scene& scene) -> Proposal {
     const double y = box.along;
     const double w = box.across_size;
     const double h = box.along_size;
-    const double width =
-        std::max(w, static_cast<double>(std::max(inputs, outputs)) * 110 + 40);
+    const double width = std::max(w, bar_width(std::max(inputs, outputs)));
     const double left = x + w / 2 - width / 2;
     return {FlowRect{left, y - 96, width, 40},
             FlowRect{left, y + h + 56, width, 40}};
-  };
-  auto card_rect = [&](int i) {
-    return FlowRect{nodes[i].at, nodes[i].layer_at, nodes[i].across,
-                    nodes[i].along};
   };
 
   // Each graph, nearest the start of the flow first.
@@ -148,10 +146,10 @@ auto place(const Scene& scene) -> Proposal {
       if (std::ranges::contains(list, e.from)) graph_edges.push_back(e);
     Block b;
     b.lines = lay_out(nodes, std::move(graph_edges), list, grid, scene.snap);
-    std::vector<int> cards;
-    for (const int i : list)
-      if (nodes[i].card >= 0) cards.push_back(i);
-    for (const int i : cards) b.room.push_back(card_rect(i));
+    for (const int i : list) {
+      const auto& n = nodes[i];
+      if (n.card >= 0) b.room.push_back({n.at, n.layer_at, n.across, n.along});
+    }
     const auto bars = bar_rects(b.room);
     b.room.insert(b.room.end(), bars.begin(), bars.end());
     b.box = cover(b.room);
@@ -221,26 +219,20 @@ auto place(const Scene& scene) -> Proposal {
 auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
     -> Proposal {
   const double grid = scene.snap ? scene.grid : 1;
-  auto rect = [](double x, double y, double w, double h) {
-    return FlowRect{x, y, w, h};
-  };
-  auto wanted = [&](const std::string& id) {
-    return std::ranges::contains(missing, id);
-  };
   std::vector<FlowRect> room;
   std::vector<std::pair<std::string, FlowRect>> placed;
   std::vector<const Card*> fresh;
   for (const auto& c : scene.cards) {
-    if (wanted(c.id)) {
+    if (std::ranges::contains(missing, c.id)) {
       fresh.push_back(&c);
       continue;
     }
-    const auto r = rect(c.x, c.y, c.width, c.height);
+    const FlowRect r{c.x, c.y, c.width, c.height};
     room.push_back(r);
     placed.emplace_back(c.id, r);
   }
   for (const auto& b : scene.notes)
-    room.push_back(rect(b.x, b.y, b.width, b.height));
+    room.push_back({b.x, b.y, b.width, b.height});
 
   // New Cards wired to each other are one group, drawn by data flow the way
   // Arrange draws a graph; Cards that already have a place stay where they are.
@@ -298,7 +290,7 @@ auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
     std::optional<FlowRect> box;
     for (const auto& p : laid) {
       const int i = fresh_index(p.id);
-      const auto r = rect(p.x, p.y, fresh[i]->width, fresh[i]->height);
+      const FlowRect r{p.x, p.y, fresh[i]->width, fresh[i]->height};
       rects.emplace_back(p.id, r);
       box = box ? union_rect(*box, r) : r;
     }
