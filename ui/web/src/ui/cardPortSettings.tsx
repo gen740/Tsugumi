@@ -12,6 +12,9 @@ import { Button, Form, Row, Section, Select, TextField, Value } from './controls
 import { Icon } from './icons'
 import { L } from '../i18n'
 
+/** A Card setting that follows the project's unless turned on or off here. */
+const recordOptions = () => recordSettings.map((value, i) => ({ value, label: [L('プロジェクト設定に従う'), L('オン'), L('オフ')][i] }))
+
 /** Ports and recording. */
 export function PortsCategory({ model }: { model: CardEditorModel }) {
   const r = model.session.resolution.get(model.cardKey)
@@ -59,7 +62,7 @@ export function PortsCategory({ model }: { model: CardEditorModel }) {
       {model.kind === 'code' && <Section title={L('バイナリキャッシュ')}>
         <Row label={L('ビルド出力をキャッシュに送信')}>
           <Select value={str(get(def, 'pushOutputs')) ?? 'project'} onChange={value => model.setSetting('pushOutputs', value)}
-            options={recordSettings.map((value, i) => ({ value, label: [L('プロジェクト設定に従う'), L('オン'), L('オフ')][i] }))} />
+            options={recordOptions()} />
         </Row>
       </Section>}
       {['code', 'merge', 'collect'].includes(model.kind) && (
@@ -71,7 +74,7 @@ export function PortsCategory({ model }: { model: CardEditorModel }) {
           ]).map(([key, label]) => (
             <Row key={key} label={label}>
               <Select value={str(get(def, key)) ?? (key === 'recordViews' ? 'project' : '')} onChange={value => model.setSetting(key, value)}
-                options={recordSettings.map((value, i) => ({ value, label: [L('プロジェクト設定に従う'), L('オン'), L('オフ')][i] }))} />
+                options={recordOptions()} />
             </Row>
           ))}
           <Row><span className="secondary caption">{L('実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。')}</span></Row>
