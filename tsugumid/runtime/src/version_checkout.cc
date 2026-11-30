@@ -284,7 +284,7 @@ auto Versions::checkout(const std::string& commit, const std::string& op_id,
   // same input here and install this exact tree after validation.
   std::set<std::string> roots{"tsugumi.json", "tsugumi.lock", "layout.bin",
                               "notes",        "definitions",  "externals",
-                              "skills",       "templates"};
+                              "skills",       "templates",    "sounds"};
   for (auto* tree : {baseline.get(), target_tree.get()})
     for (size_t i = 0; i < git_tree_entrycount(tree); ++i) {
       const std::string name =

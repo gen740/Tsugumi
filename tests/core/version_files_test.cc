@@ -67,7 +67,8 @@ TEST_F(VersionFiles, LockDocumentsAreTrackedWithTheirProjects) {
   EXPECT_EQ(*loaded->sources.at("tsugumi.lock").document, R"({"entries":[]})");
 }
 
-TEST_F(VersionFiles, DefinitionsTemplatesAndLiteralOptInsShareOneSelection) {
+TEST_F(VersionFiles,
+       DefinitionsTemplatesSoundsAndLiteralOptInsShareOneSelection) {
   Put("tsugumi.json",
       test::project_json(
           R"({"nixPath": [],"canvas":{"cards":[],"connections":[]},"trackedPaths":["inputs/reference.csv","chosen folder","missing","literal[1].csv"]})"));
@@ -84,6 +85,8 @@ TEST_F(VersionFiles, DefinitionsTemplatesAndLiteralOptInsShareOneSelection) {
       "skills/example/SKILL.md",
       "templates/example/example/_card.json",
       "templates/example/layout.bin",
+      "sounds/bell.wav",
+      "sounds/alarms/gong.aiff",
       "externals/inner/tsugumi.json",
       "externals/inner/definitions/b/_card.json"};
   for (const auto& path : definitions) Put(path);
@@ -102,6 +105,7 @@ TEST_F(VersionFiles, DefinitionsTemplatesAndLiteralOptInsShareOneSelection) {
   Put("definitions/a/.tsugumi/private");
   Put("templates/example/.git/config");
   Put("templates/example/.tsugumi/private");
+  Put("sounds/.tsugumi/private");
   std::filesystem::create_directory_symlink(
       root / ".tsugumi", root / "chosen folder/linked-state");
   std::filesystem::create_symlink(root / ".tsugumi/runs.sqlite",

@@ -661,7 +661,8 @@ class Builder {
   }
 
   // A checkpoint's text names fields its input has, and its sound is a preset
-  // or a file of the project. Both are warnings: the run still notifies.
+  // or a sound file in the project's sounds/ folder. Both are warnings: the
+  // run still notifies.
   auto check_checkpoints() -> void {
     for (size_t i = 0; i < res_->nodes.size(); ++i) {
       auto& node = res_->nodes[i];
@@ -678,9 +679,10 @@ class Builder {
                                     false, node.def_dir + "_card.json"));
       const auto& sound = notice.sound;
       if (!sound.empty() && !checkpoint::preset_sound(sound) &&
-          !doc_.sources.contains(node.project_dir + sound))
+          (!checkpoint::project_sound(sound) ||
+           !doc_.sources.contains(node.project_dir + sound)))
         node.diags.push_back(diag(node.path, "checkpoint_sound",
-                                  sound + ": no such sound in the project",
+                                  sound + ": no such sound in sounds/",
                                   false, node.def_dir + "_card.json"));
     }
   }

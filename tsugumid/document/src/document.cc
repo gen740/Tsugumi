@@ -196,7 +196,8 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
   if (rel.starts_with("externals/") && !rel.contains("/.tsugumi/") &&
       !rel.ends_with("/.tsugumi"))
     return SourcePath::Source;
-  if (rel.starts_with("templates/") && valid_version_path(rel))
+  if ((rel.starts_with("templates/") || rel.starts_with("sounds/")) &&
+      valid_version_path(rel))
     return SourcePath::Source;
   if (is_note_file(rel)) return SourcePath::Source;
   return rel.starts_with("skills/") ? SourcePath::Source
@@ -749,9 +750,10 @@ std::string execution_fingerprint(const Document& doc) {
   for (const auto& [path, src] : doc.sources) {
     const auto relative = local_document_path(path);
     // Presentation never identifies a run: an external project's layout,
-    // notes and Card READMEs and comments.
+    // notes, sounds and Card READMEs and comments.
     if (path.starts_with("skills/") || path.starts_with("templates/") ||
         relative.starts_with("templates/") ||
+        relative.starts_with("sounds/") ||
         Document::is_card_note_file(path) || Document::is_note_file(path) ||
         relative == "layout.bin" || Document::is_generated_input_file(path))
       continue;
@@ -862,8 +864,8 @@ std::shared_ptr<Document> load_from_disk(const stdfs::path& root) {
       doc->definitions.emplace(id, std::move(d));
     }
   }
-  for (const char* area :
-       {"definitions", "skills", "externals", "templates", "notes"}) {
+  for (const char* area : {"definitions", "skills", "externals", "templates",
+                           "sounds", "notes"}) {
     auto listing = fs::list_tree(root / area);
     if (!listing.links.empty())
       throw DocumentError(

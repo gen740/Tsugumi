@@ -116,8 +116,8 @@ int32_t tsugumi_view_read(uint8_t* dst, uint32_t size);
 /* Post a notification for this view's Card, as a checkpoint does: the title
  * (at most 256 bytes), the body (at most 4096) and the subtitle
  * "project · Card" that the UI adds. sound is a preset name ("dekita",
- * "kirari", "pokon", "fuwari", "tonton"), a project-relative path of a sound
- * file, or "" for none. All NUL-terminated UTF-8. Clicking the notification
+ * "kirari", "pokon", "fuwari", "tonton"), the project-relative path of a sound
+ * file in the project's sounds/ folder ("sounds/bell.wav"), or "" for none. All NUL-terminated UTF-8. Clicking the notification
  * shows this view. Returns 0 when queued, negative when refused: too long,
  * too often (at most 3 in 30 seconds per view instance), or not allowed. */
 TSUGUMI_VIEW_IMPORT_("tsugumi", tsugumi_view_notify)

@@ -58,7 +58,7 @@ inline constexpr char kLocalExecutionService[] = "local";
 struct CheckpointNotice {
   std::string title;  // "" uses the Card's title
   std::string body;
-  std::string sound;  // "", a preset sound name or a project-relative path
+  std::string sound;  // "", a preset sound name or a path under sounds/
 };
 
 struct Settings {

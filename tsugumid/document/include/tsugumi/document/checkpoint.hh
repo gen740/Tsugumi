@@ -28,6 +28,11 @@ auto preset_sound(std::string_view name) -> bool;
 // A project-relative path with a sound file extension the UIs play
 // (.wav, .aif, .aiff, .caf, .mp3, .m4a).
 auto sound_path(std::string_view path) -> bool;
+// The folder of a project's own sounds, versioned with it like templates/.
+// A project sound is named by its project-relative path, "sounds/...".
+inline constexpr std::string_view kSoundsFolder = "sounds/";
+// A sound path inside sounds/: a candidate for a project sound.
+auto project_sound(std::string_view path) -> bool;
 
 // One `${input}` or `${input.a.b}` of a template; `field` is empty for the
 // whole input. Anything else in the text, including other `${...}`, is

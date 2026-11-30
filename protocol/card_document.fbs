@@ -80,7 +80,8 @@ table CheckpointNotice {
   /// `${input.a.b}` (a field of the input value). See docs/design/Workflow.md.
   body:string;
   /// "" for no sound, a preset sound name (dekita, kirari, pokon, fuwari,
-  /// tonton) or a project-relative path of a sound file.
+  /// tonton) or the project-relative path of a sound file under sounds/
+  /// ("sounds/bell.wav").
   sound:string;
 }
 

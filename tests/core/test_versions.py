@@ -253,7 +253,7 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
     original = snapshot()
     # These roots are present in both versions. Each contributes two renames.
     roots = ("tsugumi.json", "tsugumi.lock", "layout.bin", "definitions",
-             "notes", "externals", "skills", "templates")
+             "notes", "externals", "skills", "templates", "sounds")
     step_count = 2 * sum((root / name).exists() for name in roots) + 3
     for step in range(1, step_count + 1):
         daemon.stop()
@@ -343,6 +343,8 @@ def test_runs_version_definitions_and_explicit_paths_only(tmp_path, core_factory
     (root / ".gitignore").write_text("# State is not ignored here\n")
     (root / "result.csv").write_text("stray result")
     (root / "reference.csv").write_text("chosen input")
+    (root / "sounds" / "alarms").mkdir(parents=True)
+    (root / "sounds" / "alarms" / "bell.wav").write_text("RIFF")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
     first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
@@ -351,6 +353,8 @@ def test_runs_version_definitions_and_explicit_paths_only(tmp_path, core_factory
         return set(git(root, "ls-tree", "-r", "--name-only", commit).splitlines())
 
     assert "result.csv" not in paths(first) and "reference.csv" not in paths(first)
+    # sounds/ is part of the project, like templates/: no trackedPaths entry.
+    assert "sounds/alarms/bell.wav" in paths(first)
     (root / "result.csv").write_text("another stray result")
     (root / ".tsugumi" / "sentinel").write_text("internal state")
     _, unchanged = run_and_wait(c, "start")

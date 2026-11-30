@@ -1225,7 +1225,8 @@ table CheckpointReached {
   reached_at:int64;
   title:string (required);
   body:string (required);
-  /// "" for none, a preset sound name or a project-relative file path.
+  /// "" for none, a preset sound name or a project-relative path under
+  /// sounds/.
   sound:string (required);
 }
 

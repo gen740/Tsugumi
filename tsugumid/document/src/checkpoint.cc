@@ -134,6 +134,10 @@ auto sound_path(std::string_view path) -> bool {
   return false;
 }
 
+auto project_sound(std::string_view path) -> bool {
+  return path.starts_with(kSoundsFolder) && sound_path(path);
+}
+
 auto references(std::string_view text) -> std::vector<Reference> {
   std::vector<Reference> out;
   for (size_t at = text.find("${"); at != std::string_view::npos;

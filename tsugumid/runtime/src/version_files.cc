@@ -45,7 +45,7 @@ auto VersionFiles::includes(const std::string& path) const -> bool {
 auto VersionFiles::descends(const std::string& path) const -> bool {
   if (!Document::valid_version_path(path)) return false;
   if (path == "definitions" || path == "skills" || path == "externals" ||
-      path == "templates" || path == "notes" ||
+      path == "templates" || path == "sounds" || path == "notes" ||
       Document::is_document_file(path + "/_card.json") || includes(path))
     return true;
   return std::any_of(extra.begin(), extra.end(), [&](const auto& p) {

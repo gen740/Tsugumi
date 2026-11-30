@@ -117,17 +117,40 @@ def test_a_checkpoint_after_a_failure_sends_and_records_nothing(core_factory, pr
                    for n in list(c.notifications))
 
 
-def test_sound_must_name_a_preset_or_a_project_file(core_factory, project, tmp_path):
+def test_project_sounds_are_the_sound_files_under_sounds(core_factory, project):
+    """sounds/ is part of the project: every file under it is listed, at any
+    depth; sound files elsewhere in the project are not."""
+    for rel in ("sounds/bell.wav", "sounds/alarms/deep/Gong.AIFF", "sounds/README.md",
+                "data/other.wav", "results/sounds/bell.wav"):
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_bytes(b"RIFF")
+    c = core_factory().connect()
+    listed = {text(s.path) for s in c.call("ProjectInspectRequest").sources}
+    assert {"sounds/bell.wav", "sounds/alarms/deep/Gong.AIFF", "sounds/README.md"} <= listed
+    assert not {"data/other.wav", "results/sounds/bell.wav"} & listed
+
+
+def test_sound_must_name_a_preset_or_a_file_under_sounds(core_factory, project, tmp_path):
+    for rel in ("sounds/bell.wav", "sounds/alarms/gong.aiff"):
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_bytes(b"RIFF")
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    graph.card("bell", checkpoint(sound="definitions/bell/bell.wav"),
-               sources={"bell.wav": "RIFF"})
-    graph.card("gone", checkpoint(sound="definitions/gone/none.wav"))
-    graph.connect("start", "out", "bell", "in").connect("start", "out", "gone", "in").save(c)
+    sounds = {"bell": "sounds/bell.wav", "gong": "sounds/alarms/gong.aiff",
+              "preset": "kirari", "gone": "sounds/none.wav",
+              # A sound file outside sounds/ is not a project sound.
+              "card": "definitions/card/bell.wav"}
+    for name, sound in sounds.items():
+        graph.card(name, checkpoint(sound=sound),
+                   sources={"bell.wav": "RIFF"} if name == "card" else None)
+        graph.connect("start", "out", name, "in")
+    graph.save(c)
 
-    assert "checkpoint_sound" not in diagnostics(c, "bell")
-    assert "checkpoint_sound" in diagnostics(c, "gone")
+    for name in ("bell", "gong", "preset"):
+        assert "checkpoint_sound" not in diagnostics(c, name), name
+    for name in ("gone", "card"):
+        assert diagnostics(c, name)["checkpoint_sound"] == sounds[name] + ": no such sound in sounds/"
+    # A warning: the run still reaches every checkpoint with its sound as written.
     run, status = run_and_wait(c, "start")
     assert status.state == RunState.succeeded, status.failure
-    assert {text(p.sound) for p in reached(c, run)} == {"definitions/bell/bell.wav",
-                                                       "definitions/gone/none.wav"}
+    assert {text(p.sound) for p in reached(c, run)} == set(sounds.values())
