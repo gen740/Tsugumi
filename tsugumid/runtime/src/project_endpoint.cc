@@ -39,9 +39,6 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
                       type == R::RequestPayload::ViewPictureRequest ||
                       type == R::RequestPayload::RunViewPictureReadRequest ||
                       type == R::RequestPayload::RunHistoryRequest ||
-                      type == R::RequestPayload::RunEnvironmentsRequest ||
-                      type == R::RequestPayload::RunEnvironmentPathsRequest ||
-                      type == R::RequestPayload::RunEnvironmentUsesRequest ||
                       type == R::RequestPayload::LogRangeRequest;
     return FrameInfo{
         *m->request_id(),

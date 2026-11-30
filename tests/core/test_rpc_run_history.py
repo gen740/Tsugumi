@@ -124,9 +124,6 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
     assert all(sequence > 0 and counter == 0 for sequence, counter in words)
     assert all(text(artifact.members[0].path) == "report.txt" for artifact in artifacts)
 
-    environment, = client.call("RunEnvironmentsRequest", runId=run_ids[0]).environments
-    environment_id = text(environment.id)
-
     operation = new_id()
     cutoff = runs[1][1].endedAt + 1
     deleted = client.call("RunHistoryDeleteRequest", opId=operation, endedBefore=cutoff)
@@ -153,9 +150,6 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
     restored = core_factory(project_root=copied_project)
     client = restored.connect()
     assert listed(client) == []
-    with pytest.raises(RpcFailure) as failure:
-        client.call("RunEnvironmentPathsRequest", runId=run_ids[0], environmentId=environment_id)
-    assert failure.value.kind == "not_found"
 
 
 def test_retry_all_run_deletion_after_restart_keeps_later_runs(core_factory, project, tmp_path):
@@ -245,3 +239,25 @@ def test_category_deletion_preserves_other_categories_and_summary(core_factory, 
     assert not after.outputs
     assert after.summary.state == before.summary.state
     assert after.summary.durationMs == before.summary.durationMs
+
+
+def test_crash_recovery_preserves_the_workers_build(core_factory, project, tmp_path):
+    from harness.definition_evaluation import recorded_build
+    from harness.scenario import Gate
+
+    daemon = core_factory(mocked_builds=True, mocked_worker=True)
+    client = daemon.connect()
+    gate = Gate(tmp_path, "worker")
+    worker_project(client, project, tmp_path, [gate.action()])
+    run_id = run(client)
+    gate.wait()
+    build = recorded_build(project, run_id)
+    assert build and all(build)
+
+    daemon.stop(crash=True)
+    daemon.start()
+    client = daemon.connect()
+    assert client.call("RunStatusRequest", runId=run_id).state == RunState.failed
+    record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
+    assert text(record.summary.executionService) == "local"
+    assert recorded_build(project, run_id) == build

@@ -6,7 +6,6 @@ Python builders here require the redesigned kit pin with sdk/python/default.nix.
 import json
 import socket
 import threading
-from pathlib import Path
 
 from tsugumi_client import path, text
 
@@ -156,25 +155,3 @@ def run(input):
     return Output(out=TxtT(value=os.environ["PATH"] + ";" + os.path.realpath(jq)))
 """
 DEFINITION_TOOLS_NIX = python_nix(DEFINITION_TOOLS_MAIN, tools="[ pkgs.jq ]")
-
-
-def check_definition_tools(client, run_id, name="work"):
-    """The Card's PATH is its package's bin, and the declared tool is in its recorded closure."""
-    from harness.observations import decode_scalar, read_output
-
-    environment = next(e for e in client.call("RunEnvironmentsRequest", runId=run_id).environments
-                       if text(e.id) == text(client.call("RunRecordRequest", runId=run_id,
-                                                        card=path(name)).record.summary.environmentId))
-    paths, offset = [], 0
-    while True:
-        page = client.call("RunEnvironmentPathsRequest", runId=run_id,
-                           environmentId=text(environment.id), offset=offset, limit=3)
-        paths.extend(text(value) for value in page.paths)
-        if page.nextOffset is None:
-            break
-        offset = page.nextOffset
-    search, tool = decode_scalar(read_output(client, run_id, card=name)).split(";")
-    assert ":" not in search and search.endswith("/bin"), search
-    assert str(Path(search).parent) in paths
-    assert "/".join(tool.split("/")[:4]) in paths, tool
-    return text(environment.id), set(paths), search, tool

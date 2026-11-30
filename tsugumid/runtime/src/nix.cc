@@ -588,9 +588,6 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
           std::chrono::steady_clock::now() - budget_start - transfer_time)
           .count();
   build.derivation = std::move(res.derivation);
-  build.environment.derivation = build.derivation.path;
-  build.environment.manifest = build.derivation.output;
-  build.environment.system = build.derivation.system;
   if (req.target.kind == WorkerKind::remote) {
     plan.implementations.resize(res.implementation_count);
     return plan;
@@ -609,8 +606,8 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
   if (!views_only && needs_worker && build.worker.empty())
     throw Failed(FailureKind::nix_failed,
                  "the Card build plan lacks its target worker");
-  build.environment.paths = std::move(res.closure);
-  build.key = build.environment.manifest;
+  build.closure = std::move(res.closure);
+  build.key = build.derivation.output;
   build.cached = !res.built;
   build.substituter = std::move(res.substituter);
   return plan;

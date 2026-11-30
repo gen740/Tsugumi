@@ -507,18 +507,20 @@ def submit_plan(peer, job, plan):
 
 
 def realised(peer, job):
-    """Waits for the job and returns its build log and store environment."""
+    """Waits for the job and returns its build log and realization status."""
     peer.wait_state(job, R.JobState.Succeeded)
     result = peer.journal(job).parent / "work/result"
     logs = "".join(text for stream, text in R.read_logs((result / "logs").read_bytes())
                    if stream == LogStream.build)
-    return logs, R.ResultEnvironmentT.InitFromPackedBuf((result / "environment").read_bytes())
+    environment = R.ResultEnvironmentT.InitFromPackedBuf((result / "environment").read_bytes())
+    assert environment.realized
+    return logs, environment
 
 
-def slow_output(peer, environment, tag):
-    paths = [R.string(path) for path in environment.paths]
-    [path] = [path for path in paths if path.endswith(f"-slow-{tag}")]
-    output = peer.state / "store" / path.lstrip("/")
+def slow_output(peer, plan):
+    store = peer.state / "store"
+    path = (store / plan[1].lstrip("/")).read_text().strip()
+    output = store / path.lstrip("/")
     return output, float((output / "start").read_text()), float((output / "end").read_text())
 
 
@@ -530,8 +532,8 @@ def test_independent_builds_overlap_and_release_does_not_disturb_them(gated_work
     submit_plan(peer, long_job, long_plan)
     wait_build_log(peer, long_job, "slow builder long started")
     short = submit_plan(peer, short_job, short_plan)
-    _, short_environment = realised(peer, short_job)
-    _, short_start, short_end = slow_output(peer, short_environment, "short")
+    realised(peer, short_job)
+    _, short_start, short_end = slow_output(peer, short_plan)
     # Releasing a finished job removes its scratch while the other job is
     # still building in the shared store.
     released = peer.call(R.RequestBody.ReleaseRequest, R.ReleaseRequestT(fingerprint=short),
@@ -541,9 +543,9 @@ def test_independent_builds_overlap_and_release_does_not_disturb_them(gated_work
     running = peer.call(R.RequestBody.StatusRequest, R.StatusRequestT(), job=long_job).body
     assert running.state == R.JobState.Running
     release.touch()
-    logs, long_environment = realised(peer, long_job)
+    logs, _ = realised(peer, long_job)
     assert "slow builder long started" in logs
-    _, long_start, long_end = slow_output(peer, long_environment, "long")
+    _, long_start, long_end = slow_output(peer, long_plan)
     assert long_start < short_end and short_start < long_end, "the builds did not overlap"
     assert short_end < long_end
 
@@ -563,8 +565,7 @@ def test_jobs_sharing_a_slow_derivation_build_it_once(gated_worker):
     builders = [logs.count("slow builder shared started") for logs, _ in results]
     assert sorted(builders) == [0, 1], builders
     assert [environment.built for _, environment in results].count(True) == 1
-    outputs = {slow_output(peer, environment, "shared") for _, environment in results}
-    assert len(outputs) == 1
+    slow_output(peer, plan)
 
 
 def test_host_min_free_never_collects_the_private_store(tmp_path):
@@ -581,9 +582,10 @@ def test_host_min_free_never_collects_the_private_store(tmp_path):
         **os.environ, "NIX_CONFIG": (config + "\n" if config else "") + settings})
     try:
         first, second = "1" * 64, "3" * 64
-        submit_plan(peer, first, slow_plan(peer, "kept"))
-        _, environment = realised(peer, first)
-        kept, _, _ = slow_output(peer, environment, "kept")
+        plan = slow_plan(peer, "kept")
+        submit_plan(peer, first, plan)
+        realised(peer, first)
+        kept, _, _ = slow_output(peer, plan)
         # The second build runs Nix's build loop, where min-free would start
         # a collection of every unrooted path, including the first output.
         submit_plan(peer, second, slow_plan(peer, "later", "sleep 3"))
@@ -2096,22 +2098,26 @@ def test_saved_concurrency_applies_to_the_next_jobs(tmp_path):
 
         concurrency(1)
         first, second = "1" * 64, "3" * 64
-        submit_plan(peer, first, slow_plan(peer, "one-first", "sleep 4"))
-        submit_plan(peer, second, slow_plan(peer, "one-second", "sleep 1"))
-        _, environment = realised(peer, second)
-        _, second_start, _ = slow_output(peer, environment, "one-second")
-        _, environment = realised(peer, first)
-        _, _, first_end = slow_output(peer, environment, "one-first")
+        first_plan = slow_plan(peer, "one-first", "sleep 4")
+        submit_plan(peer, first, first_plan)
+        second_plan = slow_plan(peer, "one-second", "sleep 1")
+        submit_plan(peer, second, second_plan)
+        realised(peer, second)
+        _, second_start, _ = slow_output(peer, second_plan)
+        realised(peer, first)
+        _, _, first_end = slow_output(peer, first_plan)
         assert second_start >= first_end, "a second job started beyond the saved concurrency"
 
         concurrency(2)
         long_job, short_job = "5" * 64, "7" * 64
-        submit_plan(peer, long_job, slow_plan(peer, "two-long", "sleep 15"))
-        submit_plan(peer, short_job, slow_plan(peer, "two-short", "sleep 2"))
-        _, environment = realised(peer, short_job)
-        _, short_start, short_end = slow_output(peer, environment, "two-short")
-        _, environment = realised(peer, long_job)
-        _, long_start, long_end = slow_output(peer, environment, "two-long")
+        long_job_plan = slow_plan(peer, "two-long", "sleep 15")
+        submit_plan(peer, long_job, long_job_plan)
+        short_job_plan = slow_plan(peer, "two-short", "sleep 2")
+        submit_plan(peer, short_job, short_job_plan)
+        realised(peer, short_job)
+        _, short_start, short_end = slow_output(peer, short_job_plan)
+        realised(peer, long_job)
+        _, long_start, long_end = slow_output(peer, long_job_plan)
         assert long_start < short_end and short_start < long_end, "the raised concurrency did not apply"
     finally:
         peer.close()

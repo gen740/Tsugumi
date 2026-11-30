@@ -17,6 +17,7 @@ import pytest
 
 from harness import remote_worker as R
 from harness.daemon import StartupFailure
+from harness.definition_evaluation import recorded_build
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
 from test_worker_loading import native_card
@@ -95,11 +96,11 @@ def test_secret_reaches_the_process_and_no_record(core_factory, broker, tmp_path
     assert [text(name) for name in invocation.secrets] == ["database_password"]
 
     needle = SENTINEL.encode()
-    derivations = [Path(text(e.derivation)) for e in c.call("RunEnvironmentsRequest", runId=run_id).environments]
-    assert derivations
+    derivation, _, _ = recorded_build(root, run_id, "use")
     daemon.stop()
     leaks = files_containing(root, needle) + files_containing(daemon.directory, needle)
-    leaks += [str(d) for d in derivations if needle in d.read_bytes()]
+    if needle in Path(derivation).read_bytes():
+        leaks.append(derivation)
     assert not leaks
 
 
@@ -115,7 +116,7 @@ def test_missing_secret_fails_before_the_card_runs(core_factory, broker, tmp_pat
     assert invocation.failure.kind == FailureKind.not_found
     assert "not_set" in text(invocation.failure.diagnostic)
     assert "database_password" not in text(invocation.failure.diagnostic)
-    assert not invocation.environmentId, "the Card's environment was never entered"
+    assert recorded_build(root, run_id, "use") is None, "the Card's environment was never entered"
 
 
 @pytest.mark.parametrize("settings,message", [

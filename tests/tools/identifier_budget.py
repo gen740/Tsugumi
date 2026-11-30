@@ -14,7 +14,7 @@ import sqlite3
 from urllib.parse import parse_qs, unquote
 
 ID_KEYS = {'id', 'run_id', 'project_id', 'conversation_id', 'op_id', 'call_id',
-           'tool_use_id', 'environment_id', 'artifact_id', 'execution_job_id',
+           'tool_use_id', 'artifact_id', 'execution_job_id',
            'comment_id', 'note_id', 'group_id', 'parent_call', 'invocation', 'task',
            'activation', 'rev', 'base_rev', 'at_rev', 'execution_rev'}
 CARD_KEYS = {'card', 'card_id', 'from_card', 'to_card', 'segments',
@@ -121,7 +121,7 @@ class Replay:
                 return self.full_calls[value]
             if value in self.calls:
                 return self.calls[value]
-        if key in {'run_id', 'environment_id'}:
+        if key == 'run_id':
             return self.reference(key, value)
         if key in {'project_id', 'conversation_id'}:
             return self.maps[key].setdefault(value, 'abcdef')

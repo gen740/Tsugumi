@@ -654,9 +654,6 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS build_environments(
   run_id TEXT NOT NULL, id TEXT NOT NULL, derivation TEXT NOT NULL, manifest TEXT NOT NULL,
   system TEXT NOT NULL, PRIMARY KEY(run_id, id));
-CREATE TABLE IF NOT EXISTS environment_paths(
-  run_id TEXT NOT NULL, environment_id TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL,
-  PRIMARY KEY(run_id, environment_id, position));
 CREATE TABLE IF NOT EXISTS run_cards(run_id TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY(run_id, card));
 CREATE TABLE IF NOT EXISTS run_batches(
   run_id TEXT NOT NULL, card TEXT NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
@@ -667,7 +664,7 @@ CREATE TABLE IF NOT EXISTS invocations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   state INTEGER, phase INTEGER, started_at INTEGER, ended_at INTEGER,
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
-  input_sources BLOB, build_cached INTEGER, detail BLOB, environment_id TEXT NOT NULL, sequence INTEGER,
+  input_sources BLOB, build_cached INTEGER, detail BLOB, sequence INTEGER,
   PRIMARY KEY(run_id, card, invocation));
 CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, root_type TEXT NOT NULL, bfbs BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ivalues(
@@ -835,14 +832,14 @@ void History::writer_loop() {
 }
 
 auto History::put_environment(sql::Db& db, const std::string& run_id,
-                              const BuildEnvironmentData& e) -> std::string {
+                              const WorkerDerivation& build) -> std::string {
   auto existing = db.prepare(
       "SELECT id FROM build_environments WHERE run_id=? "
       "AND derivation=? AND manifest=? AND system=?");
   existing.bind(1, run_id)
-      .bind(2, e.derivation)
-      .bind(3, e.manifest)
-      .bind(4, e.system);
+      .bind(2, build.path)
+      .bind(3, build.output)
+      .bind(4, build.system);
   if (existing.step()) return existing.text(0);
   auto count =
       db.prepare("SELECT count(*) FROM build_environments WHERE run_id=?");
@@ -852,19 +849,10 @@ auto History::put_environment(sql::Db& db, const std::string& run_id,
   db.prepare("INSERT INTO build_environments VALUES(?,?,?,?,?)")
       .bind(1, run_id)
       .bind(2, id)
-      .bind(3, e.derivation)
-      .bind(4, e.manifest)
-      .bind(5, e.system)
+      .bind(3, build.path)
+      .bind(4, build.output)
+      .bind(5, build.system)
       .run();
-  auto insert = db.prepare("INSERT INTO environment_paths VALUES(?,?,?,?)");
-  for (size_t i = 0; i < e.paths.size(); ++i) {
-    insert.bind(1, run_id)
-        .bind(2, id)
-        .bind(3, static_cast<uint64_t>(i))
-        .bind(4, e.paths[i])
-        .run();
-    insert.reset();
-  }
   return id;
 }
 
@@ -934,13 +922,13 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
   auto st = db.prepare(R"SQL(
     INSERT INTO invocations(run_id, card, invocation, state, phase, started_at,
       ended_at, duration_ms, failure, waiting, record_io, input_sources,
-      build_cached, detail, environment_id, sequence)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      build_cached, detail, sequence)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(run_id, card, invocation) DO UPDATE SET
       state=excluded.state, phase=excluded.phase, started_at=excluded.started_at,
       ended_at=excluded.ended_at, duration_ms=excluded.duration_ms, failure=excluded.failure,
       waiting=excluded.waiting, record_io=excluded.record_io, input_sources=excluded.input_sources,
-      build_cached=excluded.build_cached, detail=excluded.detail, environment_id=excluded.environment_id,
+      build_cached=excluded.build_cached, detail=excluded.detail,
       sequence=coalesce(excluded.sequence, invocations.sequence)
   )SQL");
   st.bind(1, s.run_id)
@@ -959,10 +947,7 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
         .bind_blob(12, sources_bytes(record->input_sources))
         .bind(13, s.build_cached);
   }
-  st.bind_blob(14, detail_bytes(s))
-      .bind(15, s.environment_id)
-      .bind(16, sequence)
-      .run();
+  st.bind_blob(14, detail_bytes(s)).bind(15, sequence).run();
   db.prepare("INSERT OR IGNORE INTO run_cards(run_id, card) VALUES(?,?)")
       .bind(1, s.run_id)
       .bind(2, key(s.card))
@@ -2248,7 +2233,7 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
   // be needed by them.
   for (const auto* table :
        {"runs", "run_cards", "run_batches", "build_environments",
-        "environment_paths", "run_commits", "invocations",
+        "run_commits", "invocations",
         "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
         "log_truncations", "artifacts", "run_definition_paths",
         "view_pictures"})

@@ -237,9 +237,6 @@ auto import_remote_result(
     throw std::runtime_error("invalid remote WorkerResult");
   const auto* message = W::GetWorkerMessage(bytes.data());
   RemoteInvocationResult result;
-  result.environment.derivation = job->derivation;
-  result.environment.manifest = job->output;
-  result.environment.system = job->system;
   const auto temp = state_directory / (".remote-import-" + crypto::uuid4());
   stdfs::create_directories(temp);
   struct Remove {
@@ -338,7 +335,9 @@ auto import_remote_result(
         text::strip_terminal_controls(environment->push_error).substr(0, 512));
     result.push = std::move(push);
   }
-  result.environment.paths = environment->paths;
+  if (environment->realized)
+    result.environment =
+        WorkerDerivation{job->derivation, job->output, job->system};
   std::vector<RawOutput> raw;
   if (failure) {
     result.failure = wire::failure(failure->failure());

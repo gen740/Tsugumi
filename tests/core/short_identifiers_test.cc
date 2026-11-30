@@ -77,7 +77,6 @@ TEST(ShortIdentifiers, ModelMetadataPreservesIntegrityContentAndGitPrefixes) {
                            {"source_hash", j::Quote(digest)},
                            {"bytes", j::Quote(digest)},
                            {"commit", j::Quote(commit)},
-                           {"environment_id", j::Quote("1")},
                            {"run_id", j::Quote("12")},
                            {"artifact_id", j::Quote("12/lorenz/1/image")}});
   const auto result = j::Object(host::AgentReferences(raw));

@@ -77,7 +77,7 @@ auto Service::prepare_cards(std::ostream& out) -> bool {
       // service, whichever branches a run would take.
       auto execution = execution_service_->prepare(node, run_scratch_, request);
       const auto plan = nix_->build(request);
-      card_record.closure = plan.common.environment.paths;
+      card_record.closure = plan.common.closure;
       card_record.key = plan.evaluation_key;
       card_record.derivation = plan.common.derivation.path;
       card_record.plan = plan.common.derivation.output;
@@ -139,7 +139,7 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
       auto record = std::make_unique<Tsugumi::Pack::ExportCardT>();
       record->card = card;
       record->plan = build.derivation.output;
-      record->closure = build.environment.paths;
+      record->closure = build.closure;
       record->system = build.derivation.system;
       record->reuse_worker = node.settings.reuse_worker;
       record->execution_list = plan.execution_list;

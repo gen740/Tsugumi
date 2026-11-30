@@ -696,58 +696,6 @@ table RunDefinitionPathsRequest {
 }
 table RunDefinitionPaths { paths:[string] (required); }
 
-/// -> BuildEnvironmentPage. Read recorded environments in first-use order; no evaluation.
-table RunEnvironmentsRequest {
-  run_id:string (id: 0, required);
-  offset:uint64 = null (id: 1);
-  limit:uint32 = null (id: 2);
-}
-
-/// -> EnvironmentPathPage. Read a recorded runtime closure in store-path order, including its manifest.
-table RunEnvironmentPathsRequest {
-  run_id:string (id: 0, required);
-  environment_id:string (id: 1, required);
-  offset:uint64 = null (id: 2);
-  limit:uint32 = null (id: 3);
-  /// Case-insensitive substring filter; offset and total count matches.
-  query:string (id: 4);
-}
-
-/// -> EnvironmentUsePage. Recorded users of a shared environment, ordered by Card and invocation.
-table RunEnvironmentUsesRequest {
-  run_id:string (id: 0, required);
-  environment_id:string (id: 1, required);
-  offset:uint64 = null (id: 2);
-  limit:uint32 = null (id: 3);
-}
-table EnvironmentUse {
-  card:string (id: 0, required);
-  invocation:uint64 (id: 1);
-}
-table EnvironmentUsePage {
-  uses:[EnvironmentUse] (id: 0, required);
-  next_offset:uint64 = null (id: 1);
-}
-
-table BuildEnvironment {
-  id:string (id: 0, required);
-  derivation:string (id: 1, required);
-  manifest:string (id: 2, required);
-  system:string (id: 3, required);
-  path_count:uint64 (id: 4);
-}
-
-table BuildEnvironmentPage {
-  environments:[BuildEnvironment] (id: 0, required);
-  next_offset:uint64 = null (id: 1);
-}
-
-table EnvironmentPathPage {
-  paths:[string] (id: 0, required);
-  total:uint64 (id: 1);
-  next_offset:uint64 = null (id: 2);
-}
-
 /// -> RecordResult. Read a Card's invocation record; choose invocation or follow_latest=true.
 table RunRecordRequest {
   run_id:string (id: 0, required);
@@ -921,13 +869,10 @@ union RequestPayload {
   NixPathLockSourceRequest = 40,
   RewriteParamLiteralRequest = 66,
   RunLatestInvocationsRequest = 41,
-  RunEnvironmentsRequest = 42,
-  RunEnvironmentPathsRequest = 43,
   ProjectShellRequest = 44,
   ProjectCacheUsageRequest = 48,
   CardIdRequest = 50,
   VersionNoteRequest = 51,
-  RunEnvironmentUsesRequest = 52,
   ProjectHostRequirementsRequest = 53,
   InputTypesRequest = 54,
   ProjectActivityRequest = 55,
@@ -1176,51 +1121,49 @@ table InvocationSummary {
   /// Card built for another system (its `system` setting); absent when it ran
   /// natively.
   emulator:string (id: 15);
-  /// Recorded Nix environment, queryable through RunEnvironmentsRequest.
-  environment_id:string (id: 16);
   /// Logical service that started this Card's execution, if any.
-  execution_service:string (id: 17);
-  execution_job_id:string (id: 18);
-  execution_system:string (id: 19);
-  execution_resources:ExecutionResources (id: 20);
-  execution_state:Tsugumi.Data.RemoteExecutionState (id: 21);
-  batch_activation:uint64 = null (id: 22);
-  batch_index:uint32 = null (id: 23);
-  batch_size:uint32 = null (id: 24);
-  implementation_index:uint32 = null (id: 25);
-  transfer_name:string (id: 26);
-  transfer_direction:string (id: 27);
-  transfer_done:uint64 (id: 28);
-  transfer_total:uint64 (id: 29);
+  execution_service:string (id: 16);
+  execution_job_id:string (id: 17);
+  execution_system:string (id: 18);
+  execution_resources:ExecutionResources (id: 19);
+  execution_state:Tsugumi.Data.RemoteExecutionState (id: 20);
+  batch_activation:uint64 = null (id: 21);
+  batch_index:uint32 = null (id: 22);
+  batch_size:uint32 = null (id: 23);
+  implementation_index:uint32 = null (id: 24);
+  transfer_name:string (id: 25);
+  transfer_direction:string (id: 26);
+  transfer_done:uint64 (id: 27);
+  transfer_total:uint64 (id: 28);
   /// The invocation omitted log output at this combined limit, in bytes.
-  log_truncated_at_bytes:uint64 = null (id: 30);
+  log_truncated_at_bytes:uint64 = null (id: 29);
   /// Human-readable name of the implementation: a `label` of a Nix run list
   /// entry.
   /// Absent when the implementation has no label; implementation_index still
   /// identifies it.
-  implementation_label:string (id: 31);
+  implementation_label:string (id: 30);
   /// Names of the Card secrets handed to this invocation's process (never
   /// their values), in the order the Card declares them.
-  secrets:[string] (id: 32);
+  secrets:[string] (id: 31);
   /// The cache that supplied this build output, when it was substituted.
-  build_substituter:string (id: 33);
+  build_substituter:string (id: 32);
   /// True after the selected cache accepted the part of the output closure
   /// it lacked and no pull cache serves; false when nothing was published.
-  build_pushed:bool = null (id: 34);
+  build_pushed:bool = null (id: 33);
   /// What the remote job does now while it runs on the worker (live only).
-  execution_activity:Tsugumi.Data.ExecutionActivity (id: 35);
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 34);
   /// The derivation or path name it builds or substitutes, without its hash.
-  execution_activity_detail:string (id: 36);
+  execution_activity_detail:string (id: 35);
   /// CPU time it used, remote or local (see ActiveInvocation.cpu_ms): growing while it runs, then its last value.
-  cpu_ms:uint64 = null (id: 37);
+  cpu_ms:uint64 = null (id: 36);
   /// When it last wrote output or build log (core clock, live only).
-  last_output_at:int64 = null (id: 38);
+  last_output_at:int64 = null (id: 37);
   /// What publishing the build outputs sent or why it failed, when it ran.
-  build_push:Tsugumi.Data.BuildPush (id: 39);
+  build_push:Tsugumi.Data.BuildPush (id: 38);
   /// The last activity the remote job reported (kept after it ended): one
   /// that ended while the worker waited for its store, prepared, built or
   /// fetched never ran the Card.
-  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 40);
+  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 39);
 }
 
 table StageTime {
@@ -1387,13 +1330,10 @@ union ReplyPayload {
   VersionCanvas = 29,
   NixPathLockedSource = 31,
   RewrittenParamLiteral = 53,
-  BuildEnvironmentPage = 32,
-  EnvironmentPathPage = 33,
   ProjectShellResult = 34,
   ProjectCacheUsageResult = 36,
   CardIdResult = 38,
   VersionNote = 39,
-  EnvironmentUsePage = 40,
   ProjectHostRequirements = 41,
   InputTypesResult = 42,
   ProjectActivity = 43,

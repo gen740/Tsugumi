@@ -238,8 +238,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   auto ov = b.CreateVector(sent);
   auto em = s.emulator.empty() ? Off<flatbuffers::String>()
                                : b.CreateString(s.emulator);
-  auto env = s.environment_id.empty() ? Off<flatbuffers::String>()
-                                      : b.CreateString(s.environment_id);
   auto execution = s.execution_service.empty()
                        ? Off<flatbuffers::String>()
                        : b.CreateString(s.execution_service);
@@ -297,7 +295,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   ib.add_outputs_sent(ov);
   if (s.ready_at) ib.add_ready_at(*s.ready_at);
   if (!s.emulator.empty()) ib.add_emulator(em);
-  if (!s.environment_id.empty()) ib.add_environment_id(env);
   if (!execution.IsNull()) ib.add_execution_service(execution);
   if (!job.IsNull()) ib.add_execution_job_id(job);
   if (!system.IsNull()) ib.add_execution_system(system);

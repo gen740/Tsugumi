@@ -34,7 +34,7 @@ struct CardBuild {
   // nixpkgs for that system; "" for tsugumid's own worker.
   std::string worker;
   WorkerDerivation derivation;
-  BuildEnvironmentData environment;
+  std::vector<std::string> closure;
   std::string key;  // the build plan's store path
   uint64_t preparation_ms =
       0;                // evaluation/build time, excluding closure transport

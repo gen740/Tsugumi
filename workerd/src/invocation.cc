@@ -849,7 +849,7 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
                                         error.what());
   }
   remote::RW::ResultEnvironmentT info;
-  info.paths = std::move(environment.closure);
+  info.realized = !environment.closure.empty();
   info.built = environment.built;
   info.substituter = std::move(environment.substituter);
   info.pushed = pushed.pushed;

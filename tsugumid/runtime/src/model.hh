@@ -65,11 +65,6 @@ struct BuildActivityData {
   int64_t start = 0;
 };
 
-struct BuildEnvironmentData {
-  std::string id, derivation, manifest, system;
-  std::vector<std::string> paths;
-};
-
 struct OutputArtifactData {
   ArtifactKey id;
   std::string port;

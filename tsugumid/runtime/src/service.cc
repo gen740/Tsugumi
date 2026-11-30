@@ -1487,12 +1487,6 @@ void Service::dispatch(RequestIn req) {
       return on_lane(r, std::move(req), &Service::run_latest_invocations);
     case P::ProjectShellRequest:
       return dispatch_shell(std::move(req));
-    case P::RunEnvironmentsRequest:
-      return on_lane(r, std::move(req), &Service::run_environments);
-    case P::RunEnvironmentUsesRequest:
-      return on_lane(r, std::move(req), &Service::run_environment_uses);
-    case P::RunEnvironmentPathsRequest:
-      return on_lane(r, std::move(req), &Service::run_environment_paths);
     case P::RunRecordRequest:
       return on_lane(r, std::move(req), &Service::run_record);
     case P::RunValueReadRequest:

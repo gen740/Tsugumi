@@ -126,7 +126,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         buffer.Finish(message.Pack(buffer), file_identifier=b"TSW0")
         files = {
             "environment": R.pack(R.ResultEnvironmentT(
-                paths=["/nix/store/00000000000000000000000000000000-mock"],
+                realized=True,
                 directories=["artifacts", "artifacts/0"],
                 built=True, logTruncated=log_truncated,
             )),

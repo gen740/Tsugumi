@@ -56,8 +56,6 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
   CardBuildPlan plan;
   plan.common.derivation.output = manifest.string();
   plan.common.derivation.system = kPackedSystem;
-  plan.common.environment.manifest = manifest.string();
-  plan.common.environment.system = kPackedSystem;
   plan.common.key = path_key(node.path);
   plan.common.cached = true;
   plan.execution_list = entry.execution_list;
@@ -90,7 +88,7 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
       throw invalid("view blob is not a regular file " + *view.blob);
     *view.blob = blob.string();
   }
-  plan.common.environment.paths.assign(closure.begin(), closure.end());
+  plan.common.closure.assign(closure.begin(), closure.end());
   return plan;
 }
 

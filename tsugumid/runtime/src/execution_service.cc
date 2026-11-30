@@ -213,7 +213,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   try {
     request.start([&](sql::Db& db) {
       s.environment_id =
-          History::put_environment(db, s.run_id, build.environment);
+          History::put_environment(db, s.run_id, build.derivation);
     });
   } catch (...) {
     s.environment_id.clear();
@@ -240,7 +240,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   sp.packed_debug = service_.packed_debug();
   sp.sandbox = node.settings.sandbox;
   sp.shared_vm = !service_.options().gcroots_dir.empty();
-  sp.closure = build.environment.paths;
+  sp.closure = build.closure;
 #ifdef __linux__
   if (sp.sandbox.filesystem && sp.worker_binary.starts_with("/nix/store/")) {
     const auto end =

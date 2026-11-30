@@ -656,7 +656,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
                 request.transfer("download", name, done, total);
             },
             request.on_remote_validation);
-        if (!probe && !result.environment.paths.empty()) {
+        if (!probe && result.environment) {
           s.build_cached = !result.built;
           s.build_substituter = std::move(result.substituter);
           s.build_pushed = result.pushed;
@@ -665,7 +665,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
             request.journal("push_failed", kPushFailedNote + s.build_push->error);
           history.write_sync([&](sql::Db& db) {
             s.environment_id =
-                History::put_environment(db, s.run_id, result.environment);
+                History::put_environment(db, s.run_id, *result.environment);
           });
         }
         if (!probe) service_.record_artifacts(s, result.created);

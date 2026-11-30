@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from harness import remote_worker as R
+from harness.definition_evaluation import recorded_build
 from Tsugumi.RemoteWorker.CacheMethod import CacheMethod
 from Tsugumi.RemoteWorker.WorkerReady import WorkerReady
 from harness.file_events import process_file
@@ -403,8 +404,6 @@ def check_success(client, run_id, name, system):
     assert bytes(sent.inlineBytes) == bytes(received.inlineBytes)
     logs = client.call("LogRangeRequest", runId=run_id, card=path(name), invocation=1, stream=LogStream.output)
     assert text(logs.text) == "remote-card-stdout\n"
-    environments = client.call("RunEnvironmentsRequest", runId=run_id).environments
-    assert environments and text(environments[0].system) == system
     return summary
 
 
@@ -540,7 +539,7 @@ def test_configured_file_push_publishes_remote_output(
             record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
             assert text(record.summary.executionService) == "remote-test"
             assert record.summary.buildPushed
-            environment, = client.call("RunEnvironmentsRequest", runId=run_id).environments
+            derivation, plan, _ = recorded_build(project, run_id)
 
             def narinfo(store_path):
                 store_hash = Path(store_path).name.split("-", 1)[0]
@@ -548,8 +547,6 @@ def test_configured_file_push_publishes_remote_output(
                             for line in (cache / f"{store_hash}.narinfo").read_text().splitlines()
                             if ": " in line)
 
-            plan = text(environment.manifest)
-            derivation = text(environment.derivation)
             assert narinfo(plan)["StorePath"] == plan
             assert f"/{narinfo(derivation)['URL']}" in downloads
         finally:
@@ -871,10 +868,9 @@ def test_remote_card_receives_its_secret_and_no_file_keeps_it(secret_project, pr
     assert text(summary.executionService) == "remote-test"
     assert [text(name) for name in summary.secrets] == ["database_password"]
     assert log(client, run_id, "use", LogStream.output) == "remote-card-ran\n"
-    derivations = [text(e.derivation) for e in client.call("RunEnvironmentsRequest", runId=run_id).environments]
-    assert derivations
+    derivation, _, _ = recorded_build(project, run_id, "use")
     core.stop()
-    assert not secret_leaks(tmp_path, core, host, derivations)
+    assert not secret_leaks(tmp_path, core, host, [derivation])
 
 
 def test_missing_remote_secret_fails_before_anything_moves(secret_project, project, core_factory, remote_broker):

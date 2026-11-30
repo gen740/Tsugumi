@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 56 requests.
+There are 53 requests.
 
 ## Connection
 
@@ -303,9 +303,6 @@ No fields.
 | [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken. |
 | [`ArtifactRead`](#artifactread) | FileContent | Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. |
 | [`LogRange`](#logrange) | LogSlice | Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. |
-| [`RunEnvironments`](#runenvironments) | BuildEnvironmentPage | Read recorded environments in first-use order; no evaluation. |
-| [`RunEnvironmentPaths`](#runenvironmentpaths) | EnvironmentPathPage | Read a recorded runtime closure in store-path order, including its manifest. |
-| [`RunEnvironmentUses`](#runenvironmentuses) | EnvironmentUsePage | Recorded users of a shared environment, ordered by Card and invocation. |
 | [`RunViewPictures`](#runviewpictures) | RunViewPictures | The recorded pictures of a run's views. |
 | [`RunViewPictureRead`](#runviewpictureread) | FileContent | Read one recorded picture whole. FileContent.name is the view name and hash is the SHA-256 of the PNG. |
 
@@ -412,33 +409,6 @@ No fields.
 | `terminal` | `bool` |  | Read the terminal display. Offsets and the size use four units per Unicode scalar. |
 | `terminal_since` | `uint64` |  | Raw byte size of the previous terminal update. Read the tail if a redraw overwrote cells since then. |
 | `live` | `bool` |  | Read the Card's output from the active run's transient log. |
-
-### RunEnvironments
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `run_id` | `string` | yes |  |
-| `offset` | `uint64` |  |  |
-| `limit` | `uint32` |  |  |
-
-### RunEnvironmentPaths
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `run_id` | `string` | yes |  |
-| `environment_id` | `string` | yes |  |
-| `offset` | `uint64` |  |  |
-| `limit` | `uint32` |  |  |
-| `query` | `string` |  | Case-insensitive substring filter; offset and total count matches. |
-
-### RunEnvironmentUses
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `run_id` | `string` | yes |  |
-| `environment_id` | `string` | yes |  |
-| `offset` | `uint64` |  |  |
-| `limit` | `uint32` |  |  |
 
 ### RunViewPictures
 
