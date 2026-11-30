@@ -1285,7 +1285,7 @@ auto Service::Shutdown() -> void {
   // No Release creates a watcher once stopping is set.
   state_->release_watch.request_stop();
   if (state_->release_watch.joinable()) state_->release_watch.join();
-  state_->decisions->changed.notify_all();
+  if (state_->decisions) state_->decisions->changed.notify_all();
   if (state_->web) state_->web->Stop();
   if (state_->environments) state_->environments->Shutdown();
   if (state_->execution_broker) state_->execution_broker->Stop();

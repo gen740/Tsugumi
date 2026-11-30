@@ -232,7 +232,7 @@ def host(tmp_path, request):
             yield call, source, state
         finally:
             proc.terminate()
-            proc.wait(timeout=10)
+            assert proc.wait(timeout=10) == 0, (tmp_path / "host.log").read_text()
             for p in source.rglob("*"):
                 p.chmod(0o755 if p.is_dir() else 0o644)
             source.chmod(0o755)
@@ -290,6 +290,12 @@ def test_old_state_requires_confirmation_and_preserves_other_tables(host, databa
         assert db.execute(f"SELECT * FROM {preserved}").fetchall() == [("kept", "unchanged")]
         for table in affected:
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("host", [("host.sqlite", "CREATE TABLE credentials(json TEXT)")], indirect=True)
+def test_host_can_quit_while_awaiting_a_reset(host):
+    call, _, _ = host
+    assert call("SavedStateRequest") == {"database": "host.sqlite", "tables": ["credentials"]}
 
 
 def test_failure_while_redacting_a_handler_error_still_replies(host):
