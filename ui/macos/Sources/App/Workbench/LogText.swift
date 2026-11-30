@@ -40,7 +40,6 @@ import TsugumiRPC
 
   init(form: LogForm = .terminal) { window = LogWindow(form: form) }
 
-  var size: UInt64 { window.rawSize }
   var needsFrame: Bool { frames.needsFrame }
 
   func show(_ next: Source?, form: LogForm = .terminal, session: ProjectSession) {

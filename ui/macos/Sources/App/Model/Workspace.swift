@@ -10,7 +10,6 @@ struct ProjectRef: Codable, Hashable {
   var path: String
   /// Definition to show first (Card definitions window).
   var definition: String? = nil
-  var url: URL { URL(fileURLWithPath: path) }
 }
 
 struct WorkflowRef: Codable, Hashable {

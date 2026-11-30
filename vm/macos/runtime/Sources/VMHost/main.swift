@@ -89,7 +89,6 @@ final class Watchers: @unchecked Sendable {
     guard peers.removeValue(forKey: peer.fd) != nil else { return false }
     return peers.isEmpty
   } }
-  var isEmpty: Bool { lock.withLock { peers.isEmpty } }
   func emit(_ data: Data) { for peer in lock.withLock({ Array(peers.values) }) { peer.emit(data) } }
 }
 let watchers = Watchers()

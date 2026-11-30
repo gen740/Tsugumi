@@ -335,7 +335,6 @@ final class AgentPresence {
 
   enum ThreadState: Equatable {
     case drawing(progress: Double, sag: Double)
-    case hidden
     case plain
   }
 
