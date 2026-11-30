@@ -51,7 +51,7 @@ auto card_root(const stdfs::path& root, const std::string& relative)
 }
 
 auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
-               const stdfs::path& resources, const Node& node)
+               const stdfs::path& resources, const Node& node, bool fast)
     -> CardBuildPlan {
   CardBuildPlan plan;
   plan.common.derivation.output = manifest.string();
@@ -76,9 +76,12 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
   std::set<std::string> closure;
   for (auto& implementation : plan.implementations) {
     const auto package = bundled_path(resources, implementation);
-    if (!stdfs::is_regular_file(
-            bundled_path(resources, implementation + "/lib/card.so")))
-      throw invalid("missing lib/card.so in " + implementation);
+    // Fast mode loads only the in-process libraries.
+    const auto library = fast ? kInprocessLibrary : kCardLibrary;
+    if (!stdfs::is_regular_file(bundled_path(
+            resources, implementation + "/" + std::string(library))))
+      throw invalid("missing " + std::string(library) + " in " +
+                    implementation);
     closure.insert(card_root(resources, implementation).string());
     implementation = package.string();
   }
@@ -119,7 +122,8 @@ auto PackedBuilds::read(const stdfs::path& manifest,
     const auto& node = resolution.nodes.at(found->second);
     if (node.kind != CardType::Code || node.is_virtual ||
         !result.cards
-             .emplace(card, read_card(*entry, path, result.resources, node))
+             .emplace(card, read_card(*entry, path, result.resources, node,
+                                      result.fast))
              .second)
       throw invalid("unexpected Card " + card);
   }
@@ -134,7 +138,7 @@ auto PackedBuilds::libraries() const -> std::vector<std::string> {
   std::vector<std::string> result;
   for (const auto& [_, plan] : cards)
     for (const auto& package : plan.implementations)
-      result.push_back(package + "/lib/card.so");
+      result.push_back(package + '/' + std::string(kInprocessLibrary));
   return result;
 }
 

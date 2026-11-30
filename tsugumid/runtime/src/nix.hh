@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -23,6 +24,12 @@ namespace tsugumi {
 
 class Service;
 class NixEvaluator;
+
+// A run package's Card ABI library, and the library a package provides when
+// it may be loaded into one process with other Cards' in-process libraries
+// (docs/design/CardABI.md). Only the fast pack loads the latter.
+inline constexpr std::string_view kCardLibrary = "lib/card.so";
+inline constexpr std::string_view kInprocessLibrary = "lib/card.inprocess.so";
 
 struct CardBuild {
   std::string package;  // store path containing lib/card.so

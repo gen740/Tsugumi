@@ -27,6 +27,25 @@ memory or a shared mapping. Once the entry returns, the storage belongs to the
 host regardless of status. The Card must neither free the storage nor access
 it after returning. The host releases it after its last reader finishes.
 
+## In-process library
+
+A run package may provide `lib/card.inprocess.so` beside `lib/card.so`. Its
+presence promises that the library is safe to load into one process together
+with other Cards' in-process libraries (each with `RTLD_LOCAL`, called from
+different threads for different Cards at the same time). It exports
+`tsugumi_main` with the same contract. Nothing else states it: there is no
+export or metadata flag, so a host never loads Card code to decide.
+
+The SDK builds it in the same derivation, only when sharing a process is sound
+for that Card. tsugumi-kit provides it for C++ and Rust Cards without `tools`
+(the SDKs set `PATH` process-wide as the library loads), never for Go (one Go
+runtime per process) and not for the interpreter and VM SDKs, whose Cards
+share one runtime and its loaded dependencies
+([SDK contract](https://github.com/gen740/tsugumi-kit/blob/main/docs/sdk-contract.md#in-process-library)).
+Only tsugumi-pack's fast export loads it, and it refuses a project in which
+any Card lacks one ([pack](../../pack/README.md#execution-modes)). Workers
+load `lib/card.so`.
+
 ## Fixed schemas
 
 A `CardPort` carries `name`, `schema` and `bytes`.

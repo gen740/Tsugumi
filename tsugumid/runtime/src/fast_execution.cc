@@ -529,7 +529,7 @@ class PreparedFastExecution final : public PreparedExecution {
 
   auto execute(const ExecutionRequest& request) -> ExecutionResult override {
     const auto library =
-        (fsys::path(request.build.package) / "lib/card.so").string();
+        (fsys::path(request.build.package) / kInprocessLibrary).string();
     const auto& card = runtime().cards.at(library);
     return card->run(request, verify_);
   }

@@ -20,6 +20,7 @@ struct PackedBuilds {
 
   static auto read(const std::filesystem::path& manifest,
                    const Resolution& resolution) -> PackedBuilds;
+  // The in-process libraries a fast pack loads together.
   auto libraries() const -> std::vector<std::string>;
   auto build(const BuildRequest& request) const -> CardBuildPlan;
 };

@@ -38,17 +38,18 @@ Developer ID signing and notarization.
   Seatbelt rules. The runtime honors `reuseWorker`. The host lends a shared
   result mapping, then passes read-only spans into that mapping to downstream
   workers. The mapping lives as long as a reader holds it.
-- **Fast (`--fast`).** All Card libraries are loaded together at startup
-  with `RTLD_LOCAL` and stay resident. Each invocation calls the library
-  directly and borrows input spans from producer results. Independent branches
-  can run concurrently. Fast export decides from what each Card's build
-  output declares in `share/tsugumi/runtime.json` (the SDKs' [runtime
-  metadata](https://github.com/gen740/tsugumi-kit/blob/main/docs/sdk-contract.md#runtime-metadata)),
-  not from a Card language, which Tsugumi does not record. It shares a
-  bundled copy of each declared shared runtime and rejects conflicting
-  versions. A library declared under `singleInstanceRuntimes` (such as the
-  Go SDK's `lib/go-card.so`, which embeds the Go runtime) may be loaded by
-  only one Card, so two such Cards are rejected. Fast Cards share the process's privileges and address space.
+- **Fast (`--fast`).** Every Card's `lib/card.inprocess.so` is loaded at
+  startup with `RTLD_LOCAL` and stays resident. Each invocation calls the
+  library directly and borrows input spans from producer results. Independent
+  branches can run concurrently. A Card's build output provides that library
+  only when it is safe to load into one process with other Cards' in-process
+  libraries ([Card ABI](../docs/design/CardABI.md#in-process-library));
+  tsugumi-kit builds it for C++ and Rust Cards without `tools`. The exporter
+  only checks that the file is there and never loads Card code to decide. If
+  any Card lacks it, the fast export is refused with a diagnostic naming those
+  Cards; use the default export for them. Each library and its dependencies
+  are bundled with the Card's own closure, as in the default mode. Fast Cards
+  share the process's privileges and address space.
   Cancellation is cooperative. An invocation that runs past its hard deadline
   terminates the packed app with a diagnostic.
 

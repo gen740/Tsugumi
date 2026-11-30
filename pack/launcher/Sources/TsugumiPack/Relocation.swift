@@ -4,23 +4,24 @@ import Darwin
 import MachO
 
 func validatePackedCardEntry(_ library: URL) throws {
+  let name = "lib/" + library.lastPathComponent
   guard try isPackedMachO(library),
         try !PackedMachO(source: library, output: library).isExecutable else {
-    throw PackedRelocationError("lib/card.so is not a loadable Mach-O library")
+    throw PackedRelocationError("\(name) is not a loadable Mach-O library")
   }
   _ = try relocationTool("/usr/bin/lipo", ["-verify_arch", "arm64", library.path])
   let symbols = try relocationTool("/usr/bin/nm", ["-arch", "arm64", "-gjU", library.path])
   guard symbols.split(whereSeparator: \.isNewline).contains("_tsugumi_main") else {
-    throw PackedRelocationError("lib/card.so does not export tsugumi_main")
+    throw PackedRelocationError("\(name) does not export tsugumi_main")
   }
 }
 
 /// Copies a Darwin closure into the caller's private app staging directory.
 /// Keep each logical Card in its own destination so dyld sees distinct images.
-func installPackedClosure(roots: [URL], in destination: URL, cardID: String, identity: String,
-                          shared: [String: URL] = [:]) throws -> [String: URL] {
+func installPackedClosure(roots: [URL], in destination: URL, cardID: String,
+                          identity: String) throws -> [String: URL] {
   do {
-    return try PackedClosure(roots: roots, destination: destination, cardID: cardID, shared: shared)
+    return try PackedClosure(roots: roots, destination: destination, cardID: cardID)
       .install(identity: identity)
   } catch {
     throw PackedRelocationError("\(cardID) closure: \(error.localizedDescription)")
@@ -64,12 +65,6 @@ func installPackedExecutables(_ input: URL, helpers: URL,
     .install(identity: identity, executableEntitlements: entitlements)
 }
 
-func packedRuntimeClosure(_ roots: Set<String>) throws -> Set<String> {
-  let listing = try relocationTool("/usr/bin/env", ["nix-store", "--query", "--requisites"] + roots.sorted(),
-                                   captureStderr: false)
-  return Set(listing.split(whereSeparator: \.isNewline).map(String.init)).union(roots)
-}
-
 private struct PackedRelocationError: LocalizedError {
   let errorDescription: String?
   init(_ message: String) { errorDescription = message }
@@ -82,7 +77,7 @@ private struct PackedClosure {
   let destination: URL
   let fm = FileManager.default
 
-  init(roots: [URL], destination: URL, cardID: String, shared: [String: URL] = [:]) throws {
+  init(roots: [URL], destination: URL, cardID: String) throws {
     var destinations: [String: URL] = [:]
     var names: Set<String> = []
     var copiedRoots: [String] = []
@@ -90,10 +85,6 @@ private struct PackedClosure {
       let name = root.lastPathComponent
       guard !name.isEmpty else {
         throw PackedRelocationError("invalid closure root \(root.path)")
-      }
-      if let installed = shared[root.path] {
-        destinations[root.path] = installed
-        continue
       }
       guard names.insert(name.lowercased()).inserted else {
         throw PackedRelocationError("conflicting closure root \(root.path)")
@@ -459,13 +450,13 @@ private func isPackedMachO(_ source: URL) throws -> Bool {
   return try loadable(file.read(upToCount: 16) ?? Data())
 }
 
-private func relocationTool(_ tool: String, _ arguments: [String], captureStderr: Bool = true) throws -> String {
+private func relocationTool(_ tool: String, _ arguments: [String]) throws -> String {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: tool)
   process.arguments = arguments
   let output = Pipe()
   process.standardOutput = output
-  if captureStderr { process.standardError = output }
+  process.standardError = output
   try process.run()
   let data = output.fileHandleForReading.readDataToEndOfFile()
   process.waitUntilExit()

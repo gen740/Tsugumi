@@ -45,7 +45,7 @@ struct NativeExportPlan {
     let relativeBase = "cards"
     let base = resources.appendingPathComponent(relativeBase, isDirectory: true)
     var seenCards = Set<String>()
-    var runtimes = ProcessRuntimes(mode: mode)
+    var fastCards: [(card: String, packages: [URL])] = []
     let plans = try cards.map { card in
       guard seenCards.insert(card.card).inserted, card.system == Self.target else {
         throw PackError("Invalid native build entry for Card \(card.card) (\(card.system))")
@@ -64,35 +64,27 @@ struct NativeExportPlan {
           guard let root = storeRoot(package), roots.contains(root) else {
             throw PackError("Implementation is outside the packaged closure: \(package)")
           }
-          let entry = URL(fileURLWithPath: package, isDirectory: true).appendingPathComponent("lib/card.so")
+          let directory = URL(fileURLWithPath: package, isDirectory: true)
+          let entry = directory.appendingPathComponent(cardLibrary)
           guard fm.fileExists(atPath: entry.path) else {
-            throw PackError("Missing lib/card.so in \(package)")
+            throw PackError("Missing \(cardLibrary) in \(package)")
           }
           try validatePackedCardEntry(entry)
-          packages.append(URL(fileURLWithPath: package, isDirectory: true))
+          let inprocess = directory.appendingPathComponent(inprocessLibrary)
+          if mode == .fast, fm.fileExists(atPath: inprocess.path) {
+            try validatePackedCardEntry(inprocess)
+          }
+          packages.append(directory)
         }
-        try runtimes.add(card: card.card, packages: packages, closure: roots)
+        fastCards.append((card.card, packages))
         return plan
       } catch {
         throw PackError("Card \(card.card): \(error.localizedDescription)")
       }
     }
 
-    var shared: [String: URL] = [:]
-    let runtimeRoots = runtimes.sharedRoots
-    if !runtimeRoots.isEmpty {
-      let closure = try packedRuntimeClosure(runtimeRoots)
-      let knownRoots = Set(cards.flatMap(\.closure))
-      guard closure.isSubset(of: knownRoots) else {
-        throw PackError("A shared runtime references files outside the export build closures")
-      }
-      let implementationRoots = Set(plans.flatMap(\.runs).compactMap(storeRoot))
-      guard closure.isDisjoint(with: implementationRoots) else {
-        throw PackError("A shared runtime cannot contain a Card implementation")
-      }
-      shared = try installPackedClosure(
-        roots: closure.sorted().map { URL(fileURLWithPath: $0) },
-        in: resources.appendingPathComponent("runtimes"), cardID: "shared runtimes", identity: identity)
+    if mode == .fast {
+      try checkFastExport(fastCards)
     }
 
     try fm.createDirectory(at: base, withIntermediateDirectories: true)
@@ -103,7 +95,7 @@ struct NativeExportPlan {
         let destination = base.appendingPathComponent(slot, isDirectory: true)
         let paths = try installPackedClosure(
           roots: card.closure.map { URL(fileURLWithPath: $0) }, in: destination,
-          cardID: "card " + slot, identity: identity, shared: shared)
+          cardID: "card " + slot, identity: identity)
         func relocated(_ original: String) throws -> String {
           guard let root = storeRoot(original), let replacement = paths[root] else {
             throw PackError("Build plan path lies outside the packaged closure: \(original)")
