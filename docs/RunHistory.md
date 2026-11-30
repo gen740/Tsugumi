@@ -37,7 +37,7 @@ For example, open **Visualization → report**, run it, and inspect a figure Car
 
 When a Card runs a batch, its history keeps each invocation separately, including which implementation and batch position it used and the implementation's label (`InvocationSummary.implementation_label`: a run list entry's `label`). A failed batch retains the individual results and diagnostics in the history. The next Card receives a batch only after all its invocations succeed. [Run lists and Collect](design/Workflow.md#run-lists-and-collect)
 
-The **Info** tab shows the execution service recorded for a Code Card. For a remote job, it also shows the job ID, architecture, any requested CPU and memory limits, and the last reported state. [Run a Card on a remote worker](RemoteExecution.md)
+The **Info** tab shows the execution service recorded for a Code Card, and the remote job's state while it runs. The Card's settings at the run's version give its system and resource limits. [Run a Card on a remote worker](RemoteExecution.md)
 
 ## Checkpoints in a run
 

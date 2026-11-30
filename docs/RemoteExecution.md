@@ -83,7 +83,7 @@ In **Settings → Execution service**, use **Measure again** beside a worker or 
 
 A verified worker shows its CPU capacity in cores, memory in GiB and whether it can enforce Card limits. In Card settings, each maximum accounts for the other limit: the same eligible worker must support both. Zero leaves the resource unlimited. A limit caps the Card and its children without reserving capacity for them. Memory is stored in whole MiB (1/1024 GiB).
 
-The invocation's **Run History → Info** shows its service, job ID, architecture, limits and last confirmed state. **Disconnected** means the outcome is unconfirmed.
+The invocation's **Run History → Info** shows its service and, while the job runs, its last confirmed state. **Disconnected** means the outcome is unconfirmed. The finished record keeps the service, not the job ID or state; the Card's settings give its system and limits.
 
 ## The worker's dashboard
 

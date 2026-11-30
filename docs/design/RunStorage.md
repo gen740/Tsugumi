@@ -17,12 +17,65 @@ owning run and deletion category and the last committed file size. Below
 Cards, `values/<card path>/@<invocation>/{in,out}/<port>.fb` holds recorded
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics live under `diagnostics/`.
-The `checkpoints` table holds each checkpoint a run reached, with its expanded text and sound ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. Each `invocations.detail` BLOB is one independent level-1 zstd frame containing
-the invocation detail FlatBuffer. The stage timeline supplies the last phase,
-and the log uses the build reuse flag to label cached builds. Worker selection
-uses probe results in memory. An invocation with no waiting inputs stores SQL NULL. Last saved inputs have independent generations
+The `checkpoints` table holds each checkpoint a run reached, with its expanded text and sound ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. Last saved inputs have independent generations
 under `last-inputs/`, with reflection schemas under `schemas/`. Large
 operation replies live under `receipts/` until their normal replay expiry.
+
+### Per-invocation layout
+
+Rows written for every invocation hold no names. They refer to a run by
+`runs.seq` and to a Card by its index in that run's `run_cards` list; an
+index means something only together with its run, since Cards are added,
+removed and renamed between runs. Requests still name runs by their ID and
+Cards by their path; the core converts at the edge.
+
+- `run_cards(run, card, path, definition)`: the run's Card list, written when
+  the run is accepted for its target Cards and their enclosing Cards. A Card
+  first named by a later record (an input source, for example) is appended
+  then. `definition` is a `RunCard` FlatBuffer
+  ([runtime_state.fbs](../../protocol/runtime_state.fbs)): the accepted
+  `_card.json` (what `RunDefinitionPaths` returns), the declared input and
+  output port names, which per-invocation values name by index, and what
+  every invocation of the Card shares: parameters, secret names, the remote
+  execution service and run list labels. A port first seen in a record is
+  appended. A Card counts as recorded in a run once it has an invocation or a
+  batch row.
+- `invocations(run, card, invocation, activation, state, started_at,
+  ended_at, duration_ms, failure, waiting, record_io, build_cached, detail)`,
+  a `WITHOUT ROWID` table keyed by its first three columns. `record_io` is
+  NULL until the final record commits. `waiting` is SQL NULL when empty,
+  otherwise a FlatBuffer of port and Card indexes. `detail` is one
+  independent level-1 zstd frame containing the `InvocationDetail`
+  FlatBuffer: the input sources by port and Card index, stages as typed
+  `Phase`/`StageOutcome`
+  structs with times relative to `started_at` (the three reused build stages
+  of a kept build as one time), output ports sent by index, the execution
+  kind, artifact outputs by port index, CPU time, worker reuse, and only
+  those batch positions, parameters, secrets, service names and labels that
+  differ from a plain activation or the Card's `RunCard`. `ready_at` is left
+  out when it is the first stage's start. The finished record keeps no remote
+  job ID, job state, activity, emulator or resource limits; `remote_jobs` and
+  `remote_releases` hold what recovery and release need while a job is live.
+- `run_batches(run, card, activation, first_invocation, ...)` holds only the
+  activations the invocation row cannot stand for: execution lists, an
+  activation still running, and one whose outcome differs from its
+  invocation's (a cancelled run). A finished plain activation leaves no row;
+  readers derive it from the invocation and the Card's declared outputs.
+- `ivalues(run, card, invocation, side, port, type, generation, hash)` refers
+  to a port by index and to its schema and root type by a `value_types` row;
+  the hash is 32 bytes. The value's path is derived from these keys
+  (`runs/<run>/values/<card path>/@<invocation>/{in,out}/<port>.fb`, with
+  `.<generation>` after a rewrite) in one place and used for every file
+  operation.
+- `log_ends`, `checkpoints` and `remote_jobs` use the same run and Card keys;
+  index 0 is the run's own log scope.
+
+Measured with `dbstat` on a Collatz loop of 2880 invocations (no logs,
+recordIO off), the rows written per invocation take about 160 bytes of
+database pages (`invocations` only), against about 460 before this layout
+(`invocations` 294, `run_batches` 121 and their two key indexes 21 each).
+A Card that prints a line per invocation adds about 10 bytes of `log_ends`;
+with recordIO on, `ivalues` adds about 55 bytes and `history_files` about 50.
 
 The single writer syncs file contents and directory entries before committing
 their references. Readers use the committed ends in their SQLite snapshot.
