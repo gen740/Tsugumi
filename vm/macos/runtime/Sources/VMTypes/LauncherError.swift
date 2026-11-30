@@ -50,20 +50,4 @@ public enum LauncherError: Error, CustomStringConvertible, Sendable {
     default: return r
     }
   }
-
-  /// What the user can do about it, shown with the error.
-  public var recovery: String {
-    switch self {
-    case .imageMissing:
-      return String(localized: "nix run .#guest-image で用意し直すか、アプリを入れ直してください。", bundle: .main)
-    case .startFailed:
-      return String(localized: "下の原因とログを確かめてください。直したら再試行します。文書と実行履歴は消えません。", bundle: .main)
-    case .notReady:
-      return String(localized: "実行環境を停止してから再試行してください。続くときは実行環境のデータを削除します（文書は消えません）。", bundle: .main)
-    case .invalidProject:
-      return String(localized: "tsugumi.json のあるフォルダを選んでください。", bundle: .main)
-    case .noProjectSlot:
-      return String(localized: "ほかのプロジェクトのウィンドウを閉じるか、その実行環境を停止してから再試行してください。", bundle: .main)
-    }
-  }
 }
