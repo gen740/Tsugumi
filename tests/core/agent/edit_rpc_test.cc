@@ -282,6 +282,110 @@ TEST_F(AgentProjectFixture,
                   Read(directory.path / "project/externals/group/layout.bin"))
                   .contains("\"a\""));
 }
+TEST_F(AgentProjectFixture, DeleteCardsUsesTheCanvasDeleteAtTheReadRevision) {
+  namespace json = ::tsugumi::json;
+  const auto root = directory.path / "project";
+  for (const auto* id : {"a", "b"})
+    Write(root / "definitions" / id / "_card.json",
+          R"({"type":"draft","symbol":"pencil.and.outline"})");
+  Write(root / "definitions/a/src/data.txt", "a");
+  Write(root / "definitions/outer/_card.json",
+        R"({"type":"subgraph","symbol":"link"})");
+  Write(
+      root / "externals/outer/tsugumi.json",
+      FixtureProjectDocument(
+          R"({"canvas":{"cards":[{"id":"x"},{"id":"y"}],"connections":[{"from":{"card":"x"},"to":{"card":"y"}}]}})"));
+  for (const auto* id : {"x", "y"})
+    Write(root / "externals/outer/definitions" / id / "_card.json",
+          R"({"type":"draft","symbol":"pencil.and.outline"})");
+  StartProject(
+      false,
+      R"({"name":"Delete","agentExclude":[],"nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[{"from":{"card":"a"},"to":{"card":"b"}}]}})");
+  const auto conversation = Conversation("delete-cards");
+  const auto initialized = Tool(conversation, "version_init", "{}");
+  ASSERT_TRUE(initialized.Code().empty()) << initialized.Code();
+  const auto revision = [&] {
+    return JsonString(JsonString(Inspect(conversation).View(), "/text"),
+                      "/value/rev");
+  };
+  const auto failure = [](const Reply& reply) {
+    EXPECT_TRUE(reply.Code().empty()) << reply.Code();
+    EXPECT_TRUE(JsonBool(reply.View(), "/isError")) << reply.View();
+    return JsonString(JsonString(reply.View(), "/text"), "/value/kind");
+  };
+  const auto read = revision();
+  const auto args = [](const std::string& rev, const std::string& cards) {
+    return R"({"base_rev":")" + rev + R"(","cards":)" + cards + "}";
+  };
+
+  // The canvas delete: definition, sources, wires and layout in one save.
+  const auto deleted =
+      Tool(conversation, "project_delete_cards", args(read, R"(["a"])"));
+  ASSERT_TRUE(deleted.Code().empty()) << deleted.Code();
+  ASSERT_FALSE(JsonBool(deleted.View(), "/isError")) << deleted.View();
+  EXPECT_FALSE(std::filesystem::exists(root / "definitions/a"));
+  auto canvas = json::Object(
+      json::Get(json::Object(Read(root / "tsugumi.json")), "canvas"));
+  EXPECT_EQ(json::Array(json::Get(canvas, "cards")).size(), 2u);
+  EXPECT_TRUE(json::Array(json::Get(canvas, "connections")).empty());
+  EXPECT_FALSE(FixtureLayoutText(Read(root / "layout.bin")).contains("\"a\""));
+  // Versions show the change over the version that still has the Card, so a
+  // person can go back to it.
+  auto graph =
+      JsonString(Tool(conversation, "version_graph", "{}").View(), "/text");
+  EXPECT_TRUE(JsonBool(graph, "/value/dirty")) << graph;
+  const auto before = JsonString(graph, "/value/head");
+  const auto marked = Tool(conversation, "version_mark",
+                           R"({"name":"deleted","message":"Delete a"})");
+  ASSERT_TRUE(marked.Code().empty()) << marked.Code();
+  graph = JsonString(Tool(conversation, "version_graph", "{}").View(), "/text");
+  EXPECT_EQ(JsonString(graph, "/value/commits/1/id"), before) << graph;
+  const auto changed = json::Array(
+      json::Get(json::Object(json::Array(json::Get(
+                    json::Object(json::Get(json::Object(graph), "value")),
+                    "commits"))[0]),
+                "changed"));
+  EXPECT_TRUE(std::ranges::contains(changed, json::Quote("a"))) << graph;
+  const auto old = JsonString(
+      Tool(conversation, "version_canvas", R"({"commit":")" + before + R"("})")
+          .View(),
+      "/text");
+  EXPECT_TRUE(old.contains(R"("id":"a")")) << old;
+
+  // A stale revision is refused and changes nothing.
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(read, R"(["b"])"))),
+            "revision_conflict");
+  EXPECT_TRUE(std::filesystem::exists(root / "definitions/b/_card.json"));
+
+  // An unknown Card is refused, at the current revision too.
+  auto current = revision();
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(current, R"(["missing"])"))),
+            "not_found");
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(current, R"(["outer/missing"])"))),
+            "not_found");
+  // One project per call keeps it one canvas operation.
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(current, R"(["b","outer/x"])"))),
+            "invalid_request");
+  EXPECT_EQ(revision(), current);
+
+  // A Card inside a Card in Card, with its wire in the child project.
+  const auto nested = Tool(conversation, "project_delete_cards",
+                           args(current, R"(["outer/x"])"));
+  ASSERT_TRUE(nested.Code().empty()) << nested.Code();
+  ASSERT_FALSE(JsonBool(nested.View(), "/isError")) << nested.View();
+  EXPECT_FALSE(std::filesystem::exists(root / "externals/outer/definitions/x"));
+  EXPECT_TRUE(std::filesystem::exists(
+      root / "externals/outer/definitions/y/_card.json"));
+  canvas = json::Object(json::Get(
+      json::Object(Read(root / "externals/outer/tsugumi.json")), "canvas"));
+  EXPECT_EQ(json::Array(json::Get(canvas, "cards")).size(), 1u);
+  EXPECT_TRUE(json::Array(json::Get(canvas, "connections")).empty());
+  EXPECT_TRUE(std::filesystem::exists(root / "definitions/b/_card.json"));
+}
 TEST_F(AgentProjectFixture, NarrowEditRequiresWriteAndPermissionApproval) {
   Write(directory.path / "project/definitions/a/_card.json", FixtureCodeCard());
   StartProject(

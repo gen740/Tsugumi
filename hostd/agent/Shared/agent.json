@@ -94,6 +94,11 @@
       "mutating": true
     },
     {
+      "name": "project_delete_cards",
+      "description": "Delete Cards as the canvas does, in one atomic save that versions keep: their definitions and sources, a Card in Card's project, and their wires, boundary ends and layout. cards are Card paths in one project (outer/step for a Card inside outer); base_rev is the rev you inspected, and a stale one is refused. Returns the save result.",
+      "mutating": true
+    },
+    {
       "name": "project_layout",
       "description": "Arrange Card positions or untangle port order atomically; returns the save result. project_path selects an external project; omitted means root.",
       "mutating": true
@@ -541,6 +546,10 @@
           {
             "name": "make_subgraph",
             "tool": "project_make_subgraph"
+          },
+          {
+            "name": "delete_cards",
+            "tool": "project_delete_cards"
           }
         ]
       },
@@ -626,6 +635,7 @@
       "project_connect",
       "project_make_subgraph",
       "project_layout",
+      "project_delete_cards",
       "project_save",
       "project_inspect",
       "card_id",

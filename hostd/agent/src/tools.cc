@@ -1142,7 +1142,8 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
   else if (call.name == "project_save" || call.name == "project_edit" ||
            call.name == "project_connect" ||
            call.name == "project_make_subgraph" ||
-           call.name == "project_layout")
+           call.name == "project_layout" ||
+           call.name == "project_delete_cards")
     result.text = scope.SaveResult(result.text, read);
   else if (call.name == "project_file_read") {
     const auto args = json::Object(call.arguments);
@@ -1240,7 +1241,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       throw Failure("permission_denied",
                     "A scoped helper cannot update a project lock");
     if (call.name != "project_edit" && call.name != "project_connect" &&
-        call.name != "project_make_subgraph" && call.name != "project_layout")
+        call.name != "project_make_subgraph" &&
+        call.name != "project_layout" && call.name != "project_delete_cards")
       boundary->Check(call.name, args, read);
     if (boundary->scoped() && evaluates_card) {
       const auto reading = boundary->Reading(read);
@@ -1465,7 +1467,9 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
          json::Encode(json::Members{{"entries", json::Encode(entries)}})}});
   } else if (call.name == "project_edit" || call.name == "project_connect" ||
              call.name == "project_make_subgraph" ||
-             call.name == "project_layout" || call.name == "template_copy" ||
+             call.name == "project_layout" ||
+             call.name == "project_delete_cards" ||
+             call.name == "template_copy" ||
              call.name == "template_add" || call.name == "template_import" ||
              call.name == "nix_path_lock_update") {
     result = EditProjectTool(project, call, args, op_id, boundary,
@@ -1598,6 +1602,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                  call.name == "project_connect" ||
                  call.name == "project_make_subgraph" ||
                  call.name == "project_layout" ||
+                 call.name == "project_delete_cards" ||
                  call.name == "template_copy") {
         result = EditProjectTool(project, call, args, op_id,
                                  boundary, false, stop);

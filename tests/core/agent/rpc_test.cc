@@ -338,7 +338,8 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
   EXPECT_TRUE(main_tools.contains("project_save"));
   for (const auto* name :
        {"delegate", "project_edit", "project_connect", "project_make_subgraph",
-        "project_layout", "project_copy", "project_save", "run", "run_cancel"})
+        "project_layout", "project_delete_cards", "project_copy", "project_save",
+        "run", "run_cancel"})
     EXPECT_FALSE(guide_tools.contains(name));
   for (const auto& raw : guide_specs) {
     const auto spec = J::Object(raw);

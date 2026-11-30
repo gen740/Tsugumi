@@ -4,6 +4,7 @@
 #include "host/failure.hh"
 #include "host/layout_saving.hh"
 #include "host/project_edit.hh"
+#include "tsugumi/document/document.hh"
 
 namespace tsugumi::agent {
 namespace {
@@ -127,6 +128,8 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
   try {
     H::ProjectOperateRequestT request;
     request.project_id = project;
+    std::optional<uint64_t> expected_rev;
+    std::vector<std::string> deleted;
     request.op_id = operation;
     const auto store = json::Text(args, "store");
     auto selected_store = [&] {
@@ -192,6 +195,46 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       value.to_card = json::Text(args, "to_card");
       value.to_port = json::Text(args, "to_port");
       request.body.Set(std::move(value));
+    } else if (call.name == "project_delete_cards") {
+      // The canvas's delete: the same selection operation as the UIs, which
+      // also removes the Cards' wires, boundary ends and layout.
+      const auto rev = json::Get(args, "base_rev", "");
+      if (rev.empty()) throw Failure("invalid_request", "base_rev is required");
+      expected_rev = json::UInt(json::String(rev, rev));
+      H::ProjectSelectionT value;
+      value.action = H::ProjectSelectionAction::Delete;
+      std::optional<std::string> parent;
+      for (const auto& raw :
+           json::Array(json::Get(args, "cards", "[]"), "cards")) {
+        const auto path = json::String(raw);
+        std::vector<std::string> segments;
+        for (size_t at = 0;;) {
+          const auto slash = path.find('/', at);
+          segments.push_back(path.substr(at, slash - at));
+          if (slash == std::string::npos) break;
+          at = slash + 1;
+        }
+        std::string folder;
+        for (size_t i = 0; i < segments.size(); ++i) {
+          if (!valid_name(segments[i]))
+            throw Failure("invalid_request", "Invalid Card path: " + path);
+          if (i + 1 < segments.size())
+            folder += (folder.empty() ? "" : "/") + std::string("externals/") +
+                      segments[i];
+        }
+        if (parent && *parent != folder)
+          throw Failure("invalid_request",
+                        "Delete the Cards of one project per call: " + path);
+        parent = folder;
+        if (!std::ranges::contains(value.cards, segments.back())) {
+          value.cards.push_back(segments.back());
+          deleted.push_back(path);
+        }
+      }
+      if (value.cards.empty())
+        throw Failure("invalid_request", "Choose the Cards to delete");
+      value.project_path = *parent;
+      request.body.Set(std::move(value));
     } else if (call.name == "project_make_subgraph") {
       H::ProjectMakeSubgraphT value;
       value.project_path = json::Text(args, "project_path");
@@ -243,6 +286,22 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       {
         std::lock_guard lock(mutex);
         if (boundary) RequireHelperPermission(*boundary);
+      }
+      if (expected_rev) {
+        // The selection is checked against the revision the caller read, in
+        // the same inspection the save is based on.
+        if (base.revision != *expected_rev)
+          throw Failure("revision_conflict",
+                        "The project changed since base_rev; read it again");
+        const auto paths = host::ProjectPaths(base);
+        const auto* selection = request.body.AsProjectSelection();
+        const auto prefix = selection->project_path.empty()
+                                ? std::string()
+                                : selection->project_path + '/';
+        for (size_t i = 0; i < deleted.size(); ++i)
+          if (!paths.contains(prefix + "definitions/" + selection->cards[i] +
+                              "/_card.json"))
+            throw Failure("not_found", "No Card " + deleted[i]);
       }
       use_inspection(base);
       if (read) boundary->CheckCurrentSave(plan, read);

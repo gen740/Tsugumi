@@ -774,8 +774,9 @@ Catalog::Catalog() {
   for (auto& tool : tools_)
     tool.spec.input_schema = CompactSchema(tool.spec.input_schema);
   const std::vector<std::string> editing{
-      "project_edit",   "project_connect", "project_make_subgraph",
-      "project_layout", "project_copy",    "project_save"};
+      "project_edit",         "project_connect", "project_make_subgraph",
+      "project_layout",       "project_delete_cards", "project_copy",
+      "project_save"};
   auto rank = [&](const CatalogTool& tool) {
     return std::find(editing.begin(), editing.end(), tool.spec.name) -
            editing.begin();

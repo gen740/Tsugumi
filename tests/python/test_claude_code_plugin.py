@@ -576,7 +576,11 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
     """`tsugumi <tool>` is the MCP server's catalog on the command line: the
     same tools, typed options from their schemas, JSON out, and the same
     tools as Claude Code's (only the user answers decisions)."""
-    write_project(tmp_path / "proj")
+    for card in ("a", "b"):
+        write_card(tmp_path / "proj/definitions" / card, "draft")
+    write_project(tmp_path / "proj", {"canvas": {
+        "cards": [{"id": "a"}, {"id": "b"}],
+        "connections": [{"from": {"card": "a"}, "to": {"card": "b"}}]}})
     env = isolated_environment(tmp_path)
 
     def tsugumi(*arguments, cwd=tmp_path / "proj"):
@@ -602,6 +606,18 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         # A family action (`tsugumi runs cancel`), typed from the project's `tools` listing.
         actions = tsugumi("runs", "--help")
         assert actions.returncode == 0 and "  runs cancel - " in actions.stdout
+        # The canvas delete (`tsugumi canvas delete cards`) takes the Card's wire with it.
+        canvas = tsugumi("canvas", "--help")
+        assert canvas.returncode == 0 and "  canvas delete cards - " in canvas.stdout
+        rev = json.loads(inspected.stdout)["value"]["rev"]
+        deleted = tsugumi("canvas", "delete", "cards", "--base-rev", str(rev), "--cards", "a")
+        assert deleted.returncode == 0, deleted.stdout
+        assert not (tmp_path / "proj/definitions/a").exists()
+        document = json.loads((tmp_path / "proj/tsugumi.json").read_text())
+        assert document["canvas"]["cards"] == [{"id": "b"}]
+        assert document["canvas"]["connections"] == []
+        stale = tsugumi("canvas", "delete", "cards", "--base-rev", str(rev), "--cards", "b")
+        assert stale.returncode == 1 and "revision_conflict" in stale.stdout, stale.stdout
     finally:
         stop_resident_services(tmp_path)
 

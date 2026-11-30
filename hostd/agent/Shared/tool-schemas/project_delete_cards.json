@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "base_rev": {
+      "type": "string",
+      "pattern": "^[0-9]{1,20}$"
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}(/[a-z][a-z0-9_]{0,63}){0,31}$"
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "base_rev",
+    "cards"
+  ],
+  "additionalProperties": false
+}
