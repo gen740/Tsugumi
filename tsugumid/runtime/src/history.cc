@@ -662,7 +662,7 @@ CREATE TABLE IF NOT EXISTS invocations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   state INTEGER, phase INTEGER, started_at INTEGER, ended_at INTEGER,
   duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
-  input_sources BLOB, build_cached INTEGER, detail BLOB, sequence INTEGER,
+  input_sources BLOB, build_cached INTEGER, detail BLOB,
   PRIMARY KEY(run_id, card, invocation));
 CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, bfbs BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ivalues(
@@ -913,19 +913,17 @@ namespace {
 // Preparation may publish the start before the worker's environment is known.
 // A skipped Card or a preparation failure can have just a final record.
 auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
-                    const InvocationRecordData* record,
-                    std::optional<uint64_t> sequence = {}) -> void {
+                    const InvocationRecordData* record) -> void {
   auto st = db.prepare(R"SQL(
     INSERT INTO invocations(run_id, card, invocation, state, phase, started_at,
       ended_at, duration_ms, failure, waiting, record_io, input_sources,
-      build_cached, detail, sequence)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      build_cached, detail)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(run_id, card, invocation) DO UPDATE SET
       state=excluded.state, phase=excluded.phase, started_at=excluded.started_at,
       ended_at=excluded.ended_at, duration_ms=excluded.duration_ms, failure=excluded.failure,
       waiting=excluded.waiting, record_io=excluded.record_io, input_sources=excluded.input_sources,
-      build_cached=excluded.build_cached, detail=excluded.detail,
-      sequence=coalesce(excluded.sequence, invocations.sequence)
+      build_cached=excluded.build_cached, detail=excluded.detail
   )SQL");
   st.bind(1, s.run_id)
       .bind(2, key(s.card))
@@ -943,7 +941,7 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
         .bind_blob(12, sources_bytes(record->input_sources))
         .bind(13, s.build_cached);
   }
-  st.bind_blob(14, detail_bytes(s)).bind(15, sequence).run();
+  st.bind_blob(14, detail_bytes(s)).run();
   db.prepare("INSERT OR IGNORE INTO run_cards(run_id, card) VALUES(?,?)")
       .bind(1, s.run_id)
       .bind(2, key(s.card))
@@ -963,7 +961,7 @@ auto History::start_execution(sql::Db& db, const InvocationSummaryData& s)
       "AND value<9223372036854775807 RETURNING value");
   if (!next.step()) throw std::runtime_error("invocation sequences exhausted");
   const auto sequence = next.u64(0);
-  put_invocation(db, s, nullptr, sequence);
+  put_status(db, s);
   return sequence;
 }
 
