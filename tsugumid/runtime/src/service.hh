@@ -33,6 +33,7 @@ namespace tsugumi {
 
 class Scheduler;
 class NixRunner;
+class RunSecrets;
 class PreparedExecution;
 struct BuildRequest;
 class LocalExecutionService;
@@ -185,12 +186,14 @@ class Service : public RequestSink {
     std::lock_guard lock(probe_results_mutex_);
     probe_results_.clear();
   }
-  // The values of a Card's declared secrets for one invocation, from hostd.
-  // Throws Failed (before anything of the Card runs) when one is missing.
   auto host_path_binds(const Node& node) const
       -> std::vector<WorkerSpawn::Bind>;
-  auto card_secrets(const Node& node, std::stop_token stop = {}) const
-      -> std::vector<std::pair<std::string, std::string>>;
+  // The values of the named Card secrets, read from hostd once when a run
+  // starts. Does not throw: what could not be read fails the Card that needs
+  // it when it runs (RunSecrets::card).
+  auto read_run_secrets(const std::set<std::string>& names,
+                        std::stop_token stop = {}) const
+      -> std::shared_ptr<const RunSecrets>;
   static auto execution_diagnostic(const Node& node,
                                    const std::vector<RemoteTarget>& targets)
       -> std::optional<Diag>;

@@ -41,9 +41,33 @@ struct ExecutionResult {
   bool auxiliary_logs_truncated = false;
 };
 
+// The values of a run's Card secrets, read once when the run starts and held
+// only in memory for the run's lifetime: every invocation of the run sees the
+// same values, a change in Settings reaches the next run, and the values are
+// cleared when the run ends. Nothing here is written to disk.
+class RunSecrets {
+ public:
+  RunSecrets() = default;
+  RunSecrets(const RunSecrets&) = delete;
+  auto operator=(const RunSecrets&) -> RunSecrets& = delete;
+  ~RunSecrets();
+  // The values `node` declares, in its order. Throws Failed, before anything
+  // of the Card runs, when one was not set or could not be read at run start.
+  auto card(const Node& node) const
+      -> std::vector<std::pair<std::string, std::string>>;
+
+ private:
+  friend class Service;
+  std::vector<std::pair<std::string, std::string>> values_;
+  // Why the values could not be read when the run started.
+  std::optional<FailureData> unavailable_;
+};
+
 // One invocation handed to a backend.
 struct ExecutionRequest {
   const Node& node;
+  // The run's secret values, fixed when it started.
+  const RunSecrets& secrets;
   const CardBuild& build;
   const std::vector<Value>& inputs;
   const std::vector<InputSourceData>& sources;

@@ -821,9 +821,23 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   }
 
   void main() {
+    // The run's secret values live only as long as the run.
+    struct DropSecrets {
+      std::shared_ptr<const RunSecrets>& secrets;
+      ~DropSecrets() { secrets.reset(); }
+    } drop_secrets{secrets_};
     // Graph state is private to this thread until the worker pools start.
     prepare_graph();
     set_state(RunState::preparing);
+    // Every Card's secret values are read once, when the run starts, and
+    // every invocation of the run uses them: a change in Settings reaches the
+    // next run.
+    std::set<std::string> secret_names;
+    for (const auto& n : nodes_)
+      if (n.in_targets)
+        secret_names.insert(n.node->settings.secrets.begin(),
+                            n.node->settings.secrets.end());
+    secrets_ = svc_.read_run_secrets(secret_names, work_stop_.get_token());
     for (const auto& note : seed_notes_)
       journal("run", "seeded", std::nullopt, std::nullopt, note);
     if (svc_.packed_fast()) {
@@ -1847,7 +1861,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       }
     } scratch{invocation_dir(node, inv)};
     auto result = w.execution->execute(
-        {node, *w.implementation, in, sources, s, scratch.path,
+        {node, *secrets_, *w.implementation, in, sources, s, scratch.path,
          w.cancellation->stop,
          [&] {
            return explicit_cancel_.load() || w.cancellation->failed.load();
@@ -2114,6 +2128,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   RunParams p_;
   RunSummaryData summary_;
   const RunPlanData plan_;
+  // Read when the run starts, dropped when it ends; never written anywhere.
+  std::shared_ptr<const RunSecrets> secrets_;
   std::string run_id_;
   std::thread thread_;
   std::mutex mu_;

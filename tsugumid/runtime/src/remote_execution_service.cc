@@ -389,10 +389,10 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   auto& s = request.summary;
   stdfs::create_directories(request.directory);
   // A Card secret that is not set fails here, before anything moves to the
-  // worker. The values are not kept: the worker asks for them once only the
-  // Card's process remains to start.
+  // worker. The worker asks for the run's values once only the Card's process
+  // remains to start.
   if (!settings.secrets.empty()) {
-    auto check = service_.card_secrets(node, request.stop);
+    auto check = request.secrets.card(node);
     for (auto& secret : check) workerd::clear_secret(secret.second);
   }
   const bool probe = request.build.card_probe;
@@ -594,7 +594,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
         !job.cancel_requested) {
       secrets_sent = true;
       try {
-        auto secrets = service_.card_secrets(node, request.stop);
+        auto secrets = request.secrets.card(node);
         s.secrets.clear();
         for (const auto& secret : secrets) s.secrets.push_back(secret.first);
         client_.deliver_secrets(

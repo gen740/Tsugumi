@@ -103,6 +103,8 @@ and [remote worker eligibility](RemoteWorker.md#worker-selection).
 ## Card secrets
 
 The worker receives the declared secret values at process launch and exposes
-them as environment variables. Changing a value replaces a resident worker
-for the run's next call.
+them as environment variables. The values are fixed when the run starts: the
+core reads every Card's secrets once, holds them in memory for the run only and
+gives every invocation of the run the same values. A change reaches the next
+run.
 See [secret handling](security.md#card-secrets) and [remote delivery](RemoteWorker.md#card-secrets).

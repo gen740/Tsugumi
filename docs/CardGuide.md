@@ -334,7 +334,7 @@ import os
 password = os.environ["database_password"]
 ```
 
-The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. When a secret changes, the Card's next call starts a fresh worker. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
+The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. The values are fixed when the run starts: every call of that run receives the same values, and a change in Settings reaches the next run. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
 
 What the Card does with the value is its author's responsibility: child processes inherit the environment, and a value the Card prints, logs or writes to an output is recorded like any other. Pass it on only where it is needed (to a subprocess, in its environment rather than its command line), and never send it to a view or write it to an output. See [Card secrets](design/security.md#card-secrets).
 

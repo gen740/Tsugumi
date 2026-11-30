@@ -373,8 +373,11 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
     InvocationSummaryData invocation;
     std::mutex output_mutex;
     bool truncated = false;
+    // A probe declares no secrets (cleared above).
+    const RunSecrets no_secrets;
     auto outcome = prepared->execute(
         {probe,
+         no_secrets,
          executable,
          {},
          {},

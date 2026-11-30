@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <algorithm>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -18,6 +19,7 @@
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/process.hh"
 #include "tsugumi/util/system.hh"
+#include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/protocol.hh"
 #include "tsugumi/workerd/store.hh"
 #include "tsugumi/workerd/worker_execution.hh"
@@ -169,6 +171,36 @@ auto LocalExecutionService::prepare(const Node& node,
   return std::make_unique<PreparedLocalExecution>(*this);
 }
 
+RunSecrets::~RunSecrets() {
+  for (auto& secret : values_) workerd::clear_secret(secret.second);
+}
+
+auto RunSecrets::card(const Node& node) const
+    -> std::vector<std::pair<std::string, std::string>> {
+  const auto& names = node.settings.secrets;
+  if (names.empty()) return {};
+  if (unavailable_) throw Failed(*unavailable_);
+  std::vector<std::pair<std::string, std::string>> ordered;
+  ordered.reserve(names.size());
+  std::string missing;
+  for (const auto& name : names) {
+    const auto found = std::ranges::find_if(
+        values_, [&](const auto& value) { return value.first == name; });
+    if (found == values_.end() || found->second.empty())
+      missing += (missing.empty() ? "" : ", ") + name;
+    else
+      ordered.push_back(*found);
+  }
+  if (!missing.empty()) {
+    for (auto& secret : ordered) workerd::clear_secret(secret.second);
+    throw Failed(FailureKind::not_found,
+                 "Card secret not set: " + missing +
+                     ". Set it in Settings > Card secrets, then run again",
+                 {{"secrets", missing}});
+  }
+  return ordered;
+}
+
 auto LocalExecutionService::run(const ExecutionRequest& request)
     -> ExecutionResult {
   private_disk_scratch(service_.run_scratch() / "workers");
@@ -182,14 +214,15 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
       path_key(node.path) + (build.card_probe ? "|probe" : "");
   auto secrets = std::make_shared<WorkerSecrets>();
   try {
-    secrets->values = service_.card_secrets(node, request.stop);
+    secrets->values = request.secrets.card(node);
   } catch (const Failed& error) {
     if (error.failure.kind == FailureKind::not_found)
       invalidate(card_key, "a Card secret is no longer available");
     throw;
   }
-  // A resident worker belongs to one run, so a secret change matters only
-  // between calls of the same run.
+  // A resident worker belongs to one run, and the run's secret values are
+  // fixed when it starts; the salted digest ties the worker to the values it
+  // was started with.
   const auto secret_slot = s.run_id + "\n" + card_key;
   std::string secret_version;
   if (node.settings.reuse_worker && !secrets->values.empty()) {

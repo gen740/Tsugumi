@@ -138,19 +138,20 @@ def test_invalid_secret_declarations_are_reported(core_factory, broker, tmp_path
 
 
 
-def test_secret_rotation_retires_resident(core_factory, broker, tmp_path):
-    """A secret that changes between two calls of a run retires the run's
-    resident: the third call starts a fresh worker with the new value."""
+def test_secret_values_are_fixed_for_the_run(core_factory, broker, tmp_path):
+    """A run reads its Card secrets once, when it starts. A value changed during
+    the run reaches none of its later invocations (its resident stays); the
+    next run sees the new value."""
     root = tmp_path / "p"
-    # The second call has its secret and waits in its working directory
-    # (the only place the test and the sandboxed Card share) for the rotation.
+    # In the first run the second call waits in its working directory (the
+    # only place the test and the sandboxed Card share) for the change.
     definition = native_card(r"""
         const auto* secret = std::getenv("database_password");
         if (!secret) return 1;
         static unsigned count = 0;
         if (++count == 1) {
           printf("%s\n", std::getenv("HOME"));
-        } else if (count == 2) {
+        } else if (count == 2 && !std::string_view(secret).ends_with("-rotated")) {
           std::ofstream("waiting") << "second call";
           while (!fs::exists("rotated")) usleep(10000);
         }
@@ -169,5 +170,13 @@ def test_secret_rotation_retires_resident(core_factory, broker, tmp_path):
     status = wait_run(client, run_id)
     assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
     observed = [decode_scalar(read_output(client, run_id, card="use", invocation=i), "uint64") for i in (1, 2, 3)]
-    assert observed == [1000 + original, 2000 + original, 1000 + len(SENTINEL + "-rotated")]
-    assert "state started fresh: a Card secret changed" in log(client, run_id, "use", 2, inv=3)
+    assert observed == [1000 + original, 2000 + original, 3000 + original]
+    assert "a Card secret changed" not in log(client, run_id, "use", 2, inv=3)
+    assert broker[0] == [["database_password"]]
+
+    rotated = len(SENTINEL + "-rotated")
+    next_id, status = run_and_wait(client, "pulses")
+    assert status.state == RunState.succeeded, log(client, next_id, "use", 2)
+    observed = [decode_scalar(read_output(client, next_id, card="use", invocation=i), "uint64") for i in (1, 2, 3)]
+    assert observed == [1000 + rotated, 2000 + rotated, 3000 + rotated]
+    assert broker[0] == [["database_password"], ["database_password"]]

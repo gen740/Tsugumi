@@ -395,41 +395,26 @@ auto Service::host_path_binds(const Node& node) const
   return result;
 }
 
-auto Service::card_secrets(const Node& node, std::stop_token stop) const
-    -> std::vector<std::pair<std::string, std::string>> {
-  const auto& names = node.settings.secrets;
-  if (names.empty()) return {};
-  if (packed_builds_)
-    throw Failed(FailureKind::unsupported,
-                 "packed apps cannot resolve Card secrets");
-  WorkerSecrets supplied;
-  auto& values = supplied.values;
+auto Service::read_run_secrets(const std::set<std::string>& names,
+                               std::stop_token stop) const
+    -> std::shared_ptr<const RunSecrets> {
+  auto secrets = std::make_shared<RunSecrets>();
+  if (names.empty()) return secrets;
+  if (packed_builds_) {
+    secrets->unavailable_ = FailureData::make(
+        FailureKind::unsupported, "packed apps cannot resolve Card secrets");
+    return secrets;
+  }
   try {
-    values = remote_jobs_.card_secrets(names, stop);
+    secrets->values_ =
+        remote_jobs_.card_secrets({names.begin(), names.end()}, stop);
   } catch (const std::exception& error) {
-    throw Failed(FailureKind::not_found,
-                 "the Card's secrets are unavailable (" +
-                     std::string(error.what()) +
-                     "): open the project from the Tsugumi app or Web UI");
+    secrets->unavailable_ = FailureData::make(
+        FailureKind::not_found,
+        "the Card's secrets are unavailable (" + std::string(error.what()) +
+            "): open the project from the Tsugumi app or Web UI");
   }
-  WorkerSecrets result;
-  auto& ordered = result.values;
-  ordered.reserve(names.size());
-  std::string missing;
-  for (const auto& name : names) {
-    const auto found = std::ranges::find_if(
-        values, [&](const auto& value) { return value.first == name; });
-    if (found == values.end() || found->second.empty())
-      missing += (missing.empty() ? "" : ", ") + name;
-    else
-      ordered.push_back(*found);
-  }
-  if (!missing.empty())
-    throw Failed(FailureKind::not_found,
-                 "Card secret not set: " + missing +
-                     ". Set it in Settings > Card secrets, then run again",
-                 {{"secrets", missing}});
-  return std::move(result.values);
+  return secrets;
 }
 
 auto Service::start_remote_cleanup() -> void {
