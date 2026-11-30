@@ -8,7 +8,8 @@ import { uuid } from '../wire/rpc'
 import { ChatController } from './chat'
 import { Observable } from './observable'
 import { raiseWindow, topWindow } from './windowOrder'
-import { CardKey, ProjectSession } from './session'
+import { CardKey } from './documentValues'
+import { ProjectSession } from './session'
 import { CardEditorCategory } from './workspace'
 
 export type WindowKind =

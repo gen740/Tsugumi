@@ -1,5 +1,5 @@
 import type { ViewInput } from '../dawn/workerProtocol'
-import type { CardKey } from './session'
+import type { CardKey } from './documentValues'
 
 export const ViewMode = { panel: 0, window: 1, fullscreen: 2 } as const
 

@@ -8,7 +8,7 @@ import { guide } from '../model/guide'
 import { BIRD, birdColor, BIRD_TIMING, bubbleRise, perchOf, Pt, rise } from '../model/helperBirds'
 import { useObserve } from '../model/observable'
 import { prefs } from '../model/prefs'
-import { CardKey } from '../model/session'
+import { CardKey } from '../model/documentValues'
 import { GuideBird } from './guide'
 import { Icon } from './icons'
 

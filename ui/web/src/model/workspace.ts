@@ -1,7 +1,8 @@
 import { Observable } from './observable'
 import type { Stage } from './canvasKit'
 import { D, uuid } from '../wire/rpc'
-import { CardKey, ProjectSession } from './session'
+import { CardKey } from './documentValues'
+import { ProjectSession } from './session'
 import { L } from '../i18n'
 
 /** In the sidebar's order. The Nix definition is edited in Source. */

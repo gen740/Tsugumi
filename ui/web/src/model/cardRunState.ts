@@ -1,7 +1,7 @@
 import { L } from '../i18n'
 import { D, type R } from '../wire/rpc'
 import { Stage, stageOfPhase } from './canvasKit'
-import type { CardKey } from './session'
+import type { CardKey } from './documentValues'
 
 /** One stage of an invocation as the core recorded it (core clock, ms). */
 export interface StageRecord {

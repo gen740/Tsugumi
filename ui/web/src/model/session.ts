@@ -2,7 +2,7 @@ import { fileCard, fileComments, fileProject } from '../../shared/gen/document-v
 import { structuredValue } from "../../shared/structuredValue"
 import { formatDuration } from './format'
 import { type CardRunState, cardState, executionActivityText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
-import { type CardParameter, parameterFloat } from './cardParameters'
+import { parameterFloat } from './cardParameters'
 import { BUILTIN_CARDS, cardIcon, type CardKind, type DefinitionTemplate, definitionKind, templateBaseName } from './cardDefinition'
 import { type CardComment, cardComments } from './cardComments'
 import { validName } from './names'
@@ -28,7 +28,7 @@ import { parse, arr, clone, dbl, get, isObj, J, jeq, JObj, num, obj, real, seria
 import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, Stage, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
-import { cloneDef, cloneExternal, defEq } from './documentValues'
+import { type CardKey, cloneDef, cloneExternal, defEq, type DefinitionDraft, diag, type Diagnostic, type ExternalProject, key, path, type PortInfo, portTypeName, type ResolvedCard } from './documentValues'
 import { cardNotes, layoutView, noteId, parseReadme, printReadme, splitCardNotes } from './documents'
 import { Observable } from './observable'
 import { prefs } from './prefs'
@@ -37,10 +37,6 @@ import { failureText, notStartedText } from './workerSelection'
 import { cardPermissions } from './permissions'
 import { L } from '../i18n'
 import { stageProgressOf } from './stagePipeline'
-
-export type CardKey = string // "a/b"
-export const key = (p: string[]): CardKey => p.join('/')
-export const path = (k: CardKey): string[] => (k ? k.split('/') : [])
 
 /** An output needs this many connected inputs for its wires to branch at a junction (hostd's layout::junction_inputs):
  *  a person may place one from the Card menu. Arrange places one by itself only from three (layout::junction_fan). */
@@ -94,40 +90,6 @@ export interface JunctionPlace {
   at: { x: number; y: number }
 }
 
-export interface Diagnostic {
-  id: string
-  error: boolean
-  code: string
-  message: string
-  card?: string[]
-  path?: string
-  offset?: bigint
-}
-
-const diag = (d: D.DiagnosticT): Diagnostic => ({
-  id: uuid(), error: d.severity !== D.Severity.warning, code: s(d.code), message: s(d.message),
-  card: d.card ? segs(d.card) : undefined, path: sOpt(d.path), offset: d.offset ?? undefined,
-})
-
-export interface PortInfo {
-  name: string
-  rootType?: string
-  mergeMemberTypes?: string[]
-}
-
-export function portTypeName(port?: PortInfo): string | undefined {
-  if (port?.mergeMemberTypes?.length) return port.mergeMemberTypes.join(' | ')
-  return port?.rootType
-}
-
-export interface ResolvedCard {
-  path: string[]
-  inputs: PortInfo[]
-  outputs: PortInfo[]
-  diagnostics: Diagnostic[]
-  parameters?: CardParameter[]
-}
-
 /** A Draft being written on its Card: its content as typed so far. */
 export interface InlineDraft {
   card: CardKey
@@ -135,25 +97,6 @@ export interface InlineDraft {
   initialContent: string
   initialReadme?: string
   revision: RevisionEdit
-}
-
-/** Draft of one Card's definition: `_card.json`, and its notes (README.md's
- *  description and body and _comments.json, as {description, content,
- *  comments}; see documents.ts). */
-export interface DefinitionDraft {
-  card: J
-  meta?: J
-}
-
-/** A project inside this one (externals/<name>/, nested further): the inner
- *  canvas of a Card in Card. A copy owned by this project, edited here like
- *  the project's own documents (written back as its files). */
-export interface ExternalProject {
-  project: J
-  layout: J
-  /** Card id -> its definition files (_card.json, README.md, _comments.json). */
-  definitions: Map<string, DefinitionDraft>
-  /** Removed (the folder goes with it). */
 }
 
 /** The documents as files, relative to the external's folder. */

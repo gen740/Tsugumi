@@ -4,7 +4,8 @@ import { decodeLog, logLineNumber, LogAnchor, LogForm, LogHeights, LogReadFrames
 import { useObserve } from '../model/observable'
 import { plainText } from '../model/terminalText'
 import { prefs } from '../model/prefs'
-import { errorText, key, ProjectSession } from '../model/session'
+import { errorText, ProjectSession } from '../model/session'
+import { key } from '../model/documentValues'
 import { D, RPCFailure, s, segs } from '../wire/rpc'
 import { Button } from './controls'
 
