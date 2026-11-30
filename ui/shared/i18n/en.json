@@ -1906,5 +1906,6 @@
   "ビューの画像": "View pictures",
   "実行終了時のビューの画像を記録": "Record view pictures at run end",
   "実行終了時の画像": "Picture at run end",
-  "{0} の実行終了時の画像": {"text": "Picture of {0} at run end", "mac": ["@"]}
+  "{0} の実行終了時の画像": {"text": "Picture of {0} at run end", "mac": ["@"]},
+  "記録なし": "Not recorded"
 }
