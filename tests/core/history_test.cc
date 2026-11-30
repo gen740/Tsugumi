@@ -51,6 +51,53 @@ TEST(RunHistory, CompactsRepliesWithoutLosingOperationIdentity) {
   });
 }
 
+TEST(RunHistory, JournalTerminalPagesMatchIndexedOutputInEveryScope) {
+  auto db = History::open_live_logs();
+  // A redraw in the first storage chunk and a scalar split across chunks.
+  const std::string entry = "ab\rX" + std::string(65531, 'z') + "雪\nend";
+  for (auto stream : {LogStream::journal, LogStream::output}) {
+    History::append_log(*db, "run", {"a"}, 1, stream, entry);
+    History::append_log(*db, "run", {"b"}, 1, stream, "é\n");
+    History::append_log(*db, "run", {"a"}, 2, stream, "\rΩ\n");
+  }
+  for (int scope = 0; scope < 3; ++scope) {
+    std::optional<CardPath> card;
+    std::optional<uint64_t> invocation;
+    if (scope > 0) card = CardPath{"a"};
+    if (scope == 2) invocation = 1;
+    auto compare = [&](uint64_t offset, bool tail,
+                       std::optional<uint64_t> before,
+                       std::optional<uint64_t> since) {
+      auto page = [&](LogStream stream) {
+        return History::read_log(*db, "run", card, invocation, stream, offset,
+                                 tail, 256, before, true, since);
+      };
+      const auto actual = page(LogStream::journal);
+      const auto indexed = page(LogStream::output);
+      EXPECT_EQ(actual.text, indexed.text);
+      EXPECT_EQ(actual.raw_size, indexed.raw_size);
+      EXPECT_EQ(actual.size, indexed.size);
+      EXPECT_EQ(actual.offset, indexed.offset);
+      EXPECT_EQ(actual.next_offset, indexed.next_offset);
+      EXPECT_EQ(actual.starts_line, indexed.starts_line);
+      EXPECT_EQ(actual.line_number, indexed.line_number);
+      EXPECT_EQ(actual.truncated, indexed.truncated);
+      EXPECT_EQ(actual.reset, indexed.reset);
+    };
+    compare(0, false, {}, {});
+    compare(4 * 4095, false, {}, {});
+    compare(0, false, 4 * 4097, {});
+    compare(0, true, {}, {});
+    compare(0, false, {}, 65536);
+    compare(0, false, {}, entry.size());
+  }
+  for (const auto* table : {"log_terminal_tiles", "log_terminal_ends"}) {
+    auto rows =
+        db->prepare(std::string("SELECT 1 FROM ") + table + " WHERE stream=?");
+    EXPECT_FALSE(rows.bind(1, static_cast<int>(LogStream::journal)).step());
+  }
+}
+
 TEST(RunHistory, NotebookFailurePositionRoundtrip) {
   auto failure = FailureData::make(FailureKind::worker_failed,
                                    "calculation: ZeroDivisionError\nTraceback");

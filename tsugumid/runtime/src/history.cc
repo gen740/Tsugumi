@@ -355,58 +355,34 @@ auto utf8_prefix(std::string_view data, uint64_t cells)
   return {i, count};
 }
 
-auto append_terminal(sql::Db& db, const TerminalScope& scope,
-                     std::string_view input, uint64_t raw_end) -> void {
-  auto pos = terminal_position(db, scope);
-  auto select = db.prepare(
-      "SELECT data,line,starts_line FROM log_terminal_tiles WHERE "
-      "run_id=?1 AND card=?2 AND invocation=?3 AND stream=?4 AND tile=?5");
-  auto save = db.prepare(
-      "INSERT OR REPLACE INTO log_terminal_tiles VALUES(?,?,?,?,?,?,?,?)");
-  std::optional<uint64_t> tile;
+struct TerminalTile {
+  uint64_t line;
+  bool starts_line;
   std::string data;
-  uint64_t line = 0;
-  bool starts_line = true;
-  auto flush = [&] {
-    if (!tile) return;
-    scope.bind(save)
-        .bind(5, *tile)
-        .bind(6, line)
-        .bind(7, starts_line)
-        .bind_blob(8, data)
-        .run();
-    save.reset();
-  };
+
+  auto write(uint64_t column, std::string_view part, uint64_t cells,
+             bool append) -> void {
+    if (append) {
+      data.append(part);
+      return;
+    }
+    const auto start = utf8_prefix(data, column).first;
+    const auto replaced =
+        utf8_prefix(std::string_view(data).substr(start), cells).first;
+    data.replace(start, replaced, part);
+  }
+};
+
+auto render_terminal(TerminalPosition& pos, std::string_view input,
+                     uint64_t raw_end, auto&& write_tile) -> void {
   auto write = [&](std::string_view bytes) {
     while (!bytes.empty()) {
-      const auto number = pos.cursor / kTerminalTileCells;
       const auto column = pos.cursor % kTerminalTileCells;
-      if (tile != number) {
-        flush();
-        tile = number;
-        if (scope.bind(select).bind(5, number).step()) {
-          data = select.blob(0);
-          line = select.u64(1);
-          starts_line = select.i64(2) != 0;
-        } else {
-          data.clear();
-          line = pos.newlines + 1;
-          starts_line = pos.cursor == pos.line_start;
-        }
-        select.reset();
-      }
       const auto [length, cells] =
           utf8_prefix(bytes, kTerminalTileCells - column);
       const auto part = bytes.substr(0, length);
-      if (pos.cursor == pos.end) {
-        data.append(part);
-      } else {
-        const auto begin = utf8_prefix(data, column).first;
-        const auto replaced =
-            utf8_prefix(std::string_view(data).substr(begin), cells).first;
-        data.replace(begin, replaced, part);
-        pos.redrawn_at = raw_end;
-      }
+      write_tile(pos, part, cells);
+      if (pos.cursor < pos.end) pos.redrawn_at = raw_end;
       pos.cursor += cells;
       pos.end = std::max(pos.end, pos.cursor);
       const auto lf = part.rfind('\n');
@@ -434,6 +410,44 @@ auto append_terminal(sql::Db& db, const TerminalScope& scope,
       input.remove_prefix(count);
     }
   }
+}
+
+auto append_terminal(sql::Db& db, const TerminalScope& scope,
+                     std::string_view input, uint64_t raw_end) -> void {
+  auto pos = terminal_position(db, scope);
+  auto select = db.prepare(
+      "SELECT data,line,starts_line FROM log_terminal_tiles WHERE "
+      "run_id=?1 AND card=?2 AND invocation=?3 AND stream=?4 AND tile=?5");
+  auto save = db.prepare(
+      "INSERT OR REPLACE INTO log_terminal_tiles VALUES(?,?,?,?,?,?,?,?)");
+  std::optional<uint64_t> tile;
+  TerminalTile current{};
+  auto flush = [&] {
+    if (!tile) return;
+    scope.bind(save)
+        .bind(5, *tile)
+        .bind(6, current.line)
+        .bind(7, current.starts_line)
+        .bind_blob(8, current.data)
+        .run();
+    save.reset();
+  };
+  render_terminal(
+      pos, input, raw_end,
+      [&](const TerminalPosition& at, std::string_view part, uint64_t cells) {
+        const auto number = at.cursor / kTerminalTileCells;
+        if (tile != number) {
+          flush();
+          tile = number;
+          if (scope.bind(select).bind(5, number).step())
+            current = {select.u64(1), select.i64(2) != 0, select.blob(0)};
+          else
+            current = {at.newlines + 1, at.cursor == at.line_start, {}};
+          select.reset();
+        }
+        current.write(at.cursor % kTerminalTileCells, part, cells,
+                      at.cursor == at.end);
+      });
   flush();
   auto update = db.prepare(
       "INSERT OR REPLACE INTO log_terminal_ends VALUES(?,?,?,?,?,?,?,?,?)");
@@ -446,12 +460,10 @@ auto append_terminal(sql::Db& db, const TerminalScope& scope,
       .run();
 }
 
-auto read_terminal(sql::Db& db, const TerminalScope& scope, LogRead out,
-                   uint64_t offset, bool tail, uint64_t limit,
-                   std::optional<uint64_t> before,
+auto terminal_page(const TerminalPosition& pos, LogRead out, uint64_t offset,
+                   bool tail, uint64_t limit, std::optional<uint64_t> before,
                    std::optional<uint64_t> since) -> LogRead {
   out.raw_size = out.size;
-  const auto pos = terminal_position(db, scope);
   out.size = pos.end * kTerminalCellBytes;
   out.reset = since && pos.redrawn_at > *since;
   tail = tail || out.reset;
@@ -466,42 +478,92 @@ auto read_terminal(sql::Db& db, const TerminalScope& scope, LogRead out,
   out.line_number = pos.newlines + 1;
   out.starts_line = pos.line_start * kTerminalCellBytes == offset;
   out.truncated = ((tail || before) && offset > 0) || stop < out.size;
-  if (stop == offset) return out;
+  return out;
+}
 
-  const auto begin = offset / kTerminalCellBytes;
-  const auto end = stop / kTerminalCellBytes;
-  auto rows = db.prepare(
-      "SELECT tile,line,starts_line,data FROM log_terminal_tiles WHERE "
-      "run_id=?1 AND card=?2 AND invocation=?3 AND stream=?4 AND tile BETWEEN "
-      "?5 AND ?6 "
-      "ORDER BY tile");
-  scope.bind(rows)
-      .bind(5, begin / kTerminalTileCells)
-      .bind(6, (end - 1) / kTerminalTileCells);
+auto read_terminal_tiles(LogRead out, auto&& read_tiles) -> LogRead {
+  if (out.offset == out.next_offset) return out;
+  const auto begin = out.offset / kTerminalCellBytes;
+  const auto end = out.next_offset / kTerminalCellBytes;
   auto cursor = begin;
-  while (rows.step()) {
-    if (rows.u64(0) != cursor / kTerminalTileCells)
-      throw Failed(FailureKind::persistence_failed,
-                   "discontinuous terminal log tiles");
-    const std::string data = rows.blob(3);
-    const auto column = cursor % kTerminalTileCells;
-    const auto start = utf8_prefix(data, column).first;
-    if (cursor == begin) {
-      out.line_number =
-          rows.u64(1) + std::count(data.begin(), data.begin() + start, '\n');
-      out.starts_line =
-          column == 0 ? rows.i64(2) != 0 : start > 0 && data[start - 1] == '\n';
-    }
-    const auto count = std::min(end - cursor, kTerminalTileCells - column);
-    const auto [length, cells] =
-        utf8_prefix(std::string_view(data).substr(start), count);
-    out.text.append(data, start, length);
-    cursor += cells;
-  }
+  read_tiles(
+      begin / kTerminalTileCells, (end - 1) / kTerminalTileCells,
+      [&](uint64_t number, const TerminalTile& tile) {
+        if (number != cursor / kTerminalTileCells)
+          throw Failed(FailureKind::persistence_failed,
+                       "discontinuous terminal log tiles");
+        const auto& data = tile.data;
+        const auto column = cursor % kTerminalTileCells;
+        const auto start = utf8_prefix(data, column).first;
+        if (cursor == begin) {
+          out.line_number =
+              tile.line + std::count(data.begin(), data.begin() + start, '\n');
+          out.starts_line = column == 0 ? tile.starts_line
+                                        : start > 0 && data[start - 1] == '\n';
+        }
+        const auto count = std::min(end - cursor, kTerminalTileCells - column);
+        const auto [length, cells] =
+            utf8_prefix(std::string_view(data).substr(start), count);
+        out.text.append(data, start, length);
+        cursor += cells;
+      });
   if (cursor != end)
     throw Failed(FailureKind::persistence_failed,
                  "discontinuous terminal log tiles");
   return out;
+}
+
+auto read_journal_terminal(sql::Stmt& rows, auto&& bind, LogRead out,
+                           uint64_t offset, bool tail, uint64_t limit,
+                           std::optional<uint64_t> before,
+                           std::optional<uint64_t> since) -> LogRead {
+  // Measure first so even a tail page needs memory only for its tiles and
+  // one raw append. Remote journal entries may redraw earlier cells.
+  auto replay = [&](auto&& write_tile) {
+    bind(rows);
+    TerminalPosition pos;
+    uint64_t raw_end = 0;
+    std::string entry;
+    while (rows.step()) {
+      if (rows.u64(0) != raw_end)
+        throw Failed(FailureKind::persistence_failed,
+                     "discontinuous journal chunks");
+      auto chunk = rows.blob(1);
+      raw_end += chunk.size();
+      if (entry.empty() && !rows.i64(2)) {
+        render_terminal(pos, chunk, raw_end, write_tile);
+      } else {
+        entry += chunk;
+        if (rows.i64(2)) continue;
+        render_terminal(pos, entry, raw_end, write_tile);
+        entry.clear();
+      }
+    }
+    if (!entry.empty())
+      throw Failed(FailureKind::persistence_failed, "incomplete journal entry");
+    return pos;
+  };
+  const auto pos = replay([](const auto&, auto, auto) {});
+  out = terminal_page(pos, std::move(out), offset, tail, limit, before, since);
+  return read_terminal_tiles(
+      std::move(out), [&](uint64_t first, uint64_t last, auto emit) {
+        rows.reset();
+        std::vector<TerminalTile> tiles(last - first + 1);
+        replay([&](const TerminalPosition& at, std::string_view part,
+                   uint64_t cells) {
+          const auto number = at.cursor / kTerminalTileCells;
+          if (number < first || number > last) return;
+          auto& tile = tiles[number - first];
+          if (tile.data.empty()) {
+            tile.line = at.newlines + 1;
+            tile.starts_line = at.cursor == at.line_start;
+          }
+          tile.write(at.cursor % kTerminalTileCells, part, cells,
+                     at.cursor == at.end);
+        });
+        for (auto number = first; number <= last; ++number)
+          emit(number, tiles[number - first]);
+      });
 }
 
 constexpr std::string_view kLogTables = R"SQL(
@@ -513,7 +575,7 @@ CREATE TABLE IF NOT EXISTS logs(
   invocation INTEGER NOT NULL, stream INTEGER NOT NULL,
   run_off INTEGER NOT NULL, card_off INTEGER NOT NULL, inv_off INTEGER NOT NULL,
   run_lf INTEGER NOT NULL, card_lf INTEGER NOT NULL, inv_lf INTEGER NOT NULL,
-  lf_count INTEGER NOT NULL, data BLOB NOT NULL);
+  lf_count INTEGER NOT NULL, data BLOB NOT NULL, continues_entry INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS logs_run ON logs(run_id, stream, run_off);
 CREATE INDEX IF NOT EXISTS logs_card ON logs(run_id, card, stream, card_off);
 CREATE INDEX IF NOT EXISTS logs_inv ON logs(run_id, card, invocation, stream, inv_off);
@@ -1226,8 +1288,9 @@ std::vector<LogEnd> History::append_log(sql::Db& db, const std::string& run_id,
   }
   auto insert = db.prepare(
       "INSERT INTO logs(run_id, card, invocation, stream, run_off, "
-      "card_off, inv_off, run_lf, card_lf, inv_lf, lf_count, data) "
-      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+      "card_off, inv_off, run_lf, card_lf, inv_lf, lf_count, data, "
+      "continues_entry) "
+      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
   // Bound the extra bytes read and counted around a page boundary, even
   // when one remote log entry is larger than the requested page.
   constexpr size_t chunk_bytes = 64 * 1024;
@@ -1247,6 +1310,7 @@ std::vector<LogEnd> History::append_log(sql::Db& db, const std::string& run_id,
         .bind(10, i0.newlines)
         .bind(11, lf_count)
         .bind_blob(12, chunk)
+        .bind(13, rest.size() > chunk.size())
         .run();
     insert.reset();
     for (auto* position : {&r0, &c0, &i0}) {
@@ -1255,10 +1319,12 @@ std::vector<LogEnd> History::append_log(sql::Db& db, const std::string& run_id,
     }
     rest.remove_prefix(chunk.size());
   }
-  append_terminal(db, {run_id, "", 0, s}, text, r0.offset);
-  if (!card.empty()) {
-    append_terminal(db, {run_id, ck, 0, s}, text, c0.offset);
-    append_terminal(db, {run_id, ck, invocation, s}, text, i0.offset);
+  if (stream != LogStream::journal) {
+    append_terminal(db, {run_id, "", 0, s}, text, r0.offset);
+    if (!card.empty()) {
+      append_terminal(db, {run_id, ck, 0, s}, text, c0.offset);
+      append_terminal(db, {run_id, ck, invocation, s}, text, i0.offset);
+    }
   }
   std::vector<LogEnd> ends{
       {run_id, std::nullopt, std::nullopt, stream, r0.offset}};
@@ -2025,10 +2091,31 @@ LogRead History::read_log(sql::Db& db, const std::string& run_id,
     out.exists = st.step();
     if (out.exists) out.size = st.u64(0);
   }
-  if (terminal)
-    return read_terminal(
-        db, {run_id, card ? key(*card) : "", invocation.value_or(0), s},
-        std::move(out), offset, tail, limit, before, since);
+  if (terminal && stream == LogStream::journal) {
+    auto rows = db.prepare(std::string("SELECT ") + col +
+                           ",data,continues_entry FROM logs WHERE " + where +
+                           " ORDER BY " + col);
+    return read_journal_terminal(rows, bind, std::move(out), offset, tail,
+                                 limit, before, since);
+  }
+  if (terminal) {
+    const auto card_key = card ? key(*card) : "";
+    const TerminalScope scope{run_id, card_key, invocation.value_or(0), s};
+    out = terminal_page(terminal_position(db, scope), std::move(out), offset,
+                        tail, limit, before, since);
+    return read_terminal_tiles(
+        std::move(out), [&](uint64_t first, uint64_t last, auto emit) {
+          auto rows = db.prepare(
+              "SELECT tile,line,starts_line,data FROM log_terminal_tiles WHERE "
+              "run_id=?1 AND card=?2 AND invocation=?3 AND stream=?4 AND tile "
+              "BETWEEN "
+              "?5 AND ?6 ORDER BY tile");
+          scope.bind(rows).bind(5, first).bind(6, last);
+          while (rows.step())
+            emit(rows.u64(0),
+                 TerminalTile{rows.u64(1), rows.i64(2) != 0, rows.blob(3)});
+        });
+  }
   const uint64_t edge = tail ? out.size : before.value_or(offset);
   if (edge > out.size)
     throw Failed(FailureKind::invalid_range,
