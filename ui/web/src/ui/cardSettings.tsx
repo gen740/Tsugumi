@@ -1,18 +1,17 @@
-import { CARD_SYSTEMS, implementedCard, recordSettings } from '../model/cardFields'
-import { nextInputName, validName } from '../model/names'
 // Card settings: a local working copy of one Card's settings (its
 // `_card.json`), metadata and sources. Nothing reaches the project until
 // "Apply". Every Card has its own definition folder, so what is edited here is
 // this Card only (inside a Card in Card: the Card of the external, this
 // project's copy).
+import { CARD_SYSTEMS, implementedCard, recordSettings } from '../model/cardFields'
+import { nextInputName, validName } from '../model/names'
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
-import { app } from '../model/app'
 import { Observable, useObserve } from '../model/observable'
 import { OutputCatalogResult, parseOutputCatalog } from '../model/outputCatalog'
 import { prefs } from '../model/prefs'
-import { portTypeName, CardKey, key, path, PortInfo } from '../model/documentValues'
+import { portTypeName, CardKey, path, PortInfo } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
 import { CardComment, commentDone } from '../model/cardComments'
 import { definitionKind, KIND_ICON, KIND_LABEL } from '../model/cardDefinition'
@@ -34,13 +33,12 @@ import { InlineParamEdit, RevisionEdit, RevisionEditNotice } from './revisionEdi
 
 /** Whether a source file's content is known. A file that could not be read
  *  is never shown or treated as an empty file. */
-export type SourceLoad = { state: 'loading' } | { state: 'loaded' } | { state: 'failed'; error: string }
+type SourceLoad = { state: 'loading' } | { state: 'loaded' } | { state: 'failed'; error: string }
 
 /** Local working copy of one Card. It follows what changes elsewhere while it
  *  is open (the Agent, the canvas): settings and files not touched here take
  *  the new content; changes on both sides require an explicit overwrite or
  *  reload choice. */
-
 export class CardEditorModel extends Observable {
   definition?: J
   meta?: J
@@ -75,7 +73,7 @@ export class CardEditorModel extends Observable {
     this.reload()
   }
 
-  /** The Card's definition folder name (its id). */
+  /** The execution services that can enforce this Card's CPU and memory limits. */
   get limitWorkers() {
     const def = this.definition
     const folders = arr(get(def, 'grants', 'hostPaths')) ?? []
@@ -91,6 +89,7 @@ export class CardEditorModel extends Observable {
     })
   }
 
+  /** The Card's definition folder name (its id). */
   get definitionId(): string | undefined {
     return path(this.cardKey).pop()
   }
@@ -599,7 +598,7 @@ export function CardSettingsEditor({ session, card, initial, file, onClose }: { 
 
 /** The Card as the canvas draws it, from the working copy (unapplied changes
  *  included). It can be selected; nothing here changes the project. */
-export function CardPreview({ session, model, height }: { session: ProjectSession; model: CardEditorModel; height: number }) {
+function CardPreview({ session, model, height }: { session: ProjectSession; model: CardEditorModel; height: number }) {
   useObserve(model, session, prefs)
   const [selected, setSelected] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -1223,7 +1222,7 @@ interface FileNode {
   children?: FileNode[]
 }
 
-export function fileIcon(name: string): string {
+function fileIcon(name: string): string {
   switch (name.split('.').pop()) {
     case 'py': return 'chevron.left.forwardslash.chevron.right'
     case 'cc': case 'hh': case 'cpp': case 'hpp': case 'h': return 'curlybraces'
@@ -1252,7 +1251,7 @@ function fileTree(rel: string[], base: string): FileNode[] {
 const READ_ONLY_WHY = L('Card のビルドが生成したファイルです（手で編集しません）')
 
 /** A short "RO" mark for files that are not edited here; hover tells why. */
-export function ReadOnlyMark({ why }: { why: string }) {
+function ReadOnlyMark({ why }: { why: string }) {
   return <span className="ro-mark" title={why} aria-label={L('読み取り専用')}>RO</span>
 }
 
