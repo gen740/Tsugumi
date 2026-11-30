@@ -3,12 +3,9 @@
 #include "daemon.hh"
 
 #include <fcntl.h>
-#include <spawn.h>
 #include <sys/inotify.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -28,8 +25,6 @@
 #include "tsugumi/workerd/invocation.hh"
 #include "tsugumi/workerd/path_ids.hh"
 #include "tsugumi/workerd/worker_proc.hh"
-
-extern char** environ;
 
 namespace tsugumi::workerd {
 
