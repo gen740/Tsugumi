@@ -28,7 +28,6 @@ interface ToolRecord {
   opId?: string
   state: 'pending' | 'sent' | 'completed' | 'skipped'
   result?: string
-  isError: boolean
 }
 
 export interface Conversation {

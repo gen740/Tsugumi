@@ -97,7 +97,7 @@ interface Conversation {
   id: string
   rows: ChatRow[]
   helpers?: { call_id: string; task: number; messages: Message[]; state: string }[]
-  tools?: { id: string; name: string; result?: string; isError: boolean; state: string }[]
+  tools?: { id: string; name: string; result?: string; state: string }[]
   messages: Message[]
   archive: Message[]
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
