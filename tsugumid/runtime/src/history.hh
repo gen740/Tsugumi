@@ -39,7 +39,8 @@ struct RunCardData {
   CardPath card;
   std::vector<std::string> inputs;
   std::vector<std::string> outputs;
-  // Kept only for a run without a commit.
+  // Recorded for a run without a commit, where nothing else reproduces them;
+  // a run with a commit reads them from its commit.
   std::string definition;
   std::vector<std::pair<std::string, std::string>> params;
 };

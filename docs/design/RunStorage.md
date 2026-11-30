@@ -37,10 +37,12 @@ Cards by their path; the core converts at the edge.
   declared input and output port names, which per-invocation values name by
   index (a port first seen in a record is appended), and what the run learned
   at run time: the remote execution service and the run list labels from the
-  Card's evaluation. Parameters, secret names and the `_card.json` path
-  (`RunDefinitionPaths`) are read from the run's commit when history is read;
-  only a run without a commit (an unversioned project) keeps them here, since
-  nothing else does. A Card counts as recorded in a run once it has an
+  Card's evaluation. Records come after reproducibility
+  ([principle 5](../Philosophy.md#principles)): a run with a commit is
+  reproduced from it, so its parameters, secret names and `_card.json` path
+  (`RunDefinitionPaths`) are read from the commit when history is read. For a
+  run without a commit (an unversioned project) nothing else reproduces them,
+  so they are what matters to that trial and are recorded here. A Card counts as recorded in a run once it has an
   invocation or a batch row.
 - `invocations(run, card, invocation, activation, state, started_at,
   ended_at, failure, waiting, record, build_cached, detail)`, a

@@ -128,9 +128,11 @@ table RunCard {
   /// Run list entry labels by implementation index - 1 ("" for none), from
   /// the Card's evaluation.
   implementation_labels:[string];
-  /// Only for a run without a commit (an unversioned project), where nothing
-  /// else keeps the definition the run used: its _card.json path, parameters
-  /// and the secret names handed to its process.
+  /// Records come after reproducibility: a run with a commit reads these from
+  /// its commit. A run without a commit (an unversioned project) has nothing
+  /// else that reproduces the definition it used, so what matters to that
+  /// trial is recorded here: its _card.json path, parameters and the secret
+  /// names handed to its process.
   uncommitted:bool;
   definition:string;
   params:Tsugumi.Data.InvocationParams;
