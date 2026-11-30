@@ -88,6 +88,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.blob_contents = {}
         self.specs = {}
         self.catalog_system = self.system
+        self.second_system = None
         self.results = {}
         self.stall = None
         self.skip_stall = 0
@@ -166,12 +167,19 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
                 cluster.unavailableReason = self.catalog_outdated
                 cluster.capabilities = copy.copy(caps)
                 cluster.capabilities.workerContract = R.WORKER_CONTRACT + 1
-            return R.reply(R.ReplyBody.Catalog, R.CatalogT(services=[
-                R.TargetT(id="local", available=False, capabilities=caps), cluster,
-            ]))
+            services = [R.TargetT(id="local", available=False, capabilities=caps), cluster]
+            if self.second_system:
+                other = copy.copy(caps)
+                other.nativeSystem = self.second_system
+                other.systems = [self.second_system]
+                services.append(R.TargetT(id="other", available=True, capabilities=other))
+            return R.reply(R.ReplyBody.Catalog, R.CatalogT(services=services))
         if self.server_id != self.registered_server:
             return R.failure(R.ErrorCode.RegistrationChanged, "execution service was replaced")
         if kind == R.RequestBody.ProbeRequest:
+            if R.string(q.service) == "other":
+                caps.nativeSystem = self.second_system
+                caps.systems = [self.second_system]
             caps.instanceId = self.instance
             for key, value in self.probe_overrides.items():
                 setattr(caps, key, value)
@@ -479,17 +487,33 @@ def test_target_comes_from_fresh_probe(project, remote_gateway, core_factory, tm
     client = core_factory(mocked_builds=True).connect()
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={},
                    systems=["aarch64-linux"])
+    dependencies = client.call("CardDependenciesRequest", card=path("work"))
+    assert text(dependencies.system) == "aarch64-linux" and not dependencies.built
+    assert not remote_gateway.blobs and remote_gateway.submit_count == 0
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     spec = remote_gateway.specs[text(live.executionJobId)]
     assert R.string(spec.system) == text(live.executionSystem) == "aarch64-linux"
-    assert R.string(spec.derivation).endswith(".drv")
+    assert R.string(spec.derivation) == text(dependencies.derivation)
     invocation = R.InvocationT.InitFromPackedBuf(remote_gateway.blob_contents[R.string(spec.invocationSha256)])
     assert {R.string(d) for d in spec.inputBlobs} == {
         R.string(spec.invocationSha256), R.string(invocation.callSha256),
     }
     remote_gateway.finish(text(live.executionJobId))
     assert wait_run(client, run_id).state == RunState.succeeded
+
+
+def test_dependencies_require_one_build_target_without_placing_a_job(
+        project, remote_gateway, core_factory, tmp_path):
+    remote_gateway.second_system = "aarch64-linux"
+    client = core_factory(mocked_builds=True).connect()
+    worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={},
+                   systems=[remote_gateway.system, remote_gateway.second_system])
+    with pytest.raises(RpcFailure) as ambiguous:
+        client.call("CardDependenciesRequest", card=path("work"))
+    assert ambiguous.value.kind == "unsupported"
+    assert "different Card build plans" in str(ambiguous.value)
+    assert not remote_gateway.blobs and remote_gateway.submit_count == 0
 
 
 def test_evaluation_failure_prevents_transfer(project, remote_gateway, core_factory):

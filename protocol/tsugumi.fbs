@@ -292,6 +292,16 @@ table EvaluateNixResult {
   log:string (id: 5);
 }
 
+table CardDependenciesResult {
+  rev:uint64 = null (id: 0);
+  system:string (id: 1, required);
+  derivation:string (id: 2, required);
+  output:string (id: 3, required);
+  built:bool (id: 4);
+  /// Sorted runtime closure, including the output itself. Empty when unbuilt.
+  paths:[string] (id: 5, required);
+}
+
 table RunAccepted {
   op_id:string (id: 0, required);
   run:RunStatus (id: 1, required);
@@ -574,6 +584,12 @@ table OutputTypesRequest {
   type_name:string (id: 2);
 }
 
+/// -> CardDependenciesResult. Inspect the saved Code Card's build plan for its execution system. Return its runtime closure if the output is already realised in the project core's Nix store. An unbuilt output returns built=false and an empty list. If eligible workers would require different plans, the request returns unsupported without running a placement probe.
+table CardDependenciesRequest {
+  card:Tsugumi.Data.CardPath (id: 0, required);
+  at_rev:uint64 = null (id: 1);
+}
+
 /// -> EvaluateNixResult. Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files.
 table EvaluateNixRequest {
   /// Card path segments from the root project.
@@ -839,6 +855,7 @@ union RequestPayload {
   ProjectFileStatRequest = 12,
   ProjectFileReadRequest = 13,
   EvaluateNixRequest = 15,
+  CardDependenciesRequest = 70,
   RunPlanRequest = 17,
   RunRequest = 18,
   RunCancelRequest = 19,
@@ -1305,6 +1322,7 @@ union ReplyPayload {
   SourceInfo = 11,
   FileContent = 12,
   EvaluateNixResult = 14,
+  CardDependenciesResult = 55,
   RunPlanResult = 15,
   RunAccepted = 16,
   RunStatus = 17,

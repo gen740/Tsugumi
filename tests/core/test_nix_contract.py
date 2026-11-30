@@ -1,11 +1,14 @@
 """Public RPC coverage for Card evaluation, project locks and generated schemas."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from harness.definition_evaluation import EMPTY_OUTPUTS, reload_project
-from harness.scenario import Project
+from harness.fixtures import add_worker
+from harness.scenario import Project, run, wait_run
+from Tsugumi.Data.RunState import RunState
 from tsugumi_client import RpcFailure, path, text
 
 
@@ -131,3 +134,41 @@ def test_sdk_build_handles_missing_api_and_rejects_foreign_systems(client, proje
                          expression=expression, build=True)
     assert result.failure
     assert "Nix expression must build for" in text(result.failure.diagnostic)
+
+
+def test_dependencies_inspect_the_current_output_without_building(core_factory, project, tmp_path):
+    daemon = core_factory(mocked_builds=True, mocked_worker=True)
+    client = daemon.connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "work", tmp_path / "package", [], outputs=EMPTY_OUTPUTS)
+    rev = graph.save(client).rev
+
+    def inspect():
+        return client.call("CardDependenciesRequest", card=path("work"), atRev=rev)
+
+    first = inspect()
+    assert first.rev == rev and not first.built and first.paths == []
+    output = text(first.output)
+    assert not Path(output).exists() and text(first.derivation).endswith(".drv")
+    assert first.system == client.call("ProjectInspectRequest").executionServices[0].nativeSystem
+    assert inspect().derivation == first.derivation
+    assert (daemon.gates / "full-evaluations").read_text() == "1"
+    assert not client.call("RunHistoryRequest").runs
+
+    assert wait_run(client, run(client)).state == RunState.succeeded
+    built = inspect()
+    assert built.built and built.output == first.output and built.derivation == first.derivation
+    assert [text(p) for p in built.paths] == sorted([output, output + "-dependency"])
+
+    add_worker(graph, "work", tmp_path / "new-package", [], outputs=EMPTY_OUTPUTS)
+    new_rev = graph.save(client).rev
+    with pytest.raises(RpcFailure) as stale:
+        inspect()
+    assert stale.value.kind == "revision_conflict"
+    rev = new_rev
+    edited = inspect()
+    assert edited.output != first.output and not edited.built and edited.paths == []
+    for card, expected in [("start", "invalid_request"), ("missing", "not_found")]:
+        with pytest.raises(RpcFailure) as failure:
+            client.call("CardDependenciesRequest", card=path(card))
+        assert failure.value.kind == expected

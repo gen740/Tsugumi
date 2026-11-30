@@ -253,6 +253,7 @@ class Service : public RequestSink {
   void input_types(RequestIn& req);
   void nix_path_lock_source(RequestIn& req);
   void rewrite_param_literal_request(RequestIn& req);
+  auto card_dependencies(RequestIn& req) -> void;
   void evaluate_nix(RequestIn& req);
   void run_plan(RequestIn& req);
   void run_cancel(RequestIn& req);

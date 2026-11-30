@@ -16,7 +16,7 @@ GROUPS = [
     ("Projects and saving", ["ProjectOpen", "ProjectInspect", "ProjectHostRequirements", "CardId", "ProjectSave", "ProjectReload",
                        "ProjectValidate", "ProjectShell", "ProjectCacheClear", "ProjectCacheUsage", "OperationGet"]),
     ("Files", ["ProjectFileList", "ProjectFileStat", "ProjectFileRead"]),
-    ("Nix evaluation and Card types", ["EvaluateNix", "NixPathLockSource", "RewriteParamLiteral", "InputTypes", "OutputTypes"]),
+    ("Nix evaluation and Card types", ["EvaluateNix", "CardDependencies", "NixPathLockSource", "RewriteParamLiteral", "InputTypes", "OutputTypes"]),
     ("Running", ["RunPlan", "Run", "RunCancel", "RunStatus", "WorkerProbeMeasure"]),
     ("History and artifacts", ["RunHistory", "RunInvocations", "RunLatestInvocations", "RunRecord", "RunValueRead", "RunCategoryDelete", "RunHistoryDelete",
                  "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange",

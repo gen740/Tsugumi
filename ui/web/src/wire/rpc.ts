@@ -188,6 +188,10 @@ export class RPCClient {
   save(baseRev: bigint, opId: string, origin: string, changes: R.DocumentChangeT[], checkPermissions = false, approvedPermissions: string[] = []) {
     return this.call<R.SaveResultT>(RequestPayload.ProjectSaveRequest, Object.assign(new R.ProjectSaveRequestT(), { baseRev, opId, origin, changes, checkPermissions, approvedPermissions }))
   }
+  cardDependencies(card: string[], atRev: bigint | null = null) {
+    return this.call<R.CardDependenciesResultT>(RequestPayload.CardDependenciesRequest,
+      Object.assign(new R.CardDependenciesRequestT(), { card: cardPath(card), atRev }))
+  }
   evaluateNix(card: string[], expression: string, { build = false, atRev = null }: {
     build?: boolean; atRev?: bigint | null
   } = {}) {

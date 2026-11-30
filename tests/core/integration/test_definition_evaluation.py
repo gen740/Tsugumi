@@ -70,8 +70,13 @@ def test_minimal_card_saves_and_runs_with_default_settings(core_factory, project
                                  *(change("PutSource", path=f"definitions/work/{name}",
                                           bytes=content.encode()) for name, content in files.items())])
     assert saved.rev == before.rev + 1
-    output, _, _ = completed_definition(client, project)
+    output, plans, _ = completed_definition(client, project)
     assert "minimal Card ran" in output
+    dependencies = client.call("CardDependenciesRequest", card=path("work"), atRev=saved.rev)
+    plan, = plans
+    assert dependencies.built and text(dependencies.output) == str(plan)
+    requisites = subprocess.check_output(["nix-store", "--query", "--requisites", plan], text=True)
+    assert [text(p) for p in dependencies.paths] == sorted(requisites.splitlines())
 
 
 @pytest.mark.parametrize("probe_body,score,diagnostic", [

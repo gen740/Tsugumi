@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 53 requests.
+There are 54 requests.
 
 ## Connection
 
@@ -191,6 +191,7 @@ No fields.
 | Request | Response | Description |
 | --- | --- | --- |
 | [`EvaluateNix`](#evaluatenix) | EvaluateNixResult | Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files. |
+| [`CardDependencies`](#carddependencies) | CardDependenciesResult | Inspect the saved Code Card's build plan for its execution system. Return its runtime closure if the output is already realised in the project core's Nix store. An unbuilt output returns built=false and an empty list. If eligible workers would require different plans, the request returns unsupported without running a placement probe. |
 | [`NixPathLockSource`](#nixpathlocksource) | NixPathLockedSource | Fetch a source for an explicit Host lock update. |
 | [`RewriteParamLiteral`](#rewriteparamliteral) | RewrittenParamLiteral | Prepare a guarded params.nix edit for the Host. |
 | [`InputTypes`](#inputtypes) | InputTypesResult | Read resolved incoming sources and full types. output_port selects an upstream output instead. |
@@ -204,6 +205,13 @@ No fields.
 | `at_rev` | `uint64` |  |  |
 | `expression` | `string` | yes | Nix expression relative to this Card's definition directory. |
 | `build` | `bool` |  | Realize the derivation returned by the expression. Defaults to false. |
+
+### CardDependencies
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `card` | `CardPath` | yes |  |
+| `at_rev` | `uint64` |  |  |
 
 ### NixPathLockSource
 

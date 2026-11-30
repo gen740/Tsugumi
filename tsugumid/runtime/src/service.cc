@@ -466,6 +466,67 @@ auto supports_target(const Settings& settings, const RemoteTarget& target)
 }
 }  // namespace
 
+auto Service::card_dependencies(RequestIn& req) -> void {
+  const auto* request =
+      project_request(req)->value_as_CardDependenciesRequest();
+  BuildRequest build;
+  build.doc = store_->current();
+  check_at_rev(request->at_rev(), *build.doc);
+  const auto card = wire::card_arg(request->card());
+  build.node = build.doc->resolution->find(card);
+  if (!build.node)
+    throw Failed(FailureKind::not_found, "unknown card " + path_key(card));
+  if (build.node->kind != CardType::Code || build.node->is_virtual)
+    throw Failed(FailureKind::invalid_request,
+                 "Dependencies require a Code Card");
+  std::stop_source stop;
+  std::stop_callback disconnect(req.connection_stop,
+                                [&] { stop.request_stop(); });
+  std::stop_callback shutdown(shutdown_stop_.get_token(),
+                              [&] { stop.request_stop(); });
+  build.cancel = stop.get_token();
+  build.timeout_seconds = build.node->settings.build_timeout_seconds;
+  const auto& settings = build.node->settings;
+  // Placement can build and run a Card probe. Inspect only a plan shared by
+  // all eligible targets, without reserving a worker or measuring a probe.
+  for (auto& target : remote_targets(build.cancel)) {
+    if (!target.available || !supports_target(settings, target)) continue;
+    const auto local = target.id == kLocalExecutionService;
+    if (!local) {
+      // The catalog can predate the worker's current capabilities.
+      auto live = remote_jobs_.probe(target.id, target.server_id, build.cancel);
+      target.native_system = std::move(live.native_system);
+      target.systems = std::move(live.systems);
+      if (settings.sandbox.limits.limited() && !live.resource_limits) continue;
+    }
+    ExecutionTarget candidate{local ? WorkerKind::native : WorkerKind::remote,
+                              run_system(settings, target.native_system)};
+    if (!std::ranges::contains(target.systems, candidate.system)) continue;
+    if (!build.target.system.empty() &&
+        (build.target.system != candidate.system ||
+         build.target.needs_worker(native_system()) !=
+             candidate.needs_worker(native_system())))
+      throw Failed(FailureKind::unsupported,
+                   "Worker selection can produce different Card build plans");
+    build.target = std::move(candidate);
+  }
+  if (build.target.system.empty())
+    throw Failed(FailureKind::unsupported,
+                 "No available worker supports the Card's system and settings");
+  const auto deps = nix_->dependencies(build);
+  FBB b;
+  const auto paths = deps.closure
+                         ? b.CreateVectorOfStrings(*deps.closure)
+                         : b.CreateVectorOfStrings(std::vector<std::string>{});
+  const auto result = R::CreateCardDependenciesResult(
+      b, build.doc->rev, b.CreateString(deps.derivation.system),
+      b.CreateString(deps.derivation.path),
+      b.CreateString(deps.derivation.output), deps.closure.has_value(), paths);
+  reply(req,
+        wire::reply(b, req.request_id, R::ReplyPayload::CardDependenciesResult,
+                    result.Union()));
+}
+
 auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
                                  const stdfs::path& directory,
                                  const BuildRequest& build,
@@ -1469,6 +1530,8 @@ void Service::dispatch(RequestIn req) {
     case P::RewriteParamLiteralRequest:
       return on_lane(r, std::move(req),
                      &Service::rewrite_param_literal_request);
+    case P::CardDependenciesRequest:
+      return on_lane(r, std::move(req), &Service::card_dependencies);
     case P::EvaluateNixRequest:
       return on_lane(r, std::move(req), &Service::evaluate_nix);
     case P::RunPlanRequest:

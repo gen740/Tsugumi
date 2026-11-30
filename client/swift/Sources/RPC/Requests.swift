@@ -251,6 +251,13 @@ public extension RPCClient {
     return try await call(.viewsaverequest, r)
   }
 
+  func cardDependencies(card: [String], atRev: UInt64? = nil) async throws -> Tsugumi_RPC_CardDependenciesResultT {
+    let r = Tsugumi_RPC_CardDependenciesRequestT()
+    r.card = cardPath(card)
+    r.atRev = atRev
+    return try await call(.carddependenciesrequest, r)
+  }
+
   func evaluateNix(card: [String], expression: String, build: Bool = false, atRev: UInt64? = nil) async throws -> Tsugumi_RPC_EvaluateNixResultT {
     let r = Tsugumi_RPC_EvaluateNixRequestT()
     r.card = cardPath(card)
