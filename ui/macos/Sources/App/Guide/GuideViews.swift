@@ -835,7 +835,6 @@ private struct GuidePanel: View {
   let perform: GuidePerformer
   var docked = false
   @Environment(\.guideWindow) private var window
-  @Environment(\.openSettings) private var openSettings
   @State private var text = ""
   @FocusState private var focused: Bool
 

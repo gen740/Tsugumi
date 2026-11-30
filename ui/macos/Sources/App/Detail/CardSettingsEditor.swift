@@ -435,7 +435,6 @@ final class CardEditorModel {
 
 struct CardSettingsEditor: View {
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.openWindow) private var openWindow
   let session: ProjectSession
   let ref: CardRef
   @State private var model: CardEditorModel?
