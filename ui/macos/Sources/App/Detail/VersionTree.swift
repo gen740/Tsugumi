@@ -402,7 +402,9 @@ struct VersionTreeView: View {
     }
   }
 
-  static func secondsText(_ seconds: Double) -> String { String(format: "%.1f 秒", seconds) }
+  static func secondsText(_ seconds: Double) -> String {
+    String(localized: "\(String(format: "%.1f", seconds)) 秒")
+  }
 
   private func row(_ c: Tsugumi_RPC_VersionCommitT, head: Bool) -> some View {
     VStack(alignment: .leading, spacing: 3) {

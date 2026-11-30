@@ -22,7 +22,7 @@ step "Static tests"
 TSUGUMI_DEMOS_DIR=$(nix "${nix_flags[@]}" build --no-link --print-out-paths .#demos)
 export TSUGUMI_DEMOS_DIR
 # The same pytest as ci.yml's Static checks job.
-nix "${nix_flags[@]}" shell --inputs-from . nixpkgs#python3Packages.pytest nixpkgs#flatbuffers -c \
+nix "${nix_flags[@]}" shell --inputs-from . nixpkgs#python3Packages.pytest nixpkgs#flatbuffers nixpkgs#nodejs nixpkgs#typescript_5 nixpkgs#cmake -c \
   python3 tests/run-isolated.py pytest -q -m static -p no:cacheprovider tests/static
 
 if $run_nix; then

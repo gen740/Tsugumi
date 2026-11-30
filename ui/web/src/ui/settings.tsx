@@ -113,7 +113,7 @@ export function ApplicationSettings() {
       </div>
       <div className="settings-content">
         <div className="settings-title">{pane && project ? `${pane.title} — ${project.scopeName([])}` : category.title}</div>
-        <div className="storage-note"><Icon name="externaldrive" size={11} />保存先: {pane && project ? paneStorage(pane.id, project) : category.storage}</div>
+        <div className="storage-note"><Icon name="externaldrive" size={11} />{L('保存先: ')}{pane && project ? paneStorage(pane.id, project) : category.storage}</div>
         <div className="settings-body" key={pane && project ? `${project.key}.${pane.id}` : category.id}>
           {pane && project ? <ProjectSettingsContent pane={pane.id} session={project} /> : (
             <>
@@ -589,7 +589,7 @@ function APISettings() {
             <Row label={L('fixture のポート')}>
               <input type="number" className="field" value={s.fixturePort} min={1} max={65535} onChange={(e) => update({ fixturePort: Number(e.target.value) })} style={{ width: 100 }} />
             </Row>
-            <Row><span className="caption mono selectable">起動: python3 tests/fixtures/model_fixture.py --port {s.fixturePort}</span></Row>
+            <Row><span className="caption mono selectable">{L('起動: python3 tests/fixtures/model_fixture.py --port {0}', s.fixturePort)}</span></Row>
           </>
         )}
       </Section>

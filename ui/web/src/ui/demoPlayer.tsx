@@ -382,7 +382,7 @@ function SidePanel({ data, card, reached, base, onClose }: { data: DemoData; car
       {card.permissions.map((p) => <p key={p} className="caption tp-permission"><Icon name={permissionInfo(p).icon} size={11} /> {permissionInfo(p).label}</p>)}
       {reached && f && data.run?.realOrder && (
         <p className="caption secondary mono-digits" style={{ color: stageStatusTextColor(cardStateStage(D.CardState[f.state])?.status) }}>
-          記録：{cardState(D.CardState[f.state]).label} · {f.count > 1 ? L('{0} 回 · ', f.count) : ''}{f.ms !== undefined ? formatDuration(f.ms / 1000) : ''}
+          {L('記録：{0}', cardState(D.CardState[f.state]).label)} · {f.count > 1 ? L('{0} 回 · ', f.count) : ''}{f.ms !== undefined ? formatDuration(f.ms / 1000) : ''}
         </p>
       )}
       <Ports title={L('入力')} ports={card.inputs} />
@@ -405,7 +405,7 @@ function SidePanel({ data, card, reached, base, onClose }: { data: DemoData; car
           <h4>{L('中の Card')}</h4>
           {card.inner.map((c) => (
             <details key={c.id} className="tp-file">
-              <summary><span className="mono">{c.title ?? c.id}</span> <span className="secondary caption">{KIND_LABEL[c.kind]}{reached && c.count ? ` · ${c.count} 回` : ''}</span></summary>
+              <summary><span className="mono">{c.title ?? c.id}</span> <span className="secondary caption">{KIND_LABEL[c.kind]}{reached && c.count ? ' · ' + L('{0} 回', c.count) : ''}</span></summary>
               {c.summary && <p className="secondary">{c.summary}</p>}
               <Sources files={c.files} open={false} />
             </details>
@@ -547,7 +547,7 @@ function Player({ host, url, compact, autoplay }: { host: HTMLElement; url: stri
 
   if (compact) {
     return (
-      <div className="tp-root tp-compact" role="img" aria-label={L('{0} の Canvas{1}', data.title, data.draftOnly ? '（Draft）' : '')}>
+      <div className="tp-root tp-compact" role="img" aria-label={L('{0} の Canvas{1}', data.title, data.draftOnly ? L('（Draft）') : '')}>
         <Canvas data={data} frame={frame} compact selected={undefined} onSelect={() => undefined} motion={motion} />
       </div>
     )

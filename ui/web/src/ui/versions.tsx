@@ -313,7 +313,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
               {str(sel.message).split('\n').slice(1).join('\n').trim() && (
                 <div className="selectable" style={{ whiteSpace: 'pre-wrap' }}>{str(sel.message).split('\n').slice(1).join('\n').trim()}</div>
               )}
-              <div className="caption mono">版 {str(sel.id).slice(0, 12)}</div>
+              <div className="caption mono">{L('版 {0}', str(sel.id).slice(0, 12))}</div>
               <div className="caption">{new Date(Number(sel.time ?? 0n)).toLocaleString()}</div>
               {list(sel.changed).length > 0 && <div className="caption">{changedText(list(sel.changed).map(card => versionCardTitle(session, str(sel.id), card)))}</div>}
               {(session.versionComments.get(str(sel.id)) ?? []).length > 0 && (
@@ -337,7 +337,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                       <div className="row gap6">
                         <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(str(r.state)) }} />
                         <span>{stateLabel(str(r.state))}</span>
-                        <span className="secondary">{r.seconds.toFixed(1)} 秒</span>
+                        <span className="secondary">{L('{0} 秒', r.seconds.toFixed(1))}</span>
                         <span className="flex1" />
                         <span className="secondary mono">{str(r.ended)}</span>
                       </div>

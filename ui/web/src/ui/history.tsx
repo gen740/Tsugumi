@@ -183,7 +183,7 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
                   <div className="flex1 min0">
                     <div className="callout">{formatMillis(r.status!.acceptedAt)}</div>
                     {runMark(r) && <div className="caption">{runMark(r)}</div>}
-                    <div className="caption secondary ellipsis">{rs.label} · 対象 {session.displayPath(segs(r.target))}</div>
+                    <div className="caption secondary ellipsis">{rs.label} · {L('対象 {0}', session.displayPath(segs(r.target)))}</div>
                   </div>
                 </div>
               )

@@ -142,7 +142,7 @@ function SessionList({ chat, onPick }: { chat: ChatController; onPick: () => voi
           <div key={x.id} className="list-row clickable col-start" onClick={() => open(x.id)}
             onContextMenu={(e) => showMenu(e, [{ label: L('削除'), destructive: true, action: () => void chat.delete(x.id) }])}>
             <div className="ellipsis" style={{ fontWeight: x.id === chat.currentId ? 600 : 400 }}>{x.title}</div>
-            <div className="caption secondary">{new Date(x.updatedAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })} · {x.messages} 件</div>
+            <div className="caption secondary">{new Date(x.updatedAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })} · {L('{0} 件', x.messages)}</div>
           </div>
         ))}
         {!chat.sessions.length && <Empty title={L('会話はまだありません')} icon="bubble.left" />}

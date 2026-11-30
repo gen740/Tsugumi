@@ -416,7 +416,7 @@ export function StatusBar({ workspace, session, tab }: { workspace: Workspace; s
         )}
         <span className="label nowrap" title={rs.label}>
           <Icon name={rs.icon} style={{ color: `var(--${rs.color})` }} />
-          <span className="sb-long">実行: {rs.label}</span><span className="sb-short">{rs.label}</span>
+          <span className="sb-long">{L('実行: {0}', rs.label)}</span><span className="sb-short">{rs.label}</span>
           {st === D.RunState.failed && failure && (
             <span className="sb-long sb-full secondary ellipsis" style={{ maxWidth: 260 }}> · {failure.diagnostic ? plainText(text(failure.diagnostic)) : D.FailureKind[failure.kind]}</span>
           )}
