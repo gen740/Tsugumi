@@ -504,7 +504,6 @@ def test_target_system_change_selects_new_packages_and_definition(core_factory, 
     reload_project(client)
     after = completed_definition(client, project)
     assert after[0] == foreign + "\n"
-    assert text(after[2].executionSystem) == foreign
     foreign_plan, = after[1] - before[1]
     plan = json.loads(foreign_plan.read_text())
     assert plan["worker"].endswith("/bin/tsugumi-worker")

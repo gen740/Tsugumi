@@ -248,8 +248,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
                        : b.CreateString(s.execution_service);
   auto job = s.execution_job_id.empty() ? Off<flatbuffers::String>()
                                         : b.CreateString(s.execution_job_id);
-  auto system = s.execution_system.empty() ? Off<flatbuffers::String>()
-                                           : b.CreateString(s.execution_system);
   auto resources =
       s.execution_resources
           ? R::CreateExecutionResources(b, s.execution_resources->cpu_millis,
@@ -294,7 +292,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   if (!s.emulator.empty()) ib.add_emulator(em);
   if (!execution.IsNull()) ib.add_execution_service(execution);
   if (!job.IsNull()) ib.add_execution_job_id(job);
-  if (!system.IsNull()) ib.add_execution_system(system);
   if (!resources.IsNull()) ib.add_execution_resources(resources);
   if (s.execution_state) ib.add_execution_state(*s.execution_state);
   ib.add_execution_activity(s.execution_activity);

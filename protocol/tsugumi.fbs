@@ -1134,39 +1134,38 @@ table InvocationSummary {
   /// Logical service that started this Card's execution, if any.
   execution_service:string (id: 15);
   execution_job_id:string (id: 16);
-  execution_system:string (id: 17);
-  execution_resources:ExecutionResources (id: 18);
-  execution_state:Tsugumi.Data.RemoteExecutionState (id: 19);
-  batch_activation:uint64 = null (id: 20);
-  batch_index:uint32 = null (id: 21);
-  batch_size:uint32 = null (id: 22);
-  implementation_index:uint32 = null (id: 23);
-  transfer_name:string (id: 24);
-  transfer_direction:string (id: 25);
-  transfer_done:uint64 (id: 26);
-  transfer_total:uint64 (id: 27);
+  execution_resources:ExecutionResources (id: 17);
+  execution_state:Tsugumi.Data.RemoteExecutionState (id: 18);
+  batch_activation:uint64 = null (id: 19);
+  batch_index:uint32 = null (id: 20);
+  batch_size:uint32 = null (id: 21);
+  implementation_index:uint32 = null (id: 22);
+  transfer_name:string (id: 23);
+  transfer_direction:string (id: 24);
+  transfer_done:uint64 (id: 25);
+  transfer_total:uint64 (id: 26);
   /// The invocation omitted log output at this combined limit, in bytes.
-  log_truncated_at_bytes:uint64 = null (id: 28);
+  log_truncated_at_bytes:uint64 = null (id: 27);
   /// Human-readable name of the implementation: a `label` of a Nix run list
   /// entry.
   /// Absent when the implementation has no label; implementation_index still
   /// identifies it.
-  implementation_label:string (id: 29);
+  implementation_label:string (id: 28);
   /// Names of the Card secrets handed to this invocation's process (never
   /// their values), in the order the Card declares them.
-  secrets:[string] (id: 30);
+  secrets:[string] (id: 29);
   /// What the remote job does now while it runs on the worker (live only).
-  execution_activity:Tsugumi.Data.ExecutionActivity (id: 31);
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 30);
   /// The derivation or path name it builds or substitutes, without its hash.
-  execution_activity_detail:string (id: 32);
+  execution_activity_detail:string (id: 31);
   /// CPU time it used, remote or local (see ActiveInvocation.cpu_ms): growing while it runs, then its last value.
-  cpu_ms:uint64 = null (id: 33);
+  cpu_ms:uint64 = null (id: 32);
   /// When it last wrote output or build log (core clock, live only).
-  last_output_at:int64 = null (id: 34);
+  last_output_at:int64 = null (id: 33);
   /// The last activity the remote job reported (kept after it ended): one
   /// that ended while the worker waited for its store, prepared, built or
   /// fetched never ran the Card.
-  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 35);
+  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 34);
 }
 
 table StageTime {

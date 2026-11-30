@@ -144,7 +144,6 @@ table InvocationDetail {
   params:Tsugumi.Data.InvocationParams;
   execution_service:string;
   execution_job_id:string;
-  execution_system:string;
   execution_cpu_millis:ulong;
   execution_memory_bytes:ulong;
   execution_state:int = -1;

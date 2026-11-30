@@ -98,7 +98,6 @@ struct InvocationSummaryData {
   std::string transfer_name, transfer_direction;
   uint64_t transfer_done = 0, transfer_total = 0;
   std::string execution_job_id;
-  std::string execution_system;
   std::optional<ExecutionResources> execution_resources;
   std::optional<RemoteExecutionState> execution_state;
   // What the remote job does now, and the derivation it builds (live only).

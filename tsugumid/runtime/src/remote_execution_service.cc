@@ -409,7 +409,6 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
     throw Failed(FailureKind::cancelled,
                  "run cancelled before external submission");
 
-  s.execution_system = system_;
   if (settings.sandbox.limits.limited())
     s.execution_resources = settings.sandbox.limits;
   s.execution_state = RemoteExecutionState::queued;

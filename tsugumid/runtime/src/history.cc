@@ -104,7 +104,6 @@ auto detail_bytes(const InvocationSummaryData& s) -> std::string {
   }
   d.execution_service = s.execution_service;
   d.execution_job_id = s.execution_job_id;
-  d.execution_system = s.execution_system;
   d.execution_cpu_millis =
       s.execution_resources ? s.execution_resources->cpu_millis : 0;
   d.execution_memory_bytes =
@@ -171,7 +170,6 @@ auto detail_into(const std::string& bytes, InvocationSummaryData& s) -> void {
   }
   if (!d.execution_service.empty()) s.execution_service = d.execution_service;
   s.execution_job_id = d.execution_job_id;
-  s.execution_system = d.execution_system;
   const auto cpu = d.execution_cpu_millis;
   const auto memory = d.execution_memory_bytes;
   if ((cpu || memory) && cpu <= UINT32_MAX)

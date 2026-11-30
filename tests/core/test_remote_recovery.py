@@ -496,7 +496,7 @@ def test_target_comes_from_fresh_probe(project, remote_gateway, core_factory, tm
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     spec = remote_gateway.specs[text(live.executionJobId)]
-    assert R.string(spec.system) == text(live.executionSystem) == "aarch64-linux"
+    assert R.string(spec.system) == "aarch64-linux"
     assert R.string(spec.derivation) == text(dependencies.derivation)
     invocation = R.InvocationT.InitFromPackedBuf(remote_gateway.blob_contents[R.string(spec.invocationSha256)])
     assert {R.string(d) for d in spec.inputBlobs} == {

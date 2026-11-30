@@ -264,7 +264,6 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
                   {summary.cpuMs !== null && <Value label={L('CPU 時間')} value={formatDuration(Number(summary.cpuMs) / 1000)} />}
                   {summary.executionService && <Value label={L('実行サービス')} value={s(summary.executionService) === 'local' ? L('プロジェクトの実行環境') : s(summary.executionService)} />}
                   {executionState && <Value label={L('実行サービスの状態')} value={executionState} />}
-                  {summary.executionSystem && <Value label={L('CPU アーキテクチャ')} value={s(summary.executionSystem)} />}
                   {summary.executionJobId && <Value label={L('ジョブ ID')} value={s(summary.executionJobId)} />}
                   {interruptedRun && (
                     <Row><span className="caption secondary">{L('Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。')}</span></Row>

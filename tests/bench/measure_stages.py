@@ -130,7 +130,7 @@ def collect(client, run_id, cards=None):
                      "duration_ms": record.durationMs, "worker_reused": record.workerReused,
                      "build_cached": record.buildCached, "execution_service": text(record.executionService),
                      "execution_job_id": text(record.executionJobId),
-                     "execution_system": text(record.executionSystem), "emulator": text(record.emulator),
+                     "emulator": text(record.emulator),
                      "batch_activation": record.batchActivation, "batch_index": record.batchIndex,
                      "batch_size": record.batchSize, "implementation_index": record.implementationIndex,
                      "stages": stages, "metrics": metrics})

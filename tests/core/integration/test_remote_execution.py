@@ -399,7 +399,6 @@ def check_success(client, run_id, name, system):
     assert summary.state == CardState.succeeded, summary.failure and text(summary.failure.diagnostic)
     assert summary.executionState == RemoteExecutionState.succeeded
     assert text(summary.executionService) == "remote-test"
-    assert text(summary.executionSystem) == system
     received, = record.inputs
     sent, = record.outputs
     assert bytes(sent.inlineBytes) == bytes(received.inlineBytes)

@@ -278,7 +278,6 @@ struct CardExecutionView: View {
           LabeledContent("実行サービス", value: service == "local" ? String(localized: "プロジェクトの実行環境") : service)
         }
         if s.executionState != .unspecified { LabeledContent("実行サービスの状態", value: s.executionState.label) }
-        if let system = s.executionSystem, !system.isEmpty { LabeledContent("CPU アーキテクチャ", value: system) }
         if let job = s.executionJobId, !job.isEmpty {
           LabeledContent("ジョブ ID", value: job).textSelection(.enabled)
           if r.run.status.failure?.kind == .interrupted {
