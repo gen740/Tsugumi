@@ -2,7 +2,7 @@
 // preview in Settings and the preview in Card settings: Card data, geometry
 // and wire routing (world units; drawing multiplies by the zoom).
 import { D } from '../wire/rpc'
-import type { CardKind } from './session'
+import type { CardKind } from './cardDefinition'
 import type { PermissionKind } from './permissions'
 import { L } from '../i18n'
 

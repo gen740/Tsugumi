@@ -63,7 +63,7 @@ import { BoundaryBarView } from './cardNode'
 import { WireLayer } from './cardNode'
 import { CardGeometry, WireRouter, fitCamera, union } from '../model/canvasKit'
 import { pathToScreen } from '../model/canvas'
-import { cardIcon } from '../model/session'
+import { cardIcon } from '../model/cardDefinition'
 import { cardState } from '../model/cardRunState'
 const stepsOf = (data) => {
   const m = new Map()

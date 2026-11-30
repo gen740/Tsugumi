@@ -15,7 +15,8 @@ page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListene
 page.window ??= globalThis
 page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
-const { ProjectSession, cardKindNamed, definitionKind } = await import('../src/model/session')
+const { ProjectSession } = await import('../src/model/session')
+const { cardKindNamed, definitionKind } = await import('../src/model/cardDefinition')
 const { CardGeometry } = await import('../src/model/canvasKit')
 const { CardNodeView, idleText } = await import('../src/ui/cardNode')
 const { miniMapLayout } = await import('../src/ui/versions')

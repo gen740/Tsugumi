@@ -9,9 +9,9 @@ page.window = globalThis
 page.matchMedia = () => ({ matches: false, addEventListener() {} })
 page.EventSource = class { addEventListener() {} close() {} }
 const { miniMapLayout } = await import('../src/ui/versions')
-const { cardKindNamed } = await import('../src/model/session')
+const { cardKindNamed } = await import('../src/model/cardDefinition')
 const { CardGeometry } = await import('../src/model/canvasKit')
-type CardKind = import('../src/model/session').CardKind
+type CardKind = import('../src/model/cardDefinition').CardKind
 type CardGeometry = import('../src/model/canvasKit').CardGeometry
 type CardNodeData = import('../src/model/canvasKit').CardNodeData
 

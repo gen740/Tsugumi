@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { L } from '../i18n'
-import { errorText, TEMPLATES, type DefinitionTemplate, type ProjectSession } from '../model/session'
+import { errorText, type ProjectSession } from '../model/session'
+import { TEMPLATES, type DefinitionTemplate } from '../model/cardDefinition'
 import * as H from '../../shared/gen/tsugumi/host'
 import { s } from '../wire/rpc'
 import { Button, Select, Sheet, Spinner, TextField, type MenuItem } from './controls'
