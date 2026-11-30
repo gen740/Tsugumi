@@ -23,6 +23,8 @@ def checks(paths):
     }
     if selected["vm"]:
         matrix["aarch64-linux"] = {"vm"}
+    if selected["darwin-kit"]:
+        matrix.setdefault("aarch64-darwin", set()).add("kit")
     return matrix
 
 
@@ -39,11 +41,11 @@ def test_shared_or_unclassified_paths_run_everything(path):
 
 def test_full_run_schedules_only_supported_jobs():
     plan = selection.select()
-    assert plan["pack-native"]
+    assert plan["pack-native"] and plan["darwin-kit"]
     assert {entry["system"]: [job["job"] for job in entry["tests"]["include"]]
             for entry in plan["matrix"]["include"]} == {
         "x86_64-linux": ["native-checks", "host-and-web", "kit-and-demos", "remote-execution"],
-        "aarch64-darwin": ["native-checks", "swift", "kit", "demos"],
+        "aarch64-darwin": ["native-checks", "swift", "demos"],
     }
     assert checks(None)["aarch64-linux"] == {"vm"}
 

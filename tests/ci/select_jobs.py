@@ -188,7 +188,7 @@ def path_consumers(path):
     return ALL
 
 
-STANDALONE = {"docs", "prompt", "web-typecheck", "vm"} | PACK
+STANDALONE = {"darwin-kit", "docs", "prompt", "web-typecheck", "vm"} | PACK
 
 
 def select(paths=None):
@@ -201,10 +201,11 @@ def select(paths=None):
         # Web consumers parallel to the cold C++ test build and RPC suites.
         "x86_64-linux": {"native-checks": NATIVE_TESTS | {"view-abi"}, "host-and-web": host_checks,
                          "kit-and-demos": {"kit", "demos"}, "remote-execution": {"remote-execution"}},
-        "aarch64-darwin": {"native-checks": NATIVE_TESTS | {"host"}, "swift": {"swift"},
-                           "kit": {"kit"}, "demos": {"demos"}},
+        "aarch64-darwin": {"native-checks": NATIVE_TESTS | {"host"}, "swift": {"swift"}, "demos": {"demos"}},
     }.items():
         selected = set().union(*(jobs for path, jobs in changes if system in systems_for(path)))
+        if system == "aarch64-darwin" and "kit" in selected:
+            jobs.add("darwin-kit")
         if system == "aarch64-darwin" and any(path == DEMOS_PIN for path, _ in changes):
             selected.add("demos")
         lanes = []

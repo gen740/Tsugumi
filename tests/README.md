@@ -31,6 +31,11 @@ the full set.
 | ARM macOS | Runtime build, Core and Agent RPC with Seatbelt and other Mac integrations, Swift, SDK, bundled demos |
 
 Separate runtime consumers reuse Cachix or the current run's read-only artifacts.
+The Darwin kit checks run independently of the native runtime. An Ubuntu job
+tries to restore the signed closure of `checks.aarch64-darwin.pinned-kit`,
+including the vendored ABI comparison. A cache miss runs that same target on
+macOS. Trusted cold builds queue so a new shared libnode can finish compiling
+and reach Cachix before another push starts its build.
 The RPC job builds and executes its C++ tests on one runner. Linux runs every
 RPC case and keeps the several-minute host and Web job parallel to the C++ build.
 Mac builds only the translation units needed by the selected native cases.
@@ -42,7 +47,7 @@ Build `nix build .#ci-core --out-link build-ci` for full Core and Agent suites.
 Run them with `TSUGUMI_FULL_RULES=1 bash tests/ci/run-suite.sh core aarch64-darwin`
 and the same command with `agent`. To reproduce the shorter Mac CI run, build
 `nix build .#ci-core-native --out-link build-ci` and run `core`, `agent` and `host`
-without `TSUGUMI_FULL_RULES`. Standalone host, remote, SDK, adapter and Swift
+without `TSUGUMI_FULL_RULES`. Standalone host, remote, Linux SDK, adapter and Swift
 jobs use `nix build .#ci-runtime --out-link build-ci`. The suite runner builds the daemon double for plugin tests. The local Linux pass runs the full suite selection, including on ARM
 containers. The guest workflows build the distributable images.
 

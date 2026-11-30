@@ -56,6 +56,14 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.actor != 'dependabot[bot]' && secrets.CACHIX_AUTH_TOKEN || '' }}
 
+  darwin-kit:
+    name: Darwin kit
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.selection)['darwin-kit'] }}
+    uses: ./.github/workflows/ci-darwin-kit.yml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.actor != 'dependabot[bot]' && secrets.CACHIX_AUTH_TOKEN || '' }}
+
   web-typecheck:
     name: Web TypeScript
     needs: changes
@@ -111,7 +119,7 @@ jobs:
 
   result:
     name: CI
-    needs: [changes, static, platform, web-typecheck, vm, pack-native, prompt, docs]
+    needs: [changes, static, platform, darwin-kit, web-typecheck, vm, pack-native, prompt, docs]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
