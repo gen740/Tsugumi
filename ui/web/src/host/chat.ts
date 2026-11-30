@@ -3,7 +3,7 @@
 // into the page's local route table (routes.ts).
 import { modelChoices } from '../../shared/agentShared'
 import type { ProviderConfig } from './types'
-import { CoreHost, CoreHostError } from './coreHost'
+import { CoreHost } from './coreHost'
 import { Environments, projectKey } from './environment'
 import { L, type Language } from '../i18n'
 

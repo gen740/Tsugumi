@@ -5,7 +5,7 @@
 import { CSSProperties, useEffect, useRef, useState } from 'react'
 import {
   Camera, CardGeometry, CardNodeData, currentStage, failedStage, isRouting, notRunStages, PortData, Pt, Rect, Stage, STAGE_INFO,
-  markedStages, NEW_PORT, StageItem, StageProgress, StageStatus,
+  markedStages, NEW_PORT, StageItem, StageProgress,
 } from '../model/canvasKit'
 import { BoundaryPort, WireStyle } from '../model/canvas'
 import { CardKey } from '../model/documentValues'

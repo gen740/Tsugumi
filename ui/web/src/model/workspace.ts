@@ -1,6 +1,6 @@
 import { Observable } from './observable'
 import type { Stage } from './canvasKit'
-import { D, uuid } from '../wire/rpc'
+import { uuid } from '../wire/rpc'
 import { CardKey } from './documentValues'
 import { ProjectSession } from './session'
 import { L } from '../i18n'

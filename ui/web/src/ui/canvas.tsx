@@ -20,7 +20,7 @@ import { definitionIcon, DefinitionTemplate, KIND_LABEL, NOTE_COLORS } from '../
 import { runStateStage } from '../model/cardRunState'
 import { formatDuration } from '../model/format'
 import { Workspace, WorkflowTab } from '../model/workspace'
-import { arr, clone, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
+import { arr, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
 import {
   DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openCard, openWorkflowWindow, runCard, showLog,
 } from './actions'

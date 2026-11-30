@@ -2,7 +2,7 @@
 // each on this origin (hostd checks the page's cookie), with the page's Host
 // Hello token. hostd owns the state; this keeps presentation glue only.
 import { ProviderKeys } from './providerKeys'
-import { CoreHostError, encodeRequest, decodeReply, hostMethod } from './serviceWire'
+import { encodeRequest, decodeReply, hostMethod } from './serviceWire'
 export { CoreHostError } from './serviceWire'
 import type { Environments, HostEvent } from './environment'
 import { EnvironmentPhase } from '../../shared/gen/tsugumi/host/environment-phase'

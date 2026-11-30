@@ -12,7 +12,7 @@ import { formatDuration, formatMillis, formatShortDuration } from '../model/form
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
 import { D, R, RPCClient, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
 import { failureText } from '../model/workerSelection'
-import { Button, download, Empty, Segmented, Select, Spinner } from './controls'
+import { Button, download, Empty, Select, Spinner } from './controls'
 import { LogSource, LogText, useLogStream } from './logWindowView'
 import { Icon } from './icons'
 import { StageDot } from './cardNode'
