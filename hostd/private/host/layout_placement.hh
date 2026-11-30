@@ -95,6 +95,9 @@ struct Line {
 };
 
 auto union_rect(const FlowRect& r, const FlowRect& o) -> FlowRect;
+// What covers all the rectangles: the first joined with each of them in turn
+// (itself included), or an empty one at the origin when there are none.
+auto cover(const std::vector<FlowRect>& rects) -> FlowRect;
 
 // Whether the rectangles come within `gap` of each other.
 auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool;

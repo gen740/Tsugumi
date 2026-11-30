@@ -18,6 +18,7 @@ namespace {
 
 using placement::ceil_to;
 using placement::Components;
+using placement::cover;
 using placement::Edge;
 using placement::floor_to;
 using placement::FlowRect;
@@ -123,8 +124,7 @@ auto place(const Scene& scene) -> Proposal {
     const size_t inputs = scene.inputs.ends.size();
     const size_t outputs = scene.outputs.ends.size();
     if ((inputs == 0 && outputs == 0) || cards.empty()) return {};
-    FlowRect box = cards[0];
-    for (const auto& r : cards) box = union_rect(box, r);
+    const FlowRect box = cover(cards);
     const double x = box.across;
     const double y = box.along;
     const double w = box.across_size;
@@ -154,8 +154,7 @@ auto place(const Scene& scene) -> Proposal {
     for (const int i : cards) b.room.push_back(card_rect(i));
     const auto bars = bar_rects(b.room);
     b.room.insert(b.room.end(), bars.begin(), bars.end());
-    b.box = b.room[0];
-    for (const auto& r : b.room) b.box = union_rect(b.box, r);
+    b.box = cover(b.room);
     b.list = list;
     blocks.push_back(std::move(b));
   }
@@ -208,9 +207,8 @@ auto place(const Scene& scene) -> Proposal {
   Proposal out;
   // Notes: free room next to everything else.
   for (const auto& note : scene.notes) {
-    FlowRect box = room.empty() ? FlowRect{} : room[0];
-    for (const auto& r : room) box = union_rect(box, r);
-    const auto r = place_box(note.width, note.height, box, room, lines, grid);
+    const auto r =
+        place_box(note.width, note.height, cover(room), room, lines, grid);
     room.push_back(r);
     out.notes.push_back(at(note.id, r.across, r.along));
   }
@@ -330,9 +328,7 @@ auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
         if (free(r)) target = r;
       }
       if (!target) {
-        auto near = up ? *up : down ? *down : room.front();
-        if (!up && !down)
-          for (const auto& r : room) near = union_rect(near, r);
+        const auto near = up ? *up : down ? *down : cover(room);
         target =
             place_box(box->across_size, box->along_size, near, room, {}, grid);
       }

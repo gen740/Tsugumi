@@ -50,6 +50,12 @@ auto union_rect(const FlowRect& r, const FlowRect& o) -> FlowRect {
           std::max(r.along + r.along_size, o.along + o.along_size) - top};
 }
 
+auto cover(const std::vector<FlowRect>& rects) -> FlowRect {
+  FlowRect box = rects.empty() ? FlowRect{} : rects[0];
+  for (const auto& r : rects) box = union_rect(box, r);
+  return box;
+}
+
 auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool {
   return r.across < o.across + o.across_size + gap &&
          o.across < r.across + r.across_size + gap &&
