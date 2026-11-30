@@ -19,10 +19,6 @@ interface ChatMessage {
   /** What the chat shows for a request the app wrote for the model (the
    *  model gets `content`; this is never sent). */
   display?: string
-  /** A reply with search blocks as the Messages API sent them: it wants them
-   *  back unchanged (encrypted results, citations) while the search tool is
-   *  declared. `content` says the same in the app's own terms. */
-  providerContent?: Record<string, unknown>[]
 }
 
 interface ToolRecord {
