@@ -181,13 +181,12 @@ export function nodeData(data: DemoData, stepOf: Map<string, number>, c: CardDoc
   if (!f || phase === 'before') return base
   const composite = c.kind === 'subgraph'
   if (phase === 'after') {
-    const stage: StageProgress | undefined = c.kind === 'code' ? { items: finishedStages(f), workerReused: false } : undefined
+    const stage: StageProgress | undefined = c.kind === 'code' ? { items: finishedStages(f) } : undefined
     return { ...base, state: D.CardState[f.state], invocation: composite ? 0n : BigInt(f.count), stage }
   }
   const shown = fr.sub === 0 ? 1 : Math.max(1, Math.ceil((f.count * (fr.tick + 1)) / LOOP_TICKS))
   const done = finishedStages(f)
   const stage: StageProgress | undefined = c.kind === 'code' ? {
-    workerReused: false,
     items: done.map((it, i) => (i < fr.sub ? it : i === fr.sub ? { stage: it.stage, status: 'running' as const } : { stage: it.stage, status: 'pending' as const })),
   } : undefined
   return {

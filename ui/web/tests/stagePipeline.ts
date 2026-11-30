@@ -25,7 +25,7 @@ const live: CardRunState = {
   state: D.CardState.running, invocation: 1n, phase: D.Phase.execute, executionService: 'ttl',
   executionActivity: D.ExecutionActivity.building, executionActivityDetail: 'rcw86-nustar-events',
   cpuMs: 341_230, lastOutputAt: 100_000 - 85_190, stages: records,
-  cached: false, workerReused: false, sent: new Set(), sentInRun: new Set(),
+  cached: false, sent: new Set(), sentInRun: new Set(),
 }
 const building = stagePipeline(order, records, 'ttl', live, 100_000)
 assert.equal(step(building, Stage.prepare).status, 'done')

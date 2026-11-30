@@ -279,7 +279,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   ib.add_waiting_inputs(wv);
   if (s.build_cached) ib.add_build_cached(*s.build_cached);
   ib.add_stages(sv);
-  if (s.worker_reused) ib.add_worker_reused(*s.worker_reused);
   ib.add_outputs_sent(ov);
   if (s.ready_at) ib.add_ready_at(*s.ready_at);
   if (!execution.IsNull()) ib.add_execution_service(execution);

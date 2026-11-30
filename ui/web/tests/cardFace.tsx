@@ -34,7 +34,6 @@ const card = (title = 'x'): Data => ({
 })
 const stages = (build: string, run: string, validate: string) => ({
   items: [{ stage: Stage.build, status: build }, { stage: Stage.execute, status: run }, { stage: Stage.validate, status: validate }],
-  workerReused: false,
 }) as Data['stage']
 
 const running: Data = { ...card(), state: D.CardState.running, invocation: 1n, stage: stages('done', 'running', 'pending') }
@@ -168,7 +167,7 @@ const long = card('a long name of a Card '.repeat(6))
   ]
   const live = {
     state: D.CardState.running, invocation: 1n, phase: D.Phase.execute, executionService: 'ttl', stages: records,
-    cached: false, workerReused: false, sent: new Set<string>(), sentInRun: new Set<string>(),
+    cached: false, sent: new Set<string>(), sentInRun: new Set<string>(),
   }
   const circles = (activity: number, queued = false) => {
     const state = { ...live, executionActivity: activity, executionState: queued ? D.RemoteExecutionState.queued : D.RemoteExecutionState.running }

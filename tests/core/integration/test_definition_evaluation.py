@@ -269,7 +269,6 @@ def test_changed_input_runs_the_new_definition(core_factory, project, changed_in
     after = completed_definition(client, project)
     assert after[0] == second
     assert after[1] - before[1]
-    assert after[2].workerReused is False
     if original is not None:
         target.write_bytes(original)
         reload_project(client)
@@ -395,7 +394,6 @@ def test_connected_input_change_replaces_downstream_definition(core_factory, pro
         "inputs.data.First\n", "inputs.data.Second\n")
     assert (before[0], after[0]) == expected
     assert after[1] - before[1]
-    assert after[2].workerReused is False
 
 
 @pytest.mark.parametrize("list_run", [False, True])
@@ -508,7 +506,6 @@ def test_target_system_change_selects_new_packages_and_definition(core_factory, 
     plan = json.loads(foreign_plan.read_text())
     assert plan["worker"].endswith("/bin/tsugumi-worker")
     assert Path(plan["worker"]).is_file()
-    assert after[2].workerReused is False
 
 
 def test_process_environment_is_not_an_implicit_definition_input(core_factory, project, monkeypatch):

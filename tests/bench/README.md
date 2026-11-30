@@ -158,8 +158,8 @@ never zero. There are no estimated startup, hand-over or copy numbers.
 - **Bytes copied:** logical size and source allocated blocks do not count physical
   copying, reflinks, archives, deduplication or retries. Count successful bytes in
   existing copy and blob-transfer loops, with input/output directions separate.
-- **Processes spawned:** resident reuse flags do not count helpers, Nix, remote
-  supervisors or standby refill. Even `workerReused: false` may consume a worker
+- **Processes spawned:** Card PIDs do not count helpers, Nix, remote
+  supervisors or standby refill, and a fresh call may consume a worker
   prefetched earlier by WorkerPool. Count successful spawn calls, including
   standby refill, and return per-invocation/build counters. Reported Card PIDs
   only show processes that actually reached the benchmark body.

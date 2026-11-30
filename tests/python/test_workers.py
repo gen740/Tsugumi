@@ -108,7 +108,7 @@ def test_fresh_worker_per_call(env):
     assert len(recs) == 4
     seen = calls_of(c, run_id)
     assert [calls for _, calls in seen] == [1, 1, 1, 1], seen
-    assert len({worker for worker, _ in seen}) == 4 and not any(r.workerReused for r in recs)
+    assert len({worker for worker, _ in seen}) == 4
 
 
 def test_evaluator_errors_and_timeouts_leave_tsugumid_working(env):

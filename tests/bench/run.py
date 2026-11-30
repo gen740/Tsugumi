@@ -293,8 +293,6 @@ def execute_bundle(root, scenario, timeout, remote, runs, metadata):
             if remote and any(not r["execution_job_id"] or r["execution_service"] != remote.service
                               for r in measured["invocations"]):
                 raise RuntimeError("expected every measured invocation to use the requested remote service")
-            if scenario == "run-list-100" and any(r["worker_reused"] for r in measured["invocations"]):
-                raise RuntimeError("fresh-worker run list unexpectedly reused a worker")
             if scenario == "run-list-100" and (
                     any(r["batch_size"] != 100 for r in measured["invocations"])
                     or [r["implementation_index"] for r in measured["invocations"]] != list(range(1, 101))):
@@ -399,8 +397,6 @@ def main():
                 rows = [r for run in result["runs"] for r in run["invocations"]]
                 result["observed_card_pids"] = sorted({r["fixture"]["pid"] for r in rows})
                 result["distinct_local_card_pids"] = len(result["observed_card_pids"]) if mode == "local" else None
-                result["worker_not_reused_invocations"] = sum(r["worker_reused"] is False for r in rows)
-                result["worker_reused_invocations"] = sum(r["worker_reused"] is True for r in rows)
     except Exception as error:
         failed = True
         report["error"] = str(error)

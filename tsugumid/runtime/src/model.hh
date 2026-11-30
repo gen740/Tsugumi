@@ -86,7 +86,6 @@ struct InvocationSummaryData {
   std::optional<uint64_t> log_truncated_at_bytes;
   std::vector<StageTimeData> stages;
   std::vector<BuildActivityData> building;
-  std::optional<bool> worker_reused;
   std::vector<std::string> outputs_sent;
   std::optional<int64_t> ready_at;
   // The invocation's parameters, captured from its immutable document.

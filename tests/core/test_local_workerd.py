@@ -108,8 +108,6 @@ def test_running_card_rejects_definition_edit_and_retires_after_save(core_factor
     project_with("new").save(client)
     replaced = run(client)
     assert wait_run(client, replaced).state == RunState.succeeded
-    invocation, = client.call("RunInvocationsRequest", runId=replaced, card=path("work")).records
-    assert not invocation.workerReused
 
 
 def active_row(client, run_id, check, timeout=30):

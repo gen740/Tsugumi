@@ -32,7 +32,6 @@ struct CardRunState: Equatable {
   /// Stages of the latest invocation, in the order the core ran them.
   var stages: [StageRecord] = []
   var cached = false
-  var workerReused = false
   /// Outputs the latest invocation sent, and every output that sent a value
   /// in this run.
   var sent: Set<String> = []

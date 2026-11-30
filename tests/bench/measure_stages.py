@@ -127,7 +127,7 @@ def collect(client, run_id, cards=None):
                    **{name: None for name in UNAVAILABLE}}
         rows.append({"card": "/".join(segments), "invocation": record.invocation,
                      "state": record.state, "started_at": record.startedAt, "ended_at": record.endedAt,
-                     "duration_ms": record.durationMs, "worker_reused": record.workerReused,
+                     "duration_ms": record.durationMs,
                      "build_cached": record.buildCached, "execution_service": text(record.executionService),
                      "batch_activation": record.batchActivation, "batch_index": record.batchIndex,
                      "batch_size": record.batchSize, "implementation_index": record.implementationIndex,

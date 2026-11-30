@@ -198,7 +198,6 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
     d.stages.emplace_back(st.phase, st.outcome, !st.end, st.start - base,
                           st.end ? *st.end - base : 0);
   }
-  if (s.worker_reused) d.worker_reused = *s.worker_reused;
   for (const auto& port : s.outputs_sent)
     d.outputs_sent.push_back(cards.port(run, card, true, port));
   if (!s.ready_at)
@@ -290,7 +289,6 @@ auto detail_into(RunCards& cards, int64_t run, int64_t card,
     if (!j.open()) st.end = j.end() + base;
     s.stages.push_back(st);
   }
-  if (d.worker_reused) s.worker_reused = *d.worker_reused;
   s.outputs_sent.clear();
   for (const auto port : d.outputs_sent)
     s.outputs_sent.push_back(cards.port_name(run, card, true, port));

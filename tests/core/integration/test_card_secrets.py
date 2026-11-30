@@ -120,7 +120,6 @@ def test_missing_secret_fails_before_the_card_runs(core_factory, broker, tmp_pat
     assert invocation.failure.kind == FailureKind.not_found
     assert "not_set" in text(invocation.failure.diagnostic)
     assert "database_password" not in text(invocation.failure.diagnostic)
-    assert invocation.workerReused is None
 
 
 @pytest.mark.parametrize("settings,message", [

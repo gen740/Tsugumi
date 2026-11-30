@@ -138,7 +138,6 @@ struct StageProgress: Equatable {
   }
 
   var items: [Item]
-  var workerReused = false
   /// The core's own stage that failed or stopped (a shown stage covers several).
   var failedPart: Stage?
 
@@ -187,7 +186,7 @@ struct StageProgress: Equatable {
       }
       return .init(stage: shown, status: StageProgress.merge(parts, ended: ended), seconds: seconds)
     }
-    return StageProgress(items: items, workerReused: s.workerReused, failedPart: failedPart)
+    return StageProgress(items: items, failedPart: failedPart)
       .onWorker(WorkerStages(records: s.stages, service: s.executionService, live: ended ? nil : s,
                              lastActivity: s.executionLastActivity, buildCached: s.cached ? true : nil))
   }

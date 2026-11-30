@@ -67,7 +67,6 @@ extension ProjectSession {
         Stage(phase: t.phase).map { StageRecord(stage: $0, outcome: t.outcome, start: t.start, end: t.end) }
       }
       next.cached = inv.buildCached == true
-      next.workerReused = inv.workerReused == true
       next.sent = Set(inv.outputsSent.compactMap { $0 })
       next.sentInRun = (prev?.sentInRun ?? []).union(next.sent)
       next.startedAt = inv.startedAt

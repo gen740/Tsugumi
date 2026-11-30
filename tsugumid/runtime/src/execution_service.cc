@@ -317,7 +317,6 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
       card_key + "|" + std::to_string(build.implementation_index);
   auto lease = workers_.acquire(s.run_id, worker_card, key, sp, reuse);
   sp.secrets.reset();
-  s.worker_reused = lease.reused;
   if (!lease.replaced.empty() && request.journal)
     request.journal("fresh_state",
                     "resident worker state started fresh: " + lease.replaced);

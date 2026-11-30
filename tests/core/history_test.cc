@@ -119,7 +119,6 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
   s.run_id = "1";
   s.card = {"step"};
   s.invocation = 1;
-  s.worker_reused = false;
   history.write_sync([&](sql::Db& db) {
     RunSummaryData run;
     run.status.run_id = "1";
@@ -130,13 +129,11 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
     const auto status = History::status(db, "1", {"step"}, 1);
     ASSERT_TRUE(status);
     EXPECT_EQ(status->ready_at, s.ready_at);
-    EXPECT_EQ(status->worker_reused, s.worker_reused);
     s.outputs_sent = {"next"};
     history.complete_invocation(db, record);
   });
   history.read([&](sql::Db& db) {
     S::InvocationDetailT detail;
-    detail.worker_reused = false;
     detail.ready_at = 100;
     // "next" is the first output port the run's Card list learned; the
     // invocation has no parameters and no batch position.
@@ -161,7 +158,6 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
     const auto stored = History::invocation(db, "1", {"step"}, 1);
     ASSERT_TRUE(stored);
     EXPECT_EQ(stored->summary.outputs_sent, s.outputs_sent);
-    EXPECT_EQ(stored->summary.worker_reused, s.worker_reused);
   });
   history.write_sync([](sql::Db& db) {
     db.exec("UPDATE invocations SET detail=substr(detail,1,length(detail)-1)");

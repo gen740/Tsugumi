@@ -191,7 +191,6 @@ table InvocationDetail {
   /// Prepare, evaluate and build were reused at this time: three 0 ms stages
   /// before `stages`.
   reused_build_at:long = null;
-  worker_reused:bool = null;
   /// Output port indexes.
   outputs_sent:[uint];
   /// When the inputs were ready; absent: the first stage's start.

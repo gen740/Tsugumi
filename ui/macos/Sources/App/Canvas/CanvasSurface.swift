@@ -244,7 +244,7 @@ enum PreviewSamples {
                             state: .running, invocation: 3, runContinues: true)
     step.stage = StageProgress(items: [
       .init(stage: .build, status: .reused), .init(stage: .execute, status: .running), .init(stage: .validate, status: .pending),
-    ], workerReused: true)
+    ])
     let gate = CardNodeData(title: String(localized: "合流"), kind: .merge, summary: nil,
                             inputs: [port("value"), port("next")], outputs: [port("out")])
     let out = CardNodeData(title: String(localized: "結果"), kind: .code, summary: nil,

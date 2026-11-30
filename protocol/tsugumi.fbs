@@ -1115,47 +1115,45 @@ table InvocationSummary {
   /// Stages this invocation went through, in order, with their times (core
   /// clock, ms since 1970). Stages that do not apply are absent.
   stages:[StageTime] (id: 10);
-  /// true when the call ran in a worker kept from an earlier invocation.
-  worker_reused:bool = null (id: 11);
   /// Output ports that carried a value downstream (empty while running).
-  outputs_sent:[string] (id: 12);
+  outputs_sent:[string] (id: 11);
   /// When the inputs were all there; started_at - ready_at is the wait for
   /// a free lane (parallel limit, serial Card).
-  ready_at:int64 = null (id: 13);
+  ready_at:int64 = null (id: 12);
   /// Logical service that started this Card's execution, if any.
-  execution_service:string (id: 14);
-  execution_job_id:string (id: 15);
-  execution_state:Tsugumi.Data.RemoteExecutionState (id: 16);
-  batch_activation:uint64 = null (id: 17);
-  batch_index:uint32 = null (id: 18);
-  batch_size:uint32 = null (id: 19);
-  implementation_index:uint32 = null (id: 20);
-  transfer_name:string (id: 21);
-  transfer_direction:string (id: 22);
-  transfer_done:uint64 (id: 23);
-  transfer_total:uint64 (id: 24);
+  execution_service:string (id: 13);
+  execution_job_id:string (id: 14);
+  execution_state:Tsugumi.Data.RemoteExecutionState (id: 15);
+  batch_activation:uint64 = null (id: 16);
+  batch_index:uint32 = null (id: 17);
+  batch_size:uint32 = null (id: 18);
+  implementation_index:uint32 = null (id: 19);
+  transfer_name:string (id: 20);
+  transfer_direction:string (id: 21);
+  transfer_done:uint64 (id: 22);
+  transfer_total:uint64 (id: 23);
   /// The invocation omitted log output at this combined limit, in bytes.
-  log_truncated_at_bytes:uint64 = null (id: 25);
+  log_truncated_at_bytes:uint64 = null (id: 24);
   /// Human-readable name of the implementation: a `label` of a Nix run list
   /// entry.
   /// Absent when the implementation has no label; implementation_index still
   /// identifies it.
-  implementation_label:string (id: 26);
+  implementation_label:string (id: 25);
   /// Names of the Card secrets handed to this invocation's process (never
   /// their values), in the order the Card declares them.
-  secrets:[string] (id: 27);
+  secrets:[string] (id: 26);
   /// What the remote job does now while it runs on the worker (live only).
-  execution_activity:Tsugumi.Data.ExecutionActivity (id: 28);
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 27);
   /// The derivation or path name it builds or substitutes, without its hash.
-  execution_activity_detail:string (id: 29);
+  execution_activity_detail:string (id: 28);
   /// CPU time it used, remote or local (see ActiveInvocation.cpu_ms): growing while it runs, then its last value.
-  cpu_ms:uint64 = null (id: 30);
+  cpu_ms:uint64 = null (id: 29);
   /// When it last wrote output or build log (core clock, live only).
-  last_output_at:int64 = null (id: 31);
+  last_output_at:int64 = null (id: 30);
   /// The last activity the remote job reported (kept after it ended): one
   /// that ended while the worker waited for its store, prepared, built or
   /// fetched never ran the Card.
-  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 32);
+  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 31);
 }
 
 table StageTime {

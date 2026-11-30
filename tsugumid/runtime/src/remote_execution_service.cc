@@ -410,7 +410,6 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
                  "run cancelled before external submission");
 
   s.execution_state = RemoteExecutionState::queued;
-  s.worker_reused = false;
   RemoteJobRecord job{s, instance_, std::move(spec)};
   // Cancellation identity is durable before submission; results are never
   // recovered after restart.

@@ -129,7 +129,7 @@ export abstract class SessionRuns extends SessionViews {
         transfer: (inv.state === D.CardState.running || inv.state === D.CardState.preparing) && inv.transferDirection && inv.transferDone < inv.transferTotal
           ? L('ファイル転送: {0} ({1}/{2} bytes)', s(inv.transferName), String(inv.transferDone), String(inv.transferTotal)) : undefined,
         // Each notification carries the invocation's stages so far.
-        stages: stageRecords(inv.stages), cached: !!inv.buildCached, workerReused: !!inv.workerReused,
+        stages: stageRecords(inv.stages), cached: !!inv.buildCached,
         sent, sentInRun: new Set([...(prev?.sentInRun ?? []), ...sent]),
         startedAt: inv.startedAt !== null ? Number(inv.startedAt) : undefined, endedAt: inv.endedAt !== null ? Number(inv.endedAt) : undefined,
         readyAt: inv.readyAt !== null ? Number(inv.readyAt) : undefined,

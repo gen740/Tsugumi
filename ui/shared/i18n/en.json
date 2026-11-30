@@ -998,7 +998,6 @@
   "前の呼び出し": "Previous call",
   "前へ": "Previous",
   "前回の VM が正常に停止しなかったため、Nix store を検査・修復しています": "Checking and repairing the Nix store after an unclean VM stop",
-  "前回の worker を再利用して実行しました": "Ran in the previous worker again",
   "割り算 半分": "divide half",
   "割合 パーセント": "ratio percent",
   "動かさない": "Don't animate",

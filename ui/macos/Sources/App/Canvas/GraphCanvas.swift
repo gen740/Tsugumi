@@ -1738,7 +1738,6 @@ struct HoverBubble: View {
       if let w = d.worker { facts.append(String(localized: "実行サービス") + ": " + w) }
       if let a = d.activityDetail { facts.append(a) }
       if let l = d.liveness { facts.append(l) }
-      if d.stage?.workerReused == true { facts.append(String(localized: "前回の worker を再利用して実行しました")) }
       let failed = d.state == .failed || d.state == .blocked
       return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon", lines: details,
                    stages: d.invocation > 0 ? d.stage?.marked(d.state).items ?? [] : [], facts: facts,

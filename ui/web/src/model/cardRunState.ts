@@ -43,7 +43,6 @@ export interface CardRunState {
   /** Stages of the latest invocation, in the order the core ran them. */
   stages: StageRecord[]
   cached: boolean
-  workerReused: boolean
   /** Outputs the latest invocation sent, and every output that sent a value in this run. */
   sent: Set<string>
   sentInRun: Set<string>

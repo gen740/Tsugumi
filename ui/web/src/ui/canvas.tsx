@@ -993,7 +993,6 @@ export function cardHoverContent(d: CardNodeData, lines: string[], runId?: strin
   if (d.worker) facts.push(L('{0}: {1}', L('実行サービス'), d.worker))
   if (d.activityDetail) facts.push(d.activityDetail)
   if (d.liveness) facts.push(d.liveness)
-  if (d.stage?.workerReused) facts.push(L('前回の worker を再利用して実行しました'))
   const failed = d.state === D.CardState.failed || d.state === D.CardState.blocked
   return {
     title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', lines, status,

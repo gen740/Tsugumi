@@ -80,7 +80,6 @@ export interface StageItem {
 
 export interface StageProgress {
   items: StageItem[]
-  workerReused: boolean
   /** The core's own stage that failed or stopped (a shown stage covers several). */
   failedPart?: Stage
 }
@@ -90,7 +89,7 @@ export const failedStage = (p: StageProgress | undefined) => p?.items.find((i) =
 
 /** A Card's stages before it ran in this run: all of them still to come. */
 export const notRunStages = (code: boolean): StageProgress =>
-  ({ items: applicableStages(code).map((stage) => ({ stage, status: 'pending' })), workerReused: false })
+  ({ items: applicableStages(code).map((stage) => ({ stage, status: 'pending' })) })
 
 /** The status of a shown stage from the core's stages it covers. */
 export function mergeStageStatus(parts: StageStatus[], ended: boolean): StageStatus {
