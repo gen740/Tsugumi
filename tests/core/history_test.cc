@@ -377,7 +377,8 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
     EXPECT_EQ(after->source_hash, before->source_hash);
     EXPECT_EQ(after->target, before->target);
     EXPECT_EQ(after->propagate, before->propagate);
-    // Both readers use kRunCols; the cursor sequence follows the two flags.
+    // Both readers use kRunSummaryColumns; the cursor sequence follows the two
+    // flags.
     for (auto* history : {&original, &restored}) {
       history->read([&](sql::Db& db) {
         const auto max = History::max_run_seq(db);

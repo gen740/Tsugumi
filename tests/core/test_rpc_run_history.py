@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import sqlite3
 import stat
 from contextlib import closing
 from pathlib import Path
@@ -68,6 +69,54 @@ def successful_run(client):
     status = wait_run(client, run_id)
     assert status.state == RunState.succeeded
     return run_id, status
+
+
+def test_run_pages_bound_encoded_size_for_large_histories(daemon, project):
+    # Generate a closed project's history directly. The targets alone exceed
+    # 16 MiB in total and a 500-row page would exceed the 1 MiB page budget.
+    daemon.stop()
+    count = 5000
+    target = "/".join(["card" * 16] * 56)
+    with closing(sqlite3.connect(project / ".tsugumi/runs.sqlite")) as db, db:
+        db.executemany("INSERT INTO runs(run_id,state,source_hash,target,propagate) VALUES(?,?,?,?,1)",
+                       ((str(i), RunState.succeeded, "a" * 64, target) for i in range(1, count + 1)))
+        db.execute("UPDATE run_counter SET value=?", (count,))
+    client = daemon.start().connect()
+    cursor = None
+    seen = []
+    while len(seen) < count:
+        page = client.call("RunHistoryRequest", limit=500, **({"cursor": cursor} if cursor else {}))
+        assert 0 < len(page.runs) < 500
+        assert len(page.runs) * len(target) < 1 << 20
+        seen.extend(int(text(entry.status.runId)) for entry in page.runs)
+        cursor = text(page.nextCursor)
+        assert bool(cursor) == (len(seen) < count)
+    assert seen == list(range(count, 0, -1))
+
+
+def test_run_pages_leave_large_failures_in_their_records(core_factory, project, tmp_path):
+    """Eight detailed failures alone exceed the transport frame limit."""
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    diagnostic = "worker diagnostic\n" * 125000
+    worker_project(client, project, tmp_path, [{"op": "failure", "message": diagnostic}])
+    run_ids = []
+    for _ in range(9):
+        run_id = run(client)
+        status = wait_run(client, run_id)
+        assert status.state == RunState.failed
+        assert diagnostic in text(status.failure.diagnostic)
+        run_ids.append(run_id)
+
+    first = client.call("RunHistoryRequest", limit=8)
+    second = client.call("RunHistoryRequest", limit=8, cursor=text(first.nextCursor))
+    assert len(first.runs) == 8 and len(second.runs) == 1 and not second.nextCursor
+    entries = [*first.runs, *second.runs]
+    assert [text(r.status.runId) for r in entries] == run_ids[::-1]
+    assert all(r.status.failure is None and not r.status.active for r in entries)
+    status = client.call("RunStatusRequest", runId=run_ids[0])
+    record = client.call("RunRecordRequest", runId=run_ids[0], card=path("work"))
+    assert diagnostic in text(status.failure.diagnostic)
+    assert diagnostic in text(record.record.summary.failure.diagnostic)
 
 
 def test_project_copy_restores_history_and_merges_new_runs(core_factory, project, tmp_path):

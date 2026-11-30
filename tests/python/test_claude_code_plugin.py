@@ -604,3 +604,45 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         assert actions.returncode == 0 and "  runs cancel - " in actions.stdout
     finally:
         stop_resident_services(tmp_path)
+
+
+def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):
+    from harness.daemon import Daemon
+    from harness.fixtures import worker_project
+    from harness.scenario import run, wait_run, worker_launcher
+    from tsugumi_client import text
+    from Tsugumi.Data.RunState import RunState
+
+    project = tmp_path / "project"
+    write_project(project)
+    # Eight diagnostics fit in a project RPC frame. Escaping their quotes in
+    # the Agent tool's JSON text would exceed the CLI connection's frame limit.
+    diagnostic = '"' * 1_120_000
+    run_ids = []
+    with Daemon(project, mocked_builds=True, worker=worker_launcher(tmp_path)) as daemon:
+        client = daemon.connect()
+        worker_project(client, project, tmp_path, [{"op": "failure", "message": diagnostic}])
+        for _ in range(9):
+            run_id = run(client)
+            status = wait_run(client, run_id)
+            assert status.state == RunState.failed
+            assert diagnostic in text(status.failure.diagnostic)
+            run_ids.append(run_id)
+
+    env = isolated_environment(tmp_path)
+
+    def page(*arguments):
+        result = subprocess.run([str(CLI), "runs", "list", "--project", str(project), *arguments],
+                                capture_output=True, text=True, env=env, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert len(result.stdout) < 16_384
+        return json.loads(result.stdout)["value"]
+
+    try:
+        first = page()
+        assert len(first["runs"]) == 8
+        second = page("--cursor", first["next_cursor"])
+        assert [row["status"]["run_id"] for row in first["runs"] + second["runs"]] == run_ids[::-1]
+        assert not second.get("next_cursor")
+    finally:
+        stop_resident_services(tmp_path)

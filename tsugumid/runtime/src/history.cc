@@ -265,11 +265,13 @@ auto put_schema(sql::Db& db, const types::Type& t) -> std::string {
   return hash;
 }
 
-RunSummaryData run_row(sql::Db& db, const sql::Stmt& st) {
-  // Columns: run_id, state, rev, execution_rev, accepted_at, started_at,
-  // ended_at,
-  //          failure, source_hash, target, propagate, commit_id, partial_run,
-  //          uses_partial_result
+constexpr const char* kRunSummaryColumns =
+    "run_id, state, rev, execution_rev, accepted_at, started_at, ended_at, "
+    "source_hash, target, propagate, "
+    "(SELECT commit_id FROM run_commits c WHERE c.run_id = runs.run_id), "
+    "partial_run, uses_partial_result";
+
+auto run_row(const sql::Stmt& st) -> RunSummaryData {
   RunSummaryData s;
   s.status.run_id = st.text(0);
   s.status.state = static_cast<RunState>(st.i64(1));
@@ -278,22 +280,21 @@ RunSummaryData run_row(sql::Db& db, const sql::Stmt& st) {
   s.status.accepted_at = st.opt_i64(4);
   s.status.started_at = st.opt_i64(5);
   s.status.ended_at = st.opt_i64(6);
-  s.status.failure = col_failure(db, st, 7);
-  s.source_hash = st.text(8);
-  s.target = path_from_key(st.text(9));
-  s.propagate = st.i64(10) != 0;
-  if (!st.is_null(11)) s.status.commit = st.text(11);
-  s.status.partial_run = st.i64(12) != 0;
-  s.status.uses_partial_result = st.i64(13) != 0;
+  s.source_hash = st.text(7);
+  s.target = path_from_key(st.text(8));
+  s.propagate = st.i64(9) != 0;
+  if (!st.is_null(10)) s.status.commit = st.text(10);
+  s.status.partial_run = st.i64(11) != 0;
+  s.status.uses_partial_result = st.i64(12) != 0;
   return s;
 }
 
-constexpr const char* kRunCols =
-    "run_id, state, rev, execution_rev, accepted_at, started_at, ended_at, "
-    "failure, source_hash, "
-    "target, propagate, (SELECT commit_id FROM run_commits c WHERE c.run_id = "
-    "runs.run_id), "
-    "partial_run, uses_partial_result";
+auto read_run(sql::Db& db, sql::Stmt& st) -> std::optional<RunSummaryData> {
+  if (!st.step()) return std::nullopt;
+  auto row = run_row(st);
+  row.status.failure = col_failure(db, st, 13);
+  return row;
+}
 
 auto log_truncated_at(sql::Db& db, const std::string& run_id,
                       const CardPath& card, uint64_t invocation,
@@ -1069,19 +1070,16 @@ auto History::mark_log_truncated(sql::Db& db, const std::string& run_id,
 
 std::optional<RunSummaryData> History::run(sql::Db& db,
                                            const std::string& run_id) {
-  auto st = db.prepare(std::string("SELECT ") + kRunCols +
-                       " FROM runs WHERE run_id=?");
+  auto st = db.prepare(std::string("SELECT ") + kRunSummaryColumns +
+                       ", failure FROM runs WHERE run_id=?");
   st.bind(1, run_id);
-  if (!st.step()) return std::nullopt;
-  return run_row(db, st);
+  return read_run(db, st);
 }
 
 std::optional<RunSummaryData> History::latest_run(sql::Db& db) {
-  auto st =
-      db.prepare(std::string("SELECT ") + kRunCols +
-                 " FROM runs ORDER BY seq DESC LIMIT 1");
-  if (!st.step()) return std::nullopt;
-  return run_row(db, st);
+  auto st = db.prepare(std::string("SELECT ") + kRunSummaryColumns +
+                       ", failure FROM runs ORDER BY seq DESC LIMIT 1");
+  return read_run(db, st);
 }
 
 std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
@@ -1722,7 +1720,7 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
                                                int64_t below_seq,
                                                int64_t max_seq, uint64_t limit,
                                                std::vector<int64_t>* seqs) {
-  std::string q = std::string("SELECT ") + kRunCols +
+  std::string q = std::string("SELECT ") + kRunSummaryColumns +
                   ", seq FROM runs WHERE seq<=?1 AND seq<?2 AND (?3=0 OR "
                   "EXISTS(SELECT 1 FROM artifacts a WHERE a.run_id=runs.run_id "
                   "AND (?4 IS NULL OR a.card=?4))) AND "
@@ -1738,10 +1736,8 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
   st.bind(5, limit);
   std::vector<RunSummaryData> out;
   while (st.step()) {
-    out.push_back(run_row(db, st));
-    if (seqs)
-      seqs->push_back(
-          st.i64(14));  // after kRunCols, including both partial-run flags
+    out.push_back(run_row(st));
+    if (seqs) seqs->push_back(st.i64(13));  // seq follows kRunSummaryColumns
   }
   return out;
 }

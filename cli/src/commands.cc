@@ -210,9 +210,14 @@ auto PrintTools(const f::path& executable) -> void {
   }
 }
 
-auto RunTool(const f::path& executable, const std::vector<std::string>& args) -> std::optional<int> {
+auto RunTool(const f::path& executable, std::vector<std::string> args) -> std::optional<int> {
   AgentTools tools(LaunchFromEnvironment(
       executable, args.empty() ? "tsugumi" : "tsugumi " + args.front()));
+  // History is a direct Agent tool. Both CLI spellings use its schema and cursor.
+  if (args.size() >= 2 && args[0] == "runs" && args[1] == "list") {
+    args[0] = "run";
+    args[1] = "history";
+  }
   const auto catalog = tools.Catalog();
   const auto families = Families(catalog);
   if (!args.empty() && std::ranges::contains(families, args[0])) {
@@ -224,6 +229,7 @@ auto RunTool(const f::path& executable, const std::vector<std::string>& args) ->
     const auto [action, used] = Find(actions, args);
     if (!action) {
       std::cout << "tsugumi " << family << " <action> [options]\n\nActions:\n";
+      if (family == "runs") std::cout << "  runs list - list a page of run history\n";
       for (const auto& a : actions)
         std::cout << "  " << Spoken(a.name) << " - " << a.description.substr(0, a.description.find('\n')) << '\n';
       return args.size() == 1 || args[1] == "--help" || args[1] == "-h" ? 0 : 64;

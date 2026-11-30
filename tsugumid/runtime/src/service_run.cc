@@ -63,7 +63,7 @@ auto artifact_label(const ArtifactData& artifact) -> std::string {
 }
 
 constexpr uint32_t kInlineLimit = 256u << 10;
-constexpr size_t kPagePayload = (1u << 20) - 8192;
+constexpr size_t kMaxRunPageBytes = 1u << 20;
 
 template <class Integer>
 auto cursor_position(std::string_view text) -> Integer {
@@ -421,43 +421,45 @@ void Service::run_history(RequestIn& req) {
   if (r->cursor() && (hi < 0 || below > hi))
     throw Failed(FailureKind::invalid_cursor, "invalid run history cursor");
   std::vector<int64_t> seqs;
+  int64_t top = hi;
   auto runs = history_->read([&](sql::Db& db) {
-    int64_t top = hi >= 0 ? hi : History::max_run_seq(db);
-    auto out = History::runs_page(db, card, artifacts_only, below, top,
-                                  limit + 1, &seqs);
-    seqs.push_back(top);  // remember the bound for the cursor
-    return out;
+    if (top < 0) top = History::max_run_seq(db);
+    return History::runs_page(db, card, artifacts_only, below, top,
+                              limit + 1, &seqs);
   });
-  int64_t top = seqs.back();
-  seqs.pop_back();
-  // Active runs report live state.
-  auto active = scheduler_->active_status();
-  FBB b;
-  std::vector<flatbuffers::Offset<R::RunSummary>> out;
-  size_t bytes = 0;
-  bool more = false;
-  int64_t last = 0;
-  for (size_t i = 0; i < runs.size(); ++i) {
-    if (out.size() >= limit || bytes > kPagePayload) {
-      more = true;
-      break;
+  if (auto active = scheduler_->active_status()) {
+    for (auto& run : runs) {
+      if (active->run_id == run.status.run_id) {
+        active->failure.reset();
+        run.status = std::move(*active);
+        break;
+      }
     }
-    auto s = runs[i];
-    if (active && active->run_id == s.status.run_id) s.status = *active;
-    out.push_back(wire::run_summary(b, s));
-    bytes += 512;
-    last = seqs[i];
   }
-  auto v = b.CreateVector(out);
-  auto cur =
-      more ? b.CreateString(history_->make_cursor(top, std::to_string(last)))
-           : flatbuffers::Offset<flatbuffers::String>();
-  R::RunPageBuilder pb(b);
-  pb.add_runs(v);
-  if (more) pb.add_next_cursor(cur);
-  auto off = pb.Finish();
-  reply(req,
-        wire::reply(b, req.request_id, R::ReplyPayload::RunPage, off.Union()));
+  // The row count bounds the query. The encoded size bounds the reply,
+  // including variable-length Card paths, the cursor and the RPC envelope.
+  size_t count = std::min<size_t>(limit, runs.size());
+  for (;;) {
+    FBB b;
+    std::vector<flatbuffers::Offset<R::RunSummary>> out;
+    for (size_t i = 0; i < count; ++i)
+      out.push_back(wire::run_summary(b, runs[i]));
+    const auto cursor = count < runs.size()
+                            ? b.CreateString(history_->make_cursor(
+                                  top, std::to_string(seqs[count - 1])))
+                            : flatbuffers::Offset<flatbuffers::String>();
+    auto page = R::CreateRunPage(b, b.CreateVector(out), cursor);
+    auto frame =
+        wire::reply(b, req.request_id, R::ReplyPayload::RunPage, page.Union());
+    if (frame.size() <= kMaxRunPageBytes) {
+      reply(req, std::move(frame));
+      return;
+    }
+    if (count <= 1)
+      throw Failed(FailureKind::resource_limit,
+                   "run summary exceeds the page limit");
+    count /= 2;
+  }
 }
 
 void Service::run_latest_invocations(RequestIn& req) {

@@ -8,6 +8,12 @@ A **Partial run** (**部分実行**) consumes saved inputs when running one Card
 
 The RPC exposes `RunStatus.partial_run` and `RunStatus.uses_partial_result` in status replies, `RunSummary.status` in run lists, and run events. These flags are stored with the run in the primary history, independently of whether input/output bytes or artifacts are kept.
 
+From the CLI, `tsugumi runs list --project <folder>` returns one page, newest
+first. Pass the returned `next_cursor` as `--cursor` for the next page.
+The Agent uses `run_history` with the same cursor. Both default to eight runs.
+Use `run_status` for a run's failure diagnostic and `run_record` for an
+invocation's details.
+
 ## Inspect an invocation
 
 The root project's `runWorkerLimit` sets the total number of worker invocations a run may start (default 4096). If a batch needs more invocations than remain, its history shows an `execution_limit` failure before any member starts. Earlier invocations keep their results.
