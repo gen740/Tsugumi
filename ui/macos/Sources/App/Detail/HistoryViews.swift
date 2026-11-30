@@ -28,12 +28,6 @@ enum ExecutionHistorySelection {
     if let active, available.contains(active) { return active }
     return available.first
   }
-
-  static func invocation(_ selected: UInt64?, previous: [UInt64], available: [UInt64]) -> UInt64? {
-    // Follow new calls only while the reader was already following the latest one.
-    if let selected, selected != previous.last, available.contains(selected) { return selected }
-    return available.last
-  }
 }
 
 /// Runs of one Card (filter by success/failure) → invocations → what one
@@ -47,12 +41,10 @@ struct CardExecutionView: View {
   @State private var runs: [Tsugumi_RPC_RunSummaryT] = []
   @State private var filter = Filter.all
   @State private var runId: String?
-  @State private var invocations: [Tsugumi_RPC_InvocationSummaryT] = []
-  @State private var batches: [Tsugumi_RPC_RunBatchT] = []
-  @State private var cursors: [String] = []
-  @State private var nextCursor: String?
+  @State private var calls = HistoryInvocationSelection()
+  @State private var batches: [Tsugumi_RPC_RunBatchT]?
   @State private var batchRevision = 0
-  @State private var invocation: UInt64?
+  private var invocation: UInt64? { calls.number }
   @State private var record: Tsugumi_RPC_RecordResultT?
   @State private var recordError: String?
   @State private var error: String?
@@ -91,7 +83,6 @@ struct CardExecutionView: View {
     let runId: String?
     let invocation: UInt64?
     let execution: ExecutionHistoryRefresh
-    var cursor: String? = nil
     var batchRevision = 0
   }
 
@@ -143,29 +134,24 @@ struct CardExecutionView: View {
                 Label("呼び出しの記録を待っています", systemImage: "clock")
                   .lineLimit(1).help("呼び出しの記録を待っています")
               } else {
-                ExecutionHistoryInvocationPicker(invocations: invocations, selection: $invocation,
-                                                 paged: !cursors.isEmpty || nextCursor != nil)
+                ExecutionHistoryInvocationPicker(calls: $calls)
                 if let batch = selectedBatch, batch.executionList {
                   Text(verbatim: "×\(batch.invocationCount)").font(.caption.monospaced()).lineLimit(1)
                     .help("実行リストの要素数")
-                }
-                if !cursors.isEmpty || nextCursor != nil {
-                  Button { nextCursor = nil; cursors.removeLast() } label: { Image(systemName: "chevron.left") }
-                    .disabled(cursors.isEmpty).help("前の 500 回").accessibilityLabel(Text("前へ"))
-                  Button {
-                    if let next = nextCursor { nextCursor = nil; cursors.append(next) }
-                  } label: { Image(systemName: "chevron.right") }
-                    .disabled(nextCursor == nil).help("次の 500 回").accessibilityLabel(Text("次へ"))
                 }
               }
             } trailing: {
               if let runId {
                 DeleteRunCategory(session: session, runId: runId)
                 Button("ログ") { model.openLog(runId: runId, invocation: invocation) }
-                  .disabled(record?.exists == false).help("この呼び出しのログを「ログ」で開きます")
+                  .disabled(record?.exists != true).help("この呼び出しのログを「ログ」で開きます")
               }
             }
             Divider()
+            if calls.rejected {
+              Text("1 から \(calls.count) までの整数を入力してください。")
+                .font(.caption).foregroundStyle(.red)
+            }
             if waitingForInvocation {
               Text("呼び出しが記録されると表示します。")
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1)
@@ -174,11 +160,11 @@ struct CardExecutionView: View {
             } else if let recordError {
               ContentUnavailableView("履歴を読み込めませんでした", systemImage: "exclamationmark.triangle",
                                      description: Text(recordError))
-            } else if record == nil {
-              ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if record?.exists == false {
+            } else if (batches != nil && calls.count == 0) || record?.exists == false {
               ContentUnavailableView("この実行では呼び出されていません", systemImage: "circle.dotted",
                                      description: Text("実行の対象に含まれなかったか、入力がそろう前に実行が終わりました。"))
+            } else if record == nil {
+              ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
               detailForm
             }
@@ -188,7 +174,7 @@ struct CardExecutionView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .task(id: DetailRefresh(runId: runId, invocation: nil, execution: ExecutionHistoryRefresh(session: session, card: cardKey), cursor: cursors.last, batchRevision: batchRevision)) {
+    .task(id: DetailRefresh(runId: runId, invocation: nil, execution: ExecutionHistoryRefresh(session: session, card: cardKey), batchRevision: batchRevision)) {
       await loadInvocations()
     }
     .task(id: DetailRefresh(runId: runId, invocation: invocation, execution: ExecutionHistoryRefresh(session: session, card: cardKey), batchRevision: batchRevision)) {
@@ -197,14 +183,14 @@ struct CardExecutionView: View {
   }
 
   private var waitingForInvocation: Bool {
-    session.runActive && runId == session.currentRunId && invocations.isEmpty && record?.record == nil
+    session.runActive && runId == session.currentRunId && calls.count == 0 && record?.record == nil
   }
 
   private var selectedBatch: Tsugumi_RPC_RunBatchT? {
-    if let id = invocations.first(where: { $0.invocation == invocation })?.batchActivation {
-      return batches.first { $0.activation == id }
+    if let id = record?.record?.summary.batchActivation {
+      return batches?.first { $0.activation == id }
     }
-    return batches.last
+    return batches?.last
   }
 
   private var filtered: [Tsugumi_RPC_RunSummaryT] {
@@ -266,8 +252,14 @@ struct CardExecutionView: View {
     Section("情報") {
       LabeledContent("状態", value: r.status.state.label)
       if let mark = runMark(r.run.status) { LabeledContent("実行の種類", value: mark) }
-      if let s = r.record?.summary ?? invocations.first(where: { $0.invocation == invocation }) {
-        LabeledContent("呼び出し", value: invocationOrdinal(s, total: r.aggregate.calls))
+      if let s = r.record?.summary {
+        LabeledContent("呼び出し", value: invocationOrdinal(s, total: calls.count))
+        if let index = s.batchIndex, let size = s.batchSize, size > 1 {
+          LabeledContent("実行リスト", value: "\(index)/\(size)")
+        }
+        if let label = s.implementationLabel, !label.isEmpty {
+          LabeledContent("実装名", value: label)
+        }
         LabeledContent("段階", value: String(describing: s.phase))
         LabeledContent("開始", value: formatMillis(s.startedAt))
         LabeledContent("終了", value: formatMillis(s.endedAt))
@@ -344,9 +336,9 @@ struct CardExecutionView: View {
     return String(localized: "送信済み: \(String(push.paths)) パス（\(bytes)）、キャッシュにある \(String(push.skipped)) パスは省略")
   }
 
-  private func invocationOrdinal(_ s: Tsugumi_RPC_InvocationSummaryT, total: UInt64?) -> String {
+  private func invocationOrdinal(_ s: Tsugumi_RPC_InvocationSummaryT, total: UInt64) -> String {
     let n = s.invocation ?? 0
-    guard let total, total > 1 else { return String(localized: "\(n) 回目（この実行で 1 回だけ）") }
+    guard total > 1 else { return String(localized: "\(n) 回目（この実行で 1 回だけ）") }
     return String(localized: "\(n) 回目（この実行で \(total) 回）")
   }
 
@@ -376,36 +368,35 @@ struct CardExecutionView: View {
   private func selectRun(_ id: String?) {
     guard runId != id else { return }
     runId = id
-    invocations = []
-    batches = []
-    cursors = []
-    nextCursor = nil
-    invocation = nil
+    calls = HistoryInvocationSelection()
+    batches = nil
     record = nil
     recordError = nil
   }
 
   private func loadInvocations() async {
     guard let rpc = session.rpc, let selectedRun = runId else { return }
-    let cursor = cursors.last
-    let result = try? await rpc.invocations(runId: selectedRun, card: path(cardKey), cursor: cursor)
-    guard !Task.isCancelled, runId == selectedRun, cursor == cursors.last else { return }
-    let page = result?.records.compactMap { $0 } ?? []
-    batches = result?.batches.compactMap { $0 } ?? []
-    nextCursor = result?.nextCursor
-    invocation = ExecutionHistorySelection.invocation(invocation, previous: invocations.compactMap { $0.invocation },
-                                                       available: page.compactMap { $0.invocation })
-    invocations = page
+    do {
+      let page = try await rpc.latestInvocations(runId: selectedRun)
+      guard !Task.isCancelled, runId == selectedRun else { return }
+      let latest = page.records.compactMap { $0 }.first { key($0.card.path) == cardKey }
+      calls.update(latest: latest?.invocation ?? 0, record: record)
+      batches = page.batches.compactMap { $0 }.filter { key($0.card.path) == cardKey }
+    } catch {
+      guard !Task.isCancelled, runId == selectedRun else { return }
+      self.error = String(localized: "履歴を読み込めません: \(String(describing: error))")
+    }
   }
 
   private func loadRecord() async {
     guard let rpc = session.rpc, let selectedRun = runId else { record = nil; return }
-    let selectedInvocation = invocation
+    guard let selectedInvocation = invocation else { record = nil; return }
+    if selectedInvocation != record?.selectedInvocation { record = nil }
     do {
-      let next = try await rpc.record(runId: selectedRun, card: path(cardKey), invocation: selectedInvocation,
-                                      followLatest: selectedInvocation == nil)
+      let next = try await rpc.record(runId: selectedRun, card: path(cardKey), invocation: selectedInvocation)
       guard !Task.isCancelled, runId == selectedRun, invocation == selectedInvocation else { return }
       record = next
+      if next.run.status.endedAt != nil { calls.update(latest: calls.count, record: next) }
       recordError = nil
     } catch {
       guard !Task.isCancelled, runId == selectedRun, invocation == selectedInvocation else { return }
@@ -458,48 +449,6 @@ struct ExecutionHistoryPanes<Runs: View, Detail: View>: View {
   }
 }
 
-/// Which call of the Card this is. A Card is called once each time its inputs
-/// are all there (once per element of an execution list), so most runs have
-/// one call: that is said, with no menu of one item.
-struct ExecutionHistoryInvocationPicker: View {
-  let invocations: [Tsugumi_RPC_InvocationSummaryT]
-  @Binding var selection: UInt64?
-  /// More calls than one page (500) shows.
-  var paged = false
-
-  static let explanation = String(localized: "Card は入力がそろうたびに 1 回呼び出されます（実行リストなら要素ごと）。ほかの実行の呼び出しは左の一覧で実行を選びます。")
-
-  var body: some View {
-    Text("呼び出し").fixedSize().accessibilityHidden(true)
-      .anchorPreference(key: ExecutionHistoryControlBounds.self, value: .bounds) { ["label": $0] }
-    Group {
-      if invocations.count <= 1 && !paged {
-        Text(invocations.first.map { Self.label($0) + " · " + String(localized: "この実行で 1 回だけ") } ?? String(localized: "呼び出しなし"))
-          .lineLimit(1).truncationMode(.middle)
-          .frame(minWidth: 0, maxWidth: 320, alignment: .leading)
-      } else {
-        Picker("呼び出し", selection: $selection) {
-          ForEach(invocations, id: \.invocation) { i in Text(Self.label(i)).lineLimit(1).tag(i.invocation) }
-        }
-        .pickerStyle(.menu).labelsHidden().frame(minWidth: 0, maxWidth: 320)
-        Text(paged ? String(localized: "500 回ずつ") : String(localized: "全 \(invocations.count) 回"))
-          .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-      }
-    }
-    .help(Self.explanation)
-    .anchorPreference(key: ExecutionHistoryControlBounds.self, value: .bounds) { ["invocation": $0] }
-  }
-
-  static func label(_ i: Tsugumi_RPC_InvocationSummaryT) -> String {
-    String(localized: "\(i.invocation ?? 0) 回目") + " · " + i.state.label
-      // A call of an execution list says which element it took.
-      + (i.batchIndex.flatMap { index in i.batchSize.flatMap { $0 > 1 ? " · " + String(localized: "実行リスト \(index)/\($0)") : nil } } ?? "")
-      // A named implementation (run list label or swept values) says which one it ran.
-      + (i.implementationLabel.flatMap { $0.isEmpty ? nil : " · " + $0 } ?? "")
-      + (i.durationMs.map { " · \(formatDuration(Double($0) / 1000))" } ?? "")
-  }
-}
-
 /// The invocation controls on one row, with room kept for the trailing actions.
 struct ExecutionHistoryDetailHeader<InvocationControls: View, Trailing: View>: View {
   @ViewBuilder var invocationControls: () -> InvocationControls
@@ -513,14 +462,6 @@ struct ExecutionHistoryDetailHeader<InvocationControls: View, Trailing: View>: V
     }
     .lineLimit(1)
     .padding(6).fixedSize(horizontal: false, vertical: true)
-  }
-}
-
-/// Control bounds let offscreen layout tests inspect SwiftUI and AppKit pickers alike.
-struct ExecutionHistoryControlBounds: PreferenceKey {
-  static var defaultValue: [String: Anchor<CGRect>] { [:] }
-  static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
-    value.merge(nextValue(), uniquingKeysWith: { _, next in next })
   }
 }
 

@@ -115,8 +115,8 @@
 .execution-history { container-type: inline-size; min-width: 0; }
 .execution-history > .hsplit > .hsplit-pane:first-child { max-width: 280px; }
 .history-detail-header { flex: none; }
-.history-invocation > .select-row { flex: 1; }
-.history-invocation select { min-width: 0; width: 100%; }
+.history-invocation label { min-width: 0; white-space: nowrap; }
+.history-invocation input { min-width: 3ch; width: 6ch; }
 .history-invocation > button, .history-invocation > .caption { flex: none; white-space: nowrap; }
 .history-invocation { flex: 1; }
 /* Inputs and outputs a Card does not record: the section stays, greyed. */

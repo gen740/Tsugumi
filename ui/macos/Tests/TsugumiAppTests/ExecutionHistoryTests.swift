@@ -146,13 +146,6 @@ extension ChatResumeTests {
   #expect(ExecutionHistorySelection.run(nil, available: [], active: "unrelated") == nil)
 }
 
-@Test func executionHistoryFollowsNewInvocationsButPreservesAnEarlierCall() {
-  #expect(ExecutionHistorySelection.invocation(nil, previous: [], available: [1]) == 1)
-  #expect(ExecutionHistorySelection.invocation(1, previous: [1], available: [1, 2]) == 2)
-  #expect(ExecutionHistorySelection.invocation(1, previous: [1, 2], available: [1, 2, 3]) == 1)
-  #expect(ExecutionHistorySelection.invocation(3, previous: [1, 2, 3], available: []) == nil)
-}
-
 @Test func executionHistoryDetectsSilentBuildAndTerminationTransitions() {
   var building = CardRunState(state: .running, invocation: 1, phase: .build)
   building.stages = [StageRecord(stage: .build, outcome: .running, start: 1)]
@@ -220,10 +213,8 @@ extension ChatResumeTests {
       HistoryLayoutProbe { measurement.frames[name] = $0 }
     }
     let header = ExecutionHistoryDetailHeader {
-      ExecutionHistoryInvocationPicker(invocations: Self.invocations, selection: .constant(2), paged: true)
+      ExecutionHistoryInvocationPicker(calls: .constant(Self.calls(525)))
       Text("×3").fixedSize()
-      Button {} label: { Image(systemName: "chevron.left") }
-      Button {} label: { Image(systemName: "chevron.right") }
     } trailing: {
       Button("ログ") {}
     }
@@ -289,7 +280,7 @@ extension ChatResumeTests {
         if invocationCount == 0 {
           Label("呼び出しの記録を待っています", systemImage: "clock").lineLimit(1)
         } else {
-          ExecutionHistoryInvocationPicker(invocations: Array(Self.invocations.prefix(invocationCount)), selection: .constant(1))
+          ExecutionHistoryInvocationPicker(calls: .constant(Self.calls(UInt64(invocationCount))))
         }
       } trailing: {
         Button("ログ") {}
@@ -307,13 +298,10 @@ extension ChatResumeTests {
     return run
   }
 
-  private static var invocations: [Tsugumi_RPC_InvocationSummaryT] {
-    (1...3).map { number in
-      let item = Tsugumi_RPC_InvocationSummaryT()
-      item.invocation = UInt64(number); item.state = .succeeded; item.durationMs = 12345
-      item.batchIndex = UInt32(number); item.batchSize = 3
-      return item
-    }
+  private static func calls(_ count: UInt64) -> HistoryInvocationSelection {
+    var calls = HistoryInvocationSelection()
+    calls.update(latest: count, record: nil)
+    return calls
   }
 }
 
