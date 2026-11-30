@@ -123,9 +123,8 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
       EXPECT_TRUE(value.starts_with("OUTPUT_HEAD"));
       EXPECT_TRUE(value.ends_with("OUTPUT_TAIL"));
     }
-    EXPECT_EQ(
-        JsonString(model_shell, std::string("/value/") + stream + "_size"),
-        "900000");
+    EXPECT_TRUE(
+        JsonBool(model_shell, std::string("/value/") + stream + "_truncated"));
   }
   // Overflow recovery reshapes the original record once at the smaller cap.
   for (const auto cap : {agent::kToolResultBytes / 2, size_t{1024}}) {
