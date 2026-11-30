@@ -100,6 +100,8 @@ export interface CheckpointNotice {
   /** The checkpoint Card's name. */
   cardName: string
   readProjectFile?: (path: string) => Promise<Uint8Array>
+  /** A view's own notification: the view session a click shows. */
+  view?: string
 }
 
 export const noticeSubtitle = (n: Pick<CheckpointNotice, 'project' | 'cardName'>) => `${n.project} · ${n.cardName}`
@@ -133,7 +135,7 @@ export function presentCheckpoint(notice: CheckpointNotice, reveal: () => void, 
     try {
       const shown = new api(c.title, {
         body: noticeSubtitle(notice) + (c.body ? '\n' + c.body : ''),
-        tag: `${c.run}/${c.card}/${c.invocation}`, silent: true,
+        tag: notice.view ? `view/${notice.view}/${c.reachedAt}` : `${c.run}/${c.card}/${c.invocation}`, silent: true,
       })
       shown.onclick = () => {
         window.focus()

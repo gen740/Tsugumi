@@ -8,6 +8,7 @@ import { path } from '../model/documentValues'
 import type { Workspace } from '../model/workspace'
 import { Button } from './controls'
 import { Icon } from './icons'
+import { viewFrames } from './cardViews'
 import { L } from '../i18n'
 
 /** Shows the checkpoint's Card selected on its canvas and its run's log. */
@@ -20,6 +21,12 @@ export function revealCheckpoint(workspace: Workspace, notice: CheckpointNotice)
   if (!tab) return
   tab.setSelection([card])
   requestAnimationFrame(() => canvasFor(session, tab).reveal(card))
+  // A view's own notification shows the view.
+  const view = notice.view ? session.liveViews.get(notice.view) : undefined
+  if (view) {
+    viewFrames.update(viewFrames.frame(view, 0), { minimized: false })
+    return
+  }
   workspace.showLog(card, undefined, invocation, run)
 }
 

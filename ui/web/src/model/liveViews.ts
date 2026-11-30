@@ -29,7 +29,14 @@ export class LiveView {
     readonly session: string, readonly card: CardKey, readonly name: string,
     readonly type: string, readonly mode: number, readonly width: number, readonly height: number,
     readonly flags = 0,
+    /** WINDOW with PLACE: fractions 0..1 of the page. */
+    readonly x = 0, readonly y = 0,
   ) {}
+
+  /** A WINDOW the Card opened without a title bar or frame. */
+  get undecorated() { return this.mode === ViewMode.window && (this.flags & 4) !== 0 }
+  /** A WINDOW the Card placed at x, y. */
+  get placed() { return this.mode === ViewMode.window && (this.flags & 8) !== 0 }
 
   setRecipient(card: string, registered: boolean) {
     if (registered) this.recipients.add(card)

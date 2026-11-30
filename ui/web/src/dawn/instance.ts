@@ -1,6 +1,7 @@
 import { Handles, textureFormatValue, webgpuImports } from '../../shared/gen/webgpu_imports.gen.js'
 import { checkViewAbi, viewExport, type ViewCallback } from './loadView'
 import { sampleRate, type DawnInput, type TextArea, type ViewSize } from './workerProtocol'
+import { copyMax, dragRects, dragRegionsMax, NotificationBudget, notifyLimits, type ViewRequest } from '../model/viewRequests'
 
 const messageMax = 1 << 24
 // A project path has at most 16 segments of 64 characters, plus separators.
@@ -50,6 +51,8 @@ interface ViewHost {
   onFatal(error: unknown): void
   onCall(started: boolean): void
   onTextArea(area: TextArea | null): void
+  /** Answers a request of the window at once: 0, or negative to refuse. */
+  request?(request: ViewRequest): number
 }
 
 export const absoluteNow = () => performance.timeOrigin + performance.now()
@@ -120,6 +123,10 @@ export class DawnViewInstance {
         tsugumi: {
           tsugumi_view_read: (ptr: number, length: number) => this.read(ptr, length),
           tsugumi_view_send: (to: number, ptr: number, length: number) => this.send(to, ptr, length),
+          tsugumi_view_notify: (title: number, body: number, sound: number) => this.notify(title, body, sound),
+          tsugumi_view_drag_regions: (ptr: number, count: number) => this.dragRegions(ptr, count),
+          tsugumi_view_request_size: (width: number, height: number) => this.requestSize(width, height),
+          tsugumi_view_copy: (ptr: number) => this.copy(ptr),
         },
       })
       this.exports = instance.exports
@@ -386,6 +393,53 @@ export class DawnViewInstance {
     } catch {
       return undefined
     }
+  }
+
+  /** A NUL-terminated UTF-8 string of at most `max` bytes. */
+  private text(ptr: number, max: number): string | undefined {
+    const offset = ptr >>> 0
+    const remaining = Math.min(max + 1, (this.memory?.buffer.byteLength ?? 0) - offset)
+    const bytes = offset && remaining > 0 ? this.memoryBytes(offset, remaining) : undefined
+    const end = bytes?.indexOf(0) ?? -1
+    if (!bytes || end < 0) return undefined
+    try {
+      return utf8.decode(bytes.subarray(0, end))
+    } catch {
+      return undefined
+    }
+  }
+
+  private readonly budget = new NotificationBudget()
+
+  private notify(titlePtr: number, bodyPtr: number, soundPtr: number): number {
+    if (this.stopped) return -1
+    const title = this.text(titlePtr, notifyLimits.title)
+    const body = this.text(bodyPtr, notifyLimits.body)
+    const sound = this.text(soundPtr, notifyLimits.sound)
+    if (!title || body === undefined || sound === undefined) return -1
+    if (!this.budget.allow()) return -2
+    return this.options.request?.({ kind: 'notify', title, body, sound }) ?? -1
+  }
+
+  private dragRegions(ptr: number, count: number): number {
+    if (this.stopped || (count >>> 0) > dragRegionsMax) return -1
+    const n = count >>> 0
+    const bytes = n ? this.memoryBytes(ptr, n * 16) : new Uint8Array()
+    if (!bytes || (n && !(ptr >>> 0))) return -1
+    const values = new Float32Array(bytes.slice().buffer)
+    const rects = dragRects(Array.from({ length: n }, (_, i) => Array.from(values.subarray(i * 4, i * 4 + 4))))
+    return rects ? this.options.request?.({ kind: 'drag', rects }) ?? -1 : -1
+  }
+
+  private requestSize(width: number, height: number): number {
+    const w = width >>> 0, h = height >>> 0
+    if (this.stopped || !w || !h) return -1
+    return this.options.request?.({ kind: 'size', width: w, height: h }) ?? -1
+  }
+
+  private copy(ptr: number): number {
+    const text = this.stopped ? undefined : this.text(ptr, copyMax)
+    return text === undefined ? -1 : this.options.request?.({ kind: 'copy', text }) ?? -1
   }
 
   private send(toPtr: number, ptr: number, size: number): number {

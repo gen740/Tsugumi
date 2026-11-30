@@ -258,6 +258,39 @@ try {
   assert.equal(viewOwnsKeys(focused(false)), false)
   assert.equal(viewOwnsKeys(null), false)
   typing.dispose()
+
+  // A view asks its window for a notification (3 in 30 seconds), drag
+  // regions, a size and a copy; the host answers each at once.
+  const { module: asking } = await loadView(encodeView({
+    imports: [
+      { module: 'tsugumi', name: 'tsugumi_view_notify', params: [i32, i32, i32] },
+      { module: 'tsugumi', name: 'tsugumi_view_drag_regions', params: [i32, i32] },
+      { module: 'tsugumi', name: 'tsugumi_view_request_size', params: [i32, i32] },
+      { module: 'tsugumi', name: 'tsugumi_view_copy', params: [i32] },
+    ],
+    callbacks: { key: { params: [i32, i32, i32, i64], code: [
+      ...store(200, constant(84)), ...store(201, constant(0)),
+      ...store(210, constant(66)), ...store(211, constant(0)), ...store(220, constant(0)),
+      ...Array.from({ length: 3 }, () => expect([...constant(200), ...constant(210), ...constant(220), 0x10, 0], 0)).flat(),
+      ...[...constant(200), ...constant(210), ...constant(220), 0x10, 0, 0x41, 0x7e, 0x47, 0x04, 0x40, 0x00, 0x0b],
+      ...expect([...constant(0), ...constant(0), 0x10, 1], 0),
+      ...expect([...constant(640), ...constant(480), 0x10, 2], 0),
+      ...expect([...constant(0), ...constant(0), 0x10, 2], -1),
+      ...expect([...constant(200), 0x10, 3], 0),
+      ...constant(0),
+    ] } },
+  }))
+  const asked: unknown[] = []
+  const requester = await DawnViewInstance.mount(asking, canvas as unknown as OffscreenCanvas,
+    { width: 800, height: 400, scale: 2 }, { ...host, request: r => { asked.push(r); return 0 } }, 1000 / 60, true)
+  requester.input({ type: 'key', kind: 0, code: 4, modifiers: 0 }, absoluteNow())
+  assert.deepEqual(asked, [
+    ...Array(3).fill({ kind: 'notify', title: 'T', body: 'B', sound: '' }),
+    { kind: 'drag', rects: [] },
+    { kind: 'size', width: 640, height: 480 },
+    { kind: 'copy', text: 'T' },
+  ])
+  requester.dispose()
 } finally {
   for (const [name, descriptor] of original) {
     if (descriptor) Object.defineProperty(globalThis, name, descriptor)

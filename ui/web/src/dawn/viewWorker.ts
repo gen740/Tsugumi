@@ -15,6 +15,7 @@ let visible = true
 let clock: AudioClock | undefined
 let nextSend = 0
 let sendReply: ((error?: string) => void) | undefined
+let windowed = false
 
 function onAudio(port: MessagePort, initialClock: AudioClock) {
   clock = initialClock
@@ -32,6 +33,7 @@ async function run(command: ViewCommand) {
     case 'start': {
       for (const card of command.recipients) recipients.add(card)
       visible = command.visible
+      windowed = command.windowed
       const { module } = await loadView(command.bytes)
       instance = await DawnViewInstance.mount(module, command.canvas, command.size, {
         send: (bytes, to) => new Promise<void>((resolve, reject) => {
@@ -45,6 +47,12 @@ async function run(command: ViewCommand) {
         onFatal: cause => post({ type: 'fatal', message: errorMessage(cause) }),
         onCall: started => post({ type: 'call', started }),
         onTextArea: area => post({ type: 'textArea', area }),
+        // Only a WINDOW can be resized at the view's request.
+        request: request => {
+          if (request.kind === 'size' && !windowed) return -1
+          post({ type: 'request', request })
+          return 0
+        },
       }, command.refreshPeriod, visible)
       post({ type: 'ready', features: instance.features })
       break

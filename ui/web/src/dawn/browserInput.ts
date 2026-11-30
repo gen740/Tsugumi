@@ -97,6 +97,13 @@ export function observeInput(
     window.clearTimeout(commitTimer)
     commitTimer = window.setTimeout(() => { committed = undefined }, 0)
   }, { signal })
+  // Cmd-V / Ctrl-V while text input is active: the pasted text arrives as
+  // committed text, once (the paste never reaches the textarea itself).
+  textarea.addEventListener('paste', event => {
+    event.preventDefault()
+    const text = event.clipboardData?.getData('text/plain')
+    if (textArea && text && !composing) input({ type: 'text', text }, at(event))
+  }, { signal })
   textarea.addEventListener('input', event => {
     const change = event as InputEvent
     if (composing || change.isComposing) {

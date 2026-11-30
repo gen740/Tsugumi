@@ -26,7 +26,7 @@ export abstract class SessionViews extends SessionOperations {
       const owner = host ?? await sharedHost()
       if (!closed && this.liveViews.get(view.session) !== view) return
       const window = new H.ViewWindowT(view.session, cardPath(path(view.card)), view.name,
-        view.type, view.mode, view.width, view.height, view.flags)
+        view.type, view.mode, view.width, view.height, view.flags, view.x, view.y)
       await owner.call(H.RequestPayload.ViewPresentationRequest,
         new H.ViewPresentationRequestT(project, window, closed), H.ReplyPayload.Acknowledgement)
       if (!closed && this.liveViews.get(view.session) !== view) {

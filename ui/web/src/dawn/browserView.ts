@@ -3,6 +3,7 @@ import type { LiveViewRenderer, ViewMessage } from '../model/liveViews'
 import { ViewAudio } from './browserAudio'
 import { observeInput } from './browserInput'
 import { viewFlags, type DawnInput, type TextArea, type ViewCommand, type ViewInput, type ViewNotice, type ViewSize } from './workerProtocol'
+import type { ViewRequest } from '../model/viewRequests'
 
 type DataCommand =
   | Omit<Extract<ViewCommand, { type: 'message' }>, 'id'>
@@ -18,6 +19,10 @@ type ViewControls = {
   audioError(error: string): void
   waiting(on: boolean): void
   enableAudio(suspended: boolean): void
+  /** The view's requests of its window (notify, drag regions, size, copy). */
+  request?(request: ViewRequest): void
+  /** Only a WINDOW may ask for a size. */
+  windowed?: boolean
 }
 
 const maxInputPending = 128
@@ -80,7 +85,7 @@ export class BrowserView implements LiveViewRenderer {
   start(bytes: Uint8Array<ArrayBuffer>) {
     if (this.disposed) return
     const canvas = this.canvas.transferControlToOffscreen()
-    this.post({ type: 'start', bytes, canvas, size: this.size, recipients: [...this.recipients], refreshPeriod: this.refreshPeriod, visible: this.visible },
+    this.post({ type: 'start', bytes, canvas, size: this.size, recipients: [...this.recipients], refreshPeriod: this.refreshPeriod, visible: this.visible, windowed: this.controls.windowed ?? false },
       [bytes.buffer, canvas])
     this.started = true
     this.measureRefreshPeriod()
@@ -257,6 +262,9 @@ export class BrowserView implements LiveViewRenderer {
       case 'textArea':
         this.textArea = notice.area
         this.input?.textArea(notice.area)
+        break
+      case 'request':
+        this.controls.request?.(notice.request)
         break
       case 'gpuError':
         this.controls.gpuError(notice.message)

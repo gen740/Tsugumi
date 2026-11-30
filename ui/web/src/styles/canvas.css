@@ -162,6 +162,20 @@
 .view-window-page, .view-window:fullscreen { inset: 0; width: 100%; height: 100%; border-radius: 0; }
 .view-window.minimized { visibility: hidden; pointer-events: none; }
 .view-window-error { margin: 4px 8px; }
+/* A window the Card opened undecorated: no title line or frame; resizable by
+   transparent edge handles, minimized by Esc or the corner button on hover. */
+.view-window .float-body { position: relative; }
+.view-window.undecorated { border: 0; }
+.view-drag-region { position: absolute; z-index: 2; cursor: move; touch-action: none; }
+.view-edge { position: absolute; z-index: 3; touch-action: none; }
+.view-edge-n, .view-edge-s { left: 6px; right: 6px; height: 6px; cursor: ns-resize; }
+.view-edge-e, .view-edge-w { top: 6px; bottom: 6px; width: 6px; cursor: ew-resize; }
+.view-edge-n { top: -3px; } .view-edge-s { bottom: -3px; } .view-edge-e { right: -3px; } .view-edge-w { left: -3px; }
+.view-edge-ne, .view-edge-nw, .view-edge-se, .view-edge-sw { width: 10px; height: 10px; }
+.view-edge-ne { top: -3px; right: -3px; cursor: nesw-resize; } .view-edge-sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
+.view-edge-nw { top: -3px; left: -3px; cursor: nwse-resize; } .view-edge-se { bottom: -3px; right: -3px; cursor: nwse-resize; }
+.view-window-corner-minimize { position: absolute; z-index: 4; top: 6px; right: 6px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: var(--control-bg); color: var(--label); display: flex; align-items: center; justify-content: center; opacity: 0; }
+.view-window.undecorated:hover .view-window-corner-minimize, .view-window-corner-minimize:focus-visible { opacity: 0.9; }
 .view-window-buttons { display: flex; gap: 2px; min-width: 32px; justify-content: flex-end; }
 .view-window-button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--secondary); display: flex; align-items: center; justify-content: center; }
 .view-window-button:hover { background: var(--control-bg); color: var(--label); }

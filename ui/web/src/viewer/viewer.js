@@ -15,7 +15,15 @@ function initializeCardView() {
   let nextSend = 0
   const flush = () => {
     if (!port) return
-    for (const data of pending.splice(0)) port.postMessage(data, [data.bytes])
+    for (const data of pending.splice(0)) port.postMessage(data, data.bytes ? [data.bytes] : [])
+  }
+  const ask = (kind, value) => {
+    const id = ++nextSend
+    return new Promise((resolve, reject) => {
+      replies.set(id, { size: 0, resolve, reject })
+      pending.push({ type: 'request', kind, value, id })
+      flush()
+    })
   }
 
   window.tsugumi = {
@@ -37,7 +45,41 @@ function initializeCardView() {
         flush()
       })
     },
+    notify(notice) {
+      const { title, body = '', sound = '' } = notice ?? {}
+      if (![title, body, sound].every(v => typeof v === 'string') || !title)
+        return Promise.reject(new TypeError('Expected { title, body?, sound? } strings'))
+      return ask('notify', { title, body, sound })
+    },
+    requestSize(width, height) {
+      if (![width, height].every(v => Number.isInteger(v) && v > 0))
+        return Promise.reject(new TypeError('Expected positive integer width and height'))
+      return ask('size', { width, height })
+    },
   }
+
+  // Elements marked data-tsugumi-drag move the window. Their rects go to the
+  // page, which hit-tests them itself, so a drag works while this document is
+  // busy; they follow the DOM as it changes.
+  let dragTimer = 0, lastDrag = '[]'
+  const reportDrag = () => {
+    if (dragTimer) return
+    dragTimer = setTimeout(() => {
+      dragTimer = 0
+      const rects = [...document.querySelectorAll('[data-tsugumi-drag]')]
+        .map(e => e.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0)
+        .slice(0, 64).map(r => [r.x, r.y, r.width, r.height])
+      const key = JSON.stringify(rects)
+      if (key === lastDrag) return
+      lastDrag = key
+      pending.push({ type: 'drag', rects })
+      flush()
+    }, 50)
+  }
+  new MutationObserver(reportDrag).observe(document, { subtree: true, childList: true, attributes: true })
+  addEventListener('resize', reportDrag)
+  addEventListener('scroll', reportDrag, true)
+  setInterval(reportDrag, 500)
 
   const connect = event => {
     if (event.source !== parent || event.data?.tsugumi !== 1) return
@@ -96,6 +138,8 @@ function mount(html) {
   dispose()
   const frame = document.createElement('iframe')
   frame.setAttribute('sandbox', 'allow-scripts')
+  // navigator.clipboard.writeText and the Gamepad API work in the view.
+  frame.setAttribute('allow', 'clipboard-write *; gamepad *')
   frame.title = 'Card view'
   const content = html.replace(/^\s*<!doctype\s+html\s*>/i, '')
   frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${apiScript}${content}`
@@ -113,6 +157,11 @@ function mount(html) {
         flush(view)
       } else if (data?.type === 'dropped') {
         notify({ tsugumi: 'messageDropped' })
+      } else if (data?.type === 'request' && Number.isSafeInteger(data.id) &&
+        (data.kind === 'notify' || data.kind === 'size')) {
+        notify({ tsugumi: 'request', kind: data.kind, value: data.value, id: data.id })
+      } else if (data?.type === 'drag' && Array.isArray(data.rects)) {
+        notify({ tsugumi: 'drag', rects: data.rects.slice(0, 64) })
       } else if (data?.type === 'data' && data.bytes instanceof ArrayBuffer &&
         typeof data.to === 'string' && Number.isSafeInteger(data.id)) {
         const size = Math.max(1, data.bytes.byteLength) + 2 * data.to.length
