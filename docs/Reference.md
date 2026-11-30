@@ -2,6 +2,23 @@
 
 Tsugumi reads each project from its own `tsugumi.json`. When a required field is missing or a Card definition contains a field outside its type's set, loading fails with `invalid_document` and identifies the file and field. Creation writes the settings explicitly.
 
+## The project folder
+
+| Path | What it holds |
+| --- | --- |
+| `tsugumi.json` | The project's settings and canvas (below). |
+| `tsugumi.lock` | The pins of the `nixPath` sources. |
+| `layout.bin` | Positions, groups and other presentation of the canvas. |
+| `definitions/<id>/` | One folder per Card: `_card.json`, `README.md`, `_comments.json` and the Card's sources. |
+| `notes/<id>.md` | Canvas notes. |
+| `skills/` | The project's Skills for the Agent. |
+| `templates/` | The project's [templates](CardGuide.md#templates). |
+| `sounds/` | The project's sound files for [checkpoints](Usage.md#checkpoints) and view notifications: `.wav`, `.aif`, `.aiff`, `.caf`, `.mp3` or `.m4a`, in subfolders too. A sound is named by its project-relative path, such as `sounds/bell.wav`. |
+| `externals/<id>/` | Embedded child projects, each with the same layout. |
+| `.tsugumi/` | The core's own state: run history, run data and caches. Never versioned. |
+
+All of these except `.tsugumi/` are versioned with the project, with no `trackedPaths` entry ([Versions](Versions.md)).
+
 ## `tsugumi.json`
 
 | Field | Meaning |
@@ -56,7 +73,7 @@ Each `definitions/<card id>/_card.json` uses the fields for its type. **R** mean
 - Omitted members of `sandbox`, `sandbox.limits` and `grants` use the same defaults as when the entire object is omitted. The sandbox's four booleans are `filesystem`, `pid`, `ipc` and `identity`. Its `limits` object declares `cpu` in cores (0 through 256, fractional values allowed) and `memoryMiB` in MiB (0 through 1048576). Zero means no limit for either resource.
 - `grants` contains the booleans `network` and `gui`. An optional `hostPaths` array lists grants. Each entry requires a `name` declared in the containing project and a boolean `write`. Use `false` for read-only access. The optional project `hostPaths` array contains `name` and `description`; host settings store the folder binding.
 - `systems` lists the Nix systems the Card works on, at least one and without duplicates: `"aarch64-linux"`, `"x86_64-linux"`, `"aarch64-darwin"` or `"x86_64-darwin"`. A worker whose native system is in the list builds and runs the Card natively. Any other worker builds and runs the first entry, which needs a matching emulator. Which worker runs the Card does not depend on this list.
-- `notification` is what a checkpoint tells the person when a run reaches it: `title` (`""` uses the Card's title, at most 256 bytes), `body` (at most 4096 bytes) and `sound` (`""`, a preset name or a project-relative path of a sound file). `title` and `body` take `${input}` and `${input.a.b}` ([Checkpoints](design/Workflow.md#checkpoints)).
+- `notification` is what a checkpoint tells the person when a run reaches it: `title` (`""` uses the Card's title, at most 256 bytes), `body` (at most 4096 bytes) and `sound` (`""`, a preset name or the project-relative path of a sound file in the project's `sounds/` folder, such as `sounds/bell.wav`). `title` and `body` take `${input}` and `${input.a.b}` ([Checkpoints](design/Workflow.md#checkpoints)).
 - `secrets` lists the names of credentials provided to the process by hostd as environment variables. The project stores the names only.
 
 ## Child projects

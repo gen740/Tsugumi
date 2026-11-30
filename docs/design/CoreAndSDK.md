@@ -148,7 +148,7 @@ An HTML view can also ask its window:
 - `await tsugumi.notify({ title, body, sound })` posts a notification for the
   view's Card the way a [checkpoint](Workflow.md#checkpoints) does: the
   subtitle is "project · Card", `sound` is a preset name, a project sound path
-  or `""`, and clicking it shows this view. At most 3 notifications in 30
+  under `sounds/` (`sounds/bell.wav`, [Sounds](Workflow.md#sounds)) or `""`, and clicking it shows this view. At most 3 notifications in 30
   seconds per view instance; more are refused (the Promise rejects), as are a
   title over 256 bytes and a body over 4096.
 - Elements with a `data-tsugumi-drag` attribute move the window when dragged.

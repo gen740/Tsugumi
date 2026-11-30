@@ -73,7 +73,7 @@ In the checkpoint's settings, under **Notification** (**通知**):
 
 - **Title**: empty uses the Card's name.
 - **Body**: plain text. `${input}` is the whole value that arrived, as short text, and `${input.loss}` or `${input.metrics.loss}` is one of its fields, for example `loss ${input.loss} at epoch ${input.epoch}`. A field the input does not have becomes empty; after you save, the settings point it out.
-- **Sound**: **None**, a preset (**できた** is the default, then **きらり**, **ぽこん**, **ふわり**, **とんとん**) or a sound file of the project. Type in the search field to narrow the list by name, and press the play button to listen. A project sound is a `.wav` (or `.aiff`, `.caf`, `.mp3`, `.m4a`) file in a Card's folder or in **Additional paths to version**, so it is kept with the project.
+- **Sound**: **None**, a preset (**できた** is the default, then **きらり**, **ぽこん**, **ふわり**, **とんとん**) or a sound file of the project. Type in the search field to narrow the list by name, and press the play button to listen. A project's sounds live in its `sounds/` folder, next to `tsugumi.json`: put a `.wav` (or `.aif`, `.aiff`, `.caf`, `.mp3`, `.m4a`) file there, in a subfolder if you like, and it is listed by its path, such as `sounds/bell.wav`. `sounds/` is versioned with the project, like `templates/` ([The project folder](Reference.md#the-project-folder)). Sound files elsewhere in the project are not offered.
 
 When a run reaches the checkpoint:
 

@@ -57,7 +57,7 @@ The core checks the text against the input's resolved type when it resolves the 
 
 ### Sounds
 
-`notification.sound` is `""` for none, a preset name or a project-relative path. The presets are `dekita` (the default), `kirari`, `pokon`, `fuwari` and `tonton`, synthesized originals in [ui/shared/sounds](../../ui/shared/sounds/README.md) shipped with both UIs. A project sound is a `.wav`, `.aif`, `.aiff`, `.caf`, `.mp3` or `.m4a` file among the project files the core lists: in a Card's definition folder or in `trackedPaths`, so it is versioned with the project. A path the project does not have is a warning (`checkpoint_sound`). The UIs read a project sound through the core (`ProjectFileReadRequest`); only the core reads the project folder.
+`notification.sound` is `""` for none, a preset name or a project-relative path under `sounds/`. The presets are `dekita` (the default), `kirari`, `pokon`, `fuwari` and `tonton`, synthesized originals in [ui/shared/sounds](../../ui/shared/sounds/README.md) shipped with both UIs. A project's sounds live in its `sounds/` folder, a source area like `templates/`: the core lists every file under it, at any depth, and versions it with the project without a `trackedPaths` entry. A project sound is a `.wav`, `.aif`, `.aiff`, `.caf`, `.mp3` or `.m4a` file there, named by its project-relative path (`sounds/alarms/bell.wav`); in a child project, the path is relative to that project. Sound files elsewhere in the project are not sounds. A path outside `sounds/`, or one the project does not have, is a warning (`checkpoint_sound`). The UIs read a project sound through the core (`ProjectFileReadRequest`); only the core reads the project folder.
 
 ## Run lists and Collect
 

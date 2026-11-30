@@ -30,7 +30,8 @@ The Card accepts at most 1,000,000 rows, 64 MiB per input file and 100 plotted s
 A Card's own views ([html and dawn views](design/CoreAndSDK.md#views)) can
 notify you when something happens, as a [checkpoint](Usage.md#checkpoints)
 does: `tsugumi.notify({ title, body, sound })` in an HTML view,
-`tsugumi_view_notify` in a dawn view. A Card can open its window without a
+`tsugumi_view_notify` in a dawn view. `sound` is a preset name, a file in
+the project's `sounds/` folder by its path (`sounds/bell.wav`) or `""`. A Card can open its window without a
 title bar or frame (`TSUGUMI_VIEW_UNDECORATED`) and place it on the screen
 (`TSUGUMI_VIEW_PLACE`); the view marks where it can be dragged
 (`data-tsugumi-drag` in HTML, `tsugumi_view_drag_regions` in dawn) and can ask
