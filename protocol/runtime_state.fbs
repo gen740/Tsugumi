@@ -243,7 +243,6 @@ table SavedInputs {
 struct BatchOutput {
   port:uint;
   count:uint;
-  execution_list:bool;
 }
 /// run_batches.outputs.
 table BatchOutputs {

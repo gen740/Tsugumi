@@ -2216,7 +2216,7 @@ void Scheduler::recover_interrupted() {
         auto st = db.prepare(
             "SELECT c.path, i.invocation FROM invocations i JOIN run_cards c "
             "ON c.run=i.run AND c.card=i.card WHERE i.run=" TSUGUMI_RUN_KEY(1)
-            " AND i.record_io IS NULL");
+            " AND i.record=0");
         st.bind(1, run_id);
         std::vector<InvocationRecordData> recs;
         while (st.step()) {
@@ -2613,7 +2613,7 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
       // Withdraw progress for invocations whose final record failed to commit.
       db.prepare(
             "DELETE FROM invocations WHERE run=" TSUGUMI_RUN_KEY(1)
-            " AND record_io IS NULL AND NOT EXISTS ("
+            " AND record=0 AND NOT EXISTS ("
             "SELECT 1 FROM remote_jobs AS j WHERE "
             "j.run=invocations.run AND j.card=invocations.card "
             "AND j.invocation=invocations.invocation)")
