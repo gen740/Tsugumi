@@ -122,9 +122,14 @@ struct CheckpointNotice {
   let projectName: String
   let cardName: String
   var read: ((String) async throws -> Data)?
+  /// A view's own notification: the view session a click shows.
+  var view: UUID?
 
   var subtitle: String { "\(projectName) · \(cardName)" }
-  var identifier: String { "checkpoint/\(project.path)/\(checkpoint.run)/\(checkpoint.card)/\(checkpoint.invocation)" }
+  var identifier: String {
+    if let view { return "view/\(view.uuidString)/\(checkpoint.reachedAt)" }
+    return "checkpoint/\(project.path)/\(checkpoint.run)/\(checkpoint.card)/\(checkpoint.invocation)"
+  }
 }
 
 /// Where a click on a checkpoint notification leads: the Card in its project's
@@ -134,23 +139,30 @@ struct CheckpointTarget: Equatable {
   let card: CardKey
   let run: String
   let invocation: UInt64
+  /// A view's notification: the view it shows.
+  var view: UUID?
 
   var userInfo: [String: Any] {
-    ["tsugumiCheckpoint": true, "project": project.path, "card": card, "run": run, "invocation": String(invocation)]
+    var info: [String: Any] = ["tsugumiCheckpoint": true, "project": project.path, "card": card, "run": run,
+                               "invocation": String(invocation)]
+    if let view { info["view"] = view.uuidString }
+    return info
   }
 
-  init(project: URL, card: CardKey, run: String, invocation: UInt64) {
+  init(project: URL, card: CardKey, run: String, invocation: UInt64, view: UUID? = nil) {
     self.project = project
     self.card = card
     self.run = run
     self.invocation = invocation
+    self.view = view
   }
 
   init?(userInfo: [AnyHashable: Any]) {
     guard userInfo["tsugumiCheckpoint"] as? Bool == true, let project = userInfo["project"] as? String,
           let card = userInfo["card"] as? String, let run = userInfo["run"] as? String,
           let invocation = (userInfo["invocation"] as? String).flatMap(UInt64.init) else { return nil }
-    self.init(project: URL(fileURLWithPath: project), card: card, run: run, invocation: invocation)
+    self.init(project: URL(fileURLWithPath: project), card: card, run: run, invocation: invocation,
+              view: (userInfo["view"] as? String).flatMap(UUID.init(uuidString:)))
   }
 }
 
@@ -229,7 +241,8 @@ struct CheckpointTarget: Equatable {
     content.body = c.body
     content.threadIdentifier = notice.project.path
     if CheckpointSounds.isPreset(c.sound) { content.sound = soundForPreset(c.sound) }
-    content.userInfo = CheckpointTarget(project: notice.project, card: c.card, run: c.run, invocation: c.invocation).userInfo
+    content.userInfo = CheckpointTarget(project: notice.project, card: c.card, run: c.run, invocation: c.invocation,
+                                        view: notice.view).userInfo
     return UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil)
   }
 
@@ -293,6 +306,12 @@ extension Workspace {
   func reveal(_ target: CheckpointTarget) {
     revealCard = target.card
     revealPendingCard()
+    if let view = target.view {
+      // A view's notification: the view itself, in its window or beside its Card.
+      bringForward()
+      session?.cardViews.show(view)
+      return
+    }
     showLog(for: target.card, invocation: target.invocation, runId: target.run)
     bringForward()
   }

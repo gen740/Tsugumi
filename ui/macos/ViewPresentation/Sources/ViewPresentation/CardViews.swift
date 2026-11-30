@@ -15,9 +15,17 @@ public struct CardViewOpening: Identifiable {
   public let width: UInt32
   public let height: UInt32
   public let flags: UInt32
+  /// WINDOW with the PLACE flag: fractions 0..1 of the visible area.
+  public let x: Float
+  public let y: Float
+
+  public static let hideCursor: UInt32 = 1 << 0
+  public static let lockPointer: UInt32 = 1 << 1
+  public static let undecorated: UInt32 = 1 << 2
+  public static let place: UInt32 = 1 << 3
 
   public init(id: UUID, card: [String], name: String, type: String, mode: CardViewMode,
-              width: UInt32, height: UInt32, flags: UInt32 = 0) {
+              width: UInt32, height: UInt32, flags: UInt32 = 0, x: Float = 0, y: Float = 0) {
     self.id = id
     self.card = card
     self.name = name
@@ -26,7 +34,14 @@ public struct CardViewOpening: Identifiable {
     self.width = width
     self.height = height
     self.flags = flags
+    self.x = x
+    self.y = y
   }
+
+  /// A WINDOW the Card opened without a title bar or frame.
+  var undecorated: Bool { mode == .window && flags & Self.undecorated != 0 }
+  /// A WINDOW the Card placed.
+  var placed: Bool { mode == .window && flags & Self.place != 0 }
 }
 
 public enum CardViewInput: Sendable {
@@ -148,9 +163,20 @@ enum CardViewFileError: LocalizedError {
     closed = true
   }
 
+  /// Where the view's own drag regions are; the host view hit-tests them.
+  var dragRegions: DragRegions {
+    get { dawn?.view.dragRegions ?? html?.dragRegions ?? DragRegions() }
+    set {
+      dawn?.view.dragRegions = newValue
+      html?.dragRegions = newValue
+    }
+  }
+  @ObservationIgnored var budget = NotificationBudget()
+
   init(_ opening: CardViewOpening, files: CardViewFiles,
        testClock: DawnTestClock?,
-       send: @escaping @MainActor (String, Data) async throws -> Void) {
+       send: @escaping @MainActor (String, Data) async throws -> Void,
+       request: @escaping @MainActor (CardViewRequest) -> Bool = { _ in false }) {
     self.opening = opening
     load = Task { [weak self] in
       do {
@@ -164,10 +190,11 @@ enum CardViewFileError: LocalizedError {
         guard let self else { return }
         if opening.type == "dawn" {
           dawn = DawnViewHost(wasm: file, flags: opening.flags, recipients: recipients,
-                              testClock: testClock, sendToCard: send)
+                              testClock: testClock, windowed: opening.mode == .window,
+                              sendToCard: send, request: request)
         } else {
           guard let source = String(data: file, encoding: .utf8) else { throw CardViewFileError.notText }
-          let host = HTMLViewHost(sendToCard: send)
+          let host = HTMLViewHost(sendToCard: send, request: request)
           while let (message, complete) = outbox.take() { host.send(message, complete: complete) }
           html = host
           try await host.mount(source)
@@ -317,6 +344,54 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     self.testClock = debugClock ? DawnTestClock() : nil
   }
 
+  /// Posts a view's notification (title, body, sound); false when it cannot.
+  @ObservationIgnored public var notify: ((CardViewOpening, String, String, String) -> Bool)?
+  /// The visible area views are placed in: the screen of the project window.
+  @ObservationIgnored public var visibleArea: () -> CGRect? = { NSScreen.main?.visibleFrame }
+  /// Where `tsugumi_view_copy` writes.
+  @ObservationIgnored public var pasteboard: NSPasteboard = .general
+
+  /// A view's request of its window. True when done (or queued).
+  func handle(_ request: CardViewRequest, from id: UUID) -> Bool {
+    guard let view = views[id], view.live else { return false }
+    switch request {
+    case .notify(let title, let body, let sound):
+      guard view.opening.type == "dawn" || view.budget.allow() else { return false }
+      return notify?(view.opening, title, body, sound) ?? false
+    case .dragRegions(let rects):
+      view.dragRegions = DragRegions(rects: Array(rects.prefix(DragRegions.maxCount)))
+      return true
+    case .size(let width, let height):
+      return requestSize(id, width: width, height: height)
+    case .copy(let text):
+      pasteboard.clearContents()
+      return pasteboard.setString(text, forType: .string)
+    }
+  }
+
+  /// Resizes a WINDOW's content, clamped to the visible area, top left kept.
+  /// The view hears the size chosen through its ordinary resize.
+  @discardableResult
+  public func requestSize(_ id: UUID, width: CGFloat, height: CGFloat) -> Bool {
+    guard let view = views[id], view.opening.mode == .window, width > 0, height > 0,
+          let window = view.window, !window.styleMask.contains(.fullScreen) else { return false }
+    let visible = window.screen?.visibleFrame ?? visibleArea() ?? window.frame
+    let content = window.contentRect(forFrameRect: window.frame)
+    let chrome = CGSize(width: window.frame.width - content.width, height: window.frame.height - content.height)
+    let frame = ViewPlacement.resized(window.frame, content: CGSize(width: width, height: height),
+                                      chrome: chrome, in: visible)
+    window.setFrame(frame, display: true)
+    return true
+  }
+
+  /// Brings a view forward: its window, or the panel beside its Card.
+  public func show(_ id: UUID) {
+    guard let window = views[id]?.window else { return }
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    NSApp.activate()
+    window.makeKeyAndOrderFront(nil)
+  }
+
   public var hasPanels: Bool { !panelIDs.isEmpty }
   /// Panels in their places, pictures of ended views included.
   public var panelOpenings: [CardViewOpening] { panels.map(\.opening) }
@@ -335,7 +410,10 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
       && picture.opening.card == opening.card && picture.opening.name == opening.name {
       sessionClosed(picture.opening.id)
     }
-    let view = OpenCardView(opening, files: files, testClock: testClock, send: send)
+    let id = opening.id
+    let view = OpenCardView(opening, files: files, testClock: testClock, send: send) { [weak self] request in
+      self?.handle(request, from: id) ?? false
+    }
     views[opening.id] = view
     switch opening.mode {
     case .panel:
@@ -444,9 +522,10 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     let opening = view.opening
     let width = opening.width == 0 ? 900 : CGFloat(opening.width)
     let height = opening.height == 0 ? 600 : CGFloat(opening.height)
-    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
+    // A detached panel keeps its title bar: it docks back with the close button.
+    let undecorated = opening.undecorated && !panelIDs.contains(opening.id)
+    let window = CardViewWindow(content: CGRect(x: 0, y: 0, width: width, height: height),
+                                undecorated: undecorated)
     window.isReleasedWhenClosed = false
     window.title = opening.name
     window.subtitle = opening.card.joined(separator: "/")
@@ -461,7 +540,13 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     window.delegate = delegate
     view.windowDelegate = delegate
     view.window = window
-    window.center()
+    if opening.placed, let visible = visibleArea() {
+      // The whole window, title bar included, is placed and kept inside.
+      window.setFrame(ViewPlacement.frame(size: window.frame.size, x: opening.x, y: opening.y, in: visible),
+                      display: false)
+    } else {
+      window.center()
+    }
     if minimized { window.miniaturize(nil); return }
     if NSApp.isActive { window.makeKeyAndOrderFront(nil) }
     else { window.orderBack(nil) }

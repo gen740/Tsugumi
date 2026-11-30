@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import TsugumiAgentClient
 import TsugumiRPC
@@ -60,6 +61,7 @@ extension ProjectSession {
     window.card.segments = opening.card.map(Optional.some)
     window.name = opening.name; window.type = opening.type; window.mode = opening.mode.rawValue
     window.width = opening.width; window.height = opening.height; window.flags = opening.flags
+    window.x = opening.x; window.y = opening.y
     let host = CoreHostClient.shared
     if !closed && !cardViews.openings.contains(where: { $0.id == opening.id }) { return }
     try? await host.reportView(project: project, window: window, closed: closed)
@@ -70,6 +72,31 @@ extension ProjectSession {
     }
   }
 
+  /// A view's notification goes out as a checkpoint's does, from its Card;
+  /// views are placed on the screen of the project's window.
+  private func installViewRequests() {
+    guard cardViews.notify == nil else { return }
+    let url = identity.url
+    cardViews.notify = { [weak self] opening, title, body, sound in
+      guard let self else { return false }
+      let card = opening.card.joined(separator: "/")
+      let client = rpc, rev = rev
+      let notice = CheckpointNotice(
+        checkpoint: Checkpoint(run: currentRunId ?? "", card: card, invocation: 0,
+                               reachedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                               title: title, body: body, sound: sound),
+        project: url, projectName: scopeName([]), cardName: displayName(card),
+        read: client.map { c in { path in try await c.readFile(path: path, atRev: rev) } },
+        view: opening.id)
+      Task { await CheckpointNotifier.shared.post(notice) }
+      return true
+    }
+    cardViews.visibleArea = { [weak self] in
+      guard let self else { return NSScreen.main?.visibleFrame }
+      return (AppModel.shared.mainWindow(showing: self)?.window?.screen ?? NSScreen.main)?.visibleFrame
+    }
+  }
+
   func applyViewNotification(_ payload: Tsugumi_RPC_NotificationPayloadUnion) {
     guard let client, let subscription else { return }
     switch payload.type {
@@ -77,7 +104,9 @@ extension ProjectSession {
       guard let u = payload.value as? Tsugumi_RPC_ViewOpenedT,
             let id = UUID(uuidString: u.session), let mode = CardViewMode(rawValue: u.mode) else { return }
       let opening = CardViewOpening(id: id, card: u.card.path, name: u.name, type: u.type,
-                                    mode: mode, width: u.width, height: u.height, flags: u.flags)
+                                    mode: mode, width: u.width, height: u.height, flags: u.flags,
+                                    x: u.x, y: u.y)
+      installViewRequests()
       let hostProject = endpointOverride == nil ? projectId : nil
       let files = CardViewFiles { session, offset in
         let page = try await client.readCardView(session: session, offset: offset)

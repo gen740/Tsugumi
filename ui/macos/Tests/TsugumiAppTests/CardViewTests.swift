@@ -256,7 +256,13 @@ private func onePixelPNG() throws -> Data {
 // A small Wasm module with one page of memory and the required view exports.
 @MainActor @Test func dawnModuleChecksAllowedImportsWithoutAGPU() throws {
   func section(_ id: UInt8, _ data: [UInt8]) -> [UInt8] {
-    [id, UInt8(data.count)] + data
+    // The size as unsigned LEB128.
+    var size: [UInt8] = [], rest = data.count
+    repeat {
+      size.append(UInt8(rest & 0x7f) | (rest > 0x7f ? 0x80 : 0))
+      rest >>= 7
+    } while rest > 0
+    return [id] + size + data
   }
   func name(_ text: String) -> [UInt8] { [UInt8(text.utf8.count)] + Array(text.utf8) }
   let parameters: [[UInt8]] = [
@@ -264,25 +270,39 @@ private func onePixelPNG() throws -> Data {
     [0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7d],
     [0x7f, 0x7f, 0x7d, 0x7e],
     [0x7f, 0x7e],
+    // The window requests: (i32 i32 i32), (i32) and (i32 i32), each -> i32.
+    [0x7f, 0x7f, 0x7f],
+    [0x7f],
+    [0x7f, 0x7f],
   ]
-  let types: [UInt8] = [4] + parameters.flatMap { [0x60, UInt8($0.count)] + $0 + [1, 0x7f] }
-  func module(forbiddenImport: Bool) -> [UInt8] {
+  let types: [UInt8] = [UInt8(parameters.count)] + parameters.flatMap { [0x60, UInt8($0.count)] + $0 + [1, 0x7f] }
+  /// `imports`: module, name and type index of each function import.
+  func module(_ imports: [(String, String, UInt8)]) -> [UInt8] {
     var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
     bytes += section(1, types)
-    if forbiddenImport { bytes += section(2, [1] + name("env") + name("x") + [0, 0]) }
+    if !imports.isEmpty {
+      bytes += section(2, [UInt8(imports.count)] + imports.flatMap { name($0.0) + name($0.1) + [0, $0.2] })
+    }
     bytes += section(3, [4, 0, 1, 2, 3])
     bytes += section(5, [1, 0, 1])
     var exports: [UInt8] = [5] + name("memory") + [2, 0]
     for (index, member) in ["abi", "start", "resize", "draw"].enumerated() {
-      exports += name("tsugumi_view_" + member) + [0, UInt8(index + (forbiddenImport ? 1 : 0))]
+      exports += name("tsugumi_view_" + member) + [0, UInt8(index + imports.count)]
     }
     bytes += section(7, exports)
     bytes += section(10, [4] + Array(repeating: [4, 0, 0x41, 0, 0x0b], count: 4).flatMap { $0 })
     return bytes
   }
-  #expect(dawnModuleError(module(forbiddenImport: false)) == nil)
-  let diagnostic = try #require(dawnModuleError(module(forbiddenImport: true)))
+  #expect(dawnModuleError(module([])) == nil)
+  let diagnostic = try #require(dawnModuleError(module([("env", "x", 0)])))
   #expect(diagnostic.contains("env"))
+  // notify, drag_regions, request_size and copy are in the view ABI.
+  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_notify", 4),
+                                  ("tsugumi", "tsugumi_view_drag_regions", 6),
+                                  ("tsugumi", "tsugumi_view_request_size", 6),
+                                  ("tsugumi", "tsugumi_view_copy", 5)])) == nil)
+  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_notify", 3)]))?.contains("tsugumi_view_notify") == true)
+  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_paste", 5)])) != nil)
 }
 
 @Test func dawnMapsPhysicalKeysToUSBHID() {

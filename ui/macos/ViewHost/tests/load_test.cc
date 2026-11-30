@@ -104,6 +104,18 @@ TEST(ViewLoad, RejectsMemoryImportEvenWithAllowedName) {
         "tsugumi_view_read");
 }
 
+TEST(ViewLoad, AllowsTheWindowRequests) {
+  check(module(R"(
+    (import "tsugumi" "tsugumi_view_notify" (func (param i32 i32 i32) (result i32)))
+    (import "tsugumi" "tsugumi_view_drag_regions" (func (param i32 i32) (result i32)))
+    (import "tsugumi" "tsugumi_view_request_size" (func (param i32 i32) (result i32)))
+    (import "tsugumi" "tsugumi_view_copy" (func (param i32) (result i32))))"));
+  check(module(R"((import "tsugumi" "tsugumi_view_notify" (func (param i32 i32) (result i32))))"),
+        "tsugumi_view_notify");
+  check(module(R"((import "tsugumi" "tsugumi_view_paste" (func (param i32) (result i32))))"),
+        "tsugumi_view_paste");
+}
+
 TEST(ViewLoad, RejectsWrongImportSignature) {
   check(module(R"((import "tsugumi" "tsugumi_view_send" (func (param i32))))"),
         "tsugumi_view_send");

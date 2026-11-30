@@ -1903,5 +1903,7 @@
   "ブラウザの通知で知らせる…": "Notify with Browser Notifications…",
   "チェックポイント {0}": {"text": "Checkpoint {0}", "mac": ["@"]},
   "届いた時刻": "Reached At",
-  "チェックポイント 通知 旗": "checkpoint notification flag"
+  "チェックポイント 通知 旗": "checkpoint notification flag",
+  "ビューの要求を受け付けませんでした": "The view's request was refused",
+  "最小化（Esc）": "Minimize (Esc)"
 }

@@ -14,6 +14,24 @@ typedef int32_t (*tsugumi_view_host_send_fn)(void* context, const char* to,
                                              const uint8_t* bytes,
                                              uint32_t size);
 typedef void (*tsugumi_view_host_waiting_fn)(void* context, int32_t waiting);
+
+/* What the view asks of its window through the tsugumi_view_* imports, after
+ * the host checked the arguments. NOTIFY: texts title, body and sound. DRAG:
+ * count rects of 4 numbers (x, y, width, height). SIZE: numbers width,
+ * height. COPY: texts[0]. Returns 0, or negative to refuse. */
+enum {
+  TSUGUMI_HOST_REQUEST_NOTIFY = 1,
+  TSUGUMI_HOST_REQUEST_DRAG = 2,
+  TSUGUMI_HOST_REQUEST_SIZE = 3,
+  TSUGUMI_HOST_REQUEST_COPY = 4,
+};
+typedef int32_t (*tsugumi_view_host_request_fn)(void* context, uint32_t kind,
+                                                const char* const* texts,
+                                                const float* numbers,
+                                                uint32_t count);
+/* A view instance may notify at most this many times in this many seconds. */
+#define TSUGUMI_VIEW_HOST_NOTIFY_BURST 3
+#define TSUGUMI_VIEW_HOST_NOTIFY_WINDOW 30.0
 typedef void (*tsugumi_view_host_pixels_fn)(void* context, const uint8_t* bgra,
                                             uint32_t width, uint32_t height,
                                             uint32_t stride);
@@ -53,7 +71,8 @@ tsugumi_view_host_create(const uint8_t* wasm, size_t size, void* metal_layer,
                          double time_origin,
                          tsugumi_view_stop* stop,
                          tsugumi_view_host_send_fn send,
-                         tsugumi_view_host_waiting_fn waiting, void* context,
+                         tsugumi_view_host_waiting_fn waiting,
+                         tsugumi_view_host_request_fn request, void* context,
                          char* error, size_t error_size);
 
 /* Negative means dropped. Bit 0 requests another draw. */
