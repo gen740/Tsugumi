@@ -16,16 +16,18 @@
 #include <string_view>
 #include <thread>
 
+#include "tsugumi/protocol/agent_link_generated.h"
 #include "tsugumi/protocol/service_common_generated.h"
 
 namespace tsugumi::agent {
 class Link {
  public:
+  using Method = Tsugumi::AgentLink::Method;
   // Runs one call from the peer and returns its result. Throwing
   // host::Failure replies with its code; other exceptions reply with
   // "internal_error".
   using Handler = std::function<std::string(
-      const std::string& method, const std::string& body, std::stop_token)>;
+      Method method, const std::string& body, std::stop_token)>;
 
   // Takes ownership of fd.
   Link(int fd, Handler handler);
@@ -36,7 +38,7 @@ class Link {
   // Called once on the reader thread when the peer has gone away.
   std::function<void()> closed;
   auto Start() -> void;
-  auto Call(std::string_view method, std::string body,
+  auto Call(Method method, std::string body,
             std::stop_token stop = {}) -> std::string;
   auto Open() const -> bool;
   // Shuts the socket down; waiting calls fail and the reader ends.
@@ -50,12 +52,12 @@ class Link {
     std::string body;
     std::string request;
   };
-  auto Send(uint64_t id, uint8_t kind, std::string_view method,
+  auto Send(uint64_t id, uint8_t kind, Method method,
             std::string_view body, Tsugumi::Service::FailureCode code = {},
             std::string_view message = {}, std::string_view request = {})
       -> void;
   auto Read() -> void;
-  auto Serve(uint64_t id, std::string method, std::string body) -> void;
+  auto Serve(uint64_t id, Method method, std::string body) -> void;
 
   int fd_;
   Handler handler_;

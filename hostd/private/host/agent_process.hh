@@ -33,10 +33,10 @@ class AgentProcess {
   // Starts the Agent if it is not running.
   auto Start() -> void;
   // Calls the Agent, starting it first when it is not running.
-  auto Call(std::string_view method, std::string body = "{}",
+  auto Call(agent::Link::Method method, std::string body = "{}",
             std::stop_token stop = {}) -> std::string;
   // Calls the Agent only if it is running; nullopt otherwise.
-  auto CallRunning(std::string_view method, std::string body = "{}")
+  auto CallRunning(agent::Link::Method method, std::string body = "{}")
       -> std::optional<std::string>;
   // Closes the link and waits for the Agent to end its turns and exit.
   auto Stop() -> void;

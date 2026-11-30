@@ -1,7 +1,7 @@
 // Private link between tsugumi-hostd and its tsugumi-agentd child, over a
 // socket pair hostd creates when it starts the child: uint32 LE length and
 // one FlatBuffer of at most 64 MiB. Each side calls the other's methods.
-// A Call names the method and carries its arguments: a JSON object, or the
+// A Call names the method (Method) and carries its arguments: a JSON object, or the
 // Agent RPC message frame for a relayed Agent request. A Reply carries the
 // result the same way; a Failure carries the failure code, message and the
 // decision a failure names (request).
@@ -10,6 +10,26 @@
 include "service_common.fbs";
 namespace Tsugumi.AgentLink;
 enum Kind:ubyte { Call, Reply, Failure, Cancel }
-table Frame { id:ulong; kind:Kind; method:string; body:[ubyte]; code:Tsugumi.Service.FailureCode; message:string; request:string; }
+/// The method a Call names. Each is the dotted name the code used before,
+/// with the dot written "_" (agent.request is agent_request). A family's
+/// values stay together: hostd tells them apart by range.
+enum Method:ubyte {
+  unspecified,
+  // Served by tsugumi-agentd.
+  agent_request, agent_conversation, agent_own, agent_event,
+  agent_stop_project_calls, agent_busy,
+  record_receipt, record_put, record_remember,
+  // Served by tsugumi-hostd.
+  conversation_location, conversation_locations, conversation_lookup,
+  conversation_allocate_id, conversation_approvals, conversation_forget,
+  conversation_opened,
+  provider_selection, provider_resolve, provider_token,
+  turn_exclusions, turn_skill_sources, turn_project_trusted, turn_folder_id,
+  turn_folder_path, turn_run_wake, turn_set_run_wake,
+  tool_run, tool_open_scope, tool_close_scope, tool_scoped_reconcile,
+  tool_pending_approval, tool_allow_unscoped,
+  host_secrets, host_changed, host_project_call,
+}
+table Frame { id:ulong; kind:Kind; method:Method; body:[ubyte]; code:Tsugumi.Service.FailureCode; message:string; request:string; }
 root_type Frame;
 file_identifier "TALK";

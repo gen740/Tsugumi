@@ -53,13 +53,13 @@ auto Link::Close() -> void {
   ::shutdown(fd_, SHUT_RDWR);
 }
 
-auto Link::Send(uint64_t id, uint8_t kind, std::string_view method,
+auto Link::Send(uint64_t id, uint8_t kind, Method method,
                 std::string_view body, FailureCode code,
                 std::string_view message, std::string_view request) -> void {
   flatbuffers::FlatBufferBuilder builder;
   const auto frame = L::CreateFrame(
       builder, id, static_cast<L::Kind>(kind),
-      method.empty() ? 0 : builder.CreateString(method),
+      method,
       builder.CreateVector(reinterpret_cast<const uint8_t*>(body.data()),
                            body.size()),
       code, message.empty() ? 0 : builder.CreateString(message),
@@ -73,7 +73,7 @@ auto Link::Send(uint64_t id, uint8_t kind, std::string_view method,
       kMaxFrame);
 }
 
-auto Link::Call(std::string_view method, std::string body,
+auto Link::Call(Method method, std::string body,
                 std::stop_token stop) -> std::string {
   auto pending = std::make_shared<Pending>();
   uint64_t id;
@@ -102,7 +102,7 @@ auto Link::Call(std::string_view method, std::string body,
   }
   std::stop_callback cancel(stop, [this, id] {
     try {
-      Send(id, static_cast<uint8_t>(L::Kind::Cancel), {}, {});
+      Send(id, static_cast<uint8_t>(L::Kind::Cancel), Method::unspecified, {});
     } catch (const std::exception&) {
     }
   });
@@ -115,7 +115,7 @@ auto Link::Call(std::string_view method, std::string body,
   return std::move(pending->body);
 }
 
-auto Link::Serve(uint64_t id, std::string method, std::string body) -> void {
+auto Link::Serve(uint64_t id, Method method, std::string body) -> void {
   std::shared_ptr<std::stop_source> stop;
   {
     std::lock_guard lock(mutex_);
@@ -143,9 +143,9 @@ auto Link::Serve(uint64_t id, std::string method, std::string body) -> void {
   }
   try {
     if (kind == static_cast<uint8_t>(L::Kind::Reply))
-      Send(id, kind, {}, result);
+      Send(id, kind, Method::unspecified, result);
     else
-      Send(id, kind, {}, {}, code, result, request);
+      Send(id, kind, Method::unspecified, {}, code, result, request);
   } catch (const std::exception&) {
   }
   std::lock_guard lock(mutex_);
@@ -178,9 +178,9 @@ auto Link::Read() -> void {
           std::lock_guard lock(mutex_);
           ++active_;
         }
-        std::thread([this, id = in->id(), method = Text(in->method()),
+        std::thread([this, id = in->id(), method = in->method(),
                      body = std::move(body)]() mutable {
-          Serve(id, std::move(method), std::move(body));
+          Serve(id, method, std::move(body));
           {
             std::lock_guard lock(mutex_);
             --active_;

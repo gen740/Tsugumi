@@ -29,6 +29,7 @@
 
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
+using Method = Tsugumi::AgentLink::Method;
 namespace S = Tsugumi::Service;
 using host::Failure;
 using host::FailureCode;
@@ -52,13 +53,13 @@ auto Failed(uint64_t id, FailureCode code, std::string_view message,
 struct Daemon {
   explicit Daemon(AgentOptions o)
       : options(std::move(o)),
-        link(options.fd, [this](const std::string& method,
+        link(options.fd, [this](Method method,
                                 const std::string& body, std::stop_token stop) {
           return Handle(method, body, stop);
         }) {}
 
   // The host's side of the conversation store, models, turns and tools.
-  auto Call(std::string_view method, std::string body = "{}",
+  auto Call(Method method, std::string body = "{}",
             std::stop_token stop = {}) -> std::string {
     return link.Call(method, std::move(body), stop);
   }
@@ -66,29 +67,29 @@ struct Daemon {
     ConversationHost out;
     out.location = [this](const std::string& project) {
       return link::DecodeOptionalString(
-          Call("conversation.location", Object({{"project", Quote(project)}})));
+          Call(Method::conversation_location, Object({{"project", Quote(project)}})));
     };
     out.locations = [this] {
-      return link::DecodeStrings(Call("conversation.locations"));
+      return link::DecodeStrings(Call(Method::conversation_locations));
     };
     out.lookup = [this](const std::string& project) {
-      Call("conversation.lookup", Object({{"project", Quote(project)}}));
+      Call(Method::conversation_lookup, Object({{"project", Quote(project)}}));
     };
     out.allocate_id = [this] {
-      return json::String(Call("conversation.allocate_id"));
+      return json::String(Call(Method::conversation_allocate_id));
     };
     out.approvals = [this](const std::string& conversation) {
       return link::DecodeApprovals(Call(
-          "conversation.approvals",
+          Method::conversation_approvals,
           Object({{"conversation", Quote(conversation)}})));
     };
     out.forget = [this](const std::string& conversation) {
-      Call("conversation.forget",
+      Call(Method::conversation_forget,
            Object({{"conversation", Quote(conversation)}}));
     };
     out.opened = [this](const std::string& project,
                         const std::optional<std::filesystem::path>& path) {
-      Call("conversation.opened",
+      Call(Method::conversation_opened,
            Object({{"project", Quote(project)},
                    {"path", link::OptionalString(
                                 path ? std::optional{path->string()}
@@ -100,7 +101,7 @@ struct Daemon {
     ProviderHost out;
     out.selection = [this](const std::string& conversation) {
       return link::DecodeSelection(
-          Call("provider.selection",
+          Call(Method::provider_selection,
                Object({{"conversation", Quote(conversation)}})));
     };
     out.configure = [](const std::string&, const S::ProviderSelectionT&) {
@@ -110,12 +111,12 @@ struct Daemon {
     out.resolve = [this](const S::ProviderSelectionT& selection) {
       const auto encoded = link::Encode(selection);
       auto config = link::DecodeProviderConfig(
-          Call("provider.resolve", Object({{"selection", encoded}})));
+          Call(Method::provider_resolve, Object({{"selection", encoded}})));
       if (config.auth == ProviderAuth::ChatGPT)
         // The host owns the account and refreshes its token.
         config.access_token = [this, encoded](std::string_view refused) {
           return json::String(
-              Call("provider.token",
+              Call(Method::provider_token,
                    Object({{"selection", encoded},
                            {"refused", Quote(refused)}})));
         };
@@ -128,30 +129,30 @@ struct Daemon {
     out.skill_sources = [this](const std::string& conversation,
                                const std::string& project) {
       return link::DecodeSkillSources(
-          Call("turn.skill_sources",
+          Call(Method::turn_skill_sources,
                Object({{"conversation", Quote(conversation)},
                        {"project", Quote(project)}})));
     };
     out.project_trusted = [this](const std::string& path) {
       return json::Bool(
-          Call("turn.project_trusted", Object({{"path", Quote(path)}})));
+          Call(Method::turn_project_trusted, Object({{"path", Quote(path)}})));
     };
     out.folder_id = [this](const std::string& project, const std::string& path) {
       return link::DecodeOptionalString(
-          Call("turn.folder_id", Object({{"project", Quote(project)},
+          Call(Method::turn_folder_id, Object({{"project", Quote(project)},
                                          {"path", Quote(path)}})));
     };
     out.folder_path = [this](const std::string& project, const std::string& id) {
       return link::DecodeOptionalString(
-          Call("turn.folder_path", Object({{"project", Quote(project)},
+          Call(Method::turn_folder_path, Object({{"project", Quote(project)},
                                            {"id", Quote(id)}})));
     };
     out.run_wake = [this](const std::string& conversation) {
-      return json::Bool(Call("turn.run_wake",
+      return json::Bool(Call(Method::turn_run_wake,
                              Object({{"conversation", Quote(conversation)}})));
     };
     out.set_run_wake = [this](const std::string& conversation, bool on) {
-      Call("turn.set_run_wake", Object({{"conversation", Quote(conversation)},
+      Call(Method::turn_set_run_wake, Object({{"conversation", Quote(conversation)},
                                         {"on", on ? "true" : "false"}}));
     };
     return out;
@@ -163,14 +164,14 @@ struct Daemon {
     out.run_project_tool = [this](const ProjectToolCall& request,
                                   const CallRecord&, std::stop_token stop) {
       return link::DecodeOutcome(
-          Call("tool.run", link::Encode(request), stop));
+          Call(Method::tool_run, link::Encode(request), stop));
     };
     out.open_scope = [this](const std::string& conversation,
                             const std::string& project,
                             const std::string& identity,
                             const A::HelperTaskT& task, bool direct,
                             const std::vector<std::string>& completed) {
-      Call("tool.open_scope",
+      Call(Method::tool_open_scope,
            Object({{"conversation", Quote(conversation)},
                    {"project", Quote(project)},
                    {"identity", Quote(identity)},
@@ -180,7 +181,7 @@ struct Daemon {
     };
     out.close_scope = [this](const std::string& conversation,
                              const std::string& identity) {
-      Call("tool.close_scope", Object({{"conversation", Quote(conversation)},
+      Call(Method::tool_close_scope, Object({{"conversation", Quote(conversation)},
                                        {"identity", Quote(identity)}}));
     };
     out.scoped_reconcile = [this](const std::string& conversation,
@@ -189,7 +190,7 @@ struct Daemon {
                                   const ToolCall& call,
                                   std::optional<ToolResult> stored) {
       return link::DecodeOptionalResult(
-          Call("tool.scoped_reconcile",
+          Call(Method::tool_scoped_reconcile,
                Object({{"conversation", Quote(conversation)},
                        {"project", Quote(project)},
                        {"identity", Quote(identity)},
@@ -198,18 +199,18 @@ struct Daemon {
     };
     out.pending_approval = [this](const std::string& conversation,
                                   const std::string& call) {
-      return json::Bool(Call("tool.pending_approval",
+      return json::Bool(Call(Method::tool_pending_approval,
                              Object({{"conversation", Quote(conversation)},
                                      {"call", Quote(call)}})));
     };
     out.allow_unscoped = [this] {
-      return json::Bool(Call("tool.allow_unscoped"));
+      return json::Bool(Call(Method::tool_allow_unscoped));
     };
     return out;
   }
 
   auto Secrets() -> std::vector<std::string> {
-    return link::DecodeStrings(Call("host.secrets"));
+    return link::DecodeStrings(Call(Method::host_secrets));
   }
   auto Scrub(std::string raw) -> std::string {
     return ScrubSecrets(std::move(raw), Secrets());
@@ -229,7 +230,7 @@ struct Daemon {
                                        ? event.event->kind
                                        : event.kind);
     conversations->RecordEvent(id, event);
-    Call("host.changed",
+    Call(Method::host_changed,
          Object({{"conversation", Quote(id)},
                  {"answered", Quote(event.kind == A::EventKind::decisionAnswered
                                         ? event.id
@@ -264,7 +265,7 @@ struct Daemon {
             .exclusions =
                 [this](const auto& project, auto stop) {
                   const auto policy = json::Object(Call(
-                      "turn.exclusions", Object({{"project", Quote(project)}}),
+                      Method::turn_exclusions, Object({{"project", Quote(project)}}),
                       stop));
                   return host::AgentExclude(json::Text(policy, "root"),
                                             json::Text(policy, "document"));
@@ -294,7 +295,7 @@ struct Daemon {
     run_wakes = std::make_unique<RunWakes>(
         *turns, [this](const std::string& project, const std::string& name,
                        const std::string& arguments, std::stop_token stop) {
-          return json::String(Call("host.project_call",
+          return json::String(Call(Method::host_project_call,
                                    Object({{"project", Quote(project)},
                                            {"name", Quote(name)},
                                            {"arguments", Quote(arguments)}}),
@@ -308,7 +309,7 @@ struct Daemon {
             .event = [this](const auto& id,
                             A::EventT event) { Event(id, std::move(event)); },
             .allow_unscoped =
-                [this] { return json::Bool(Call("tool.allow_unscoped")); },
+                [this] { return json::Bool(Call(Method::tool_allow_unscoped)); },
         });
   }
 
@@ -407,61 +408,62 @@ struct Daemon {
   }
 
   // Calls from hostd.
-  auto Handle(const std::string& method, const std::string& body,
+  auto Handle(Method method, const std::string& body,
               std::stop_token stop) -> std::string {
-    if (method == "agent.request") {
+    if (method == Method::agent_request) {
       if (body.empty())
         throw Failure(FailureCode::invalid_request, "Empty Agent request");
       return Request(body.front() == 1, body.substr(1), stop);
     }
     const auto in = json::Object(body.empty() ? "{}" : body);
     const auto conversation = json::Text(in, "conversation");
-    if (method == "record.receipt") {
+    if (method == Method::record_receipt) {
       std::lock_guard lock(mutex);
       const auto* found =
           conversations->State(conversation).Receipt(json::Text(in, "call"));
       return found ? link::Encode(*found) : "null";
     }
-    if (method == "record.put") {
+    if (method == Method::record_put) {
       std::lock_guard lock(mutex);
       conversations->PutReceipt(
           conversation, link::DecodeReceipt(json::Get(in, "receipt", "{}")));
       return "{}";
     }
-    if (method == "record.remember") {
+    if (method == Method::record_remember) {
       std::lock_guard lock(mutex);
       conversations->RememberResource(conversation,
                                       json::Text(in, "resource"));
       return "{}";
     }
-    if (method == "agent.conversation") {
+    if (method == Method::agent_conversation) {
       std::lock_guard lock(mutex);
       const auto& state = conversations->State(conversation);
       return Object({{"project", Quote(state.project)},
                      {"role", Quote(A::EnumNameConversationRole(state.role))},
                      {"owner", Quote(state.owner)}});
     }
-    if (method == "agent.own") {
+    if (method == Method::agent_own) {
       std::lock_guard lock(mutex);
       conversations->OwnConversation(conversation,
                                      json::Bool(json::Get(in, "human")));
       return "{}";
     }
-    if (method == "agent.event") {
+    if (method == Method::agent_event) {
       Event(conversation, link::DecodeEvent(json::Get(in, "event")));
       return "{}";
     }
-    if (method == "agent.stop_project_calls") {
+    if (method == Method::agent_stop_project_calls) {
       std::lock_guard lock(mutex);
       dispatch->StopProjectCalls(json::Text(in, "project"));
       return "{}";
     }
-    if (method == "agent.busy") {
+    if (method == Method::agent_busy) {
       std::lock_guard lock(mutex);
       return turns->running.empty() ? "false" : "true";
     }
     throw Failure(FailureCode::invalid_request,
-                  "Unknown Agent link method " + method);
+                  "Unknown Agent link method " +
+                      std::string(Tsugumi::AgentLink::EnumNameMethod(method)));
   }
 
   auto Run() -> int {

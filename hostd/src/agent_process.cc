@@ -96,12 +96,12 @@ auto AgentProcess::Ensure() -> std::shared_ptr<agent::Link> {
 
 auto AgentProcess::Start() -> void { Ensure(); }
 
-auto AgentProcess::Call(std::string_view method, std::string body,
+auto AgentProcess::Call(agent::Link::Method method, std::string body,
                         std::stop_token stop) -> std::string {
   return Ensure()->Call(method, std::move(body), stop);
 }
 
-auto AgentProcess::CallRunning(std::string_view method, std::string body)
+auto AgentProcess::CallRunning(agent::Link::Method method, std::string body)
     -> std::optional<std::string> {
   std::shared_ptr<agent::Link> link;
   {

@@ -53,6 +53,7 @@
 
 namespace tsugumi::host {
 namespace A = Tsugumi::Agent;
+using Method = Tsugumi::AgentLink::Method;
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace R = Tsugumi::RPC;
@@ -174,7 +175,7 @@ struct Service::State {
             .executable = options.agent_executable,
             .home_sessions = options.state_dir / "sessions",
             .application = options.application},
-        [this](const std::string& method, const std::string& body,
+        [this](Method method, const std::string& body,
                std::stop_token stop) { return AgentCall(method, body, stop); },
         [this] {
           // Its project locks went with it.
@@ -446,7 +447,7 @@ struct Service::State {
     }
     try {
       if (agent)
-        if (const auto busy = agent->CallRunning("agent.busy");
+        if (const auto busy = agent->CallRunning(Method::agent_busy);
             busy && json::Bool(*busy))
           return true;
     } catch (const std::exception&) {
@@ -592,7 +593,7 @@ struct Service::State {
         {"conversation", json::Quote(id)}, {"event", agent::link::Encode(event)}});
     requests.submit([this, body = std::move(body)]() mutable {
       try {
-        if (agent) agent->Call("agent.event", std::move(body));
+        if (agent) agent->Call(Method::agent_event, std::move(body));
       } catch (const std::exception& error) {
         log::warn(std::string("Cannot record a conversation event: ") +
                   error.what());
@@ -612,33 +613,34 @@ struct Service::State {
   }
   // The Agent's calls to the host. Calls that wait on projects, the network
   // or the person run without the state gate, as they did in one process.
-  auto AgentCall(const std::string& method, const std::string& body,
+  auto AgentCall(Method method, const std::string& body,
                  std::stop_token stop) -> std::string {
     namespace L = agent::link;
     const auto in = json::Object(body.empty() ? "{}" : body);
     const auto text = [&](std::string_view key) { return json::Text(in, key); };
-    if (method.starts_with("conversation.")) {
+    if (method >= Method::conversation_location &&
+        method <= Method::conversation_opened) {
       auto host = host::ConversationHostFor(db, registry);
-      if (method == "conversation.location")
+      if (method == Method::conversation_location)
         return L::OptionalString(Locked([&] {
           return host.location(text("project"));
         }));
-      if (method == "conversation.locations")
+      if (method == Method::conversation_locations)
         return L::Strings(Locked([&] { return host.locations(); }));
-      if (method == "conversation.lookup") {
+      if (method == Method::conversation_lookup) {
         Locked([&] { host.lookup(text("project")); return 0; });
         return "{}";
       }
-      if (method == "conversation.allocate_id")
+      if (method == Method::conversation_allocate_id)
         return json::Quote(Locked([&] { return host.allocate_id(); }));
-      if (method == "conversation.approvals")
+      if (method == Method::conversation_approvals)
         return L::Encode(
             Locked([&] { return host.approvals(text("conversation")); }));
-      if (method == "conversation.forget") {
+      if (method == Method::conversation_forget) {
         Locked([&] { host.forget(text("conversation")); return 0; });
         return "{}";
       }
-      if (method == "conversation.opened") {
+      if (method == Method::conversation_opened) {
         const auto path = L::DecodeOptionalString(json::Get(in, "path"));
         std::lock_guard guard(opened_mutex);
         if (path)
@@ -648,14 +650,14 @@ struct Service::State {
         return "{}";
       }
     }
-    if (method == "provider.selection")
+    if (method == Method::provider_selection)
       return L::Encode(Locked(
           [&] { return host_providers.selection(text("conversation")); }));
-    if (method == "provider.resolve") {
+    if (method == Method::provider_resolve) {
       const auto selection = L::DecodeSelection(json::Get(in, "selection"));
       return L::Encode(Locked([&] { return host_providers.resolve(selection); }));
     }
-    if (method == "provider.token") {
+    if (method == Method::provider_token) {
       const auto selection = L::DecodeSelection(json::Get(in, "selection"));
       const auto config =
           Locked([&] { return host_providers.resolve(selection); });
@@ -664,8 +666,9 @@ struct Service::State {
                       "This provider has no account token");
       return json::Quote(config.access_token(text("refused")));
     }
-    if (method.starts_with("turn.")) {
-      if (method == "turn.exclusions") {
+    if (method >= Method::turn_exclusions &&
+        method <= Method::turn_set_run_wake) {
+      if (method == Method::turn_exclusions) {
         const auto policy = tools->Exclusions(text("project"), stop);
         (void)policy;
         std::string root, document = R"({"agentExclude":[]})";
@@ -683,25 +686,25 @@ struct Service::State {
                                           {"document", json::Quote(document)}});
       }
       auto host = host::TurnHostFor(db);
-      if (method == "turn.skill_sources")
+      if (method == Method::turn_skill_sources)
         return L::Encode(Locked([&] {
           return host.skill_sources(text("conversation"), text("project"));
         }));
-      if (method == "turn.project_trusted")
+      if (method == Method::turn_project_trusted)
         return Locked([&] { return host.project_trusted(text("path")); })
                    ? "true"
                    : "false";
-      if (method == "turn.folder_id")
+      if (method == Method::turn_folder_id)
         return L::OptionalString(Locked(
             [&] { return host.folder_id(text("project"), text("path")); }));
-      if (method == "turn.folder_path")
+      if (method == Method::turn_folder_path)
         return L::OptionalString(Locked(
             [&] { return host.folder_path(text("project"), text("id")); }));
-      if (method == "turn.run_wake")
+      if (method == Method::turn_run_wake)
         return Locked([&] { return host.run_wake(text("conversation")); })
                    ? "true"
                    : "false";
-      if (method == "turn.set_run_wake") {
+      if (method == Method::turn_set_run_wake) {
         Locked([&] {
           host.set_run_wake(text("conversation"),
                             json::Bool(json::Get(in, "on")));
@@ -710,7 +713,7 @@ struct Service::State {
         return "{}";
       }
     }
-    if (method == "tool.run") {
+    if (method == Method::tool_run) {
       const auto request = L::DecodeProjectCall(body);
       // The receipt lives in the Agent's conversation file.
       agent::CallRecord record;
@@ -719,26 +722,26 @@ struct Service::State {
       record.receipt = [this, conversation, call]()
           -> std::optional<agent::StoredReceipt> {
         const auto reply = agent->Call(
-            "record.receipt",
+            Method::record_receipt,
             json::Encode(json::Members{{"conversation", json::Quote(conversation)},
                                        {"call", json::Quote(call)}}));
         if (reply == "null") return std::nullopt;
         return L::DecodeReceipt(reply);
       };
       record.put = [this, conversation](const agent::StoredReceipt& receipt) {
-        agent->Call("record.put", json::Encode(json::Members{
+        agent->Call(Method::record_put, json::Encode(json::Members{
                                       {"conversation", json::Quote(conversation)},
                                       {"receipt", L::Encode(receipt)}}));
       };
       record.remember = [this, conversation](const std::string& resource) {
-        agent->Call("record.remember",
+        agent->Call(Method::record_remember,
                     json::Encode(json::Members{
                         {"conversation", json::Quote(conversation)},
                         {"resource", json::Quote(resource)}}));
       };
       return L::Encode(tool_host.run_project_tool(request, record, stop));
     }
-    if (method == "tool.open_scope") {
+    if (method == Method::tool_open_scope) {
       tool_host.open_scope(text("conversation"), text("project"),
                            text("identity"),
                            L::DecodeTask(json::Get(in, "task")),
@@ -746,27 +749,27 @@ struct Service::State {
                            L::DecodeStrings(json::Get(in, "completed", "[]")));
       return "{}";
     }
-    if (method == "tool.close_scope") {
+    if (method == Method::tool_close_scope) {
       tool_host.close_scope(text("conversation"), text("identity"));
       return "{}";
     }
-    if (method == "tool.scoped_reconcile")
+    if (method == Method::tool_scoped_reconcile)
       return L::Encode(tool_host.scoped_reconcile(
           text("conversation"), text("project"), text("identity"),
           L::DecodeCall(json::Get(in, "call", "{}")),
           L::DecodeOptionalResult(json::Get(in, "stored"))));
-    if (method == "tool.pending_approval")
+    if (method == Method::tool_pending_approval)
       return Locked([&] {
                return tool_host.pending_approval(text("conversation"),
                                                  text("call"));
              })
                  ? "true"
                  : "false";
-    if (method == "tool.allow_unscoped")
+    if (method == Method::tool_allow_unscoped)
       return tool_host.allow_unscoped() ? "true" : "false";
-    if (method == "host.secrets")
+    if (method == Method::host_secrets)
       return L::Strings(Locked([&] { return RedactionStrings(); }));
-    if (method == "host.changed") {
+    if (method == Method::host_changed) {
       H::ConversationChangedT notification;
       notification.conversation_id = text("conversation");
       notification.answered_decision = text("answered");
@@ -774,17 +777,18 @@ struct Service::State {
       events->Publish(wire::HostEvent(std::move(notification)));
       return "{}";
     }
-    if (method == "host.project_call")
+    if (method == Method::host_project_call)
       return json::Quote(tools->RawProjectCall(text("project"), text("name"),
                                                text("arguments"), stop));
     throw Failure(FailureCode::invalid_request,
-                  "Unknown host link method " + method);
+                  "Unknown host link method " +
+                      std::string(Tsugumi::AgentLink::EnumNameMethod(method)));
   }
   // An Agent RPC request answered by the Agent process, whole frames.
   auto Relay(const RequestIn& request, bool human) -> std::string {
     std::string body(1, human ? 1 : 0);
     body += *request.frame;
-    return agent->Call("agent.request", std::move(body),
+    return agent->Call(Method::agent_request, std::move(body),
                        request.connection_stop);
   }
 
@@ -923,7 +927,7 @@ struct Service::State {
     // Ask the Agent about a conversation before taking the state gate.
     if (const auto* list = r->value_as_DecisionListRequest();
         list && list->conversation_id() && list->conversation_id()->size())
-      agent->Call("agent.own",
+      agent->Call(Method::agent_own,
                   json::Encode(json::Members{
                       {"conversation",
                        json::Quote(list->conversation_id()->str())},
@@ -932,7 +936,7 @@ struct Service::State {
     if (const auto* configure = r->value_as_ConfigureRequest(); configure && human)
       role = json::Text(
           json::Object(agent->Call(
-              "agent.conversation",
+              Method::agent_conversation,
               json::Encode(json::Members{
                   {"conversation",
                    json::Quote(configure->conversation_id()->str())}}))),
@@ -1006,7 +1010,7 @@ struct Service::State {
       lock.unlock();
       if (!activity.busy && agent) {
         try {
-          const auto busy = agent->CallRunning("agent.busy");
+          const auto busy = agent->CallRunning(Method::agent_busy);
           activity.busy = busy && json::Bool(*busy);
         } catch (const std::exception&) {
           activity.busy = true;
@@ -1133,7 +1137,7 @@ struct Service::State {
               try {
                 if (agent)
                   agent->CallRunning(
-                      "agent.stop_project_calls",
+                      Method::agent_stop_project_calls,
                       json::Encode(json::Members{
                           {"project", json::Quote(project)}}));
               } catch (const std::exception&) {
