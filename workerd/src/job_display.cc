@@ -14,7 +14,7 @@ namespace tsugumi::workerd {
 
 using namespace std::chrono_literals;
 
-DisplayChannel::DisplayChannel(Fd&& descriptor)
+JobDisplay::JobDisplay(Fd&& descriptor)
     : socket_(std::move(descriptor)), reader_([this] { read(); }) {
   try {
     writer_ = std::thread([this] { write(); });
@@ -25,13 +25,13 @@ DisplayChannel::DisplayChannel(Fd&& descriptor)
   }
 }
 
-DisplayChannel::~DisplayChannel() {
+JobDisplay::~JobDisplay() {
   ::shutdown(socket_.value, SHUT_RDWR);
   reader_.join();
   writer_.join();
 }
 
-auto DisplayChannel::take(R::JobStatusT& status, const R::StatusRequestT& query)
+auto JobDisplay::take(R::JobStatusT& status, const R::StatusRequestT& query)
     -> void {
   std::lock_guard lock(mutex_);
   if (query.display_after == sequence_) replay_.reset();
@@ -84,7 +84,7 @@ auto DisplayChannel::take(R::JobStatusT& status, const R::StatusRequestT& query)
       (status.state == R::JobState::Succeeded && !closed_);
 }
 
-auto DisplayChannel::send(const R::ViewSendRequestT& request) -> bool {
+auto JobDisplay::send(const R::ViewSendRequestT& request) -> bool {
   const auto& raw = *request.event;
   WorkerViewEvent event{static_cast<ViewEventKind>(raw.kind),
                         view_uuid(raw.route.get()),
@@ -111,13 +111,13 @@ auto DisplayChannel::send(const R::ViewSendRequestT& request) -> bool {
   return true;
 }
 
-auto DisplayChannel::expired() -> bool {
+auto JobDisplay::expired() -> bool {
   std::lock_guard lock(mutex_);
   return closed_ && std::chrono::steady_clock::now() - *closed_ > 10s &&
          pending_.empty() && !replay_;
 }
 
-auto DisplayChannel::read() -> void {
+auto JobDisplay::read() -> void {
   try {
     char ready = 0;
     if (::read(socket_.value, &ready, 1) == 1 && ready == 1) {
@@ -165,7 +165,7 @@ auto DisplayChannel::read() -> void {
   ::shutdown(socket_.value, SHUT_RDWR);
 }
 
-auto DisplayChannel::write() -> void {
+auto JobDisplay::write() -> void {
   ViewUuid last{};
   const auto has_credit = [](const auto& entry) {
     return entry.second.credit != 0;

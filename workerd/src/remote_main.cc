@@ -270,7 +270,7 @@ class Daemon {
         const auto submitted =
             journal->submit(job, data, parse_input_blobs(*spec), q.core_life_id,
                             admission_error);
-        const auto channel = channel_key(*journal, job);
+        const auto channel = job_key(*journal, job);
         if (submitted.state == R::JobState::Queued &&
             !cache_settings_.contains(channel)) {
           Fd invocation;
@@ -289,7 +289,7 @@ class Daemon {
       }
       case R::RequestBody::ViewSendRequest: {
         const auto record = journal->status(job, q.core_life_id);
-        const auto channel = display_channel(*journal, job);
+        const auto channel = job_display(*journal, job);
         if (record.state != R::JobState::Running || !channel ||
             !channel->send(*q.body.AsViewSendRequest()))
           throw Error(R::ErrorCode::Rejected, "the Card cannot accept a view message");
@@ -304,7 +304,7 @@ class Daemon {
         if (status.state == R::JobState::Queued) {
           std::lock_guard guard(channel_mutex_);
           status.cache_settings_wanted =
-              !cache_settings_.contains(channel_key(*journal, job));
+              !cache_settings_.contains(job_key(*journal, job));
         }
         if (status.state == R::JobState::Running) {
           std::error_code ec;
@@ -324,7 +324,7 @@ class Daemon {
                 fs::read_file(journal->job_path(job) / "work/artifact-wanted")
                     .value_or("");
         }
-        if (const auto channel = display_channel(*journal, job))
+        if (const auto channel = job_display(*journal, job))
           channel->take(status, query);
         return reply(std::move(status));
       }
@@ -345,7 +345,7 @@ class Daemon {
         decltype(displays_)::node_type removed;
         {
           std::lock_guard guard(channel_mutex_);
-          removed = displays_.extract(channel_key(*journal, job));
+          removed = displays_.extract(job_key(*journal, job));
         }
         return reply(R::AckT{});
       }
@@ -433,7 +433,7 @@ class Daemon {
     {
       // Destruction joins the channel threads. Keep references until the map
       // mutex is free so other requests can still find their channels.
-      std::vector<std::shared_ptr<DisplayChannel>> expired;
+      std::vector<std::shared_ptr<JobDisplay>> expired;
       std::lock_guard guard(channel_mutex_);
       std::erase_if(displays_, [&](const auto& item) {
         if (!item.second->expired()) return false;
@@ -513,7 +513,7 @@ class Daemon {
         return;
       }
       handoffs_.erase(key);
-      close_channel(*p, job);
+      close_secret_channel(*p, job);
       if (state.state == R::JobState::Queued) {
         if (!queued_.contains(key)) {
           const auto submitted =
@@ -524,7 +524,7 @@ class Daemon {
       }
       {
         std::lock_guard guard(channel_mutex_);
-        cache_settings_.erase(channel_key(*p, job));
+        cache_settings_.erase(job_key(*p, job));
       }
       queued_.erase(key);
       if (state.state == R::JobState::Running ||
@@ -566,7 +566,7 @@ class Daemon {
         std::lock_guard guard(channel_mutex_);
         for (auto it = queued_.begin(); it != queued_.end(); ++it) {
           const auto& [project, job] = it->first;
-          if (cache_settings_.contains(channel_key(*project, job)) &&
+          if (cache_settings_.contains(job_key(*project, job)) &&
               (next == queued_.end() || it->second < next->second))
             next = it;
         }
@@ -587,7 +587,7 @@ class Daemon {
         if (!p->claim(job, 0, 0, {})) continue;
         const auto pid = spawn(*p, job, lock.value);
         if (pid < 0) {
-          close_channel(*p, job);
+          close_secret_channel(*p, job);
           p->finish(job, R::JobState::Failed, {}, "supervisor launch failed");
         } else {
           auto process = process_fd(pid);
@@ -603,19 +603,20 @@ class Daemon {
     active_jobs_.store(static_cast<uint32_t>(occupied() + queued_.size()));
     running_jobs_.store(static_cast<uint32_t>(occupied()));
   }
-  static auto channel_key(const Journal& journal, const Sha256Hex& job)
+  static auto job_key(const Journal& journal, const Sha256Hex& job)
       -> std::string {
     return journal.root().string() + '\n' + std::string(job.view());
   }
-  auto display_channel(const Journal& journal, const Sha256Hex& job)
-      -> std::shared_ptr<DisplayChannel> {
+  auto job_display(const Journal& journal, const Sha256Hex& job)
+      -> std::shared_ptr<JobDisplay> {
     std::lock_guard guard(channel_mutex_);
-    const auto found = displays_.find(channel_key(journal, job));
+    const auto found = displays_.find(job_key(journal, job));
     return found == displays_.end() ? nullptr : found->second;
   }
-  auto close_channel(const Journal& journal, const Sha256Hex& job) -> void {
+  auto close_secret_channel(const Journal& journal, const Sha256Hex& job)
+      -> void {
     std::lock_guard guard(channel_mutex_);
-    channels_.erase(channel_key(journal, job));
+    secret_channels_.erase(job_key(journal, job));
   }
   // Writes a running job's Card secrets into the pipe its invocation reads,
   // once, and closes it. Only this listener life holds the pipe: after a
@@ -643,10 +644,10 @@ class Daemon {
     std::shared_ptr<Fd> channel;
     {
       std::lock_guard guard(channel_mutex_);
-      const auto found = channels_.find(channel_key(journal, job));
-      if (found != channels_.end()) {
+      const auto found = secret_channels_.find(job_key(journal, job));
+      if (found != secret_channels_.end()) {
         channel = std::move(found->second);
-        channels_.erase(found);
+        secret_channels_.erase(found);
       }
     }
     if (!channel)
@@ -687,7 +688,7 @@ class Daemon {
     decltype(cache_settings_)::node_type configuration;
     {
       std::lock_guard guard(channel_mutex_);
-      configuration = cache_settings_.extract(channel_key(p, job));
+      configuration = cache_settings_.extract(job_key(p, job));
     }
     if (configuration.empty()) return -1;
     auto& config = configuration.mapped();
@@ -762,9 +763,9 @@ class Daemon {
     Fd listener_display(pair[0]), job_display(pair[1]);
     Fd adapter_display(::fcntl(job_display.value, F_DUPFD_CLOEXEC, 10));
     if (adapter_display.value < 0) return -1;
-    std::shared_ptr<DisplayChannel> display;
+    std::shared_ptr<JobDisplay> display;
     try {
-      display = std::make_shared<DisplayChannel>(std::move(listener_display));
+      display = std::make_shared<JobDisplay>(std::move(listener_display));
     } catch (const std::exception&) {
       return -1;
     }
@@ -808,8 +809,8 @@ class Daemon {
     posix_spawnattr_destroy(&attr);
     if (rc == 0) {
       std::lock_guard guard(channel_mutex_);
-      const auto key = channel_key(p, job);
-      if (channel) channels_[key] = std::move(channel);
+      const auto key = job_key(p, job);
+      if (channel) secret_channels_[key] = std::move(channel);
       std::swap(displays_[key], display);
     }
     return rc == 0 ? pid : -1;
@@ -836,10 +837,11 @@ class Daemon {
   std::mutex project_mutex_;
   std::map<Sha256Hex, std::shared_ptr<Journal>> projects_;
   std::map<int, std::shared_ptr<Journal>> journal_watches_;
+  // Guards the per-job maps below, keyed by job_key.
   std::mutex channel_mutex_;
   // Write ends of the Card secret pipes of running jobs, by journal and job.
-  std::map<std::string, std::shared_ptr<Fd>> channels_;
-  std::map<std::string, std::shared_ptr<DisplayChannel>> displays_;
+  std::map<std::string, std::shared_ptr<Fd>> secret_channels_;
+  std::map<std::string, std::shared_ptr<JobDisplay>> displays_;
   struct PendingCache {
     std::unique_ptr<R::CacheSettingsT> settings;
     Fd relay;

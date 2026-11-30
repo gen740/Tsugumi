@@ -19,11 +19,11 @@ namespace tsugumi::workerd {
 
 // The adapter and the project each have independent credit windows per
 // session and route.
-class DisplayChannel {
+class JobDisplay {
  public:
   // Relays the listener's end of the job's socket pair.
-  explicit DisplayChannel(Fd&& descriptor);
-  ~DisplayChannel();
+  explicit JobDisplay(Fd&& descriptor);
+  ~JobDisplay();
 
   // Answers a status poll: takes the host's credits and view reply, and adds
   // the next display message, a pending view request and input credits.
