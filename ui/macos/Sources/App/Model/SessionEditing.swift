@@ -101,38 +101,6 @@ struct NoteColor {
 }
 
 extension ProjectSession {
-  // MARK: - Reading
-
-  func kind(_ k: CardKey) -> CardKind { definitionKind(cardDefinitionDraft(k)?.card) }
-
-  /// The human name; exact addresses keep the permanent identifier.
-  /// A Card's name: its id, the only name it has.
-  func displayName(_ k: CardKey) -> String { cardMeta(k)?["title"]?.string ?? path(k).last ?? k }
-
-  /// A human-readable path. Tools and evidence links use the original segments.
-  func displayPath(_ segments: [String]) -> String {
-    segments.indices.map { displayName(key(Array(segments.prefix($0 + 1)))) }.joined(separator: "/")
-  }
-
-  func scopeName(_ scope: [String]) -> String {
-    scope.isEmpty ? (project["name"]?.string ?? identity.url.lastPathComponent) : displayName(key(scope))
-  }
-
-  /// The Cards in Card of a scope, for the hierarchy.
-  func childScopes(of scope: [String]) -> [[String]] {
-    cards(in: scope).compactMap { c in
-      guard let id = c["id"]?.string, cardExternal(key(scope + [id])) != nil else { return nil }
-      return scope + [id]
-    }
-  }
-
-  /// Definition folders of this project that no Card uses (copied from
-  /// another project, or left over).
-  var unplacedDefinitions: [String] {
-    let used = Set(cards(in: []).compactMap { $0["id"]?.string })
-    return Set(definitions.keys).subtracting(used).sorted()
-  }
-
   /// Places a definition folder no Card uses as its Card (the same name).
   @discardableResult
   func placeDefinition(_ id: String, at point: CGPoint) -> CardKey {
@@ -150,12 +118,6 @@ extension ProjectSession {
   }
 
   var isEditable: Bool { connected && !runActive }
-
-  /// Source bytes as the draft sees them.
-  func sourceText(_ p: String) async throws -> String {
-    guard let rpc else { throw RPCError.disconnected }
-    return String(decoding: try await rpc.readFile(path: p, atRev: rev), as: UTF8.self)
-  }
 
   // MARK: - Cards and connections
 
@@ -691,10 +653,6 @@ extension ProjectSession {
     return id
   }
 
-  func notes(in scope: [String]) -> [JSONValue] {
-    (layout(of: scope)["notes"]?.array ?? []).filter { ($0["scope"]?.string ?? "") == "" }
-  }
-
   func addNote(in scope: [String], at p: CGPoint) async throws -> String {
     let id = try await reserveReference("note")
     try await operateLayoutEntity(scope, "notes", id, old: nil, new: .object([
@@ -702,24 +660,6 @@ extension ProjectSession {
       ("x", .real(p.x)), ("y", .real(p.y)), ("width", .real(240)), ("height", .real(120)),
     ]))
     return id
-  }
-
-  /// The scope whose layout holds a note or group (ids are unique).
-  func scopeHolding(_ field: String, _ id: String) -> [String]? {
-    func has(_ l: JSONValue) -> Bool { (l[field]?.array ?? []).contains { $0["id"]?.string == id } }
-    if has(layout) { return [] }
-    var queue: [[String]] = childScopes(of: [])
-    while let sc = queue.first {
-      queue.removeFirst()
-      if has(layout(of: sc)) { return sc }
-      queue += childScopes(of: sc)
-    }
-    return nil
-  }
-
-  func note(_ id: String) -> JSONValue? {
-    guard let sc = scopeHolding("notes", id) else { return nil }
-    return (layout(of: sc)["notes"]?.array ?? []).first { $0["id"]?.string == id }
   }
 
   private func operateLayoutEntity(_ scope: [String], _ field: String, _ id: String, old: JSONValue?, new: JSONValue?) async throws {
@@ -748,10 +688,6 @@ extension ProjectSession {
 
   func noteRect(_ n: JSONValue) -> CGRect {
     CGRect(x: n["x"]?.double ?? 0, y: n["y"]?.double ?? 0, width: n["width"]?.double ?? 240, height: n["height"]?.double ?? 120)
-  }
-
-  func groups(in scope: [String]) -> [JSONValue] {
-    (layout(of: scope)["groups"]?.array ?? []).filter { ($0["scope"]?.string ?? "") == "" }
   }
 
   func addGroup(_ keys: Set<CardKey>, in scope: [String], name: String = String(localized: "グループ")) async throws -> String {
@@ -800,12 +736,6 @@ extension ProjectSession {
   /// Deletes the selected Cards and notes as one edit.
   func deleteSelection(cards: Set<CardKey>, notes: Set<String>, in scope: [String]) {
     selectionOperation(.delete, cards: cards, notes: notes, in: scope)
-  }
-
-  /// Where a scope's boundary ports are drawn (inside a Card in Card).
-  func boundaryPosition(_ scope: [String], _ side: String) -> CGPoint? {
-    guard let v = layout(of: scope)["boundary"]?[side], let x = v["x"]?.double, let y = v["y"]?.double else { return nil }
-    return CGPoint(x: x, y: y)
   }
 
   func setBoundaryPosition(_ scope: [String], _ side: String, _ p: CGPoint) {
