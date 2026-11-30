@@ -5,7 +5,6 @@ import { useEffect, useReducer } from 'react'
 export class Observable {
   private listeners = new Set<() => void>()
   private scheduled = false
-  version = 0
 
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn)
@@ -13,7 +12,6 @@ export class Observable {
   }
 
   changed(): void {
-    this.version++
     if (this.scheduled) return
     this.scheduled = true
     queueMicrotask(() => {
