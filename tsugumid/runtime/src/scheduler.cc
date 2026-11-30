@@ -1801,7 +1801,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       -> Produced {
     const Node& node = *rt.node;
     const auto inv = s.invocation;
-    s.artifact_sequence = svc_.history().allocate_invocation_sequence(s);
     int64_t last_transfer = 0;
     // The outputs come back as values and sealed artifacts, so nothing the
     // record needs stays in this folder. It is erased however the call ends.
@@ -1834,10 +1833,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
          },
          [&](const std::function<void(sql::Db&)>& records) {
            stage_begin(s, Phase::execute);
+           uint64_t sequence = 0;
            svc_.history().write_sync([&](sql::Db& db) {
              if (records) records(db);
-             History::put_status(db, s);
+             sequence = History::start_execution(db, s);
            });
+           s.artifact_sequence = sequence;
            card_status(s);
            set_state(RunState::running);
          },
@@ -2183,10 +2184,8 @@ void Scheduler::recover_interrupted() {
         // In-progress invocations become interrupted failures; nothing is
         // re-run.
         auto st = db.prepare(
-            "SELECT s.card, s.invocation, e.environment_id FROM statuses AS s "
-            "LEFT JOIN active_environments AS e ON e.run_id=s.run_id AND "
-            "e.card=s.card "
-            "AND e.invocation=s.invocation WHERE s.run_id=?");
+            "SELECT card, invocation FROM listed_invocations WHERE run_id=? "
+            "AND record_io IS NULL");
         st.bind(1, run_id);
         std::vector<InvocationRecordData> recs;
         while (st.step()) {
@@ -2195,8 +2194,6 @@ void Scheduler::recover_interrupted() {
           if (!summary) continue;
           InvocationRecordData rec;
           rec.summary = std::move(*summary);
-          if (rec.summary.environment_id.empty())
-            rec.summary.environment_id = st.text(2);
           rec.summary.state = CardState::failed;
           rec.summary.ended_at = now;
           if (rec.summary.started_at)
@@ -2632,11 +2629,14 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
       History::interrupt_batches(db, *sum.status.run_id);
       // Detached external invocations are still pending after the local
       // graph ends. Startup records interruption before remote cleanup.
+      // A failed completion has no final record. Withdraw its progress while
+      // retaining the committed environment association for environment uses.
       db.prepare(
-            "DELETE FROM statuses WHERE run_id=? AND NOT EXISTS ("
+            "UPDATE invocations SET state=NULL WHERE run_id=? AND record_io IS "
+            "NULL AND NOT EXISTS ("
             "SELECT 1 FROM remote_jobs AS j WHERE "
-            "j.run_id=statuses.run_id AND j.card=statuses.card "
-            "AND j.invocation=statuses.invocation)")
+            "j.run_id=invocations.run_id AND j.card=invocations.card "
+            "AND j.invocation=invocations.invocation)")
           .bind(1, *sum.status.run_id)
           .run();
     });

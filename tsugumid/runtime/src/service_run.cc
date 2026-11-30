@@ -732,12 +732,8 @@ auto Service::run_environment_uses(RequestIn& req) -> void {
     if (!environment.step())
       throw Failed(FailureKind::not_found, "unknown run environment");
     auto q = db.prepare(
-        "SELECT card, invocation FROM ("
         "SELECT card, invocation FROM invocations WHERE run_id=?1 "
-        "AND environment_id=?2 UNION ALL SELECT card, invocation "
-        "FROM active_environments WHERE run_id=?1 AND environment_id=?2) "
-        "ORDER BY card, "
-        "invocation LIMIT ?3 OFFSET ?4");
+        "AND environment_id=?2 ORDER BY card, invocation LIMIT ?3 OFFSET ?4");
     q.bind(1, run)
         .bind(2, id)
         .bind(3, static_cast<int>(limit + 1))

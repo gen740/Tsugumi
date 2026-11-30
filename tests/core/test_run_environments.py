@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from harness.fixtures import SCRIPTED_WORKER_SANDBOX
 from harness.scenario import STRING_OUTPUT, Project, run, wait_run
 from test_run_lists import mock_plan, scripted_implementations
 from Tsugumi.Data.RunState import RunState
@@ -14,7 +15,7 @@ from tsugumi_client import RpcFailure, new_id, path, text
 
 def worker_project(client, project, directory, actions):
     Project(project).card(
-        "work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on"},
+        "work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on"},
         outputs=STRING_OUTPUT, plan=mock_plan(scripted_implementations(directory, [actions])),
     ).save(client)
 
@@ -148,7 +149,7 @@ def test_cards_share_one_environment_and_changed_builds_get_separate_entries(cor
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
     for name in ["a", "b"]:
-        graph.card(name, {"type": "code", "sandbox": {"filesystem": False}, "inputs": [{"name": "start"}]},
+        graph.card(name, {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "inputs": [{"name": "start"}]},
                    outputs=STRING_OUTPUT, plan=mock_plan([str(package)]))
         graph.connect("start", "out", name, "start")
     graph.save(client)
@@ -169,7 +170,7 @@ def test_cards_share_one_environment_and_changed_builds_get_separate_entries(cor
     ids = {"/".join(text(x) for x in row.card.segments): text(row.environmentId) for row in latest}
     assert ids == {"start": None, "a": original_id, "b": original_id}
     changed, = scripted_implementations(tmp_path / "changed", [[]])
-    graph.card("b", {"type": "code", "sandbox": {"filesystem": False}, "inputs": [{"name": "start"}]},
+    graph.card("b", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "inputs": [{"name": "start"}]},
                outputs=STRING_OUTPUT, plan=mock_plan([changed]))
     graph.save(client)
     second = run(client, "start")
@@ -305,6 +306,13 @@ def test_interrupted_execution_keeps_its_environment_after_a_crash(core_factory,
     environment_id = text(rows[0].environmentId)
     assert environment_id
     assert text(rows[0].executionService) == "local"
+    card = path("work")
+    latest = client.call("RunRecordRequest", runId=run_id, card=card)
+    assert latest.record is None and latest.aggregate.calls == 0
+    live = client.call("RunRecordRequest", runId=run_id, card=card, followLatest=True)
+    assert live.record.summary.endedAt is None and live.aggregate.calls == 0
+    uses = client.call("RunEnvironmentUsesRequest", runId=run_id, environmentId=environment_id)
+    assert [(text(u.card), u.invocation) for u in uses.uses] == [("work", 1)]
     daemon.stop(crash=True)
     daemon.start()
     client = daemon.connect()

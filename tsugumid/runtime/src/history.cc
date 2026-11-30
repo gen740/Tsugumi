@@ -281,8 +281,7 @@ auto invocation_rows(sql::Db& db, const std::string& selection,
 }
 
 auto inv_row(const sql::Stmt& st, const std::string& run_id, int truncation_col,
-             int cached_col, int detail_col, int service_col = -1)
-    -> InvocationSummaryData {
+             int cached_col, int detail_col) -> InvocationSummaryData {
   // Columns: card, invocation, state, phase, started_at, ended_at, duration_ms,
   // failure, waiting
   InvocationSummaryData s;
@@ -301,8 +300,6 @@ auto inv_row(const sql::Stmt& st, const std::string& run_id, int truncation_col,
     s.build_cached = st.i64(cached_col) != 0;
   if (detail_col >= 0 && !st.is_null(detail_col))
     detail_into(st.blob(detail_col), s);
-  if (service_col >= 0 && !st.is_null(service_col))
-    s.execution_service = st.text(service_col);
   return s;
 }
 
@@ -670,9 +667,9 @@ CREATE TABLE IF NOT EXISTS run_batches(
 CREATE TABLE IF NOT EXISTS run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS invocations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  state INTEGER NOT NULL, phase INTEGER, started_at INTEGER, ended_at INTEGER,
-  duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER NOT NULL,
-  input_sources BLOB, build_cached INTEGER, detail BLOB, environment_id TEXT NOT NULL,
+  state INTEGER, phase INTEGER, started_at INTEGER, ended_at INTEGER,
+  duration_ms INTEGER, failure BLOB, waiting BLOB, record_io INTEGER,
+  input_sources BLOB, build_cached INTEGER, detail BLOB, environment_id TEXT NOT NULL, sequence INTEGER,
   PRIMARY KEY(run_id, card, invocation));
 CREATE TABLE IF NOT EXISTS schemas(hash TEXT PRIMARY KEY, root_type TEXT NOT NULL, bfbs BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS ivalues(
@@ -697,18 +694,10 @@ CREATE TABLE IF NOT EXISTS view_pictures(
 CREATE TABLE IF NOT EXISTS run_definition_paths(
   run_id TEXT NOT NULL, card TEXT NOT NULL, path TEXT NOT NULL,
   PRIMARY KEY(run_id, card));
-CREATE TABLE IF NOT EXISTS invocation_sequences(
-  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  UNIQUE(run_id, card, invocation));
-CREATE TABLE IF NOT EXISTS active_environments(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL, environment_id TEXT NOT NULL,
-  PRIMARY KEY(run_id, card, invocation));
-CREATE TABLE IF NOT EXISTS statuses(
-  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
-  state INTEGER NOT NULL, phase INTEGER, started_at INTEGER, failure BLOB, waiting BLOB,
-  updated_at INTEGER NOT NULL, execution_service TEXT NOT NULL, detail BLOB NOT NULL,
-  PRIMARY KEY(run_id, card, invocation));
+CREATE TABLE IF NOT EXISTS invocation_counter(
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
+INSERT OR IGNORE INTO invocation_counter VALUES(1,0);
+CREATE VIEW IF NOT EXISTS listed_invocations AS SELECT * FROM invocations WHERE state IS NOT NULL;
 CREATE TABLE IF NOT EXISTS remote_jobs(
   job_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   instance TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -762,22 +751,6 @@ void History::flush() {
     write_sync([](sql::Db&) {});
   } catch (const Failed&) {
   }
-}
-
-auto History::allocate_invocation_sequence(
-    const InvocationSummaryData& invocation) -> uint64_t {
-  uint64_t sequence = 0;
-  write_sync([&](sql::Db& db) {
-    auto insert = db.prepare(
-        "INSERT INTO invocation_sequences(run_id,card,invocation) "
-        "VALUES(?,?,?) RETURNING sequence");
-    insert.bind(1, invocation.run_id);
-    insert.bind(2, key(invocation.card));
-    insert.bind(3, static_cast<int64_t>(invocation.invocation));
-    if (!insert.step()) throw std::runtime_error("missing invocation sequence");
-    sequence = static_cast<uint64_t>(insert.i64(0));
-  });
-  return sequence;
 }
 
 void History::write_sync(const Work& work, Sync sync) {
@@ -966,43 +939,67 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
       .run();
 }
 
-void History::put_status(sql::Db& db, const InvocationSummaryData& s) {
-  if (!s.environment_id.empty())
-    db.prepare("INSERT OR REPLACE INTO active_environments VALUES(?,?,?,?)")
-        .bind(1, s.run_id)
-        .bind(2, key(s.card))
-        .bind(3, s.invocation)
-        .bind(4, s.environment_id)
-        .run();
-  auto st = db.prepare(
-      "INSERT INTO statuses(run_id, card, invocation, state, phase, "
-      "started_at, failure, waiting, updated_at, execution_service, detail) "
-      "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id, card, invocation) DO "
-      "UPDATE SET "
-      "state=excluded.state, phase=excluded.phase, "
-      "started_at=excluded.started_at, "
-      "failure=excluded.failure, waiting=excluded.waiting, "
-      "updated_at=excluded.updated_at, "
-      "execution_service=excluded.execution_service, detail=excluded.detail");
+namespace {
+
+// A NULL record_io denotes a start whose final record has not committed.
+// Preparation may publish the start before the worker's environment is known.
+// A skipped Card or a preparation failure can have just a final record.
+auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
+                    const InvocationRecordData* record,
+                    std::optional<uint64_t> sequence = {}) -> void {
+  auto st = db.prepare(R"SQL(
+    INSERT INTO invocations(run_id, card, invocation, state, phase, started_at,
+      ended_at, duration_ms, failure, waiting, record_io, input_sources,
+      build_cached, detail, environment_id, sequence)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(run_id, card, invocation) DO UPDATE SET
+      state=excluded.state, phase=excluded.phase, started_at=excluded.started_at,
+      ended_at=excluded.ended_at, duration_ms=excluded.duration_ms, failure=excluded.failure,
+      waiting=excluded.waiting, record_io=excluded.record_io, input_sources=excluded.input_sources,
+      build_cached=excluded.build_cached, detail=excluded.detail, environment_id=excluded.environment_id,
+      sequence=coalesce(excluded.sequence, invocations.sequence)
+  )SQL");
   st.bind(1, s.run_id)
       .bind(2, key(s.card))
       .bind(3, s.invocation)
-      .bind(4, static_cast<int>(s.state));
-  if (s.phase)
-    st.bind(5, static_cast<int>(*s.phase));
-  else
-    st.bind_null(5);
-  st.bind(6, s.started_at);
-  bind_failure(st, 7, s.failure);
-  st.bind_blob(8, waiting_bytes(s.waiting))
-      .bind(9, now_ms())
-      .bind(10, s.execution_service)
-      .bind_blob(11, detail_bytes(s))
+      .bind(4, static_cast<int>(s.state))
+      .bind(5, s.phase.transform(
+                   [](Phase phase) { return static_cast<int>(phase); }))
+      .bind(6, s.started_at)
+      .bind(7, s.ended_at)
+      .bind(8, s.duration_ms);
+  bind_failure(st, 9, s.failure);
+  st.bind_blob(10, waiting_bytes(s.waiting));
+  if (record) {
+    st.bind(11, record->record_io)
+        .bind_blob(12, sources_bytes(record->input_sources))
+        .bind(13, s.build_cached);
+  }
+  st.bind_blob(14, detail_bytes(s))
+      .bind(15, s.environment_id)
+      .bind(16, sequence)
       .run();
   db.prepare("INSERT OR IGNORE INTO run_cards(run_id, card) VALUES(?,?)")
       .bind(1, s.run_id)
       .bind(2, key(s.card))
       .run();
+}
+
+}  // namespace
+
+auto History::put_status(sql::Db& db, const InvocationSummaryData& s) -> void {
+  put_invocation(db, s, nullptr);
+}
+
+auto History::start_execution(sql::Db& db, const InvocationSummaryData& s)
+    -> uint64_t {
+  auto next = db.prepare(
+      "UPDATE invocation_counter SET value=value+1 WHERE singleton=1 "
+      "AND value<9223372036854775807 RETURNING value");
+  if (!next.step()) throw std::runtime_error("invocation sequences exhausted");
+  const auto sequence = next.u64(0);
+  put_invocation(db, s, nullptr, sequence);
+  return sequence;
 }
 
 auto History::put_batch(sql::Db& db, const RunBatchData& batch) -> void {
@@ -1063,44 +1060,7 @@ void History::complete_invocation(sql::Db& db,
   if (fault_ == "history_invocation")
     throw sql::Error("injected fault: invocation record write failed");
   const auto& s = r.summary;
-  auto st = db.prepare(
-      "INSERT OR REPLACE INTO invocations(run_id, card, "
-      "invocation, state, phase, started_at, ended_at, "
-      "duration_ms, failure, waiting, record_io, "
-      "input_sources, build_cached, detail, environment_id) "
-      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-  st.bind(1, s.run_id)
-      .bind(2, key(s.card))
-      .bind(3, s.invocation)
-      .bind(4, static_cast<int>(s.state));
-  if (s.phase)
-    st.bind(5, static_cast<int>(*s.phase));
-  else
-    st.bind_null(5);
-  st.bind(6, s.started_at).bind(7, s.ended_at).bind(8, s.duration_ms);
-  bind_failure(st, 9, s.failure);
-  st.bind_blob(10, waiting_bytes(s.waiting))
-      .bind(11, r.record_io)
-      .bind_blob(12, sources_bytes(r.input_sources));
-  if (s.build_cached)
-    st.bind(13, *s.build_cached);
-  else
-    st.bind_null(13);
-  st.bind_blob(14, detail_bytes(s)).bind(15, s.environment_id).run();
-  // The completion removes exactly this invocation's progress status, never a
-  // newer one.
-  db.prepare(
-        "DELETE FROM active_environments WHERE run_id=? AND card=? AND "
-        "invocation=?")
-      .bind(1, s.run_id)
-      .bind(2, key(s.card))
-      .bind(3, s.invocation)
-      .run();
-  db.prepare("DELETE FROM statuses WHERE run_id=? AND card=? AND invocation=?")
-      .bind(1, s.run_id)
-      .bind(2, key(s.card))
-      .bind(3, s.invocation)
-      .run();
+  put_invocation(db, s, &r);
   if (!s.execution_job_id.empty()) {
     auto pending = db.prepare(
         "SELECT instance,fingerprint FROM remote_jobs WHERE "
@@ -1120,10 +1080,6 @@ void History::complete_invocation(sql::Db& db,
         .bind(1, s.execution_job_id)
         .run();
   }
-  db.prepare("INSERT OR IGNORE INTO run_cards(run_id, card) VALUES(?,?)")
-      .bind(1, s.run_id)
-      .bind(2, key(s.card))
-      .run();
   {
     auto put = [&](const Value& v, int side) {
       const auto schema = v.type ? put_schema(db, *v.type) : "";
@@ -1392,27 +1348,17 @@ std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
 
 std::vector<InvocationSummaryData> History::latest_invocations(
     sql::Db& db, const std::string& run_id) {
-  auto st = invocation_rows(db,
+  auto st = invocation_rows(
+      db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
-      "duration_ms, failure, waiting, build_cached, detail, NULL "
-      "FROM invocations i WHERE run_id=?1 AND invocation=(SELECT "
-      "MAX(invocation) FROM invocations WHERE run_id=?1 AND card=i.card) "
-      "UNION ALL SELECT card, invocation, state, phase, started_at, NULL, "
-      "NULL, failure, waiting, NULL, detail, execution_service "
-      "FROM statuses s WHERE run_id=?1 AND invocation=(SELECT MAX(invocation) "
-      "FROM statuses WHERE run_id=?1 AND card=s.card) "
-      "AND invocation > COALESCE((SELECT MAX(invocation) FROM invocations "
-      "WHERE run_id=?1 AND card=s.card), 0)", "ORDER BY card, invocation");
+      "duration_ms, failure, waiting, build_cached, detail "
+      "FROM listed_invocations i WHERE run_id=?1 AND invocation=(SELECT "
+      "MAX(invocation) FROM listed_invocations WHERE run_id=?1 AND "
+      "card=i.card)",
+      "ORDER BY card");
   st.bind(1, run_id);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) {
-    auto row = inv_row(st, run_id, 12, 9, 10, 11);
-    // A status newer than the Card's last record is the one a client wants.
-    if (!out.empty() && out.back().card == row.card)
-      out.back() = std::move(row);
-    else
-      out.push_back(std::move(row));
-  }
+  while (st.step()) out.push_back(inv_row(st, run_id, 11, 9, 10));
   return out;
 }
 
@@ -1467,30 +1413,28 @@ auto History::latest_batches(sql::Db& db, const std::string& run_id,
 std::vector<InvocationSummaryData> History::invocations(
     sql::Db& db, const std::string& run_id, const CardPath& card,
     uint64_t after, uint64_t limit) {
-  // Completed records and in-progress statuses, ascending invocation number.
-  auto st = invocation_rows(db,
+  auto st = invocation_rows(
+      db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
-      "duration_ms, failure, waiting, build_cached, detail, NULL "
-      "FROM invocations WHERE run_id=?1 AND card=?2 AND invocation>?3 "
-      "UNION ALL SELECT card, invocation, state, phase, started_at, NULL, "
-      "NULL, failure, waiting, NULL, detail, execution_service "
-      "FROM statuses WHERE run_id=?1 AND card=?2 AND invocation>?3 AND "
-      "invocation NOT IN "
-      "(SELECT invocation FROM invocations WHERE run_id=?1 AND card=?2) "
-      "ORDER BY invocation LIMIT ?4", "ORDER BY invocation");
+      "duration_ms, failure, waiting, build_cached, detail "
+      "FROM listed_invocations WHERE run_id=?1 AND card=?2 AND invocation>?3 "
+      "ORDER BY invocation LIMIT ?4",
+      "ORDER BY invocation");
   st.bind(1, run_id).bind(2, key(card)).bind(3, after).bind(4, limit);
   std::vector<InvocationSummaryData> out;
-  while (st.step()) out.push_back(inv_row(st, run_id, 12, 9, 10, 11));
+  while (st.step()) out.push_back(inv_row(st, run_id, 11, 9, 10));
   return out;
 }
 
 std::optional<InvocationRecordData> History::invocation(
     sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n) {
-  auto st = invocation_rows(db,
+  auto st = invocation_rows(
+      db,
       "SELECT card, invocation, state, phase, started_at, ended_at, "
       "duration_ms, failure, waiting, "
       "record_io, input_sources, build_cached, detail FROM "
-      "invocations WHERE run_id=?1 AND card=?2 AND invocation=?3");
+      "invocations WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io "
+      "IS NOT NULL");
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
   InvocationRecordData r;
@@ -1504,13 +1448,15 @@ std::optional<InvocationSummaryData> History::status(sql::Db& db,
                                                      const std::string& run_id,
                                                      const CardPath& card,
                                                      uint64_t n) {
-  auto st = invocation_rows(db,
-      "SELECT card, invocation, state, phase, started_at, NULL, "
-      "NULL, failure, waiting, detail, execution_service "
-      "FROM statuses WHERE run_id=?1 AND card=?2 AND invocation=?3");
+  auto st = invocation_rows(
+      db,
+      "SELECT card, invocation, state, phase, started_at, ended_at, "
+      "duration_ms, failure, waiting, build_cached, detail FROM "
+      "listed_invocations "
+      "WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io IS NULL");
   st.bind(1, run_id).bind(2, key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
-  return inv_row(st, run_id, 11, -1, 9, 10);
+  return inv_row(st, run_id, 11, 9, 10);
 }
 
 std::optional<uint64_t> History::latest_invocation(sql::Db& db,
@@ -1518,12 +1464,9 @@ std::optional<uint64_t> History::latest_invocation(sql::Db& db,
                                                    const CardPath& card,
                                                    bool include_status) {
   std::string q =
-      "SELECT MAX(invocation) FROM (SELECT invocation FROM "
-      "invocations WHERE run_id=?1 AND card=?2";
-  if (include_status)
-    q += " UNION ALL SELECT invocation FROM statuses WHERE run_id=?1 AND "
-         "card=?2";
-  q += ")";
+      "SELECT MAX(invocation) FROM listed_invocations WHERE run_id=?1 AND "
+      "card=?2";
+  if (!include_status) q += " AND record_io IS NOT NULL";
   auto st = db.prepare(q);
   st.bind(1, run_id).bind(2, key(card));
   if (!st.step() || st.is_null(0)) return std::nullopt;
@@ -1563,7 +1506,7 @@ History::Aggregate History::aggregate(sql::Db& db, const std::string& run_id,
   auto st = db.prepare(
       "SELECT COUNT(*), SUM(state=?3), SUM(state=?4), "
       "SUM(state=?5), COALESCE(SUM(duration_ms),0) "
-      "FROM invocations WHERE run_id=?1 AND card=?2");
+      "FROM invocations WHERE run_id=?1 AND card=?2 AND record_io IS NOT NULL");
   st.bind(1, run_id)
       .bind(2, key(card))
       .bind(3, static_cast<int>(CardState::succeeded))
@@ -1585,6 +1528,7 @@ std::optional<FailureData> History::latest_failure(sql::Db& db,
                                                    const CardPath& card) {
   auto st = db.prepare(
       "SELECT failure FROM invocations WHERE run_id=? AND card=? AND state=? "
+      "AND record_io IS NOT NULL "
       "ORDER BY invocation DESC LIMIT 1");
   st.bind(1, run_id)
       .bind(2, key(card))
@@ -2322,8 +2266,8 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before)
        {"runs", "run_cards", "run_batches", "build_environments",
         "environment_paths", "run_substituters", "run_commits", "invocations",
         "ivalues", "logs", "log_terminal_ends", "log_terminal_tiles",
-        "log_truncations", "artifacts", "statuses", "invocation_sequences",
-        "active_environments", "run_definition_paths", "view_pictures"})
+        "log_truncations", "artifacts", "run_definition_paths",
+        "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
   return selected_ids;

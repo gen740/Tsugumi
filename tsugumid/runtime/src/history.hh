@@ -98,8 +98,6 @@ class History {
               Sync sync = Sync::normal);
   // Synchronous write; throws Failed(persistence_failed) on error.
   void write_sync(const Work& work, Sync sync = Sync::normal);
-  auto allocate_invocation_sequence(const InvocationSummaryData& invocation)
-      -> uint64_t;
   // Consistent read transaction on a dedicated reader connection.
   template <class F>
   auto read(F&& f) -> decltype(f(std::declval<sql::Db&>()));
@@ -116,6 +114,8 @@ class History {
   static void insert_run(sql::Db& db, const RunSummaryData& s,
                          const std::string& op_id);
   static void update_run(sql::Db& db, const RunStatusData& s);
+  static auto start_execution(sql::Db& db, const InvocationSummaryData& s)
+      -> uint64_t;
   static void put_status(sql::Db& db, const InvocationSummaryData& s);
   static auto put_batch(sql::Db& db, const RunBatchData& batch) -> void;
   static auto interrupt_batches(sql::Db& db, const std::string& run_id) -> void;

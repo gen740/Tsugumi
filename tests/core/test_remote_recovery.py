@@ -626,7 +626,8 @@ def test_rolled_back_remote_journal_leaves_no_gap(running_job, project):
     gateway, _, client, run_id, job_id = running_job
     with sqlite3.connect(project / ".tsugumi" / "runs.sqlite") as db:
         db.execute("""
-            CREATE TRIGGER reject_invocation BEFORE INSERT ON invocations
+            CREATE TRIGGER reject_invocation BEFORE UPDATE OF record_io ON invocations
+            WHEN NEW.record_io IS NOT NULL
             BEGIN SELECT RAISE(ABORT, 'test invocation write failed'); END
         """)
     rolled_back = "remote journal entry that must roll back"
