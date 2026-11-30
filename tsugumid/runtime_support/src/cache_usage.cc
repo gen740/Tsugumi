@@ -96,10 +96,9 @@ auto CacheUsage::measure() -> R::ProjectCacheUsageResultT {
     result.error = e.what();
   }
   const auto disk = stdfs::space("/nix/store", error);
-  if (!error) {
-    result.store_capacity_bytes = disk.capacity;
+  if (!error)
     result.store_available_bytes = disk.available;
-  } else if (result.error.empty())
+  else if (result.error.empty())
     result.error = "Store disk usage unavailable: " + error.message();
   result.measured_at = now_ms();
   return result;
