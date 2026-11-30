@@ -76,7 +76,7 @@ let package = Package(
     .executableTarget(
       name: "TsugumiApp",
       dependencies: [
-        .product(name: "TsugumiRPC", package: "swift"), "TsugumiLauncher",
+        .product(name: "TsugumiRPC", package: "swift"), .product(name: "TsugumiFiles", package: "swift"), "TsugumiLauncher",
         "TsugumiAgentClient", .product(name: "TsugumiViewPresentation", package: "ViewPresentation"),
         .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
         .product(name: "TreeSitterC", package: "tree-sitter-c"),

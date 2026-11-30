@@ -400,18 +400,9 @@ enum ServiceWire {
     }
   }
 
-  static func chatRow(_ v: Tsugumi_Agent_ChatRowT) -> ChatRow {
-    ChatRow(id: v.id ?? "", kind: v.kind ?? "", role: v.role ?? "", text: v.text ?? "",
-      name: v.name ?? "", arguments: v.arguments ?? "", result: v.result ?? "", state: v.state ?? "",
-      archived: v.archived, summaryJa: v.summaryJa ?? "", summaryEn: v.summaryEn ?? "",
-      scopeJa: v.scopeJa ?? "", scopeEn: v.scopeEn ?? "", instruction: v.instruction ?? "",
-      failed: v.failed, recovered: v.recovered, links: v.links.compactMap { $0.map { .init(title: $0.title ?? "", url: $0.url ?? "") } },
-      children: v.children.compactMap { $0.map(chatRow) })
-  }
-
   static func conversation(_ v: Tsugumi_Agent_ConversationT) throws -> Conversation {
     var result = Conversation()
-    result.rows = v.rows.compactMap { $0.map(chatRow) }
+    result.rows = v.rows.compactMap { $0.map(ChatRow.init) }
     result.id = v.id
     if let counts = v.usage {
       result.usage.inputTokens = Int(clamping: counts.inputTokens)
@@ -586,7 +577,7 @@ enum ServiceWire {
       out["openedAt"] = v.openedAt
       return out
     case let v as Tsugumi_Host_RecentListT:
-      return try v.projects.compactMap { item in try item.map { try view($0) } }
+      return v.projects.compactMap { $0 }
     case let v as Tsugumi_Host_DemoT:
       var out: [String: Any] = [:]
       out["id"] = v.id

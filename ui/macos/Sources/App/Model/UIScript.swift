@@ -448,7 +448,8 @@ final class UIScript {
         if w.count > 2, let data = raw.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) {
           CorePreferences.shared.set(value, forKey: w[1])
           await CorePreferences.shared.reload()
-          say("setting \(w[1])=\(CorePreferences.shared.data(forKey: w[1]).flatMap { String(data: $0, encoding: .utf8) } ?? "-")")
+          let data = CorePreferences.shared.object(forKey: w[1]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+          say("setting \(w[1])=\(data.flatMap { String(data: $0, encoding: .utf8) } ?? "-")")
         } else {
           say("setting: expected <key> <json>")
         }

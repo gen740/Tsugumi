@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Testing
+import TsugumiRPC
 @testable import TsugumiApp
 @testable import TsugumiAgentClient
 
@@ -27,7 +28,11 @@ import Testing
     try await waitForModel(method, timeout: .seconds(5)) { replies.pending[method] != nil }
   }
   let answers = Task {
-    try replies.answer("HostRecentListRequest", ["value": [["path": "/project", "name": "Project", "openedAt": 0]]])
+    let project = Tsugumi_Host_RecentProjectT()
+    project.path = "/project"
+    project.name = "Project"
+    project.openedAt = 1_700_000_000_125
+    try replies.answer("HostRecentListRequest", ["value": [project]])
     defer {
       // Release the other requests even if observing publication times out.
       do {
@@ -36,6 +41,7 @@ import Testing
       } catch { Issue.record(error) }
     }
     try await waitForModel("recent projects", timeout: .seconds(5)) { model.homeLoaded }
+    #expect(model.recents.first?.openedAt.timeIntervalSince1970 == 1_700_000_000.125)
     #expect(model.recents.first?.name == "Project" && !model.demosLoaded)
   }
   await model.refreshHome()
@@ -70,6 +76,7 @@ import Testing
 }
 
 @Test func conversationIdentityFailureExplainsHowToPreserveHistory() {
+  #expect(!HostProjectError(code: "folder_not_empty").description.isEmpty)
   let failure = CoreHostFailure(code: "conversation_identity_mismatch", message: "internal diagnostic", requestID: nil)
   #expect(failure.description.contains(".tsugumi"))
   #expect(failure.description.contains("agent.sqlite"))

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import TsugumiLauncher
+import TsugumiRPC
 import TsugumiAgentClient
 
 struct DemoEntry: Identifiable, Hashable {
@@ -14,7 +15,7 @@ struct DemoEntry: Identifiable, Hashable {
   var field: String?
 }
 
-struct RecentProject: Decodable, Identifiable, Hashable {
+struct RecentProject: Identifiable, Hashable {
   var id: String { path }
   let path: String
   let name: String
@@ -185,15 +186,11 @@ final class AppModel {
     } catch { demosError = "\(error)" }
   }
 
-  static func decodeRecents(_ value: Any) throws -> [RecentProject] {
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .millisecondsSince1970
-    return try decoder.decode([RecentProject].self, from: JSONSerialization.data(withJSONObject: value))
-  }
-
   private func loadRecents() async throws {
     let result = try await hostRequest("HostRecentListRequest")
-    recents = try Self.decodeRecents(result["value"] ?? [])
+    guard let projects = result["value"] as? [Tsugumi_Host_RecentProjectT] else { throw RPCError.disconnected }
+    recents = projects.map { RecentProject(path: $0.path, name: $0.name,
+      openedAt: Date(timeIntervalSince1970: Double($0.openedAt) / 1000)) }
   }
 
   /// Takes projects off the recent list (their folders stay).

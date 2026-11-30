@@ -1207,13 +1207,19 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   #expect(MathImages.image("a \\quad b \\bmod 2", size: 13, display: false) != nil)
 }
 
-/// The host registry uses Unix epoch milliseconds on every client.
-@MainActor
-@Test func hostRecentDatesUseUnixMilliseconds() async throws {
-  let recents = try AppModel.decodeRecents([["path": "/project", "name": "Project", "openedAt": 1_700_000_000_125]])
-  #expect(recents.count == 1)
-  #expect(recents[0].openedAt.timeIntervalSince1970 == 1_700_000_000.125)
-  #expect(!HostProjectError(code: "folder_not_empty").description.isEmpty)
+@Test func shortcutFileRestoresOnlyCustomBindings() throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let url = directory.appendingPathComponent("shortcuts.bin")
+  defer { try? FileManager.default.removeItem(at: directory) }
+  #expect(ShortcutFile.read(from: url).isEmpty)
+  let bindings: [ShortcutAction: KeyBinding] = [.run: KeyBinding(key: "\r", command: true, option: true),
+                                                .home: KeyBinding(key: "空", shift: true, control: true)]
+  try ShortcutFile.write(bindings, to: url)
+  #expect(ShortcutFile.read(from: url) == bindings)
+  try ShortcutFile.write([:], to: url)
+  #expect(ShortcutFile.read(from: url).isEmpty)
+  try Data([0, 1, 2]).write(to: url)
+  #expect(ShortcutFile.read(from: url).isEmpty)
 }
 
 /// The same constraints as the web (tests/fixtures/port-grid-contract.json, ui/web/tests/portGrid.ts).

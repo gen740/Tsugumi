@@ -1,0 +1,17 @@
+// Custom bindings only. Missing actions use the client's built-in defaults.
+namespace Tsugumi.Preferences;
+
+table Shortcut {
+  action:string (required);
+  key:string (required);
+  command:bool;
+  option:bool;
+  shift:bool;
+  control:bool;
+}
+
+table Shortcuts { bindings:[Shortcut]; }
+
+root_type Shortcuts;
+file_identifier "TSK0";
+file_extension "bin";

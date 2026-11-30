@@ -13,7 +13,7 @@ let package = Package(
     .target(name: "TsugumiRPC", dependencies: ["TsugumiClientC", .product(name: "FlatBuffers", package: "flatbuffers")], path: "Sources/RPC",
       swiftSettings: [.swiftLanguageMode(.v5), .treatAllWarnings(as: .error, .when(configuration: .debug))],
       linkerSettings: [.unsafeFlags(["-L", clientLib, "-L", transportLib, "-L", URL(fileURLWithPath: clientLib).deletingLastPathComponent().path]), .linkedLibrary("curl"), .linkedLibrary("c++")], plugins: ["FlatcPlugin"]),
-    // FlatBuffers files read and written without the RPC client (protocol/vm_image.fbs, pack.fbs).
+    // FlatBuffers files read and written without the RPC client.
     .target(name: "TsugumiFiles", dependencies: [.product(name: "FlatBuffers", package: "flatbuffers")], path: "Sources/Files",
       swiftSettings: [.swiftLanguageMode(.v5), .treatAllWarnings(as: .error, .when(configuration: .debug))], plugins: ["FlatcPlugin"]),
   ])

@@ -9,7 +9,7 @@ public protocol ToolTransport: Sendable {
 }
 
 /// Presentation assembled by hostd from structured messages and task records.
-public struct ChatRow: Codable, Equatable, Sendable, Identifiable {
+public struct ChatRow: Equatable, Sendable, Identifiable {
   public var id: String
   public var kind: String
   public var role: String
@@ -26,9 +26,20 @@ public struct ChatRow: Codable, Equatable, Sendable, Identifiable {
   public var instruction: String
   public var failed: UInt32
   public var recovered: UInt32
-  public struct Link: Codable, Equatable, Sendable { public var title: String; public var url: String }
+  public struct Link: Equatable, Sendable { public var title: String; public var url: String }
   public var links: [Link]
   public var children: [ChatRow]
+}
+
+extension ChatRow {
+  public init(_ v: Tsugumi_Agent_ChatRowT) {
+    self.init(id: v.id ?? "", kind: v.kind ?? "", role: v.role ?? "", text: v.text ?? "",
+      name: v.name ?? "", arguments: v.arguments ?? "", result: v.result ?? "", state: v.state ?? "",
+      archived: v.archived, summaryJa: v.summaryJa ?? "", summaryEn: v.summaryEn ?? "",
+      scopeJa: v.scopeJa ?? "", scopeEn: v.scopeEn ?? "", instruction: v.instruction ?? "",
+      failed: v.failed, recovered: v.recovered, links: v.links.compactMap { $0.map { .init(title: $0.title ?? "", url: $0.url ?? "") } },
+      children: v.children.compactMap { $0.map(ChatRow.init) })
+  }
 }
 
 /// The native client's presentation snapshot; hostd owns the full trace.
@@ -290,7 +301,7 @@ public actor Agent {
           if let update = result.presentation {
             let rows = update.rows.compactMap { entry -> (Int, ChatRow)? in
               guard let entry else { return nil }
-              return (Int(entry.index), ServiceWire.chatRow(entry.row))
+              return (Int(entry.index), ChatRow(entry.row))
             }
             events(update.reset ? .presentation(rows.map { $0.1 })
                                 : .presentationPatch(count: Int(update.rowCount), rows: rows))

@@ -1,4 +1,4 @@
-// Generated bindings of protocol/vm_image.fbs and protocol/pack.fbs (FlatcPlugin).
+// Generated bindings for machine-written FlatBuffers files (FlatcPlugin).
 import Foundation
 @_exported import FlatBuffers
 

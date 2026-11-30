@@ -83,7 +83,17 @@ final class CorePreferences {
   func string(forKey key: String) -> String? { values[key] as? String }
   func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
   func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
-  func data(forKey key: String) -> Data? { values[key].flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) } }
+  func object(forKey key: String) -> Any? { values[key] }
+
+  var skillFolders: [SkillFolder]? {
+    guard let rows = values["agent.skillFolders"] as? [[String: Any]] else { return nil }
+    var folders: [SkillFolder] = []
+    for row in rows {
+      guard let path = row["path"] as? String, let enabled = row["enabled"] as? Bool else { return nil }
+      folders.append(SkillFolder(path: path, enabled: enabled))
+    }
+    return folders
+  }
   func value<T>(_ key: String, fallback: T) -> T { values[key] as? T ?? fallback }
 
   /// Onboarding waits for the write against the current Host account and revision.

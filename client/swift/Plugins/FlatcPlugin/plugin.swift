@@ -12,7 +12,7 @@ struct FlatcPlugin: BuildToolPlugin {
     // TsugumiFiles: the machine-written files outside the RPC protocol, for
     // packages that do not link the client.
     if target.name == "TsugumiFiles" {
-      let files = ["vm_image", "pack"]
+      let files = ["vm_image", "pack", "shortcuts"]
       let inputs = files.map { protocolDir.appending(path: "\($0).fbs") }
       return [.buildCommand(
         displayName: "flatc Swift file bindings",
