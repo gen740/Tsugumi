@@ -27,6 +27,7 @@
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
+#include "version_files.hh"
 #include "version_git.hh"
 #include "version_record.hh"
 
@@ -52,6 +53,7 @@ using version_git::new_branch_name;
 using version_git::Object;
 using version_git::open;
 using version_git::parent_tree;
+using version_git::project_dirty;
 using version_git::Patch;
 using version_git::read_note;
 using version_git::Ref;
@@ -59,8 +61,10 @@ using version_git::RefIter;
 using version_git::Repo;
 using version_git::resolve_commit;
 using version_git::Sig;
+using version_git::stage_project;
 using version_git::signature;
 using version_git::Tree;
+using version_git::VersionFiles;
 using version_git::Walk;
 using version_git::write_note;
 
@@ -68,155 +72,6 @@ namespace {
 
 constexpr const char* kHistoryFile = ".tsugumi-history";
 constexpr const char* kIgnore = ".tsugumi/\n.DS_Store\n";
-
-// Use the same document/source areas as Store and ProjectFileList. Other
-// files enter a version only through the project's literal opt-in paths.
-struct VersionFiles {
-  std::vector<std::string> extra;
-
-  explicit VersionFiles(const stdfs::path& root,
-                        const Document* accepted = nullptr) {
-    std::string buffer;
-    if (accepted) {
-      buffer = accepted->project_buffer;
-    } else if (auto text = fs::read_file(root / "tsugumi.json")) {
-      try {
-        buffer = document_text::parse(document_text::Schema::Project,
-                                      "tsugumi.json", *text);
-      } catch (const DocumentError& error) {
-        throw Failed(FailureKind::invalid_document, error.what());
-      }
-    }
-    if (buffer.empty()) return;
-    if (const auto* paths =
-            document_text::root<Tsugumi::Document::Project>(buffer)
-                .trackedPaths())
-      for (const auto* path : *paths) extra.push_back(path->str());
-  }
-
-  auto includes(const std::string& path) const -> bool {
-    if (!Document::valid_version_path(path)) return false;
-    if (Document::is_document_file(path) || Document::is_source_area(path) ||
-        Document::is_lock_file(path))
-      return true;
-    return std::any_of(extra.begin(), extra.end(), [&](const auto& p) {
-      return Document::valid_version_path(p) &&
-             (path == p || path.starts_with(p + "/"));
-    });
-  }
-
-  auto descends(const std::string& path) const -> bool {
-    if (!Document::valid_version_path(path)) return false;
-    if (path == "definitions" || path == "skills" || path == "externals" ||
-        path == "templates" || path == "notes" ||
-        Document::is_document_file(path + "/_card.json") || includes(path))
-      return true;
-    return std::any_of(extra.begin(), extra.end(), [&](const auto& p) {
-      return Document::valid_version_path(p) && p.starts_with(path + "/");
-    });
-  }
-};
-
-template <class Visitor>
-auto visit_version_files(const stdfs::path& root, const VersionFiles& files,
-                         Visitor visit) -> bool {
-  for (auto it = stdfs::recursive_directory_iterator(root);
-       it != stdfs::recursive_directory_iterator(); ++it) {
-    const auto path = it->path().lexically_relative(root).generic_string();
-    const auto status = it->symlink_status();
-    if (stdfs::is_symlink(status)) continue;
-    if (stdfs::is_directory(status)) {
-      if (!files.descends(path)) it.disable_recursion_pending();
-    } else if (stdfs::is_regular_file(status) && files.includes(path)) {
-      const auto mode = (status.permissions() & stdfs::perms::owner_exec) !=
-                                stdfs::perms::none
-                            ? GIT_FILEMODE_BLOB_EXECUTABLE
-                            : GIT_FILEMODE_BLOB;
-      if (!visit(path, mode)) return false;
-    }
-  }
-  return true;
-}
-
-auto project_dirty(git_repository* repo, const stdfs::path& root,
-                   const std::optional<git_oid>& head) -> bool {
-  Index committed;
-  check(git_index_new(GitOut(committed)), "create in-memory index");
-  if (head) {
-    Commit commit;
-    Tree tree;
-    check(git_commit_lookup(GitOut(commit), repo, &*head), "head");
-    check(git_commit_tree(GitOut(tree), commit.get()), "head tree");
-    check(git_index_read_tree(committed.get(), tree.get()), "read head tree");
-  }
-
-  size_t matched = 0;
-  const bool unchanged = visit_version_files(
-      root, VersionFiles(root, nullptr),
-      [&](const std::string& path, git_filemode_t mode) {
-        const auto* entry =
-            git_index_get_bypath(committed.get(), path.c_str(), 0);
-        if (!entry || entry->mode != mode) return false;
-        const auto bytes = fs::read_beneath(root, path);
-        git_oid oid;
-        check(git_odb_hash(&oid, bytes.data(), bytes.size(), GIT_OBJECT_BLOB),
-              "hash " + path);
-        if (!git_oid_equal(&entry->id, &oid)) return false;
-        ++matched;
-        return true;
-      });
-  return !unchanged || matched != git_index_entrycount(committed.get());
-}
-
-// Rebuild the index, including deletions, without touching working files or
-// inheriting unrelated files someone staged with Git. Ignore rules do not
-// override definitions or an explicit opt-in. Never follow symlinks.
-auto stage_project(git_repository* r, const stdfs::path& root,
-                   bool write_index = true, const Document* accepted = nullptr)
-    -> git_oid {
-  const VersionFiles files(root, accepted);
-  std::map<std::string, std::string> expected;
-  if (accepted) {
-    expected = accepted->disk_hashes;
-    for (const auto& [path, source] : accepted->sources)
-      if (source.document || files.includes(path))
-        expected.emplace(path, source.hash);
-  }
-  const auto changed = [](const std::string& path) {
-    throw Failed(FailureKind::external_change,
-                 path + " changed outside Tsugumi; Reload before running",
-                 {{"path", path}});
-  };
-  Index idx;
-  check(git_repository_index(GitOut(idx), r), "index");
-  check(git_index_clear(idx.get()), "clear index");
-  visit_version_files(
-      root, files, [&](const std::string& path, git_filemode_t mode) {
-        const auto bytes = fs::read_beneath(root, path);
-        if (accepted &&
-            (Document::is_document_file(path) ||
-             Document::is_source_area(path) || Document::is_lock_file(path))) {
-          auto hash = expected.find(path);
-          if (hash == expected.end() ||
-              hash->second != crypto::sha256_hex(bytes))
-            changed(path);
-          expected.erase(hash);
-        }
-        git_index_entry entry{};
-        entry.path = path.c_str();
-        entry.mode = mode;
-        check(git_blob_create_from_buffer(&entry.id, r, bytes.data(),
-                                          bytes.size()),
-              "blob " + path);
-        check(git_index_add(idx.get(), &entry), "add " + path);
-        return true;
-      });
-  if (!expected.empty()) changed(expected.begin()->first);
-  if (write_index) check(git_index_write(idx.get()), "write index");
-  git_oid tree;
-  check(git_index_write_tree(&tree, idx.get()), "write tree");
-  return tree;
-}
 
 auto diff_reads(const std::string& path) -> bool {
   if (path == "tsugumi.json" || Document::is_lock_file(path))
