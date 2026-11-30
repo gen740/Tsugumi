@@ -16,6 +16,8 @@
 #include "agent/helper_scope.hh"
 #include "agent/runtime.hh"
 #include "agent/store.hh"
+#include "host/registry.hh"
+#include "tsugumi/util/sqlite.hh"
 #include "host/agent_exclude.hh"
 #include "host/layout_saving.hh"
 #include "host/project_operations.hh"

@@ -16,6 +16,8 @@
 #include "agent/provider.hh"
 #include "agent/runtime.hh"
 #include "agent/store.hh"
+#include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/util/sqlite.hh"
 #include "agent/thought_schedule.hh"
 #include "host/agent_exclude.hh"
 #include "host/state_gate.hh"

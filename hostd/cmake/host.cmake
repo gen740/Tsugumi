@@ -20,6 +20,7 @@ add_library(tsugumi_host_core STATIC
   ${PROJECT_SOURCE_DIR}/hostd/src/demo_references.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/agent_exclude.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/registry.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/conversation_host.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/attached_folder.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/input_types.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/format.cc

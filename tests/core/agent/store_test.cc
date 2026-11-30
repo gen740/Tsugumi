@@ -1,4 +1,5 @@
 #include "agent/store.hh"
+#include "host/conversation_host.hh"
 
 #include <gtest/gtest.h>
 
@@ -89,7 +90,8 @@ struct ConversationStoreTest : testing::Test {
   ConversationStoreTest() { Open(); }
   auto Open() -> void {
     store = std::make_unique<agent::ConversationStore>(
-        gate, home.db, directory.path / "sessions", registry,
+        gate, host::ConversationHostFor(home.db, registry),
+        directory.path / "sessions",
         [](std::string text) { return text; },
         [this](const auto&) { return busy; });
   }

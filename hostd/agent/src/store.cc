@@ -17,9 +17,7 @@
 #include "agent/helpers.hh"
 #include "agent/presentation.hh"
 #include "agent/wire.hh"
-#include "host/decisions.hh"
 #include "host/failure.hh"
-#include "host/identifiers.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
@@ -483,15 +481,13 @@ auto ConversationStore::Batch::Commit() -> void {
   session_->Flush(std::exchange(session_->pending, {}));
 }
 
-ConversationStore::ConversationStore(host::StateGate& g, sql::Db& home_db,
+ConversationStore::ConversationStore(host::StateGate& g, ConversationHost h,
                                      std::filesystem::path home_folder,
-                                     host::ProjectRegistry& projects,
                                      Scrub redact, IsRunning busy,
                                      std::string app)
     : gate(g),
-      db(home_db),
+      host_access(std::move(h)),
       home_sessions(std::move(home_folder)),
-      registry(projects),
       scrub(std::move(redact)),
       is_running(std::move(busy)),
       application(std::move(app)) {}
@@ -518,7 +514,7 @@ auto ConversationStore::HomeFolder() -> Folder& {
 auto ConversationStore::ProjectFolder(const std::string& project, bool create)
     -> Folder* {
   if (project.empty()) return &HomeFolder();
-  const auto location = registry.Location(project);
+  const auto location = host_access.location(project);
   if (!location) {
     if (create) throw Failure("unavailable", "The project has no host folder");
     return nullptr;
@@ -579,7 +575,7 @@ auto ConversationStore::Folders(const std::string& project)
     return {};
   }
   std::vector<Folder*> result{&HomeFolder()};
-  for (const auto& id : registry.Locations()) {
+  for (const auto& id : host_access.locations()) {
     try {
       if (auto* folder = ProjectFolder(id)) result.push_back(folder);
     } catch (const std::exception& error) {
@@ -601,9 +597,9 @@ auto ConversationStore::Find(const std::string& id) -> Session* {
     if (auto* session = in(*folder)) return session;
   // Open only a project whose folder has this conversation's file.
   Session* result = nullptr;
-  for (const auto& project : registry.Locations()) {
+  for (const auto& project : host_access.locations()) {
     if (project_folders.contains(project)) continue;
-    const auto location = registry.Location(project);
+    const auto location = host_access.location(project);
     if (!location) continue;
     std::error_code error;
     if (!std::filesystem::exists(std::filesystem::path(*location) /
@@ -864,29 +860,25 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->state = receipt.state;
     out.tools.push_back(std::move(row));
   }
-  auto approvals = db.prepare(
-      "SELECT call,approval,state FROM decisions WHERE conversation=? "
-      "ORDER BY rowid");
-  approvals.bind(1, c.id);
-  while (approvals.step()) {
-    const auto* receipt = session.state.Receipt(approvals.text(0));
+  for (const auto& approval : host_access.approvals(c.id)) {
+    const auto* receipt = session.state.Receipt(approval.call);
     const auto output = receipt ? receipt->result : "";
     const bool error = receipt && receipt->error;
+    const auto& state = approval.state;
     const auto outcome =
-        approvals.text(2) == "denied"    ? "Declined; nothing changed"
-        : approvals.text(2) == "pending" ? "Awaiting approval"
-        : approvals.text(2) == "stale"
+        state == "denied"    ? "Declined; nothing changed"
+        : state == "pending" ? "Awaiting approval"
+        : state == "stale"
             ? "Targets changed; nothing executed. A new approval is required"
         : output.empty() ? "Approved; execution outcome not yet recorded"
                          : "Approved; outcome: " + output;
     auto row = std::make_unique<A::ToolRecordT>();
-    row->id = "approval:" + approvals.text(0);
+    row->id = "approval:" + approval.call;
     row->name = "operation_approval";
     row->arguments_json = "{}";
-    row->result_json = scrub(host::Decisions::Preview(host::Decisions::ReadApproval(approvals.blob(1))) + "\n" + outcome);
-    row->is_error =
-        approvals.text(2) == "denied" || approvals.text(2) == "stale" || error;
-    row->state = approvals.text(2) == "pending" ? "pending" : "completed";
+    row->result_json = scrub(approval.preview + "\n" + outcome);
+    row->is_error = state == "denied" || state == "stale" || error;
+    row->state = state == "pending" ? "pending" : "completed";
     out.tools.push_back(std::move(row));
   }
   if (!streaming.empty())
@@ -962,12 +954,12 @@ auto ConversationStore::Ensure(std::string id, const std::string& project,
     -> std::string {
   if (id.empty()) {
     do {
-      id = host::AllocateId(db, "conversation");
+      id = host_access.allocate_id();
     } while (Find(id));
   }
   if (!crypto::is_operation_id(id))
     throw Failure("invalid_request", "Conversation ID must be a safe filename");
-  if (!project.empty()) registry.Lookup(project);
+  if (!project.empty()) host_access.lookup(project);
   if (auto* existing = Find(id)) {
     if (!human && existing->state.owner != "external")
       throw Failure("permission_denied",
@@ -1030,16 +1022,8 @@ auto ConversationStore::Delete(const std::string& id) -> void {
   if (is_running(id))
     throw Failure("busy", "Cancel the conversation before deleting it");
   auto& session = Get(id);
-  // Remove the conversation's provider choice, Skill catalog and decisions.
-  {
-    sql::Transaction tx(db);
-    for (const auto* table : {"providers", "skill_catalogs", "decisions"}) {
-      auto q = db.prepare(std::string("DELETE FROM ") + table +
-                          " WHERE conversation=?");
-      q.bind(1, id).run();
-    }
-    tx.commit();
-  }
+  // Remove the host's records: provider choice, Skill catalog, decisions.
+  host_access.forget(id);
   const auto path = session.path;
   if (std::error_code error; !std::filesystem::remove(path, error) && error)
     throw Failure("persistence_failed",

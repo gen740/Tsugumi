@@ -8,6 +8,7 @@
 #include "../agent_fixture_server.hh"
 #include "agent/providers.hh"
 #include "agent/store.hh"
+#include "host/conversation_host.hh"
 #include "host/decisions.hh"
 #include "host/credentials.hh"
 #include "host/demo_references.hh"
@@ -83,7 +84,8 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   host::ProjectRegistry registry(gate, store.db,
                                  [](const auto&) { return std::nullopt; });
   agent::ConversationStore conversations(
-      gate, store.db, directory.path / "sessions", registry,
+      gate, host::ConversationHostFor(store.db, registry),
+      directory.path / "sessions",
       [](auto value) { return value; },
       [](const auto&) { return false; });
   bool stopping = false;

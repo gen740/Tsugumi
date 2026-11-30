@@ -10,6 +10,7 @@
 #include "../agent_fixture_server.hh"
 #include "agent/runtime.hh"
 #include "agent/store.hh"
+#include "host/conversation_host.hh"
 #include "host/store.hh"
 #include "tsugumi/util/json_object.hh"
 
@@ -24,7 +25,8 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
     return std::optional<std::filesystem::path>{};
   });
   agent::ConversationStore store(
-      gate, home.db, directory.path / "sessions", registry,
+      gate, host::ConversationHostFor(home.db, registry),
+      directory.path / "sessions",
       [](std::string text) { return text; },
       [](const auto&) { return false; });
   flatbuffers::FlatBufferBuilder builder;

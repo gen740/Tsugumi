@@ -12,11 +12,9 @@
 
 #include "agent/provider.hh"
 #include "host/process_lock.hh"
-#include "host/registry.hh"
 #include "host/state_gate.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::agent {
 // One conversation's records. Each conversation is one append-only JSONL file
@@ -101,6 +99,24 @@ struct SessionState {
       -> const StoredDelegation*;
 };
 
+// What the conversation store needs from the host: where each registered
+// project's folder is, conversation IDs, the host's approvals for a
+// conversation, and removing the host's records of a deleted conversation.
+struct ConversationHost {
+  struct Approval {
+    std::string call;
+    std::string preview;  // what was asked, for presentation
+    std::string state;    // pending, allowed, applying, consumed, denied, stale
+  };
+  std::function<std::optional<std::string>(const std::string&)> location;
+  std::function<std::vector<std::string>()> locations;
+  // Throws when the project is not registered.
+  std::function<void(const std::string&)> lookup;
+  std::function<std::string()> allocate_id;
+  std::function<std::vector<Approval>(const std::string&)> approvals;
+  std::function<void(const std::string&)> forget;
+};
+
 // Owns the conversation files and the project locks. Home conversations are
 // in the host's sessions folder; project conversations are in the project's
 // .tsugumi/sessions folder, under .tsugumi/agent.lock. Callers hold the gate.
@@ -118,11 +134,9 @@ struct ConversationStore {
 
   using Scrub = std::function<std::string(std::string)>;
   using IsRunning = std::function<bool(const std::string&)>;
-  // home: the host database, which keeps decisions and per-conversation host
-  // settings (providers, Skill catalogs). home_sessions: Home conversations.
-  ConversationStore(host::StateGate& gate, sql::Db& home,
-                    std::filesystem::path home_sessions,
-                    host::ProjectRegistry& registry, Scrub scrub,
+  // home_sessions: the folder of Home conversations.
+  ConversationStore(host::StateGate& gate, ConversationHost host,
+                    std::filesystem::path home_sessions, Scrub scrub,
                     IsRunning is_running,
                     std::string application = "tsugumi-hostd");
   ~ConversationStore();
@@ -209,9 +223,8 @@ struct ConversationStore {
       -> void;
   std::map<std::string, PresentationState> presentation;
   host::StateGate& gate;
-  sql::Db& db;
+  ConversationHost host_access;
   std::filesystem::path home_sessions;
-  host::ProjectRegistry& registry;
   Scrub scrub;
   IsRunning is_running;
   std::string application;

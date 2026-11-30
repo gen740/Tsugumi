@@ -18,6 +18,7 @@
 #include "agent/tools.hh"
 #include "agent/turns.hh"
 #include "agent/wire.hh"
+#include "host/conversation_host.hh"
 #include "host/decisions.hh"
 #include "host/binary_caches.hh"
 #include "host/credentials.hh"
@@ -154,7 +155,8 @@ struct Service::State {
         });
     providers = std::make_unique<Providers>(state_gate, db, *host_settings);
     conversations = std::make_unique<ConversationStore>(
-        state_gate, db, options.state_dir / "sessions", registry,
+        state_gate, host::ConversationHostFor(db, registry),
+        options.state_dir / "sessions",
         [this](std::string raw) { return Scrub(std::move(raw)); },
         [this](const std::string& id) { return turns->running.contains(id); },
         options.application);
