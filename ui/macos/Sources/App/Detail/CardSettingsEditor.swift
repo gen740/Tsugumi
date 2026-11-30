@@ -1393,7 +1393,7 @@ private struct SourceCategory: View {
       .frame(minWidth: 170, idealWidth: 220, maxWidth: 360)
       VStack(spacing: 0) {
         if model.openFiles.count > 1 { tabs }
-        editorPane(files: files)
+        editorPane()
       }
       .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1555,7 +1555,7 @@ private struct SourceCategory: View {
     .overlay(alignment: .bottom) { Divider() }
   }
 
-  @ViewBuilder private func editorPane(files: [String]) -> some View {
+  @ViewBuilder private func editorPane() -> some View {
     VStack(spacing: 0) {
       if let selected = model.shownFile, selected.hasPrefix(Self.sdkPrefix) {
         header(selected, generatedFile: true)

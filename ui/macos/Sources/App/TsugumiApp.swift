@@ -343,7 +343,7 @@ struct WorkbenchCommands: Commands {
         .shortcut(.find)
     }
     CommandMenu("Workflow") {
-      Button("ワークフローを実行") { if let s = session, let t = tab { RunActions.runAll(s, scope: t.scope) } }
+      Button("ワークフローを実行") { if let s = session, tab != nil { RunActions.runAll(s) } }
         .shortcut(.run)
         .disabled(!(session?.connected ?? false) || (session?.runActive ?? true))
       Button("実行を停止") { if let s = session { Task { await s.cancelRun() } } }

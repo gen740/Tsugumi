@@ -719,8 +719,8 @@ struct GuidePerformer {
       if session != nil { window?.home() }
       guide.actionFinished("show_demos", project: session?.identity.url.path)
     case .run:
-      guard let s = session, let tab, s.connected, !s.runActive else { return }
-      RunActions.runAll(s, scope: tab.scope)
+      guard let s = session, tab != nil, s.connected, !s.runActive else { return }
+      RunActions.runAll(s)
       guide.actionFinished("run_requested", project: s.identity.url.path)
     case .stop:
       guard let s = session, s.runActive else { return }
