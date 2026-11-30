@@ -16,6 +16,11 @@ invocation's details.
 
 ## Inspect an invocation
 
+Follow progress on the Cards. The run journal can be empty after a successful run.
+It records why a run or invocation failed or was cancelled, warnings such as a
+failed cache push, evaluation diagnostics for empty batches, and which saved
+inputs a partial run used.
+
 The root project's `runWorkerLimit` sets the total number of worker invocations a run may start (default 4096). If a batch needs more invocations than remain, its history shows an `execution_limit` failure before any member starts. Earlier invocations keep their results.
 
 1. Open **Card settings → Run History** and choose a run. From the bottom timeline, select a Card to see its log and the stage it reached.

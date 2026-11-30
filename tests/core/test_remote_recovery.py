@@ -664,6 +664,7 @@ def test_rolled_back_remote_journal_leaves_no_gap(running_job, project):
         assert rolled_back not in saved
         assert any(line.partition(" · ")[2].startswith("failed: ")
                    for line in saved.splitlines())
+        assert all(line.endswith("Z]") for line in saved.splitlines())
         assert journal.sizeBytes == journal.nextOffset == len(saved.encode())
 
 

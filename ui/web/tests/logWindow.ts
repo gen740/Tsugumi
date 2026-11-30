@@ -25,8 +25,8 @@ assert.deepEqual(terminal.blocks.flatMap((b) => b.lines.map((text, i) => ({ text
 assert.equal(terminal.request('earlier'), undefined)
 
 const whole = new LogWindow('journal')
-whole.apply(whole.request('tail')!, slice(0, 'run · started\nrun · succeeded\n', 1, true, undefined, false))
-assert.deepEqual(whole.blocks.flatMap(b => b.lines), ['run · started', 'run · succeeded'])
+whole.apply(whole.request('tail')!, slice(0, 'execute · cancelled: external job cancelled\nrun · cancelled: the run was cancelled\n', 1, true, undefined, false))
+assert.deepEqual(whole.blocks.flatMap(b => b.lines), ['execute · cancelled: external job cancelled', 'run · cancelled: the run was cancelled'])
 
 const journal = new LogWindow('saveStages')
 const byteCount = (text: string) => new TextEncoder().encode(text).length

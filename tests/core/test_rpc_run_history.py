@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 
-from harness.fixtures import add_worker, worker_project
+from harness.fixtures import add_worker, mock_plan, worker_project
 from harness.host import Host, HostConnection, HostFailure
 from harness.observations import read_output, read_pages
 from harness.scenario import FILE_OUTPUT, Project, run, wait_run
 from tsugumi_client import RpcFailure, new_id, path, text
 from Tsugumi.Data.ArtifactState import ArtifactState
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
@@ -57,8 +58,8 @@ def listed(client):
     return [text(run.status.runId) for run in client.call("RunHistoryRequest", limit=100).runs]
 
 
-def prepare_history(client, project, directory):
-    worker_project(client, project, directory, [
+def history_project(project, directory):
+    return add_worker(Project(project), "work", directory / "package", [
         {"op": "log", "stream": "stdout", "text": "a recorded log"},
         {"op": "file", "port": "doc", "path": "report.txt", "text": CONTENTS},
     ], outputs=FILE_OUTPUT, recordIO="on")
@@ -128,7 +129,7 @@ def test_project_copy_restores_history_and_merges_new_runs(core_factory, project
     """
     original = core_factory(mocked_builds=True, mocked_worker=True)
     client = original.connect()
-    prepare_history(client, project, tmp_path)
+    history_project(project, tmp_path).save(client)
     run_ids = [successful_run(client)[0] for _ in range(2)]
     original_value = read_output(client, run_ids[0], port="doc")
     original.stop()
@@ -160,7 +161,7 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
     """Deleting runs removes their public records and artifacts, including after restart."""
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
-    prepare_history(client, project, tmp_path)
+    history_project(project, tmp_path).save(client)
     runs = [successful_run(client) for _ in range(3)]
     run_ids = [run_id for run_id, _ in runs]
     artifacts = [client.call("ArtifactListRequest", runId=run_id).artifacts[0] for run_id in run_ids]
@@ -211,7 +212,7 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
 def test_retry_all_run_deletion_after_restart_keeps_later_runs(core_factory, project, tmp_path):
     daemon = core_factory(mocked_builds=True, mocked_worker=True, fault="history_deletion")
     client = daemon.connect()
-    prepare_history(client, project, tmp_path)
+    history_project(project, tmp_path).save(client)
     first, _ = successful_run(client)
     operation = new_id()
     with pytest.raises((ConnectionError, TimeoutError)):
@@ -256,7 +257,12 @@ def test_immediate_reruns_after_finished_keep_accepting(core_factory, project, t
 def test_category_deletion_preserves_other_categories_and_summary(core_factory, project, tmp_path):
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
-    prepare_history(client, project, tmp_path)
+    graph = history_project(project, tmp_path)
+    diagnostic = "no implementation selected"
+    graph.card("batch", {"type": "code", "inputs": [{"name": "in"}]},
+               outputs="table Outputs {} root_type Outputs;",
+               plan=mock_plan([], execution_list=True, log=diagnostic))
+    graph.connect("work", "doc", "batch", "in").save(client)
     source, _ = successful_run(client)
     before = client.call("RunRecordRequest", runId=source, card=path("work")).record
     assert before.outputs and before.outputs[0].artifacts
@@ -273,8 +279,9 @@ def test_category_deletion_preserves_other_categories_and_summary(core_factory, 
         assert output.stat().st_size > 0
         host.call("RunCategoryDeleteRequest", **args, category=RunRecordCategory.Logs, opId=new_id())
         assert not output.exists()
-        assert not client.call("LogRangeRequest", runId=source, stream=1).exists
-        assert client.call("LogRangeRequest", runId=source, stream=2).exists
+        assert not client.call("LogRangeRequest", runId=source, stream=LogStream.output).exists
+        journal = client.call("LogRangeRequest", runId=source, stream=LogStream.journal)
+        assert diagnostic in text(journal.text)
         artifact, = client.call("ArtifactListRequest", runId=source).artifacts
         artifact_id = text(artifact.artifactId)
         assert read_pages(client, "ArtifactReadRequest", artifactId=artifact_id,

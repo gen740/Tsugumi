@@ -539,8 +539,7 @@ def test_live_log_truncation_reaches_record(project, tmp_path, core_factory):
     assert wait_run(client, run_id).state == RunState.succeeded
     journal = client.call("LogRangeRequest", **args, stream=LogStream.journal)
     assert journal.logTruncatedAtBytes == limit
-    for line in text(journal.text).splitlines():
-        assert " · " in line and line.endswith("Z]")
+    assert journal.sizeBytes == 0
 
 
 @pytest.mark.parametrize("project_logs,card_logs,limit,recorded", [
@@ -727,7 +726,7 @@ def test_run_logs_and_history(project, tmp_path, core_factory):
     with pytest.raises(RpcFailure):
         c.call("LogRangeRequest", runId=run_id, stream=LogStream.output, tail=True, offset=3)
     journal = c.call("LogRangeRequest", runId=run_id, stream=LogStream.journal)
-    assert text(journal.text)
+    assert journal.sizeBytes == 0
     history = c.call("RunHistoryRequest")
     assert text(history.runs[0].status.runId) == run_id
     assert history.runs[0].status.state == RunState.succeeded

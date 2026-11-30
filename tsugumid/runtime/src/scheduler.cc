@@ -816,7 +816,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     // Graph state is private to this thread until the worker pools start.
     prepare_graph();
     set_state(RunState::preparing);
-    journal("run", "started", std::nullopt, std::nullopt, "run started");
     for (const auto& note : seed_notes_)
       journal("run", "seeded", std::nullopt, std::nullopt, note);
     if (svc_.packed_fast()) {
@@ -1085,11 +1084,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       } catch (const NixImplementationLimit& error) {
         throw batch_limit(node, error.what());
       }
-      if (!rt.build->implementations.empty()) {
-        card_status(s, true);
-        journal("prepare", "started", node.path, s.invocation,
-                "invocation started");
-      }
+      if (!rt.build->implementations.empty()) card_status(s, true);
       return *rt.build;
     }
     // Until evaluation identifies a member, keep its diagnostics off the
@@ -1155,8 +1150,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       published = true;
       card_status(s, true);
       flush_evaluation_log();
-      journal("prepare", "started", node.path, s.invocation,
-              "invocation started");
       for (const auto& stage : s.stages)
         if (stage.end) trace_phase(stage, *stage.end);
     };
@@ -1567,8 +1560,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           stage_begin(s, Phase::execute);
         }
         card_status(s, true);
-        journal(phase_name(*s.phase), "started", node.path, w.invocation,
-                "invocation started");
       }
       try {
         if (w.cancellation->stop.load())
@@ -1695,14 +1686,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       }
     }
     svc_.server()->broadcast(card_note(s));
-    journal(phase_name(s.phase.value_or(Phase::execute)),
-            s.state == CardState::succeeded   ? "succeeded"
-            : s.state == CardState::cancelled ? "cancelled"
-                                              : "failed",
-            node.path, w.invocation,
-            out.failure ? std::string(failure_kind_name(out.failure->kind)) +
-                              ": " + out.failure->diagnostic.value_or("")
-                        : "ok");
+    if (out.failure)
+      journal(phase_name(s.phase.value_or(Phase::execute)),
+              s.state == CardState::cancelled ? "cancelled" : "failed",
+              node.path, w.invocation,
+              std::string(failure_kind_name(out.failure->kind)) + ": " +
+                  out.failure->diagnostic.value_or(""));
     if (w.execution_list && !out.failure) out.unpublished = std::move(s);
     return out;
   }
@@ -2069,13 +2058,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     // Each invocation erased its own folder; this removes what holds them.
     if (!remove_run_scratch(svc_.run_scratch() / "runs" / run_id_))
       log::warn("cannot erase the scratch of run " + run_id_);
-    journal("run",
-            sum.status.state == RunState::succeeded   ? "succeeded"
-            : sum.status.state == RunState::cancelled ? "cancelled"
-                                                      : "failed",
-            std::nullopt, std::nullopt,
-            sum.status.failure ? sum.status.failure->diagnostic.value_or("")
-                               : "run finished");
+    if (st.failure)
+      journal("run", st.state == RunState::cancelled ? "cancelled" : "failed",
+              std::nullopt, std::nullopt, st.failure->diagnostic.value_or(""));
     sched_.finished(std::move(sum), record(final));
   }
 
