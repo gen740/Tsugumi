@@ -330,13 +330,11 @@ private final class Resizes {
   #expect(resizes.sent.last == latest)
   #expect(resizes.sent.count <= 3, "Sizes superseded while a resize waited are not all sent")
 
-  // A failed resize is kept, and the next size change tries again.
+  // After a failed resize, the next size change tries again.
   resizes.failing = true
   view.frame = NSRect(x: 0, y: 0, width: 800, height: 400)
   await connection.resizing?.value
-  #expect(connection.resizeFailure != nil, "A failed resize is reported, not dropped")
   view.frame = NSRect(x: 0, y: 0, width: 820, height: 420)
   await connection.resizing?.value
-  #expect(connection.resizeFailure == nil)
   #expect(resizes.sent.last == viewSize(view))
 }

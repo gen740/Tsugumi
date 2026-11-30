@@ -357,19 +357,17 @@ struct LogReadFrames<Value> {
 /// Retain the common text-storage range so TextKit keeps the existing glyphs.
 struct LogBlockEdit {
   let oldPrefix: Int
-  let newPrefix: Int
   let shared: Int
   let oldLength: Int
   let retained: Range<Int>
 
   init(from old: [LogBlock], to new: [LogBlock]) {
-    var o = 0, n = 0, before = 0, inserted = 0, length = 0
+    var o = 0, n = 0, before = 0, length = 0
     while o < old.count && n < new.count && old[o] != new[n] {
       if (old[o].line, old[o].fragmentOffset ?? 0) <= (new[n].line, new[n].fragmentOffset ?? 0) {
         before += old[o].length
         o += 1
       } else {
-        inserted += new[n].length
         n += 1
       }
     }
@@ -381,7 +379,6 @@ struct LogBlockEdit {
     }
     retained = firstShared..<n
     oldPrefix = before
-    newPrefix = inserted
     shared = length
     oldLength = old.reduce(0) { $0 + $1.length }
   }
