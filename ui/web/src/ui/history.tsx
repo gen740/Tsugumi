@@ -1,5 +1,5 @@
 // Run history and artifacts.
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
 import { useObserve } from '../model/observable'
 import { CardKey, key, path } from '../model/documentValues'
@@ -16,8 +16,7 @@ import { Icon } from './icons'
 import type { CardEditorModel } from './cardSettings'
 import { L } from '../i18n'
 import { runMark } from '../model/runMark'
-import { diagnosticText, failureText, probeResult, workerName } from '../model/workerSelection'
-import { plainText } from '../model/terminalText'
+import { diagnosticText, failureText } from '../model/workerSelection'
 
 export function FailureSourceLink({ failure, onOpenSource }: { failure: D.FailureT; onOpenSource: (source: string, line: number) => void }) {
   const args = new Map(failure.args.map((a) => [s(a.key), s(a.value)]))
@@ -250,23 +249,14 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
                   {summary.batchIndex != null && summary.batchSize != null && summary.batchSize > 1 &&
                     <Value label={L('実行リスト')} value={`${summary.batchIndex}/${summary.batchSize}`} />}
                   {sOpt(summary.implementationLabel) && <Value label={L('実装名')} value={s(summary.implementationLabel)} />}
-                  <Value label={L('段階')} value={D.Phase[summary.phase] ?? ''} />
                   <Value label={L('開始')} value={formatMillis(summary.startedAt)} />
                   <Value label={L('終了')} value={formatMillis(summary.endedAt)} />
                   {summary.durationMs !== null && <Value label={L('所要時間')} value={formatDuration(Number(summary.durationMs) / 1000)} />}
                   {summary.cpuMs !== null && <Value label={L('CPU 時間')} value={formatDuration(Number(summary.cpuMs) / 1000)} />}
                   {summary.executionService && <Value label={L('実行サービス')} value={s(summary.executionService) === 'local' ? L('プロジェクトの実行環境') : s(summary.executionService)} />}
-                  {record.record?.workerProbes.map((probe) => <Fragment key={s(probe.worker)}>
-                    <Value label={workerName(s(probe.worker))} value={probeResult(probe)} />
-                    {probe.outputText && <Row label={L('計測の出力')}><code className="selectable wrap-pre">{s(probe.outputText)}</code></Row>}
-                  </Fragment>)}
                   {executionState && <Value label={L('実行サービスの状態')} value={executionState} />}
                   {summary.executionSystem && <Value label={L('CPU アーキテクチャ')} value={s(summary.executionSystem)} />}
                   {summary.executionJobId && <Value label={L('ジョブ ID')} value={s(summary.executionJobId)} />}
-                  {summary.buildCached != null && <Value label={L('ビルド出力の取得元')}
-                    value={s(summary.buildSubstituter) || (summary.buildCached ? L('既存の Nix ストア') : L('ビルドで生成'))} />}
-                  {summary.buildPushed != null && <Value label={L('ビルド出力のキャッシュ送信')}
-                    value={buildPushText(summary)} />}
                   {interruptedRun && (
                     <Row><span className="caption secondary">{L('Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。')}</span></Row>
                   )}
@@ -501,13 +491,4 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
       {error && <div className="caption pad6 selectable" style={{ color: 'var(--red)' }}>{error}</div>}
     </div>
   )
-}
-
-/** What publishing the build outputs did, for Run Info. */
-function buildPushText(summary: R.InvocationSummaryT): string {
-  const push = summary.buildPush
-  if (push?.error) return L('送信できませんでした: {0}', plainText(s(push.error)))
-  if (!summary.buildPushed) return L('未送信')
-  if (!push || (!push.paths && !push.skipped)) return L('送信済み')
-  return L('送信済み: {0} パス（{1}）、キャッシュにある {2} パスは省略', String(push.paths), formatBytes(push.bytes), String(push.skipped))
 }

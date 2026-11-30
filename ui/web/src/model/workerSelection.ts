@@ -46,14 +46,3 @@ export function diagnosticText(failure?: D.FailureT | null): string | undefined 
  *  because no worker could be chosen; undefined for any other failure. */
 export const notStartedText = (failure?: D.FailureT | null): string | undefined =>
   workerSelectionReasons(failure)?.join(L('、'))
-
-/** One worker's measurement, as its row in a run's Info says it. */
-export function probeResult(probe: D.WorkerProbeResultT): string {
-  if (probe.score !== null) return !probe.probe ? L('計測なし（同順位）') : L('スコア {0}', String(probe.score))
-  if (probe.unavailableReason) return s(probe.unavailableReason)
-  if (probe.failureKind === D.FailureKind.timeout) {
-    const head = probe.timeLimitSeconds !== null ? L('時間切れ（{0} 秒）', String(probe.timeLimitSeconds)) : L('時間切れ')
-    return probe.failure ? `${head}: ${s(probe.failure)}` : head
-  }
-  return s(probe.failure) || L('計測に失敗しました')
-}

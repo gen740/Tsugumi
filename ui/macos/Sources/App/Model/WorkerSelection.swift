@@ -28,7 +28,7 @@ extension Tsugumi_Data_FailureT {
     return args.compactMap { a -> String? in
       guard a.key.hasPrefix("worker:") else { return nil }
       let id = String(a.key.dropFirst("worker:".count))
-      let name = WorkerProbeText.workerName(id)
+      let name = id == "local" ? String(localized: "プロジェクトの実行環境") : id
       switch a.value {
       case "timeout":
         if let limit = args.first(where: { $0.key == "timeout:" + id })?.value {
@@ -45,24 +45,5 @@ extension Tsugumi_Data_FailureT {
       default: return String(localized: "\(name) は使えません")
       }
     }
-  }
-}
-
-enum WorkerProbeText {
-  static func workerName(_ id: String) -> String {
-    id == "local" ? String(localized: "プロジェクトの実行環境") : id
-  }
-
-  /// One worker's measurement, as its row in a run's Info says it.
-  static func result(_ probe: Tsugumi_Data_WorkerProbeResultT) -> String {
-    if let score = probe.score {
-      return probe.probe == nil ? String(localized: "計測なし（同順位）") : "\(String(localized: "スコア")) \(score.formatted())"
-    }
-    if let reason = probe.unavailableReason { return reason }
-    if probe.failureKind == .timeout {
-      let head = probe.timeLimitSeconds.map { String(localized: "時間切れ（\(String($0)) 秒）") } ?? String(localized: "時間切れ")
-      return probe.failure.map { head + ": " + $0 } ?? head
-    }
-    return probe.failure ?? String(localized: "計測に失敗しました")
   }
 }

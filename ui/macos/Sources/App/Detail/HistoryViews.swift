@@ -114,10 +114,12 @@ struct CardExecutionView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
                 .tag(id)
               }
             }
           }
+          .listStyle(.plain)
           .overlay {
             if loaded && filtered.isEmpty {
               ContentUnavailableView(runs.isEmpty ? "実行履歴はありません" : "条件に合う実行はありません", systemImage: "clock")
@@ -260,7 +262,6 @@ struct CardExecutionView: View {
         if let label = s.implementationLabel, !label.isEmpty {
           LabeledContent("実装名", value: label)
         }
-        LabeledContent("段階", value: String(describing: s.phase))
         LabeledContent("開始", value: formatMillis(s.startedAt))
         LabeledContent("終了", value: formatMillis(s.endedAt))
         if let d = s.durationMs { LabeledContent("所要時間", value: formatDuration(Double(d) / 1000)) }
@@ -268,21 +269,8 @@ struct CardExecutionView: View {
         if let service = s.executionService, !service.isEmpty {
           LabeledContent("実行サービス", value: service == "local" ? String(localized: "プロジェクトの実行環境") : service)
         }
-        ForEach(Array((r.record?.workerProbes ?? []).compactMap { $0 }.enumerated()), id: \.offset) { _, probe in
-          LabeledContent(WorkerProbeText.workerName(probe.worker), value: WorkerProbeText.result(probe))
-          if let output = probe.outputText, !output.isEmpty {
-            LabeledContent("計測の出力") { Text(output).textSelection(.enabled) }
-          }
-        }
         if s.executionState != .unspecified { LabeledContent("実行サービスの状態", value: s.executionState.label) }
         if let system = s.executionSystem, !system.isEmpty { LabeledContent("CPU アーキテクチャ", value: system) }
-        if let cached = s.buildCached {
-          LabeledContent("ビルド出力の取得元", value: s.buildSubstituter
-                         ?? (cached ? String(localized: "既存の Nix ストア") : String(localized: "ビルドで生成")))
-        }
-        if let pushed = s.buildPushed {
-          LabeledContent("ビルド出力のキャッシュ送信", value: Self.buildPushText(pushed: pushed, push: s.buildPush))
-        }
         if let job = s.executionJobId, !job.isEmpty {
           LabeledContent("ジョブ ID", value: job).textSelection(.enabled)
           if r.run.status.failure?.kind == .interrupted {
@@ -325,15 +313,6 @@ struct CardExecutionView: View {
       }
       if r.orphaned == true { Text("この Card は文書から削除されています。").foregroundStyle(.secondary) }
     }
-  }
-
-  /// What publishing the build outputs did, for Run Info.
-  static func buildPushText(pushed: Bool, push: Tsugumi_Data_BuildPushT?) -> String {
-    if let error = push?.error.map(strippingTerminalControls), !error.isEmpty { return String(localized: "送信できませんでした: \(error)") }
-    guard pushed else { return String(localized: "未送信") }
-    guard let push, push.paths > 0 || push.skipped > 0 else { return String(localized: "送信済み") }
-    let bytes = ByteCountFormatter.string(fromByteCount: Int64(clamping: push.bytes), countStyle: .file)
-    return String(localized: "送信済み: \(String(push.paths)) パス（\(bytes)）、キャッシュにある \(String(push.skipped)) パスは省略")
   }
 
   private func invocationOrdinal(_ s: Tsugumi_RPC_InvocationSummaryT, total: UInt64) -> String {
@@ -412,7 +391,9 @@ struct ExecutionHistoryRunRow: View {
 
   var body: some View {
     HStack {
-      Image(systemName: run.status.state.symbol).foregroundStyle(run.status.state.color)
+      Image(systemName: run.status.state.symbol)
+        .foregroundStyle(run.status.state.color)
+        .frame(width: 18)
       VStack(alignment: .leading) {
         if let id = run.status.runId {
           Text("実行 ID \(id)").font(.callout.monospacedDigit().weight(.medium)).lineLimit(1)
