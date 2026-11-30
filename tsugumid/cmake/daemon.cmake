@@ -11,6 +11,7 @@ add_library(tsugumi_core STATIC
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/store.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/history.cc
   runtime/src/old_project_state.cc
+  runtime/src/history_copy.cc
   runtime/src/history_files.cc
   runtime/src/history_log.cc
   runtime/src/history_terminal.cc

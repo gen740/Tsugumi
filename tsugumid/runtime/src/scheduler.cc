@@ -2673,6 +2673,8 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
   finished_.notify_all();
   lock.unlock();
   svc_.finish_artifact_expiry(detached, committed);
+  // The run's record reaches the project's copy now, not at the next tick.
+  svc_.history().copy_soon();
 }
 
 auto Scheduler::reap_completed() -> void {

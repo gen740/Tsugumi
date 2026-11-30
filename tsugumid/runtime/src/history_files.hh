@@ -28,6 +28,10 @@ class ReclamationError : public sql::Error {
 enum class Category { values, logs, views };
 
 auto initialize(sql::Db& db) -> void;
+// The folder the connection's files live in (.tsugumi), kept with the
+// connection; without one, the database's own folder. The database itself
+// may live elsewhere (the shared VM's own disk).
+auto set_root(sql::Db& db, const std::filesystem::path* folder) -> void;
 auto recover(sql::Db& db) -> void;
 auto write(sql::Db& db, std::shared_mutex& readers,
            const std::function<void()>& work) -> void;

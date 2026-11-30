@@ -72,6 +72,10 @@ struct ServiceOptions {
   // <host_folders>/<sha256(path)[:16]> (the shared VM). Empty: the paths as
   // they are (a tsugumid on the Mac itself).
   std::filesystem::path host_folders;
+  // A folder on the environment's own disk where the run history database
+  // opens, with a copy in the project (history_copy.hh; the shared VM).
+  // Empty: the project's .tsugumi/runs.sqlite.
+  std::filesystem::path history_dir;
   bool project_shell = false;  // enabled by the isolated project launcher
   // Builds made ahead (--prepare-cards output). When set, no Card is
   // evaluated: each uses its prepared build, and a Card without one, or

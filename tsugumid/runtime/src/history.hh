@@ -3,6 +3,8 @@
 // bounded writer thread; callbacks fire only after the transaction commits.
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -94,6 +96,17 @@ struct LogRead {
   std::optional<uint64_t> log_truncated_at_bytes;
 };
 
+// Where a project's run history lives. The files it names stay in the
+// project's .tsugumi (`state`). The database opens at `database`: the
+// project's .tsugumi/runs.sqlite, or a folder on the shared VM's own disk,
+// where commits are fast; there the project keeps a copy at `copy`
+// (history_copy.hh).
+struct HistoryPlace {
+  std::filesystem::path database;
+  std::filesystem::path state;
+  std::filesystem::path copy;  // empty: the database is the project's own
+};
+
 class History {
  public:
   static void init_schema(sql::Db& db);
@@ -112,8 +125,19 @@ class History {
   }
   // `fault` (tests only): "history_invocation" makes every invocation record
   // write fail.
-  History(const std::filesystem::path& db_path, std::string fault = {});
+  explicit History(HistoryPlace place, std::string fault = {});
+  // A database in the project's .tsugumi.
+  explicit History(const std::filesystem::path& db_path,
+                   std::string fault = {})
+      : History(HistoryPlace{db_path, db_path.parent_path(), {}},
+                std::move(fault)) {}
+  // With a copy, the last commits reach it before the database closes.
   ~History();
+  // How often the project's copy follows the database while it changes.
+  static constexpr std::chrono::seconds kCopyInterval{30};
+  // Brings the project's copy up to date soon (a run ended); nothing
+  // without a copy.
+  void copy_soon();
   using Work = std::function<void(sql::Db&)>;
   // Commits reach the operating system before `done` (WAL, synchronous
   // NORMAL): a core that crashes keeps them, a machine that loses power may
@@ -357,11 +381,26 @@ class History {
   ReaderLease acquire_reader();
   void release_reader(std::unique_ptr<sql::Db> db);
 
-  // Each connection knows its History (sqlite3_set_clientdata).
+  // Each connection knows its History and the folder of its files
+  // (sqlite3_set_clientdata).
   void attach(sql::Db& db);
+  // Writes the project's copy: a new copy mark, then a snapshot holding it.
+  // `writer`: through the writer thread (false while it is not running).
+  void write_copy(bool writer);
+  void copier_loop();
+  HistoryPlace place_;
   std::filesystem::path path_;
   std::string fault_;
   Definitions definitions_;
+  // The commits since the project's copy was last written.
+  std::atomic<uint64_t> commits_{0};
+  uint64_t copied_commits_ = 0;
+  int64_t copied_seq_ = 0;  // the mark of the project's current copy
+  std::mutex copy_mu_;
+  std::condition_variable copy_cv_;
+  bool copy_requested_ = false;
+  bool copy_stopping_ = false;
+  std::thread copier_;
   std::unique_ptr<sql::Db> writer_db_;
   std::mutex wmu_;
   std::condition_variable wcv_;

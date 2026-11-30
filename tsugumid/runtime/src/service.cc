@@ -17,6 +17,7 @@
 #include "execution_service.hh"
 #include "nix.hh"
 #include "nix_params.hh"
+#include "history_copy.hh"
 #include "old_project_state.hh"
 #include "packed_builds.hh"
 #include "permissions.hh"
@@ -283,8 +284,9 @@ void Service::open() {
   if (!remove_run_scratch(run_scratch_ / "workers"))
     log::warn("cannot erase leftover worker folders in " +
               run_scratch_.string());
-  history_ = std::make_unique<History>(store_->state_dir() / "runs.sqlite",
-                                       opts_.fault);
+  history_ = std::make_unique<History>(
+      history_copy::place(store_->state_dir(), opts_.history_dir),
+      opts_.fault);
   history_->set_definitions(
       [this](const std::string& commit) { return run_definition(commit); });
   execution_service_ =
@@ -1959,6 +1961,8 @@ void Service::history_category_delete(RequestIn& req) {
     if (pictures.owns_lock()) pictures.unlock();
     if (category == R::RunRecordCategory::Artifacts)
       remove_run_artifacts(run_id);
+    // The project's copy stops naming the reclaimed files.
+    history_->copy_soon();
     Note note;
     note.build = std::make_shared<const Note::Build>([run_id, category](FBB& b) {
       return std::pair(R::NotificationPayload::RunCategoryDeleteResult,
@@ -2049,6 +2053,7 @@ void Service::history_delete(RequestIn& req) {
       db.prepare("DELETE FROM pending_history_deletions WHERE op_id=?")
           .bind(1, op_id).run();
     });
+    history_->copy_soon();
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
     log::info("history: deleted " + std::to_string(ids.size()) + " runs");

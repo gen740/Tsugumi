@@ -14,6 +14,7 @@
 #include <set>
 #include <system_error>
 
+#include "history_copy.hh"
 #include "history_files.hh"
 #include "history_keys.hh"
 #include "history_log.hh"
@@ -692,8 +693,8 @@ auto History::open_live_logs() -> std::unique_ptr<sql::Db> {
   return db;
 }
 
-History::History(const std::filesystem::path& db_path, std::string fault)
-    : path_(db_path), fault_(std::move(fault)) {
+History::History(HistoryPlace place, std::string fault)
+    : place_(std::move(place)), path_(place_.database), fault_(std::move(fault)) {
   writer_db_ = std::make_unique<sql::Db>(path_.string());
   attach(*writer_db_);
   // Single process owns the database (guarded by the project lock).
@@ -707,7 +708,7 @@ History::History(const std::filesystem::path& db_path, std::string fault)
         // their run numbers so a new run cannot overwrite them or remove them
         // through its cleanup.
         uint64_t last_run = 0;
-        const auto directory = path_.parent_path() / "artifacts";
+        const auto directory = place_.state / "artifacts";
         if (std::filesystem::is_directory(
                 std::filesystem::symlink_status(directory)))
           for (const auto& entry :
@@ -724,8 +725,74 @@ History::History(const std::filesystem::path& db_path, std::string fault)
               .bind(1, last_run)
               .run();
       });
+  // After the database was chosen (history_copy::place), so the tails it
+  // trims are the ones the database that opens does not list.
   history_files::recover(*writer_db_);
+  if (place_.copy.empty()) {
+    // The project's own database: a copy made by another environment
+    // (history_copy) no longer describes it.
+    writer_db_->exec("DELETE FROM history_copies");
+  } else if (!std::filesystem::exists(place_.copy)) {
+    // A new database gets its copy now, so the project always has one.
+    write_copy(false);
+  }
   writer_ = std::thread([this] { writer_loop(); });
+  if (!place_.copy.empty()) copier_ = std::thread([this] { copier_loop(); });
+}
+
+void History::copy_soon() {
+  if (place_.copy.empty()) return;
+  {
+    std::lock_guard lock(copy_mu_);
+    copy_requested_ = true;
+  }
+  copy_cv_.notify_all();
+}
+
+void History::copier_loop() {
+  std::unique_lock lock(copy_mu_);
+  while (!copy_stopping_) {
+    copy_cv_.wait_for(lock, kCopyInterval,
+                      [&] { return copy_requested_ || copy_stopping_; });
+    if (copy_stopping_) return;
+    copy_requested_ = false;
+    if (commits_.load() == copied_commits_) continue;
+    lock.unlock();
+    try {
+      write_copy(true);
+    } catch (const std::exception& error) {
+      log::error(std::string("cannot copy the run history to the project: ") +
+                 error.what());
+    }
+    lock.lock();
+  }
+}
+
+void History::write_copy(bool writer) {
+  // A new mark, committed before the snapshot so the copy holds it: the
+  // database that holds a copy's newest mark is that copy or newer.
+  // Marks older than the project's current copy name copies it no longer
+  // has; the current one stays until the new copy replaces it.
+  const auto mark = history_files::uuid_bytes(crypto::uuid4());
+  int64_t seq = 0;
+  const auto put = [&](sql::Db& db) {
+    db.prepare("DELETE FROM history_copies WHERE seq<?")
+        .bind(1, copied_seq_)
+        .run();
+    auto insert = db.prepare(
+        "INSERT INTO history_copies(token) VALUES(?) RETURNING seq");
+    insert.bind_blob(1, mark);
+    if (!insert.step()) throw sql::Error("cannot mark the history copy");
+    seq = insert.i64(0);
+  };
+  if (writer)
+    write_sync(put);
+  else
+    put(*writer_db_);
+  const auto commits = commits_.load();
+  history_copy::write(place_.database, place_.copy);
+  copied_commits_ = commits;
+  copied_seq_ = seq;
 }
 
 namespace {
@@ -734,6 +801,7 @@ constexpr char kHistoryClient[] = "tsugumi.history";
 
 void History::attach(sql::Db& db) {
   sqlite3_set_clientdata(db.get(), kHistoryClient, this, nullptr);
+  history_files::set_root(db, &place_.state);
 }
 
 auto History::of(sql::Db& db) -> History* {
@@ -741,12 +809,30 @@ auto History::of(sql::Db& db) -> History* {
 }
 
 History::~History() {
+  if (copier_.joinable()) {
+    {
+      std::lock_guard lock(copy_mu_);
+      copy_stopping_ = true;
+    }
+    copy_cv_.notify_all();
+    copier_.join();
+  }
   {
     std::lock_guard<std::mutex> l(wmu_);
     stopping_ = true;
   }
   wcv_.notify_all();
   if (writer_.joinable()) writer_.join();
+  if (place_.copy.empty()) return;
+  // The environment stops: every commit reaches the project's copy, and the
+  // copy is marked as matching the database for the next start.
+  try {
+    if (commits_.load() != copied_commits_) write_copy(false);
+    history_copy::mark_copied(place_);
+  } catch (const std::exception& error) {
+    log::error(std::string("cannot copy the run history to the project: ") +
+               error.what());
+  }
 }
 
 void History::init_schema(sql::Db& db) {
@@ -815,6 +901,8 @@ CREATE TABLE IF NOT EXISTS last_inputs(
 CREATE TABLE IF NOT EXISTS pending_history_deletions(
   op_id TEXT PRIMARY KEY, digest BLOB NOT NULL, ids TEXT NOT NULL,
   artifact_bytes INTEGER NOT NULL, database_bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history_copies(
+  seq INTEGER PRIMARY KEY, token BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(
   op_id TEXT PRIMARY KEY, kind INTEGER NOT NULL, digest BLOB NOT NULL, result BLOB NOT NULL, file BLOB, size INTEGER NOT NULL);
 )SQL");
@@ -942,10 +1030,12 @@ void History::writer_loop() {
           log::error(std::string("history write failed: ") + e.what());
           one = false;
         }
+        if (one) commits_.fetch_add(1);
         if (done) done(one);
       }
       continue;
     }
+    commits_.fetch_add(1);
     for (auto& queued : batch)
       if (queued.done) queued.done(true);
   }

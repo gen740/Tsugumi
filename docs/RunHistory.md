@@ -69,7 +69,7 @@ When the Agent cites a result in a chat reply, open its evidence link to inspect
 
 ## Copy or delete history
 
-Run records are written directly to `.tsugumi/runs.sqlite`. Stop the project environment and copy or move the whole project, including its hidden `.tsugumi` directory, to keep its saved run records and files. There is no second history database or import/export pass. The project's git history holds versions of its document and code; outputs and logs live in run history.
+Run records are kept in `.tsugumi/runs.sqlite`. In the shared VM on the Mac the core writes them on the VM's own disk, which is faster, and keeps `.tsugumi/runs.sqlite` up to date when a run ends, every 30 seconds or so while records change, and when the environment stops. Stop the project environment and copy or move the whole project, including its hidden `.tsugumi` directory, to keep its saved run records and files. There is no import/export pass. The project's git history holds versions of its document and code; outputs and logs live in run history.
 
 In a Card's **Run History**, use **Delete Records…** to remove a finished run's
 logs, recorded values, artifacts or view pictures. Selecting a run there also

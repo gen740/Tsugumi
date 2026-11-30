@@ -12,7 +12,10 @@
 //                  other projects are not); a private /tmp
 //   cgroup         /sys/fs/cgroup/tsugumi/<id>: stopping a project ends
 //                  exactly its processes and never another project's
-//   run history    the project database at /project/.tsugumi/runs.sqlite
+//   run history    the database on the VM's disk (/persist/run-history/<id>,
+//                  seen only by the project at /run/tsugumi/history); the
+//                  core copies it to /project/.tsugumi/runs.sqlite, where the
+//                  files it names stay (tsugumid's history_copy.hh)
 //   Nix            the shared store through the one nix-daemon; build roots
 //                  under /nix/var/nix/gcroots/tsugumi/projects/<id>, a folder
 //                  only vmd creates (the parent is not writable by projects);
@@ -290,6 +293,7 @@ struct ProjectView {
   std::string project;
   std::string control;
   std::string scratch;
+  std::string history;
   std::string rpc;
   std::string slots;
   std::vector<std::pair<std::string, std::string>>
@@ -339,6 +343,9 @@ std::vector<std::string> project_env(const std::string& id) {
 // Disk-backed scratch, isolated by project uid and bind-mounted before /persist
 // is hidden.
 const std::string kScratch = "/persist/run-scratch";
+// Per project: the run history database on the VM's own disk, where commits
+// are fast (virtiofs makes each one several writes through the host).
+const std::string kHistory = "/persist/run-history";
 const std::string kUsage = "/run/tsugumi-cache-usage";
 std::unique_ptr<tsugumi::CacheUsage> cache_usage;
 // Per project: the folder of its tsugumid's socket (0700, the project's user).
@@ -368,6 +375,7 @@ ProjectView project_view(int slot, const std::string& id) {
   v.project = dir + "/project";
   v.control = dir + "/control";
   v.scratch = kScratch + "/" + id;
+  v.history = kHistory + "/" + id;
   v.rpc = rpc_dir(id);
   v.slots = fs::path(opt.host).parent_path().string();
   std::error_code ec;
@@ -407,6 +415,10 @@ void enter_project_view(const ProjectView& v) {
   if (::mount(v.rpc.c_str(), "/run/tsugumi/rpc", nullptr,
               MS_BIND | MS_NOSUID | MS_NODEV, nullptr) != 0)
     die("bind the rpc folder");
+  ::mkdir("/run/tsugumi/history", 0700);
+  if (::mount(v.history.c_str(), "/run/tsugumi/history", nullptr,
+              MS_BIND | MS_NOSUID | MS_NODEV, nullptr) != 0)
+    die("bind the run history folder");
   ::mkdir("/run/tsugumi/host", 0755);
   ::mkdir("/run/tsugumi/chat", 0755);
   for (const auto& [source, target] : v.extra) {
@@ -579,6 +591,8 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   std::string scratch = kScratch + "/" + id;
   if (auto error = prepare(scratch, 0700); !error.empty())
     return failure(error);
+  if (auto error = prepare(kHistory + "/" + id, 0700); !error.empty())
+    return failure(error);
   std::string rpc = rpc_dir(id);
   if (auto error = prepare(rpc, 0700); !error.empty()) return failure(error);
   std::string cg = cgroup_dir(id);
@@ -627,6 +641,8 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
                kRoots + "/" + id,
                "--run-scratch-dir",
                "/scratch",
+               "--history-dir",
+               "/run/tsugumi/history",
                "--usage-file",
                kUsage,
                "--host-folders",
@@ -740,6 +756,9 @@ auto forget_project(const std::string& id) -> G::ReplyT {
   fs::remove_all(kRoots + "/" + id, error);
   if (error) return failure(error.message());
   fs::remove_all(kScratch + "/" + id, error);
+  if (error) return failure(error.message());
+  // A stopped core copied its history into the project.
+  fs::remove_all(kHistory + "/" + id, error);
   if (error) return failure(error.message());
   const auto cg = cgroup_dir(id);
   if (fs::exists(cg))
@@ -1473,6 +1492,8 @@ int main(int argc, char** argv) {
   prepare_project_roots();
   fs::create_directories(kScratch);
   ::chmod(kScratch.c_str(), 0700);
+  fs::create_directories(kHistory);
+  ::chmod(kHistory.c_str(), 0700);
   fs::create_directories(kRpc);
   ::chmod(kRpc.c_str(), 0711);
   start_rosetta_cache();

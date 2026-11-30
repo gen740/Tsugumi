@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "history_copy.hh"
 #include "old_project_state.hh"
 #include "service.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
@@ -51,6 +52,7 @@ struct Options {
   stdfs::path usage_roots_dir;
   stdfs::path usage_file;
   stdfs::path host_folders;
+  stdfs::path history_dir;
   bool move_old_state = false;
   bool project_shell = false;
   stdfs::path prepare_cards;
@@ -73,7 +75,7 @@ void usage() {
       "                [--scratch-dir DIR] [--run-scratch-dir DIR] "
       "[--usage-roots-dir DIR]\n"
       "                [--usage-file FILE]\n"
-      "                [--host-folders DIR]\n"
+      "                [--host-folders DIR] [--history-dir DIR]\n"
       "       tsugumid --project DIR --prepare-cards FILE [options]\n"
       "                builds every Code Card without running any, writes one\n"
       "                FlatBuffer manifest to FILE and exits\n"
@@ -134,6 +136,8 @@ std::optional<Options> parse(int argc, char** argv) {
       o.usage_file = next();
     else if (a == "--host-folders")
       o.host_folders = next();
+    else if (a == "--history-dir")
+      o.history_dir = next();
     else if (a == "--project-shell")
       o.project_shell = true;
     else if (a == "--prepare-cards")
@@ -280,6 +284,7 @@ int run_daemon(int argc, char** argv) {
   so.usage_roots_dir = opt.usage_roots_dir;
   so.usage_file = opt.usage_file;
   so.host_folders = opt.host_folders;
+  so.history_dir = opt.history_dir;
   so.project_shell = opt.project_shell;
   so.prepared_cards = opt.prepared_cards;
   so.packed_builds = opt.packed_builds;
@@ -317,6 +322,7 @@ int run_daemon(int argc, char** argv) {
   };
   std::string moved_state;
   try {
+    history_copy::settle(state, so.history_dir);
     moved_state = check_project_stores(state, opt.move_old_state, so.fault);
     service.open();
   } catch (const std::exception& e) {

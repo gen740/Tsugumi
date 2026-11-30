@@ -10,8 +10,8 @@ is copied or moved only while its environment is stopped. History keeps what
 is known only at run time; what a definition determines (dependencies, for
 example) is evaluated when asked and not recorded.
 
-The primary database is `.tsugumi/runs.sqlite`. The database stores no file
-paths: each row in `history_files` records a file by its kind, the integer
+The primary database is `.tsugumi/runs.sqlite` ([where it
+opens](#where-the-database-opens)). The database stores no file paths: each row in `history_files` records a file by its kind, the integer
 keys of its owner (run sequence, Card index, invocation, a port or stream key)
 and, where a file is named by one, a digest or UUID, with the last committed
 file size. One function derives the path relative to the state folder from
@@ -149,6 +149,42 @@ Artifact pages report `broken` and the digest of the current member. The
 override still requires a readable member inside the artifact.
 
 [Storage paths and deletion controls](security.md#8-where-data-is-kept-and-how-to-delete-it).
+
+### Where the database opens
+
+In the shared macOS VM the project folder is a virtiofs share, where every
+SQLite commit costs several small writes through the host. There the core
+opens the database on the VM's own disk (`/persist/run-history/<project>`,
+which only that project's core sees, at `/run/tsugumi/history`) and keeps
+`.tsugumi/runs.sqlite` as the project's copy. Everything the database names
+(logs, values, pictures, saved inputs, receipts, artifacts) stays in
+`.tsugumi`. Elsewhere (native Linux, a core on the Mac itself) the database
+is `.tsugumi/runs.sqlite`, with no copy: one code path, where the folder is
+chosen when the history opens (`tsugumid --history-dir`,
+[history_copy.hh](../../tsugumid/runtime/src/history_copy.hh)).
+
+The copy is a consistent snapshot (`VACUUM INTO` a file beside it, synced,
+then renamed over it) written when a run ends, about every 30 s while the
+database changes, after a deletion, and when the environment stops; then the
+database's folder records that the copy matches it. It is a plain rollback
+journal database that nothing opens while the core runs: the UIs and the
+Agent read history only through the core. Commits keep their sync level on
+the VM's disk: a remote job is released only after its record committed with
+`synchronous=FULL` there.
+
+Each copy holds a new mark (`history_copies`) that the database holds too, so
+a database that holds the copy's newest mark is that copy or newer. Before
+the stores are checked (so a check or a move aside sees the newest history),
+a database that holds the mark but stopped without its last copy (a crash)
+becomes the project's copy. When the history opens, a database that does not
+hold the copy's newest mark is replaced by the copy: the project came from
+elsewhere (another Mac, a native start, which clears the marks, a restored
+folder), and the project folder is what the person moves and keeps. Without a
+copy (a new project, or history moved aside) the database starts empty. The
+check of committed file ends below runs on the database that opens, after
+this choice, so it never trims what that database lists. A VM disk lost
+after a crash loses the commits since the last copy; the files they named are
+then unpublished tails and are trimmed.
 
 ## Opening old project state
 

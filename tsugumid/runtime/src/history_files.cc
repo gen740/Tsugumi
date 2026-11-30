@@ -22,7 +22,12 @@ namespace {
 namespace stdfs = std::filesystem;
 constexpr std::array kRoots{"runs", "last-inputs", "schemas", "receipts"};
 
+constexpr char kRootClient[] = "tsugumi.history_files.root";
+
 auto root(sql::Db& db) -> stdfs::path {
+  if (const auto* folder = static_cast<const stdfs::path*>(
+          sqlite3_get_clientdata(db.get(), kRootClient)))
+    return *folder;
   return stdfs::path(sqlite3_db_filename(db.get(), "main")).parent_path();
 }
 
@@ -343,6 +348,11 @@ auto file_path(sql::Db& db, const std::string& relative) -> stdfs::path {
       throw sql::Error("symbolic link in history path: " + current.string());
   }
   return current;
+}
+
+auto set_root(sql::Db& db, const stdfs::path* folder) -> void {
+  sqlite3_set_clientdata(db.get(), kRootClient,
+                         const_cast<stdfs::path*>(folder), nullptr);
 }
 
 auto initialize(sql::Db& db) -> void {
