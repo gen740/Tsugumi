@@ -101,9 +101,11 @@ struct Environments::Impl {
   std::stop_source shutdown;
   std::jthread observer;
 
-  static auto PrivateDirectory(const std::filesystem::path& path) -> void;
   Impl(EnvironmentOptions o, EnvironmentAuthorization a, Changed c, Progress p);
   ~Impl();
+
+  // environment.cc: entries, readiness, failures and state reports.
+  static auto PrivateDirectory(const std::filesystem::path& path) -> void;
   auto BeginOperation() -> std::shared_lock<std::shared_mutex>;
   auto Snapshot() -> std::vector<std::shared_ptr<Entry>>;
   auto Shutdown() -> void;
@@ -125,8 +127,8 @@ struct Environments::Impl {
   auto CheckDeath(Entry& entry) -> bool;
   auto ReadReady(Entry& entry, std::string* moved_state = nullptr) -> bool;
   auto Authorize(Entry& entry) -> H::ExecutionAuthorizationT;
-  auto WriteFolders(Entry& entry, const std::vector<std::string>& folders)
-      -> void;
+
+  // environment_start.cc: the launch plan, starting and stopping.
   // A guest reads the folders the project asks for from its running core.
   auto RefreshRequirements(Entry& entry) -> void;
   auto WriteBindings(const Entry& entry,
@@ -137,8 +139,19 @@ struct Environments::Impl {
   auto Plan(const Entry& entry) -> EnvironmentLaunch;
   auto Start(Entry& entry, const H::EnvironmentRequestT& request,
              std::string* moved_state = nullptr) -> void;
+  // A guest launch whose reply was lost may have left a process this entry
+  // holds no pid for. Adopt it once it is ready, or learn that nothing runs,
+  // so that the caller can judge its mounts and stop it.
+  auto Rediscover(Entry& entry) -> void;
+  auto Stop(Entry& entry, bool shutting_down = false) -> void;
+
+  // environment_folders.cc: attached folders.
+  auto WriteFolders(Entry& entry, const std::vector<std::string>& folders)
+      -> void;
   auto ChangeFolders(Entry& entry, const H::EnvironmentRequestT& request)
       -> void;
+
+  // environment_slots.cc: project slots of the shared VM.
   // The VM refuses a start when every project slot is held. Stop the least
   // recently used environment that nothing holds and nothing runs in, and
   // start again once the guest has let its slot go.
@@ -147,10 +160,5 @@ struct Environments::Impl {
   auto Others(const Entry& entry) -> std::vector<std::shared_ptr<Entry>>;
   auto FreeSlot(const Entry& starting) -> bool;
   auto Holders(const Entry& starting) -> std::vector<H::SlotHolderT>;
-  // A guest launch whose reply was lost may have left a process this entry
-  // holds no pid for. Adopt it once it is ready, or learn that nothing runs,
-  // so that the caller can judge its mounts and stop it.
-  auto Rediscover(Entry& entry) -> void;
-  auto Stop(Entry& entry, bool shutting_down = false) -> void;
 };
 }  // namespace tsugumi::host
