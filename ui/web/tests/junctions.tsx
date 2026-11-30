@@ -15,7 +15,8 @@ page.window ??= globalThis
 page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
 const { CanvasController } = await import('../src/model/canvas')
-const { ProjectSession, junctionPlace } = await import('../src/model/session')
+const { ProjectSession } = await import('../src/model/session')
+const { junctionPlace } = await import('../src/model/junctions')
 const { WorkflowTab } = await import('../src/model/workspace')
 const { prefs } = await import('../src/model/prefs')
 const { cardMenu, GraphCanvas } = await import('../src/ui/canvas')
