@@ -116,6 +116,7 @@ in
 - Include SDK-provided views explicitly with `sdk.views`. LineChart and Points are HTML views in the SDK. Custom HTML can include its own JS and Wasm.
 - Cards open a view by name. Repeated opens within a run reuse its window according to the [session identity and lifetime rules](CardABI.md#display-messages).
 - A Card that receives a session from a port can send to that window and register its own route to receive responses.
+- A WINDOW the Card opened with `TSUGUMI_VIEW_UNDECORATED` has no title bar or frame. It keeps the UI's position and size rules and stays resizable at its edges (on the Mac a full-size-content window with its title bar hidden, on the Web transparent edge handles). The view says where a pointer down moves the window (its drag regions), and the close key still works: ⌘W on the Mac minimizes it as the close button does, and on the Web Esc minimizes it (unless the pointer is locked) as does the minimize button shown in its corner on hover. A detached panel keeps its title bar. `TSUGUMI_VIEW_PLACE` puts the window at the place given in `view_open` ([Card ABI](CardABI.md#display-messages)).
 - PANEL opens on the project window's canvas on macOS: on the canvas that shows its Card, beside the Card in free space, joined to it by a faint dashed line. The panel is one surface with a thin title line: dragging the title moves it, a double click shows it in a separate window, and that window's close button brings it back as a panel. It has no close button of its own; the Card's menu folds it away and unfolds it (a folded view stays open and keeps receiving messages). On the Web it is docked over the canvas. WINDOW opens a separate window on macOS and a movable, resizable window inside the page on the Web; both accept an optional initial content size. On macOS its close button minimizes it (leaving full screen first); the Web window has a minimize button and no close button. FULLSCREEN opens a native fullscreen window on macOS; on the Web its in-page window fills the browser page, and its **Enter fullscreen** button enters the browser's full screen. Web views never open browser popups: every view window stays in the same page, shares its connection, and can be detached from or docked back to the panel, minimized to the strip at the bottom left and restored. A minimized view keeps receiving messages, sound and input; only drawing pauses. A packed app presents PANEL in its main window and requires macOS 26 or later.
 - Cards send to a window by session. Views send to live Card processes registered on that window by project-root Card path or `"*"`. The relay uses [ABI backpressure](CardABI.md#display-messages). A window keeps its last frame after its routes go away, until its run ends. A session ends when a Card holding its UUID calls `view_close(session)` or when its run ends ([lifetime](CardABI.md#display-messages)). At run end each presenting UI replaces the view with a PNG of its last screen in the same place (panel beside the Card, window or minimized strip) and closes the HTML or Wasm view; the first picture the core receives is kept with the run when the Card records views. A Card's own `view_close` leaves no picture. Mac captures HTML views with WebKit's snapshot and Dawn views from the presented texture; the Web UI captures Dawn views from their canvas and cannot capture HTML views, which then show a picture only when another UI recorded one. No UI action ends a session or stops its messages; a view that wants a close button sends a message to its Card. `view_close(session)` works between calls, and repeated closes succeed without another event. Closing gives every live route a close event and drops later sends.
 - Several UI connections on one project (Mac app windows, Web tabs) are one UI. Each presents a session from its first `view_open` after it opened the project and gets the messages from then on; earlier messages are not replayed.
@@ -142,6 +143,28 @@ window. The Promise rejects when the address has no live recipient.
 The view draws its empty state and handles resize. SDK views reassemble
 their own chunks.
 
+An HTML view can also ask its window:
+
+- `await tsugumi.notify({ title, body, sound })` posts a notification for the
+  view's Card the way a [checkpoint](Workflow.md#checkpoints) does: the
+  subtitle is "project · Card", `sound` is a preset name, a project sound path
+  or `""`, and clicking it shows this view. At most 3 notifications in 30
+  seconds per view instance; more are refused (the Promise rejects), as are a
+  title over 256 bytes and a body over 4096.
+- Elements with a `data-tsugumi-drag` attribute move the window when dragged.
+  The frame reports their rects to the UI as the DOM changes, and the UI
+  hit-tests them itself, so a drag works while the page's script is busy.
+- `await tsugumi.requestSize(width, height)` asks to resize a WINDOW's content;
+  the UI clamps it to the visible area, and the result arrives as the ordinary
+  resize of the page. It rejects for a PANEL or FULLSCREEN view.
+
+The frame allows `clipboard-write` and `gamepad` in its permissions policy, so
+the standard `navigator.clipboard.writeText()`, the `paste` event with
+`clipboardData`, `navigator.getGamepads()` and `gamepadconnected` work as on
+any page (subject to the browser's own rules, such as a user gesture for
+writing the clipboard). There is no clipboard read API and no theme: a view
+chooses its own colours.
+
 ### dawn views
 
 A dawn view is a wasm32 module that draws to one WebGPU surface. Its contract is the
@@ -149,7 +172,9 @@ A dawn view is a wasm32 module that draws to one WebGPU surface. Its contract is
 
 - **Imports:** only the WebGPU functions listed in `TSUGUMI_VIEW_WEBGPU_IMPORTS`
   (49 functions of `webgpu.h` from webgpu-headers at the revision the header pins),
-  plus `tsugumi_view_send` and `tsugumi_view_read`. No WASI, files or clock. WebGPU
+  plus `tsugumi_view_send`, `tsugumi_view_read`, `tsugumi_view_notify`,
+  `tsugumi_view_drag_regions`, `tsugumi_view_request_size` and
+  `tsugumi_view_copy`. No WASI, files or clock. WebGPU
   handles are host-owned ids. No imported function writes into the module's memory
   or takes a callback; the only chained struct is WGSL source on a shader module.
   Built with clang for wasm32, the header turns a function outside the list into an
@@ -173,6 +198,18 @@ A dawn view is a wasm32 module that draws to one WebGPU surface. Its contract is
   projected presentation time. Audio provides 48 kHz interleaved stereo float32
   frames and receives the projected playback time of the first sample, including
   output latency. Return a null audio pointer for silence.
+- The window requests: `tsugumi_view_notify(title, body, sound)` posts a
+  notification as an HTML view's `tsugumi.notify` does (3 in 30 seconds per
+  instance; it returns `-2` when over). `tsugumi_view_drag_regions(rects, count)`
+  replaces the view's drag regions (at most 64 rects of x, y, width, height in
+  logical pixels), which the host hit-tests itself so a drag works while the
+  view is busy. `tsugumi_view_request_size(width, height)` asks to resize a
+  WINDOW; the size chosen arrives through `resize`, and it returns a negative
+  value for other modes. `tsugumi_view_copy(text)` writes plain text to the
+  clipboard (NSPasteboard on the Mac, `navigator.clipboard` on the Web page).
+  All return 0 when queued and a negative value when refused. A view never
+  reads the clipboard: ⌘V / Ctrl+V while text input is active arrives as
+  committed text through `tsugumi_view_text`.
 - After drawing, the host queries the view's logical text area
   for IME placement. A null pointer indicates inactive text input. Committed
   text and composition use UTF-8. The composition cursor is a byte offset.
