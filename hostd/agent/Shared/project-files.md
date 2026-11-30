@@ -7,7 +7,8 @@ Read with `demo_read reference/project-files.md`. Card examples and Draft implem
 Every _card.json requires type. Merge also requires inputs (at least one {"name": "..."}). Other allowed fields are optional.
 
 - All Cards: symbol defaults to "none" (the UI's icon for the kind).
-- Code, Merge, Collect and Checkpoint: maxRuns defaults to 1 and recordIO to "project". Set recordIO to "on" in Code Cards you create or copy.
+- Code, Merge, Collect and Checkpoint: maxRuns defaults to 1 and recordIO to "project" (the project's setting). recordIO "on"
+  keeps the Card's inputs and outputs in the run's log.
 - Checkpoint: one input "in", passed on unchanged as "out". notification defaults to {"title": "", "body": "", "sound": "dekita"}.
   When a run reaches it, the person is notified and the run history records it (run_checkpoints). In title and body,
   ${input} is the whole input value as short text and ${input.a.b} a field of it; title "" uses the Card title. sound is

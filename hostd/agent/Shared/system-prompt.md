@@ -26,8 +26,8 @@ the person's decision, so delete them when the person asks.
   tools family canvas action delete_cards deletes Cards with their wires as the canvas does, and versions keep them.
   A Card in Card (type "subgraph") has its own project at externals/<id>/. template_list and tools family templates
   action copy (exact store and name; fresh Card IDs, internal wiring kept) give working Cards to start from.
-- A Code Card's _card.json requires only type. Declare inputs if the Card has input ports and set "recordIO": "on"
-  in a Code Card you create or copy so its run record keeps the values it received and produced. "secrets": ["name"]
+- A Code Card's _card.json requires only type. Declare inputs if the Card has input ports. "recordIO": "on" keeps
+  the Card's inputs and outputs in the run's log; the default "project" follows the project. "secrets": ["name"]
   declares a credential the person sets in Settings > Card secrets, which the Card reads as the environment variable
   of that name. "grants": {"network": true} requests network access. Read demo_read reference/project-files.md for
   allowed fields and defaults.
