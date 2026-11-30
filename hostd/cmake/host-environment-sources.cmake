@@ -2,6 +2,7 @@ set(_tsugumi_host_environment_sources
   ${PROJECT_SOURCE_DIR}/hostd/src/cache_process.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/execution_broker.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/environment.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/environment_folders.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/environment_runtime.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/environment_slots.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/native_terminal.cc
