@@ -137,8 +137,7 @@ def active_row(client, run_id, check, timeout=30):
 @pytest.mark.parametrize("child", [False, True])
 def test_silent_cpu_bound_local_card_reports_growing_cpu_time(core_factory, project, tmp_path, child):
     """A local Card computing in silence, in its worker or in a child process,
-    shows growing CPU time while its time since the last output grows, as a
-    remote job does."""
+    shows growing CPU time, as a remote job does."""
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
     release = tmp_path / "release"
@@ -150,9 +149,8 @@ def test_silent_cpu_bound_local_card_reports_growing_cpu_time(core_factory, proj
     ).save(client)
     run_id = run(client)
     try:
-        first = active_row(client, run_id, lambda r: r.cpuMs is not None and r.outputIdleMs is not None)
-        active_row(client, run_id, lambda r: r.cpuMs is not None and r.cpuMs >= first.cpuMs + 1000
-                   and r.outputIdleMs is not None and r.outputIdleMs > first.outputIdleMs)
+        first = active_row(client, run_id, lambda r: r.cpuMs is not None)
+        active_row(client, run_id, lambda r: r.cpuMs is not None and r.cpuMs >= first.cpuMs + 1000)
     finally:
         release.touch()
     assert wait_run(client, run_id).state == RunState.succeeded

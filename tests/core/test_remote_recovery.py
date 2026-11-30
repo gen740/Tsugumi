@@ -928,8 +928,8 @@ def test_a_job_stopped_while_the_worker_builds_keeps_its_last_activity(running_j
 
 
 def test_run_status_tells_a_silent_working_step_from_a_waiting_one(running_job):
-    """The Agent's run_status shows what the job does, its CPU time and how
-    long it has been silent, so a long silent build is not taken for stuck."""
+    """The Agent's run_status shows what the job does and its CPU time, so a
+    long silent build is not taken for stuck."""
     from Tsugumi.Data.ExecutionActivity import ExecutionActivity
     gateway, _, client, run_id, job_id = running_job
 
@@ -949,12 +949,11 @@ def test_run_status_tells_a_silent_working_step_from_a_waiting_one(running_job):
     gateway.live_logs[job_id] = R.log_entries((LogStream.build, "building nupipeline\n"))
     gateway.activities[job_id] = (R.JobActivity.Building, "nupipeline-1.0")
     gateway.progress[job_id] = (["nupipeline-1.0"], 1000)
-    first = active(lambda r: r.executionActivity == ExecutionActivity.building and r.cpuMs == 1000
-                   and r.outputIdleMs is not None)
+    first = active(lambda r: r.executionActivity == ExecutionActivity.building and r.cpuMs == 1000)
     assert [text(b.derivation) for b in first.building] == ["nupipeline-1.0"]
     assert text(first.executionActivityDetail) == "nupipeline-1.0"
     gateway.progress[job_id] = (["nupipeline-1.0"], 61000)
-    later = active(lambda r: r.cpuMs == 61000 and r.outputIdleMs > first.outputIdleMs)
+    later = active(lambda r: r.cpuMs == 61000)
     assert later.building[0].elapsedMs >= first.building[0].elapsedMs
     gateway.finish(job_id, logs=gateway.live_logs[job_id])
     assert wait_run(client, run_id).state == RunState.succeeded

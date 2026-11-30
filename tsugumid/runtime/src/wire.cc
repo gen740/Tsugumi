@@ -163,15 +163,11 @@ Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,
     R::ActiveInvocationBuilder ab(b);
     ab.add_card(card);
     ab.add_invocation(inv.invocation);
-    if (!inv.stages.empty()) {
-      ab.add_stage(inv.stages.back().phase);
-      ab.add_stage_elapsed_ms(since(inv.stages.back().start));
-    }
+    if (!inv.stages.empty()) ab.add_stage(inv.stages.back().phase);
     ab.add_building(bv);
     ab.add_execution_activity(inv.execution_activity);
     if (!detail.IsNull()) ab.add_execution_activity_detail(detail);
     if (inv.cpu_ms) ab.add_cpu_ms(*inv.cpu_ms);
-    if (inv.last_output_at) ab.add_output_idle_ms(since(*inv.last_output_at));
     cards.push_back(ab.Finish());
   }
   auto av = active.empty()
