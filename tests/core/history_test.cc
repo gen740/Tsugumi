@@ -627,5 +627,264 @@ TEST(RunHistory, DeletionTakesOnlyFinishedRunsBeforeTheCutoff) {
   });
 }
 
+struct HistoryFolder {
+  std::filesystem::path path = std::filesystem::temp_directory_path() /
+                               ("tsugumi-history-" + crypto::uuid4());
+  HistoryFolder() { std::filesystem::create_directory(path); }
+  ~HistoryFolder() { std::filesystem::remove_all(path); }
+};
+
+auto accept_run(sql::Db& db, const std::string& run_id,
+                std::vector<RunCardData> cards) -> void {
+  RunSummaryData run;
+  run.status.run_id = run_id;
+  run.status.state = RunState::running;
+  History::insert_run(db, run);
+  History::put_run_cards(db, run_id, cards);
+}
+
+auto finished(const std::string& run_id, const CardPath& card,
+              uint64_t invocation, uint64_t activation, CardState state,
+              std::vector<std::string> sent) -> InvocationRecordData {
+  InvocationRecordData record;
+  auto& s = record.summary;
+  s.run_id = run_id;
+  s.card = card;
+  s.invocation = invocation;
+  s.batch_activation = activation;
+  s.state = state;
+  s.started_at = 1000 + static_cast<int64_t>(invocation);
+  s.ended_at = *s.started_at + 5;
+  s.stages = {{Phase::execute, StageOutcome::done, *s.started_at, s.ended_at}};
+  s.outputs_sent = std::move(sent);
+  s.params = {{"limit", "3"}};
+  return record;
+}
+
+auto batch_rows(sql::Db& db) -> int64_t {
+  auto count = db.prepare("SELECT count(*) FROM run_batches");
+  count.step();
+  return count.i64(0);
+}
+
+auto expect_batch(const RunBatchData& actual, const RunBatchData& expected) {
+  EXPECT_EQ(actual.card, expected.card);
+  EXPECT_EQ(actual.activation, expected.activation);
+  EXPECT_EQ(actual.invocation_count, expected.invocation_count);
+  EXPECT_EQ(actual.execution_list, expected.execution_list);
+  EXPECT_EQ(actual.complete, expected.complete);
+  EXPECT_EQ(actual.failed, expected.failed);
+  ASSERT_EQ(actual.outputs.size(), expected.outputs.size());
+  for (size_t i = 0; i < actual.outputs.size(); ++i) {
+    EXPECT_EQ(actual.outputs[i].port, expected.outputs[i].port);
+    EXPECT_EQ(actual.outputs[i].count, expected.outputs[i].count);
+    EXPECT_EQ(actual.outputs[i].execution_list,
+              expected.outputs[i].execution_list);
+  }
+}
+
+TEST(RunHistory, OnlyExecutionListsAndUnusualActivationsKeepABatchRow) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  const CardPath step{"step"};
+  RunBatchData batch;
+  batch.run_id = "1";
+  batch.card = step;
+  // Publishes an activation's start and end around its members' records.
+  auto activation = [&](uint64_t number, uint64_t first, uint32_t count,
+                        bool list, bool failed,
+                        std::vector<InvocationRecordData> members,
+                        std::vector<RunBatchOutputData> outputs) {
+    batch.activation = number;
+    batch.first_invocation = first;
+    batch.invocation_count = count;
+    batch.execution_list = list;
+    batch.complete = false;
+    batch.failed = false;
+    batch.outputs.clear();
+    history.write_sync([&](sql::Db& db) {
+      History::put_batch(db, batch);
+      for (auto& member : members) {
+        History::put_status(db, member.summary);
+        history.complete_invocation(db, member);
+      }
+      EXPECT_EQ(History::latest_batches(db, "1", step).at(0).complete, false);
+      batch.complete = true;
+      batch.failed = failed;
+      batch.outputs = std::move(outputs);
+      History::put_batch(db, batch);
+    });
+    return batch;
+  };
+  history.write_sync([](sql::Db& db) {
+    accept_run(db, "1", {{{"step"}, "definitions/step/_card.json", {"x"},
+                          {"next", "done"}, {{"limit", "3"}}}});
+  });
+
+  // A plain activation leaves only its invocation row.
+  auto plain = activation(1, 1, 1, false, false,
+                          {finished("1", step, 1, 1, CardState::succeeded,
+                                    {"next"})},
+                          {{"next", 1, false}, {"done", 0, false}});
+  history.read([&](sql::Db& db) {
+    EXPECT_EQ(batch_rows(db), 0);
+    const auto latest = History::latest_batches(db, "1");
+    ASSERT_EQ(latest.size(), 1u);
+    expect_batch(latest.front(), plain);
+    const auto record = History::invocation(db, "1", step, 1);
+    ASSERT_TRUE(record);
+    EXPECT_EQ(record->summary.batch_activation, 1u);
+    ASSERT_TRUE(record->summary.params);
+    EXPECT_EQ(record->summary.params->front().second, "3");
+  });
+
+  // An execution list keeps its row, and it is the latest.
+  std::vector<InvocationRecordData> members;
+  for (uint64_t n : {2, 3}) {
+    members.push_back(finished("1", step, n, 2, CardState::succeeded, {}));
+    members.back().summary.batch_index = static_cast<uint32_t>(n - 1);
+    members.back().summary.batch_size = 2;
+  }
+  auto list = activation(2, 2, 2, true, false, members,
+                         {{"next", 2, true}, {"done", 0, true}});
+  history.read([&](sql::Db& db) {
+    EXPECT_EQ(batch_rows(db), 1);
+    expect_batch(History::latest_batches(db, "1", step).at(0), list);
+  });
+
+  // A later failed plain activation is derived past the list.
+  auto failed = activation(
+      3, 4, 1, false, true,
+      {finished("1", step, 4, 3, CardState::failed, {})}, {});
+  history.read([&](sql::Db& db) {
+    EXPECT_EQ(batch_rows(db), 1);
+    expect_batch(History::latest_batches(db, "1", step).at(0), failed);
+  });
+
+  // A batch that failed although its invocation succeeded (a cancelled run)
+  // keeps its row.
+  auto cancelled = activation(
+      4, 5, 1, false, true,
+      {finished("1", step, 5, 4, CardState::succeeded, {"done"})}, {});
+  history.read([&](sql::Db& db) {
+    EXPECT_EQ(batch_rows(db), 2);
+    expect_batch(History::latest_batches(db, "1", step).at(0), cancelled);
+  });
+
+  // Run deletion removes the list's row with the run.
+  history.write_sync([](sql::Db& db) {
+    db.exec("UPDATE runs SET state=6");
+    History::delete_runs(db, std::nullopt);
+  });
+  history.read([](sql::Db& db) {
+    EXPECT_EQ(batch_rows(db), 0);
+    EXPECT_FALSE(db.prepare("SELECT 1 FROM invocations").step());
+    EXPECT_FALSE(db.prepare("SELECT 1 FROM run_cards").step());
+  });
+}
+
+TEST(RunHistory, InputSourcesAndWaitingInputsRoundTripByIndex) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  const CardPath join{"group", "join"};
+  auto record = finished("7", join, 2, 2, CardState::succeeded, {"out"});
+  record.input_sources = {{"left", {"a"}, 3},
+                          {"right", {"group", "b"}, 1},
+                          {"left", {"late"}, 9}};
+  record.summary.waiting = {{"right", {{{"group", "b"}, "result"},
+                                       {{"late"}, "extra"}}}};
+  history.write_sync([&](sql::Db& db) {
+    accept_run(db, "7", {{{"a"}, "", {}, {"value"}, {}},
+                         {join, "", {"left", "right"}, {"out"}, {}}});
+    History::put_status(db, record.summary);
+    history.complete_invocation(db, record);
+  });
+  history.read([&](sql::Db& db) {
+    const auto stored = History::invocation(db, "7", join, 2);
+    ASSERT_TRUE(stored);
+    ASSERT_EQ(stored->input_sources.size(), record.input_sources.size());
+    for (size_t i = 0; i < record.input_sources.size(); ++i) {
+      EXPECT_EQ(stored->input_sources[i].port, record.input_sources[i].port);
+      EXPECT_EQ(stored->input_sources[i].card, record.input_sources[i].card);
+      EXPECT_EQ(stored->input_sources[i].invocation,
+                record.input_sources[i].invocation);
+    }
+    const auto& waiting = stored->summary.waiting;
+    ASSERT_EQ(waiting.size(), 1u);
+    EXPECT_EQ(waiting.front().port, "right");
+    ASSERT_EQ(waiting.front().upstream.size(), 2u);
+    EXPECT_EQ(waiting.front().upstream[0].card, (CardPath{"group", "b"}));
+    EXPECT_EQ(waiting.front().upstream[0].port, "result");
+    EXPECT_EQ(waiting.front().upstream[1].card, CardPath{"late"});
+    EXPECT_EQ(waiting.front().upstream[1].port, "extra");
+    EXPECT_EQ(stored->summary.outputs_sent, std::vector<std::string>{"out"});
+    // The row holds indexes, not names.
+    auto row = db.prepare("SELECT input_sources, waiting FROM invocations");
+    ASSERT_TRUE(row.step());
+    for (const auto* name : {"left", "right", "group", "late", "result"}) {
+      EXPECT_FALSE(row.blob(0).contains(name)) << name;
+      EXPECT_FALSE(row.blob(1).contains(name)) << name;
+    }
+  });
+  // Without sources the column is NULL and reads back empty.
+  record.summary.invocation = 3;
+  record.input_sources.clear();
+  history.write_sync([&](sql::Db& db) { history.complete_invocation(db, record); });
+  history.read([&](sql::Db& db) {
+    EXPECT_TRUE(History::invocation(db, "7", join, 3)->input_sources.empty());
+    auto row = db.prepare(
+        "SELECT input_sources IS NULL FROM invocations WHERE invocation=3");
+    ASSERT_TRUE(row.step());
+    EXPECT_EQ(row.i64(0), 1);
+  });
+}
+
+TEST(RunHistory, CardIndexesBelongToTheirRun) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  history.write_sync([&](sql::Db& db) {
+    // The same paths in another order, and a Card that never runs.
+    accept_run(db, "1", {{{"a"}, "", {}, {"out"}, {}},
+                         {{"b"}, "", {"in"}, {}, {}}});
+    accept_run(db, "2", {{{"b"}, "", {"in"}, {}, {}},
+                         {{"a"}, "", {}, {"out"}, {}},
+                         {{"idle"}, "", {}, {}, {}}});
+    for (const auto* run : {"1", "2"})
+      for (const auto* card : {"a", "b"}) {
+        auto record = finished(run, {card}, 1, 1, CardState::succeeded, {});
+        History::put_status(db, record.summary);
+        history.complete_invocation(db, record);
+      }
+  });
+  history.read([&](sql::Db& db) {
+    auto key = db.prepare(
+        "SELECT c.path FROM invocations i JOIN run_cards c ON c.run=i.run "
+        "AND c.card=i.card WHERE i.run=(SELECT seq FROM runs WHERE "
+        "run_id=?) AND i.card=1");
+    EXPECT_TRUE(key.bind(1, "1").step());
+    EXPECT_EQ(key.text(0), "a");
+    key.reset();
+    EXPECT_TRUE(key.bind(1, "2").step());
+    EXPECT_EQ(key.text(0), "b");
+    auto types = db.prepare(
+        "SELECT DISTINCT typeof(run), typeof(card) FROM invocations");
+    ASSERT_TRUE(types.step());
+    EXPECT_EQ(types.text(0), "integer");
+    EXPECT_EQ(types.text(1), "integer");
+    EXPECT_FALSE(types.step());
+    for (const auto* run : {"1", "2"}) {
+      const auto latest = History::latest_invocations(db, run);
+      ASSERT_EQ(latest.size(), 2u);
+      EXPECT_EQ(latest[0].card, CardPath{"a"});
+      EXPECT_EQ(latest[1].card, CardPath{"b"});
+      EXPECT_TRUE(History::run_has_card(db, run, {"b"}));
+      EXPECT_EQ(History::invocations(db, run, {"b"}, 0, 10).size(), 1u);
+    }
+    // A Card the run lists but never ran has no records.
+    EXPECT_FALSE(History::run_has_card(db, "2", {"idle"}));
+    EXPECT_FALSE(History::invocation(db, "1", {"idle"}, 1));
+  });
+}
+
 }  // namespace
 }  // namespace tsugumi

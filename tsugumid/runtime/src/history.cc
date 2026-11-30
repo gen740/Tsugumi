@@ -609,7 +609,8 @@ CREATE TABLE IF NOT EXISTS run_cards(
   run INTEGER NOT NULL, card INTEGER NOT NULL, path TEXT NOT NULL, definition BLOB,
   PRIMARY KEY(run, card), UNIQUE(run, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS run_batches(
-  run INTEGER NOT NULL, card INTEGER NOT NULL, activation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
+  run INTEGER NOT NULL, card INTEGER NOT NULL, activation INTEGER NOT NULL,
+  first_invocation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
   execution_list INTEGER NOT NULL, complete INTEGER NOT NULL, failed INTEGER NOT NULL, outputs BLOB NOT NULL,
   PRIMARY KEY(run, card, activation)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS run_commits(run_id TEXT PRIMARY KEY, commit_id TEXT NOT NULL);
@@ -943,27 +944,87 @@ auto History::start_execution(sql::Db& db, const InvocationSummaryData& s)
   return sequence;
 }
 
+namespace {
+
+// The batch a finished plain activation's invocation row stands for: one
+// invocation, not an execution list, its outputs those the Card declares.
+auto plain_batch(RunCards& cards, int64_t run, int64_t card,
+                 const sql::Stmt& row) -> RunBatchData {
+  // Columns: invocation, activation, state, started_at, detail.
+  RunBatchData batch;
+  batch.card = cards.path(run, card);
+  batch.first_invocation = row.u64(0);
+  batch.activation = row.u64(1);
+  batch.invocation_count = 1;
+  batch.complete = true;
+  batch.failed = static_cast<CardState>(row.i64(2)) != CardState::succeeded;
+  if (batch.failed) return batch;
+  InvocationSummaryData s;
+  s.started_at = row.opt_i64(3);
+  if (!row.is_null(4)) detail_into(cards, run, card, row.blob(4), s);
+  for (const auto& port : cards.get(run, card).def.outputs)
+    batch.outputs.push_back(
+        {port, std::ranges::contains(s.outputs_sent, port) ? 1u : 0u, false});
+  return batch;
+}
+
+constexpr const char* kPlainBatchColumns =
+    "SELECT invocation, activation, state, started_at, detail FROM invocations ";
+
+auto same_batch(const RunBatchData& a, const RunBatchData& b) -> bool {
+  const auto output = [](const RunBatchOutputData& o) {
+    return std::tie(o.port, o.count, o.execution_list);
+  };
+  return a.card == b.card && a.activation == b.activation &&
+         a.invocation_count == b.invocation_count &&
+         a.execution_list == b.execution_list && a.complete == b.complete &&
+         a.failed == b.failed &&
+         std::ranges::equal(a.outputs, b.outputs, {}, output, output);
+}
+
+}  // namespace
+
+// Only an activation the invocation row cannot stand for keeps a row: an
+// execution list, an activation still running, or one whose outcome differs
+// from its invocation's (a cancelled run, for example).
 auto History::put_batch(sql::Db& db, const RunBatchData& batch) -> void {
-  S::BatchOutputsT outputs;
-  for (const auto& output : batch.outputs) {
-    auto entry = std::make_unique<S::BatchOutputT>();
-    entry->port = output.port;
-    entry->count = output.count;
-    entry->execution_list = output.execution_list;
-    outputs.outputs.push_back(std::move(entry));
-  }
   const auto run = keys::run(db, batch.run_id);
   const auto card = keys::card(db, run, path_key(batch.card));
-  db.prepare("INSERT OR REPLACE INTO run_batches VALUES(?,?,?,?,?,?,?,?)")
+  RunCards cards(db);
+  if (batch.complete && !batch.execution_list && batch.invocation_count == 1) {
+    auto row = db.prepare(std::string(kPlainBatchColumns) +
+                          "WHERE run=? AND card=? AND invocation=? AND "
+                          "activation=? AND record_io IS NOT NULL");
+    row.bind(1, run)
+        .bind(2, card)
+        .bind(3, batch.first_invocation)
+        .bind(4, batch.activation);
+    if (row.step() && same_batch(plain_batch(cards, run, card, row), batch)) {
+      db.prepare(
+            "DELETE FROM run_batches WHERE run=? AND card=? AND activation=?")
+          .bind(1, run)
+          .bind(2, card)
+          .bind(3, batch.activation)
+          .run();
+      return;
+    }
+  }
+  S::BatchOutputsT outputs;
+  for (const auto& output : batch.outputs)
+    outputs.outputs.emplace_back(cards.port(run, card, true, output.port),
+                                 output.count, output.execution_list);
+  db.prepare("INSERT OR REPLACE INTO run_batches VALUES(?,?,?,?,?,?,?,?,?)")
       .bind(1, run)
       .bind(2, card)
       .bind(3, batch.activation)
-      .bind(4, static_cast<uint64_t>(batch.invocation_count))
-      .bind(5, batch.execution_list)
-      .bind(6, batch.complete)
-      .bind(7, batch.failed)
-      .bind_blob(8, flat::encode<S::BatchOutputs>(outputs))
+      .bind(4, batch.first_invocation)
+      .bind(5, static_cast<uint64_t>(batch.invocation_count))
+      .bind(6, batch.execution_list)
+      .bind(7, batch.complete)
+      .bind(8, batch.failed)
+      .bind_blob(9, flat::encode<S::BatchOutputs>(outputs))
       .run();
+  cards.save();
 }
 
 auto History::interrupt_batches(sql::Db& db, const std::string& run_id)
@@ -1337,12 +1398,14 @@ std::vector<InvocationSummaryData> History::latest_invocations(
 
 namespace {
 
-auto batch_row(const sql::Stmt& row, const std::string& run_id)
-    -> RunBatchData {
+// Columns: activation, first_invocation, invocation_count, execution_list,
+// complete, failed, outputs.
+auto batch_row(RunCards& cards, int64_t run, int64_t card,
+               const sql::Stmt& row) -> RunBatchData {
   RunBatchData batch;
-  batch.run_id = run_id;
-  batch.card = path_from_key(row.text(0));
-  batch.activation = row.u64(1);
+  batch.card = cards.path(run, card);
+  batch.activation = row.u64(0);
+  batch.first_invocation = row.u64(1);
   const auto count = row.u64(2);
   if (count > UINT32_MAX)
     throw std::runtime_error("invalid invocation count in run batch history");
@@ -1353,12 +1416,10 @@ auto batch_row(const sql::Stmt& row, const std::string& run_id)
   const auto outputs = flat::decode<S::BatchOutputs>(row.blob(6));
   if (!outputs)
     throw std::runtime_error("invalid outputs in run batch history");
-  for (const auto& entry : outputs->outputs) {
-    if (entry->count > UINT32_MAX)
-      throw std::runtime_error("invalid output count in run batch history");
-    batch.outputs.push_back({entry->port, static_cast<uint32_t>(entry->count),
-                             entry->execution_list});
-  }
+  for (const auto& entry : outputs->outputs)
+    batch.outputs.push_back(
+        {cards.port_name(run, card, true, entry.port()), entry.count(),
+         entry.execution_list()});
   return batch;
 }
 
@@ -1367,20 +1428,43 @@ auto batch_row(const sql::Stmt& row, const std::string& run_id)
 auto History::latest_batches(sql::Db& db, const std::string& run_id,
                              const std::optional<CardPath>& card)
     -> std::vector<RunBatchData> {
-  auto st = db.prepare(
-      "SELECT c.path, b.activation, b.invocation_count, b.execution_list, "
-      "b.complete, b.failed, b.outputs FROM run_batches b "
-      "JOIN run_cards c ON c.run=b.run AND c.card=b.card WHERE b.run=" RUN_KEY(1)
-      " AND (?2 IS NULL OR c.path=?2) AND "
-      "b.activation=(SELECT MAX(activation) FROM run_batches "
-      "WHERE run=b.run AND card=b.card) ORDER BY c.path");
-  st.bind(1, run_id);
+  auto list = db.prepare(
+      "SELECT run, card FROM run_cards WHERE run=" RUN_KEY(1)
+      " AND (?2 IS NULL OR path=?2) ORDER BY path");
+  list.bind(1, run_id);
   if (card)
-    st.bind(2, path_key(*card));
+    list.bind(2, path_key(*card));
   else
-    st.bind_null(2);
+    list.bind_null(2);
+  RunCards cards(db);
+  auto stored = db.prepare(
+      "SELECT activation, first_invocation, invocation_count, execution_list, "
+      "complete, failed, outputs FROM run_batches WHERE run=? AND card=? "
+      "ORDER BY activation DESC LIMIT 1");
+  // A later plain activation, if any: its invocation follows the stored
+  // batch's first member.
+  auto plain = db.prepare(std::string(kPlainBatchColumns) +
+                          "WHERE run=?1 AND card=?2 AND invocation>=?3 AND "
+                          "activation>?4 AND record_io IS NOT NULL ORDER BY "
+                          "invocation DESC LIMIT 1");
   std::vector<RunBatchData> out;
-  while (st.step()) out.push_back(batch_row(st, run_id));
+  while (list.step()) {
+    const auto run = list.i64(0);
+    const auto index = list.i64(1);
+    stored.reset();
+    plain.reset();
+    std::optional<RunBatchData> latest;
+    if (stored.bind(1, run).bind(2, index).step())
+      latest = batch_row(cards, run, index, stored);
+    plain.bind(1, run)
+        .bind(2, index)
+        .bind(3, latest ? latest->first_invocation : 0)
+        .bind(4, latest ? latest->activation : 0);
+    if (plain.step()) latest = plain_batch(cards, run, index, plain);
+    if (!latest) continue;
+    latest->run_id = run_id;
+    out.push_back(std::move(*latest));
+  }
   return out;
 }
 

@@ -138,6 +138,8 @@ struct RunBatchData {
   std::string run_id;
   CardPath card;
   uint64_t activation = 0;
+  // The invocation number of its first member (history only).
+  uint64_t first_invocation = 0;
   uint32_t invocation_count = 0;
   bool execution_list = false;
   bool complete = false;

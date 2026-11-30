@@ -240,9 +240,10 @@ table SavedInputs {
   groups:[SavedInputGroup];
 }
 
-table BatchOutput {
-  port:string;
-  count:ulong;
+/// An output port index and how many values the activation sent on it.
+struct BatchOutput {
+  port:uint;
+  count:uint;
   execution_list:bool;
 }
 /// run_batches.outputs.

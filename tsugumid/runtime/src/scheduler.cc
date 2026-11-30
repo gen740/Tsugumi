@@ -1310,6 +1310,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     batch.run_id = run_id_;
     batch.card = node.path;
     batch.activation = work.activation;
+    batch.first_invocation = first;
     batch.execution_list =
         node.kind != CardType::Collect &&
         std::ranges::any_of(work.groups, &TokenGroup::execution_list);
