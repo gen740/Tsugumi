@@ -34,7 +34,7 @@ import { L } from '../i18n'
 import { D } from '../wire/rpc'
 import { newCardItems, TemplatePicker, type TemplatePlacement } from './cardTemplates'
 
-export const noteColor = (id: J | string | undefined) => {
+const noteColor = (id: J | string | undefined) => {
   const c = typeof id === 'string' ? id : str(id as J | undefined)
   return `var(--note-${c && NOTE_COLORS.some((n) => n.id === c) ? c : 'yellow'})`
 }
@@ -931,7 +931,7 @@ function GroupFrameView({ session, group, scope, zoom: z, ...ev }: { session: Pr
   )
 }
 
-export const noteFontSize = (n: J | undefined) => dbl(get(n, 'fontSize')) ?? 13
+const noteFontSize = (n: J | undefined) => dbl(get(n, 'fontSize')) ?? 13
 
 /** Markdown sticky note; it does not take part in runs. Its text size is its own (`fontSize` in layout.bin). */
 function StickyNoteView({ note, zoom: z, selected, onResize, ...ev }: { note: J; zoom: number; selected: boolean; onResize: (dx: number, dy: number) => void } & ItemEvents) {

@@ -57,7 +57,7 @@ export class RPCError extends Error {
   }
 }
 
-export const disconnected = () => new RPCError('disconnected', L('tsugumid との接続が切れました'))
+const disconnected = () => new RPCError('disconnected', L('tsugumid との接続が切れました'))
 
 export interface Transport {
   /** Resolves with the verified reply matched to the request ID. */
@@ -409,7 +409,7 @@ export const cardPath = (segments: string[]) => new D.CardPathT([...segments])
 export const segs = (p: D.CardPathT | null | undefined): string[] => (p?.segments ?? []).map((x) => s(x))
 
 /** DocumentChange builders. */
-export function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const n = parts.reduce((a, p) => a + p.length, 0)
   const out = new Uint8Array(n)
   let o = 0

@@ -7,7 +7,7 @@ export type ViewCallback = 'abi' | 'start' | 'resize' | 'draw' | 'message' | 'po
   | 'audio' | 'text' | 'text_input' | 'composition' | 'gamepad'
 export const viewExport = (name: ViewCallback) => `tsugumi_view_${name}`
 
-export function validateViewModule(module: WebAssembly.Module): void {
+function validateViewModule(module: WebAssembly.Module): void {
   for (const { module: namespace, name, kind } of WebAssembly.Module.imports(module)) {
     const names = namespace === 'webgpu' ? webgpuNames : namespace === 'tsugumi' ? tsugumiNames : undefined
     if (kind !== 'function' || !names?.has(name))

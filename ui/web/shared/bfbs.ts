@@ -8,7 +8,7 @@ export enum BaseType {
   string, vector, obj, union, array, vector64,
 }
 
-export interface TypeInfo {
+interface TypeInfo {
   base: BaseType
   element: BaseType
   index: number
@@ -37,7 +37,7 @@ export interface BObject {
   documentation: string[]
 }
 
-export interface EnumValue {
+interface EnumValue {
   name: string
   value: number
   unionType?: TypeInfo

@@ -155,7 +155,7 @@ async function exportLog(session: ProjectSession, parts: { title: string; source
 /** The run's own journal (what happened at each step of the run), read
  *  incrementally with LogRange from where it stopped when LogAvailable
  *  arrives. A Card's log is shown by stage (StageLogView). */
-export function RunLogView({ session, runId }: { session: ProjectSession; runId: string }) {
+function RunLogView({ session, runId }: { session: ProjectSession; runId: string }) {
   useObserve(session)
   const [exportError, setExportError] = useState<string>()
   const source: LogSource = { runId, card: null, invocation: null, stream: D.LogStream.journal, live: false, revision: session.recordingRevision }
@@ -195,7 +195,7 @@ const STAGE_LABEL: Partial<Record<Stage, string>> = {
 /** The pipeline line as drawn: the Card's stage circles side by side, each
  *  with its name and short time; a click opens its section. Under them, what
  *  the running stage does now. */
-export function StagePipelineView({ line, onTap }: { line: StagePipeline; onTap?: (s: Stage) => void }) {
+function StagePipelineView({ line, onTap }: { line: StagePipeline; onTap?: (s: Stage) => void }) {
   const step = (st: PipelineStep) => {
     const reached = !unreachedStage(st.status)
     const label = SECTION_STATUS_LABEL[sectionStatus(st.status, st.waiting)]

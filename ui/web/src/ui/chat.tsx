@@ -615,7 +615,7 @@ function Linked({ text }: { text: string }) {
 }
 
 /** A tool call unfolded: its arguments and the result, JSON laid out to read. */
-export function toolCallDetail(args: string, result: string): string {
+function toolCallDetail(args: string, result: string): string {
   const readable = (text: string) => {
     try {
       const v = JSON.parse(text)

@@ -15,7 +15,7 @@ const PLACEHOLDER = /(\d+)/g
 
 /** Replaces `$$…$$` and `$…$` outside code with placeholders; the third
  *  value holds the indices of the displayed (`$$…$$`) ones. */
-export function maskMath(text: string): [string, string[], Set<number>] {
+function maskMath(text: string): [string, string[], Set<number>] {
   let out = ''
   const math: string[] = []
   const displayed = new Set<number>()
@@ -95,7 +95,7 @@ export function maskMath(text: string): [string, string[], Set<number>] {
 
 /** Common commands written with the basic ones (as the app's typesetter needs;
  *  KaTeX has them, the rewrite keeps the two looking the same). */
-export function supportedTeX(tex: string): string {
+function supportedTeX(tex: string): string {
   const rules: [RegExp, string][] = [
     [/\\pmod\s*\{([^{}]*)\}/g, '\\ (\\mathrm{mod}\\ $1)'],
     [/\\pmod\s*([A-Za-z0-9])/g, '\\ (\\mathrm{mod}\\ $1)'],

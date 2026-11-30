@@ -11,7 +11,7 @@ export const PALETTE = {
 type G = CanvasRenderingContext2D
 interface Pt { x: number; y: number }
 
-export function hex(v: number, a = 1) {
+function hex(v: number, a = 1) {
   return `rgba(${(v >> 16) & 0xff},${(v >> 8) & 0xff},${v & 0xff},${a})`
 }
 function rgba(color: string, a: number) {
@@ -103,7 +103,7 @@ function polygon(g: G, pts: Pt[]) {
 }
 
 /** Where a point of the bird (SVG units) lands when drawn with `drawBird`. */
-export function birdPoint(p: Pt, at: Pt, scale: number, pose: BirdPose): Pt {
+function birdPoint(p: Pt, at: Pt, scale: number, pose: BirdPose): Pt {
   const B = TsugumiBird
   const x = (p.x - B.feet.x) * scale * (1 + pose.squash * 0.5), y = (p.y - B.feet.y) * scale * (1 - pose.squash)
   const c = Math.cos(pose.tilt), s = Math.sin(pose.tilt)
@@ -119,7 +119,7 @@ function birdSpace(g: G, at: Pt, scale: number, pose: BirdPose) {
 
 /** Draws with the feet at `at`; `holding` draws (in the caller's coordinates)
  *  over the bird and under its upper bill, so a thread through `gape` is held in the bill. */
-export function drawBird(g: G, at: Pt, scale: number, pose: BirdPose, holding?: (g: G) => void) {
+function drawBird(g: G, at: Pt, scale: number, pose: BirdPose, holding?: (g: G) => void) {
   const B = TsugumiBird
   const open = Math.max(0.1, 1 - pose.blink)
   g.save()
@@ -158,7 +158,7 @@ export function drawBird(g: G, at: Pt, scale: number, pose: BirdPose, holding?: 
   g.restore()
 }
 
-export const BirdMotion = {
+const BirdMotion = {
   /** A hop over `0…1`: lift, a little squash on take-off and landing, wing up. */
   hop(u: number, height: number): BirdPose {
     const p = still()
@@ -283,7 +283,7 @@ export function drawWorkflowBackdrop(g: G, w: number, h: number, t: number, frac
 
 /** The thread the bird holds: up from its temari below the picture, over the
  *  picture's edge, hanging slack across into the bill, with a short end out of the bill. */
-export const TsugumiThread = {
+const TsugumiThread = {
   bendRadius: 9,
   /** The turn over the edge between the panel (front) and the picture
    *  (behind): a quarter circle from straight up to straight right whose
@@ -414,7 +414,7 @@ const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] 
 
 /** The temari (kagari-wound) the bird unwinds, low-poly like the bird: a ball of
  *  young-grass green thread with four wound bands in two tones (docs/assets/tsugumi-icon.svg #temari). */
-export const TsugumiTemari = {
+const TsugumiTemari = {
   /** Where the thread leaves the ball: its top. */
   lead(center: Pt, radius: number): Pt {
     return { x: center.x, y: center.y - radius }
@@ -535,7 +535,7 @@ function hull(points: Pt[]): Pt[] {
 
 /** A faceted branch from x0 to x1; `grown` (0…1) is the part with bark and
  *  leaves. The rest is a faint outline. */
-export function drawBranch(g: G, x0: number, x1: number, y: number, grown: number, time: number) {
+function drawBranch(g: G, x0: number, x1: number, y: number, grown: number, time: number) {
   const segs = 14
   const fx = x0 + (x1 - x0) * grown
   const yAt = (x: number) => y + Math.sin(x * 0.045) * 2.5

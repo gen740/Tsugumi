@@ -200,7 +200,7 @@ export function CanvasRunControl({ workspace, session, tab }: { workspace: Works
 }
 
 /** Shown when the current scope has Draft Cards: generate them with the chat. */
-export function CanvasDraftControls({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
+function CanvasDraftControls({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   const chat = app.chat(session)
   useObserve(session, chat)
   const drafts = session.cards(tab.scope).map((c) => str(get(c, 'id'))).filter((x): x is string => !!x)
@@ -223,7 +223,7 @@ export function CanvasDraftControls({ workspace, session, tab }: { workspace: Wo
 
 /** Shown when Cards of the current scope have open comments: the selected ones
  *  (or all of them) go to the chat. */
-export function CanvasCommentControls({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
+function CanvasCommentControls({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   const chat = app.chat(session)
   useObserve(session, chat, tab)
   const cards = session.cardsWithOpenComments(tab.scope)

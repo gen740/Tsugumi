@@ -213,7 +213,7 @@ function actionEnabled(a: GuideAction): boolean {
 
 /** The elements the guide points at with `h`: the run button is also
  *  "stop"; "card:<id>" is also that Card inside a Card in Card on the screen. */
-export function targetSelector(h: string): string {
+function targetSelector(h: string): string {
   const t = h === 'stop' ? 'run' : h
   const sel = [`[data-guide="${CSS.escape(t)}"]`]
   if (t.startsWith('card:') && !t.slice(5).includes('/')) sel.push(`[data-guide^="card:"][data-guide$="/${CSS.escape(t.slice(5))}"]`)
@@ -415,7 +415,7 @@ export function GuideFlyer() {
 }
 
 /** What a button of the guide does, with the app's own controls. */
-export function makePerform(session?: ProjectSession, tab?: WorkflowTab) {
+function makePerform(session?: ProjectSession, tab?: WorkflowTab) {
   return (a: GuideAction) => {
     switch (a.kind) {
       case 'open_demo':

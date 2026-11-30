@@ -109,7 +109,7 @@ export interface TimelineEntry {
   stages: StageRecord[]
 }
 
-export const RUN_STATE: Record<number, { label: string; icon: string; color: string }> = {
+const RUN_STATE: Record<number, { label: string; icon: string; color: string }> = {
   [D.RunState.idle]: { label: L('待機中'), icon: 'circle', color: 'secondary' },
   [D.RunState.queued]: { label: L('待機列'), icon: 'hourglass', color: 'orange' },
   [D.RunState.preparing]: { label: L('準備中'), icon: 'hourglass', color: 'orange' },
@@ -121,7 +121,7 @@ export const RUN_STATE: Record<number, { label: string; icon: string; color: str
 }
 export const runState = (st: D.RunState | undefined) => RUN_STATE[st ?? D.RunState.idle] ?? { label: L('未実行'), icon: 'circle', color: 'secondary' }
 
-export const CARD_STATE: Record<number, { label: string; icon: string; color: string }> = {
+const CARD_STATE: Record<number, { label: string; icon: string; color: string }> = {
   [D.CardState.not_started]: { label: L('未実行'), icon: 'circle.dotted', color: 'secondary' },
   [D.CardState.waiting]: { label: L('入力待ち'), icon: 'hourglass', color: 'orange' },
   [D.CardState.ready]: { label: L('実行待ち'), icon: 'hourglass', color: 'orange' },

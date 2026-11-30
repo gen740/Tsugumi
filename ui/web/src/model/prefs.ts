@@ -45,7 +45,7 @@ export interface KeyBinding {
   control?: boolean
 }
 
-export const DEFAULT_SHORTCUTS: Record<ShortcutAction, KeyBinding> = {
+const DEFAULT_SHORTCUTS: Record<ShortcutAction, KeyBinding> = {
   newProject: { key: 'n', command: true },
   openProject: { key: 'o', command: true },
   home: { key: 'h', command: true, shift: true },
@@ -91,7 +91,7 @@ const CODE_KEYS: Record<string, string> = {
 }
 
 /** The key of an event independent of the keyboard layout's option glyphs. */
-export function eventKey(e: KeyboardEvent): string {
+function eventKey(e: KeyboardEvent): string {
   if (e.code.startsWith('Key')) return e.code.slice(3).toLowerCase()
   if (e.code.startsWith('Digit')) return e.code.slice(5)
   return CODE_KEYS[e.code] ?? e.key.toLowerCase()

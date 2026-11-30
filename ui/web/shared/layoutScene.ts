@@ -4,7 +4,7 @@
 // once for every client; here are only the measurements and the answer
 // (`layoutHost.layoutArrange` and `layoutUntangle` send them).
 export interface LayoutPort { name: string; x: number; y: number }
-export interface LayoutCard {
+interface LayoutCard {
   id: string
   x: number
   y: number
@@ -16,10 +16,10 @@ export interface LayoutCard {
   inputs: LayoutPort[]
   outputs: LayoutPort[]
 }
-export interface LayoutWire { from: string; fromPort: string; to: string; toPort: string }
+interface LayoutWire { from: string; fromPort: string; to: string; toPort: string }
 /** A note. */
 export interface LayoutBox { id: string; x: number; y: number; width: number; height: number }
-export interface LayoutBarEnd { name: string; card: string; port: string }
+interface LayoutBarEnd { name: string; card: string; port: string }
 /** A bar of a Card in Card; `at` only when it was put somewhere by hand. */
 export interface LayoutBar { ends: LayoutBarEnd[]; at?: { x: number; y: number } }
 export interface LayoutScene {

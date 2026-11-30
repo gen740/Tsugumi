@@ -182,7 +182,7 @@ export interface CardNodeData {
 export const isRouting = (d: CardNodeData) => d.kind === 'merge' || d.kind === 'collect'
 
 export type CardShape = 'card' | 'merge' | 'collect' | 'start'
-export const shapeOf = (k: CardKind): CardShape => (k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' ? k : 'card')
+const shapeOf = (k: CardKind): CardShape => (k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' ? k : 'card')
 
 /** Whether a wire is drawn dotted: either end is a Draft, with no code behind
  *  it yet (no `to` at the bar of a Card in Card's outputs or inputs). */
@@ -494,7 +494,7 @@ function roundedRect(r: Rect, rad: number): string {
 
 /** A closed polygon with rounded corners (SVG path data): each corner is cut
  *  `radius` along its sides (at most half of them; a side of no length leaves it sharp). */
-export function roundedPolygon(pts: Pt[], radius: number): string {
+function roundedPolygon(pts: Pt[], radius: number): string {
   const n = pts.length
   if (n < 3) return ''
   const mid = (a: Pt, b: Pt) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
@@ -912,7 +912,7 @@ function orthogonal(pts: Pt[], radius: number): string {
   return d
 }
 
-export function bezier(a: Pt, c1: Pt, c2: Pt, b: Pt, t: number): Pt {
+function bezier(a: Pt, c1: Pt, c2: Pt, b: Pt, t: number): Pt {
   const u = 1 - t
   return {
     x: u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x,

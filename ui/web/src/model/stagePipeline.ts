@@ -58,7 +58,7 @@ export interface StagePipeline {
   detail?: string
 }
 
-export function pipelineStatus(outcome: D.StageOutcome | undefined): StageStatus {
+function pipelineStatus(outcome: D.StageOutcome | undefined): StageStatus {
   switch (outcome) {
     case D.StageOutcome.running: return 'running'
     case D.StageOutcome.failed: return 'failed'
@@ -167,7 +167,7 @@ export function pipelineSection(line: StagePipeline, stages: Stage[], ended: boo
  *  prepared, built or fetched never ran the Card: the build carries that end
  *  and the time, and the execution did not run. The same rule as
  *  WorkerStages in the Mac app. */
-export interface WorkerStages {
+interface WorkerStages {
   /** The build circle stands for the worker's build. */
   onWorker: boolean
   /** What the build and execution circles show instead of the core's record. */
@@ -188,7 +188,7 @@ const BEFORE_CARD = [D.ExecutionActivity.waiting_store, D.ExecutionActivity.prep
 /** The worker's build once the Card is behind it: what the core recorded when
  *  the job ended, else cached when no build was ever reported (nothing at
  *  all, or only fetching), else done. */
-export function buildBehindCard(lastActivity: D.ExecutionActivity | undefined, buildCached: boolean | undefined): StageStatus {
+function buildBehindCard(lastActivity: D.ExecutionActivity | undefined, buildCached: boolean | undefined): StageStatus {
   if (buildCached !== undefined) return buildCached ? 'cached' : 'done'
   return lastActivity === undefined || lastActivity === D.ExecutionActivity.unspecified || lastActivity === D.ExecutionActivity.substituting
     ? 'cached' : 'done'
@@ -197,7 +197,7 @@ export function buildBehindCard(lastActivity: D.ExecutionActivity | undefined, b
 /** `lastActivity`: the last activity the remote job reported (kept after it
  *  ended); `buildCached`: whether the build came from a store or cache (known
  *  once it ended). */
-export function workerStages(records: StageRecord[], service: string | undefined, live: CardRunState | undefined,
+function workerStages(records: StageRecord[], service: string | undefined, live: CardRunState | undefined,
   lastActivity?: D.ExecutionActivity, buildCached?: boolean): WorkerStages {
   const remote = !!service && service !== 'local'
   const activity = executionActivityText(live)
@@ -227,7 +227,7 @@ export function workerStages(records: StageRecord[], service: string | undefined
 
 /** The build and execution circles of a Card's face as workerStages says:
  *  the worker's build runs before the Card does, never both at once. */
-export function onWorker(progress: StageProgress, worker: WorkerStages): StageProgress {
+function onWorker(progress: StageProgress, worker: WorkerStages): StageProgress {
   const run = progress.items.find((i) => i.stage === Stage.execute)
   return {
     ...progress,

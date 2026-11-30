@@ -24,7 +24,7 @@ interface Row { lane: number; edges: Edge[] }
 
 /** Lanes of a version graph, newest first: each commit's column and, for each
  *  parent, the column its line runs down before it turns into the parent. */
-export function versionLayout(commits: { id: string; parents: string[] }[]): { rows: Row[]; lanes: number } {
+function versionLayout(commits: { id: string; parents: string[] }[]): { rows: Row[]; lanes: number } {
   const waiting: (string | null)[] = []
   const rowOf = new Map(commits.map((c, i) => [c.id, i]))
   const laneOf = new Map<string, number>()

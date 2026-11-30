@@ -101,7 +101,7 @@ export function clone<T extends J | undefined>(v: T): T {
 
 // ---- Parsing ----------------------------------------------------------------
 
-export class JSONParseError extends Error {
+class JSONParseError extends Error {
   constructor(message: string, readonly offset: number) {
     super(`${message} at ${offset}`)
   }
@@ -216,7 +216,7 @@ export function tryParse(text: string): J | undefined {
 
 // ---- Serialization ------------------------------------------------------------
 
-export function quote(s: string): string {
+function quote(s: string): string {
   let out = '"'
   for (const ch of s) {
     const c = ch.codePointAt(0)!

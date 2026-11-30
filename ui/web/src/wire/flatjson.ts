@@ -13,7 +13,7 @@ type JsonObject = Record<string, Json>
 const MAX_SAFE = 9007199254740991n
 const isObject = (v: Json): v is JsonObject => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-export class FlatJSON {
+class FlatJSON {
   constructor(readonly schema: BFBS) {}
 
   // ---- FlatBuffer -> JSON ------------------------------------------------------

@@ -50,7 +50,7 @@ export function idleText(d: CardNodeData): string {
 }
 
 /** The first line of a diagnostic that says something: blank lines and a bare "error:" prefix are skipped. */
-export function firstMeaningfulLine(text: string): string {
+function firstMeaningfulLine(text: string): string {
   for (const raw of plainText(text).split('\n')) {
     let line = raw.trim()
     if (line.toLowerCase().startsWith('error:')) line = line.slice(6).trim()
@@ -119,7 +119,7 @@ const fade = (c: string, opacity: number) => `color-mix(in srgb, ${colorVar(c)} 
 // ---- Card view -----------------------------------------------------------------------
 
 /** Writing a Draft on its Card: what is typed so far, where it goes, and how it ends. */
-export interface DraftEdit {
+interface DraftEdit {
   draft: InlineDraft
   /** Why the Card cannot take the name typed so far. */
   onChange: (change: Partial<Pick<InlineDraft, 'content'>>) => void
@@ -413,7 +413,7 @@ function portHelp(p: PortData, output: boolean): string {
 
 // ---- Stage circles -----------------------------------------------------------------------
 
-export function stageHelp(item: StageItem, tappable: boolean, waiting = false): string {
+function stageHelp(item: StageItem, tappable: boolean, waiting = false): string {
   let t = STAGE_INFO[item.stage].label + L('：') + SECTION_STATUS_LABEL[sectionStatus(item.status, waiting)]
   if (item.seconds !== undefined) t += ' · ' + formatDuration(item.seconds)
   if (item.status === 'failed' || item.status === 'cancelled') t += L('（クリックでこの段階のログ）')
@@ -449,7 +449,7 @@ export function RunGear({ size = 15, waiting = false }: { size?: number; waiting
 /** Stages of the latest invocation as small circles stacked top to bottom
  *  (build, run, validate). Shape and colour say how each went; a click opens
  *  that stage in the log. */
-export function StageDots({ progress, zoom = 1, onTap }: { progress: StageProgress; zoom?: number; onTap?: (s: Stage) => void }) {
+function StageDots({ progress, zoom = 1, onTap }: { progress: StageProgress; zoom?: number; onTap?: (s: Stage) => void }) {
   const s = (v: number) => v * zoom
   return (
     <div className="cv-dots" style={{ gap: s(4) }}>

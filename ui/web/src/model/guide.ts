@@ -14,7 +14,7 @@ import type { ChatController } from './chat'
 import type { WorkflowTab } from './workspace'
 import { L, modelErrorMessage } from '../i18n'
 
-export type GuideActionKind = 'open_demo' | 'show_demos' | 'run' | 'stop' | 'open_card' | 'open_settings' | 'new_project' | 'home'
+type GuideActionKind = 'open_demo' | 'show_demos' | 'run' | 'stop' | 'open_card' | 'open_settings' | 'new_project' | 'home'
 const KINDS: GuideActionKind[] = ['open_demo', 'show_demos', 'run', 'stop', 'open_card', 'open_settings', 'new_project', 'home']
 
 /** A button the guide offers under its reply. */
@@ -51,13 +51,13 @@ export interface GuideBubble {
 /** The first questions on Home, written by the app (no model): what to try,
  *  then a field or the Drafts, then a demo. */
 export type OfferStep = { kind: 'start' } | { kind: 'fields' } | { kind: 'field'; field: string } | { kind: 'drafts' }
-export const OTHER_DEMOS = L('ほかのデモ')
+const OTHER_DEMOS = L('ほかのデモ')
 
 /** The panels under the canvas a guide_show "open" names. */
 export const OPEN_PANELS: Record<string, 'log' | 'timeline' | 'terminal' | undefined> = { logs: 'log', timeline: 'timeline', terminal: 'terminal' }
 
 /** Whether an answer says more than its bubble (the bubble then points to the chat). */
-export const saysMore = (reply: string, say?: string) => reply.trim().length > (say?.length ?? 0) + 120
+const saysMore = (reply: string, say?: string) => reply.trim().length > (say?.length ?? 0) + 120
 
 /** What the Agent's tool call looks at, for the bird (as the Mac app's
  *  PresenceEvents): the Card it reads, runs or writes, and a line about it. */
@@ -97,7 +97,7 @@ export function workScene(tool: string, args: string): { card?: string; line?: s
 }
 
 /** The opening of a reply for the bubble: its first sentences, up to about 120 characters. */
-export function firstSentence(text: string): string | undefined {
+function firstSentence(text: string): string | undefined {
   const line = text.replace(/\*\*|`/g, '').split('\n').map((l) => l.replace(/^[\s#>*•-]+/, '').trim()).find((l) => l) ?? ''
   if (!line) return undefined
   // Whole sentences while they fit, at least the first.

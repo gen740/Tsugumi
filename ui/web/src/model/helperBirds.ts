@@ -17,7 +17,7 @@ export function rise(x: number): number {
 export interface Pt { x: number; y: number }
 
 /** A flight from `a` to `b`, `u` of the way there: it arcs a little upwards. */
-export function flightPoint(a: Pt, b: Pt, u: number): Pt {
+function flightPoint(a: Pt, b: Pt, u: number): Pt {
   const e = rise(u)
   return { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e - 20 * Math.sin(Math.PI * e) }
 }

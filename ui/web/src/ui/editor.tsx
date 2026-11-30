@@ -9,7 +9,7 @@ import { prefs } from '../model/prefs'
 import { L } from '../i18n'
 
 /** Token classes the editor colors. */
-export type SyntaxToken = 'plain' | 'comment' | 'string' | 'number' | 'keyword' | 'function' | 'type' | 'constant' | 'property'
+type SyntaxToken = 'plain' | 'comment' | 'string' | 'number' | 'keyword' | 'function' | 'type' | 'constant' | 'property'
 const TOKENS: SyntaxToken[] = ['plain', 'comment', 'string', 'number', 'keyword', 'function', 'type', 'constant', 'property']
 
 /** One problem located in the edited text (byte offset into UTF-8). */

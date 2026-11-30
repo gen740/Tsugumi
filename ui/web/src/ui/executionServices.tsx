@@ -34,13 +34,13 @@ export const outdatedText = (entry: H.ExecutionServiceT, contract: number): stri
 
 /** What settings say about a service whose stored record hostd cannot read;
  *  undefined when it can. */
-export const recordErrorText = (entry: H.ExecutionServiceT): string | undefined =>
+const recordErrorText = (entry: H.ExecutionServiceT): string | undefined =>
   s(entry.recordError)
     ? L('保存された記録を読めません（{0}）。「接続を確認して更新」を押すと記録し直します。', s(entry.recordError))
     : undefined
 
 /** How the list shows a service: its name, and its id only when the two differ. */
-export const serviceLabel = (name: string, id: string) => !name || name === id ? id : `${name} (${id})`
+const serviceLabel = (name: string, id: string) => !name || name === id ? id : `${name} (${id})`
 
 export function ExecutionServicesSettings({ changed }: { changed: () => void }) {
   const [hostPublicKey, setHostPublicKey] = useState('')

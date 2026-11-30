@@ -6,7 +6,7 @@ import { L } from '../i18n'
 
 /** Icons a Card can use, with the words they are found by. Symbol names are
  *  internal and never shown or typed. */
-export const CARD_SYMBOLS: { symbol: string; label: string }[] = ([
+const CARD_SYMBOLS: { symbol: string; label: string }[] = ([
   ['chevron.left.forwardslash.chevron.right', L('コード 処理')], ['function', L('関数 計算')], ['sum', L('合計 集計')],
   ['plus.forwardslash.minus', L('四則演算 計算')], ['divide', L('割り算 半分')], ['multiply', L('掛け算 倍')],
   ['x.squareroot', L('平方根 数学')], ['percent', L('割合 パーセント')], ['number', L('数値 番号')],

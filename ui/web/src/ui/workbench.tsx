@@ -181,7 +181,7 @@ function TabButton({ t, active, session, workspace }: { t: WorkflowTab; active: 
 
 /** Canvas and the log/timeline/terminal panel of one tab (the sidebar and
  *  the chat belong to the window). */
-export function Workbench({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
+function Workbench({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   useObserve(workspace, tab)
   useEffect(() => {
     session.saveViewSoon(tab.scope, tab.selection)
@@ -394,7 +394,7 @@ const StatusButton = ({ selected, help, onClick, children, label, buttonRef, gui
 /** Floating bar at the canvas's bottom right: run state and save/sync state
  *  shown separately, counts, and the toggles of the log/timeline/terminal
  *  panels. It takes shorter forms when room is short (never overlapping). */
-export function StatusBar({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
+function StatusBar({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   useObserve(workspace, session, tab, prefs)
   const [showSync, setShowSync] = useState(false)
   const [showIssues, setShowIssues] = useState(false)

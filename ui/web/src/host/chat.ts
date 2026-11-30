@@ -264,7 +264,7 @@ interface Skill { name: string; description: string; path: string; source: strin
 interface SkillListing { skills: Skill[]; folders: { path: string; status: string }[] }
 
 /** The UI's own one-line description of a built-in Skill (hostd's is in English). */
-export function builtinSkillDescription(path: string): string | undefined {
+function builtinSkillDescription(path: string): string | undefined {
   switch (path) {
     case 'builtin:demo': return L('ツグミが画面を飛び回って、デモや画面の使い方を案内します')
     case 'builtin:helpers': return L('依頼されたときの手分けの進め方')

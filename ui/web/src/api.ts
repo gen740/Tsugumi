@@ -112,11 +112,11 @@ export function onServerEvent(fn: Listener): () => void {
 }
 
 /** Sends an event to the other pages of this origin too (the guide). */
-export function broadcastPages(v: unknown) {
+function broadcastPages(v: unknown) {
   guideChannel?.postMessage(v)
 }
 
-export interface SetupStatus {
+interface SetupStatus {
   tsugumid: { path: string; ok: boolean }
   worker: { path: string; ok: boolean }
   nix: { ok: boolean }

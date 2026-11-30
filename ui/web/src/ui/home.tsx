@@ -49,7 +49,7 @@ const LOW_POLY = (() => {
 })()
 
 /** The key visual's background: teal with faint facets. */
-export function LowPolyBackground({ className }: { className?: string }) {
+function LowPolyBackground({ className }: { className?: string }) {
   return (
     <svg className={`low-poly ${className ?? ''}`} viewBox="0 0 700 500" preserveAspectRatio="none" aria-hidden>
       <defs>

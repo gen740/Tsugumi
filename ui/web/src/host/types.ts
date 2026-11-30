@@ -1,19 +1,19 @@
 import type { ChatRow } from '../../shared/chatPresentation'
 // Presentation DTOs of the Agent the page's host adapter assembles.
-export type ContentBlock =
+type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: string }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean; images?: ToolImage[] }
   /** A search the provider ran: what was asked and what came back. */
   | { type: 'web_search'; id: string; query: string; sources: WebSource[]; error?: string }
 
-export interface WebSource { url: string; title?: string }
+interface WebSource { url: string; title?: string }
 
 /** An image in a tool's result (a PNG read from
  *  the project or an artifact), which the model sees as an image, never as text. */
-export interface ToolImage { media_type: string; data: string }
+interface ToolImage { media_type: string; data: string }
 
-export interface ChatMessage {
+interface ChatMessage {
   role: 'user' | 'assistant'
   content: ContentBlock[]
   /** What the chat shows for a request the app wrote for the model (the
@@ -25,7 +25,7 @@ export interface ChatMessage {
   providerContent?: Record<string, unknown>[]
 }
 
-export interface ToolRecord {
+interface ToolRecord {
   id: string
   name: string
   arguments: string

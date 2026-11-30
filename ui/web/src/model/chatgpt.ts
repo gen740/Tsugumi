@@ -2,7 +2,7 @@ import { rpcErrorText } from '../wire/rpc'
 import { api, onServerEvent } from '../api'
 import { Observable } from './observable'
 
-export interface ChatGPTAccountInfo { clientId: string; email: string | null; signedIn: boolean; planEnabled: boolean; active: boolean }
+interface ChatGPTAccountInfo { clientId: string; email: string | null; signedIn: boolean; planEnabled: boolean; active: boolean }
 export interface ChatGPTState {
   accounts: ChatGPTAccountInfo[]
   signingIn: boolean

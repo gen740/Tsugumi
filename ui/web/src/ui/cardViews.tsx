@@ -16,13 +16,13 @@ import { HtmlViewFrame, type ReadHtmlView, type SendHtmlView } from './htmlViewF
 import { Icon } from './icons'
 
 /** Where a view window is: docked over the canvas, floating, or filling the page. */
-export type ViewPlacement = 'panel' | 'window' | 'page'
+type ViewPlacement = 'panel' | 'window' | 'page'
 type Rect = { x: number; y: number; width: number; height: number }
 
 const titleHeight = 30
 const defaultSize = { width: 760, height: 510 }
 
-export class ViewFrame {
+class ViewFrame {
   minimized = false
   z = raiseWindow()
   /** The floating rectangle, kept while the view is docked or fills the page. */
@@ -70,7 +70,7 @@ class ViewFrames extends Observable {
   }
 }
 
-export const viewFrames = new ViewFrames()
+const viewFrames = new ViewFrames()
 
 /** The canvas area that panels dock to; the page when there is none. */
 function useDockArea(): Rect {

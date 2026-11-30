@@ -2,7 +2,7 @@ import { L } from '../i18n'
 import { D, s, sOpt } from '../wire/rpc'
 import { plainText } from './terminalText'
 
-export const workerName = (id: string): string => (id === 'local' ? L('プロジェクトの実行環境') : id)
+const workerName = (id: string): string => (id === 'local' ? L('プロジェクトの実行環境') : id)
 
 /** Each worker's reason when no worker could be chosen (the core names them
  *  in the failure's `worker:<id>` arguments, and a timed-out probe's limit in

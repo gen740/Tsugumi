@@ -24,7 +24,7 @@ export function sectionStatus(status: StageStatus, waiting = false): SectionStat
 }
 
 /** The stage circle's status that draws a section state (waiting is a running circle that waits). */
-export const sectionStage = (status: SectionStatus): StageStatus => (status === 'waiting' ? 'running' : status)
+const sectionStage = (status: SectionStatus): StageStatus => (status === 'waiting' ? 'running' : status)
 
 /** The stage states' colours, one set for the Card's circles, the log's
  *  pipeline line and sections and the hover's stage table (theme colours,
@@ -33,7 +33,7 @@ export const sectionStage = (status: SectionStatus): StageStatus => (status === 
  *  grey; failed and blocked use the red the owner chose by eye against the
  *  running orange and the done blue in both themes. Shapes and
  *  marks tell them apart as well. The same set as StagePalette in the Mac app. */
-export const STAGE_COLOR: Record<SectionStatus, string> = {
+const STAGE_COLOR: Record<SectionStatus, string> = {
   pending: 'secondary', waiting: 'stage-run', running: 'stage-run', done: 'stage-done',
   cached: 'stage-reuse', reused: 'stage-reuse', failed: 'stage-failed', cancelled: 'stage-cancelled',
   skipped: 'secondary', blocked: 'stage-failed',
