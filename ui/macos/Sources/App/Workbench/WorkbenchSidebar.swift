@@ -91,7 +91,7 @@ struct WorkbenchSidebar: View {
   /// Externals of this project: their definitions (copied into the scope as
   /// new Cards) and the external itself (a new Card in Card, a copy of its own).
   @ViewBuilder private var definitions: some View {
-    let exts = session.effectiveExternals.keys.filter { $0.split(separator: "/").count == 2 }.sorted()
+    let exts = session.externals.keys.filter { $0.split(separator: "/").count == 2 }.sorted()
     if !exts.isEmpty || !session.unplacedDefinitions.isEmpty {
       TextField("検索", text: $defSearch).textFieldStyle(.roundedBorder)
     }

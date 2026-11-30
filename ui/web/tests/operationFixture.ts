@@ -38,7 +38,7 @@ export function operationFixture<T extends ProjectSession>(s: T, initial: Record
     if (previous && jeq(parse(new TextDecoder().decode(previous)), value as never)) return
     files.set(path, new TextEncoder().encode(serialize(value as never)))
   }
-  const definitions = (prefix: string, values: ProjectSession['definitionDrafts']) => {
+  const definitions = (prefix: string, values: ProjectSession['confirmedDefinitionDrafts']) => {
     for (const [id, d] of values) {
       const dir = prefix + 'definitions/' + id + '/'
       text(dir + '_card.json', d.card)
@@ -58,7 +58,7 @@ export function operationFixture<T extends ProjectSession>(s: T, initial: Record
   s.operateProject = async request => {
     // A presentation fixture may install a confirmed initial document directly.
     text('tsugumi.json', s.project); layout('', serialize(s.layout))
-    definitions('', s.definitionDrafts)
+    definitions('', s.confirmedDefinitionDrafts)
     for (const [prefix, ext] of s.externals) {
       text(prefix + 'tsugumi.json', ext.project); layout(prefix, serialize(ext.layout))
       definitions(prefix, ext.definitions)
@@ -75,7 +75,7 @@ export function operationFixture<T extends ProjectSession>(s: T, initial: Record
     const delta = Object.assign(new R.DocumentDeltaT(), { baseRev: s.rev, rev: BigInt(response.revision), opId: request.opId, origin: 'ui',
       project: wireProject(parse(decode('tsugumi.json'))), layoutChanged: true, layout: [...(files.get('layout.bin') ?? [])] })
     const ids = new Set([...files.keys()].flatMap(path => /^definitions\/[^/]+\/_card\.json$/.test(path) ? [path.split('/')[1]] : []))
-    delta.definitionsRemoved = [...s.definitionDrafts.keys()].filter(id => !ids.has(id))
+    delta.definitionsRemoved = [...s.confirmedDefinitionDrafts.keys()].filter(id => !ids.has(id))
     delta.definitionsUpsert = [...ids].map(id => new R.DefinitionT(id, wireCard(parse(decode(`definitions/${id}/_card.json`))),
       files.has(`definitions/${id}/README.md`) ? decode(`definitions/${id}/README.md`) : null,
       files.has(`definitions/${id}/_comments.json`) ? wireComments(parse(decode(`definitions/${id}/_comments.json`))) : null))

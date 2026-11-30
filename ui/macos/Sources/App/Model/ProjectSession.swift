@@ -925,8 +925,6 @@ final class ProjectSession {
     return d
   }
 
-  var definitionDrafts: [String: DefinitionDraft] { confirmedDefinitionDrafts }
-  var effectiveExternals: [String: ExternalProject] { externals }
 
   /// Changes an external's documents in the draft.
   func updateExternal(_ prefix: String, _ fn: (inout ExternalProject) -> Void) {
@@ -1350,7 +1348,7 @@ final class ProjectSession {
   func cardDefinitionDraft(_ k: CardKey) -> DefinitionDraft? {
     let p = path(k)
     guard let id = p.last, let prefix = projectPrefix(Array(p.dropLast())) else { return nil }
-    return prefix.isEmpty ? definitionDrafts[id] : external(prefix)?.definitions[id]
+    return prefix.isEmpty ? confirmedDefinitionDrafts[id] : external(prefix)?.definitions[id]
   }
 
   /// The Card's settings (its _card.json).

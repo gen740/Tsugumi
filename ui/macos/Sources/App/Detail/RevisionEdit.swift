@@ -28,7 +28,7 @@ final class RevisionEdit {
         if let readme = notes.readme { conflictDocuments[dir + "README.md"] = .string(readme) }
       }
     }
-    definitions("", session.definitionDrafts)
+    definitions("", session.confirmedDefinitionDrafts)
     for (prefix, external) in session.externals {
       conflictDocuments[prefix + "tsugumi.json"] = external.project
       conflictDocuments[prefix + "layout.bin"] = external.layout

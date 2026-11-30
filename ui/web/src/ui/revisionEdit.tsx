@@ -21,7 +21,7 @@ export class RevisionEdit extends Observable {
   private recordConflict(session: ProjectSession) {
     this.conflictRev = session.rev
     this.conflictDocuments = new Map([['tsugumi.json', clone(session.project)], ['layout.bin', clone(session.layout)]])
-    const definitions = (prefix: string, values: ProjectSession['definitionDrafts']) => {
+    const definitions = (prefix: string, values: ProjectSession['confirmedDefinitionDrafts']) => {
       for (const [id, d] of values) {
         const dir = `${prefix}definitions/${id}/`
         this.conflictDocuments.set(dir + '_card.json', clone(d.card))
@@ -31,7 +31,7 @@ export class RevisionEdit extends Observable {
         if (readme !== undefined) this.conflictDocuments.set(dir + 'README.md', readme)
       }
     }
-    definitions('', session.definitionDrafts)
+    definitions('', session.confirmedDefinitionDrafts)
     for (const [prefix, external] of session.externals) {
       this.conflictDocuments.set(prefix + 'tsugumi.json', clone(external.project))
       this.conflictDocuments.set(prefix + 'layout.bin', clone(external.layout))

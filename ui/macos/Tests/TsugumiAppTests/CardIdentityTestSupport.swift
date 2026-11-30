@@ -20,7 +20,7 @@ import TsugumiLauncher
     let normalized = name.lowercased().replacingOccurrences(of: #"[^a-z0-9_]+"#, with: "_", options: .regularExpression)
       .replacingOccurrences(of: #"^[^a-z]+"#, with: "", options: .regularExpression)
     let stem = normalized.isEmpty ? "card" : normalized
-    let used = prefix.isEmpty ? Set(session.definitionDrafts.keys).union(session.cards(in: []).compactMap { $0["id"]?.string })
+    let used = prefix.isEmpty ? Set(session.confirmedDefinitionDrafts.keys).union(session.cards(in: []).compactMap { $0["id"]?.string })
       : Set(session.external(prefix)?.definitions.keys.map { $0 } ?? [])
     var id = String(stem.prefix(64))
     var n = 2

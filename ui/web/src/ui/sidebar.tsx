@@ -97,7 +97,7 @@ function Definitions({ session, tab }: { session: ProjectSession; tab: WorkflowT
     else n.add(id)
     setExpanded(n)
   }
-  const exts = [...session.effectiveExternals.keys()].filter((p) => p.split('/').filter(Boolean).length === 2).sort()
+  const exts = [...session.externals.keys()].filter((p) => p.split('/').filter(Boolean).length === 2).sort()
   const unplaced = session.unplacedDefinitions.filter((id) => !search || has(session.displayName(key([id]))) || has(id))
   const at = () => dropPoint(session, tab)
   const placeCopy = async (prefix: string, id: string) => {

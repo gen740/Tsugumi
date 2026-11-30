@@ -948,8 +948,6 @@ export class ProjectSession extends Observable {
     return d
   }
 
-  get definitionDrafts(): Map<string, DefinitionDraft> { return this.confirmedDefinitionDrafts }
-  get effectiveExternals(): Map<string, ExternalProject> { return this.externals }
 
   /** Changes an external's documents in the draft. */
   updateExternal(prefix: string, fn: (e: ExternalProject) => void) {
@@ -1302,7 +1300,7 @@ export class ProjectSession extends Observable {
   cardDefinitionDraft(k: CardKey): DefinitionDraft | undefined {
     const sp = this.split(k)
     if (!sp) return undefined
-    return sp.prefix === '' ? this.definitionDrafts.get(sp.id) : this.external(sp.prefix)?.definitions.get(sp.id)
+    return sp.prefix === '' ? this.confirmedDefinitionDrafts.get(sp.id) : this.external(sp.prefix)?.definitions.get(sp.id)
   }
 
   /** The Card's settings (its _card.json). */
