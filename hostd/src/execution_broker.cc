@@ -41,6 +41,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/require.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/log_limits.hh"
@@ -51,6 +52,7 @@ namespace H = Tsugumi::Host;
 namespace R = Tsugumi::RemoteWorker;
 namespace W = workerd;
 namespace {
+using util::Require;
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
 constexpr auto kExchangeTimeout = std::chrono::seconds(30);
@@ -69,9 +71,7 @@ struct Socket {
     if (fd >= 0) ::close(fd);
   }
 };
-auto Require(bool ok, const char* message) -> void {
-  if (!ok) throw std::runtime_error(message);
-}
+
 auto Remaining(Deadline deadline) -> int {
   const auto left =
       std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());

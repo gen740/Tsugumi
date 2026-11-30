@@ -3,16 +3,14 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
-#include <stdexcept>
 #include <utility>
+
+#include "tsugumi/util/require.hh"
 
 namespace tsugumi::dashboard_http {
 namespace {
+using util::Require;
 constexpr size_t kHeadLimit = 8 * 1024;
-
-auto Require(bool ok, const char* error) -> void {
-  if (!ok) throw std::runtime_error(error);
-}
 
 struct Message {
   std::string line, body;
