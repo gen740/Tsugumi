@@ -8,6 +8,7 @@
 #include <ranges>
 
 #include "history_files.hh"
+#include "history_keys.hh"
 #include "history_zstd.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/text.hh"
@@ -371,11 +372,12 @@ auto advance(sql::Db& db, const std::string& run, LogStream stream,
              const std::string& card, uint64_t inv, std::string_view text)
     -> uint64_t {
   auto row = db.prepare(R"SQL(INSERT INTO log_ends VALUES(?,?,?,?,?,?)
-    ON CONFLICT(run_id,stream,card,invocation) DO UPDATE SET
+    ON CONFLICT(run,stream,card,invocation) DO UPDATE SET
     bytes=bytes+excluded.bytes, lf=lf+excluded.lf RETURNING bytes)SQL");
-  row.bind(1, run)
+  const auto key = history_keys::run(db, run);
+  row.bind(1, key)
       .bind(2, static_cast<int>(stream))
-      .bind(3, card)
+      .bind(3, history_keys::card(db, key, card))
       .bind(4, inv)
       .bind(5, static_cast<uint64_t>(text.size()))
       .bind(6, static_cast<uint64_t>(std::ranges::count(text, '\n')));
@@ -390,9 +392,9 @@ CREATE TABLE IF NOT EXISTS log_truncations(
   run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
   limit_bytes INTEGER NOT NULL, PRIMARY KEY(run_id,card,invocation));
 CREATE TABLE IF NOT EXISTS log_ends(
-  run_id TEXT NOT NULL, stream INTEGER NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
+  run INTEGER NOT NULL, stream INTEGER NOT NULL, card INTEGER NOT NULL, invocation INTEGER NOT NULL,
   bytes INTEGER NOT NULL, lf INTEGER NOT NULL,
-  PRIMARY KEY(run_id,stream,card,invocation)) WITHOUT ROWID;
+  PRIMARY KEY(run,stream,card,invocation)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS log_tails(
   run_id TEXT NOT NULL, stream INTEGER NOT NULL, path TEXT NOT NULL, plain INTEGER NOT NULL,
   PRIMARY KEY(run_id,stream)) WITHOUT ROWID;
@@ -556,8 +558,9 @@ auto indexed_scope(sql::Db& db, ScopeKey key) -> const Scope& {
   try {
     extend(db, scope, key, path, end, pending);
     auto totals = db.prepare(
-        "SELECT bytes,lf FROM log_ends WHERE run_id=? AND stream=? AND card=? "
-        "AND invocation=?");
+        "SELECT bytes,lf FROM log_ends WHERE run=" TSUGUMI_RUN_KEY(1)
+        " AND stream=?2 AND card=coalesce(" TSUGUMI_CARD_KEY(1, 3)
+        ", iif(?3='', 0, NULL)) AND invocation=?4");
     totals.bind(1, key.run)
         .bind(2, static_cast<int>(key.stream))
         .bind(3, key.card.value_or(""))

@@ -16,6 +16,7 @@
 #include "collect_value.hh"
 #include "execution_service.hh"
 #include "history.hh"
+#include "history_keys.hh"
 #include "nix.hh"
 #include "remote_execution_service.hh"
 #include "run_scratch.hh"
@@ -2182,8 +2183,8 @@ void Scheduler::recover_interrupted() {
     auto result = History::unfinished_runs(db);
     std::set<std::string> known(result.begin(), result.end());
     auto pending = db.prepare(
-        "SELECT DISTINCT j.run_id FROM remote_jobs AS j "
-        "JOIN runs AS r ON r.run_id=j.run_id");
+        "SELECT DISTINCT r.run_id FROM remote_jobs AS j "
+        "JOIN runs AS r ON r.seq=j.run");
     while (pending.step()) {
       auto id = pending.text(0);
       if (known.insert(id).second) result.push_back(std::move(id));
@@ -2213,8 +2214,9 @@ void Scheduler::recover_interrupted() {
         // In-progress invocations become interrupted failures; nothing is
         // re-run.
         auto st = db.prepare(
-            "SELECT card, invocation FROM invocations WHERE run_id=? "
-            "AND record_io IS NULL");
+            "SELECT c.path, i.invocation FROM invocations i JOIN run_cards c "
+            "ON c.run=i.run AND c.card=i.card WHERE i.run=" TSUGUMI_RUN_KEY(1)
+            " AND i.record_io IS NULL");
         st.bind(1, run_id);
         std::vector<InvocationRecordData> recs;
         while (st.step()) {
@@ -2230,8 +2232,8 @@ void Scheduler::recover_interrupted() {
                 0, *rec.summary.ended_at - *rec.summary.started_at));
           stage_close(rec.summary, StageOutcome::failed);
           auto remote = db.prepare(
-              "SELECT job_id FROM remote_jobs WHERE run_id=? AND card=? AND "
-              "invocation=?");
+              "SELECT job_id FROM remote_jobs WHERE run=" TSUGUMI_RUN_KEY(1)
+              " AND card=" TSUGUMI_CARD_KEY(1, 2) " AND invocation=?3");
           remote.bind(1, run_id)
               .bind(2, path_key(rec.summary.card))
               .bind(3, rec.summary.invocation);
@@ -2661,10 +2663,10 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
       // graph ends. Startup records interruption before remote cleanup.
       // Withdraw progress for invocations whose final record failed to commit.
       db.prepare(
-            "DELETE FROM invocations WHERE run_id=? AND record_io IS "
-            "NULL AND NOT EXISTS ("
+            "DELETE FROM invocations WHERE run=" TSUGUMI_RUN_KEY(1)
+            " AND record_io IS NULL AND NOT EXISTS ("
             "SELECT 1 FROM remote_jobs AS j WHERE "
-            "j.run_id=invocations.run_id AND j.card=invocations.card "
+            "j.run=invocations.run AND j.card=invocations.card "
             "AND j.invocation=invocations.invocation)")
           .bind(1, *sum.status.run_id)
           .run();

@@ -84,8 +84,9 @@ TEST(RunHistory, InvocationsStoreOnlyNonemptyWaitingInputs) {
   history.read([&](sql::Db& db) {
     for (size_t i = 1; i <= 3; ++i) {
       auto waiting = db.prepare(
-          "SELECT waiting IS NULL FROM invocations "
-          "WHERE run_id='1' AND card='work' AND invocation=?");
+          "SELECT waiting IS NULL FROM invocations WHERE "
+          "run=(SELECT seq FROM runs WHERE run_id='1') AND "
+          "card=(SELECT card FROM run_cards WHERE path='work') AND invocation=?");
       ASSERT_TRUE(waiting.bind(1, static_cast<int>(i)).step());
       EXPECT_EQ(waiting.i64(0), i < 3);
       const auto row = History::invocation(db, "1", {"work"}, i);
@@ -120,6 +121,9 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
   s.invocation = 1;
   s.worker_reused = false;
   history.write_sync([&](sql::Db& db) {
+    RunSummaryData run;
+    run.status.run_id = "1";
+    History::insert_run(db, run);
     History::put_status(db, s);
     s.ready_at = 100;
     History::update_detail(db, s);
@@ -219,6 +223,11 @@ TEST(RunHistory, FrameRolloversAndOpenTailMatchLivePages) {
   } cleanup{root};
   auto live = History::open_live_logs();
   auto history = std::make_unique<History>(root / "runs.sqlite");
+  history->write_sync([](sql::Db& db) {
+    RunSummaryData run;
+    run.status.run_id = "1";
+    History::insert_run(db, run);
+  });
   const auto stream = LogStream::output;
   std::string raw;
   bool reject_next = false;

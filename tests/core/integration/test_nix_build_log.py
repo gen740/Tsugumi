@@ -112,10 +112,10 @@ in
             CREATE TABLE observed_appends(n INTEGER);
             INSERT INTO observed_appends VALUES(0);
             CREATE TRIGGER observe_first_append AFTER INSERT ON log_ends
-            WHEN new.card='' AND new.stream={LogStream.build}
+            WHEN new.card=0 AND new.stream={LogStream.build}
             BEGIN UPDATE observed_appends SET n=n+1; END;
             CREATE TRIGGER observe_later_append AFTER UPDATE ON log_ends
-            WHEN new.card='' AND new.stream={LogStream.build}
+            WHEN new.card=0 AND new.stream={LogStream.build}
             BEGIN UPDATE observed_appends SET n=n+1; END;
         """)
     run_id = run(client, "probe", propagate=False)
