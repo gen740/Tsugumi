@@ -208,6 +208,17 @@ NixEvaluator& NixRunner::evaluator() {
   return *evaluator_;
 }
 
+auto NixRunner::keep_evaluator() -> std::shared_ptr<void> {
+  // Exported apps and prepared builds never start an evaluator.
+  if (svc_.packed_builds() || prepared_) return nullptr;
+  try {
+    return evaluator().busy();
+  } catch (const std::exception&) {
+    // Without the Card evaluator a run's Code Cards fail on their own.
+    return nullptr;
+  }
+}
+
 stdfs::path NixRunner::cache_dir() const {
   return svc_.store().state_dir() / "cache";
 }
@@ -426,6 +437,8 @@ auto NixRunner::evaluate_expression(const ExpressionRequest& req)
   call.deadline = req.deadline;
   call.log = req.log;
   configure_call(call, *req.doc, *node, true);
+  // The build of an expression's result follows its evaluation.
+  const auto busy = evaluator().busy();
   return checked_evaluation(svc_.store().root(), *req.doc, call, [&] {
     return evaluator().expression(call, req.expression, req.build);
   });
@@ -505,6 +518,7 @@ auto NixRunner::dependencies(const BuildRequest& req) -> CardDependencies {
   NixCall call;
   configure_plan(call, req);
   try {
+    const auto busy = evaluator().busy();
     auto result = evaluate_plan(*req.doc, call, true);
     auto closure = evaluator().realised_closure(call, result);
     return {std::move(result.derivation), std::move(closure)};
@@ -574,6 +588,8 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
     if (req.on_plan) req.on_plan(res.implementation_count);
   } else {
     try {
+      // Through evaluation, transfer and build.
+      const auto busy = evaluator().busy();
       call.root_dir = gcroots_dir();
       call.root_prefix = prefix;
       res = evaluate_plan(*req.doc, call, req.probe_only);

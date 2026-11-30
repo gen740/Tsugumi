@@ -125,7 +125,8 @@ auto NixStore::closure(const std::string& path) -> std::vector<std::string> {
   return {path};
 }
 
-NixEvaluator::NixEvaluator(std::string) : impl_(std::make_unique<Impl>()) {
+NixEvaluator::NixEvaluator(std::string, NixEvaluatorOptions)
+    : impl_(std::make_shared<Impl>()) {
   const char* control = std::getenv("TSUGUMI_MOCK_CONTROL");
   if (!control || !*control)
     throw std::runtime_error("tsugumid-mock requires TSUGUMI_MOCK_CONTROL");
@@ -137,6 +138,9 @@ NixEvaluator::NixEvaluator(std::string) : impl_(std::make_unique<Impl>()) {
 }
 
 NixEvaluator::~NixEvaluator() = default;
+
+// The double has no process to stop.
+auto NixEvaluator::busy() -> std::shared_ptr<void> { return nullptr; }
 
 auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   if (call.system.empty())

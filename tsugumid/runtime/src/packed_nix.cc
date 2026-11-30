@@ -16,8 +16,11 @@ namespace {
 
 struct NixEvaluator::Impl {};
 
-NixEvaluator::NixEvaluator(std::string) { unavailable(); }
+NixEvaluator::NixEvaluator(std::string, NixEvaluatorOptions) {
+  unavailable();
+}
 NixEvaluator::~NixEvaluator() = default;
+auto NixEvaluator::busy() -> std::shared_ptr<void> { unavailable(); }
 
 auto NixEvaluator::evaluate(const NixCall&) -> NixResult { unavailable(); }
 auto NixEvaluator::reuse(const NixCall&, const NixResult&, bool) -> bool {

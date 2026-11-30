@@ -101,6 +101,8 @@ class Scheduler {
   std::condition_variable finished_;
   std::shared_ptr<RunExec> active_;
   std::optional<ActiveReads> active_reads_;
+  // Keeps the Nix evaluator process running while a run is active.
+  std::shared_ptr<void> evaluator_hold_;
   std::set<std::string> deferred_invalidations_;
   struct Completion {
     std::shared_ptr<RunExec> run;

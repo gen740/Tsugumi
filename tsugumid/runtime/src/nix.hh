@@ -115,6 +115,9 @@ class NixRunner {
   static auto execution_systems() -> std::vector<std::string>;
   auto evaluate_expression(const ExpressionRequest& req) -> ExpressionResult;
   auto lock_source(const std::string& url) -> NixSource;
+  // Keeps the evaluator process from its idle stop while a run is active;
+  // null where there is no evaluator to keep.
+  auto keep_evaluator() -> std::shared_ptr<void>;
 
   CacheClearOutcome clear_cache();
 

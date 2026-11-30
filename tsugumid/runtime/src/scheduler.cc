@@ -2554,6 +2554,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   for (const auto& node : doc->resolution->nodes)
     if (node.settings.record_views) record_views.insert(path_key(node.path));
   svc_.begin_run_views(*s.status.run_id, std::move(record_views));
+  evaluator_hold_ = svc_.nix().keep_evaluator();
   active_ = std::make_shared<RunExec>(svc_, *this, doc, p, s, std::move(plan));
   active_->start();
   return receipt;
@@ -2649,6 +2650,7 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
   // admission locked until the result commits and both events are queued.
   auto done = std::move(active_);
   active_reads_.reset();
+  const auto evaluator_hold = std::move(evaluator_hold_);
   const auto deferred = std::exchange(deferred_invalidations_, {});
   try {
     svc_.history().write_sync([&](sql::Db& db) {

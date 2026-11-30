@@ -28,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <thread>
 
 #include "nix_build.hh"
 #include "nix_call_scope.hh"
@@ -124,19 +125,63 @@ auto nix_evaluator_environment(char** env) -> std::vector<std::string> {
 
 // One process keeps the evaluator and its cache warm. The front waiter owns
 // the connection. Cancelling a queued caller removes only that waiter.
+// After idle_stop without waiters or holds, the idle thread stops the process
+// under the same lock, so a request either finds it running or starts it.
 struct NixEvaluator::Impl {
   std::string entry;
+  NixEvaluatorOptions options;
   std::mutex mu;
   std::condition_variable_any changed;
   std::list<int> waiters;
+  size_t holds = 0;
+  std::chrono::steady_clock::time_point last_used =
+      std::chrono::steady_clock::now();
   nix::AutoCloseFD socket, lifetime;
   pid_t pid = -1;
   uint64_t last_epoch = 0;
   // Evaluated derivations can still be in use when a later evaluation is
   // stopped. The core holds their roots across evaluator process lifetimes.
   std::shared_ptr<nix::Store> roots;
+  std::jthread idle;
 
-  ~Impl() { close(); }
+  ~Impl() {
+    idle.request_stop();
+    if (idle.joinable()) idle.join();
+    close();
+  }
+
+  // Waiters own the process without the lock, so this thread reads `pid`
+  // only while the queue is empty. A stopped process leaves nothing behind
+  // that a request needs: results are rooted by the core (`roots` and the
+  // project's build roots), and the next process starts with a later epoch,
+  // so an earlier result is evaluated again instead of reused.
+  auto stop_when_idle(std::stop_token stop) -> void {
+    std::unique_lock lock(mu);
+    const auto idle_running = [&] {
+      return waiters.empty() && holds == 0 && pid >= 0;
+    };
+    while (!stop.stop_requested()) {
+      if (!idle_running()) {
+        changed.wait(lock, stop, idle_running);
+        continue;
+      }
+      const auto due = last_used + options.idle_stop;
+      if (std::chrono::steady_clock::now() < due) {
+        // A request or hold meanwhile only moves `due` later; recheck then.
+        changed.wait_until(lock, stop, due, [] { return false; });
+        continue;
+      }
+      if (options.stopping) options.stopping();
+      close();
+    }
+  }
+
+  auto release() -> void {
+    std::lock_guard lock(mu);
+    --holds;
+    last_used = std::chrono::steady_clock::now();
+    changed.notify_all();
+  }
 
   auto close() -> void {
     if (pid < 0) return;
@@ -185,6 +230,7 @@ struct NixEvaluator::Impl {
     Finally dequeue([&] {
       if (!lock.owns_lock()) lock.lock();
       waiters.erase(waiter);
+      last_used = std::chrono::steady_clock::now();
       changed.notify_all();
     });
     lock.unlock();
@@ -246,12 +292,31 @@ struct NixEvaluator::Impl {
   }
 };
 
-NixEvaluator::NixEvaluator(std::string entry)
-    : impl_(std::make_unique<Impl>()) {
+NixEvaluator::NixEvaluator(std::string entry, NixEvaluatorOptions options)
+    : impl_(std::make_shared<Impl>()) {
   impl_->entry = std::move(entry);
+  impl_->options = std::move(options);
+  impl_->idle = std::jthread([impl = impl_.get()](std::stop_token stop) {
+    impl->stop_when_idle(stop);
+  });
 }
 
 NixEvaluator::~NixEvaluator() = default;
+
+auto NixEvaluator::busy() -> std::shared_ptr<void> {
+  {
+    std::lock_guard lock(impl_->mu);
+    ++impl_->holds;
+  }
+  return {nullptr, [impl = impl_](void*) { impl->release(); }};
+}
+
+auto NixEvaluator::process_id() -> pid_t {
+  std::unique_lock lock(impl_->mu);
+  // A waiter owns `pid`; read it once none does.
+  impl_->changed.wait(lock, [&] { return impl_->waiters.empty(); });
+  return impl_->pid;
+}
 
 auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   if (call.system.empty())

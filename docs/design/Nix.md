@@ -77,3 +77,13 @@ starts in a new evaluator state so Nix's cached imports do not mask the edit.
 The in-memory cache holds up to 256 entries. Reuse requires valid store paths
 and observations within the evaluator's tracking bounds. The invocation and
 its result recording still run under the ordinary execution rules.
+
+Each project's core runs its evaluator as a child process, started on the
+first request. It starts with a 64 MiB Boehm GC heap instead of Nix's
+default of a quarter of memory up to 384 MiB, and grows as needed. After ten
+minutes without a request, build or active run, the core stops the process
+and frees its evaluator states; the next request starts a new one. The core,
+its build roots, run records and caches outside the evaluator stay. The new
+process starts with later evaluation epochs, so each Card is evaluated again
+once instead of being reused, and sees every definition change. A request
+that arrives while the process stops waits for the restart.

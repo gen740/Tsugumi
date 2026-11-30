@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
+#include <signal.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <future>
+#include <thread>
 
 #include "nix_eval.hh"
 #include "tsugumi/document/document.hh"
@@ -89,13 +91,15 @@ class DefinitionEvaluation : public ::testing::Test {
     auto& files = call.definitions.front().files;
     if (!std::ranges::contains(files, name)) files.push_back(name);
   }
-  auto evaluator(const std::string& body) -> std::unique_ptr<NixEvaluator> {
+  auto evaluator(const std::string& body, NixEvaluatorOptions options = {})
+      -> std::unique_ptr<NixEvaluator> {
     return std::make_unique<NixEvaluator>(
         "args: { executionList = false; implementationCount "
         "= 1; "
         "implementationLabels = builtins.toJSON [ \"\" ]; "
         "plan = (" +
-        body + "); }");
+        body + "); }",
+        std::move(options));
   }
   std::filesystem::path root;
   NixCall call;
@@ -388,6 +392,106 @@ TEST_F(DefinitionEvaluation, ExpressionBuildBoundsDirectoryEntriesAndBytes) {
   ASSERT_FALSE(bytes.build_error) << bytes.log_tail;
   EXPECT_TRUE(bytes.truncated);
   EXPECT_TRUE(bytes.files.empty());
+}
+
+constexpr auto kExpressionEntry = "args: { params = {}; inputs = {}; }";
+constexpr auto kReadValue = "builtins.readFile ./value";
+
+auto idle_after(std::chrono::steady_clock::duration grace)
+    -> NixEvaluatorOptions {
+  NixEvaluatorOptions options;
+  options.idle_stop = grace;
+  return options;
+}
+
+auto stops(NixEvaluator& eval) -> bool {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (eval.process_id() >= 0) {
+    if (std::chrono::steady_clock::now() > end) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return true;
+}
+
+TEST_F(DefinitionEvaluation, IdleEvaluatorStopsAndTheNextRequestStartsIt) {
+  NixEvaluator eval(kExpressionEntry,
+                    idle_after(std::chrono::milliseconds(200)));
+  EXPECT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+  const auto first = eval.process_id();
+  ASSERT_GT(first, 0);
+  ASSERT_TRUE(stops(eval));
+  EXPECT_NE(::kill(first, 0), 0);  // ended and reaped
+  EXPECT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+}
+
+TEST_F(DefinitionEvaluation, RequestDuringAnIdleStopWaitsForTheRestart) {
+  std::promise<void> stopping, arriving;
+  std::future<std::optional<std::string>> racing;
+  std::atomic<NixEvaluator*> self = nullptr;
+  bool first_stop = true;  // read on the idle thread only
+  auto options = idle_after(std::chrono::milliseconds(200));
+  options.stopping = [&] {
+    if (!std::exchange(first_stop, false)) return;
+    racing = std::async(std::launch::async, [&] {
+      arriving.set_value();
+      return self.load()->expression(call, kReadValue, false).json;
+    });
+    arriving.get_future().wait();
+    // The request now waits for the queue this stop holds.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    stopping.set_value();
+  };
+  NixEvaluator eval(kExpressionEntry, std::move(options));
+  self = &eval;
+  ASSERT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+  const auto first = eval.process_id();
+  ASSERT_EQ(stopping.get_future().wait_for(std::chrono::seconds(30)),
+            std::future_status::ready);
+  ASSERT_EQ(racing.wait_for(std::chrono::seconds(60)),
+            std::future_status::ready);
+  EXPECT_EQ(racing.get(), "\"first\"");
+  EXPECT_NE(eval.process_id(), first);
+}
+
+TEST_F(DefinitionEvaluation, RestartedEvaluatorSeesADefinitionChange) {
+  auto eval = evaluator("builtins.readFile (args.root + \"/value\")",
+                        idle_after(std::chrono::milliseconds(200)));
+  const auto first = eval->evaluate(call);
+  ASSERT_NE(first.evaluation_epoch, 0u);
+  ASSERT_TRUE(stops(*eval));
+  // The new process has none of the old one's states: evaluate again.
+  EXPECT_FALSE(eval->reuse(call, first));
+  const auto again = eval->evaluate(call);
+  EXPECT_EQ(again.derivation.path, first.derivation.path);
+  EXPECT_GT(again.evaluation_epoch, first.evaluation_epoch);
+  ASSERT_TRUE(stops(*eval));
+  fs::write_atomic(root / "source" / "value", "second");
+  const auto changed = eval->evaluate(call);
+  EXPECT_NE(changed.derivation.path, first.derivation.path);
+  EXPECT_EQ(
+      fs::read_file(eval->realise_native(call, changed).derivation.output),
+      "second");
+}
+
+TEST_F(DefinitionEvaluation, EvaluatorIsNotStoppedDuringWork) {
+  NixEvaluator eval(kExpressionEntry, idle_after(std::chrono::seconds(1)));
+  ASSERT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+  const auto pid = eval.process_id();
+  ASSERT_GT(pid, 0);
+  {
+    // A run or a build between requests.
+    const auto busy = eval.busy();
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    EXPECT_EQ(eval.process_id(), pid);
+  }
+  // A request that has taken its place in the queue.
+  auto slow = call;
+  slow.on_phase = [](bool) {
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+  };
+  EXPECT_EQ(eval.expression(slow, kReadValue, false).json, "\"first\"");
+  EXPECT_EQ(eval.process_id(), pid);
+  EXPECT_TRUE(stops(eval));
 }
 
 }  // namespace

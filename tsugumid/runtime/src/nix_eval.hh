@@ -3,6 +3,8 @@
 // Nix client so each connection has its own build options.
 #pragma once
 
+#include <sys/types.h>
+
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -108,6 +110,22 @@ struct ExpressionResult {
   std::optional<std::string> build_error;
 };
 
+// An evaluator process that has had no request, build or run for this long
+// is stopped, and the next request starts a new one. The warm EvalStates
+// hold most of a project's memory (350-520 MiB measured after a few runs).
+// Starting again costs about a second plus one cold evaluation of each Card
+// (seconds with nixpkgs). Ten minutes keeps the state across the usual
+// edit-and-run cycle while a project left open returns its memory.
+inline constexpr std::chrono::steady_clock::duration kEvaluatorIdleStop =
+    std::chrono::minutes(10);
+
+struct NixEvaluatorOptions {
+  std::chrono::steady_clock::duration idle_stop = kEvaluatorIdleStop;
+  // Tests: called by an idle stop while it holds the request queue, before
+  // the process ends.
+  std::function<void()> stopping;
+};
+
 // The environment of the evaluator process: the core's own, without NIX_PATH,
 // with a 64 MiB initial Boehm GC heap unless GC_INITIAL_HEAP_SIZE is set.
 auto nix_evaluator_environment(char** env) -> std::vector<std::string>;
@@ -126,8 +144,14 @@ class NixEvaluator {
   // Dispatch the private build-client mode before starting the evaluator.
   static auto build_client(int argc, char** argv) -> std::optional<int>;
   // `entry` is the trusted Card entry function. Each call supplies its scope.
-  explicit NixEvaluator(std::string entry);
+  explicit NixEvaluator(std::string entry, NixEvaluatorOptions options = {});
   ~NixEvaluator();
+
+  // While the returned hold lives (a run, or a build between evaluator
+  // requests) the evaluator process is not stopped for being idle.
+  auto busy() -> std::shared_ptr<void>;
+  // The evaluator process once no request uses it; -1 while there is none.
+  auto process_id() -> pid_t;
 
   // Evaluate only: writes the .drv and input paths, never builds an output.
   // Throws NixInterrupted for cancellation/deadline, otherwise runtime_error.
@@ -151,7 +175,8 @@ class NixEvaluator {
 
  private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  // Shared with holds from busy(), which can outlive the evaluator.
+  std::shared_ptr<Impl> impl_;
 };
 
 // Thrown by NixEvaluator for a cancelled or timed out call.
