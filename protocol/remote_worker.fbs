@@ -166,8 +166,9 @@ table Capabilities {
   revision:string;
   // Total worker capacity, including visible cgroup ceilings. Not a reservation.
   cpu_capacity_millis:uint; memory_capacity_bytes:ulong;
-  // New fields go here, at the end: hostd stores this table and must still
-  // read it from a worker built from another revision to say it is out of date.
+  // Keep worker_contract's field id: hostd reads it from a worker built from
+  // another revision to say it is out of date. Other fields change freely
+  // before v1.0; verifying a service again stores its current capabilities.
 }
 // The host decides availability and supplies its reason; the core only carries it.
 table Target { id:string (required); available:bool; capabilities:Capabilities (required); unavailable_reason:string; probe_revision:string; }
