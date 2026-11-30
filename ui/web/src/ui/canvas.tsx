@@ -34,8 +34,6 @@ import { L } from '../i18n'
 import { D } from '../wire/rpc'
 import { newCardItems, TemplatePicker, type TemplatePlacement } from './cardTemplates'
 
-// Kept here for the views that import them from the canvas.
-export { DEFINITION_DRAG, openWorkflowWindow }
 export const noteColor = (id: J | string | undefined) => {
   const c = typeof id === 'string' ? id : str(id as J | undefined)
   return `var(--note-${c && NOTE_COLORS.some((n) => n.id === c) ? c : 'yellow'})`
