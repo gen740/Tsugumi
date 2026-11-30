@@ -25,7 +25,6 @@ public struct ChatRow: Equatable, Sendable, Identifiable {
   public var scopeEn: String
   public var instruction: String
   public var failed: UInt32
-  public var recovered: UInt32
   public struct Link: Equatable, Sendable { public var title: String; public var url: String }
   public var links: [Link]
   public var children: [ChatRow]
@@ -37,7 +36,7 @@ extension ChatRow {
       name: v.name ?? "", arguments: v.arguments ?? "", result: v.result ?? "", state: v.state ?? "",
       archived: v.archived, summaryJa: v.summaryJa ?? "", summaryEn: v.summaryEn ?? "",
       scopeJa: v.scopeJa ?? "", scopeEn: v.scopeEn ?? "", instruction: v.instruction ?? "",
-      failed: v.failed, recovered: v.recovered, links: v.links.compactMap { $0.map { .init(title: $0.title ?? "", url: $0.url ?? "") } },
+      failed: v.failed, links: v.links.compactMap { $0.map { .init(title: $0.title ?? "", url: $0.url ?? "") } },
       children: v.children.compactMap { $0.map(ChatRow.init) })
   }
 }

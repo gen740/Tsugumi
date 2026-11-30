@@ -12,7 +12,7 @@ import Testing
 
 /// After 登録 the form closes, so the same worker is not registered twice; a saved edit stays open.
 @MainActor @Test func aNewRegistrationClosesTheForm() {
-  let capabilities = ExecutionServiceCapabilities(serverId: "", nativeSystem: "aarch64-linux", systems: [], isolation: "",
+  let capabilities = ExecutionServiceCapabilities(serverId: "", nativeSystem: "aarch64-linux", systems: [],
                                                   resourceLimits: false, maxConcurrentJobs: 1, workerContract: 0, revision: "")
   let gpu = ExecutionServiceConnection(id: "gpu", name: "GPU", endpoint: "tls://gpu:8765", workerPublicKey: "ed25519:x",
                                        probes: [], capabilities: capabilities, outdated: false)
@@ -24,7 +24,7 @@ import Testing
 /// A worker hostd found built from another revision says so, with both contracts and what to do.
 @MainActor @Test func anOutOfDateWorkerSaysHowToBringItUpToDate() {
   let capabilities = ExecutionServiceCapabilities(serverId: "server", nativeSystem: "x86_64-linux", systems: ["x86_64-linux"],
-                                                  isolation: "pid_namespace", resourceLimits: false, maxConcurrentJobs: 1,
+                                                  resourceLimits: false, maxConcurrentJobs: 1,
                                                   workerContract: 1, revision: "0ld0rev")
   let ttl = ExecutionServiceConnection(id: "ttl", name: "ttl", endpoint: "tls://ttl:8765", workerPublicKey: "ed25519:x",
                                        probes: [], capabilities: capabilities, outdated: true)
@@ -38,7 +38,7 @@ import Testing
 
 /// A service whose stored record hostd cannot read says so on its own row, with what to do.
 @MainActor @Test func anUnreadableRecordSaysHowToRecordItAgain() {
-  let capabilities = ExecutionServiceCapabilities(serverId: "", nativeSystem: "", systems: [], isolation: "pid_namespace",
+  let capabilities = ExecutionServiceCapabilities(serverId: "", nativeSystem: "", systems: [],
                                                   resourceLimits: false, maxConcurrentJobs: 0, workerContract: 0, revision: "")
   let error = "The stored capabilities of worker ttl cannot be read (invalid remote worker FlatBuffer)"
   let ttl = ExecutionServiceConnection(id: "ttl", name: "ttl", endpoint: "tls://ttl:8765", workerPublicKey: "ed25519:x",

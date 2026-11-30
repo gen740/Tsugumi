@@ -5,7 +5,6 @@ public struct ExecutionServiceCapabilities: Codable, Equatable, Sendable {
   public let serverId: String
   public let nativeSystem: String
   public let systems: [String]
-  public let isolation: String
   public let resourceLimits: Bool
   public var cpuCapacityMillis: UInt32 = 0
   public var memoryCapacityBytes: UInt64 = 0
@@ -96,7 +95,7 @@ public enum ExecutionServices {
           probe.map { ExecutionProbeMeasurement(probe: $0.probe ?? "", score: $0.score, failure: $0.failure, measuredAt: $0.measuredAt) }
         },
         capabilities: ExecutionServiceCapabilities(serverId: c.serverId, nativeSystem: c.nativeSystem,
-          systems: c.systems.compactMap { $0 }, isolation: c.isolation ?? "", resourceLimits: c.resourceLimits,
+          systems: c.systems.compactMap { $0 }, resourceLimits: c.resourceLimits,
           cpuCapacityMillis: c.cpuCapacityMillis, memoryCapacityBytes: c.memoryCapacityBytes,
           maxConcurrentJobs: Int(c.maxConcurrentJobs), workerContract: Int(c.workerContract),
           workerLabel: c.workerLabel ?? "", dashboardURL: c.dashboardUrl ?? "",
