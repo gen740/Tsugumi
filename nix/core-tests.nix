@@ -73,6 +73,7 @@ clangStdenv.mkDerivation {
           tsugumi_document_edit_driver = [
             ../tests/core/cmake/host-edit-driver.cmake
             ../tests/core/agent/document_edit_driver.cc
+            ../tests/core/host/operation_fixture.hh
           ];
           tsugumi_arm_shell_tests = [
             ../tests/core/cmake/host-rpc.cmake
