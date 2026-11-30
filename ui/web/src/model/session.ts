@@ -1,5 +1,6 @@
 import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
 import { structuredValue } from "../../shared/structuredValue"
+import type { EnvironmentState, InlineDraft, SyncState, UndoEntry } from './sessionState'
 import { formatDuration } from './format'
 import { type CardRunState, cardState, executionActivityText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
 import { parameterFloat } from './cardParameters'
@@ -24,7 +25,7 @@ import { api, onServerEvent } from '../api'
 import { projectHost } from '../wire/projectHost'
 import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } from '../wire/host'
 import { decodeViewInput } from '../wire/hostViews'
-import { environmentHost, environmentProgress, environmentState, type EnvPublicState } from '../wire/environment'
+import { environmentHost, environmentProgress, environmentState } from '../wire/environment'
 import { parse, arr, clone, dbl, get, isObj, J, jeq, JObj, num, obj, real, serialize, str, tryParse } from '../../shared/json'
 import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, Stage, StageProgress } from './canvasKit'
@@ -39,27 +40,6 @@ import { cardPermissions } from './permissions'
 import { L } from '../i18n'
 import { stageProgressOf } from './stagePipeline'
 
-/** A Draft being written on its Card: its content as typed so far. */
-export interface InlineDraft {
-  card: CardKey
-  content: string
-  initialContent: string
-  initialReadme?: string
-  revision: RevisionEdit
-}
-
-/** The documents as files, relative to the external's folder. */
-export type SyncState =
-  | { kind: 'saved' }
-  | { kind: 'saving' }
-  | { kind: 'failed'; message: string }
-  | { kind: 'offline' }
-  /** Card changes wait until the run ends. */
-
-export type EnvironmentState = EnvPublicState | { state: 'reconnecting' }
-
-/** Undo consists solely of the host's guarded inverse edits. */
-export interface UndoEntry { operation: H.ProjectEditsT }
 const mapEq = <V>(a: Map<string, V>, b: Map<string, V>, eq: (x: V, y: V) => boolean) =>
   a.size === b.size && [...a].every(([k, v]) => b.has(k) && eq(v, b.get(k)!))
 

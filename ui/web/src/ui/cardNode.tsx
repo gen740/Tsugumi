@@ -9,7 +9,7 @@ import {
 } from '../model/canvasKit'
 import { BoundaryPort, WireStyle } from '../model/canvas'
 import { CardKey } from '../model/documentValues'
-import { InlineDraft } from '../model/session'
+import type { InlineDraft } from '../model/sessionState'
 import { KIND_LABEL } from '../model/cardDefinition'
 import { cardState } from '../model/cardRunState'
 import { formatDuration, formatShortDuration, relativeAge } from '../model/format'

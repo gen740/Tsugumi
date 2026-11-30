@@ -17,11 +17,3 @@ struct ExternalProject: Equatable {
   /// Card id -> its definition files (_card.json, README.md, _comments.json).
   var definitions: [String: DefinitionDraft]
 }
-
-/// Save/sync state, shown separately from the run state.
-enum SyncState: Equatable {
-  case saved
-  case saving
-  case failed(String)
-  case offline
-}

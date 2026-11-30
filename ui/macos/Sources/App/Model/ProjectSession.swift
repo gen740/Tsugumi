@@ -105,17 +105,6 @@ final class ProjectSession {
     dirty || draftFinishTask != nil || inlineDraft.map { $0.content != $0.initialContent } == true
   }
 
-  /// A Draft being written on its Card: its name and content as typed so far.
-  struct InlineDraft {
-    var card: CardKey
-    var content: String
-    var initialContent: String
-    var initialReadme: String?
-    let revision: RevisionEdit
-  }
-
-  struct UndoEntry { let operation: Tsugumi_Host_ProjectEditsT }
-
   @ObservationIgnored private let documentRevisions = DocumentRevisions()
   @ObservationIgnored private var operationTask: Task<Tsugumi_RPC_SaveResultT, Error>?
   var operateProject: (Tsugumi_Host_ProjectOperateRequestT) async throws -> Tsugumi_RPC_SaveResultT = {
@@ -1177,11 +1166,6 @@ final class ProjectSession {
   /// Wait for submitted actions. Rejected editor text remains with its editor.
   func save() async { _ = try? await operationTask?.value }
 
-  struct ReloadApproval: Identifiable {
-    let id = UUID()
-    let baseRev: UInt64
-    let permissions: [String]
-  }
   var reloadApproval: ReloadApproval?
   private(set) var reloadingExternal = false
 
