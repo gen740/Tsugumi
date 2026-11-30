@@ -15,6 +15,7 @@
 #endif
 
 #include <filesystem>
+#include <charconv>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -54,7 +55,7 @@ auto Usage() -> void {
                "       tsugumi host-path unbind PROJECT NAME\n"
                "       tsugumi call <RequestName> ['<json>']\n"
                "       tsugumi web [--port N] [--no-browser] [project folder]\n"
-               "       tsugumi mcp\n"
+               "       tsugumi mcp [--http PORT --public-base-url https://HOST/PREFIX]\n"
                "       tsugumi trace FILE\n"
                "       tsugumi update | uninstall [--yes] | --version\n"
                "Tools work as the host's external Agent principal.\n";
@@ -197,7 +198,18 @@ auto main(int argc, char** argv) -> int {
       PrintTools(executable);
       return 0;
     }
-    if (command == "mcp") return RunMcp(executable);
+    if (command == "mcp") {
+      if (args.size() == 1) return RunMcp(executable);
+      unsigned short port{};
+      if (args.size() == 5 && args[1] == "--http" && args[3] == "--public-base-url") {
+        auto end = args[2].data() + args[2].size();
+        auto parsed = std::from_chars(args[2].data(), end, port);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && port)
+          return RunMcpHttp(executable, port, args[4]);
+      }
+      Usage();
+      return 64;
+    }
     if (command == "trace") return PrintTrace(args);
     if (command == "update") return Update(LaunchFromEnvironment(executable).root);
     if (command == "uninstall") return Uninstall({args.begin() + 1, args.end()});

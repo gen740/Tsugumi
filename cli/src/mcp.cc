@@ -23,7 +23,7 @@ namespace tsugumi::cli {
 namespace {
 namespace C = tsugumi::client;
 
-constexpr const char* kVersions[] = {"2025-06-18", "2025-03-26", "2024-11-05"};
+constexpr const char* kVersions[] = {"2025-06-18", "2025-11-25", "2025-03-26", "2024-11-05"};
 
 auto OpenTool() -> std::string {
   return json::Encode(json::Members{
@@ -81,61 +81,52 @@ auto FailureContent(const std::string& kind, const std::string& diagnostic) -> C
           {}};
 }
 
-class Server {
+class Server final : public McpSession {
  public:
   explicit Server(Launch launch) : tools_(std::move(launch)) {}
 
-  auto Run() -> int {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-      if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
-      json::Members message;
-      try {
-        message = json::Object(line);
-      } catch (...) {
-        Reply("null", {}, R"({"code":-32700,"message":"parse error"})");
-        continue;
-      }
-      std::erase_if(workers_, [](auto& worker) {
-        return worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-      });
-      Handle(std::move(message));
-    }
+  auto Submit(json::Members message, McpReply send) -> void override {
+    std::lock_guard guard(submit_);
+    std::erase_if(workers_, [](auto& worker) {
+      return worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+    Handle(std::move(message), std::move(send));
+  }
+
+  ~Server() override {
     {
       std::lock_guard lock(mutex_);
       for (auto& [_, stop] : calls_) stop.request_stop();
     }
     for (auto& worker : workers_) worker.get();
-    return 0;
   }
 
  private:
-  auto Reply(const std::string& id, const std::string& result, const std::string& error = {}) -> void {
+  static auto Reply(const McpReply& send, const std::string& id, const std::string& result, const std::string& error = {}) -> void {
     json::Members out{{"jsonrpc", json::Quote("2.0")}, {"id", id}};
     if (!error.empty())
       out["error"] = error;
     else
       out["result"] = result;
-    std::lock_guard lock(output_);
-    std::cout << json::Encode(out) << '\n' << std::flush;
+    send(json::Encode(out));
   }
 
   auto Failure(int code, const std::string& message) -> std::string {
     return json::Encode(json::Members{{"code", std::to_string(code)}, {"message", json::Quote(message)}});
   }
 
-  auto Handle(json::Members m) -> void {
+  auto Handle(json::Members m, McpReply send) -> void {
     const auto id = json::Get(m, "id");
     const bool request = id != "null";
     try {
-      Dispatch(m, id, request);
+      Dispatch(m, id, request, send);
     } catch (const std::exception& e) {
       // Malformed params: an error for a request, nothing for a notification.
-      if (request) Reply(id, {}, Failure(-32602, std::string("invalid params: ") + e.what()));
+      if (request) Reply(send, id, {}, Failure(-32602, std::string("invalid params: ") + e.what()));
     }
   }
 
-  auto Dispatch(const json::Members& m, const std::string& id, bool request) -> void {
+  auto Dispatch(const json::Members& m, const std::string& id, bool request, const McpReply& send) -> void {
     const auto method = json::Text(m, "method");
     const auto params = json::Get(m, "params", "{}");
     if (method == "notifications/cancelled") {
@@ -150,20 +141,20 @@ class Server {
       std::string version = kVersions[0];
       for (const auto* v : kVersions)
         if (asked == v) version = v;
-      return Reply(id, json::Encode(json::Members{
+      return Reply(send, id, json::Encode(json::Members{
                            {"protocolVersion", json::Quote(version)},
                            {"capabilities", R"({"tools":{}})"},
                            {"serverInfo", R"({"name":"tsugumi","version":"0"})"},
                            {"instructions", json::Quote(kInitialInstructions)}}));
     }
-    if (method == "ping") return Reply(id, "{}");
+    if (method == "ping") return Reply(send, id, "{}");
     if (method == "tools/list") {
       // Listing may start the host; the stdin loop keeps reading meanwhile.
-      workers_.push_back(std::async(std::launch::async, [this, id] {
+      workers_.push_back(std::async(std::launch::async, [this, id, send] {
         try {
-          Reply(id, json::Encode(json::Members{{"tools", Tools()}}));
+          Reply(send, id, json::Encode(json::Members{{"tools", Tools()}}));
         } catch (const std::exception& e) {
-          Reply(id, {}, Failure(-32603, e.what()));
+          Reply(send, id, {}, Failure(-32603, e.what()));
         }
       }));
       return;
@@ -176,7 +167,7 @@ class Server {
         if (!calls_.emplace(id, stop).second)
           throw std::runtime_error("duplicate active request ID");
       }
-      workers_.push_back(std::async(std::launch::async, [this, id, params, stop] {
+      workers_.push_back(std::async(std::launch::async, [this, id, params, stop, send] {
         Content result;
         try {
           const auto p = json::Object(params);
@@ -192,12 +183,12 @@ class Server {
           std::lock_guard lock(mutex_);
           calls_.erase(id);
         }
-        Reply(id, ResultJson(result));
+        Reply(send, id, ResultJson(result));
       }));
       return;
     }
     // Other notifications need no answer.
-    if (request) Reply(id, {}, Failure(-32601, "method not found: " + method));
+    if (request) Reply(send, id, {}, Failure(-32601, "method not found: " + method));
   }
 
   auto Tools() -> std::string {
@@ -272,7 +263,7 @@ class Server {
 
   AgentTools tools_;
   std::mutex mutex_;
-  std::mutex output_;
+  std::mutex submit_;
   std::atomic<bool> rules_sent_{false};
   std::map<std::string, std::stop_source> calls_;
   std::vector<std::future<void>> workers_;
@@ -280,9 +271,27 @@ class Server {
 
 }  // namespace
 
+auto NewMcpSession(Launch launch) -> std::unique_ptr<McpSession> {
+  return std::make_unique<Server>(std::move(launch));
+}
+
 auto RunMcp(const std::filesystem::path& executable) -> int {
-  Server server(LaunchFromEnvironment(executable, "tsugumi mcp"));
-  return server.Run();
+  std::mutex output;
+  auto write = [&](std::string bytes) {
+    std::lock_guard guard(output);
+    std::cout << bytes << '\n' << std::flush;
+  };
+  auto server = NewMcpSession(LaunchFromEnvironment(executable, "tsugumi mcp"));
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+    try {
+      server->Submit(json::Object(line), write);
+    } catch (const json::DecodeFailure&) {
+      write(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}})");
+    }
+  }
+  return 0;
 }
 
 }  // namespace tsugumi::cli

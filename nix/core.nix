@@ -6,6 +6,7 @@
   ninja,
   pkg-config,
   flatbuffers,
+  boost,
   sqlite,
   zstd,
   libgit2,
@@ -76,6 +77,7 @@ clangStdenv.mkDerivation {
   ];
   # The embedded Nix evaluator: the same Nix as the environment's daemon.
   buildInputs = [
+    boost
     flatbuffers
     sqlite
     zstd
