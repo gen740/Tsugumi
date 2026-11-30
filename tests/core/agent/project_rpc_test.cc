@@ -1730,7 +1730,6 @@ TEST_F(AgentProjectFixture, ExternalShellBoundsTheReplyAndKeepsBothEnds) {
   EXPECT_TRUE(output.starts_with("HEAD"));
   EXPECT_TRUE(output.ends_with("TAIL"));
   EXPECT_TRUE(JsonBool(reply, "/value/stdout_truncated"));
-  EXPECT_EQ(JsonString(reply, "/value/stdout_size"), "100008");
 }
 
 TEST_F(AgentProjectFixture, ModelShellCommandsAndResultsAppearInToolHistory) {
@@ -1784,7 +1783,6 @@ TEST_F(AgentProjectFixture,
   const auto output = JsonString(shell, "/value/stdout_bytes");
   EXPECT_TRUE(output.starts_with("SHELL_HEAD"));
   EXPECT_TRUE(output.ends_with("SHELL_TAIL"));
-  EXPECT_EQ(JsonString(shell, "/value/stdout_size"), "300020");
   EXPECT_EQ(JsonUInt(shell, "/value/stdout_head_bytes") +
                 JsonUInt(shell, "/value/stdout_tail_bytes"),
             output.size());

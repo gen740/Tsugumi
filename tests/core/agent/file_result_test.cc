@@ -58,8 +58,6 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
                      json::Encode(json::Members{
                          {"base64", Quote(crypto::base64(binary_output))}})},
                     {"stderr_bytes", Quote(output)},
-                    {"stdout_size", Quote("900000")},
-                    {"stderr_size", Quote("900000")},
                     {"exit_code", "0"},
                     {"stdout_truncated", "true"},
                     {"stderr_truncated", "true"},

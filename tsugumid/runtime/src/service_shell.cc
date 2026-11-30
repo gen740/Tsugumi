@@ -465,7 +465,6 @@ auto shell::Execute(const std::string& command, const std::string& cwd,
       else if (count > 0) {
         auto& output = result.streams[index];
         const auto length = static_cast<size_t>(count);
-        result.sizes[index] += length;
         if (logs[index].is_open()) {
           logs[index].write(buffer, count);
           if (!logs[index])
@@ -652,7 +651,7 @@ auto Service::project_shell(RequestIn& req, const std::atomic<bool>& cancelled)
         WIFEXITED(output.status) ? WEXITSTATUS(output.status) : -1,
         WIFSIGNALED(output.status) ? WTERMSIG(output.status) : 0,
         output.cancelled, output.timed_out, output.truncated[0],
-        output.truncated[1], output.sizes[0], output.sizes[1],
+        output.truncated[1],
         request->output_prefix()
             ? builder.CreateString(request->output_prefix()->str())
             : 0);

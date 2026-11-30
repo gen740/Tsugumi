@@ -671,9 +671,7 @@ table ProjectShellResult {
   timed_out:bool (id: 5);
   stdout_truncated:bool (id: 6);
   stderr_truncated:bool (id: 7);
-  stdout_size:uint64 (id: 8);
-  stderr_size:uint64 (id: 9);
-  output_prefix:string (id: 10);
+  output_prefix:string (id: 8);
 }
 
 /// -> RunPage. The project's runs, newest accepted first.
