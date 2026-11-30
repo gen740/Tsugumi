@@ -4,10 +4,17 @@
 
 The full text is in [docs/Philosophy.md](docs/Philosophy.md). In short:
 
-- People ask the questions, give the results meaning and take responsibility. AI moves the trial and error forward (AI-driven science).
-- The hard part is whether people can come back to judging after handing work over. As with Level 3 of automated driving, "a person checks at the end" means nothing if the process has been lost from sight.
-- So keep the process, not a clean result and a long report. Split processing into pieces you can see through (Cards), make it possible to follow what went in, what was done and what came out, and let people change the conditions of a step they are curious about and run it again by their own hand.
-- What a definition fixes (code and its environment) the machine may build once, share and reuse. What a run produced is for people to judge: do not add automation that keeps, reuses or deletes run data on its own. The tool may suggest; a person decides.
+- Purpose: people ask the questions, give the results meaning and take responsibility; AI moves the trial and error forward (AI-driven science).
+- Principles:
+  1. A trial (a run) is independent of every other and exerts no action on any other trial.
+  2. A trial starts only from its definition and its inputs.
+  3. A trial's invocations form a graph; each has actions (a pure action closes within the trial; random numbers from a seed are part of it) and side effects (what is taken in from or leaves a trace in the real world), which the user manages.
+  4. Reproducibility is whether the same process can be followed and the same action described; what a definition fixes may be built once, shared and reused; a result is settled only by running the whole trial (running part of it from saved inputs is for checking and trying); reproducing side effects is the user's responsibility.
+  5. Records come after reproducibility: keep only what is needed, only what matters to the trial.
+  6. AI is subordinate to people and implements what a person instructed, as intended; from the side of execution, AI and people are not distinguished.
+  7. This philosophy has no exceptions.
+
+The philosophy has no exceptions, only interpretations. When something seems not to fit, find how a principle applies; never add an exception.
 
 ## Map
 
