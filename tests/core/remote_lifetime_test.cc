@@ -296,10 +296,10 @@ TEST_F(JournalBroker, EndedInvocationsEraseJobScratch) {
   current.history().write_sync([&](sql::Db& db) {
     for (const auto& [job, fingerprint] : fingerprints)
       db.prepare("INSERT INTO remote_releases VALUES(?,?,?,?)")
-          .bind(1, job)
+          .bind_blob(1, History::digest_blob(job))
           .bind(2, "worker")
           .bind(3, journal->instance())
-          .bind(4, fingerprint)
+          .bind_blob(4, History::digest_blob(fingerprint))
           .run();
   });
   RemoteJobClient replacement;
@@ -320,7 +320,7 @@ TEST_F(JournalBroker, EndedInvocationsEraseJobScratch) {
   current.history().read([&](sql::Db& db) {
     auto rows = db.prepare("SELECT job_id FROM remote_releases");
     ASSERT_TRUE(rows.step());
-    EXPECT_EQ(rows.text(0), running);
+    EXPECT_EQ(rows.blob(0), History::digest_blob(running));
     EXPECT_FALSE(rows.step());
   });
   journal->finish(running_id, R::JobState::Interrupted, {}, {});

@@ -146,7 +146,7 @@ TEST(RemoteExecutionLifetime,
         db.prepare("SELECT fingerprint FROM remote_releases");
     int count = 0;
     while (releases.step()) {
-      EXPECT_EQ(releases.text(0), fingerprint);
+      EXPECT_EQ(releases.blob(0), History::digest_blob(fingerprint));
       ++count;
     }
     EXPECT_EQ(count, 2);

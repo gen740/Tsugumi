@@ -2237,7 +2237,8 @@ void Scheduler::recover_interrupted() {
               .bind(2, path_key(rec.summary.card))
               .bind(3, rec.summary.invocation);
           if (remote.step()) {
-            rec.summary.execution_job_id = remote.text(0);
+            const auto job = remote.blob(0);
+            rec.summary.execution_job_id = crypto::hex(job.data(), job.size());
             rec.summary.execution_state = RemoteExecutionState::interrupted;
           }
           rec.summary.failure = failure;

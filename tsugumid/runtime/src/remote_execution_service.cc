@@ -794,8 +794,12 @@ auto RemoteExecutionService::release_completed() -> void {
     std::vector<Release> result;
     auto rows = db.prepare(
         "SELECT job_id,service,instance,fingerprint FROM remote_releases");
+    const auto hex = [](const std::string& bytes) {
+      return crypto::hex(bytes.data(), bytes.size());
+    };
     while (rows.step())
-      result.push_back({rows.text(0), rows.text(1), rows.text(2), rows.text(3)});
+      result.push_back({hex(rows.blob(0)), rows.text(1), rows.text(2),
+                        hex(rows.blob(3))});
     return result;
   });
   for (const auto& r : releases) {
@@ -811,7 +815,7 @@ auto RemoteExecutionService::release_completed() -> void {
     }
     service_.history().write_sync([&](sql::Db& db) {
       db.prepare("DELETE FROM remote_releases WHERE job_id=?")
-          .bind(1, r.job)
+          .bind_blob(1, History::digest_blob(r.job))
           .run();
     });
   }
