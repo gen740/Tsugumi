@@ -26,9 +26,6 @@ namespace R = Tsugumi::RPC;
 
 namespace {
 
-std::string key(const CardPath& p) { return path_key(p); }
-CardPath unkey(const std::string& s) { return path_from_key(s); }
-
 namespace S = Tsugumi::State;
 
 std::string waiting_bytes(const std::vector<WaitingInputData>& w) {
@@ -38,7 +35,7 @@ std::string waiting_bytes(const std::vector<WaitingInputData>& w) {
     j->port = wi.port;
     for (const auto& u : wi.upstream) {
       auto uj = std::make_unique<S::UpstreamT>();
-      uj->card = key(u.card);
+      uj->card = path_key(u.card);
       uj->port = u.port;
       j->upstream.push_back(std::move(uj));
     }
@@ -55,7 +52,7 @@ std::vector<WaitingInputData> waiting_from(const std::string& s) {
     WaitingInputData w;
     w.port = wi->port;
     for (const auto& u : wi->upstream)
-      w.upstream.push_back({unkey(u->card), u->port});
+      w.upstream.push_back({path_from_key(u->card), u->port});
     out.push_back(std::move(w));
   }
   return out;
@@ -204,7 +201,7 @@ std::string sources_bytes(const std::vector<InputSourceData>& s) {
   for (const auto& x : s) {
     auto j = std::make_unique<S::InputSourceT>();
     j->port = x.port;
-    j->card = key(x.card);
+    j->card = path_key(x.card);
     j->invocation = x.invocation;
     list.sources.push_back(std::move(j));
   }
@@ -216,7 +213,7 @@ std::vector<InputSourceData> sources_from(const std::string& s) {
   const auto list = flat::decode<S::InputSources>(s);
   if (!list) return out;
   for (const auto& x : list->sources)
-    out.push_back({x->port, unkey(x->card), x->invocation});
+    out.push_back({x->port, path_from_key(x->card), x->invocation});
   return out;
 }
 
@@ -281,7 +278,7 @@ RunSummaryData run_row(sql::Db& db, const sql::Stmt& st) {
   s.status.ended_at = st.opt_i64(6);
   s.status.failure = col_failure(db, st, 7);
   s.source_hash = st.text(8);
-  s.target = unkey(st.text(9));
+  s.target = path_from_key(st.text(9));
   s.propagate = st.i64(10) != 0;
   if (!st.is_null(11)) s.status.commit = st.text(11);
   s.status.partial_run = st.i64(12) != 0;
@@ -305,7 +302,7 @@ auto log_truncated_at(sql::Db& db, const std::string& run_id,
       "SELECT limit_bytes FROM log_truncations WHERE "
       "run_id=? AND card=? AND invocation=?");
   st.bind(1, run_id)
-      .bind(2, key(card))
+      .bind(2, path_key(card))
       .bind(3, build ? -static_cast<int64_t>(invocation)
                      : static_cast<int64_t>(invocation));
   return st.step() ? st.opt_u64(0) : std::nullopt;
@@ -329,7 +326,7 @@ auto inv_row(sql::Db& db, const sql::Stmt& st, const std::string& run_id,
   // failure, waiting
   InvocationSummaryData s;
   s.run_id = run_id;
-  s.card = unkey(st.text(0));
+  s.card = path_from_key(st.text(0));
   s.invocation = st.u64(1);
   s.log_truncated_at_bytes = st.opt_u64(truncation_col);
   s.state = static_cast<CardState>(st.i64(2));
@@ -905,7 +902,7 @@ void History::insert_run(sql::Db& db, const RunSummaryData& s) {
       .bind(7, s.status.ended_at)
       .bind_null(8)
       .bind(9, s.source_hash)
-      .bind(10, key(s.target))
+      .bind(10, path_key(s.target))
       .bind(11, s.propagate)
       .bind(12, s.status.partial_run)
       .bind(13, s.status.uses_partial_result)
@@ -952,7 +949,7 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
       build_cached=excluded.build_cached, detail=excluded.detail
   )SQL");
   st.bind(1, s.run_id)
-      .bind(2, key(s.card))
+      .bind(2, path_key(s.card))
       .bind(3, s.invocation)
       .bind(4, static_cast<int>(s.state))
       .bind(5, s.phase.transform(
@@ -970,7 +967,7 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
   st.bind_blob(14, detail_bytes(db, s)).run();
   db.prepare("INSERT OR IGNORE INTO run_cards(run_id, card) VALUES(?,?)")
       .bind(1, s.run_id)
-      .bind(2, key(s.card))
+      .bind(2, path_key(s.card))
       .run();
 }
 
@@ -1000,7 +997,7 @@ auto History::put_batch(sql::Db& db, const RunBatchData& batch) -> void {
     entry->execution_list = output.execution_list;
     outputs.outputs.push_back(std::move(entry));
   }
-  const auto card = key(batch.card);
+  const auto card = path_key(batch.card);
   db.prepare("INSERT OR REPLACE INTO run_batches VALUES(?,?,?,?,?,?,?,?)")
       .bind(1, batch.run_id)
       .bind(2, card)
@@ -1032,7 +1029,7 @@ auto History::put_remote_job(sql::Db& db, const RemoteJobRecord& job) -> void {
   db.prepare("INSERT INTO remote_jobs VALUES(?,?,?,?,?,?)")
       .bind(1, inv.execution_job_id)
       .bind(2, inv.run_id)
-      .bind(3, key(inv.card))
+      .bind(3, path_key(inv.card))
       .bind(4, inv.invocation)
       .bind(5, job.instance)
       .bind(6, crypto::sha256_hex(job.spec))
@@ -1072,14 +1069,14 @@ void History::complete_invocation(sql::Db& db,
   }
   {
     auto put = [&](const Value& v, int side) {
-      auto path = "runs/" + s.run_id + "/values/" + key(s.card) + "/@" +
+      auto path = "runs/" + s.run_id + "/values/" + path_key(s.card) + "/@" +
                   std::to_string(s.invocation) + (side ? "/out/" : "/in/") +
                   v.name + ".fb";
       auto old = db.prepare(
           "SELECT path FROM ivalues WHERE run_id=? AND card=? AND invocation=? "
           "AND side=? AND port=?");
       if (old.bind(1, s.run_id)
-              .bind(2, key(s.card))
+              .bind(2, path_key(s.card))
               .bind(3, s.invocation)
               .bind(4, side)
               .bind(5, v.name)
@@ -1095,7 +1092,7 @@ void History::complete_invocation(sql::Db& db,
             "side, port, schema_hash, root_type, path, hash) "
             "VALUES(?,?,?,?,?,?,?,?,?)")
           .bind(1, s.run_id)
-          .bind(2, key(s.card))
+          .bind(2, path_key(s.card))
           .bind(3, s.invocation)
           .bind(4, side)
           .bind(5, v.name)
@@ -1134,11 +1131,11 @@ auto History::put_last_input(sql::Db& db, const CardPath& card,
   const auto bytes = flat::encode<S::SavedInputs>(list);
   history_files::create(db, path, bytes);
   auto old = db.prepare("SELECT path FROM last_inputs WHERE card=?");
-  if (old.bind(1, key(card)).step()) history_files::retire(db, old.text(0));
+  if (old.bind(1, path_key(card)).step()) history_files::retire(db, old.text(0));
   db.prepare(
         "INSERT OR REPLACE INTO last_inputs(card, run_id, invocation, "
         "path) VALUES(?,?,?,?)")
-      .bind(1, key(card))
+      .bind(1, path_key(card))
       .bind(2, run_id)
       .bind(3, activation)
       .bind(4, path)
@@ -1152,7 +1149,7 @@ void History::put_artifact(sql::Db& db, const ArtifactData& a) {
       "VALUES(?,?,?,?,?,?,?,?,?,?)");
   insert.bind_blob(1, a.id)
       .bind(2, a.run_id)
-      .bind(3, key(a.card))
+      .bind(3, path_key(a.card))
       .bind(4, a.invocation)
       .bind(5, a.sequence)
       .bind(6, a.counter)
@@ -1240,7 +1237,7 @@ std::vector<LogEnd> History::append_log(sql::Db& db, const std::string& run_id,
   if (auto* file = sqlite3_db_filename(db.get(), "main"); file && *file)
     return history_log::append(db, run_id, card, invocation, stream, text);
   int s = static_cast<int>(stream);
-  std::string ck = key(card);
+  std::string ck = path_key(card);
   auto load = [&](const char* sql_text, bool with_card, bool with_inv) {
     auto st = db.prepare(sql_text);
     int i = 1;
@@ -1321,7 +1318,7 @@ auto History::mark_log_truncated(sql::Db& db, const std::string& run_id,
         "INSERT OR IGNORE INTO log_truncations(run_id, card, invocation, "
         "limit_bytes) VALUES(?,?,?,?)")
       .bind(1, run_id)
-      .bind(2, key(card))
+      .bind(2, path_key(card))
       .bind(3, build ? -static_cast<int64_t>(invocation)
                      : static_cast<int64_t>(invocation))
       .bind(4, limit_bytes)
@@ -1394,7 +1391,7 @@ auto batch_row(const sql::Stmt& row, const std::string& run_id)
     -> RunBatchData {
   RunBatchData batch;
   batch.run_id = run_id;
-  batch.card = unkey(row.text(0));
+  batch.card = path_from_key(row.text(0));
   batch.activation = row.u64(1);
   const auto count = row.u64(2);
   if (count > UINT32_MAX)
@@ -1428,7 +1425,7 @@ auto History::latest_batches(sql::Db& db, const std::string& run_id,
       "WHERE run_id=?1 AND card=b.card) ORDER BY card");
   st.bind(1, run_id);
   if (card)
-    st.bind(2, key(*card));
+    st.bind(2, path_key(*card));
   else
     st.bind_null(2);
   std::vector<RunBatchData> out;
@@ -1446,7 +1443,7 @@ std::vector<InvocationSummaryData> History::invocations(
       "FROM invocations WHERE run_id=?1 AND card=?2 AND invocation>?3 "
       "ORDER BY invocation LIMIT ?4",
       "ORDER BY invocation");
-  st.bind(1, run_id).bind(2, key(card)).bind(3, after).bind(4, limit);
+  st.bind(1, run_id).bind(2, path_key(card)).bind(3, after).bind(4, limit);
   std::vector<InvocationSummaryData> out;
   while (st.step()) out.push_back(inv_row(db, st, run_id, 11, 9, 10));
   return out;
@@ -1461,7 +1458,7 @@ std::optional<InvocationRecordData> History::invocation(
       "record_io, input_sources, build_cached, detail FROM "
       "invocations WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io "
       "IS NOT NULL");
-  st.bind(1, run_id).bind(2, key(card)).bind(3, n);
+  st.bind(1, run_id).bind(2, path_key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
   InvocationRecordData r;
   r.summary = inv_row(db, st, run_id, 13, 11, 12);
@@ -1480,7 +1477,7 @@ std::optional<InvocationSummaryData> History::status(sql::Db& db,
       "duration_ms, failure, waiting, build_cached, detail FROM "
       "invocations "
       "WHERE run_id=?1 AND card=?2 AND invocation=?3 AND record_io IS NULL");
-  st.bind(1, run_id).bind(2, key(card)).bind(3, n);
+  st.bind(1, run_id).bind(2, path_key(card)).bind(3, n);
   if (!st.step()) return std::nullopt;
   return inv_row(db, st, run_id, 11, 9, 10);
 }
@@ -1494,7 +1491,7 @@ std::optional<uint64_t> History::latest_invocation(sql::Db& db,
       "card=?2";
   if (!include_status) q += " AND record_io IS NOT NULL";
   auto st = db.prepare(q);
-  st.bind(1, run_id).bind(2, key(card));
+  st.bind(1, run_id).bind(2, path_key(card));
   if (!st.step() || st.is_null(0)) return std::nullopt;
   return st.u64(0);
 }
@@ -1510,14 +1507,14 @@ bool History::run_has_card(sql::Db& db, const std::string& run_id,
   auto st = db.prepare(
       "SELECT 1 FROM run_cards WHERE run_id=? AND card=? UNION ALL "
       "SELECT 1 FROM runs WHERE run_id=? AND target=? LIMIT 1");
-  st.bind(1, run_id).bind(2, key(card)).bind(3, run_id).bind(4, key(card));
+  st.bind(1, run_id).bind(2, path_key(card)).bind(3, run_id).bind(4, path_key(card));
   return st.step();
 }
 
 std::vector<std::string> History::inner_cards(sql::Db& db,
                                               const std::string& run_id,
                                               const CardPath& card) {
-  const auto prefix = key(card) + "/";
+  const auto prefix = path_key(card) + "/";
   auto st = db.prepare(
       "SELECT DISTINCT card FROM run_cards WHERE run_id=? AND "
       "substr(card,1,length(?2))=?2 ORDER BY card");
@@ -1534,7 +1531,7 @@ History::Aggregate History::aggregate(sql::Db& db, const std::string& run_id,
       "SUM(state=?5), COALESCE(SUM(duration_ms),0) "
       "FROM invocations WHERE run_id=?1 AND card=?2 AND record_io IS NOT NULL");
   st.bind(1, run_id)
-      .bind(2, key(card))
+      .bind(2, path_key(card))
       .bind(3, static_cast<int>(CardState::succeeded))
       .bind(4, static_cast<int>(CardState::failed))
       .bind(5, static_cast<int>(CardState::cancelled));
@@ -1557,7 +1554,7 @@ std::optional<FailureData> History::latest_failure(sql::Db& db,
       "AND record_io IS NOT NULL "
       "ORDER BY invocation DESC LIMIT 1");
   st.bind(1, run_id)
-      .bind(2, key(card))
+      .bind(2, path_key(card))
       .bind(3, static_cast<int>(CardState::failed));
   if (!st.step()) return std::nullopt;
   return col_failure(db, st, 0);
@@ -1707,7 +1704,7 @@ auto History::artifact_outputs(sql::Db& db, const ArtifactData& a)
   auto st = db.prepare(
       "SELECT port,schema_hash,path FROM ivalues WHERE run_id=? AND card=? AND "
       "invocation=? AND side=1 AND schema_hash<>'' ORDER BY port");
-  st.bind(1, a.run_id).bind(2, key(a.card)).bind(3, a.invocation);
+  st.bind(1, a.run_id).bind(2, path_key(a.card)).bind(3, a.invocation);
   while (st.step())
     for (const auto& [id, path] : recorded_artifact_paths(
              history_files::read_registered(db, schema_path(st.text(1))),
@@ -1724,7 +1721,7 @@ auto History::value_metas(sql::Db& db, const std::string& run_id,
       "FROM ivalues v JOIN history_files f USING(path) WHERE v.run_id=? AND "
       "card=? AND invocation=? AND side=? "
       "ORDER BY v.port");
-  st.bind(1, run_id).bind(2, key(card)).bind(3, n).bind(4, input ? 0 : 1);
+  st.bind(1, run_id).bind(2, path_key(card)).bind(3, n).bind(4, input ? 0 : 1);
   std::vector<StoredValueMeta> out;
   while (st.step()) {
     StoredValueMeta m;
@@ -1771,7 +1768,7 @@ std::optional<History::ValuePage> History::value_page(
       "USING(path) "
       "WHERE v.run_id=? AND card=? AND invocation=? AND side=? AND port=?");
   st.bind(1, run_id)
-      .bind(2, key(card))
+      .bind(2, path_key(card))
       .bind(3, n)
       .bind(4, input ? 0 : 1)
       .bind(5, port);
@@ -1803,7 +1800,7 @@ std::optional<History::LastInput> History::last_port_input(
 
 namespace {
 std::string live_key(const InvocationSummaryData& s) {
-  return s.run_id + "|" + key(s.card) + "|" + std::to_string(s.invocation);
+  return s.run_id + "|" + path_key(s.card) + "|" + std::to_string(s.invocation);
 }
 }  // namespace
 
@@ -1822,7 +1819,7 @@ void History::note_output(const std::string& run_id, const CardPath& card,
                           uint64_t invocation) {
   const auto at = now_ms();
   std::lock_guard<std::mutex> l(live_mu_);
-  last_output_[run_id + "|" + key(card) + "|" + std::to_string(invocation)] =
+  last_output_[run_id + "|" + path_key(card) + "|" + std::to_string(invocation)] =
       at;
 }
 
@@ -1863,7 +1860,7 @@ void History::update_detail(sql::Db& db, const InvocationSummaryData& s) {
         "invocation=?")
       .bind_blob(1, detail_bytes(db, s))
       .bind(2, s.run_id)
-      .bind(3, key(s.card))
+      .bind(3, path_key(s.card))
       .bind(4, s.invocation)
       .run();
 }
@@ -1872,7 +1869,7 @@ std::optional<History::LastInput> History::last_input(sql::Db& db,
                                                       const CardPath& card) {
   auto st = db.prepare(
       "SELECT run_id, invocation, path FROM last_inputs WHERE card=?");
-  st.bind(1, key(card));
+  st.bind(1, path_key(card));
   if (!st.step()) return std::nullopt;
   LastInput li;
   li.run_id = st.text(0);
@@ -1920,7 +1917,7 @@ ArtifactData artifact_row(const sql::Stmt& st) {
   ArtifactData a;
   a.id = st.blob(0);
   a.run_id = st.text(1);
-  a.card = unkey(st.text(2));
+  a.card = path_from_key(st.text(2));
   a.invocation = st.u64(3);
   a.sequence = st.u64(4);
   a.counter = st.u64(5);
@@ -1964,7 +1961,7 @@ std::vector<ArtifactData> History::artifacts(
                  "ORDER BY card, invocation, counter LIMIT ?5");
   st.bind(1, run_id);
   if (card)
-    st.bind(2, key(*card));
+    st.bind(2, path_key(*card));
   else
     st.bind_null(2);
   if (invocation)
@@ -1993,7 +1990,7 @@ std::vector<RunSummaryData> History::runs_page(sql::Db& db,
   auto st = db.prepare(q);
   st.bind(1, max_seq).bind(2, below_seq).bind(3, artifacts_only);
   if (card)
-    st.bind(4, key(*card));
+    st.bind(4, path_key(*card));
   else
     st.bind_null(4);
   st.bind(5, limit);
@@ -2038,7 +2035,7 @@ LogRead History::read_log(sql::Db& db, const std::string& run_id,
   if (card && invocation) where += " AND invocation=?4";
   auto bind = [&](sql::Stmt& st) {
     st.bind(1, run_id).bind(2, s);
-    if (card) st.bind(3, key(*card));
+    if (card) st.bind(3, path_key(*card));
     if (card && invocation) st.bind(4, *invocation);
   };
   LogRead out;
@@ -2074,7 +2071,7 @@ LogRead History::read_log(sql::Db& db, const std::string& run_id,
                                  limit, before, since);
   }
   if (terminal) {
-    const auto card_key = card ? key(*card) : "";
+    const auto card_key = card ? path_key(*card) : "";
     const TerminalScope scope{run_id, card_key, invocation.value_or(0), s};
     out = terminal_page(terminal_position(db, scope), std::move(out), offset,
                         tail, limit, before, since);
