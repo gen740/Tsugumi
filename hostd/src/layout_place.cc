@@ -19,6 +19,7 @@
 namespace tsugumi::layout {
 namespace {
 
+using placement::Arc;
 using placement::ceil_to;
 using placement::floor_to;
 using placement::FlowRect;
@@ -28,6 +29,7 @@ using placement::Line;
 using placement::near_to;
 using placement::place_box;
 using placement::round_near;
+using placement::solve_network;
 using placement::union_rect;
 
 // Space between Cards side by side, and more than this between layers.
@@ -40,9 +42,8 @@ constexpr int kWeightFeedback = 1;
 constexpr int kWeightNear = 4;
 constexpr int kWeightLongEnd = 8;
 constexpr int kWeightLong = 32;
-// Sweeps of the ordering, and the longest search of the coordinates.
+// Sweeps of the ordering.
 constexpr int kOrderSweeps = 24;
-constexpr int kSimplexLimit = 4000;
 // A row of unconnected graphs is at least this wide before it wraps.
 constexpr double kShelfMin = 1200;
 
@@ -78,135 +79,7 @@ struct Piece {
   int weight = 0;
 };
 
-struct Arc {
-  int from = 0;
-  int to = 0;
-  long long min = 0;
-  int weight = 0;
-};
-
 auto tenth(double v) -> double { return round_near(v * 10) / 10 + 0; }
-
-// Network simplex: minimises the sum of weight * (x[to] - x[from]) with
-// x[to] - x[from] >= min, over whole numbers.
-auto solve_network(int count, const std::vector<Arc>& arcs)
-    -> std::vector<long long> {
-  std::vector<long long> x(static_cast<size_t>(count), 0);
-  if (count == 0) return x;
-  // A first solution: every variable as low as its arcs allow.
-  for (int pass = 0; pass <= count; pass++) {
-    bool changed = false;
-    for (const auto& a : arcs) {
-      if (x[a.to] < x[a.from] + a.min) {
-        x[a.to] = x[a.from] + a.min;
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
-  auto slack = [&](const Arc& a) { return x[a.to] - x[a.from] - a.min; };
-  // A spanning tree of tight arcs.
-  std::vector<char> in_tree(static_cast<size_t>(count), 0);
-  std::vector<int> tree;
-  in_tree[0] = 1;
-  int size = 1;
-  while (size < count) {
-    bool grew = false;
-    for (size_t i = 0; i < arcs.size(); i++) {
-      const auto& a = arcs[i];
-      if (in_tree[a.from] != in_tree[a.to] && slack(a) == 0) {
-        in_tree[a.from] = 1;
-        in_tree[a.to] = 1;
-        tree.push_back(static_cast<int>(i));
-        size++;
-        grew = true;
-      }
-    }
-    if (grew) continue;
-    int best = -1;
-    long long best_slack = LLONG_MAX;
-    for (size_t i = 0; i < arcs.size(); i++) {
-      const auto& a = arcs[i];
-      if (in_tree[a.from] != in_tree[a.to] && slack(a) < best_slack) {
-        best = static_cast<int>(i);
-        best_slack = slack(a);
-      }
-    }
-    if (best < 0) {
-      // Not connected (does not happen for one graph): carry on from the next
-      // node.
-      *std::find(in_tree.begin(), in_tree.end(), 0) = 1;
-      size++;
-      continue;
-    }
-    const long long delta = in_tree[arcs[best].from] ? best_slack : -best_slack;
-    for (int v = 0; v < count; v++)
-      if (in_tree[v]) x[v] += delta;
-  }
-  // Exchanges: an arc of the tree whose cut would gain from growing leaves it.
-  std::vector<std::vector<int>> adjacent(static_cast<size_t>(count));
-  auto rebuild = [&] {
-    for (auto& l : adjacent) l.clear();
-    for (const int t : tree) {
-      adjacent[arcs[t].from].push_back(arcs[t].to);
-      adjacent[arcs[t].to].push_back(arcs[t].from);
-    }
-  };
-  rebuild();
-  std::vector<char> side(static_cast<size_t>(count), 0);
-  std::vector<int> stack;
-  auto flood = [&](int start, const Arc& without) {
-    std::fill(side.begin(), side.end(), 0);
-    side[start] = 1;
-    stack.assign(1, start);
-    while (!stack.empty()) {
-      const int v = stack.back();
-      stack.pop_back();
-      for (const int w : adjacent[v]) {
-        if (side[w]) continue;
-        if ((v == without.from && w == without.to) ||
-            (v == without.to && w == without.from))
-          continue;
-        side[w] = 1;
-        stack.push_back(w);
-      }
-    }
-  };
-  for (int step = 0; step < kSimplexLimit; step++) {
-    int leaving = -1;
-    for (size_t k = 0; k < tree.size() && leaving < 0; k++) {
-      const Arc e = arcs[tree[k]];
-      flood(e.from, e);  // `side`: the part with the arc's start
-      long long cut = 0;
-      for (const auto& a : arcs) {
-        if (side[a.from] && !side[a.to]) {
-          cut += a.weight;
-        } else if (!side[a.from] && side[a.to]) {
-          cut -= a.weight;
-        }
-      }
-      if (cut < 0) leaving = static_cast<int>(k);
-    }
-    if (leaving < 0) break;
-    int entering = -1;
-    long long best_slack = LLONG_MAX;
-    for (size_t i = 0; i < arcs.size(); i++) {
-      const auto& a = arcs[i];
-      if (!side[a.from] && side[a.to] && slack(a) < best_slack) {
-        entering = static_cast<int>(i);
-        best_slack = slack(a);
-      }
-    }
-    if (entering < 0) break;
-    for (int v = 0; v < count; v++)
-      if (!side[v]) x[v] += best_slack;
-    tree[leaving] = entering;
-    rebuild();
-  }
-  const long long low = *std::min_element(x.begin(), x.end());
-  for (auto& v : x) v -= low;
-  return x;
-}
 
 // For each wire, the nodes it passes (its two ends and the points between).
 struct Chain {

@@ -3,6 +3,7 @@
 //
 // - layout_room.cc: rectangles in the frame of the flow and the free room
 //   for a box among them.
+// - layout_network.cc: the network simplex for positions across the flow.
 //
 // Like the rest of the layout, this is arithmetic on doubles in a fixed
 // order, built without floating point contraction.
@@ -52,5 +53,17 @@ auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool;
 auto place_box(double across_size, double along_size, const FlowRect& near,
                const std::vector<FlowRect>& obstacles,
                const std::vector<Line>& lines, double grid) -> FlowRect;
+
+struct Arc {
+  int from = 0;
+  int to = 0;
+  long long min = 0;
+  int weight = 0;
+};
+
+// Network simplex: minimises the sum of weight * (x[to] - x[from]) with
+// x[to] - x[from] >= min, over whole numbers.
+auto solve_network(int count, const std::vector<Arc>& arcs)
+    -> std::vector<long long>;
 
 }  // namespace tsugumi::layout::placement
