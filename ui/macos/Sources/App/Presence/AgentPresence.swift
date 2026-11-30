@@ -125,6 +125,8 @@ final class AgentPresence {
   // MARK: - Intake
 
   func turnStarted(now: Date = Date()) {
+    // A bird that had gone comes back from here, fading in again.
+    if !visible(at: now) { appearedAt = now }
     working = true
     endedAt = nil
     thought = nil
