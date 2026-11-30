@@ -1,4 +1,5 @@
 import { SessionRuns } from './sessionRuns'
+import { prefixFolder } from './sessionDocument'
 import { cardState, executionActivityText, livenessText, remoteExecutionLabel } from './cardRunState'
 import { cardIcon, definitionKind } from './cardDefinition'
 import { cardComments } from './cardComments'
@@ -24,7 +25,7 @@ export abstract class SessionCanvas extends SessionRuns {
     const prefix = this.projectPrefix(scope)
     if (prefix === undefined) return false
     try {
-      await this.operate(H.ProjectOperationBody.ProjectLayout, new H.ProjectLayoutT(prefix.replace(/\/$/, ''), H.ProjectLayoutAction.Arrange, sceneRequest(this.layoutScene(scope))))
+      await this.operate(H.ProjectOperationBody.ProjectLayout, new H.ProjectLayoutT(prefixFolder(prefix), H.ProjectLayoutAction.Arrange, sceneRequest(this.layoutScene(scope))))
       return true
     } catch (error) {
       this.cardEditFailed(error)
@@ -199,7 +200,7 @@ export abstract class SessionCanvas extends SessionRuns {
   async untangle(scope: string[]) {
     const prefix = this.projectPrefix(scope)
     if (prefix === undefined) return
-    try { await this.operate(H.ProjectOperationBody.ProjectLayout, new H.ProjectLayoutT(prefix.replace(/\/$/, ''), H.ProjectLayoutAction.Untangle, sceneRequest(this.layoutScene(scope)))) }
+    try { await this.operate(H.ProjectOperationBody.ProjectLayout, new H.ProjectLayoutT(prefixFolder(prefix), H.ProjectLayoutAction.Untangle, sceneRequest(this.layoutScene(scope)))) }
     catch (error) { this.cardEditFailed(error) }
   }
 
@@ -208,7 +209,7 @@ export abstract class SessionCanvas extends SessionRuns {
     if (prefix === undefined) return
     const local = (keys: Set<CardKey>) => [...keys].map(k => this.layoutKey(k)).sort()
     try {
-      await this.operate(H.ProjectOperationBody.ProjectMove, new H.ProjectMoveT(prefix.replace(/\/$/, ''), local(cards), [...notes].sort(), dx, dy, snap, sceneRequest(this.layoutScene(scope))))
+      await this.operate(H.ProjectOperationBody.ProjectMove, new H.ProjectMoveT(prefixFolder(prefix), local(cards), [...notes].sort(), dx, dy, snap, sceneRequest(this.layoutScene(scope))))
     } catch (e) { this.cardEditFailed(e) }
   }
 

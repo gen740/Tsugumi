@@ -1,4 +1,5 @@
 import { SessionEditing } from './sessionEditing'
+import { prefixFolder } from './sessionDocument'
 import { structuredValue } from "../../shared/structuredValue"
 import { BUILTIN_CARDS, type DefinitionTemplate, templateBaseName } from './cardDefinition'
 import { validName } from './names'
@@ -68,7 +69,7 @@ export abstract class SessionOperations extends SessionEditing {
   private selectOperation(action: H.ProjectSelectionAction, scope: string[], cards: Iterable<CardKey>, notes: Iterable<string> = [], connections?: J[], at = { x: 0, y: 0 }) {
     const prefix = this.projectPrefix(scope)
     if (prefix === undefined) return
-    void this.operate(H.ProjectOperationBody.ProjectSelection, new H.ProjectSelectionT(prefix.replace(/\/$/, ''), action,
+    void this.operate(H.ProjectOperationBody.ProjectSelection, new H.ProjectSelectionT(prefixFolder(prefix), action,
       [...cards].map(k => this.layoutKey(k)).sort(), [...notes].sort(),
       (connections ?? []).map(w => structuredValue(w)), at.x, at.y)).catch(e => this.cardEditFailed(e))
   }
@@ -99,7 +100,7 @@ export abstract class SessionOperations extends SessionEditing {
   async addCard(t: DefinitionTemplate, scope: string[], at: { x: number; y: number }, name?: string, automaticPlacement = false): Promise<CardKey> {
     const id = await this.newCardId(name ?? templateBaseName(t), scope)
     await this.operate(H.ProjectOperationBody.ProjectCreateCard, new H.ProjectCreateCardT(
-      (this.projectPrefix(scope) ?? '').replace(/\/$/, ''), id, BUILTIN_CARDS[t], at.x, at.y, automaticPlacement))
+      prefixFolder(this.projectPrefix(scope) ?? ''), id, BUILTIN_CARDS[t], at.x, at.y, automaticPlacement))
     this.forgetResult(key([...scope, id]))
     return key([...scope, id])
   }
@@ -108,7 +109,7 @@ export abstract class SessionOperations extends SessionEditing {
     const prefix = this.projectPrefix(scope)
     if (prefix === undefined) throw new Error('Unknown Card scope')
     return this.operate(H.ProjectOperationBody.ProjectTemplateCopy,
-      new H.ProjectTemplateCopyT(prefix.replace(/\/$/, ''), entry.store, entry.name, at.x, at.y))
+      new H.ProjectTemplateCopyT(prefixFolder(prefix), entry.store, entry.name, at.x, at.y))
   }
 
   async listTemplates(): Promise<H.TemplateEntryT[]> {
@@ -130,7 +131,7 @@ export abstract class SessionOperations extends SessionEditing {
     const id = await this.newCardId(base, scope)
     try {
       await this.operate(H.ProjectOperationBody.ProjectCopy, new H.ProjectCopyT(
-        (this.projectPrefix(scope) ?? '').replace(/\/$/, ''), [new H.ProjectCopyItemT(from, id, at.x, at.y)]))
+        prefixFolder(this.projectPrefix(scope) ?? ''), [new H.ProjectCopyItemT(from, id, at.x, at.y)]))
       this.forgetResult(key([...scope, id]))
       return key([...scope, id])
     } catch (e) { this.cardEditFailed(e); return undefined }
@@ -140,7 +141,7 @@ export abstract class SessionOperations extends SessionEditing {
     const newId = await this.newCardId(id, scope)
     try {
       await this.operate(H.ProjectOperationBody.ProjectCopy, new H.ProjectCopyT(
-        (this.projectPrefix(scope) ?? '').replace(/\/$/, ''), [new H.ProjectCopyItemT(`${prefix}definitions/${id}/`, newId, at.x, at.y)]))
+        prefixFolder(this.projectPrefix(scope) ?? ''), [new H.ProjectCopyItemT(`${prefix}definitions/${id}/`, newId, at.x, at.y)]))
       this.forgetResult(key([...scope, newId]))
       return key([...scope, newId])
     } catch (e) { this.cardEditFailed(e); return undefined }
@@ -149,7 +150,7 @@ export abstract class SessionOperations extends SessionEditing {
   async importProject(folder: string, scope: string[], at: { x: number; y: number }): Promise<CardKey> {
     const id = await this.newCardId(folder.split('/').filter(Boolean).pop() ?? 'sub', scope)
     await this.operate(H.ProjectOperationBody.ProjectImport, new H.ProjectImportT(
-      (this.projectPrefix(scope) ?? '').replace(/\/$/, ''), folder, id, at.x, at.y))
+      prefixFolder(this.projectPrefix(scope) ?? ''), folder, id, at.x, at.y))
     this.forgetResult(key([...scope, id]))
     return key([...scope, id])
   }
@@ -165,7 +166,7 @@ export abstract class SessionOperations extends SessionEditing {
     }
     if (!items.length) return new Set()
     try {
-      await this.operate(H.ProjectOperationBody.ProjectCopy, new H.ProjectCopyT(prefix.replace(/\/$/, ''), items, true))
+      await this.operate(H.ProjectOperationBody.ProjectCopy, new H.ProjectCopyT(prefixFolder(prefix), items, true))
       for (const item of items) this.forgetResult(key([...scope, String(item.id)]))
       return new Set(items.map(item => key([...scope, String(item.id)])))
     } catch (e) { this.cardEditFailed(e); return new Set() }
@@ -179,7 +180,7 @@ export abstract class SessionOperations extends SessionEditing {
     const fromId = path(from[0]).pop(), toId = path(to[0]).pop(), prefix = this.projectPrefix(scope)
     if (!fromId || !toId || prefix === undefined || !this.isEditable) return
     if (!validName(fromId) || !validName(toId) || [from[1], to[1]].some(port => port !== '' && !validName(port))) return
-    await this.operate(H.ProjectOperationBody.ProjectConnect, new H.ProjectConnectT(prefix.replace(/\/$/, ''), fromId, from[1], toId, to[1]))
+    await this.operate(H.ProjectOperationBody.ProjectConnect, new H.ProjectConnectT(prefixFolder(prefix), fromId, from[1], toId, to[1]))
   }
 
   removeConnection(index: number, scope: string[]) {
@@ -207,7 +208,7 @@ export abstract class SessionOperations extends SessionEditing {
     const id = await this.newCardId(name, scope)
     try {
       await this.operate(H.ProjectOperationBody.ProjectMakeSubgraph, new H.ProjectMakeSubgraphT(
-        prefix.replace(/\/$/, ''), [...keys].map(k => path(k).pop()!).sort(), id))
+        prefixFolder(prefix), [...keys].map(k => path(k).pop()!).sort(), id))
       return key([...scope, id])
     } catch (e) { this.cardEditFailed(e); return undefined }
   }

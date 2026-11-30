@@ -15,6 +15,10 @@ import { L } from '../i18n'
 const mapEq = <V>(a: Map<string, V>, b: Map<string, V>, eq: (x: V, y: V) => boolean) =>
   a.size === b.size && [...a].every(([k, v]) => b.has(k) && eq(v, b.get(k)!))
 
+/** How hostd's project operations name a project prefix ("" or
+ *  "externals/<name>/…"): without its final slash. */
+export const prefixFolder = (prefix: string) => prefix.replace(/\/$/, '')
+
 // The project as tsugumid confirmed it: its documents, the files it carries
 // (nested projects, notes), the resolved Cards and the derived layout, and
 // how to read them by scope and Card. Deltas are applied in revision order.
