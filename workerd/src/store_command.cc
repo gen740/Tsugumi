@@ -93,7 +93,7 @@ auto Collect(const stdfs::path& root) -> int {
     throw std::runtime_error(
         "a cleanup of this worker's Nix store is already running");
   D::StoreCollectionT record;
-  record.state = "waiting";
+  record.state = D::StoreCollectionState::waiting;
   record.started = Utc();
   record.free_before = FreeBytes(root);
   Save(root, record);
@@ -106,14 +106,14 @@ auto Collect(const stdfs::path& root) -> int {
                     << std::flush;
         },
         [&](uint64_t roots) {
-          record.state = "collecting";
+          record.state = D::StoreCollectionState::collecting;
           record.kept_roots = roots;
           Save(root, record);
           std::cout << "Cleaning up the Nix store, keeping what " << roots
                     << " running job" << (roots == 1 ? "" : "s") << " use.\n"
                     << std::flush;
         });
-    record.state = "done";
+    record.state = D::StoreCollectionState::done;
     record.deleted_paths = collected.paths;
     record.build_directories = collected.build_directories;
     record.freed_bytes = collected.bytes;
@@ -128,7 +128,7 @@ auto Collect(const stdfs::path& root) -> int {
               << ".\n";
     return 0;
   } catch (const std::exception& error) {
-    record.state = "failed";
+    record.state = D::StoreCollectionState::failed;
     record.error = error.what();
     record.free_after = FreeBytes(root);
     record.finished = Utc();
@@ -140,18 +140,19 @@ auto Collect(const stdfs::path& root) -> int {
 
 auto store_collection(const stdfs::path& root) -> D::StoreCollectionT {
   D::StoreCollectionT record;
-  record.state = "none";
+  record.state = D::StoreCollectionState::none;
   const auto bytes = fs::read_file(RecordPath(root));
   if (!bytes) return record;
   auto saved = flat::decode<D::StoreCollection>(*bytes);
   if (!saved) {
-    record.state = "failed";
+    record.state = D::StoreCollectionState::failed;
     record.error = "the record of the last cleanup is unreadable";
     return record;
   }
-  if ((saved->state == "waiting" || saved->state == "collecting") &&
+  if ((saved->state == D::StoreCollectionState::waiting ||
+       saved->state == D::StoreCollectionState::collecting) &&
       !Running(root))
-    saved->state = "interrupted";
+    saved->state = D::StoreCollectionState::interrupted;
   return std::move(*saved);
 }
 

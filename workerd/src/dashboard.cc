@@ -136,20 +136,27 @@ auto ErrorReply(unsigned status, std::string_view error) -> HTTP::Reply {
   result.error = error;
   return Json<D::Error>(result, status);
 }
-auto Status(JobRemovalStatus status) -> std::string_view {
+auto Status(JobRemovalStatus status) -> D::RemovalStatus {
   switch (status) {
     case JobRemovalStatus::Removed:
-      return "removed";
+      return D::RemovalStatus::removed;
     case JobRemovalStatus::AlreadyReleased:
-      return "released";
+      return D::RemovalStatus::released;
     case JobRemovalStatus::ActiveConfirmationRequired:
-      return "active";
+      return D::RemovalStatus::active;
     case JobRemovalStatus::Supervised:
-      return "supervised";
+      return D::RemovalStatus::supervised;
     case JobRemovalStatus::Failed:
-      return "failed";
+      return D::RemovalStatus::failed;
   }
-  return "failed";
+  return D::RemovalStatus::failed;
+}
+// A job's state as `jobs list` names it; the dashboard's enum has its names.
+auto JobStateOf(std::string_view name) -> D::JobState {
+  for (const auto value : D::EnumValuesJobState())
+    if (name == D::EnumNameJobState(value)) return value;
+  throw std::logic_error("worker dashboard: unknown job state " +
+                         std::string(name));
 }
 auto JobName(std::string_view value) -> bool {
   return value.size() == 129 && value[64] == '/' &&
@@ -280,7 +287,7 @@ auto Dashboard::verify_password(std::string_view given)
     -> std::optional<HTTP::Reply> {
   if (const auto wait = locked_seconds()) {
     D::PasswordErrorT result;
-    result.error = "locked";
+    result.error = D::PasswordFailure::locked;
     result.locked_seconds = wait;
     return Json<D::PasswordError>(result, 429);
   }
@@ -296,7 +303,7 @@ auto Dashboard::verify_password(std::string_view given)
       locked_until_ = Clock::now() + kLockouts[step];
     }
     D::PasswordErrorT result;
-    result.error = "wrong_password";
+    result.error = D::PasswordFailure::wrong_password;
     result.locked_seconds = locked_seconds();
     return Json<D::PasswordError>(result, 401);
   }
@@ -369,7 +376,7 @@ auto Dashboard::viewer(const HTTP::Request& request) -> Viewer {
 
 auto Dashboard::state(const Viewer& viewer) -> std::string {
   D::StateT result;
-  result.role = viewer.admin ? "admin" : "guest";
+  result.role = viewer.admin ? D::Role::admin : D::Role::guest;
   result.csrf = viewer.csrf;
   auto& login = *(result.login = std::make_unique<D::LoginT>());
   login.configured = std::filesystem::exists(root_ / "admin-password");
@@ -397,7 +404,7 @@ auto Dashboard::state(const Viewer& viewer) -> std::string {
     auto job = std::make_unique<D::JobT>();
     job->project_scope = std::move(row.project_scope);
     job->job_id = std::move(row.job_id);
-    job->state = std::move(row.state);
+    job->state = JobStateOf(row.state);
     job->bytes = row.bytes;
     job->last_written = std::move(row.last_written);
     job->reason = std::move(row.reason);

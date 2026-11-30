@@ -16,10 +16,13 @@ table Error {
   error:string (required);
 }
 
-/// A refused password check: wrong_password, locked or not_configured, and
-/// the seconds until the next check is allowed.
+/// Why a password check was refused. A worker without an administrator
+/// password answers with an Error (not_configured) instead.
+enum PasswordFailure:ubyte { unspecified = 0, wrong_password, locked }
+
+/// A refused password check, and the seconds until the next check is allowed.
 table PasswordError {
-  error:string (required);
+  error:PasswordFailure;
   locked_seconds:ulong;
 }
 
@@ -50,11 +53,29 @@ table Worker {
   restart_required:bool;
 }
 
+/// A job's state as `tsugumi-workerd jobs list` shows it: the lowercased
+/// Tsugumi.RemoteWorker.JobState of its journal record, or unreadable when
+/// the record cannot be read.
+enum JobState:ubyte {
+  unspecified = 0,
+  missing,
+  uploading,
+  queued,
+  running,
+  cancelling,
+  succeeded,
+  failed,
+  cancelled,
+  interrupted,
+  released,
+  unreadable,
+}
+
 /// A job that still holds data, as `tsugumi-workerd jobs list` shows it.
 table Job {
   project_scope:string (required);
   job_id:string (required);
-  state:string (required);
+  state:JobState;
   bytes:ulong;
   /// UTC, 2006-01-02T15:04:05Z.
   last_written:string (required);
@@ -70,14 +91,24 @@ table Disk {
   total_bytes:ulong;
 }
 
+/// Where the last store cleanup is.
+enum StoreCollectionState:ubyte {
+  /// Never run.
+  none = 0,
+  /// Waits for invocations that are realising their Nix environment.
+  waiting,
+  collecting,
+  done,
+  failed,
+  /// The cleanup process ended before it finished.
+  interrupted,
+}
+
 /// The last cleanup of the worker's private Nix store, which runs only when a
 /// person asks for it (the dashboard or `tsugumi-workerd store gc`). The
 /// cleanup keeps its own record in STATE/store/collection.fb with this table.
 table StoreCollection {
-  /// none (never run), waiting (for invocations that are realising their
-  /// Nix environment), collecting, done, failed or interrupted (the cleanup
-  /// process ended before it finished).
-  state:string (required);
+  state:StoreCollectionState;
   /// UTC, 2006-01-02T15:04:05Z; empty when not yet.
   started:string (required);
   finished:string (required);
@@ -117,10 +148,12 @@ table Host {
   last_seen:string (required);
 }
 
+/// Who is viewing the dashboard.
+enum Role:ubyte { unspecified = 0, admin, guest }
+
 /// GET /api/state, and the reply to a saved setting.
 table State {
-  /// admin or guest.
-  role:string (required);
+  role:Role;
   /// The administrator session's token; empty for a guest.
   csrf:string (required);
   login:Login (required);
@@ -132,11 +165,22 @@ table State {
   collection:StoreCollection (required);
 }
 
+/// What a removal did to one job: removed it, found it already released,
+/// left it because it is active (queued, running or cancelling) or
+/// supervised, or failed (the detail says why).
+enum RemovalStatus:ubyte {
+  unspecified = 0,
+  removed,
+  released,
+  active,
+  supervised,
+  failed,
+}
+
 table Removal {
   /// PROJECT/JOB with full IDs.
   job:string (required);
-  /// removed, released, active, supervised or failed.
-  status:string (required);
+  status:RemovalStatus;
   detail:string (required);
 }
 
