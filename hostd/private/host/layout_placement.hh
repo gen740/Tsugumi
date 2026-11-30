@@ -3,6 +3,7 @@
 //
 // - layout_room.cc: rectangles in the frame of the flow and the free room
 //   for a box among them.
+// - layout_layers.cc: one connected graph drawn in layers along the flow.
 // - layout_network.cc: the network simplex for positions across the flow.
 //
 // Like the rest of the layout, this is arithmetic on doubles in a fixed
@@ -14,6 +15,11 @@
 
 namespace tsugumi::layout::placement {
 
+// Space between Cards side by side, and more than this between layers.
+inline constexpr double kSideGap = 40;
+inline constexpr double kLayerGap = 30;
+// Room a wire passing a layer keeps from the Cards and wires beside it.
+inline constexpr double kLaneGap = 30;
 // Room around notes.
 inline constexpr double kBoxGap = 20;
 
@@ -53,6 +59,37 @@ auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool;
 auto place_box(double across_size, double along_size, const FlowRect& near,
                const std::vector<FlowRect>& obstacles,
                const std::vector<Line>& lines, double grid) -> FlowRect;
+
+// A Card, a bar of a Card in Card, or a point of a wire passing a layer.
+struct Node {
+  int card = -1;  // index in the scene, -1 otherwise
+  bool bar = false;
+  double across = 0;           // size across the flow
+  double along = 0;            // size along it
+  std::vector<double> inputs;  // where its ports are across the flow
+  std::vector<double> outputs;
+  int rank = 0;
+  int order = 0;
+  double at = 0;        // position across the flow
+  double layer_at = 0;  // position along it
+};
+
+// A wire in flow direction. `feedback`: it runs against the flow.
+struct Edge {
+  int from = 0;
+  int from_slot = 0;
+  int to = 0;
+  int to_slot = 0;
+  bool feedback = false;
+};
+
+// Lays out the graph of the nodes in `list` (its wires are `edges`): the
+// layer of each node (`rank`, `layer_at`), its order and its position across
+// the flow (`at`). The points of wires passing a layer are added to `nodes`
+// and `list`. Says where the graph's wires run.
+auto lay_out(std::vector<Node>& nodes, std::vector<Edge> edges,
+             std::vector<int>& list, double grid, bool snap)
+    -> std::vector<Line>;
 
 struct Arc {
   int from = 0;
