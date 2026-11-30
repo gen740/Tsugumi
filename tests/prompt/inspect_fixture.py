@@ -27,6 +27,14 @@ def reply(request):
         params = request["params"]
         name = params["name"]
         arguments = params.get("arguments", {})
+        if name == "project_file_read":
+            spec = next(tool for tool in TOOLS if tool["name"] == name)
+            unknown = sorted(arguments.keys() - spec["inputSchema"]["properties"].keys())
+            if unknown:
+                failure = {"reply": "Failure", "value": {
+                    "kind": "invalid_request", "diagnostic": f"Unknown field: {unknown[0]}",
+                }}
+                return {"isError": True, "content": [{"type": "text", "text": json.dumps(failure)}]}
         if name == "project_inspect" and arguments == {}:
             result = SUMMARY
         elif name == "project_inspect" and arguments == {"detail": True}:

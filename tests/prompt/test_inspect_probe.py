@@ -61,6 +61,10 @@ class InspectProbeTests(unittest.TestCase):
                       [source["path"] for source in full["value"]["sources"]])
         self.assertTrue(call("project_inspect", {"id": "initial"})["isError"])
         self.assertTrue(call("project_save", {})["isError"])
+        invalid = call("project_file_read", {"path": PARAM_PATH, "id": "initial"})
+        self.assertTrue(invalid["isError"])
+        self.assertEqual(json.loads(invalid["content"][0]["text"])["value"],
+                         {"kind": "invalid_request", "diagnostic": "Unknown field: id"})
         file = call("project_file_read", {"path": PARAM_PATH})
         self.assertEqual(json.loads(file["content"][0]["text"])["value"]["bytes"], PARAM_TEXT)
 

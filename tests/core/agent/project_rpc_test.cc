@@ -1258,6 +1258,14 @@ TEST_F(AgentProjectFixture, ProjectToolsReadChangeAndRunWithoutADecision) {
             "permission_denied");
 }
 
+TEST_F(AgentProjectFixture, FileReadReportsUnknownToolArguments) {
+  StartProject();
+  const auto reply = Tool(Conversation("bad-file-read"), "project_file_read",
+                          R"({"path":"definitions/initial/params.nix","id":"initial"})");
+  ASSERT_EQ(reply.Code(), "invalid_request");
+  EXPECT_EQ(reply.Failure()->message()->str(), "Unknown field: id");
+}
+
 TEST_F(AgentProjectFixture,
        LookingUpAnOperationPreservesItsId) {
   StartProject();

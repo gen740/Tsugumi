@@ -452,6 +452,18 @@ def test_concurrent_plugin_and_command_starts_share_one_host(plugin):
         second.close()
 
 
+def test_file_read_names_the_unknown_argument(plugin):
+    mcp, root = plugin
+    write_project(root / "proj")
+    text, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
+    assert not error, text
+    text, error = mcp.call("project_file_read", {"path": "definitions/initial/params.nix", "id": "initial"})
+    assert error, text
+    failure = json.loads(text)["value"]
+    assert failure["kind"] == "invalid_request"
+    assert failure["diagnostic"] == "Unknown field: id"
+
+
 def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     mcp, root = plugin
     mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})

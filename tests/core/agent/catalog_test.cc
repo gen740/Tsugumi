@@ -5,6 +5,7 @@
 
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/json_object.hh"
 
@@ -28,6 +29,73 @@ TEST(AgentCatalog, DraftSaveKeepsPortLessEnds) {
   const auto* edge = project->project()->canvas()->connections()->Get(0);
   EXPECT_EQ(edge->from()->port(), nullptr);
   EXPECT_EQ(edge->to()->port()->str(), "in");
+}
+
+TEST(AgentCatalog, InvalidArgumentsIdentifyTheField) {
+  const auto rejects = [](std::string_view tool, std::string_view args,
+                          std::string_view diagnostic) {
+    try {
+      EncodeProjectRequest(tool, args, 1);
+      ADD_FAILURE() << "Accepted " << args;
+    } catch (const host::Failure& error) {
+      EXPECT_EQ(error.code, "invalid_request");
+      EXPECT_EQ(error.what(), diagnostic);
+    }
+  };
+  rejects("project_file_read", R"({"id":"initial","path":"params.nix"})",
+          "Unknown field: id");
+  rejects("project_file_read", R"({"path":null})",
+          "Missing required field: path");
+  rejects("project_file_read",
+          R"({"offset":"18446744073709551616","path":"p"})",
+          "Invalid scalar for offset");
+  rejects("project_save",
+          R"({"op_id":"s","origin":"agent","changes":[{"value_type":"PutSource"}]})",
+          "Missing union value for value_type");
+  rejects(
+      "project_save",
+      R"({"op_id":"s","origin":"agent","changes":[{"value_type":"PutSource","value":{"path":"p","bytes":{"base64":"!"}}}]})",
+      "bytes: invalid base64");
+}
+
+TEST(AgentCatalog, HostLayoutArgumentsUseTheHostSchema) {
+  namespace H = Tsugumi::Host;
+  const Catalog catalog;
+  const auto frame =
+      catalog.Request("layout_validate",
+                      R"({"json":"{}","removed_cards":["first","last"]})", 42);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(H::VerifyMessageBuffer(verifier));
+  const auto* message = H::GetMessage(frame.data());
+  EXPECT_EQ(message->request_id(), 42u);
+  const auto* layout =
+      message->payload_as_Request()->value_as_LayoutValidateRequest();
+  ASSERT_NE(layout, nullptr);
+  EXPECT_EQ(layout->json()->str(), "{}");
+  ASSERT_EQ(layout->removed_cards()->size(), 2u);
+  EXPECT_EQ(layout->removed_cards()->Get(1)->str(), "last");
+}
+
+TEST(AgentCatalog, EditorArgumentsPreserveAuthoredCardFieldsAndEmptyComments) {
+  const auto frame = EncodeProjectRequest(
+      "project_save",
+      R"({"op_id":"s","origin":"agent","changes":[{"value_type":"PutDefinition","value":{"id":"first","card_json":"{\"type\":\"draft\"}","comments_json":""}}]})",
+      1);
+  namespace R = Tsugumi::RPC;
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(R::VerifyMessageBuffer(verifier));
+  const auto* def = R::GetMessage(frame.data())
+                        ->payload_as_Request()
+                        ->value_as_ProjectSaveRequest()
+                        ->changes()
+                        ->Get(0)
+                        ->value_as_PutDefinition();
+  ASSERT_NE(def, nullptr);
+  EXPECT_EQ(def->card()->symbol(), nullptr);
+  EXPECT_TRUE(def->keep_comments());
+  EXPECT_EQ(def->comments(), nullptr);
 }
 
 TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {

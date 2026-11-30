@@ -1,6 +1,5 @@
 #include "agent/catalog.hh"
 
-#include <flatbuffers/idl.h>
 #include <flatbuffers/reflection.h>
 #include <flatbuffers/util.h>
 
@@ -24,10 +23,8 @@
 #include "tsugumi/util/text.hh"
 
 extern const unsigned char tsugumi_rpc_bfbs[];
-extern const unsigned long tsugumi_rpc_bfbs_size;
 
 extern const unsigned char tsugumi_host_bfbs[];
-extern const unsigned long tsugumi_host_bfbs_size;
 
 extern const unsigned char tsugumi_agent_settings[];
 extern const unsigned long tsugumi_agent_settings_size;
@@ -250,95 +247,20 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   return json::Encode(schema);
 }
 
-auto Normalize(const reflection::Object& object, std::string_view raw)
-    -> std::string {
-  const auto owner = object.name()->string_view();
-  if (owner.starts_with("Tsugumi.Document.")) return std::string(raw);
-  auto values = json::Object(raw);
-  for (const auto* field : *object.fields()) {
-    const auto key = field->name()->str();
-    if (const auto editor_field = EditorField(owner, key); !editor_field.empty()) {
-      if (values.contains(key))
-        throw host::Failure("invalid_request", "Expected " + std::string(editor_field));
-      auto node = values.extract(std::string(editor_field));
-      if (node.empty() || node.mapped() == "null") continue;
-      const auto text = json::String(node.mapped());
-      if (key == "comments" && text.empty()) {
-        values["keep_comments"] = "true";
-        continue;
-      }
-      try {
-        if (key == "project") parse_project_json(text);
-        else if (key == "card") parse_card_json(json::Text(values, "id"), text);
-        else parse_comments_json("definitions/" + json::Text(values, "id") + "/_comments.json", text);
-        // Preserve the input's full precision; the file writer rounds doubles.
-        values[key] = text;
-      } catch (const DocumentError& error) {
-        throw host::Failure(error.code, error.what());
-      }
-      continue;
-    }
-    auto it = values.find(field->name()->str());
-    if (it == values.end() || it->second == "null") continue;
-    const auto& type = *field->type();
-    if (type.base_type() >= reflection::UType &&
-        type.base_type() <= reflection::ULong && type.index() >= 0 &&
-        it->second.starts_with('"')) {
-      // Name the accepted values instead of the parser's position.
-      const auto given = json::String(it->second);
-      std::vector<std::string> names;
-      bool known = false;
-      for (const auto* value : *Schema().enums()->Get(type.index())->values()) {
-        if (!value->value()) continue;
-        names.push_back(value->name()->str());
-        known = known || value->name()->str() == given;
-      }
-      if (!known) {
-        std::string list;
-        for (const auto& n : names) list += (list.empty() ? "" : ", ") + n;
-        throw host::Failure("invalid_request", field->name()->str() +
-                                                   " must be one of " + list +
-                                                   " (got \"" + given + "\")");
-      }
-    } else if (type.base_type() == reflection::Obj) {
-      it->second =
-          Normalize(*Schema().objects()->Get(type.index()), it->second);
-    } else if (type.base_type() == reflection::Union) {
-      const auto tag = json::Text(values, field->name()->str() + "_type");
-      for (const auto* value : *Schema().enums()->Get(type.index())->values()) {
-        if (value->name()->str() == tag &&
-            value->union_type()->base_type() == reflection::Obj)
-          it->second =
-              Normalize(*Schema().objects()->Get(value->union_type()->index()),
-                        it->second);
-      }
-    } else if (type.base_type() == reflection::Vector &&
-               (type.element() == reflection::UByte ||
-                type.element() == reflection::Byte) &&
-               !it->second.empty() && it->second[0] != '[') {
-      std::string bytes;
-      if (it->second[0] == '"')
-        bytes = json::String(it->second);
-      else {
-        const auto encoded = json::Text(json::Object(it->second), "base64");
-        if (!crypto::base64_decode(encoded, bytes))
-          throw std::runtime_error("invalid base64");
-      }
-      std::vector<std::string> numbers;
-      for (unsigned char c : bytes) numbers.push_back(std::to_string(c));
-      it->second = json::Encode(numbers);
-    } else if (type.base_type() == reflection::Vector &&
-               type.element() == reflection::Obj) {
-      auto elements = json::Array(it->second);
-      for (auto& element : elements)
-        element = Normalize(*Schema().objects()->Get(type.index()), element);
-      it->second = json::Encode(elements);
-    }
-  }
-  return json::Encode(values);
-}
-
+// The model's JSON dialect represents 64-bit integers as decimal strings
+// and byte vectors as UTF-8 strings or base64. The reflected field supplies
+// the exact wire type at this boundary, including inside nested unions.
 namespace F = flatbuffers;
+using Dom = hosq::json::GenericDom<>;
+
+template <class Shape>
+auto Decode(const Dom& value, std::string_view field) {
+  Shape shape;
+  if (const auto error = schema::decode(value, shape))
+    throw host::Failure("invalid_request",
+                        std::string(field) + ": " + error->message);
+  return std::move(shape.value());
+}
 
 template <class Visit>
 auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
@@ -368,6 +290,236 @@ auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
     default:
       throw std::logic_error("Expected a FlatBuffers scalar");
   }
+}
+
+template <class T>
+auto Number(const Dom& value, reflection::BaseType type, int enum_index,
+            const reflection::Field& field) -> T {
+  const auto raw = value[""].source();
+  const bool quoted = raw.starts_with('"');
+  const auto text =
+      quoted ? Decode<schema::v::String>(value, field.name()->string_view())
+             : std::string(raw);
+  if (enum_index >= 0 && quoted) {
+    std::string choices;
+    for (const auto* entry : *Schema().enums()->Get(enum_index)->values()) {
+      if (!entry->value()) continue;
+      if (entry->name()->string_view() == text)
+        return static_cast<T>(entry->value());
+      if (!choices.empty()) choices += ", ";
+      choices += entry->name()->str();
+    }
+    throw host::Failure("invalid_request", field.name()->str() +
+                                               " must be one of " + choices +
+                                               " (got \"" + text + "\")");
+  }
+  if (type == reflection::Bool && (text == "true" || text == "false"))
+    return static_cast<T>(text == "true");
+  T number{};
+  if (text.contains('\0') || !F::StringToNumber(text.c_str(), &number))
+    throw host::Failure("invalid_request",
+                        "Invalid scalar for " + field.name()->str());
+  return number;
+}
+
+auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
+                const Dom& input, std::string_view input_name)
+    -> F::Offset<void>;
+
+auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
+                 const Dom& input) -> F::Offset<void> {
+  const auto& type = *field.type();
+  const auto name = field.name()->string_view();
+  if ((type.element() == reflection::UByte ||
+       type.element() == reflection::Byte) &&
+      !input[""].source().starts_with('[')) {
+    std::string bytes;
+    if (input[""].source().starts_with('"'))
+      bytes = Decode<schema::v::String>(input, name);
+    else {
+      schema::v::String encoded;
+      if (input["/base64"].decode_into(encoded) ||
+          !crypto::base64_decode(encoded.value(), bytes))
+        throw host::Failure("invalid_request",
+                            field.name()->str() + ": invalid base64");
+    }
+    return builder
+        .CreateVector(reinterpret_cast<const uint8_t*>(bytes.data()),
+                      bytes.size())
+        .Union();
+  }
+  const auto items = Decode<schema::v::Array<schema::Json>>(input, name);
+  if (type.element() == reflection::String ||
+      type.element() == reflection::Obj) {
+    std::vector<F::Offset<void>> offsets;
+    for (const auto& item : items) {
+      if (type.element() == reflection::String)
+        offsets.push_back(
+            builder.CreateString(Decode<schema::v::String>(item, name))
+                .Union());
+      else
+        offsets.push_back(WriteTable(
+            builder, *Schema().objects()->Get(type.index()), item, name));
+    }
+    return builder.CreateVector(offsets).Union();
+  }
+  return Scalar(type.element(), [&]<class T> {
+    std::vector<T> values;
+    for (const auto& item : items)
+      values.push_back(Number<T>(item, type.element(), type.index(), field));
+    return builder.CreateVector(values).Union();
+  });
+}
+
+// Copy the validated editor document itself. Repacking a native object would
+// collapse present empty vectors, which are significant in document files.
+auto WriteEditorDocument(F::FlatBufferBuilder& builder,
+                         const reflection::Object& object,
+                         std::string_view field, const std::string& text,
+                         const std::string& id) -> F::Offset<void> try {
+  std::string buffer;
+  if (field == "project") {
+    buffer = parse_project_json(text).buffer;
+  } else if (field == "card") {
+    // Validation fills runtime defaults. The edit carries the authored fields.
+    const auto path = "definitions/" + id + "/_card.json";
+    parse_card_json(id, text, path);
+    buffer = document_text::parse(document_text::Schema::Card, path, text);
+  } else {
+    buffer = parse_comments_json("definitions/" + id + "/_comments.json", text)
+                 .buffer;
+  }
+  return F::CopyTable(builder, Schema(), object,
+                      *F::GetRoot<F::Table>(buffer.data()))
+      .Union();
+} catch (const DocumentError& error) {
+  throw host::Failure(error.code, error.what());
+}
+
+auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
+                const Dom& input, std::string_view input_name)
+    -> F::Offset<void> {
+  const auto fields =
+      Decode<schema::v::Mapping<schema::v::String, schema::Json>>(input,
+                                                                  input_name);
+  std::map<std::string, const Dom*> members;
+  const auto owner = object.name()->string_view();
+  for (const auto& [key, value] : fields) {
+    const auto* field = key.contains('\0')
+                            ? nullptr
+                            : object.fields()->LookupByKey(key.c_str());
+    if (field) {
+      const auto editor = EditorField(owner, key);
+      if (!editor.empty())
+        throw host::Failure("invalid_request",
+                            "Expected " + std::string(editor));
+    } else {
+      const auto found =
+          std::ranges::find_if(*object.fields(), [&](const auto* candidate) {
+            return !key.empty() &&
+                   EditorField(owner, candidate->name()->string_view()) == key;
+          });
+      if (found == object.fields()->end())
+        throw host::Failure("invalid_request", "Unknown field: " + key);
+      field = *found;
+    }
+    if (value[""].source() != "null")
+      members.emplace(field->name()->str(), &value);
+  }
+  bool keep_comments = false;
+  std::vector<std::pair<F::voffset_t, F::Offset<void>>> offsets;
+  for (const auto* field : *object.fields()) {
+    const auto name = field->name()->str();
+    const auto editor = EditorField(owner, name);
+    const auto it = members.find(name);
+    if (it == members.end()) {
+      if (field->required())
+        throw host::Failure("invalid_request",
+                            "Missing required field: " +
+                                (editor.empty() ? name : std::string(editor)));
+      continue;
+    }
+    const auto& type = *field->type();
+    const auto& value = *it->second;
+    F::Offset<void> offset;
+    switch (type.base_type()) {
+      case reflection::String:
+        offset = builder.CreateString(Decode<schema::v::String>(value, name))
+                     .Union();
+        break;
+      case reflection::Vector:
+        offset = WriteVector(builder, *field, value);
+        break;
+      case reflection::Obj: {
+        const auto& child = *Schema().objects()->Get(type.index());
+        if (editor.empty()) {
+          offset = WriteTable(builder, child, value, name);
+          break;
+        }
+        const auto text = Decode<schema::v::String>(value, editor);
+        if (name == "comments" && text.empty() &&
+            object.fields()->LookupByKey("keep_comments")) {
+          keep_comments = true;
+          continue;
+        }
+        const auto id = members.find("id");
+        offset = WriteEditorDocument(
+            builder, child, name, text,
+            id == members.end() ? ""
+                                : Decode<schema::v::String>(*id->second, "id"));
+        break;
+      }
+      case reflection::Union: {
+        const auto key = name + "_type";
+        const auto tag = members.find(key);
+        if (tag == members.end())
+          throw host::Failure("invalid_request", "Missing " + key);
+        const auto n =
+            Number<uint8_t>(*tag->second, reflection::UType, type.index(),
+                            *object.fields()->LookupByKey(key.c_str()));
+        const auto* member =
+            Schema().enums()->Get(type.index())->values()->LookupByKey(n);
+        if (!member || !n)
+          throw host::Failure("invalid_request", "Invalid " + key);
+        offset = WriteTable(
+            builder, *Schema().objects()->Get(member->union_type()->index()),
+            value, name);
+        break;
+      }
+      default:
+        continue;
+    }
+    offsets.emplace_back(field->offset(), offset);
+  }
+  const auto start = builder.StartTable();
+  for (const auto& [field, offset] : offsets) builder.AddOffset(field, offset);
+  for (const auto& [name, value] : members) {
+    const auto& field = *object.fields()->LookupByKey(name.c_str());
+    const auto& type = *field.type();
+    if (keep_comments && name == "keep_comments") continue;
+    if (F::IsScalar(type.base_type()))
+      Scalar(type.base_type(), [&]<class T> {
+        const T number =
+            Number<T>(*value, type.base_type(), type.index(), field);
+        if (type.base_type() == reflection::UType && number != 0 &&
+            !members.contains(
+                name.substr(0, name.size() - std::string_view("_type").size())))
+          throw host::Failure("invalid_request",
+                              "Missing union value for " + name);
+        if (field.optional())
+          builder.AddElement(field.offset(), number);
+        else if constexpr (std::floating_point<T>)
+          builder.AddElement(field.offset(), number,
+                             static_cast<T>(field.default_real()));
+        else
+          builder.AddElement(field.offset(), number,
+                             static_cast<T>(field.default_integer()));
+      });
+  }
+  if (keep_comments)
+    builder.AddElement<uint8_t>(
+        object.fields()->LookupByKey("keep_comments")->offset(), 1);
+  return F::Offset<void>(builder.EndTable(start));
 }
 
 template <class T>
@@ -493,18 +645,6 @@ auto ReadTable(const reflection::Object& object, const F::Table& table)
     }
   }
   return json::Encode(values);
-}
-
-auto Parser() -> std::unique_ptr<flatbuffers::Parser> {
-  auto parser = std::make_unique<flatbuffers::Parser>();
-  parser->opts.strict_json = true;
-  parser->opts.output_default_scalars_in_json = true;
-  parser->opts.indent_step = -1;
-  if (!parser->Deserialize(
-          host_schema ? tsugumi_host_bfbs : tsugumi_rpc_bfbs,
-          host_schema ? tsugumi_host_bfbs_size : tsugumi_rpc_bfbs_size))
-    throw std::runtime_error("cannot load project RPC schema");
-  return parser;
 }
 
 }  // namespace
@@ -849,26 +989,32 @@ auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
       });
   if (found == requests->values()->end())
     throw std::runtime_error("unknown project operation");
-  const auto request_name = (*found)->name()->str();
-  const auto* object =
-      Schema().objects()->LookupByKey((Namespace() + request_name).c_str());
-  auto body = json::Encode(json::Members{
-      {"request_id", std::to_string(id)},
-      {"payload_type", json::Quote("Request")},
-      {"payload",
-       json::Encode(json::Members{{"value_type", json::Quote(request_name)},
-                                  {"value", Normalize(*object, arguments)}})}});
-  auto parser = Parser();
-  if (!parser->ParseJson(body.c_str())) {
-    auto diagnostic = parser->error_;
-    std::replace(diagnostic.begin(), diagnostic.end(), '\n', ' ');
-    throw host::Failure(
-        "invalid_request",
-        std::string(name) +
-            ": arguments do not match its schema: " + diagnostic);
+  const auto tag = (*found)->value();
+  const auto& object =
+      *Schema().objects()->Get((*found)->union_type()->index());
+  F::FlatBufferBuilder builder;
+  Dom input;
+  if (const auto error = input.assign(arguments))
+    throw host::Failure("invalid_request", std::string(name) + ": " +
+                                               schema::detail::describe(error));
+  const auto value = WriteTable(builder, object, input, name);
+  namespace H = Tsugumi::Host;
+  namespace R = Tsugumi::RPC;
+  if (host_schema) {
+    const auto request =
+        H::CreateRequest(builder, static_cast<H::RequestPayload>(tag), value);
+    H::FinishMessageBuffer(
+        builder,
+        H::CreateMessage(builder, id, H::Payload::Request, request.Union()));
+  } else {
+    const auto request =
+        R::CreateRequest(builder, static_cast<R::RequestPayload>(tag), value);
+    R::FinishMessageBuffer(
+        builder,
+        R::CreateMessage(builder, id, R::Payload::Request, request.Union()));
   }
-  return {reinterpret_cast<const char*>(parser->builder_.GetBufferPointer()),
-          parser->builder_.GetSize()};
+  return {reinterpret_cast<const char*>(builder.GetBufferPointer()),
+          builder.GetSize()};
 }
 
 auto Catalog::HostRequest(std::string_view name, std::string_view arguments,
