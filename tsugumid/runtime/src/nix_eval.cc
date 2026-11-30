@@ -56,6 +56,7 @@
 #include "nix_eval.hh"
 #include "nix_evaluation_reads.hh"
 #include "nix_evaluator_wire.hh"
+#include "nix_source_fetcher.hh"
 #include "tsugumi/protocol/nix_evaluator_generated.h"
 #include "tsugumi/protocol/vm_project_generated.h"
 #include "tsugumi/util/fs.hh"
@@ -84,6 +85,7 @@ using nix_eval::pack_scope;
 using nix_eval::pack_source;
 using nix_eval::receive;
 using nix_eval::send;
+using nix_eval::SourceFetcher;
 using nix_eval::translated;
 using nix_eval::unpack_scope;
 using nix_eval::unpack_source;
@@ -315,64 +317,6 @@ auto NixEvaluator::build_client(int argc, char** argv) -> std::optional<int> {
 }
 
 namespace {
-
-struct SourceFetcher {
-  nix::fetchers::Settings settings;
-  nix::ref<nix::Store> store = nix::openStore();
-  std::map<nix::Hash, nix::StorePath> fetched;
-
-  SourceFetcher() {
-    nix::experimentalFeatureSettings.set("extra-experimental-features",
-                                         "flakes fetch-tree");
-    nix::loadConfFile(settings);
-  }
-
-  auto lock(const std::string& url) -> NixSource {
-    const auto input = nix::fetchers::Input::fromURL(settings, url);
-    const auto [path, locked] = input.fetchToStore(settings, *store);
-    const auto hash = store->queryPathInfo(path)->narHash;
-    const auto rev = locked.getRev();
-    return {url, rev ? rev->to_string(nix::HashFormat::Base16, false) : "",
-            hash.to_string(nix::HashFormat::SRI, true)};
-  }
-
-  auto materialize(const NixSource& source) -> std::string {
-    auto input = nix::fetchers::Input::fromURL(settings, source.url);
-    if (!source.rev.empty()) {
-      const auto algorithm = source.rev.size() == 64
-                                 ? nix::HashAlgorithm::SHA256
-                                 : nix::HashAlgorithm::SHA1;
-      input = input.applyOverrides(
-          std::nullopt,
-          nix::Hash::parseNonSRIUnprefixed(source.rev, algorithm));
-    }
-    auto attrs = input.toAttrs();
-    attrs.insert_or_assign("narHash", source.nar_hash);
-    return materialize(
-        nix::fetchers::Input::fromAttrs(settings, std::move(attrs)));
-  }
-
-  auto materialize(const nix::fetchers::Input& input) -> std::string {
-    const auto expected = input.getNarHash();
-    if (!expected)
-      throw std::runtime_error("nixPath source requires narHash");
-    if (auto found = fetched.find(*expected); found != fetched.end())
-      return store->printStorePath(found->second);
-    // A locked fetchTree source is a fixed-output NAR named "source".
-    // Reuse a valid object already in the store, including a flake input
-    // fetched by the test harness, without a network round trip.
-    auto path = store->makeFixedOutputPath(
-        "source", {nix::FileIngestionMethod::NixArchive, *expected, {}});
-    store->addTempRoot(path);
-    if (!store->isValidPath(path))
-      path = input.fetchToStore(settings, *store).first;
-    store->addTempRoot(path);
-    if (store->queryPathInfo(path)->narHash != *expected)
-      throw std::runtime_error("nixPath source narHash mismatch");
-    fetched.emplace(*expected, path);
-    return store->printStorePath(path);
-  }
-};
 
 // Use Nix's scalar conversion rules while streaming container members into
 // the byte budget. The regular Nix JSON conversion builds the entire result
