@@ -33,26 +33,31 @@ Cards by their path; the core converts at the edge.
   the run is accepted for its target Cards and their enclosing Cards. A Card
   first named by a later record (an input source, for example) is appended
   then. `definition` is a `RunCard` FlatBuffer
-  ([runtime_state.fbs](../../protocol/runtime_state.fbs)): the accepted
-  `_card.json` (what `RunDefinitionPaths` returns), the declared input and
-  output port names, which per-invocation values name by index, and what
-  every invocation of the Card shares: parameters, secret names, the remote
-  execution service and run list labels. A port first seen in a record is
-  appended. A Card counts as recorded in a run once it has an invocation or a
-  batch row.
+  ([runtime_state.fbs](../../protocol/runtime_state.fbs)) with only the
+  declared input and output port names, which per-invocation values name by
+  index (a port first seen in a record is appended), and what the run learned
+  at run time: the remote execution service and the run list labels from the
+  Card's evaluation. Parameters, secret names and the `_card.json` path
+  (`RunDefinitionPaths`) are read from the run's commit when history is read;
+  only a run without a commit (an unversioned project) keeps them here, since
+  nothing else does. A Card counts as recorded in a run once it has an
+  invocation or a batch row.
 - `invocations(run, card, invocation, activation, state, started_at,
-  ended_at, duration_ms, failure, waiting, record_io, build_cached, detail)`,
-  a `WITHOUT ROWID` table keyed by its first three columns. `record_io` is
-  NULL until the final record commits. `waiting` is SQL NULL when empty,
+  ended_at, failure, waiting, record, build_cached, detail)`, a
+  `WITHOUT ROWID` table keyed by its first three columns. Replies derive the
+  duration from `ended_at - started_at`. `record` is 0 while the final record
+  has not committed, 1 when it has, 2 when it also holds the values.
+  `waiting` is SQL NULL when empty,
   otherwise a FlatBuffer of port and Card indexes. `detail` is one
   independent level-1 zstd frame containing the `InvocationDetail`
   FlatBuffer: the input sources by port and Card index, stages as typed
   `Phase`/`StageOutcome`
   structs with times relative to `started_at` (the three reused build stages
   of a kept build as one time), output ports sent by index, the execution
-  kind, artifact outputs by port index, CPU time, worker reuse, and only
-  those batch positions, parameters, secrets, service names and labels that
-  differ from a plain activation or the Card's `RunCard`. `ready_at` is left
+  kind, artifact outputs by port index, CPU time, worker reuse, whether the
+  Card's secrets were handed to it, and only those batch positions, service
+  names and labels that differ from a plain activation or the Card's
+  `RunCard`. `ready_at` is left
   out when it is the first stage's start. The finished record keeps no remote
   job ID, job state, activity, emulator or resource limits; `remote_jobs` and
   `remote_releases` hold what recovery and release need while a job is live.

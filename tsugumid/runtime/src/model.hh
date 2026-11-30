@@ -112,7 +112,10 @@ struct InvocationSummaryData {
   // A run list entry's label; "" for none.
   std::string implementation_label;
   // Card secret names handed to the Card's process; never their values.
+  // History records only that they were handed; the names come from the
+  // definition at the run's commit.
   std::vector<std::string> secrets;
+  bool secrets_handed = false;
   std::vector<OutputArtifactData> artifact_outputs;
 };
 

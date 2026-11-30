@@ -247,6 +247,25 @@ auto Versions::recover_checkout(
   if (error) log::warn("remove checkout directory: " + error.message());
 }
 
+auto Versions::export_commit(const std::string& commit,
+                             const stdfs::path& dest) -> void {
+  std::lock_guard<std::mutex> l(mu_);
+  Repo r;
+  git_oid oid;
+  if (!open(r, root_) || !resolve_commit(r.get(), commit, oid))
+    throw Failed(FailureKind::not_found, "no version " + commit);
+  Object treeish;
+  check(git_object_lookup(GitOut(treeish), r.get(), &oid, GIT_OBJECT_COMMIT),
+        "export object");
+  git_checkout_options opts{};
+  check(git_checkout_options_init(&opts, GIT_CHECKOUT_OPTIONS_VERSION),
+        "checkout options");
+  opts.checkout_strategy = GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DONT_UPDATE_INDEX |
+                           GIT_CHECKOUT_NO_REFRESH;
+  opts.target_directory = dest.c_str();
+  check(git_checkout_tree(r.get(), treeish.get(), &opts), "export version");
+}
+
 auto Versions::checkout(const std::string& commit, const std::string& op_id,
                         const std::function<void(const stdfs::path&)>& validate,
                         const std::function<void()>& commit_document,

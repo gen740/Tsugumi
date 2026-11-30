@@ -110,6 +110,9 @@ class Versions {
       const std::function<void()>& commit_document, std::string_view fault)
       -> void;
   auto graph(size_t limit, bool include_comments = false) -> VersionGraphData;
+  // Writes the files of `commit` into the empty directory `dest`.
+  auto export_commit(const std::string& commit,
+                     const std::filesystem::path& dest) -> void;
   // Raw layout and definition data of `commit`, without presentation logic.
   auto canvas(const std::string& commit) -> VersionCanvasData;
   // Neutral factual changes, cached in refs/notes/tsugumi-record.

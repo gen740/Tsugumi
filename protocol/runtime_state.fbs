@@ -113,24 +113,28 @@ table Views {
 // (RunCard.inputs, RunCard.outputs). Times are milliseconds after the
 // invocation's started_at.
 
-/// run_cards.definition: what every invocation of one Card in a run shares.
-/// Written for the run's Cards when the run is accepted; a Card or port first
-/// seen in a later record is appended then.
+/// run_cards.definition: the names the run's records refer to by index and
+/// what its invocations learned at run time. The definition itself
+/// (parameters, secret names, the _card.json path) is read from the run's
+/// commit.
 table RunCard {
-  /// The accepted _card.json (RunDefinitionPaths); empty for a Card added
-  /// after acceptance.
-  definition:string;
+  /// One of the Cards the run was accepted for, or an enclosing Card.
+  accepted:bool;
+  /// Port names in declared order; a port first seen in a record is appended.
   inputs:[string];
   outputs:[string];
-  /// The invocation parameters, captured from the run's document.
-  params:Tsugumi.Data.InvocationParams;
-  /// Names of the Card secrets handed to its process, once known.
-  secrets:[string];
-  secrets_known:bool;
   /// The remote execution service its invocations used.
   execution_service:string;
-  /// Run list entry labels by implementation index - 1 ("" for none).
+  /// Run list entry labels by implementation index - 1 ("" for none), from
+  /// the Card's evaluation.
   implementation_labels:[string];
+  /// Only for a run without a commit (an unversioned project), where nothing
+  /// else keeps the definition the run used: its _card.json path, parameters
+  /// and the secret names handed to its process.
+  uncommitted:bool;
+  definition:string;
+  params:Tsugumi.Data.InvocationParams;
+  secrets:[string];
 }
 
 /// An upstream output: the Card's index in the run and its output port index.
@@ -200,11 +204,9 @@ table InvocationDetail {
   batch_index:uint = 1;
   batch_size:uint = 1;
   implementation_index:uint = 1;
-  /// Overrides of the RunCard values.
-  params:Tsugumi.Data.InvocationParams;
-  no_params:bool;
-  secrets:[string];
-  has_secrets:bool;
+  /// The Card's declared secrets were handed to its process.
+  secrets_handed:bool;
+  /// Overrides the RunCard label.
   implementation_label:string;
   has_implementation_label:bool;
   /// Artifact references are retained independently of recording value bytes.

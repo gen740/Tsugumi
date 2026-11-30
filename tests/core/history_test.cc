@@ -141,7 +141,6 @@ TEST(RunHistory, InvocationDetailFrameRoundTripsThroughStatusListAndRecord) {
     // "next" is the first output port the run's Card list learned; the
     // invocation has no parameters and no batch position.
     detail.outputs_sent = {0};
-    detail.no_params = true;
     detail.batch_index = 0;
     detail.batch_size = 0;
     detail.implementation_index = 0;
@@ -634,13 +633,26 @@ struct HistoryFolder {
   ~HistoryFolder() { std::filesystem::remove_all(path); }
 };
 
+struct TestCard {
+  CardPath card;
+  std::vector<std::string> inputs;
+  std::vector<std::string> outputs;
+};
+
 auto accept_run(sql::Db& db, const std::string& run_id,
-                std::vector<RunCardData> cards) -> void {
+                const std::vector<TestCard>& cards) -> void {
   RunSummaryData run;
   run.status.run_id = run_id;
   run.status.state = RunState::running;
   History::insert_run(db, run);
-  History::put_run_cards(db, run_id, cards);
+  std::vector<RunCardData> list;
+  for (const auto& card : cards) {
+    auto& entry = list.emplace_back();
+    entry.card = card.card;
+    entry.inputs = card.inputs;
+    entry.outputs = card.outputs;
+  }
+  History::put_run_cards(db, run_id, list, true);
 }
 
 auto finished(const std::string& run_id, const CardPath& card,
@@ -717,8 +729,7 @@ TEST(RunHistory, OnlyExecutionListsAndUnusualActivationsKeepABatchRow) {
     return batch;
   };
   history.write_sync([](sql::Db& db) {
-    accept_run(db, "1", {{{"step"}, "definitions/step/_card.json", {"x"},
-                          {"next", "done"}, {{"limit", "3"}}}});
+    accept_run(db, "1", {{{"step"}, {"x"}, {"next", "done"}}});
   });
 
   // A plain activation leaves only its invocation row.
@@ -734,8 +745,8 @@ TEST(RunHistory, OnlyExecutionListsAndUnusualActivationsKeepABatchRow) {
     const auto record = History::invocation(db, "1", step, 1);
     ASSERT_TRUE(record);
     EXPECT_EQ(record->summary.batch_activation, 1u);
-    ASSERT_TRUE(record->summary.params);
-    EXPECT_EQ(record->summary.params->front().second, "3");
+    // Parameters come from the run's commit, not the history.
+    EXPECT_FALSE(record->summary.params);
   });
 
   // An execution list keeps its row, and it is the latest.
@@ -794,8 +805,8 @@ TEST(RunHistory, InputSourcesAndWaitingInputsRoundTripByIndex) {
   record.summary.waiting = {{"right", {{{"group", "b"}, "result"},
                                        {{"late"}, "extra"}}}};
   history.write_sync([&](sql::Db& db) {
-    accept_run(db, "7", {{{"a"}, "", {}, {"value"}, {}},
-                         {join, "", {"left", "right"}, {"out"}, {}}});
+    accept_run(db, "7", {{{"a"}, {}, {"value"}},
+                         {join, {"left", "right"}, {"out"}}});
     History::put_status(db, record.summary);
     history.complete_invocation(db, record);
   });
@@ -848,11 +859,10 @@ TEST(RunHistory, CardIndexesBelongToTheirRun) {
   History history(folder.path / "runs.sqlite");
   history.write_sync([&](sql::Db& db) {
     // The same paths in another order, and a Card that never runs.
-    accept_run(db, "1", {{{"a"}, "", {}, {"out"}, {}},
-                         {{"b"}, "", {"in"}, {}, {}}});
-    accept_run(db, "2", {{{"b"}, "", {"in"}, {}, {}},
-                         {{"a"}, "", {}, {"out"}, {}},
-                         {{"idle"}, "", {}, {}, {}}});
+    accept_run(db, "1", {{{"a"}, {}, {"out"}}, {{"b"}, {"in"}, {}}});
+    accept_run(db, "2", {{{"b"}, {"in"}, {}},
+                         {{"a"}, {}, {"out"}},
+                         {{"idle"}, {}, {}}});
     for (const auto* run : {"1", "2"})
       for (const auto* card : {"a", "b"}) {
         auto record = finished(run, {card}, 1, 1, CardState::succeeded, {});

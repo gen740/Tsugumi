@@ -197,6 +197,13 @@ class Service : public RequestSink {
   // A run finished: its record goes to the project's copy soon.
   // A run ended: its result goes to the note of the version it started from.
   auto versions() -> Versions& { return *versions_; }
+  // The resolved document of a run's commit (cached); null without one.
+  auto run_definition(const std::optional<std::string>& commit)
+      -> std::shared_ptr<const Resolution>;
+  // Fills in what an invocation's definition gives: secret names handed and,
+  // with `params`, its parameters.
+  void with_definition(const Resolution* definition, InvocationSummaryData& s,
+                       bool params);
   void note_run_end(const RunStatusData& s, const std::string& facts);
 
  private:
@@ -312,6 +319,8 @@ class Service : public RequestSink {
   ServiceOptions opts_;
   std::unique_ptr<Store> store_;
   std::unique_ptr<History> history_;
+  std::mutex run_definitions_mu_;
+  std::map<std::string, std::shared_ptr<const Resolution>> run_definitions_;
   std::unique_ptr<Versions> versions_;
   std::unique_ptr<NixRunner> nix_;
   std::unique_ptr<PackedBuilds> packed_builds_;

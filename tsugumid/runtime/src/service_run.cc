@@ -11,6 +11,7 @@
 #include <stop_token>
 
 #include "nix.hh"
+#include "nix_params.hh"
 #include "scheduler.hh"
 #include "service.hh"
 #include "tsugumi/document/schema_id.hh"
@@ -462,6 +463,63 @@ void Service::run_history(RequestIn& req) {
   }
 }
 
+auto Service::run_definition(const std::optional<std::string>& commit)
+    -> std::shared_ptr<const Resolution> {
+  if (!commit || commit->empty()) return nullptr;
+  {
+    std::lock_guard lock(run_definitions_mu_);
+    if (const auto found = run_definitions_.find(*commit);
+        found != run_definitions_.end())
+      return found->second;
+  }
+  struct Folder {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                 ("tsugumi-run-definition-" + crypto::uuid4());
+    ~Folder() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } folder;
+  std::filesystem::create_directory(folder.path);
+  std::shared_ptr<const Resolution> resolution;
+  try {
+    versions().export_commit(*commit, folder.path);
+    const auto doc = load_from_disk(folder.path);
+    resolution = resolve(
+        *doc,
+        [&](const std::string& rel) -> std::optional<std::string> {
+          const auto source = doc->sources.find(rel);
+          if (source == doc->sources.end()) return std::nullopt;
+          auto bytes = fs::read_file(folder.path / rel);
+          if (!bytes || crypto::sha256_hex(*bytes) != source->second.hash)
+            return std::nullopt;
+          return bytes;
+        },
+        evaluate_literal_params);
+  } catch (const std::exception& error) {
+    log::error("cannot read the definition of version " + *commit + ": " +
+               error.what());
+    return nullptr;
+  }
+  std::lock_guard lock(run_definitions_mu_);
+  constexpr size_t kCachedDefinitions = 8;
+  if (run_definitions_.size() >= kCachedDefinitions) run_definitions_.clear();
+  run_definitions_.emplace(*commit, resolution);
+  return resolution;
+}
+
+void Service::with_definition(const Resolution* definition,
+                              InvocationSummaryData& s, bool params) {
+  const auto* node = definition ? definition->find(s.card) : nullptr;
+  if (!node) return;
+  if (s.secrets_handed && s.secrets.empty()) s.secrets = node->settings.secrets;
+  if (params && !s.params) {
+    auto& values = s.params.emplace();
+    for (const auto& param : node->settings.params)
+      values.emplace_back(param.parameter.name, param.recorded_value);
+  }
+}
+
 void Service::run_latest_invocations(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunLatestInvocationsRequest();
   require_run_id(*r->run_id(), "run_id");
@@ -469,7 +527,7 @@ void Service::run_latest_invocations(RequestIn& req) {
   const auto fingerprint = store_->current()->execution_fingerprint;
   const auto active = scheduler_->active_status();
   const bool running = active && active->run_id == run_id;
-  auto [rows, batches] = history_->read([&](sql::Db& db) {
+  auto [rows, batches, commit] = history_->read([&](sql::Db& db) {
     const auto run = History::run(db, run_id);
     if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
@@ -477,10 +535,14 @@ void Service::run_latest_invocations(RequestIn& req) {
     auto latest = running || run->source_hash == fingerprint
                       ? History::latest_batches(db, run_id)
                       : std::vector<RunBatchData>{};
-    return std::pair{History::latest_invocations(db, run_id),
-                     std::move(latest)};
+    return std::tuple{History::latest_invocations(db, run_id),
+                      std::move(latest), run->status.commit};
   });
-  for (auto& s : rows) history_->overlay(s);
+  const auto definition = run_definition(commit);
+  for (auto& s : rows) {
+    with_definition(definition.get(), s, false);
+    history_->overlay(s);
+  }
   FBB b;
   std::vector<flatbuffers::Offset<R::InvocationSummary>> out;
   for (const auto& s : rows) out.push_back(wire::invocation(b, s));
@@ -501,19 +563,28 @@ void Service::run_definition_paths(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunDefinitionPathsRequest();
   require_run_id(*r->run_id(), "run_id");
   const auto card = r->card() ? path_key(wire::card_arg(r->card())) : "";
-  const auto paths = history_->read([&](sql::Db& db) {
-    std::set<std::string> paths;
-    bool found = false;
-    for (const auto& [logical, definition] :
-         History::definition_paths(db, r->run_id()->str())) {
-      if (logical == card || card.empty()) found = true;
-      if (card.empty() || logical == card || card.starts_with(logical + '/'))
-        paths.insert(definition);
-    }
-    if (!found)
-      throw Failed(FailureKind::not_found, "No recorded Card definition");
-    return std::vector(paths.begin(), paths.end());
+  // The accepted Cards come from the history, their definition files from
+  // the run's commit.
+  const auto [accepted, commit] = history_->read([&](sql::Db& db) {
+    const auto run = History::run(db, r->run_id()->str());
+    return std::pair{History::accepted_cards(db, r->run_id()->str()),
+                     run ? run->status.commit : std::nullopt};
   });
+  const auto definition = run_definition(commit);
+  std::set<std::string> found_paths;
+  bool found = false;
+  for (const auto& [logical, recorded] : accepted) {
+    const auto* node =
+        definition ? definition->find(path_from_key(logical)) : nullptr;
+    const auto file = node ? node->def_dir + "_card.json" : recorded;
+    if (file.empty()) continue;
+    if (logical == card || card.empty()) found = true;
+    if (card.empty() || logical == card || card.starts_with(logical + '/'))
+      found_paths.insert(file);
+  }
+  if (!found)
+    throw Failed(FailureKind::not_found, "No recorded Card definition");
+  const std::vector paths(found_paths.begin(), found_paths.end());
   FBB b;
   auto result = R::CreateRunDefinitionPaths(b, b.CreateVectorOfStrings(paths));
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunDefinitionPaths,
@@ -530,15 +601,21 @@ void Service::run_invocations(RequestIn& req) {
   if (r->cursor())
     after = cursor_position<uint64_t>(
         history_->open_cursor(r->cursor()->str()).second);
-  auto [rows, batches] = history_->read([&](sql::Db& db) {
-    if (!History::run(db, run_id))
+  auto [rows, batches, commit] = history_->read([&](sql::Db& db) {
+    const auto run = History::run(db, run_id);
+    if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
     if (!History::run_has_card(db, run_id, card))
       throw no_record(db, run_id, card);
-    return std::pair{History::invocations(db, run_id, card, after, limit + 1),
-                     History::latest_batches(db, run_id, card)};
+    return std::tuple{History::invocations(db, run_id, card, after, limit + 1),
+                      History::latest_batches(db, run_id, card),
+                      run->status.commit};
   });
-  for (auto& s : rows) history_->overlay(s);
+  const auto definition = run_definition(commit);
+  for (auto& s : rows) {
+    with_definition(definition.get(), s, false);
+    history_->overlay(s);
+  }
   FBB b;
   std::vector<flatbuffers::Offset<R::InvocationSummary>> out;
   bool more = rows.size() > limit;
@@ -653,6 +730,7 @@ void Service::run_record(RequestIn& req) {
   flatbuffers::Offset<R::InvocationRecord> rec;
   if (exists) {
     InvocationSummaryData summary = o.record ? o.record->summary : *o.status;
+    with_definition(run_definition(o.run.status.commit).get(), summary, true);
     auto values = [&](const std::vector<StoredValueMeta>& metas) {
       std::vector<flatbuffers::Offset<D::NamedValue>> v;
       for (const auto& m : metas) {

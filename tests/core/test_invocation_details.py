@@ -142,3 +142,35 @@ def test_a_project_copy_keeps_recorded_invocation_details(core_factory, project,
     assert params == {"boundary": 1650}, "the parameters of the run, not of the copied document"
     assert text(result.record.outputs[0].contentHash) == digest
     assert text(result.record.summary.executionService) == "local"
+
+
+def test_a_versioned_run_reads_parameters_and_definition_paths_from_its_commit(core_factory, project, tmp_path):
+    """A run of a versioned project keeps no copy of its definition.
+
+    Given a versioned project and a finished run,
+    when the Card's parameters change afterwards,
+    then the record still shows the parameters of the run's commit and the
+    run's definition paths name the Card's _card.json, while the run history
+    stores neither.
+    """
+    import sqlite3
+    from tsugumi_client import new_id
+    daemon = core_factory(mocked_builds=True, mocked_worker=True)
+    client = daemon.connect()
+    graph = Project(project)
+    add_worker(graph, "work", tmp_path / "package", [
+        {"op": "output", "port": "out", "type": "string", "value": "counts"},
+    ], params={"boundary": 1650})
+    graph.save(client)
+    client.call("VersionInitRequest", opId=new_id(), origin="test")
+    run_id = run(client)
+    assert wait_run(client, run_id).state == RunState.succeeded
+    set_param(client, "work", "boundary", 1800)
+    _, params = recorded_params(client, run_id, "work")
+    assert params == {"boundary": 1650}
+    paths = client.call("RunDefinitionPathsRequest", runId=run_id, card=path("work")).paths
+    assert [text(p) for p in paths] == ["definitions/work/_card.json"]
+    daemon.stop()
+    with sqlite3.connect(f"file:{project / '.tsugumi/runs.sqlite'}?mode=ro", uri=True) as db:
+        for (blob,) in db.execute("SELECT definition FROM run_cards"):
+            assert b"boundary" not in blob and b"_card.json" not in blob

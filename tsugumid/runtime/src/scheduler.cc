@@ -2527,12 +2527,13 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
       const auto& node = *doc->resolution->find(card);
       auto& entry = run_cards.emplace_back();
       entry.card = card;
-      entry.definition = node.def_dir + "_card.json";
       for (const auto& port : node.inputs) entry.inputs.push_back(port.name);
       for (const auto& port : node.outputs) entry.outputs.push_back(port.name);
+      entry.definition = node.def_dir + "_card.json";
       entry.params = recorded_params(node.settings.params);
     }
-    History::put_run_cards(db, *s.status.run_id, run_cards);
+    History::put_run_cards(db, *s.status.run_id, run_cards,
+                           s.status.commit.has_value());
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);

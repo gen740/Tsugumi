@@ -136,25 +136,6 @@ class RunCards {
   std::map<std::pair<int64_t, int64_t>, Entry> cards_;
 };
 
-auto params_table(const std::vector<std::pair<std::string, std::string>>& p)
-    -> std::unique_ptr<Tsugumi::Data::InvocationParamsT> {
-  auto params = std::make_unique<Tsugumi::Data::InvocationParamsT>();
-  for (const auto& [name, value] : p) {
-    auto param = std::make_unique<Tsugumi::Data::InvocationParamT>();
-    param->name = name;
-    param->value = value;
-    params->entries.push_back(std::move(param));
-  }
-  return params;
-}
-
-auto params_list(const Tsugumi::Data::InvocationParamsT& p)
-    -> std::vector<std::pair<std::string, std::string>> {
-  std::vector<std::pair<std::string, std::string>> out;
-  for (const auto& param : p.entries) out.emplace_back(param->name, param->value);
-  return out;
-}
-
 auto waiting_bytes(RunCards& cards, int64_t run, int64_t card,
                    const std::vector<WaitingInputData>& w) -> std::string {
   S::WaitingInputsT list;
@@ -240,21 +221,10 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
   d.batch_index = s.batch_index.value_or(0);
   d.batch_size = s.batch_size.value_or(0);
   d.implementation_index = s.implementation_index.value_or(0);
-  if (!s.params) {
-    d.no_params = true;
-  } else if (!def.params) {
-    def.params = params_table(*s.params);
-    entry.dirty = true;
-  } else if (params_list(*def.params) != *s.params) {
-    d.params = params_table(*s.params);
-  }
-  if (!def.secrets_known) {
+  d.secrets_handed = s.secrets_handed || !s.secrets.empty();
+  if (def.uncommitted && !s.secrets.empty() && def.secrets != s.secrets) {
     def.secrets = s.secrets;
-    def.secrets_known = true;
     entry.dirty = true;
-  } else if (def.secrets != s.secrets) {
-    d.secrets = s.secrets;
-    d.has_secrets = true;
   }
   {
     auto& labels = def.implementation_labels;
@@ -344,12 +314,15 @@ auto detail_into(RunCards& cards, int64_t run, int64_t card,
   if (d.batch_index) s.batch_index = d.batch_index;
   if (d.batch_size) s.batch_size = d.batch_size;
   if (d.implementation_index) s.implementation_index = d.implementation_index;
-  if (d.params)
-    s.params = params_list(*d.params);
-  else if (!d.no_params)
-    s.params = def.params ? params_list(*def.params)
-                          : std::vector<std::pair<std::string, std::string>>{};
-  s.secrets = d.has_secrets ? d.secrets : def.secrets;
+  s.secrets_handed = d.secrets_handed;
+  if (def.uncommitted) {
+    if (d.secrets_handed) s.secrets = def.secrets;
+    if (def.params) {
+      auto& params = s.params.emplace();
+      for (const auto& param : def.params->entries)
+        params.emplace_back(param->name, param->value);
+    }
+  }
   if (d.has_implementation_label)
     s.implementation_label = d.implementation_label;
   else if (d.implementation_index &&
@@ -934,17 +907,28 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
 }
 
 auto History::put_run_cards(sql::Db& db, const std::string& run_id,
-                            const std::vector<RunCardData>& cards) -> void {
+                            const std::vector<RunCardData>& cards,
+                            bool committed) -> void {
   const auto run = keys::run(db, run_id);
   auto insert = db.prepare(
       "INSERT INTO run_cards(run, card, path, definition) SELECT ?1, "
       "coalesce(max(card), 0) + 1, ?2, ?3 FROM run_cards WHERE run=?1");
   for (const auto& card : cards) {
     S::RunCardT def;
-    def.definition = card.definition;
+    def.accepted = true;
     def.inputs = card.inputs;
     def.outputs = card.outputs;
-    def.params = params_table(card.params);
+    if (!committed) {
+      def.uncommitted = true;
+      def.definition = card.definition;
+      def.params = std::make_unique<Tsugumi::Data::InvocationParamsT>();
+      for (const auto& [name, value] : card.params) {
+        auto param = std::make_unique<Tsugumi::Data::InvocationParamT>();
+        param->name = name;
+        param->value = value;
+        def.params->entries.push_back(std::move(param));
+      }
+    }
     insert.reset();
     insert.bind(1, run)
         .bind(2, path_key(card.card))
@@ -953,7 +937,7 @@ auto History::put_run_cards(sql::Db& db, const std::string& run_id,
   }
 }
 
-auto History::definition_paths(sql::Db& db, const std::string& run_id)
+auto History::accepted_cards(sql::Db& db, const std::string& run_id)
     -> std::vector<std::pair<std::string, std::string>> {
   auto rows = db.prepare(
       "SELECT run, card, path FROM run_cards WHERE run=" RUN_KEY(1)
@@ -961,10 +945,9 @@ auto History::definition_paths(sql::Db& db, const std::string& run_id)
   rows.bind(1, run_id);
   RunCards cards(db);
   std::vector<std::pair<std::string, std::string>> out;
-  while (rows.step()) {
-    const auto& def = cards.get(rows.i64(0), rows.i64(1)).def;
-    if (!def.definition.empty()) out.emplace_back(rows.text(2), def.definition);
-  }
+  while (rows.step())
+    if (const auto& def = cards.get(rows.i64(0), rows.i64(1)).def; def.accepted)
+      out.emplace_back(rows.text(2), def.definition);
   return out;
 }
 

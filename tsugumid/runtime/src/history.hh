@@ -33,13 +33,14 @@ struct InvocationRecordData {
   bool record_io = false;
 };
 
-// A Card of an accepted run: its definition file and declared ports, which
-// the run's records name by index, and its parameters.
+// A Card of an accepted run and its declared ports, which the run's records
+// name by index.
 struct RunCardData {
   CardPath card;
-  std::string definition;
   std::vector<std::string> inputs;
   std::vector<std::string> outputs;
+  // Kept only for a run without a commit.
+  std::string definition;
   std::vector<std::pair<std::string, std::string>> params;
 };
 
@@ -121,9 +122,11 @@ class History {
   static void update_run(sql::Db& db, const RunStatusData& s);
   // The run's Card list, written when the run is accepted.
   static auto put_run_cards(sql::Db& db, const std::string& run_id,
-                            const std::vector<RunCardData>& cards) -> void;
-  // The accepted definition file of each of the run's Cards, by Card path key.
-  static auto definition_paths(sql::Db& db, const std::string& run_id)
+                            const std::vector<RunCardData>& cards,
+                            bool committed) -> void;
+  // The Cards the run was accepted for and their enclosing Cards, as path
+  // keys, with their _card.json for a run without a commit.
+  static auto accepted_cards(sql::Db& db, const std::string& run_id)
       -> std::vector<std::pair<std::string, std::string>>;
   static auto start_execution(sql::Db& db, const InvocationSummaryData& s)
       -> uint64_t;
