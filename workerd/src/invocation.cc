@@ -25,6 +25,7 @@
 
 #include "display_channel.hh"
 #include "nix_store.hh"
+#include "supervisor.hh"
 #include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/rpc/frame.hh"
 #include "tsugumi/util/crypto.hh"

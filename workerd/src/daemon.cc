@@ -31,7 +31,8 @@ namespace tsugumi::workerd {
 volatile sig_atomic_t stopping = 0;
 
 namespace {
-auto system() -> std::string {
+// The Nix system this machine runs, the only one its jobs may name.
+auto worker_system() -> std::string {
   utsname u{};
   if (::uname(&u) != 0)
     throw std::runtime_error("cannot identify worker system");
@@ -59,7 +60,7 @@ Daemon::Daemon(Config config, WorkerSettings& settings,
       server_(identity(config_.root, "server_id")),
       revision_(build_revision()),
       settings_(settings),
-      system_(system()),
+      system_(worker_system()),
       dashboard_(config_.root, settings_,
                  {.system = system_,
                   .revision = revision_,
@@ -277,6 +278,7 @@ auto Daemon::handle(R::RequestT& q, Fd& cache_relay) -> R::MessageT {
     }
     case R::RequestBody::ReleaseRequest: {
       journal->release(job, q.body.AsReleaseRequest()->fingerprint);
+      // Destroyed once the lock is free: it joins the display threads.
       decltype(displays_)::node_type removed;
       {
         std::lock_guard guard(channel_mutex_);
