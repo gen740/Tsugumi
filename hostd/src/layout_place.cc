@@ -17,6 +17,7 @@ namespace tsugumi::layout {
 namespace {
 
 using placement::ceil_to;
+using placement::Components;
 using placement::Edge;
 using placement::floor_to;
 using placement::FlowRect;
@@ -112,32 +113,9 @@ auto place(const Scene& scene) -> Proposal {
   add_bar(scene.outputs.ends, false);
 
   // Graphs that have nothing to do with each other are laid out apart.
-  std::vector<int> parent(nodes.size());
-  for (size_t i = 0; i < parent.size(); i++) parent[i] = static_cast<int>(i);
-  auto find = [&](int i) {
-    while (parent[i] != i) {
-      parent[i] = parent[parent[i]];
-      i = parent[i];
-    }
-    return i;
-  };
-  for (const auto& e : edges) {
-    const int a = find(e.from);
-    const int b = find(e.to);
-    if (a != b) parent[std::max(a, b)] = std::min(a, b);
-  }
-  std::vector<int> roots;
-  std::vector<std::vector<int>> members;
-  for (size_t i = 0; i < nodes.size(); i++) {
-    const int r = find(static_cast<int>(i));
-    auto k = static_cast<size_t>(std::find(roots.begin(), roots.end(), r) -
-                                 roots.begin());
-    if (k == roots.size()) {
-      roots.push_back(r);
-      members.emplace_back();
-    }
-    members[k].push_back(static_cast<int>(i));
-  }
+  Components graphs(nodes.size());
+  for (const auto& e : edges) graphs.join(e.from, e.to);
+  auto members = graphs.groups();
 
   // What a Card in Card draws above and below these Cards.
   auto bar_rects =
@@ -273,35 +251,13 @@ auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
       if (fresh[i]->id == id) return static_cast<int>(i);
     return -1;
   };
-  std::vector<int> parent(fresh.size());
-  for (size_t i = 0; i < parent.size(); i++) parent[i] = static_cast<int>(i);
-  auto find = [&](int i) {
-    while (parent[i] != i) {
-      parent[i] = parent[parent[i]];
-      i = parent[i];
-    }
-    return i;
-  };
+  Components wired(fresh.size());
   for (const auto& w : scene.wires) {
     const int a = fresh_index(w.from);
     const int b = fresh_index(w.to);
-    if (a < 0 || b < 0) continue;
-    const int ra = find(a);
-    const int rb = find(b);
-    if (ra != rb) parent[std::max(ra, rb)] = std::min(ra, rb);
+    if (a >= 0 && b >= 0) wired.join(a, b);
   }
-  std::vector<int> roots;
-  std::vector<std::vector<int>> groups;
-  for (size_t i = 0; i < fresh.size(); i++) {
-    const int r = find(static_cast<int>(i));
-    const auto k = static_cast<size_t>(
-        std::find(roots.begin(), roots.end(), r) - roots.begin());
-    if (k == roots.size()) {
-      roots.push_back(r);
-      groups.emplace_back();
-    }
-    groups[k].push_back(static_cast<int>(i));
-  }
+  const auto groups = wired.groups();
   // The placed Cards that feed a group and those it feeds.
   auto neighbours = [&](const std::vector<int>& group, bool upstream) {
     std::optional<FlowRect> box;

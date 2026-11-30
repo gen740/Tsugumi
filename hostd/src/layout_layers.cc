@@ -393,31 +393,17 @@ class Layered {
   // are not whole numbers), and each straight run moves as one, most of its
   // Cards on the lines of the grid.
   auto settle_straight(const std::vector<int>& index) -> void {
-    std::vector<int> parent(list_.size());
-    for (size_t i = 0; i < parent.size(); i++) parent[i] = static_cast<int>(i);
-    auto find = [&](int i) {
-      while (parent[i] != i) {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-      }
-      return i;
-    };
     std::vector<Piece> straight;
     for (const auto& p : pieces_) {
       if (p.weight != kWeightFeedback &&
           n_[p.to].at - n_[p.from].at == round_near(p.from_at - p.to_at))
         straight.push_back(p);
     }
-    for (const auto& p : straight) {
-      const int a = find(index[p.from]);
-      const int b = find(index[p.to]);
-      if (a != b) parent[std::max(a, b)] = std::min(a, b);
-    }
-    std::vector<std::vector<int>> groups(list_.size());
-    for (size_t i = 0; i < list_.size(); i++)
-      groups[find(static_cast<int>(i))].push_back(list_[i]);
-    for (const auto& group : groups) {
-      if (group.empty()) continue;
+    Components runs(list_.size());
+    for (const auto& p : straight) runs.join(index[p.from], index[p.to]);
+    for (const auto& members : runs.groups()) {
+      std::vector<int> group;
+      for (const int i : members) group.push_back(list_[i]);
       // Exact positions from the first member, following its straight wires.
       std::vector<char> seen(n_.size(), 0);
       seen[group[0]] = 1;

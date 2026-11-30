@@ -10,7 +10,9 @@
 // order, built without floating point contraction.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
 namespace tsugumi::layout::placement {
@@ -33,6 +35,48 @@ inline auto floor_to(double v, double g) -> double {
 inline auto near_to(double v, double g) -> double {
   return round_near(v / g) * g;
 }
+
+// The numbers 0 to count - 1 in sets that are joined a pair at a time
+// (union-find): the graphs of a scene, the straight runs of a graph.
+class Components {
+ public:
+  explicit Components(size_t count) : parent_(count) {
+    for (size_t i = 0; i < count; i++) parent_[i] = static_cast<int>(i);
+  }
+
+  // The smallest number of the set of `i`.
+  auto find(int i) -> int {
+    while (parent_[i] != i) {
+      parent_[i] = parent_[parent_[i]];
+      i = parent_[i];
+    }
+    return i;
+  }
+
+  auto join(int a, int b) -> void {
+    const int ra = find(a);
+    const int rb = find(b);
+    if (ra != rb) parent_[std::max(ra, rb)] = std::min(ra, rb);
+  }
+
+  // The sets in increasing order, the one with the smallest number first.
+  auto groups() -> std::vector<std::vector<int>> {
+    std::vector<std::vector<int>> out;
+    std::vector<int> slot(parent_.size(), -1);
+    for (size_t i = 0; i < parent_.size(); i++) {
+      const int r = find(static_cast<int>(i));
+      if (slot[r] < 0) {
+        slot[r] = static_cast<int>(out.size());
+        out.emplace_back();
+      }
+      out[slot[r]].push_back(static_cast<int>(i));
+    }
+    return out;
+  }
+
+ private:
+  std::vector<int> parent_;
+};
 
 // In the frame of the flow: `across` it and `along` it.
 struct FlowRect {
