@@ -146,10 +146,10 @@ class WorkerProc {
       std::function<std::string(const ArtifactKey&, std::stop_token)>;
   // Sends one call and waits for its result. On cancel or deadline the worker
   // gets WorkerCancel, then the process group is killed after one second.
-  WorkerOutcome call(
-      std::string frame, uint64_t call_id, std::stop_token cancel,
-      std::optional<std::chrono::steady_clock::time_point> deadline,
-      ArtifactOpen open_artifact = {}, bool create_artifacts = false);
+  auto call(std::string frame, uint64_t call_id, std::stop_token cancel,
+            std::optional<std::chrono::steady_clock::time_point> deadline,
+            ArtifactOpen open_artifact = {}, bool create_artifacts = false)
+      -> WorkerOutcome;
   struct CallInputs {
     std::span<const Value> values;
     const std::vector<types::PortType>& outputs;
@@ -162,11 +162,10 @@ class WorkerProc {
       std::optional<std::chrono::steady_clock::time_point> deadline,
       ArtifactOpen open_artifact) -> WorkerOutcome;
   auto packed() const -> bool { return packed_; }
-  uint64_t next_call_id() { return ++call_id_; }
+  auto next_call_id() -> uint64_t { return ++call_id_; }
   auto call_id() const -> uint64_t { return call_id_; }
   auto set_call_id(uint64_t value) -> void { call_id_ = value; }
   auto lease_id() const -> uint64_t { return lease_id_; }
-  auto returning_lease() -> void { borrowed_abandon_ = {}; }
   auto hand_over() -> Descriptors;
   // Releasing a resident lease transfers log ownership to workerd and leaves
   // the core's data reader attached until the process exits.
@@ -184,16 +183,16 @@ class WorkerProc {
   auto view_receiver() -> std::weak_ptr<ViewReceiver>;
   auto resume_logs() -> void;
   // Where the worker's output goes while it serves the current call.
-  void set_logs(LogSink logs);
+  auto set_logs(LogSink logs) -> void;
   // The process still runs (checked without reaping it).
-  bool alive() const;
-  void terminate(bool force = false);
-  std::string work_dir() const { return scratch_ + "/work"; }
-  std::string tmp_dir() const { return scratch_ + "/tmp"; }
+  auto alive() const -> bool;
+  auto terminate(bool force = false) -> void;
+  auto work_dir() const -> std::string { return scratch_ + "/work"; }
+  auto tmp_dir() const -> std::string { return scratch_ + "/tmp"; }
   // Empties the temporary directory between calls.
-  void clear_scratch();
+  auto clear_scratch() -> void;
   // Resident memory of the worker process, when known.
-  std::optional<uint64_t> rss_bytes() const;
+  auto rss_bytes() const -> std::optional<uint64_t>;
   // The worker process (also of a borrowed connection); -1 when unknown.
   auto process_id() const -> pid_t { return borrowed_ ? borrowed_pid_ : pid_; }
 
@@ -213,8 +212,8 @@ class WorkerProc {
   auto return_display_credit(const ViewUuid& session, size_t bytes) -> void;
   auto reply_view(const WorkerViewReply& reply) -> bool;
   auto stop_log_reader() -> void;
-  void read_logs(bool drain);
-  void send(int fd, const std::string& frame, bool observe = true);
+  auto read_logs(bool drain) -> void;
+  auto send(int fd, const std::string& frame, bool observe = true) -> void;
 
   pid_t pid_ = -1;
   int data_fd_ = -1;
@@ -276,11 +275,10 @@ class WorkerProc {
 };
 
 // Builds a WorkerMessage{call_id, WorkerCall} frame.
-std::string worker_call_frame(
-    uint64_t call_id, std::span<const Value> inputs,
-    const std::vector<types::PortType>& outputs,
-    std::optional<uint64_t> deadline_ms,
-    const std::filesystem::path& artifact_directory = {},
-    bool drain_display = false);
+auto worker_call_frame(uint64_t call_id, std::span<const Value> inputs,
+                       const std::vector<types::PortType>& outputs,
+                       std::optional<uint64_t> deadline_ms,
+                       const std::filesystem::path& artifact_directory = {},
+                       bool drain_display = false) -> std::string;
 
 }  // namespace tsugumi

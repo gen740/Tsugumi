@@ -207,6 +207,6 @@ auto remove_card_cgroup(const std::filesystem::path& path) -> void {
 #endif
 }
 
-bool worker_uid_on_host() { return !worker_has_bwrap(); }
+auto worker_uid_on_host() -> bool { return !worker_has_bwrap(); }
 
 }  // namespace tsugumi

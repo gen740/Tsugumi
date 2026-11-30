@@ -182,11 +182,11 @@ auto build_worker_call(
 
 }  // namespace workerd
 
-std::string worker_call_frame(uint64_t call_id, std::span<const Value> inputs,
-                              const std::vector<types::PortType>& outputs,
-                              std::optional<uint64_t> deadline_ms,
-                              const std::filesystem::path& artifact_directory,
-                              bool drain_display) {
+auto worker_call_frame(uint64_t call_id, std::span<const Value> inputs,
+                       const std::vector<types::PortType>& outputs,
+                       std::optional<uint64_t> deadline_ms,
+                       const std::filesystem::path& artifact_directory,
+                       bool drain_display) -> std::string {
   return workerd::build_worker_call(
       call_id,
       {inputs, outputs, deadline_ms, artifact_directory, drain_display});

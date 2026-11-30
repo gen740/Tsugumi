@@ -244,10 +244,10 @@ auto WorkerProc::read_data() -> void {
   data_ready_.notify_one();
 }
 
-WorkerOutcome WorkerProc::call(
+auto WorkerProc::call(
     std::string frame, uint64_t call_id, std::stop_token cancel,
     std::optional<std::chrono::steady_clock::time_point> deadline,
-    ArtifactOpen open_artifact, bool create_artifacts) {
+    ArtifactOpen open_artifact, bool create_artifacts) -> WorkerOutcome {
   return call_frame(std::move(frame), call_id, cancel, deadline,
                     std::move(open_artifact), create_artifacts, {}, {});
 }

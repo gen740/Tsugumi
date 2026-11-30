@@ -1,41 +1,29 @@
 #include "tsugumi/workerd/worker_proc.hh"
 
 #include <fcntl.h>
-#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fstream>
-#include <set>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
-#include "tsugumi/card_abi.h"
-#include "tsugumi/workerd/artifact_id.hh"
 #ifdef __APPLE__
 #include <libproc.h>
 #endif
 
-#include "display_channel.hh"
-#include "packed_memory.hh"
-#include "tsugumi/protocol/trace_codec.hh"
 #include "tsugumi/protocol/worker_generated.h"
-#include "tsugumi/rpc/frame.hh"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/process.hh"
 #include "tsugumi/workerd/frame.hh"
-#include "tsugumi/workerd/protocol.hh"
 #include "tsugumi/workerd/staging.hh"
-#include "tsugumi/workerd/value_wire.hh"
 #include "worker_host.hh"
 #include "worker_sandbox.hh"
 #include "worker_wire.hh"
@@ -43,10 +31,9 @@
 namespace tsugumi {
 
 namespace W = Tsugumi::Worker;
-namespace C = Tsugumi::Card;
 
 namespace {
-void close_fd(int& fd) {
+auto close_fd(int& fd) -> void {
   if (fd >= 0) ::close(fd);
   fd = -1;
 }
@@ -217,7 +204,7 @@ auto WorkerProc::resume(Borrowed borrowed) -> void {
 
 auto WorkerProc::idle() -> void {
   stop_log_reader();
-  returning_lease();
+  borrowed_abandon_ = {};
 }
 
 auto WorkerProc::resume_logs() -> void {
@@ -311,7 +298,7 @@ auto observe_child_exit(pid_t pid, std::error_code& error) -> bool {
 }
 }  // namespace
 
-bool WorkerProc::alive() const {
+auto WorkerProc::alive() const -> bool {
   if (borrowed_) {
     if (!alive_ || data_fd_ < 0) return false;
     pollfd state{data_fd_, 0, 0};
@@ -323,13 +310,13 @@ bool WorkerProc::alive() const {
   return !observe_child_exit(pid_, error);
 }
 
-void WorkerProc::set_logs(LogSink logs) {
+auto WorkerProc::set_logs(LogSink logs) -> void {
   read_logs(false);  // what the previous call left goes to its own sink
   std::lock_guard<std::mutex> l(log_mu_);
   logs_ = std::move(logs);
 }
 
-void WorkerProc::clear_scratch() {
+auto WorkerProc::clear_scratch() -> void {
   if (borrowed_) {
     borrowed_clear_();
     return;
@@ -348,7 +335,7 @@ void WorkerProc::clear_scratch() {
   }
 }
 
-std::optional<uint64_t> WorkerProc::rss_bytes() const {
+auto WorkerProc::rss_bytes() const -> std::optional<uint64_t> {
   if (pid_ <= 0) return std::nullopt;
 #ifdef __APPLE__
   rusage_info_v2 ri{};
@@ -379,7 +366,7 @@ std::optional<uint64_t> WorkerProc::rss_bytes() const {
 #endif
 }
 
-void WorkerProc::terminate(bool force) {
+auto WorkerProc::terminate(bool force) -> void {
   if (view_receiver_) view_receiver_->close();
   stop_data_reader();
   if (borrowed_) {
@@ -432,7 +419,7 @@ auto WorkerProc::terminate_after_failure(bool force) -> void {
   }
 }
 
-void WorkerProc::read_logs(bool drain) {
+auto WorkerProc::read_logs(bool drain) -> void {
   std::lock_guard<std::mutex> l(log_mu_);
   char buf[16384];
   if (output_fd_ < 0) return;
@@ -456,7 +443,7 @@ void WorkerProc::read_logs(bool drain) {
   }
 }
 
-void WorkerProc::send(int fd, const std::string& frame, bool observe) {
+auto WorkerProc::send(int fd, const std::string& frame, bool observe) -> void {
   // A stopped worker may also stop draining control messages. Never let the
   // cancellation notification delay escalation to killing the process group.
   workerd::send_frame(
