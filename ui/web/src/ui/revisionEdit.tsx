@@ -2,8 +2,8 @@ import { splitCardNotes } from '../model/documents'
 import { arr, clone, get, J, jeq, JObj } from '../../shared/json'
 import { L } from '../i18n'
 import { Observable, useObserve } from '../model/observable'
-import { errorText, ProjectSession } from '../model/session'
-import { D, RPCFailure } from '../wire/rpc'
+import { ProjectSession } from '../model/session'
+import { D, RPCFailure, rpcErrorText } from '../wire/rpc'
 import { Button } from './controls'
 
 /** A rejected working copy stays outside the autosaved session draft. */
@@ -79,7 +79,7 @@ export class RevisionEdit extends Observable {
     } catch (e) {
       if (e instanceof RPCFailure && (e.kind === D.FailureKind.revision_conflict || e.kind === D.FailureKind.hash_conflict || e.kind === D.FailureKind.value_conflict || e.kind === D.FailureKind.source_changed)) {
         this.recordConflict(session)
-      } else this.error = errorText(e)
+      } else this.error = rpcErrorText(e)
       return false
     } finally {
       this.applying = false

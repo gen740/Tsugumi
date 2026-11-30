@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // Left column: workflow hierarchy, new Cards (each with a definition folder
 // of its own, copied from the projects in externals) and the Cards shown in
 // the current scope.
@@ -6,7 +7,7 @@ import { api, FolderListing } from '../api'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
 import { CardKey, key, path } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { definitionIcon, KIND_LABEL } from '../model/cardDefinition'
 import { cardState } from '../model/cardRunState'
 import { canvasFor } from '../model/canvas'
@@ -64,7 +65,7 @@ export function WorkbenchSidebar({ workspace, session, tab }: { workspace: Works
             try {
               tab.setSelection([await session.importProject(folder, tab.scope, dropPoint(session, tab))])
             } catch (e) {
-              setImportError(errorText(e))
+              setImportError(rpcErrorText(e))
             }
           }} />
       )}
@@ -300,7 +301,7 @@ export function FolderPicker({ initial, message, onPick, onPickMultiple, onClose
       setTyped(l.path)
       setError(undefined)
     } catch (e) {
-      setError(errorText(e))
+      setError(rpcErrorText(e))
     }
   }
   useEffect(() => {
@@ -353,7 +354,7 @@ export function FolderPicker({ initial, message, onPick, onPickMultiple, onClose
                   setListing(await api<FolderListing>('/api/fs/mkdir', { parent: listing.path, name: newFolder }))
                   setNewFolder(null)
                 } catch (er) {
-                  setError(errorText(er))
+                  setError(rpcErrorText(er))
                 }
               }}>
                 <TextField small value={newFolder} onChange={setNewFolder} placeholder={L('フォルダ名')} autoFocus />

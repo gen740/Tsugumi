@@ -6,11 +6,11 @@ import { STAGE_INFO, Stage, unreachedStage } from '../model/canvasKit'
 import { pipelineSection, PipelineStep, StagePipeline, stagePipeline } from '../model/stagePipeline'
 import { useObserve } from '../model/observable'
 import { CardKey, key, path } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { cardState, executionActivityText, runState, StageRecord, stageRecords, TimelineEntry } from '../model/cardRunState'
 import { formatDuration, formatMillis, formatShortDuration } from '../model/format'
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
-import { D, R, RPCClient, RPCFailure, s, segs } from '../wire/rpc'
+import { D, R, RPCClient, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
 import { failureText } from '../model/workerSelection'
 import { Button, download, Empty, Segmented, Select, Spinner } from './controls'
 import { LogSource, LogText, useLogStream } from './logWindowView'
@@ -167,7 +167,7 @@ export function RunLogView({ session, runId }: { session: ProjectSession; runId:
       <div className="panel-bar">
         <span className="caption secondary">{L('実行全体')}</span>
         <span className="spacer" />
-        <Button small disabled={!log.size} onClick={() => void exportLog(session, [{ title: L('実行全体'), source }], `${runId}-journal.log`).catch((e) => setExportError(errorText(e)))}>{L('書き出す…')}</Button>
+        <Button small disabled={!log.size} onClick={() => void exportLog(session, [{ title: L('実行全体'), source }], `${runId}-journal.log`).catch((e) => setExportError(rpcErrorText(e)))}>{L('書き出す…')}</Button>
       </div>
       <LogText log={log} placeholder={emptyReason} />
       {log.truncatedAt !== undefined && <div className="caption headline" style={{ padding: '0 6px' }}>{truncationNotice(log.truncatedAt)}</div>}
@@ -330,7 +330,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
       setInfoError(undefined)
     }).catch((e) => {
       if (!alive) return
-      if (e instanceof RPCFailure && e.kind === D.FailureKind.not_found) { setInfo(undefined); setInfoError(undefined) } else setInfoError(errorText(e))
+      if (e instanceof RPCFailure && e.kind === D.FailureKind.not_found) { setInfo(undefined); setInfoError(undefined) } else setInfoError(rpcErrorText(e))
     })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -433,7 +433,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
           setExporting(true)
           setExportError(undefined)
           void exportLog(session, parts, `${runId}-${session.displayName(k)}-${shownInvocation}.log`)
-            .catch((e) => setExportError(errorText(e))).finally(() => setExporting(false))
+            .catch((e) => setExportError(rpcErrorText(e))).finally(() => setExporting(false))
         }}>{L('ログを書き出す…')}</Button>}
       </div>
       {pipeline}
@@ -513,7 +513,7 @@ function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSe
           setEntries(entries => entries.concat(page))
         }
       } catch (error) {
-        if (alive) setReadError(errorText(error))
+        if (alive) setReadError(rpcErrorText(error))
       } finally {
         if (alive) setLoading(false)
       }

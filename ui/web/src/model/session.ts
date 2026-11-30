@@ -1,3 +1,4 @@
+import { errorMessage } from '../errorMessage'
 import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
 import { structuredValue } from "../../shared/structuredValue"
 import type { EnvironmentState, InlineDraft, SyncState, UndoEntry } from './sessionState'
@@ -26,7 +27,7 @@ import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } fr
 import { decodeViewInput } from '../wire/hostViews'
 import { environmentHost, environmentProgress, environmentState } from '../wire/environment'
 import { parse, arr, clone, dbl, get, isObj, J, jeq, JObj, num, obj, real, serialize, str, tryParse } from '../../shared/json'
-import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport } from '../wire/rpc'
+import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport, rpcErrorText } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, Stage, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
 import { type CardKey, cloneDef, cloneExternal, defEq, type DefinitionDraft, diag, type Diagnostic, type ExternalProject, key, path, type PortInfo, portTypeName, type ResolvedCard } from './documentValues'
@@ -44,15 +45,10 @@ const mapEq = <V>(a: Map<string, V>, b: Map<string, V>, eq: (x: V, y: V) => bool
 
 const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.RunState.cancelling]
 
-export const errorText = (e: unknown): string => {
-  if (e instanceof RPCFailure) return `${e.kindName}: ${e.diagnostic ?? ''}`
-  return e instanceof Error ? e.message : String(e)
-}
-
 /** A failure to reach the tsugumid, as opposed to one while reading the project. */
 class Unreached extends Error {
   constructor(readonly cause: unknown) {
-    super(errorText(cause))
+    super(rpcErrorText(cause))
   }
 }
 type Notification = Parameters<NonNullable<RPCClient['onNotification']>>[0]
@@ -74,7 +70,7 @@ export class ProjectSession extends Observable {
       const result = await this.projectHost.trust(this.dir, trusted ? H.ProjectTrustDecision.Trusted : H.ProjectTrustDecision.Untrusted)
       this.projectTrust = result.decision
       this.trustedFolder = s(result.trustedFolder)
-    } catch (error) { this.connectionMessage = errorText(error) }
+    } catch (error) { this.connectionMessage = rpcErrorText(error) }
     this.changed()
   }
 
@@ -340,7 +336,7 @@ export class ProjectSession extends Observable {
         await view.sendInput(input)
       }
     } catch (error) {
-      result.error = error instanceof Error ? error.message : String(error)
+      result.error = errorMessage(error)
     }
     await host.call(H.RequestPayload.ViewActionCompleteRequest, result, H.ReplyPayload.Acknowledgement).catch(() => {})
   }
@@ -479,7 +475,7 @@ export class ProjectSession extends Observable {
       this.connected = false
       this.resetLiveViews()
       this.connectionFailed = e instanceof Unreached
-      this.connectionMessage = errorText(e instanceof Unreached ? e.cause : e)
+      this.connectionMessage = rpcErrorText(e instanceof Unreached ? e.cause : e)
       if (this.environment.state === 'starting' || this.environment.state === 'reconnecting') this.environment = { state: 'ready' }
       this.changed()
     } finally {
@@ -593,7 +589,7 @@ export class ProjectSession extends Observable {
     this.resetLiveViews()
     this.changed()
     try { this.environment = await this.environmentHost.stop(this.dir) }
-    catch (error) { this.connectionMessage = errorText(error) }
+    catch (error) { this.connectionMessage = rpcErrorText(error) }
     this.changed()
   }
 
@@ -1036,7 +1032,7 @@ export class ProjectSession extends Observable {
           ;(undo ? this.undoStack : this.redoStack).pop()
           if (inverse.edits.length) (undo ? this.redoStack : this.undoStack).push({ operation: inverse })
         })
-    } catch (error) { this.saveError = errorText(error); this.changed() }
+    } catch (error) { this.saveError = rpcErrorText(error); this.changed() }
   }
 
   discardDraft() { this.inlineDraft = undefined; this.changed() }
@@ -1096,7 +1092,7 @@ export class ProjectSession extends Observable {
   }
 
   /** Wait for submitted actions; editors retain any rejected text themselves. */
-  async save() { await this.operationTask?.catch(e => { this.saveError = errorText(e) }) }
+  async save() { await this.operationTask?.catch(e => { this.saveError = rpcErrorText(e) }) }
 
   reloadApproval?: { baseRev: bigint; permissions: string[] }
   reloadingExternal = false
@@ -1119,7 +1115,7 @@ export class ProjectSession extends Observable {
       if (e instanceof RPCFailure && e.kind === D.FailureKind.approval_required && e.permissions.length) {
         this.reloadApproval = { baseRev, permissions: [...new Set([...approved, ...e.permissions])] }
         this.saveError = undefined
-      } else this.saveError = errorText(e)
+      } else this.saveError = rpcErrorText(e)
     } finally { this.reloadingExternal = false }
     this.changed()
   }
@@ -1202,7 +1198,7 @@ export class ProjectSession extends Observable {
     } catch (error) {
       if (this.stopRunId !== id) return
       this.stopRunId = undefined
-      this.stopError = L('停止を要求できませんでした（{0}）', errorText(error))
+      this.stopError = L('停止を要求できませんでした（{0}）', rpcErrorText(error))
     }
     this.changed()
   }
@@ -1446,7 +1442,7 @@ export class ProjectSession extends Observable {
       }).catch(error => {
         if (this.layoutTasks.get(prefix) !== task) return
         this.derivedLayouts.delete(prefix)
-        this.notice = errorText(error)
+        this.notice = rpcErrorText(error)
         this.changed()
       })
     this.layoutTasks.set(prefix, task)
@@ -1496,7 +1492,7 @@ export class ProjectSession extends Observable {
     try {
       return layoutView(prefix ? this.sourceDocuments.get(prefix + 'layout.bin') : this.confirmedLayoutBytes, notes)
     } catch (error) {
-      this.notice = `${prefix}layout.bin: ${errorText(error)}`
+      this.notice = `${prefix}layout.bin: ${rpcErrorText(error)}`
       return obj()
     }
   }
@@ -1520,7 +1516,7 @@ export class ProjectSession extends Observable {
       const text = this.carriedText(path)
       if (text === undefined) return undefined
       try { return parse(text) } catch (error) {
-        this.notice = `${path}: ${errorText(error)}`
+        this.notice = `${path}: ${rpcErrorText(error)}`
         return undefined
       }
     }
@@ -1616,7 +1612,7 @@ export class ProjectSession extends Observable {
   }
 
   cardEditFailed(e: unknown) {
-    this.notice = errorText(e)
+    this.notice = rpcErrorText(e)
     this.changed()
   }
 
@@ -2038,7 +2034,7 @@ export class ProjectSession extends Observable {
       this.versionGraphError = undefined
     } catch (e) {
       if (revision !== this.versionGraphRevision) return
-      this.versionGraphError = errorText(e)
+      this.versionGraphError = rpcErrorText(e)
     }
     this.changed()
   }

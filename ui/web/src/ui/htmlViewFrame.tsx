@@ -1,7 +1,7 @@
+import { rpcErrorText } from '../wire/rpc'
 import { useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import type { LiveView, ViewMessage } from '../model/liveViews'
-import { errorText } from '../model/session'
 
 export type SendHtmlView = (view: LiveView, bytes: Uint8Array<ArrayBuffer>, to: string) => Promise<unknown>
 export type ReadHtmlView = (view: LiveView, signal: AbortSignal) => Promise<string>
@@ -68,7 +68,7 @@ export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: Read
         try {
           await send(view, bytes, to)
         } catch (cause) {
-          error = errorText(cause)
+          error = rpcErrorText(cause)
           if (!loading.signal.aborted) setMessageError(error)
         } finally {
           reverseBytes -= size
@@ -115,7 +115,7 @@ export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: Read
       if (loading.signal.aborted) return
       release()
       stop()
-      setError(errorText(cause))
+      setError(rpcErrorText(cause))
     })
     return () => {
       loading.abort()

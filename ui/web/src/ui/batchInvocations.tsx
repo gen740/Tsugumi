@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { CardKey, path } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { cardState } from '../model/cardRunState'
-import { R, sOpt } from '../wire/rpc'
+import { R, sOpt, rpcErrorText } from '../wire/rpc'
 import { Button, Popover, Spinner } from './controls'
 
 /** Refresh the open history views after member updates, at a bounded rate. */
@@ -46,7 +46,7 @@ export function BatchInvocations({ session, card, batch, onLog, onHistory }: {
       if (!active) return
       setPage(result)
       setProblem(undefined)
-    }).catch((error) => { if (active) setProblem(errorText(error)) })
+    }).catch((error) => { if (active) setProblem(rpcErrorText(error)) })
     return () => { active = false }
   }, [open, rpc, runId, card, cursor, revision])
 

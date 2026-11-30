@@ -3,11 +3,11 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
 import { useObserve } from '../model/observable'
 import { CardKey, path } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { cardState, remoteExecutionLabel, runState } from '../model/cardRunState'
 import { formatBytes, formatDuration, formatMillis } from '../model/format'
 import { artifactName, describeNamedValue } from '../wire/flatjson'
-import { D, R, RPCFailure, s, segs, sOpt } from '../wire/rpc'
+import { D, R, RPCFailure, s, segs, sOpt, rpcErrorText } from '../wire/rpc'
 import { Button, Confirm, download, Empty, Form, HSplit, MenuButton, Row, Section, Segmented, Select, Spinner, TextField, Value } from './controls'
 import { useBatchHistoryRevision } from './batchInvocations'
 import { BrokenArtifactPrompt } from './brokenArtifact'
@@ -47,7 +47,7 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
         : undefined}
       confirm={L('削除')} onCancel={() => setPending(undefined)} onConfirm={() => {
         setBusy(true)
-        void session.deleteRunCategory(pending.target, pending.category).catch(e => setError(errorText(e)))
+        void session.deleteRunCategory(pending.target, pending.category).catch(e => setError(rpcErrorText(e)))
           .finally(() => setBusy(false))
       }} />}
     {error && <span role="alert" className="callout">{L('削除できませんでした: {0}', error)}</span>}
@@ -103,7 +103,7 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
       setRuns(p.runs)
       setRunId((cur) => (cur && p.runs.some((r) => s(r.status!.runId) === cur) ? cur : p.runs[0] ? s(p.runs[0].status!.runId) : undefined))
       setError(undefined)
-    }).catch((e) => alive && setError(L('履歴を読み込めません: {0}', errorText(e)))).finally(() => alive && setLoaded(true))
+    }).catch((e) => alive && setError(L('履歴を読み込めません: {0}', rpcErrorText(e)))).finally(() => alive && setLoaded(true))
     return () => {
       alive = false
     }
@@ -356,7 +356,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
   function readFailed(e: unknown, artifact: R.ArtifactInfoT) {
     if (e instanceof RPCFailure && e.kind === D.FailureKind.integrity_error && !artifact.broken) {
       setArtifacts(rows => rows.map(a => a === artifact ? Object.assign(new R.ArtifactInfoT(), a, { broken: true }) : a))
-    } else setError(errorText(e))
+    } else setError(rpcErrorText(e))
   }
   useEffect(() => {
     const rpc = session.rpc
@@ -371,7 +371,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
       setRuns(p.runs)
       setRunId((cur) => p.runs.some(r => s(r.status?.runId) === cur) ? cur : sOpt(p.runs[0]?.status?.runId))
       setError(undefined)
-    }).catch((e) => alive && setError(L('成果物を読み込めません: ') + errorText(e))).finally(() => alive && setLoaded(true))
+    }).catch((e) => alive && setError(L('成果物を読み込めません: ') + rpcErrorText(e))).finally(() => alive && setLoaded(true))
     return () => {
       alive = false
     }

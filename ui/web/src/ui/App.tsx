@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // The main window: initial setup when the host needs it, then the project
 // chooser, then the workbench tabs of the opened project. Keyboard shortcuts
 // are routed here to the active project and tab (the macOS menu commands);
@@ -9,7 +10,6 @@ import { guide } from '../model/guide'
 import { canvasFor } from '../model/canvas'
 import { useObserve } from '../model/observable'
 import { eventBinding, isMac, prefs } from '../model/prefs'
-import { errorText } from '../model/session'
 import { Workspace } from '../model/workspace'
 import { runAll } from './actions'
 import { Button, Empty, MenuHost, Sheet, Spinner, TextField } from './controls'
@@ -336,7 +336,7 @@ function DuplicateProjectSheet({ dir, onClose, onError, onCreated }: { dir: stri
               onCreated(made)
             } catch (e) {
               onClose()
-              onError(L('複製できませんでした: ') + errorText(e))
+              onError(L('複製できませんでした: ') + rpcErrorText(e))
             }
           }} />
       )}

@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // Card views in in-page windows. Every view of a project stays in one place in
 // this document: docking it as a panel, detaching it into a window, filling
 // the page or minimizing it only changes its position, size and visibility, so
@@ -8,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { ViewMode, type LiveView } from '../model/liveViews'
 import { Observable, useObserve } from '../model/observable'
-import { errorText, type ProjectSession } from '../model/session'
+import { type ProjectSession } from '../model/session'
 import { raiseWindow, topWindow } from '../model/windowOrder'
 import { DawnViewCanvas, type ReadDawnView } from './dawnViewCanvas'
 import { HtmlViewFrame, type ReadHtmlView, type SendHtmlView } from './htmlViewFrame'
@@ -183,7 +184,7 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
       setError(L('このブラウザーではフルスクリーンを利用できません。'))
       return
     }
-    void target.requestFullscreen().catch(cause => setError(errorText(cause)))
+    void target.requestFullscreen().catch(cause => setError(rpcErrorText(cause)))
   }
 
   const drag = (event: React.PointerEvent, resize: boolean) => {

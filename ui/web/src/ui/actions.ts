@@ -1,9 +1,10 @@
+import { rpcErrorText } from '../wire/rpc'
 // Run entry points shared by the canvas control, menus and shortcuts.
 import { app } from '../model/app'
 import { canvasFor } from '../model/canvas'
 import type { Stage } from '../model/canvasKit'
 import { CardKey, key, path } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import type { Workspace, WorkflowTab } from '../model/workspace'
 import { get, str } from '../../shared/json'
 import { L } from '../i18n'
@@ -27,7 +28,7 @@ export function runAll(s: ProjectSession) {
     try {
       await s.run([id], true)
     } catch (e) {
-      s.notice = errorText(e)
+      s.notice = rpcErrorText(e)
       s.changed()
     }
   })()
@@ -39,7 +40,7 @@ export function runCard(s: ProjectSession, card: CardKey, propagate: boolean) {
     try {
       await s.run(path(card), propagate)
     } catch (e) {
-      s.notice = errorText(e)
+      s.notice = rpcErrorText(e)
       s.changed()
     }
   })()

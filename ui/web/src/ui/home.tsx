@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // Initial setup (the core binaries), Home (new, existing and recent
 // projects) and Demos (opened as editable copies), and the Tsugumi art the
 // home and the loading card share: the bird on its branch on low-poly teal.
@@ -6,7 +7,6 @@ import { api, Demo, projectsFolder } from '../api'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
 import { prefs } from '../model/prefs'
-import { errorText } from '../model/session'
 import { relativeAge } from '../model/format'
 import { Button, Empty, showMenu, Sheet, Spinner, TextField, Toggle } from './controls'
 import { DemoThumbnailPlayer } from './demoPlayer'

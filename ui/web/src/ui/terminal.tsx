@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // A terminal in the open project's folder: a shell on this host (the web UI
 // runs the core here, without the VM), on a pseudo terminal, drawn by xterm.js.
 import type { FitAddon } from '@xterm/addon-fit'
@@ -7,7 +8,7 @@ import { openHost, type HostConnection } from '../wire/host'
 import * as H from '../../shared/gen/tsugumi/host'
 import { useObserve } from '../model/observable'
 import { prefs } from '../model/prefs'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { TerminalInput } from '../model/terminalInput'
 import { Button } from './controls'
 import { Icon } from './icons'
@@ -63,7 +64,7 @@ function openTerminal(el: HTMLElement, xterm: typeof import('@xterm/xterm'), fit
   let opening = true
   let exited = false
   const early: H.HostTerminalDataT[] = []
-  const writeError = (e: unknown) => term.write(`\r\n${errorText(e)}\r\n`)
+  const writeError = (e: unknown) => term.write(`\r\n${rpcErrorText(e)}\r\n`)
   const onEvent = (e: H.HostTerminalDataT) => {
     if (e.session !== mine) return
     if (e.data.length) term.write(Uint8Array.from(e.data))
@@ -120,7 +121,7 @@ function openTerminal(el: HTMLElement, xterm: typeof import('@xterm/xterm'), fit
     } catch (e) {
       client?.close()
       if (closed) return
-      term.write(L('ターミナルを開けませんでした: {0}\r\n', errorText(e)))
+      term.write(L('ターミナルを開けませんでした: {0}\r\n', rpcErrorText(e)))
       onEnd(L('開けませんでした'))
     }
   })()

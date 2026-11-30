@@ -1,3 +1,4 @@
+import { errorMessage } from '../errorMessage'
 import { cardStem } from '../model/names'
 // Typed project operations. The shared C++ client owns transport, validation,
 // request correlation, deadlines and disconnect handling (Wasm in the browser).
@@ -43,6 +44,11 @@ export class RPCFailure extends Error {
   get kindName(): string {
     return D.FailureKind[this.kind] ?? String(this.kind)
   }
+}
+
+export const rpcErrorText = (e: unknown): string => {
+  if (e instanceof RPCFailure) return `${e.kindName}: ${e.diagnostic ?? ''}`
+  return errorMessage(e)
 }
 
 export class RPCError extends Error {

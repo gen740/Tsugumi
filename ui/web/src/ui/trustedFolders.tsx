@@ -1,6 +1,6 @@
+import { rpcErrorText } from '../wire/rpc'
 import { useEffect, useState } from 'react'
 import { api, onServerEvent } from '../api'
-import { errorText } from '../model/session'
 import { L } from '../i18n'
 import { Button, Row, Section } from './controls'
 import { FolderPicker } from './sidebar'
@@ -12,7 +12,7 @@ export function TrustedFoldersSettings() {
   const [saving, setSaving] = useState(false)
   const load = async () => setSettings(await api('/api/settings'))
   useEffect(() => {
-    const refresh = () => void load().catch(e => setError(errorText(e)))
+    const refresh = () => void load().catch(e => setError(rpcErrorText(e)))
     refresh()
     return onServerEvent(e => { if (e.type === 'settingsChanged') refresh() })
   }, [])
@@ -22,11 +22,11 @@ export function TrustedFoldersSettings() {
     try {
       await api('/api/settings', { revision: settings.revision, trustedFolders })
       setError(undefined)
-    } catch (e) { setError(errorText(e)) }
+    } catch (e) { setError(rpcErrorText(e)) }
     finally {
       try {
         await load()
-      } catch (e) { setError(errorText(e)) }
+      } catch (e) { setError(rpcErrorText(e)) }
       setSaving(false)
     }
   }

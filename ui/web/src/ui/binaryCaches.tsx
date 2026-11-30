@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
 import * as H from '../../shared/gen/tsugumi/host'
 import { L } from '../i18n'
-import { errorText } from '../model/session'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
+import { s, rpcErrorText } from '../wire/rpc'
 import { Button, Disclosure, Form, Row, Section, Select, TextField } from './controls'
 
 type Target = { kind: H.CachePushKind; endpoint: string; cacheName: string }
@@ -31,7 +30,7 @@ function CachePushSettings() {
   useEffect(() => {
     void hostCall<H.CachePushTargetT>(H.RequestPayload.CachePushTargetGetRequest,
       new H.CachePushTargetGetRequestT(), H.ReplyPayload.CachePushTarget)
-      .then(adopt, (error) => setProblem(errorText(error)))
+      .then(adopt, (error) => setProblem(rpcErrorText(error)))
   }, [])
 
   const same = !!edit && edit.kind === stored?.kind && edit.endpoint === s(stored.endpoint) &&
@@ -52,7 +51,7 @@ function CachePushSettings() {
       if (withCredentials) { setUser(''); setSecret('') }
       setProblem(undefined)
     } catch (error) {
-      setProblem(errorText(error))
+      setProblem(rpcErrorText(error))
     } finally {
       setSaving(false)
     }
@@ -129,7 +128,7 @@ function CachePullSettings() {
         const entries = result.caches.map(fromHost)
         setCaches(entries)
         setSaved(entries)
-      }).catch(error => setProblem(errorText(error)))
+      }).catch(error => setProblem(rpcErrorText(error)))
   }, [])
   const update = (id: string, change: Partial<PullCache>) => {
     setCaches(old => old?.map(cache => cache.id === id ? { ...cache, ...change } : cache))
@@ -152,7 +151,7 @@ function CachePullSettings() {
         setSaved(result.caches.map(fromHost))
         setProblem(undefined)
       } catch (error) {
-        setProblem(errorText(error))
+        setProblem(rpcErrorText(error))
       } finally {
         setSaving(false)
       }

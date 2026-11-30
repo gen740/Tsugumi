@@ -1,3 +1,4 @@
+import { errorMessage } from '../errorMessage'
 import type { LiveViewRenderer, ViewMessage } from '../model/liveViews'
 import { ViewAudio } from './browserAudio'
 import { observeInput } from './browserInput'
@@ -19,7 +20,6 @@ type ViewControls = {
   enableAudio(suspended: boolean): void
 }
 
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 const maxInputPending = 128
 
 export class BrowserView implements LiveViewRenderer {
@@ -195,7 +195,7 @@ export class BrowserView implements LiveViewRenderer {
   }
 
   enableAudio() {
-    void this.audio?.enable().catch(error => this.controls.audioError(errorText(error)))
+    void this.audio?.enable().catch(error => this.controls.audioError(errorMessage(error)))
   }
 
   private createAudio() {
@@ -206,10 +206,10 @@ export class BrowserView implements LiveViewRenderer {
         clock => this.post({ type: 'audioClock', clock }),
       )
       void this.audio.start().catch(error => {
-        if (!this.disposed) this.controls.audioError(errorText(error))
+        if (!this.disposed) this.controls.audioError(errorMessage(error))
       })
     } catch (error) {
-      this.controls.audioError(errorText(error))
+      this.controls.audioError(errorMessage(error))
     }
   }
 
@@ -275,7 +275,7 @@ export class BrowserView implements LiveViewRenderer {
       await this.controls.send(bytes, to)
       this.post({ type: 'sendResult', id })
     } catch (error) {
-      this.post({ type: 'sendResult', id, error: errorText(error) })
+      this.post({ type: 'sendResult', id, error: errorMessage(error) })
     }
   }
 

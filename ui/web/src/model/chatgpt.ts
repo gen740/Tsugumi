@@ -1,5 +1,5 @@
+import { rpcErrorText } from '../wire/rpc'
 import { api, onServerEvent } from '../api'
-import { errorText } from './session'
 import { Observable } from './observable'
 
 export interface ChatGPTAccountInfo { clientId: string; email: string | null; signedIn: boolean; planEnabled: boolean; active: boolean }
@@ -73,7 +73,7 @@ export class ChatGPTSignInModel extends Observable {
     ])
     if (read !== this.read || attempt !== this.attempt) return this.state
     const failure = [shared, own].find(result => result.status === 'rejected')
-    this.connectionError = failure && errorText(failure.reason)
+    this.connectionError = failure && rpcErrorText(failure.reason)
     if (shared.status === 'fulfilled') { this.shared = shared.value; this.loaded = true }
     if (attempt) {
       let status = own.status === 'fulfilled' ? own.value : undefined
@@ -108,7 +108,7 @@ export class ChatGPTSignInModel extends Observable {
   }
   async run(f: () => Promise<string | undefined>) {
     try { this.message = await f() }
-    catch (e) { this.message = errorText(e) }
+    catch (e) { this.message = rpcErrorText(e) }
     this.changed()
   }
   signIn(clientId?: string, consent = false) {

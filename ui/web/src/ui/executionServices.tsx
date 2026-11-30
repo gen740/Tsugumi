@@ -2,8 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import { L, language } from '../i18n'
 import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
-import { errorText } from '../model/session'
+import { s, rpcErrorText } from '../wire/rpc'
 import { Button, Form, Row, Section, Spinner, TextField, Value } from './controls'
 
 const executionServices = (type: H.RequestPayload, value: H.RequestT['value']) =>
@@ -53,7 +52,7 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string>()
   const [message, setMessage] = useState<string>()
-  useEffect(() => { void executionServices(H.RequestPayload.ExecutionServicesRequest, new H.ExecutionServicesRequestT()).then(adopt, (e) => setProblem(errorText(e))) }, [])
+  useEffect(() => { void executionServices(H.RequestPayload.ExecutionServicesRequest, new H.ExecutionServicesRequestT()).then(adopt, (e) => setProblem(rpcErrorText(e))) }, [])
 
   function choose(entry: Registration, id?: string) {
     const { name, endpoint, workerPublicKey, id: serviceId } = entry
@@ -74,7 +73,7 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
     setProblem(undefined)
     setMessage(undefined)
     try { await action() }
-    catch (e) { setProblem(errorText(e)) }
+    catch (e) { setProblem(rpcErrorText(e)) }
     finally { setBusy(false) }
   }
   const remeasure = (id: string | null) => void perform(async () => {

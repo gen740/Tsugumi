@@ -1,8 +1,8 @@
+import { rpcErrorText } from '../wire/rpc'
 import { useEffect, useRef, useState } from 'react'
 import { BrowserView } from '../dawn/browserView'
 import { L } from '../i18n'
 import type { LiveView } from '../model/liveViews'
-import { errorText } from '../model/session'
 import type { SendHtmlView } from './htmlViewFrame'
 
 export type ReadDawnView = (view: LiveView, signal: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>
@@ -57,7 +57,7 @@ export function DawnViewCanvas({ view, read, send, hidden = false }: { view: Liv
         enableAudio: setEnableAudio,
       })
     } catch (cause) {
-      setError(errorText(cause))
+      setError(rpcErrorText(cause))
       return view.listen(message => message.complete?.())
     }
     instance.setVisible(shown.current)
@@ -69,7 +69,7 @@ export function DawnViewCanvas({ view, read, send, hidden = false }: { view: Liv
       if (!signal.aborted) instance.start(bytes)
     })().catch(cause => {
       if (!signal.aborted) {
-        setError(errorText(cause))
+        setError(rpcErrorText(cause))
         instance.dispose()
       }
     })

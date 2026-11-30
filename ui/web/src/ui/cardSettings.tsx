@@ -13,14 +13,14 @@ import { Observable, useObserve } from '../model/observable'
 import { OutputCatalogResult, parseOutputCatalog } from '../model/outputCatalog'
 import { prefs } from '../model/prefs'
 import { portTypeName, CardKey, key, path, PortInfo } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { CardComment, commentDone } from '../model/cardComments'
 import { definitionKind, KIND_ICON, KIND_LABEL } from '../model/cardDefinition'
 import { CardParameter, paramText, parameterInputLiteral } from '../model/cardParameters'
 import { CardEditorCategory, CATEGORY } from '../model/workspace'
 import { BFBS } from '../../shared/bfbs'
 import { arr, bool, clone, get, isObj, J, jeq, JNum, JObj, num, numText, obj, serialize, str } from '../../shared/json'
-import { D, R, RPCFailure, s, sOpt, sha256Hex } from '../wire/rpc'
+import { D, R, RPCFailure, s, sOpt, sha256Hex, rpcErrorText } from '../wire/rpc'
 import { CardNodeView } from './cardNode'
 import { Button, Confirm, Disclosure, Empty, Form, HSplit, Prompt, Row, Section, Select, showMenu, Spinner, TextField, Toggle, Value } from './controls'
 import { CodeEditor, EditorMarker } from './editor'
@@ -254,7 +254,7 @@ export class CardEditorModel extends Observable {
       this.changed()
       return this.texts.get(p) ?? t
     } catch (e) {
-      this.loads.set(p, { state: 'failed', error: errorText(e) })
+      this.loads.set(p, { state: 'failed', error: rpcErrorText(e) })
       this.changed()
       throw e
     }
@@ -1007,7 +1007,7 @@ function OutputPortsSection({ model }: { model: CardEditorModel }) {
         setError(sOpt(res.error) ?? L('変更できませんでした'))
       }
     } catch (e) {
-      setError(errorText(e))
+      setError(rpcErrorText(e))
     }
   }
   const ports: PortInfo[] = r?.outputs ?? []
@@ -1292,7 +1292,7 @@ function SourceCategory({ model }: { model: CardEditorModel }) {
       const result = await rpc.evaluateNix(path(model.cardKey), '(import ./. { inherit params inputs; }).api or null', { build: true, atRev: session.rev })
       setSdk(sdkBuild(result))
     } catch (e) {
-      setSdk({ building: false, failure: errorText(e) })
+      setSdk({ building: false, failure: rpcErrorText(e) })
     }
   }
 
@@ -1315,7 +1315,7 @@ function SourceCategory({ model }: { model: CardEditorModel }) {
         setFormatMessage(L('構文エラーがあります（テキストは変更していません）'))
       }
     } catch (e) {
-      setFormatMessage(e instanceof RPCFailure && e.kind === D.FailureKind.unsupported ? e.diagnostic ?? L('この形式の整形には対応していません') : errorText(e))
+      setFormatMessage(e instanceof RPCFailure && e.kind === D.FailureKind.unsupported ? e.diagnostic ?? L('この形式の整形には対応していません') : rpcErrorText(e))
     }
     setFormatting(false)
   }

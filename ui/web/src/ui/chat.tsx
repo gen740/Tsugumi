@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // Chat: session list or the conversation (answers, progress, input, model
 // and send/stop). Usable docked beside the canvas or in its own window.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -11,7 +12,7 @@ import { useObserve } from '../model/observable'
 import { permissionCatalog, defaultPermissionSelection, operationSummary, parseOperationApproval, parsePermission, permissionInfo } from '../model/permissions'
 import { isMac, prefs } from '../model/prefs'
 import { CardKey, key, path } from '../model/documentValues'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { commentChange } from '../model/cardComments'
 import { AGENT, modelOptions, savedComments } from '../../shared/agentShared'
 import { WorkflowTab } from '../model/workspace'
@@ -530,7 +531,7 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
                   await chat.attach(toAttach)
                   setToAttach(undefined)
                 } catch (e) {
-                  setAttachError(errorText(e))
+                  setAttachError(rpcErrorText(e))
                 } finally {
                   setAttaching(false)
                 }

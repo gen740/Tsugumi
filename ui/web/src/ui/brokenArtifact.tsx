@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { L } from '../i18n'
-import { errorText, ProjectSession } from '../model/session'
-import { R, s } from '../wire/rpc'
+import { ProjectSession } from '../model/session'
+import { R, s, rpcErrorText } from '../wire/rpc'
 import { Button } from './controls'
 
 export function BrokenArtifactPrompt({ session, artifact, onOpen, onCancel, onDeleted }: {
@@ -19,7 +19,7 @@ export function BrokenArtifactPrompt({ session, artifact, onOpen, onCancel, onDe
       <Button kind="danger" disabled={busy || session.runActive || !session.connected} onClick={() => {
         setBusy(true)
         void session.deleteRunCategory(s(artifact.runId), R.RunRecordCategory.Artifacts)
-          .then(onDeleted).catch(e => setError(errorText(e))).finally(() => setBusy(false))
+          .then(onDeleted).catch(e => setError(rpcErrorText(e))).finally(() => setBusy(false))
       }}>{L('削除')}</Button>
       <Button disabled={busy} onClick={onCancel}>{L('キャンセル')}</Button>
     </div>

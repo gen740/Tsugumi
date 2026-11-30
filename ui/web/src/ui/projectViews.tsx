@@ -5,11 +5,11 @@ import { app } from '../model/app'
 import { nixPathLockStatus } from '../model/nixPath'
 import { useObserve } from '../model/observable'
 import { definitionIcon, definitionKind, KIND_LABEL } from '../model/cardDefinition'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { key, path } from '../model/documentValues'
 import { formatBytes, localInput } from '../model/format'
 import { arr, bool, clone, get, isObj, J, JNum, numText, obj, parse, serialize, str } from '../../shared/json'
-import { R, s } from '../wire/rpc'
+import { R, s, rpcErrorText } from '../wire/rpc'
 import { DEFINITION_DRAG } from './actions'
 import { Button, Confirm, Empty, Form, HSplit, InfoButton, MenuButton, Row, Section, Select, Spinner, TextField, Toggle, Value } from './controls'
 import { CodeEditor } from './editor'
@@ -70,7 +70,7 @@ export function CardDatabaseView({ session, definition }: { session: ProjectSess
     try {
       card = parse(cardText)
     } catch (e) {
-      setParseError(L('JSON として読めません: {0}', errorText(e)))
+      setParseError(L('JSON として読めません: {0}', rpcErrorText(e)))
       return
     }
     setParseError(undefined)
@@ -244,7 +244,7 @@ function NixPathRows({ session, prefix }: { session: ProjectSession; prefix: str
     setWorking(true)
     setMessage(undefined)
     try { await session.updateNixPathLock(prefix, name) }
-    catch (e) { setMessage(errorText(e)) }
+    catch (e) { setMessage(rpcErrorText(e)) }
     finally { setWorking(false) }
   }
   const saveDraft = () => {
@@ -445,7 +445,7 @@ function RunHistorySettings({ session }: { session: ProjectSession }) {
       setMessage(L('{0} 件の実行を削除し、{1} を解放しました。', r.deletedRuns ?? 0n, formatBytes(r.freedBytes ?? 0n)))
     } catch (e) {
       setFailed(true)
-      setMessage(L('削除できませんでした: {0}', errorText(e)))
+      setMessage(L('削除できませんでした: {0}', rpcErrorText(e)))
     }
     setWorking(false)
   }
@@ -493,7 +493,7 @@ function CacheSettings({ session }: { session: ProjectSession }) {
       setResult(await clearTarget.clearBuildCache())
       await session.refreshCacheUsage()
     } catch (e) {
-      setMessage(L('削除できませんでした: {0}', errorText(e)))
+      setMessage(L('削除できませんでした: {0}', rpcErrorText(e)))
     }
     setWorking(false)
   }

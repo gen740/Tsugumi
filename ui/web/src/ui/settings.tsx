@@ -4,7 +4,7 @@ import { agentAppearance } from '../model/agentAppearance'
 import { useEffect, useState } from 'react'
 import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
+import { s, rpcErrorText } from '../wire/rpc'
 import { environmentHost } from '../wire/environment'
 import { api, onServerEvent } from '../api'
 import { app } from '../model/app'
@@ -15,7 +15,7 @@ import {
   bindingLabel, CANVAS_ONLY, EDITOR_THEME_LABELS, EditorTheme, eventBinding, Motion, MOTION_LABELS, prefs,
   SEND_KEY_LABELS, SendKey, SHORTCUT_ACTIONS, SHORTCUT_TITLES, ShortcutAction, Theme, THEME_LABELS,
 } from '../model/prefs'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { Button, copyText, Empty, Form, InfoButton, Row, Section, Segmented, Select, Stepper, TextField, Toggle } from './controls'
 import { CodeEditor } from './editor'
 import { Icon } from './icons'
@@ -178,7 +178,7 @@ function VMResourceSettings() {
     setSettings(await api('/api/settings'))
   }
   useEffect(() => {
-    const refresh = () => void load().catch(e => setError(errorText(e)))
+    const refresh = () => void load().catch(e => setError(rpcErrorText(e)))
     refresh()
     return onServerEvent(e => { if (e.type === 'settingsChanged') refresh() })
   }, [])
@@ -189,9 +189,9 @@ function VMResourceSettings() {
     try {
       await api('/api/settings', { revision: settings.revision, ...change })
       setError(undefined)
-    } catch (e) { setError(errorText(e)) }
+    } catch (e) { setError(rpcErrorText(e)) }
     finally {
-      try { await load() } catch (e) { setError(errorText(e)) }
+      try { await load() } catch (e) { setError(rpcErrorText(e)) }
       setSaving(false)
     }
   }
@@ -227,7 +227,7 @@ function RuntimeResetSettings() {
       if (!confirmation || !window.confirm(confirmation)) return
       await api('/api/runtime/reset', {})
       setMessage(L('初期化しました。次に開くときに実行環境を作り直します。'))
-    } catch (error) { setMessage(errorText(error)) }
+    } catch (error) { setMessage(rpcErrorText(error)) }
     finally { setWorking(false) }
   }
   const verify = async () => {
@@ -236,7 +236,7 @@ function RuntimeResetSettings() {
     try {
       const result = await api<{ message: string }>('/api/runtime/verify-store', {})
       setMessage(L('Nix store の検査・修復が完了しました。') + ' ' + result.message)
-    } catch (error) { setMessage(errorText(error)) }
+    } catch (error) { setMessage(rpcErrorText(error)) }
     finally { setWorking(false) }
   }
   const [available, setAvailable] = useState(false)
@@ -459,7 +459,7 @@ function SkillSettings() {
       setState(missing.length ? { failed: L('見つからないフォルダ: ') + missing.join(', ') } : 'loaded')
       reloadChats()
     } catch (e) {
-      setState({ failed: errorText(e) })
+      setState({ failed: rpcErrorText(e) })
     }
   }
   useEffect(() => {
@@ -473,7 +473,7 @@ function SkillSettings() {
     try {
       await reload(await api<Snapshot>('/api/settings', { skillFolders: next, revision: snapshot.revision }))
     } catch (e) {
-      setSaveError(errorText(e))
+      setSaveError(rpcErrorText(e))
       await reload()
     } finally {
       setSaving(false)
@@ -641,7 +641,7 @@ function KeySection({ id, s, reload, update }: { id: 'anthropic' | 'openai'; s: 
     try {
       setMessage(await f())
     } catch (e) {
-      setMessage(errorText(e))
+      setMessage(rpcErrorText(e))
     }
   }
   return (
@@ -686,7 +686,7 @@ function ConnectionSettings() {
   const [list, setList] = useState<Awaited<ReturnType<typeof environmentHost.list>>>()
   const [problem, setProblem] = useState<string>()
   useEffect(() => {
-    void environmentHost.list().then(setList, (error) => setProblem(errorText(error)))
+    void environmentHost.list().then(setList, (error) => setProblem(rpcErrorText(error)))
   }, [])
   return (
     <div className="col gap8 pad16 fill">

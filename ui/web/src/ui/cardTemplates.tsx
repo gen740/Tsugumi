@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { L } from '../i18n'
-import { errorText, type ProjectSession } from '../model/session'
+import { type ProjectSession } from '../model/session'
 import { TEMPLATES, type DefinitionTemplate } from '../model/cardDefinition'
 import * as H from '../../shared/gen/tsugumi/host'
-import { s } from '../wire/rpc'
+import { s, rpcErrorText } from '../wire/rpc'
 import { Button, Select, Sheet, Spinner, TextField, type MenuItem } from './controls'
 import { FolderPicker } from './sidebar'
 
@@ -40,7 +40,7 @@ export function TemplatePicker({ session, placement, onClose }: {
   useEffect(() => {
     let active = true
     void session.listTemplates().then(items => { if (active) setEntries(items) },
-      failure => { if (active) setError(errorText(failure)) })
+      failure => { if (active) setError(rpcErrorText(failure)) })
     return () => { active = false }
   }, [session])
 
@@ -57,7 +57,7 @@ export function TemplatePicker({ session, placement, onClose }: {
       setMode('list')
       setEntries(await session.listTemplates())
     } catch (failure) {
-      setError(errorText(failure))
+      setError(rpcErrorText(failure))
     } finally {
       setBusy(false)
     }
@@ -70,7 +70,7 @@ export function TemplatePicker({ session, placement, onClose }: {
       await session.copyTemplate(entry, placement.scope, placement.at)
       onClose()
     } catch (failure) {
-      setError(errorText(failure))
+      setError(rpcErrorText(failure))
       setBusy(false)
     }
   }

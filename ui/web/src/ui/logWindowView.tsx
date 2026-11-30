@@ -4,9 +4,9 @@ import { decodeLog, logLineNumber, LogAnchor, LogForm, LogHeights, LogReadFrames
 import { useObserve } from '../model/observable'
 import { plainText } from '../model/terminalText'
 import { prefs } from '../model/prefs'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { key } from '../model/documentValues'
-import { D, RPCFailure, s, segs } from '../wire/rpc'
+import { D, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
 import { Button } from './controls'
 
 export interface LogSource { runId: string; card: string[] | null; invocation: bigint | null; stream: D.LogStream; live?: boolean; revision?: number }
@@ -101,7 +101,7 @@ export function useLogStream(session: Pick<ProjectSession, 'rpc' | 'subscribeLog
         }
       } catch (failure) {
         return () => {
-          error = failure instanceof RPCFailure && failure.kind === D.FailureKind.not_found && !window.loaded ? undefined : errorText(failure)
+          error = failure instanceof RPCFailure && failure.kind === D.FailureKind.not_found && !window.loaded ? undefined : rpcErrorText(failure)
           window.loaded = true
           publish()
         }
