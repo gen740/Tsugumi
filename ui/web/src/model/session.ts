@@ -36,8 +36,6 @@ export class ProjectSession extends SessionVersions {
   private viewRev = 0n
   private viewSaveTimer?: ReturnType<typeof setTimeout>
 
-  /** How many notifications the UI has taken in. */
-  notificationCount = 0
   private offEvents: () => void
   private offHost: () => void
 
@@ -111,7 +109,6 @@ export class ProjectSession extends SessionVersions {
   }
 
   protected handle(e: Notification) {
-    this.notificationCount++
     if (e.subscriptionId !== this.subscription) return // stale subscription
     if (e.seq !== this.lastSeq + 1n) {
       // A gap means we cannot trust our state: open again.

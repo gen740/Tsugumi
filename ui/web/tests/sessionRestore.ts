@@ -79,15 +79,19 @@ const invocation = (id: string, state: D.CardState, n = 1n) =>
   const { s, inner } = session()
   const client: { onNotification?: (e: unknown) => void } = {}
   Object.assign(s, { client })
+  // Count what the session takes in by wrapping its handler.
+  let handled = 0
+  const handle = (s as any).handle.bind(s)
+  Object.assign(s, { handle: (e: unknown) => { handled++; return handle(e) } })
   inner.listen(client)
   client.onNotification?.({ subscriptionId: 'stale', seq: 1n })
-  assert.equal(s.notificationCount, 0, 'batched, not at once')
+  assert.equal(handled, 0, 'batched, not at once')
   mock.timers.tick(250)
-  assert.equal(s.notificationCount, 1, 'applied though no frame came')
+  assert.equal(handled, 1, 'applied though no frame came')
   client.onNotification?.({ subscriptionId: 'stale', seq: 2n })
   Object.assign(s, { client: undefined })
   mock.timers.tick(250)
-  assert.equal(s.notificationCount, 1, 'a closed connection cannot repopulate the session')
+  assert.equal(handled, 1, 'a closed connection cannot repopulate the session')
   } finally { mock.timers.reset() }
 }
 
