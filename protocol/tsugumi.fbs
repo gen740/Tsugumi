@@ -1421,6 +1421,10 @@ table ViewOpened {
   width:uint32;
   height:uint32;
   flags:uint32;
+  /// WINDOW with the PLACE flag: where the window goes, fractions 0..1 of the
+  /// visible area (tsugumi_view_options in card_abi.h).
+  x:float;
+  y:float;
 }
 
 /// The first process registered for a Card on this window, or the last left.

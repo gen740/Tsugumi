@@ -429,14 +429,15 @@ class FastCard {
 };
 
 const tsugumi_effects FastCard::kEffects{
-    .view_open = [](void* context, const char* name, uint32_t mode,
-                    uint32_t flags, uint32_t width, uint32_t height,
-                    tsugumi_route* route,
+    .view_open = [](void* context, const char* name,
+                    const tsugumi_view_options* options, tsugumi_route* route,
                     tsugumi_view_session* session) -> int {
-      if (!name || !route || !session) return -1;
+      if (!name || !options || !route || !session) return -1;
       return effect([&] {
         const auto result = self(context).control(
-            {0, ViewControlKind::open, name, mode, flags, width, height});
+            {0, ViewControlKind::open, name, options->mode, options->flags,
+             options->width, options->height, {}, {}, options->x,
+             options->y});
         if (result.status == 0) {
           to_abi(result.route, *route);
           to_abi(result.session, *session);

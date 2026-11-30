@@ -129,14 +129,28 @@ presenting UI there is no picture. A view the Card closed with `view_close`
 leaves no picture: the Card chose to close it. A new run that opens the same
 view replaces the picture with the live view.
 
-Open with `TSUGUMI_VIEW_PANEL`, `TSUGUMI_VIEW_WINDOW` or
-`TSUGUMI_VIEW_FULLSCREEN`. Pass zero for ordinary cursor behavior or combine
-`TSUGUMI_VIEW_HIDE_CURSOR` and `TSUGUMI_VIEW_LOCK_POINTER` in the flags argument
-after the mode. A locked pointer reports relative movement, and the user
-can release it. The optional initial content size is in logical
-pixels and applies to `TSUGUMI_VIEW_WINDOW`. Use two positive dimensions or
-`0, 0` to let the UI choose. When creating a session, an unknown view, mode
-or flag, a partial size, or a nonzero size in either of the other modes is an error.
+`view_open` takes a `tsugumi_view_options`: `mode`, `flags`, `width`,
+`height`, `x` and `y`. Open with `TSUGUMI_VIEW_PANEL`, `TSUGUMI_VIEW_WINDOW`
+or `TSUGUMI_VIEW_FULLSCREEN`. The flags are:
+
+| Flag | Bit | Effect |
+| --- | --- | --- |
+| `TSUGUMI_VIEW_HIDE_CURSOR` | 0 | Hides the cursor over the view. |
+| `TSUGUMI_VIEW_LOCK_POINTER` | 1 | Locks the pointer on a click; it reports relative movement, and the user can release it. |
+| `TSUGUMI_VIEW_UNDECORATED` | 2 | WINDOW: no title bar or frame. The window stays resizable at its edges and closes (minimizes) with the UI's key; the view says where it can be dragged ([CoreAndSDK](CoreAndSDK.md#views)). |
+| `TSUGUMI_VIEW_PLACE` | 3 | WINDOW: placed at `x`, `y`. |
+
+The optional initial content size is in logical pixels and applies to
+`TSUGUMI_VIEW_WINDOW`. Use two positive dimensions or `0, 0` to let the UI
+choose. With `PLACE`, `x` and `y` are fractions `0..1` of the visible area (on
+the Mac the screen of the project window, on the Web the page): the window's
+own point at the same fractions goes there, so `0, 0` is flush top left, `1, 1`
+flush bottom right and `0.5, 0.5` centred, and the window never leaves the
+area. Each UI resolves the place on its own screen. PANEL and FULLSCREEN ignore
+the size, the place and `UNDECORATED`. Mode, flags, size and place apply only
+when a new session opens; reopening a live session keeps its first options.
+When creating a session, an unknown view, mode or flag bit, a partial size, or
+`x`, `y` outside `0..1` with `PLACE` is an error.
 
 `recv` returns the route, the session, and the event kind. Kind 0 carries
 message bytes. When a session ends, each of its live routes receives one kind 1

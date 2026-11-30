@@ -21,8 +21,7 @@ OPEN = """
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_route route;
     tsugumi_view_session session;
-    if (call->effects->view_open(call->host, "page", TSUGUMI_VIEW_PANEL,
-                                 0, 0, 0, &route, &session))
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
@@ -35,8 +34,7 @@ HOLD = """
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_route route;
     tsugumi_view_session session;
-    if (call->effects->view_open(call->host, "page", TSUGUMI_VIEW_PANEL,
-                                 0, 0, 0, &route, &session))
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     while (access(RELEASE, F_OK)) {
         if (call->effects->cancelled(call->host)) return 2;

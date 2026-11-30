@@ -207,17 +207,18 @@ auto request_view(Host& host, WorkerViewRequest request)
   }
 }
 
-auto open_view(void* context, const char* view, uint32_t mode, uint32_t flags,
-               uint32_t width, uint32_t height, tsugumi_route* route,
+auto open_view(void* context, const char* view,
+               const tsugumi_view_options* options, tsugumi_route* route,
                tsugumi_view_session* session) -> int {
-  if (!view || !route || !session) return -1;
+  if (!view || !options || !route || !session) return -1;
   const auto size = ::strnlen(view, kMaxViewName);
   if (size == 0 || size == kMaxViewName) return -1;
   try {
     const auto reply =
         request_view(*static_cast<Host*>(context),
-                     {0, ViewControlKind::open, std::string(view, size), mode,
-                      flags, width, height});
+                     {0, ViewControlKind::open, std::string(view, size),
+                      options->mode, options->flags, options->width,
+                      options->height, {}, {}, options->x, options->y});
     if (!reply || reply->status != 0 || reply->route == ViewUuid{} ||
         reply->session == ViewUuid{})
       return -1;

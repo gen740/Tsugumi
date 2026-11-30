@@ -33,6 +33,7 @@ struct WorkerViewRequest {
   std::string view;
   uint32_t mode = 0, flags = 0, width = 0, height = 0;
   ViewUuid session = {}, route = {};
+  float x = 0, y = 0;
 };
 
 struct WorkerViewReply {

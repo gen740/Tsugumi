@@ -1104,11 +1104,13 @@ def test_remote_view_control_replay_and_bidirectional_credits(worker):
     job = "8" * 64
     spec = card_spec(worker, job, """
       static uint8_t message[TSUGUMI_MESSAGE_MAX];
+      static const tsugumi_view_options kPanelView{TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0};
+      static const tsugumi_view_options kControlView{TSUGUMI_VIEW_WINDOW, 0, 640, 480, 0, 0};
       tsugumi_route data_route{}, control_route{};
       tsugumi_view_session data{}, control{};
-      if (call.effects->view_open(call.host, "data", TSUGUMI_VIEW_PANEL, 0, 0, 0,
+      if (call.effects->view_open(call.host, "data", &kPanelView,
                                   &data_route, &data) ||
-          call.effects->view_open(call.host, "control", TSUGUMI_VIEW_WINDOW, 0, 640, 480,
+          call.effects->view_open(call.host, "control", &kControlView,
                                   &control_route, &control)) return 1;
       for (uint8_t i = 1; i <= 3; ++i) {
         message[0] = i;
@@ -1269,9 +1271,10 @@ def test_real_remote_artifact_boundary(worker, case):
               chmod(input.c_str(), 0600) == 0) return 4;
           static const uint8_t first[] = {0, 0};
           static const uint8_t second[] = {0, 255, 128};
+          static const tsugumi_view_options kPanelView{TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0};
           tsugumi_route route{};
           tsugumi_view_session session{};
-          if (call.effects->view_open(call.host, "data", TSUGUMI_VIEW_PANEL, 0, 0, 0,
+          if (call.effects->view_open(call.host, "data", &kPanelView,
                                       &route, &session) ||
               call.effects->send(call.host, &session, first, sizeof(first)) ||
               call.effects->send(call.host, &session, second, sizeof(second))) return 1;

@@ -123,7 +123,8 @@ import TsugumiViewPresentation
         NSApplication.shared.finishLaunching()
       }
       let opening = CardViewOpening(id: id, card: value.card?.segments ?? [], name: name, type: type,
-                                    mode: mode, width: value.width ?? 0, height: value.height ?? 0, flags: value.flags ?? 0)
+                                    mode: mode, width: value.width ?? 0, height: value.height ?? 0, flags: value.flags ?? 0,
+                                    x: value.x ?? 0, y: value.y ?? 0)
       print("View \(name)")
       let session = id.uuidString.lowercased()
       let files = CardViewFiles { [weak self] _, offset in
@@ -200,5 +201,7 @@ private struct PackViewValue: Decodable {
   let flags: UInt32?
   let width: UInt32?
   let height: UInt32?
+  let x: Float?
+  let y: Float?
   let display: Display?
 }

@@ -69,15 +69,13 @@ static void *serve(void *unused) {
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     effects = call->effects;
     host = call->host;
-    if (effects->view_open(host, "missing", 0, 0, 0, 0, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 3, 0, 0, 0, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 0, 0, 800, 600, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 1, 0, 800, 0, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 1, 4, 800, 600, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 1,
-                           TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER,
-                           800, 600, &opener, &left) ||
-        effects->view_open(host, "other", 2, 0, 0, 0, &right_route, &right) ||
+    if (effects->view_open(host, "missing", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){3, 0, 0, 0, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, TSUGUMI_VIEW_PLACE, 800, 600, 1.5f, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, 0, 800, 0, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, 16, 800, 600, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER, 800, 600, 0, 0}, &opener, &left) ||
+        effects->view_open(host, "other", &(tsugumi_view_options){2, 0, 0, 0, 0, 0}, &right_route, &right) ||
         effects->route_register(host, &left, &dead))
         return 1;
     static const uint8_t oversized[TSUGUMI_MESSAGE_MAX + 1];
@@ -147,7 +145,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route opener, second;
     tsugumi_view_session session;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_PANEL, 0, 0, 0,
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0},
                            &opener, &session) ||
         effects->route_register(host, &session, &second) ||
         memcmp(&opener, &second, sizeof(opener)) == 0)
@@ -188,8 +186,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route first, second, third;
     tsugumi_view_session session, again;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW,
-                           TSUGUMI_VIEW_HIDE_CURSOR, 800, 600, &first, &session) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, TSUGUMI_VIEW_HIDE_CURSOR, 800, 600, 0, 0}, &first, &session) ||
         effects->send(host, &session, (const uint8_t *)"headless", 8))
         return 1;
     FILE *ready = fopen(READY, "w");
@@ -199,9 +196,9 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         usleep(1000);
     }
     if (effects->send(host, &session, (const uint8_t *)"still headless", 14) ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_FULLSCREEN, 0, 0, 0, &second, &again) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_FULLSCREEN, 0, 0, 0, 0, 0}, &second, &again) ||
         memcmp(&session, &again, sizeof(session)) || !memcmp(&first, &second, sizeof(first)) ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_PANEL, 0, 0, 0, &third, &again) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &third, &again) ||
         memcmp(&session, &again, sizeof(session)) ||
         effects->send(host, &session, (const uint8_t *)"presented", 9))
         return 3;
@@ -264,10 +261,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_view_session first, again, reopened;
     tsugumi_route routes[2], new_route;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW, TSUGUMI_VIEW_HIDE_CURSOR,
-                           800, 600, &routes[0], &first) ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_FULLSCREEN, UINT32_MAX,
-                           1, 0, &routes[1], &again) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_UNDECORATED | TSUGUMI_VIEW_PLACE, 800, 600, 0.25f, 1}, &routes[0], &first) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_FULLSCREEN, UINT32_MAX, 1, 0, 0, 0}, &routes[1], &again) ||
         memcmp(&first, &again, sizeof(first)) ||
         !memcmp(&routes[0], &routes[1], sizeof(routes[0])) ||
         effects->send(host, &again, (const uint8_t *)"ready", 5))
@@ -286,8 +281,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         if (memcmp(&event.route, &routes[1], sizeof(event.route)) == 0) closed |= 2;
     }
     if (closed != 3 ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_FULLSCREEN, 0,
-                           0, 0, &new_route, &reopened) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_FULLSCREEN, TSUGUMI_VIEW_UNDECORATED | TSUGUMI_VIEW_PLACE | TSUGUMI_VIEW_LOCK_POINTER, 640, 480, 0.5f, 0.5f}, &new_route, &reopened) ||
         !memcmp(&first, &reopened, sizeof(first)) ||
         effects->send(host, &reopened, (const uint8_t *)"reopened", 8))
         return 3;
@@ -298,7 +292,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     run_id = run(ui)
     first = open_view(ui)
     session = text(first.session)
-    assert (first.mode, first.flags, first.width, first.height) == (1, 1, 800, 600)
+    assert (first.mode, first.flags, first.width, first.height) == (1, 13, 800, 600)
+    assert (first.x, first.y) == (0.25, 1)
     assert bytes(display(ui, session).bytes) == b"ready"
     send(ui, session, payload=b"close")
     final = ui.wait_notification(lambda n: n.valueType in {
@@ -309,7 +304,9 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
                          and text(note.value.session) == session, timeout=15)
     reopened = open_view(ui)
     assert text(reopened.session) != session
-    assert (reopened.mode, reopened.flags, reopened.width, reopened.height) == (2, 0, 0, 0)
+    # FULLSCREEN ignores the size, the place and the decoration.
+    assert (reopened.mode, reopened.flags, reopened.width, reopened.height) == (2, 2, 0, 0)
+    assert (reopened.x, reopened.y) == (0, 0)
     assert bytes(display(ui, text(reopened.session)).bytes) == b"reopened"
     assert wait_run(ui, run_id).state == RunState.succeeded
     assert not any(n.valueType == NotificationPayload.ViewOpened for n in ui.notifications.copy())
@@ -404,8 +401,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     effects = call->effects;
     host = call->host;
     tsugumi_route route;
-    if (effects->view_open(host, "page", 0, 0, 0, 0, &route, &slow) ||
-        effects->view_open(host, "other", 0, 0, 0, 0, &route, &fast))
+    if (effects->view_open(host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &slow) ||
+        effects->view_open(host, "other", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &fast))
         return 1;
     pthread_t thread;
     if (pthread_create(&thread, NULL, blast, NULL)) return 2;
@@ -480,7 +477,7 @@ def test_another_process_of_the_run_can_take_over_a_window_after_its_opener_exit
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_route route;
     tsugumi_view_session session;
-    if (call->effects->view_open(call->host, "page", 0, 0, 0, 0, &route, &session))
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     FILE *file = fopen(CAPABILITY, "wb");
     if (!file || fwrite(&session, sizeof(session), 1, file) != 1 || fclose(file))
@@ -594,7 +591,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_view_session session;
     tsugumi_route route;
 #ifdef OPENER
-    if (effects->view_open(host, "page", 0, 0, 0, 0, &route, &session))
+    if (effects->view_open(host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     FILE *file = fopen(SESSION_FILE, "wb");
     if (!file || fwrite(&session, sizeof(session), 1, file) != 1 || fclose(file))
@@ -668,7 +665,7 @@ REPORT_OPEN = r"""
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_view_session session;
     tsugumi_route route;
-    if (call->effects->view_open(call->host, "page", 0, 0, 0, 0, &route, &session))
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     uint8_t report[17] = {MARKER};
     memcpy(report + 1, route.bytes, sizeof(route.bytes));
@@ -777,7 +774,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route first, second;
     tsugumi_view_session session, again;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW, 0, 0, 0, &first, &session) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 0, 0, 0, 0}, &first, &session) ||
         effects->send(host, &session, (const uint8_t *)"early", 5))
         return 1;
     FILE *ready = fopen(READY, "w");
@@ -786,7 +783,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         if (effects->cancelled(host)) return 2;
         usleep(1000);
     }
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW, 0, 0, 0, &second, &again) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 0, 0, 0, 0}, &second, &again) ||
         memcmp(&session, &again, sizeof(session)) ||
         effects->send(host, &session, (const uint8_t *)"late", 4))
         return 3;

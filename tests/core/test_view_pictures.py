@@ -27,7 +27,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route route;
     tsugumi_view_session session;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW, 0, 800, 600, &route, &session) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 800, 600, 0, 0}, &route, &session) ||
         effects->send(host, &session, (const uint8_t *)"frame", 5))
         return 1;
     return write_result(call, result, result_bytes, sizeof(result_bytes));
@@ -41,7 +41,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route route;
     tsugumi_view_session session;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_PANEL, 0, 0, 0, &route, &session) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &route, &session) ||
         effects->view_close(host, &session))
         return 1;
     return write_result(call, result, result_bytes, sizeof(result_bytes));

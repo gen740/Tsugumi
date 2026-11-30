@@ -284,6 +284,8 @@ table ViewWindow {
   width:uint;
   height:uint;
   flags:uint;
+  x:float;
+  y:float;
 }
 /// -> Acknowledgement. Register or withdraw a window on its presenting connection.
 table ViewPresentationRequest { project_id:string (required); window:ViewWindow (required); closed:bool; }

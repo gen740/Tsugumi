@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <iterator>
 #include <map>
 #include <set>
@@ -2577,7 +2578,8 @@ auto view_text(const ViewUuid& uuid) -> std::string {
 
 auto view_opened_note(std::string session, CardPath card, std::string name,
                       std::string type, uint32_t mode, uint32_t width,
-                      uint32_t height, uint32_t flags) -> Note {
+                      uint32_t height, uint32_t flags, float x, float y)
+    -> Note {
   Note note;
   note.kind = Note::Kind::ViewControl;
   note.approx_bytes +=
@@ -2585,11 +2587,11 @@ auto view_opened_note(std::string session, CardPath card, std::string name,
   note.build = std::make_shared<const Note::Build>(
       [session = std::move(session), card = std::move(card),
        name = std::move(name), type = std::move(type), mode, width, height,
-       flags](FBB& b) {
+       flags, x, y](FBB& b) {
         const auto value =
             R::CreateViewOpened(b, b.CreateString(session), wire::path(b, card),
                                 b.CreateString(name), b.CreateString(type),
-                                mode, width, height, flags);
+                                mode, width, height, flags, x, y);
         return std::make_pair(R::NotificationPayload::ViewOpened,
                               value.Union());
       });
@@ -2701,12 +2703,26 @@ auto Service::view_control(
       };
       if (view_run_ != origin.run_id || reuse()) return reply;
       lock.unlock();
+      constexpr uint32_t kPointerFlags =
+          TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER;
+      constexpr uint32_t kWindowFlags =
+          TSUGUMI_VIEW_UNDECORATED | TSUGUMI_VIEW_PLACE;
+      const auto fraction = [](float v) {
+        return std::isfinite(v) && v >= 0 && v <= 1;
+      };
       if (request.view.empty() || request.mode > TSUGUMI_VIEW_FULLSCREEN ||
-          (request.flags &
-           ~(TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER)) ||
+          (request.flags & ~(kPointerFlags | kWindowFlags)) ||
           (request.width == 0) != (request.height == 0) ||
-          (request.mode != TSUGUMI_VIEW_WINDOW && request.width != 0))
+          ((request.flags & TSUGUMI_VIEW_PLACE) &&
+           (!fraction(request.x) || !fraction(request.y))))
         return reply;
+      // PANEL and FULLSCREEN ignore the size, the place and the decoration.
+      const bool window = request.mode == TSUGUMI_VIEW_WINDOW;
+      const uint32_t flags = window ? request.flags : request.flags & kPointerFlags;
+      const uint32_t width = window ? request.width : 0;
+      const uint32_t height = window ? request.height : 0;
+      const bool place = flags & TSUGUMI_VIEW_PLACE;
+      const float x = place ? request.x : 0, y = place ? request.y : 0;
       const auto matches = [&](const auto& view) {
         return *view.name == request.view;
       };
@@ -2730,13 +2746,13 @@ auto Service::view_control(
           open_views_.end(),
           std::move(blob),
           view_opened_note(view_text(reply.session), origin.card, request.view,
-                           *found->type, request.mode, request.width,
-                           request.height, request.flags),
+                           *found->type, request.mode, width, height, flags,
+                           x, y),
           {},
           {}};
       opening.mode = request.mode;
-      opening.width = request.width;
-      opening.height = request.height;
+      opening.width = width;
+      opening.height = height;
       const auto session_entry =
           view_sessions_.emplace(reply.session, std::move(opening)).first;
       auto& view = session_entry->second;

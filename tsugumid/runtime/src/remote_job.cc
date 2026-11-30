@@ -233,7 +233,9 @@ auto job_state(const R::ReplyT& reply) -> RemoteJobState {
                           control->width,
                           control->height,
                           view_uuid(control->session.get()),
-                          view_uuid(control->route.get())};
+                          view_uuid(control->route.get()),
+                          control->x,
+                          control->y};
   }
   return {std::move(state),
           j->fingerprint,

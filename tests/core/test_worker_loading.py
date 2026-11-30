@@ -446,9 +446,9 @@ def test_post_return_open_and_send_keep_opaque_bytes_and_session(tmp_path):
           extern const tsugumi_effects* effects;
           tsugumi_route route;
           tsugumi_view_session session;
-          if (!effects->view_open(host, "notes", TSUGUMI_VIEW_PANEL, 0, 1, 2, &route, &session))
+          if (!effects->view_open(host, "notes", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 1, 0, 0, 0}, &route, &session))
             return (void*)1;
-          if (effects->view_open(host, "notes", TSUGUMI_VIEW_WINDOW, 0, 480, 320, &route, &session))
+          if (effects->view_open(host, "notes", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 480, 320, 0, 0}, &route, &session))
             return (void*)2;
           if (route.bytes[0] != 2 || session.bytes[0] != 1) return (void*)3;
           return (void*)(intptr_t)effects->send(host, &session, bytes, sizeof(bytes));
@@ -478,7 +478,7 @@ def test_post_return_open_and_send_keep_opaque_bytes_and_session(tmp_path):
         assert request.value.requestId == 1
         assert request.value.kind == ViewControlKind.Open and request.value.view == b"notes"
         # The relay decides whether opening options need validation.
-        assert (request.value.mode, request.value.width, request.value.height) == (0, 1, 2)
+        assert (request.value.mode, request.value.width, request.value.height) == (1, 1, 0)
         send_message(control, WorkerMessageT(
             callId=0, valueType=WorkerPayload.WorkerViewReply,
             value=WorkerViewReplyT(requestId=1, status=-1),
@@ -589,8 +589,7 @@ def test_one_shot_result_waits_for_queued_view_data(tmp_path):
           static uint8_t payload[TSUGUMI_MESSAGE_MAX];
           tsugumi_route route;
           tsugumi_view_session session;
-          if (call->effects->view_open(call->host, "plot", TSUGUMI_VIEW_PANEL,
-                                      0, 0, 0, &route, &session)) return 1;
+          if (call->effects->view_open(call->host, "plot", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &route, &session)) return 1;
           for (uint8_t i = 1; i <= 3; ++i) {
             payload[0] = i;
             if (call->effects->send(call->host, &session, payload, sizeof(payload)))
