@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "launch.hh"
+#include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::cli {
 
@@ -51,7 +52,7 @@ class AgentTools {
   struct Closed {
     std::string path;
     bool stopped = false;
-    std::string held_by;  // page, session or busy when it keeps running
+    Tsugumi::Agent::Holder held_by{};  // what keeps it running
   };
   /** CloseRequest on the current project: the tools no longer work on it. */
   auto Close() -> std::optional<Closed>;

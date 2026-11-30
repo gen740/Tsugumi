@@ -13,6 +13,7 @@ import { ProjectSession } from './session'
 import type { ChatController } from './chat'
 import type { WorkflowTab } from './workspace'
 import { L, modelErrorMessage } from '../i18n'
+import { EventKind, Role } from '../../shared/gen/tsugumi/agent'
 
 type GuideActionKind = 'open_demo' | 'show_demos' | 'run' | 'stop' | 'open_card' | 'open_settings' | 'new_project' | 'home'
 const KINDS: GuideActionKind[] = ['open_demo', 'show_demos', 'run', 'stop', 'open_card', 'open_settings', 'new_project', 'home']
@@ -143,7 +144,7 @@ interface GuideInput {
   kind: string; text?: string; project?: string; demo?: string; title?: string; connected?: boolean
   active?: boolean; run?: string; state?: string; scripted?: boolean; expected_step?: string
 }
-interface Message { role: string; content: { type: string; text?: string; name?: string; input?: string }[]; display?: string }
+interface Message { role: Role; content: { type: string; text?: string; name?: string; input?: string }[]; display?: string }
 
 export class GuideController extends Observable {
   /** The bird is there: with a model connection, or answering from its script. */
@@ -240,13 +241,13 @@ export class GuideController extends Observable {
 
   /** Claude Code's tool calls on the open project. It has no turns the page
    *  sees: the bird goes home when the tool call finishes. */
-  private externalWork(from: string, e: { kind: string; name?: string; arguments?: string }) {
+  private externalWork(from: string, e: { kind: EventKind; name?: string; arguments?: string }) {
     if (!this.external) {
       this.external = true
       this.changed()
     }
-    if (e.kind === 'toolStarted' && e.name) this.chatWork(e.name, e.arguments ?? '{}', from)
-    if (e.kind === 'toolFinished' && this.work?.from === from) this.chatWorkEnded()
+    if (e.kind === EventKind.toolStarted && e.name) this.chatWork(e.name, e.arguments ?? '{}', from)
+    if (e.kind === EventKind.toolFinished && this.work?.from === from) this.chatWorkEnded()
   }
   /** The chat's answer the bubble points to was asked for: the chat shows it marked. */
   chatFlash = 0
@@ -551,7 +552,7 @@ export class GuideController extends Observable {
 
   cancel() {
     this.queued = []
-    void api('/api/guide/cancel', {}).catch((e) => this.handle({ kind: 'error', message: e.message }))
+    void api('/api/guide/cancel', {}).catch((e) => this.handle({ kind: EventKind.error, message: e.message }))
     this.busy = false
     this.activity = undefined
     this.status = L('回答を止めました。')
@@ -561,7 +562,7 @@ export class GuideController extends Observable {
   retry() {
     if (!this.connected || this.busy) return
     this.begin()
-    void api('/api/guide/retry', {}).catch((e) => this.handle({ kind: 'error', message: e.message }))
+    void api('/api/guide/retry', {}).catch((e) => this.handle({ kind: EventKind.error, message: e.message }))
   }
 
   /** A new conversation (the old one is gone; the tour stays). */
@@ -592,14 +593,14 @@ export class GuideController extends Observable {
 
   private handle(e: any) {
     switch (e.kind) {
-      case 'text': {
+      case EventKind.text: {
         this.activity = L('考えています')
         const last = this.items[this.items.length - 1]
         if (last?.role === 'assistant') last.text += e.text
         else this.items.push({ id: ++this.n, role: 'assistant', text: e.text })
         break
       }
-      case 'toolStarted':
+      case EventKind.toolStarted:
         if (e.name === 'guide_show') {
           const shown = parseShow(e.arguments)
           this.speakingChat = undefined
@@ -610,24 +611,24 @@ export class GuideController extends Observable {
           this.activity = e.name.startsWith('run') || e.name === 'log_range' ? L('実行の様子を見ています') : L('プロジェクトを読んでいます')
         }
         break
-      case 'discardText':
+      case EventKind.discardText:
         if (this.items[this.items.length - 1]?.role === 'assistant') this.items.pop()
         break
-      case 'retrying':
+      case EventKind.retrying:
         this.status = L('再試行中: {0}', e.message)
         break
-      case 'finished':
+      case EventKind.finished:
         this.ended()
         this.flush()
         break
-      case 'cancelled':
-      case 'error':
+      case EventKind.cancelled:
+      case EventKind.error:
         this.ended()
         this.bubble = undefined
         this.queued = []
-        this.failed = e.kind === 'error'
-        this.status = e.kind === 'cancelled' ? L('回答を止めました。') : L('うまく答えられませんでした: {0}', modelErrorMessage(e.message, e.code))
-        if (e.kind === 'error') void this.refresh(true)
+        this.failed = e.kind === EventKind.error
+        this.status = e.kind === EventKind.cancelled ? L('回答を止めました。') : L('うまく答えられませんでした: {0}', modelErrorMessage(e.message, e.code))
+        if (e.kind === EventKind.error) void this.refresh(true)
         break
       default:
         return
@@ -751,7 +752,7 @@ export class GuideController extends Observable {
       choices = []
     }
     for (const m of messages) {
-      if (m.role === 'user') {
+      if (m.role === Role.user) {
         const note = m.content.some((b) => b.type === 'text' && (b.text?.startsWith('[Tour]') || b.text?.startsWith('[Event]')))
         if (m.display) {
           flush()

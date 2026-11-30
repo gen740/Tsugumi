@@ -1,6 +1,8 @@
 import { modelErrorMessage } from './i18n'
 import { pageRoutes, RouteError } from './host/routes'
 import type { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
+import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
+import { EventKind } from '../shared/gen/tsugumi/agent/event-kind'
 export { RouteError }
 // Calls to hostd (files, processes, the Agent), assembled in the page.
 
@@ -63,11 +65,11 @@ export async function closePageProject(_project: string) {
  *  opened: the page on its project shows it. */
 async function showExternalDecisions() {
   try {
-    const list = await local().core.user.call<{ decisions: { id: string; state: string; conversation_id: string; project_path?: string; asked: string[]; call_id?: string }[] }>('DecisionListRequest', { pending_only: true })
+    const list = await local().core.user.call<{ decisions: { id: string; state: DecisionState; conversation_id: string; project_path?: string; asked: string[]; call_id?: string }[] }>('DecisionListRequest', { pending_only: true })
     for (const r of list.decisions)
-      if (r.state === 'pending' && r.conversation_id.startsWith('external-') && r.project_path)
+      if (r.state === DecisionState.pending && r.conversation_id.startsWith('external-') && r.project_path)
         emit({ type: 'chat', project: r.project_path, session: 'external',
-          event: { kind: 'decision', id: r.id, asked: r.asked, call_id: r.call_id, from: 'Claude Code' } })
+          event: { kind: EventKind.decision, id: r.id, asked: r.asked, call_id: r.call_id, from: 'Claude Code' } })
   } catch { /* the next change reads it again */ }
 }
 

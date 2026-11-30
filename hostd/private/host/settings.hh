@@ -61,7 +61,8 @@ class Settings {
   // takes VMDefaultResources' value.
   auto VMResources() -> Tsugumi::Host::VMResourcesT;
   auto Language() -> std::string;
-  auto ModelSelection(const std::string& profile, const std::string& purpose)
+  auto ModelSelection(const std::string& profile,
+                      Tsugumi::Service::ModelPurpose purpose)
       -> Tsugumi::Service::ProviderSelectionT;
   auto Resolve(const Tsugumi::Service::ProviderSelectionT& selection)
       -> agent::ProviderConfig;

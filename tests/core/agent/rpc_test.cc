@@ -122,7 +122,7 @@ TEST_F(DesktopChatFixture,
   ASSERT_NE(events, nullptr);
   size_t errors = 0;
   for (const auto* item : *events)
-    if (item->event()->kind()->str() == "error") {
+    if (item->event()->kind() == A::EventKind::error) {
       ++errors;
       ASSERT_NE(item->event()->message(), nullptr);
       EXPECT_EQ(item->event()->message()->str(),
@@ -292,7 +292,7 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
       *external, A::RequestPayload::ConversationCreateRequest, [](Builder& b) {
         return A::CreateConversationCreateRequest(
                    b, b.CreateString("catalog-guide"), 0,
-                   b.CreateString("guide"))
+                   A::ConversationRole::guide)
             .Union();
       });
   ASSERT_TRUE(created.Code().empty());
@@ -1137,9 +1137,9 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   const A::ChatRow* step = nullptr;
   size_t delegate_steps = 0;
   for (const auto* row : *history->rows()) {
-    if (row->kind()->str() != "step" || !row->children()) continue;
+    if (row->kind() != A::ChatRowKind::step || !row->children()) continue;
     for (const auto* child : *row->children()) {
-      if (child->kind()->str() != "tool" || child->name()->str() != "delegate")
+      if (child->kind() != A::ChatRowKind::tool || child->name()->str() != "delegate")
         continue;
       step = row;
       ++delegate_steps;
@@ -1150,7 +1150,7 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   const A::ChatRow* helper = nullptr;
   size_t helper_count = 0;
   for (const auto* child : *step->children()) {
-    if (child->kind()->str() != "helper") continue;
+    if (child->kind() != A::ChatRowKind::helper) continue;
     helper = child;
     ++helper_count;
   }
@@ -1434,7 +1434,7 @@ TEST_F(AgentFixture,
     size_t found = 0;
     if (rows)
       for (const auto* row : *rows) {
-        if (row->kind()->str() == "helper" && row->name()->str() == "child") {
+        if (row->kind() == A::ChatRowKind::helper && row->name()->str() == "child") {
           EXPECT_GT(level, 0u);
           ++found;
         }

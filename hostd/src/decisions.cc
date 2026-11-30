@@ -4,6 +4,7 @@
 
 #include "agent/store.hh"
 #include "agent/wire.hh"
+#include "host/enum_names.hh"
 #include "host/failure.hh"
 #include "host/wire_helpers.hh"
 #include "tsugumi/rpc/transport.hh"
@@ -96,7 +97,7 @@ auto Decisions::Request(const std::string& project,
       .bind_blob(6,
                  flat::encode<Tsugumi::HostState::OperationApproval>(approval))
       .run();
-  auto event = wire::Event("decision");
+  auto event = wire::Event(A::EventKind::decision);
   event.id = id;
   event.call_id = call;
   event.asked = {std::string(kDecisionMark) + Preview(approval)};
@@ -157,7 +158,7 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       auto update = db.prepare("UPDATE decisions SET state=? WHERE id=?");
       update.bind(1, allow ? "allowed" : "denied").bind(2, id).run();
       changed.notify_all();
-      auto event = wire::Event("decisionAnswered", allow ? "Approved this request"
+      auto event = wire::Event(A::EventKind::decisionAnswered, allow ? "Approved this request"
                                                        : "Declined; nothing changed");
       event.id = id;
       event.ok = allow;
@@ -195,13 +196,14 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
         entry->conversation_id = q.text(3);
         if (const auto root = registry.Location(entry->project_id))
           entry->project_path = root->string();
-        entry->state = q.text(5);
+        entry->state = EnumNamed(A::EnumValuesDecisionState(),
+                                 A::EnumNameDecisionState, q.text(5));
         entry->call_id = q.text(6);
         entry->asked = {std::string(kDecisionMark) +
                         Preview(ReadApproval(q.blob(4)))};
         auto bytes = EntryBytes(measure, *entry);
         if (bytes > kPageBytes) {
-          entry->state = "unavailable";
+          entry->state = A::DecisionState::unavailable;
           entry->unavailable_reason = "The decision exceeds the RPC frame size";
           entry->asked.clear();
           bytes = EntryBytes(measure, *entry);

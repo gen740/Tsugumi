@@ -10,7 +10,11 @@ enum Action:ubyte { Resume, Retry, Continue, Compact, Reset }
 // Conversation-specific selection; global provisioning uses the Host contract.
 table ConfigureRequest { provider:Tsugumi.Service.ProviderSelection (required); conversation_id:string (required); }
 
-table ConversationCreateRequest { conversation_id:string; project_id:string; role:string; }
+/// What a conversation is for: the person's project worker or the scripted
+/// guide. Absent means worker.
+enum ConversationRole:ubyte { worker, guide }
+
+table ConversationCreateRequest { conversation_id:string; project_id:string; role:ConversationRole; }
 table ConversationListRequest { project_id:string; }
 // Reading or observing a conversation never starts or resumes a turn.
 table ConversationGetRequest { conversation_id:string (required); }
@@ -69,7 +73,9 @@ table Shown { path:string; project_id:string; shown:bool; opened:bool; url:strin
 // its shared VM slot, when no page or other client holds it and nothing runs
 // in it; held_by names what keeps it (page, session or busy).
 table CloseRequest { path:string (required); }
-table Closed { stopped:bool; held_by:string; }
+/// What keeps a project's environment running after a CloseRequest.
+enum Holder:ubyte { none, page, session, busy }
+table Closed { stopped:bool; held_by:Holder; }
 
 table ConversationSummarizeRequest { conversation_id:string (required); provider:Tsugumi.Service.ProviderSelection; }
 
@@ -80,11 +86,19 @@ union RequestPayload {
 }
 table Request { value:RequestPayload; }
 
+/// Who wrote a model message or a text row; none for the other rows.
+enum Role:ubyte { none, user, assistant }
+/// The provider API whose own content a message keeps (provider_content_json);
+/// none when it keeps none. Stored by name as providerApi.
+enum ProviderAPI:ubyte { none, anthropicMessages, openAIResponses }
 // Content blocks are the provider/model's open-ended JSON data, not envelopes.
 // note: a host note shown as a row instead of the message's text (JSON with
 // kind "run_ended", run_id and state).
-table ModelMessage { role:string; content_json:string; display:string; context_summary:bool; provider_content_json:string; provider_api:string; note:string; }
-table ToolRecord { id:string; name:string; arguments_json:string; state:string; result_json:string; is_error:bool; }
+table ModelMessage { role:Role; content_json:string; display:string; context_summary:bool; provider_content_json:string; provider_api:ProviderAPI; note:string; }
+/// sent: the model asked for the call; pending: it waits for a decision;
+/// completed: it has a result.
+enum ToolState:ubyte { unspecified, sent, completed, pending }
+table ToolRecord { id:string; name:string; arguments_json:string; state:ToolState; result_json:string; is_error:bool; }
 // A missing card list is unrestricted. A present, empty list grants no Cards.
 table HelperCards { cards:[string]; }
 table HelperTask {
@@ -98,14 +112,21 @@ table HelperTask {
   count:ulong = null;
 }
 
-table Helper { call_id:string; task:uint; spec:HelperTask (required); anchor:uint; messages:[ModelMessage]; result_json:string; state:string; }
+/// The host records running, completed and interrupted; queued and failed
+/// are what a UI shows before a helper starts and after it fails.
+enum HelperState:ubyte { unspecified, running, completed, interrupted, queued, failed }
+table Helper { call_id:string; task:uint; spec:HelperTask (required); anchor:uint; messages:[ModelMessage]; result_json:string; state:HelperState; }
 // Host-built presentation shared by live observation and restored history.
 // A row is text (role), step, tool, helper or note (summary_ja/summary_en).
 // Children preserve causal order.
 table ChatLink { title:string; url:string; }
+enum ChatRowKind:ubyte { unspecified, text, tool, step, helper, note }
+/// A tool, step or helper row's state, or a run-ended note's run state
+/// (succeeded, failed, cancelled); none for text rows.
+enum ChatRowState:ubyte { none, queued, running, completed, failed, recovered, interrupted, succeeded, cancelled }
 table ChatRow {
-  id:string; kind:string; role:string; text:string; name:string;
-  arguments:string; result:string; state:string; archived:bool;
+  id:string; kind:ChatRowKind; role:Role; text:string; name:string;
+  arguments:string; result:string; state:ChatRowState; archived:bool;
   summary_ja:string; summary_en:string; scope_ja:string; scope_en:string;
   instruction:string; failed:uint; recovered:uint;
   links:[ChatLink]; children:[ChatRow];
@@ -116,17 +137,26 @@ table Conversation {
   tools:[ToolRecord]; helpers:[Helper]; rows:[ChatRow]; usage:Tsugumi.Service.Usage;
 }
 // Core-recorded operation at interruption, not inferred from transcript by clients.
-// kind: preparing, model, tool, compact. Tool details identify the in-flight call.
-table InterruptedOperation { kind:string (required); id:string; name:string; arguments_json:string; }
+// Tool details identify the in-flight call.
+enum OperationKind:ubyte { unspecified, preparing, model, tool, compact }
+table InterruptedOperation { kind:OperationKind; id:string; name:string; arguments_json:string; }
 // The resolved model of the latest accepted turn, without credentials.
 table ModelBinding { provider_id:string; model:string; effort:string; fast:bool; }
 table ConversationResult { conversation:Conversation (required); busy:bool; resumable:bool; continuable:bool; project_id:string; event_seq:ulong; interrupted_operation:InterruptedOperation; model_binding:ModelBinding; run_wake:bool; }
 table ConversationEntry { id:string; project_id:string; title:string; updated_at:long; busy:bool; }
 table ConversationList { conversations:[ConversationEntry]; }
+/// What an Event reports. Stored by name in sessions/<id>.jsonl.
+enum EventKind:ubyte {
+  unspecified,
+  text, toolInput, citation, searchStarted, searchFinished,
+  toolStarted, toolFinished, retrying, discardText, compacting, compacted,
+  error, finished, cancelled, checkpoint, helperStarted, helper,
+  decision, decisionAnswered,
+}
 // Event kinds and metadata are closed protocol data. Only tool input/result
 // text may itself contain JSON. Helpers carry the same typed event recursively.
 table Event {
-  kind:string (required); text:string; message:string; input_json:string;
+  kind:EventKind; text:string; message:string; input_json:string;
   id:string; name:string; ok:bool = true; index:uint;
   asked:[string]; event:Event; code:Tsugumi.Service.FailureCode; call_id:string;
   provider_code:string;
@@ -141,7 +171,10 @@ table Tool { name:string; description:string; input_schema_json:string; }
 table ToolCatalog { tools:[Tool]; }
 table Image { media_type:string; data:string; }
 table ToolResult { text:string; is_error:bool; images:[Image]; }
-table Decision { id:string; project_id:string; conversation_id:string; state:string; asked:[string]; call_id:string; unavailable_reason:string; project_path:string; }
+/// A decision's state; unavailable is reported when it can no longer be
+/// answered (unavailable_reason says why) and is never stored.
+enum DecisionState:ubyte { unspecified, pending, allowed, denied, applying, stale, consumed, unavailable }
+table Decision { id:string; project_id:string; conversation_id:string; state:DecisionState; asked:[string]; call_id:string; unavailable_reason:string; project_path:string; }
 table DecisionList { decisions:[Decision]; next_cursor:long; }
 union ReplyPayload {
   HelloResult:Tsugumi.Service.HelloResult, Acknowledgement:Tsugumi.Service.Acknowledgement,

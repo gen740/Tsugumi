@@ -533,43 +533,44 @@ TEST_F(HostPolicyTest, KeysAreStoredInHostdAndStatusAgreesWithResolution) {
 }
 TEST_F(HostPolicyTest, GuideAndSummaryUseSettingsAndHostCatalog) {
   Open();
-  EXPECT_EQ(service->ModelSelection("desktop", "guide").model,
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::guide).model,
             "claude-haiku-5-5");
   Set("agent.thoughtModel", "custom-thought");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::summary).model,
             "custom-thought");
-  EXPECT_EQ(service->ModelSelection("desktop", "guide").model,
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::guide).model,
             "claude-haiku-5-5");
   secrets->values["desktop:anthropic"] = "STORED_KEY";
-  auto config = service->Resolve({.profile = "desktop", .model = "ignored-client-model", .purpose = "summary"});
+  auto config = service->Resolve({.profile = "desktop", .model = "ignored-client-model", .purpose = Tsugumi::Service::ModelPurpose::summary});
   EXPECT_EQ(config.model, "custom-thought");
   Set("agent.provider", "openai");
   Set("agent.thoughtModel.openai", "small-openai");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::summary).model,
             "small-openai");
-  EXPECT_NE(service->ModelSelection("desktop", "guide").model, "small-openai");
+  EXPECT_NE(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::guide).model, "small-openai");
   Set("agent.provider", "chatgpt");
-  const auto fallback = service->ModelSelection("desktop", "guide").model;
+  const auto fallback = service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::guide).model;
   EXPECT_FALSE(fallback.empty());
   models = {"gpt-6-luna", "gpt-5.6-luna", "gpt-6.10-luna"};
-  EXPECT_EQ(service->ModelSelection("desktop", "guide").model, "gpt-6.10-luna");
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::guide).model, "gpt-6.10-luna");
   models.push_back("gpt-6.1-luna");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::summary).model,
             "gpt-6.1-luna");
   Set("agent.speechModel.chatgpt", "speech-override");
   H::ModelSelectionRequestT request;
   request.profile = "desktop";
-  request.purpose = "guide";
+  request.purpose = Tsugumi::Service::ModelPurpose::guide;
   const auto reply = Call(std::move(request));
   ASSERT_NE(reply->value.AsModelSelection(), nullptr);
   EXPECT_EQ(reply->value.AsModelSelection()->provider->model,
             "speech-override");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::summary).model,
             "speech-override");
-  EXPECT_THROW(service->ModelSelection("desktop", "unknown"),
+  EXPECT_THROW(service->ModelSelection("desktop",
+                                       Tsugumi::Service::ModelPurpose::none),
                std::runtime_error);
   Set("agent.provider", "fixture");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model, "fixture");
+  EXPECT_EQ(service->ModelSelection("desktop", Tsugumi::Service::ModelPurpose::summary).model, "fixture");
 }
 
 // These requests use the real runtime and external streaming HTTP provider.
@@ -579,7 +580,7 @@ class ContextBudget : public testing::Test {
   agent::ProviderConfig config;
   agent::ContextUsage context;
   std::vector<agent::Message> messages;
-  std::vector<std::string> events;
+  std::vector<Tsugumi::Agent::EventKind> events;
   agent::RuntimeHooks hooks;
   ContextBudget() {
     config.base_url = model.URL();
@@ -604,7 +605,7 @@ class ContextBudget : public testing::Test {
     ASSERT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
   }
   auto Compacted() -> bool {
-    return std::ranges::contains(events, "compacted");
+    return std::ranges::contains(events, Tsugumi::Agent::EventKind::compacted);
   }
 };
 
@@ -771,7 +772,7 @@ TEST_F(ContextBudget,
   std::string visible;
   hooks.event = [&](const auto& event) {
     events.push_back(event.kind);
-    if (event.kind == "text") visible += event.text;
+    if (event.kind == Tsugumi::Agent::EventKind::text) visible += event.text;
   };
   Run("system", {{"read", "read", "{}"}});
   ASSERT_TRUE(Compacted());
@@ -907,7 +908,7 @@ TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
   std::string visible;
   hooks.event = [&](const auto& event) {
     events.push_back(event.kind);
-    if (event.kind == "text" || event.kind == "toolInput")
+    if (event.kind == Tsugumi::Agent::EventKind::text || event.kind == Tsugumi::Agent::EventKind::toolInput)
       visible += event.text;
   };
   model.Queue(AnthropicText("INTERNAL_HANDOFF"));

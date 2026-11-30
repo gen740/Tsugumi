@@ -70,13 +70,13 @@ struct ModelBinding {
 };
 struct StoredEvent {
   uint64_t seq = 0;
-  std::string kind;
+  Tsugumi::Agent::EventKind kind{};
   std::string event;  // Agent Event flatbuffer
 };
 struct SessionState {
   std::string id;
   std::string project;
-  std::string role;
+  Tsugumi::Agent::ConversationRole role{};  // stored by name
   std::string title;
   std::string owner;  // user or external
   std::string messages = "[]";
@@ -130,7 +130,7 @@ struct ConversationStore {
   struct Conversation {
     std::string id;
     std::string project;
-    std::string role;
+    Tsugumi::Agent::ConversationRole role{};
     std::string title;
     std::string messages;
     int64_t updated = 0;
@@ -192,8 +192,8 @@ struct ConversationStore {
 
   auto ConversationData(const Conversation& conversation)
       -> Tsugumi::Agent::ConversationT;
-  auto Ensure(std::string id, const std::string& project, std::string_view role,
-              bool human) -> std::string;
+  auto Ensure(std::string id, const std::string& project,
+              Tsugumi::Agent::ConversationRole role, bool human) -> std::string;
   auto Create(const Tsugumi::Agent::ConversationCreateRequest& request,
               bool human) -> Conversation;
   auto List(const Tsugumi::Agent::ConversationListRequest& request, bool human)

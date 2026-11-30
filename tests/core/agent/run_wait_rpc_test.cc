@@ -105,7 +105,7 @@ class AgentRunWaitFixture : public AgentProjectFixture {
       if (events)
         for (const auto* item : *events) {
           const auto* event = item->event();
-          if (event->kind()->string_view() == "toolStarted" &&
+          if (event->kind() == A::EventKind::toolStarted &&
               ((event->name() && event->name()->string_view() == selector) ||
                (event->id() && event->id()->string_view() == selector)))
             ++started;
@@ -478,7 +478,7 @@ TEST_F(AgentRunWakeFixture, ARunEndingAfterTheTurnBringsTheAgentBackOnce) {
   ASSERT_NE(rows, nullptr);
   size_t notes = 0;
   for (const auto* row : *rows) {
-    if (row->kind()->string_view() == "note") {
+    if (row->kind() == A::ChatRowKind::note) {
       ++notes;
       EXPECT_TRUE(row->summary_ja()->string_view().contains(
           "が終わりました（失敗）— 続けています"));

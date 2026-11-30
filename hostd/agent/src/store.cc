@@ -17,6 +17,7 @@
 #include "agent/helpers.hh"
 #include "agent/presentation.hh"
 #include "agent/wire.hh"
+#include "host/enum_names.hh"
 #include "host/failure.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -57,7 +58,7 @@ auto Bytes(const json::Members& record, std::string_view key) -> std::string {
 
 // Events are kept as readable JSON in the file and as flatbuffers in memory.
 auto EventJson(const A::EventT& event) -> std::string {
-  json::Members out{{"kind", Quote(event.kind)}};
+  json::Members out{{"kind", Quote(A::EnumNameEventKind(event.kind))}};
   for (const auto& [key, value] : {std::pair{"text", &event.text},
                                    {"message", &event.message},
                                    {"inputJson", &event.input_json},
@@ -78,7 +79,8 @@ auto EventJson(const A::EventT& event) -> std::string {
 auto ParseEvent(std::string_view raw) -> A::EventT {
   const auto in = json::Object(raw);
   A::EventT event;
-  event.kind = json::Text(in, "kind");
+  event.kind = host::EnumNamed(A::EnumValuesEventKind(), A::EnumNameEventKind,
+                               json::Text(in, "kind"));
   event.text = json::Text(in, "text");
   event.message = json::Text(in, "message");
   event.input_json = json::Text(in, "inputJson");
@@ -252,7 +254,7 @@ auto Header(const SessionState& s) -> std::string {
   return json::Encode(json::Members{{"type", Quote("conversation")},
                                     {"id", Quote(s.id)},
                                     {"project", Quote(s.project)},
-                                    {"role", Quote(s.role)},
+                                    {"role", Quote(A::EnumNameConversationRole(s.role))},
                                     {"owner", Quote(s.owner)},
                                     {"created", Number(s.updated)}});
 }
@@ -375,7 +377,9 @@ struct ConversationStore::Session {
         throw std::runtime_error("the first line is not a conversation");
       state.id = json::Text(header, "id");
       state.project = json::Text(header, "project");
-      state.role = json::Text(header, "role");
+      state.role = host::EnumNamed(A::EnumValuesConversationRole(),
+                                   A::EnumNameConversationRole,
+                                   json::Text(header, "role"));
       state.owner = json::Text(header, "owner");
       state.updated =
           static_cast<int64_t>(json::UInt(json::Get(header, "created")));
@@ -834,19 +838,22 @@ auto ConversationStore::BuildConversation(const Conversation& c,
   std::map<std::pair<std::string, uint32_t>, std::string> helper_streams;
   auto tail = session.events.begin();
   for (auto it = session.events.begin(); it != session.events.end(); ++it)
-    if (it->kind == "checkpoint" || it->kind == "finished") tail = it + 1;
+    if (it->kind == A::EventKind::checkpoint ||
+        it->kind == A::EventKind::finished)
+      tail = it + 1;
   for (auto it = tail; it != session.events.end(); ++it) {
     const auto stored = flat::decode<A::Event>(it->event).value();
     const auto* event = &stored;
     auto* text = &streaming;
-    if (event->kind == "helper" && event->event) {
+    if (event->kind == A::EventKind::helper && event->event) {
       text = &helper_streams[{event->id, event->index}];
       event = event->event.get();
     }
-    if (event->kind == "text")
+    if (event->kind == A::EventKind::text)
       *text += event->text;
-    else if (event->kind == "checkpoint" || event->kind == "discardText" ||
-             event->kind == "finished")
+    else if (event->kind == A::EventKind::checkpoint ||
+             event->kind == A::EventKind::discardText ||
+             event->kind == A::EventKind::finished)
       text->clear();
   }
   for (const auto& helper : s.helpers) {
@@ -860,7 +867,8 @@ auto ConversationStore::BuildConversation(const Conversation& c,
                           helper_streams[{row->call_id, row->task}]);
     row->result_json = helper.result;
     if (row->result_json == "null") row->result_json.clear();
-    row->state = helper.state;
+    row->state = host::EnumNamed(A::EnumValuesHelperState(),
+                                 A::EnumNameHelperState, helper.state);
     auto spec = flat::decode<A::HelperTask>(helper.spec);
     if (!spec)
       throw Failure(FailureCode::internal_error, "Invalid stored helper task");
@@ -875,7 +883,8 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->arguments_json = "{}";
     row->result_json = receipt.result;
     row->is_error = receipt.error;
-    row->state = receipt.state;
+    row->state = host::EnumNamed(A::EnumValuesToolState(),
+                                 A::EnumNameToolState, receipt.state);
     out.tools.push_back(std::move(row));
   }
   for (const auto& approval : host_access.approvals(c.id)) {
@@ -896,7 +905,8 @@ auto ConversationStore::BuildConversation(const Conversation& c,
     row->arguments_json = "{}";
     row->result_json = scrub(approval.preview + "\n" + outcome);
     row->is_error = state == "denied" || state == "stale" || error;
-    row->state = state == "pending" ? "pending" : "completed";
+    row->state =
+        state == "pending" ? A::ToolState::pending : A::ToolState::completed;
     out.tools.push_back(std::move(row));
   }
   if (!streaming.empty())
@@ -964,11 +974,11 @@ auto ConversationStore::Create(const A::ConversationCreateRequest& request,
                                bool human) -> Conversation {
   return GetConversation(Ensure(Text(request.conversation_id()),
                                 Text(request.project_id()),
-                                Text(request.role()), human));
+                                request.role(), human));
 }
 
 auto ConversationStore::Ensure(std::string id, const std::string& project,
-                               std::string_view role, bool human)
+                               A::ConversationRole role, bool human)
     -> std::string {
   if (id.empty()) {
     do {
@@ -995,7 +1005,7 @@ auto ConversationStore::Ensure(std::string id, const std::string& project,
   session->path = folder->path / (id + ".jsonl");
   session->state.id = id;
   session->state.project = project;
-  session->state.role = role == "guide" ? "guide" : "worker";
+  session->state.role = role;
   session->state.owner = human ? "user" : "external";
   session->state.updated = Now();
   const int fd = ::open(session->path.c_str(),
@@ -1133,8 +1143,8 @@ auto ConversationStore::RecordEvent(const std::string& id,
   state.snapshot_changes.clear();
   if (std::exchange(state.snapshot_resize, false)) state.resized_at = state.seq;
   if (state.dirty) return;
-  const auto& kind = event.kind;
-  if (kind == "text") {
+  const auto kind = event.kind;
+  if (kind == A::EventKind::text) {
     const auto& text = event.text;
     if (text.empty()) return;
     if (state.streaming_row) {
@@ -1143,7 +1153,7 @@ auto ConversationStore::RecordEvent(const std::string& id,
     } else {
       state.dirty = true;
     }
-  } else if (kind != "toolInput") {
+  } else if (kind != A::EventKind::toolInput) {
     state.dirty = true;
   }
 }

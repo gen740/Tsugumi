@@ -3,7 +3,9 @@ include "rpc_trace.fbs";
 namespace Tsugumi.Service;
 attribute "trace_secret";
 table HelloRequest { token:string (required, trace_secret); client:Tsugumi.Trace.Client; }
-table HelloResult { server_id:string (required); principal:string (required); }
+/// Who a connection authenticated as: the person, or an external agent.
+enum Principal:ubyte { unspecified, user, external_agent }
+table HelloResult { server_id:string (required); principal:Principal; }
 // Present when project conversations are locked. Identity is optional when
 // the contender cannot verify the process that holds the lock.
 table ConversationLock { pid:uint; application:string; }
@@ -96,9 +98,11 @@ table SavedStateRequest { database:string; discard:[string]; }
 table SavedState { database:string; tables:[string]; }
 table Acknowledgement { accepted:bool; }
 // Ordinary calls identify a stored provider and a conversation's model choice.
+/// What the host chooses a provider and model for from its settings.
+enum ModelPurpose:ubyte { none, guide, summary }
 // purpose: guide/summary asks the host to choose provider/model from settings;
 // model and use_choices are then ignored.
-table ProviderSelection { profile:string (required); provider_id:string; account_profile:string; model:string; use_choices:bool; purpose:string; }
+table ProviderSelection { profile:string (required); provider_id:string; account_profile:string; model:string; use_choices:bool; purpose:ModelPurpose; }
 
 table Usage { input_tokens:ulong; output_tokens:ulong; cache_read_tokens:ulong; cache_write_tokens:ulong; }
 

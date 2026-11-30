@@ -76,7 +76,8 @@ struct Turns {
   static auto System(bool guide = false) -> std::string;
   auto ThoughtsFor(const std::string& id) -> std::shared_ptr<ThoughtSchedule>;
   auto ScrubSend(const std::string& frame) -> std::string;
-  auto RecordOperation(const std::string& id, const std::string& kind,
+  auto RecordOperation(const std::string& id,
+                       Tsugumi::Agent::OperationKind kind,
                        const std::string& call = {},
                        const std::string& name = {},
                        const std::string& arguments = {}) -> void;

@@ -26,6 +26,7 @@ import { guide } from '../model/guide'
 import { FolderPicker } from './sidebar'
 import { L, language } from '../i18n'
 import type { ChatRow } from '../../shared/chatPresentation'
+import { ChatRowKind, ChatRowState } from '../../shared/gen/tsugumi/agent'
 
 export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSession; chat: ChatController; detached: boolean; tab?: WorkflowTab }) {
   useObserve(chat, session, tab, prefs)
@@ -261,7 +262,7 @@ function Conversation({ session, chat, tab }: { session: ProjectSession; chat: C
 
 /** What the agent is doing right now (no internal reasoning, only the step). */
 function currentStep(items: ChatItem[]): string {
-  const step = [...items].reverse().find(x => x.presentation?.kind === 'step' && x.presentation.state === 'running')?.presentation
+  const step = [...items].reverse().find(x => x.presentation?.kind === ChatRowKind.step && x.presentation.state === ChatRowState.running)?.presentation
   if (step) return language() === 'en' ? step.summaryEn : step.summaryJa
   const t = [...items].reverse().find((x) => x.role === 'tool' && x.tool?.ok === undefined)
   if (t?.tool) return toolStep(t.tool.name, t.text).running
@@ -586,24 +587,24 @@ export function toolStep(name: string, args: string, display = (k: CardKey) => k
   return { card, running: running + t + '…', done: done + t }
 }
 
-function taskState(state: string): string {
-  return state === 'queued' ? L('待機中') : state === 'running' ? L('作業中') : state === 'completed' ? L('終わりました') : state === 'interrupted' ? L('止めました') : L('失敗')
+function taskState(state: ChatRowState): string {
+  return state === ChatRowState.queued ? L('待機中') : state === ChatRowState.running ? L('作業中') : state === ChatRowState.completed ? L('終わりました') : state === ChatRowState.interrupted ? L('止めました') : L('失敗')
 }
 export function StructuredRow({ row, session, tab }: { row: ChatRow; session: ProjectSession; tab?: WorkflowTab }) {
   const en = language() === 'en'
-  const grouped = row.kind === 'step' || row.kind === 'helper'
-  const tool: ChatItem = { presentation: row, id: row.id, role: 'tool', text: row.arguments + (row.result ? '\n→ ' + row.result : ''), tool: { name: row.name, ok: row.state === 'running' ? undefined : row.state === 'completed' } }
+  const grouped = row.kind === ChatRowKind.step || row.kind === ChatRowKind.helper
+  const tool: ChatItem = { presentation: row, id: row.id, role: 'tool', text: row.arguments + (row.result ? '\n→ ' + row.result : ''), tool: { name: row.name, ok: row.state === ChatRowState.running ? undefined : row.state === ChatRowState.completed } }
   return <div className="chat-structure" style={{ opacity: row.archived ? .6 : 1 }}>
     {grouped ? <>
       <details><summary className="caption" style={{ color: row.failed ? 'var(--red)' : undefined }}>
-        {row.kind === 'step' ? (en ? row.summaryEn : row.summaryJa) : `${row.name} · ${taskState(row.state)}${en ? row.summaryEn : row.summaryJa}`}
+        {row.kind === ChatRowKind.step ? (en ? row.summaryEn : row.summaryJa) : `${row.name} · ${taskState(row.state)}${en ? row.summaryEn : row.summaryJa}`}
       </summary><div style={{ paddingLeft: 12 }}>
         {row.children.map(child => <StructuredRow key={child.id} row={child} session={session} tab={tab} />)}
         {row.instruction && <details><summary className="caption">{L('指示の全文')}</summary><div className="selectable wrap-pre caption">{row.instruction}</div></details>}
       </div></details>
-      {row.kind === 'helper' && <><div className="caption secondary">{en ? row.scopeEn : row.scopeJa}</div>{row.text && <ChatMarkdown text={row.text} />}</>}
-      {row.children.filter(c => c.kind === 'tool' && c.state === 'failed').map(c => <div key={c.id} className="caption selectable wrap-pre" style={{ color: 'var(--red)' }}>{en ? c.summaryEn : c.summaryJa}</div>)}
-    </> : row.kind === 'tool' ? <><ToolRow item={tool} session={session} tab={tab} />{row.state === 'recovered' && <div className="caption secondary">{L('再試行で成功')}</div>}</> : <ChatMarkdown text={row.text} />}
+      {row.kind === ChatRowKind.helper && <><div className="caption secondary">{en ? row.scopeEn : row.scopeJa}</div>{row.text && <ChatMarkdown text={row.text} />}</>}
+      {row.children.filter(c => c.kind === ChatRowKind.tool && c.state === ChatRowState.failed).map(c => <div key={c.id} className="caption selectable wrap-pre" style={{ color: 'var(--red)' }}>{en ? c.summaryEn : c.summaryJa}</div>)}
+    </> : row.kind === ChatRowKind.tool ? <><ToolRow item={tool} session={session} tab={tab} />{row.state === ChatRowState.recovered && <div className="caption secondary">{L('再試行で成功')}</div>}</> : <ChatMarkdown text={row.text} />}
     {!!row.links.length && <Markdown text={row.links.map(l => `[${l.title}](${l.url})`).join(' · ')} renderLink={evidenceLink} />}
   </div>
 }
@@ -634,7 +635,7 @@ function ToolRow({ item, session, tab }: { item: ChatItem; session: ProjectSessi
   const title = item.presentation && (language() === 'en' ? item.presentation.summaryEn : item.presentation.summaryJa)
   const ok = item.tool?.ok
   // Stopped before its result came back: neither running nor failed.
-  const interrupted = item.presentation?.state === 'interrupted'
+  const interrupted = item.presentation?.state === ChatRowState.interrupted
   return (
     <div className="chat-tool">
       <div className="row gap6 center">

@@ -51,7 +51,7 @@ class EchoSink final : public RequestSink {
     if (text.empty()) {
       type = A::ReplyPayload::HelloResult;
       value = S::CreateHelloResult(b, b.CreateString("test"),
-                                    b.CreateString("external"))
+                                    S::Principal::external_agent)
                   .Union();
     } else {
       type = A::ReplyPayload::ToolResult;

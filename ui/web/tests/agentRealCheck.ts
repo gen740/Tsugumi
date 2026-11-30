@@ -8,6 +8,7 @@ import { toolStep, PermissionRequests } from '../src/ui/chat'
 import { permissionCatalog } from '../src/model/permissions'
 import { act, create } from 'react-test-renderer'
 import { createElement } from 'react'
+import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
 
 // The HTTP adapter must scope lists/search and adopt host edits and the
 // accepted turn's model. No socket, model or environment is used here.
@@ -60,7 +61,7 @@ try {
       }
       if (method === 'ConversationGetRequest') return snapshots(fields.conversation_id) as T
       if (method === 'DecisionListRequest') return { decisions: [{
-        id: 'pending-a', state: 'pending', conversation_id: 'a', project_path: folders[0], asked: pendingAsked,
+        id: 'pending-a', state: DecisionState.pending, conversation_id: 'a', project_path: folders[0], asked: pendingAsked,
       }] } as T
       throw new Error(`Unexpected call: ${method}`)
     }

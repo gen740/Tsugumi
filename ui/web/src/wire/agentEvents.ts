@@ -51,8 +51,8 @@ const readEvents: Read = async (id, seq, limit) => {
 
 function chatRow(row: A.ChatRowT): ChatRow {
   return {
-    id: s(row.id), kind: s(row.kind), role: s(row.role), text: s(row.text), name: s(row.name),
-    arguments: s(row.arguments_), result: s(row.result), state: s(row.state), archived: row.archived,
+    id: s(row.id), kind: row.kind, role: row.role, text: s(row.text), name: s(row.name),
+    arguments: s(row.arguments_), result: s(row.result), state: row.state, archived: row.archived,
     summaryJa: s(row.summaryJa), summaryEn: s(row.summaryEn), scopeJa: s(row.scopeJa), scopeEn: s(row.scopeEn),
     instruction: s(row.instruction), failed: row.failed, recovered: row.recovered,
     links: row.links.map(l => ({ title: s(l.title), url: s(l.url) })), children: row.children.map(chatRow),
@@ -61,7 +61,7 @@ function chatRow(row: A.ChatRowT): ChatRow {
 
 function eventFields(e: A.EventT) {
   return {
-    kind: s(e.kind), text: s(e.text), message: s(e.message), input: s(e.inputJson), id: s(e.id), name: s(e.name),
+    kind: e.kind, text: s(e.text), message: s(e.message), input: s(e.inputJson), id: s(e.id), name: s(e.name),
     arguments: s(e.inputJson ?? e.text), delta: s(e.inputJson ?? e.text), index: e.index, ok: e.ok,
     asked: e.asked.map(s), code: e.code, providerCode: sOpt(e.providerCode),
   }

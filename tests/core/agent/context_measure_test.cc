@@ -71,7 +71,7 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
   config.context_limit_tokens = 200000;
   agent::RuntimeHooks hooks;
   hooks.event = [&](const auto& event) {
-    if (event.kind == "compacting") compacting.store(true);
+    if (event.kind == Tsugumi::Agent::EventKind::compacting) compacting.store(true);
   };
   hooks.checkpoint = [&](const auto& saved) {
     store.SaveMessages("measure", saved);

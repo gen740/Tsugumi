@@ -11,14 +11,14 @@ import TsugumiRPC
   @Test func restoredRowsDrawTheHostProjectionWithoutReorderingOrParsing() throws {
     let host = Tsugumi_Agent_ConversationT()
     host.id = "conversation"
-    let step = Tsugumi_Agent_ChatRowT(); step.id = "step"; step.kind = "step"
+    let step = Tsugumi_Agent_ChatRowT(); step.id = "step"; step.kind = .step
     step.summaryJa = "2 件の操作"; step.summaryEn = "2 operations"; step.failed = 1
-    let failure = Tsugumi_Agent_ChatRowT(); failure.id = "a"; failure.kind = "tool"
-    failure.name = "project_save"; failure.arguments = "A"; failure.result = "A rejected"; failure.state = "failed"
-    let success = Tsugumi_Agent_ChatRowT(); success.id = "b"; success.kind = "tool"
-    success.name = "project_save"; success.arguments = "B"; success.result = "B saved"; success.state = "completed"
+    let failure = Tsugumi_Agent_ChatRowT(); failure.id = "a"; failure.kind = .tool
+    failure.name = "project_save"; failure.arguments = "A"; failure.result = "A rejected"; failure.state = .failed
+    let success = Tsugumi_Agent_ChatRowT(); success.id = "b"; success.kind = .tool
+    success.name = "project_save"; success.arguments = "B"; success.result = "B saved"; success.state = .completed
     step.children = [failure, success]
-    let answer = Tsugumi_Agent_ChatRowT(); answer.id = "answer"; answer.kind = "text"; answer.role = "assistant"; answer.text = "Finished"
+    let answer = Tsugumi_Agent_ChatRowT(); answer.id = "answer"; answer.kind = .text; answer.role = .assistant; answer.text = "Finished"
     host.rows = [step, answer]
     let conversation = try ServiceWire.conversation(host)
     let items = ChatController.restoredItems(conversation)

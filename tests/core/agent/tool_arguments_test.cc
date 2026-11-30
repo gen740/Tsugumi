@@ -47,7 +47,7 @@ TEST_F(ToolArguments, RetryTextPreservesTheActualProviderError) {
   model.Queue(AnthropicText("Recovered."));
   std::string retry;
   hooks.event = [&](const auto& event) {
-    if (event.kind == "retrying") retry = event.text;
+    if (event.kind == Tsugumi::Agent::EventKind::retrying) retry = event.text;
   };
   const auto result =
       agent::Runtime().Run(config, "system", messages, {}, {}, hooks);

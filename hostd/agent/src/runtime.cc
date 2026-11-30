@@ -14,6 +14,7 @@
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent {
+namespace A = Tsugumi::Agent;
 auto EstimateTextTokens(std::string_view text) -> uint64_t {
   // One UTF-8 byte per token is deliberately conservative, including Japanese
   // and arbitrary tool/code text. Four bytes/token can undercount non-Latin
@@ -331,8 +332,8 @@ auto ModelTurn(const ProviderConfig& config, std::string_view system,
           }
         }
         if (removed) {
-          if (streamed) Emit(hooks, {"discardText", {}, {}, {}, true, 0, {}});
-          Emit(hooks, {"retrying",
+          if (streamed) Emit(hooks, {A::EventKind::discardText, {}, {}, {}, true, 0, {}});
+          Emit(hooks, {A::EventKind::retrying,
                        "The model rejected a tool image; continuing without it",
                        {},
                        {},
@@ -343,11 +344,11 @@ auto ModelTurn(const ProviderConfig& config, std::string_view system,
         }
       }
       if (!error.retryable) throw;
-      if (streamed) Emit(hooks, {"discardText", {}, {}, {}, true, 0, {}});
+      if (streamed) Emit(hooks, {A::EventKind::discardText, {}, {}, {}, true, 0, {}});
       const auto delay =
           std::max(error.retry_after,
                    std::chrono::milliseconds(1000u << std::min(attempt, 6u)));
-      Emit(hooks, {"retrying",
+      Emit(hooks, {A::EventKind::retrying,
                    std::string(error.what()) + "; retry " +
                        std::to_string(attempt + 1),
                    {},
@@ -422,7 +423,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
           // An optional summary failure must not prevent a request that can
           // still fit. A provider context refusal below triggers forced
           // fitting.
-          Emit(hooks, {"retrying",
+          Emit(hooks, {A::EventKind::retrying,
                        "Earlier turns could not be summarized; continuing with "
                        "the saved context",
                        {},
@@ -486,7 +487,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
                 "Send fewer edits per call and complete JSON tool arguments."));
         Save(hooks, messages);
         Emit(hooks,
-             {"retrying",
+             {A::EventKind::retrying,
               "The reply was cut at the output limit; requesting smaller steps",
               {},
               {},
@@ -514,7 +515,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
       if (reply.stop_reason == "pause_turn") continue;
       if (calls.empty()) {
         result.outcome = RunOutcome::Finished;
-        Emit(hooks, {"finished", {}, {}, {}, true, step + 1, result.usage});
+        Emit(hooks, {A::EventKind::finished, {}, {}, {}, true, step + 1, result.usage});
         return result;
       }
       messages.push_back(Message{});
@@ -522,7 +523,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
       for (const auto& call : calls) {
         CheckCancelled(stop);
         if (hooks.check_project_trust) hooks.check_project_trust();
-        Emit(hooks, {"toolStarted", call.arguments, call.id, call.name, true,
+        Emit(hooks, {A::EventKind::toolStarted, call.arguments, call.id, call.name, true,
                      step, result.usage});
         ToolResult output;
         if (!ValidToolArguments(call.arguments)) {
@@ -570,7 +571,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
         const std::string summary = output.text.substr(0, end);
         messages.back().content.push_back(ResultBlock(call, std::move(output)));
         Save(hooks, messages);
-        Emit(hooks, {"toolFinished", summary, call.id, call.name, ok, step,
+        Emit(hooks, {A::EventKind::toolFinished, summary, call.id, call.name, ok, step,
                      result.usage});
       }
       CheckCancelled(stop);
@@ -583,11 +584,11 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
   } catch (const Cancelled&) {
     result.outcome = RunOutcome::Cancelled;
     result.error = "cancelled";
-    Emit(hooks, {"cancelled", "cancelled", {}, {}, false, 0, result.usage});
+    Emit(hooks, {A::EventKind::cancelled, "cancelled", {}, {}, false, 0, result.usage});
   } catch (const std::exception& error) {
     result.outcome = RunOutcome::Failed;
     result.error = error.what();
-    Emit(hooks, {"error", result.error, {}, {}, false, 0, result.usage,
+    Emit(hooks, {A::EventKind::error, result.error, {}, {}, false, 0, result.usage,
                  RuntimeErrorCode(error)});
   }
   return result;
@@ -677,7 +678,7 @@ auto Runtime::Compact(const ProviderConfig& config, std::string_view system,
     bounded_input.push_back(instruction);
   }
   if (cut == 0) return;
-  Emit(hooks, {"compacting", {}, {}, {}, true, 0, {}});
+  Emit(hooks, {A::EventKind::compacting, {}, {}, {}, true, 0, {}});
   const auto resources = Resources(messages);
   auto compact_config = config;
   compact_config.max_tokens = std::min(config.max_tokens, 2048u);
@@ -710,7 +711,7 @@ auto Runtime::Compact(const ProviderConfig& config, std::string_view system,
   Save(hooks, compacted);
   messages = std::move(compacted);
   *context = {};
-  Emit(hooks, {"compacted", {}, {}, {}, true, 0, reply.usage});
+  Emit(hooks, {A::EventKind::compacted, {}, {}, {}, true, 0, reply.usage});
 }
 
 }  // namespace tsugumi::agent

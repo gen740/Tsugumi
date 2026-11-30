@@ -241,7 +241,7 @@ enum ServiceWire {
         let v = Tsugumi_Agent_ConversationCreateRequestT()
         v.conversationId = fields["conversation_id"] as? String
         v.projectId = fields["project_id"] as? String
-        v.role = fields["role"] as? String
+        v.role = fields["role"] as? Tsugumi_Agent_ConversationRole ?? .worker
         return (Tsugumi_Agent_RequestPayload.conversationcreaterequest.rawValue, v)
       case "ConversationListRequest":
         let v = Tsugumi_Agent_ConversationListRequestT()

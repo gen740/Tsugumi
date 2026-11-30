@@ -1018,7 +1018,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         lock.unlock();
         H::ModelSelectionT result;
         result.provider = std::make_unique<S::ProviderSelectionT>(
-            ModelSelection(p.profile()->str(), p.purpose()->str()));
+            ModelSelection(p.profile()->str(), p.purpose()));
         return agent::wire::HostReply(id, std::move(result));
       }
       case H::RequestPayload::SettingsGetRequest:
@@ -1504,9 +1504,9 @@ auto Settings::Language() -> std::string {
 }
 
 auto Settings::ModelSelection(const std::string& profile,
-                              const std::string& purpose)
+                              S::ModelPurpose purpose)
     -> S::ProviderSelectionT {
-  if (purpose != "guide" && purpose != "summary")
+  if (purpose != S::ModelPurpose::guide && purpose != S::ModelPurpose::summary)
     throw std::runtime_error("Unknown model purpose");
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
@@ -1554,7 +1554,7 @@ auto Settings::ModelSelection(const std::string& profile,
     }
   } else {
     if (id == "anthropic") out.model = "claude-haiku-5-5";
-    if (purpose == "summary") {
+    if (purpose == S::ModelPurpose::summary) {
       const auto model =
           TextSetting(values, id == "openai" ? "agent.thoughtModel.openai"
                                              : "agent.thoughtModel");
@@ -1566,11 +1566,11 @@ auto Settings::ModelSelection(const std::string& profile,
 
 auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::ProviderConfig {
   const auto purpose = selection.purpose;
-  if (!purpose.empty()) {
+  if (purpose != S::ModelPurpose::none) {
     const auto selected =
         ModelSelection(selection.profile.empty() ? "desktop" : selection.profile, purpose);
     auto resolved = selection;
-    resolved.purpose.clear();
+    resolved.purpose = S::ModelPurpose::none;
     resolved.provider_id = selected.provider_id;
     resolved.model = selected.model;
     resolved.use_choices = false;

@@ -107,17 +107,17 @@ final class ChatController {
     let result = #"{"reply":"Failure","value":{"kind":"build_failed","args":[{"key":"card","value":"compare"}],"diagnostic":"compare.cc:12:5: error: use of undeclared identifier 'sequnce'\n   12 |     sequnce.push_back(n);\n      |     ^~~~~~~\n1 error generated.\nninja: build stopped: subcommand failed."}}"#
     let tool = Tsugumi_Agent_ChatRowT()
     tool.id = UUID().uuidString
-    tool.kind = "tool"
+    tool.kind = .tool
     tool.name = "run"
-    tool.state = "failed"
+    tool.state = .failed
     tool.arguments = #"{"card":"compare"}"#
     tool.result = result
     tool.summaryJa = "run · compare · 失敗（build failed）: compare.cc:12:5: error: use of undeclared identifier 'sequnce'…"
     tool.summaryEn = "run · compare · failed (build failed): compare.cc:12:5: error: use of undeclared identifier 'sequnce'…"
     let step = Tsugumi_Agent_ChatRowT()
     step.id = UUID().uuidString
-    step.kind = "step"
-    step.state = "failed"
+    step.kind = .step
+    step.state = .failed
     step.failed = 1
     step.summaryJa = "1 件の操作・1 件失敗"
     step.summaryEn = "1 operation; 1 failed"
@@ -387,9 +387,9 @@ final class ChatController {
       contextFull = false
       let doing: String
       switch operation?.kind {
-      case "tool": doing = "\(operation?.name ?? "") (\(operation?.id ?? "")) \(operation?.argumentsJson ?? "")"
-      case "compact": doing = String(localized: "会話の圧縮")
-      case "preparing": doing = String(localized: "メッセージの準備")
+      case .tool: doing = "\(operation?.name ?? "") (\(operation?.id ?? "")) \(operation?.argumentsJson ?? "")"
+      case .compact: doing = String(localized: "会話の圧縮")
+      case .preparing: doing = String(localized: "メッセージの準備")
       default: doing = String(localized: "モデルの応答")
       }
       status = .info(String(format: String(localized: "会話は中断しています。中断時の処理: %@。再開するか、新しいメッセージを送れます。"), doing))
@@ -414,11 +414,23 @@ final class ChatController {
   }
 
   static func presentedItem(_ row: ChatRow) -> Item {
-    Item(id: row.id, role: row.kind == "text" ? row.role : row.kind,
-      text: row.kind == "tool" ? row.arguments + (row.result.isEmpty ? "" : "\n→ " + row.result)
-        : row.kind == "note" ? (AppPreferences.Language.running == .en ? row.summaryEn : row.summaryJa) : row.text,
-      tool: row.kind == "tool" ? (row.name, row.state == "running" ? nil : row.state == "completed") : nil,
+    Item(id: row.id, role: itemRole(row),
+      text: row.kind == .tool ? row.arguments + (row.result.isEmpty ? "" : "\n→ " + row.result)
+        : row.kind == .note ? (AppPreferences.Language.running == .en ? row.summaryEn : row.summaryJa) : row.text,
+      tool: row.kind == .tool ? (row.name, row.state == .running ? nil : row.state == .completed) : nil,
       archived: row.archived, presentation: row)
+  }
+
+  /// The chat item's role: the writer of a text row, else the row's kind.
+  static func itemRole(_ row: ChatRow) -> String {
+    switch row.kind {
+    case .text: return row.role == .user ? "user" : "assistant"
+    case .tool: return "tool"
+    case .step: return "step"
+    case .helper: return "helper"
+    case .note: return "note"
+    case .unspecified: return ""
+    }
   }
 
   func newSession() {
@@ -637,7 +649,7 @@ final class ChatController {
     Task { [weak self] in
       guard let listed = try? await CoreHostClient.shared.call("DecisionListRequest", ["project_id": project, "pending_only": true]) else { return }
       for entry in listed["decisions"] as? [[String: Any]] ?? [] {
-        guard let self, let id = entry["id"] as? String, entry["state"] as? String == "pending",
+        guard let self, let id = entry["id"] as? String, entry["state"] as? DecisionState == .pending,
               (entry["conversation_id"] as? String)?.hasPrefix("external-") == true,
               self.externalDecisions[id] == nil else { continue }
         self.externalDecisions[id] = Task { @MainActor [weak self] in
@@ -974,10 +986,10 @@ enum AgentSettings {
   }
 
   static func guide() async -> ProviderConfig {
-    do { return selected(try await CoreHostClient.shared.modelSelection("guide")) }
+    do { return selected(try await CoreHostClient.shared.modelSelection(.guide)) }
     catch {
       var config = current()
-      config.purpose = "guide"
+      config.purpose = .guide
       return config
     }
   }

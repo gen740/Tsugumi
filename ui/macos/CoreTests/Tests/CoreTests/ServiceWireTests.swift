@@ -25,7 +25,8 @@ final class ServiceWireTests: XCTestCase {
       if let raw = fields["provider"] as? [String: Any] {
         let provider = Tsugumi_Service_ProviderSelectionT()
         provider.profile = try XCTUnwrap(raw["profile"] as? String)
-        provider.purpose = raw["purpose"] as? String
+        // The fixture names the enum value.
+        provider.purpose = ["guide": .guide, "summary": .summary][raw["purpose"] as? String ?? ""] ?? .none_
         fields["provider"] = provider
       }
       XCTAssertEqual(ServiceWire.hostMethod(method), host, method)
@@ -390,7 +391,7 @@ final class ServiceWireTests: XCTestCase {
   func testTypedSnapshotBecomesPresentationValues() throws {
     let row = Tsugumi_Agent_ChatRowT()
     row.id = "row"
-    row.role = "assistant"
+    row.role = .assistant
     row.text = "kept"
     let conversation = Tsugumi_Agent_ConversationT()
     conversation.id = "typed"
@@ -409,7 +410,7 @@ final class ServiceWireTests: XCTestCase {
     let conversation = Tsugumi_Agent_ConversationT()
     conversation.id = "interrupted"
     let operation = Tsugumi_Agent_InterruptedOperationT()
-    operation.kind = "tool"
+    operation.kind = .tool
     operation.id = "pending-read"
     operation.name = "project_inspect"
     operation.argumentsJson = #"{"at_rev":42}"#
@@ -423,7 +424,7 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(decoded.resumable, true)
     XCTAssertEqual(decoded.continuable, true)
     let saved = try XCTUnwrap(decoded.interruptedOperation)
-    XCTAssertEqual(saved.kind, "tool")
+    XCTAssertEqual(saved.kind, .tool)
     XCTAssertEqual(saved.id, "pending-read")
     XCTAssertEqual(saved.name, "project_inspect")
     XCTAssertEqual(saved.argumentsJson, operation.argumentsJson)

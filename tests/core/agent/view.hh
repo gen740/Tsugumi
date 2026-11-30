@@ -25,6 +25,30 @@ auto View(T value) -> std::string {
   else
     return std::to_string(value);
 }
+inline auto View(A::EventKind value) -> std::string {
+  return Quote(A::EnumNameEventKind(value));
+}
+inline auto View(A::Role value) -> std::string {
+  return Quote(A::EnumNameRole(value));
+}
+inline auto View(A::ProviderAPI value) -> std::string {
+  return Quote(A::EnumNameProviderAPI(value));
+}
+inline auto View(A::ToolState value) -> std::string {
+  return Quote(A::EnumNameToolState(value));
+}
+inline auto View(A::HelperState value) -> std::string {
+  return Quote(A::EnumNameHelperState(value));
+}
+inline auto View(A::OperationKind value) -> std::string {
+  return Quote(A::EnumNameOperationKind(value));
+}
+inline auto View(A::DecisionState value) -> std::string {
+  return Quote(A::EnumNameDecisionState(value));
+}
+inline auto View(Tsugumi::Service::Principal value) -> std::string {
+  return Quote(Tsugumi::Service::EnumNamePrincipal(value));
+}
 inline auto Object(
     std::initializer_list<std::pair<std::string, std::string>> fields)
     -> std::string {

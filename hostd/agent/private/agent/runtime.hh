@@ -36,7 +36,7 @@ struct RuntimeError {
 struct RuntimeEvent {
   // text, toolInput, toolStarted, toolFinished, retrying, discardText,
   // compacting, compacted, error, finished, cancelled.
-  std::string kind;
+  Tsugumi::Agent::EventKind kind{};
   std::string text;
   std::string id;
   std::string name;

@@ -1682,7 +1682,7 @@ TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
   const auto* page = events.Value()->value_as_EventsPage();
   ASSERT_NE(page, nullptr);
   EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind()->str() == "retrying";
+    return entry->event()->kind() == A::EventKind::retrying;
   }));
 }
 
@@ -2087,12 +2087,12 @@ TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
     return item->id()->str() == pending.RequestId();
   });
   ASSERT_NE(stale, requests->end());
-  EXPECT_EQ((*stale)->state()->str(), "stale");
+  EXPECT_EQ((*stale)->state(), A::DecisionState::stale);
   const auto asked = std::ranges::find_if(*requests, [&](const auto* item) {
     return item->id()->str() == next.RequestId();
   });
   ASSERT_NE(asked, requests->end());
-  EXPECT_EQ((*asked)->state()->str(), "pending");
+  EXPECT_EQ((*asked)->state(), A::DecisionState::pending);
   EXPECT_EQ(
       Tool(conversation, "project_reload", arguments, "reload-b").RequestId(),
       next.RequestId());

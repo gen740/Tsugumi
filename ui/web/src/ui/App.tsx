@@ -21,6 +21,7 @@ import { CheckpointNotices } from './checkpointNotices'
 import { WindowHost } from './windows'
 import { WorkflowTabs } from './workbench'
 import { L } from '../i18n'
+import { EventKind } from '../../shared/gen/tsugumi/agent/event-kind'
 import { viewOwnsKeys } from '../dawn/input'
 
 const isTextInput = (el: Element | null) =>
@@ -157,7 +158,7 @@ export function App() {
     }
     return onServerEvent((e) => {
       if (e.type === 'agentOpen' && !workspace.session) void commands.current.openProject(e.project)
-      if (e.type === 'chat' && e.session === 'external' && e.event?.kind === 'decision' && workspace.session?.dir === e.project) workspace.set('showChat', true)
+      if (e.type === 'chat' && e.session === 'external' && e.event?.kind === EventKind.decision && workspace.session?.dir === e.project) workspace.set('showChat', true)
     })
   }, [])
 

@@ -6,6 +6,8 @@ import { encodeRequest, decodeReply, hostMethod } from './serviceWire'
 export { CoreHostError } from './serviceWire'
 import type { Environments, HostEvent } from './environment'
 import { EnvironmentPhase } from '../../shared/gen/tsugumi/host/environment-phase'
+import type { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
+import type { OperationKind } from '../../shared/gen/tsugumi/agent/operation-kind'
 import type { ProviderConfig, Conversation } from './types'
 import { openPageRpc } from '../wire/host'
 import type { Transport } from '../wire/rpc'
@@ -98,7 +100,7 @@ export class CoreHost {
     return state.project_id
   }
 
-  async conversation(id: string, folder?: string, role?: string) {
+  async conversation(id: string, folder?: string, role?: ConversationRole) {
     return this.user.call<ConversationSnapshot>('ConversationCreateRequest', {
       conversation_id: id, project_id: folder ? await this.project(folder) : undefined, role,
     })
@@ -155,7 +157,7 @@ export class CoreHost {
   }
 }
 
-interface InterruptedOperation { kind: string; id?: string; name?: string; arguments?: string }
+interface InterruptedOperation { kind: OperationKind; id?: string; name?: string; arguments?: string }
 
 interface ModelBinding { providerId: string; model: string; effort?: string; fast: boolean }
 interface ConversationSnapshot { modelBinding?: ModelBinding; interruptedOperation?: InterruptedOperation; conversation: Conversation; busy: boolean; resumable?: boolean; continuable?: boolean; runWake?: boolean; project_id?: string; event_seq: bigint }

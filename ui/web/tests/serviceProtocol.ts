@@ -2,6 +2,8 @@ import * as H from '../shared/gen/tsugumi/host'
 import { HostConnection } from '../src/wire/host'
 import { AcknowledgementT } from '../shared/gen/tsugumi/service/acknowledgement'
 import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
+import { EventKind } from '../shared/gen/tsugumi/agent/event-kind'
+import { OperationKind } from '../shared/gen/tsugumi/agent/operation-kind'
 import { ProjectTrust } from '../shared/gen/tsugumi/host/project-trust'
 import { PermissionKinds } from '../shared/gen/tsugumi/host/permission-kinds'
 import { Settings } from '../shared/gen/tsugumi/host/settings'
@@ -58,7 +60,7 @@ function reply(type: ReplyPayload, value: ReplyT['value']) {
   Message.finishMessageBuffer(b, new MessageT(high, Payload.Reply, new ReplyT(type, value)).pack(b))
   return b.asUint8Array()
 }
-const event = new EventT('toolStarted', null, null, '{"x":1}', 'call', 'guide_show')
+const event = new EventT(EventKind.toolStarted, null, null, '{"x":1}', 'call', 'guide_show')
 const decoded = decodeReply(reply(ReplyPayload.EventsPage, new EventsPageT([
   new SequencedEventT(high, event),
 ], high, true)), false)
@@ -190,10 +192,10 @@ const interrupted = new ConversationResultT()
 interrupted.conversation = new ConversationT()
 interrupted.conversation.id = 'interrupted'
 interrupted.resumable = true
-interrupted.interruptedOperation = new InterruptedOperationT('tool', 'call-7', 'project_save', '{"changes":[]}')
+interrupted.interruptedOperation = new InterruptedOperationT(OperationKind.tool, 'call-7', 'project_save', '{"changes":[]}')
 const interruptedView = decodeReply(reply(ReplyPayload.ConversationResult, interrupted), false).value
 assert.equal(interruptedView.resumable, true)
-assert.deepEqual(interruptedView.interruptedOperation, { kind: 'tool', id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' })
+assert.deepEqual(interruptedView.interruptedOperation, { kind: OperationKind.tool, id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' })
 
 // Settings changes travel on the existing Host event stream.
 {

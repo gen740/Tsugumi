@@ -18,6 +18,7 @@
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent {
+namespace A = Tsugumi::Agent;
 using host::Failure;
 using host::FailureCode;
 Helpers::Helpers(host::StateGate& gate, ConversationStore& conversations,
@@ -193,17 +194,17 @@ auto Helpers::RunHelper(const std::string& conversation,
     }
     config = providers->ForConversation(conversation);
   }
-  if (direct) dependencies.event(conversation, wire::Event("helperStarted"));
+  if (direct) dependencies.event(conversation, wire::Event(A::EventKind::helperStarted));
   const auto emit = [this, conversation, parent_call, index](
                         Tsugumi::Agent::EventT nested, std::string name = {}) {
-    auto event = wire::Event("helper");
+    auto event = wire::Event(A::EventKind::helper);
     event.name = std::move(name);
     event.id = parent_call;
     event.index = index;
     event.event = std::make_unique<Tsugumi::Agent::EventT>(std::move(nested));
     dependencies.event(conversation, std::move(event));
   };
-  emit(wire::Event("checkpoint"), name);
+  emit(wire::Event(A::EventKind::checkpoint), name);
   // The host keeps the helper's Card scope; this copy only answers what the
   // task itself says (scoped, depth, count, child tasks).
   auto boundary = std::make_shared<HelperScope>(task, direct, scope);
@@ -253,7 +254,7 @@ auto Helpers::RunHelper(const std::string& conversation,
         conversation, parent_call, index,
         dependencies.scrub(SerializeMessages(saved)));
     tx.Commit();
-    emit(wire::Event("checkpoint"));
+    emit(wire::Event(A::EventKind::checkpoint));
   };
   auto tools = this->tools->catalog.ModelSpecs(
       boundary->scoped() ? ModelRole::ScopedHelper : ModelRole::Helper,

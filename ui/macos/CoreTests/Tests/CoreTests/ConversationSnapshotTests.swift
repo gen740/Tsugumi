@@ -9,7 +9,7 @@ struct ConversationSnapshotTests {
     source.id = "conversation"
     let row = Tsugumi_Agent_ChatRowT()
     row.id = "reply"
-    row.kind = "text"
+    row.kind = .text
     row.text = "A reply with a citation."
     source.rows = [row]
     let counts = Tsugumi_Service_UsageT()

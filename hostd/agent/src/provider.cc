@@ -18,6 +18,7 @@
 #include "tsugumi/util/log.hh"
 
 namespace tsugumi::agent {
+namespace A = Tsugumi::Agent;
 namespace {
 using json::Encode;
 using json::Quote;
@@ -858,7 +859,7 @@ struct ModelStream {
       block.name = String(json, "/content_block/name");
       if (block.kind == "text") {
         const auto initial = String(json, "/content_block/text");
-        if (!initial.empty()) Emit({"text", initial, {}, {}, index});
+        if (!initial.empty()) Emit({A::EventKind::text, initial, {}, {}, index});
       }
     } else if (type == "content_block_delta") {
       auto it = blocks.find(index);
@@ -869,13 +870,13 @@ struct ModelStream {
       if (kind == "text_delta") {
         const auto delta = String(json, "/delta/text");
         AppendField(block, "text", delta);
-        Emit({"text", delta, {}, {}, index});
+        Emit({A::EventKind::text, delta, {}, {}, index});
       } else if (kind == "input_json_delta") {
         const auto delta = String(json, "/delta/partial_json");
         block.arguments += delta;
         block.has_arguments = true;
         if (block.kind == "tool_use")
-          Emit({"toolInput", delta, {}, block.name, index});
+          Emit({A::EventKind::toolInput, delta, {}, block.name, index});
       } else if (kind == "thinking_delta") {
         AppendField(block, "thinking", String(json, "/delta/thinking"));
       } else if (kind == "signature_delta") {
@@ -889,7 +890,7 @@ struct ModelStream {
               block.citations->push_back(schema::text(item));
         }
         block.citations->push_back(Raw(json, "/delta/citation", "{}"));
-        Emit({"citation",
+        Emit({A::EventKind::citation,
               String(json, "/delta/citation/url"),
               {},
               String(json, "/delta/citation/title"),
@@ -906,11 +907,11 @@ struct ModelStream {
             ValidToolArguments(block.arguments) ? block.arguments : "{}";
       if (block.kind == "server_tool_use") {
         const auto value = Parse(block.Encoded());
-        Emit({"searchStarted", String(value, "/input/query"),
+        Emit({A::EventKind::searchStarted, String(value, "/input/query"),
               String(value, "/id"), "web_search", index});
       } else if (block.kind == "web_search_tool_result") {
         const auto value = Parse(block.Encoded());
-        Emit({"searchFinished", Raw(value, "/content"),
+        Emit({A::EventKind::searchFinished, Raw(value, "/content"),
               String(value, "/tool_use_id"), "web_search", index});
       }
     } else if (type == "message_delta") {
@@ -937,7 +938,7 @@ struct ModelStream {
     if (type == "response.output_text.delta") {
       const auto delta = String(json, "/delta");
       text += delta;
-      Emit({"text", delta, {}, {}, index});
+      Emit({A::EventKind::text, delta, {}, {}, index});
     } else if (type == "response.output_item.added") {
       RecordItem(index, Parse(Raw(json, "/item", "{}")), "added");
       if (String(json, "/item/type") == "function_call") {
@@ -956,7 +957,7 @@ struct ModelStream {
         throw ProviderError("model arguments have no tool call");
       const auto delta = String(json, "/delta");
       it->second.input += delta;
-      Emit({"toolInput", delta, {}, it->second.name, index});
+      Emit({A::EventKind::toolInput, delta, {}, it->second.name, index});
     } else if (type == "response.function_call_arguments.done") {
       auto it = calls.find(index);
       if (it == calls.end())
@@ -969,9 +970,9 @@ struct ModelStream {
       RecordItem(index, Parse(Raw(json, "/item", "{}")), "done");
       output[index] = Raw(json, "/item", "{}");
       if (String(json, "/item/type") == "web_search_call") {
-        Emit({"searchStarted", String(json, "/item/action/query"),
+        Emit({A::EventKind::searchStarted, String(json, "/item/action/query"),
               String(json, "/item/id"), "web_search", index});
-        Emit({"searchFinished", Raw(json, "/item/action/sources", "[]"),
+        Emit({A::EventKind::searchFinished, Raw(json, "/item/action/sources", "[]"),
               String(json, "/item/id"), "web_search", index});
       }
     } else if (type == "response.completed" || type == "response.incomplete") {
@@ -1110,7 +1111,7 @@ struct ModelStream {
               completed_text += String(content, "/text");
             for (const auto& annotation : Items(content, "/annotations")) {
               if (String(annotation, "/type") == "url_citation") {
-                Emit({"citation",
+                Emit({A::EventKind::citation,
                       String(annotation, "/url"),
                       {},
                       String(annotation, "/title"),
@@ -1138,7 +1139,7 @@ struct ModelStream {
       }
       if (text.empty() && !completed_text.empty()) {
         text = completed_text;
-        Emit({"text", text, {}, {}, 0});
+        Emit({A::EventKind::text, text, {}, {}, 0});
       }
       if (!text.empty()) {
         ContentBlock content;

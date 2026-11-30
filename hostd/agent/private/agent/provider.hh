@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/protocol/service_common_generated.h"
 
 namespace tsugumi::agent {
@@ -97,7 +98,7 @@ struct Usage {
 
 struct ModelEvent {
   // text, toolInput, searchStarted, searchFinished, citation.
-  std::string kind;
+  Tsugumi::Agent::EventKind kind{};
   std::string text;
   std::string id;
   std::string name;

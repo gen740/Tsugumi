@@ -47,7 +47,7 @@ extension ChatResumeTests {
               return peer
             }
             let hello = Tsugumi_Service_HelloResultT()
-            hello.serverId = "history-fixture"; hello.principal = "user"
+            hello.serverId = "history-fixture"; hello.principal = .user
             // CoreHostClient authenticates both its Agent and Host connections.
             let agent = try acceptPeer()
             defer { Darwin.close(agent) }

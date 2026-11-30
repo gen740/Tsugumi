@@ -28,7 +28,7 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
   public var effort: String?
   public var fast = false
   public var usesChoices = false
-  public var purpose: String?
+  public var purpose: ModelPurpose = .none_
 
   public init(name: String, model: String, auth: Auth, api: API = .anthropicMessages) {
     self.name = name

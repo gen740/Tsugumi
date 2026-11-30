@@ -160,7 +160,7 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
       for (const auto* entry : *page->decisions()) {
         EXPECT_TRUE(ids.insert(entry->id()->str()).second);
         EXPECT_EQ(entry->project_id()->str(), "project");
-        if (pending_only) EXPECT_EQ(entry->state()->str(), "pending");
+        if (pending_only) EXPECT_EQ(entry->state(), Tsugumi::Agent::DecisionState::pending);
       }
       filter.cursor = page->next_cursor();
       ++pages;

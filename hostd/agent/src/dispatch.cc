@@ -104,12 +104,12 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
   }
   const auto project =
       requested_project.empty() ? c.project : requested_project;
-  const auto role = c.role == "guide"                ? ModelRole::Guide
+  const auto role = c.role == A::ConversationRole::guide                ? ModelRole::Guide
                     : boundary && boundary->scoped() ? ModelRole::ScopedHelper
                     : helper                         ? ModelRole::Helper
                                                      : ModelRole::Main;
   const auto call = catalog.ResolveCall(requested_call, role);
-  if (c.role == "guide" && call.name != "tools" &&
+  if (c.role == A::ConversationRole::guide && call.name != "tools" &&
       !catalog.Allows(call.name, role))
     throw Failure(FailureCode::permission_denied,
                   "Tool unavailable for the guide role");
@@ -202,10 +202,10 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
       args["limit"] = "8";
   }
   if (call.name == "guide_show") {
-    if (c.role != "guide" || helper)
+    if (c.role != A::ConversationRole::guide || helper)
       throw Failure(FailureCode::permission_denied,
                     "Only the guide can show guidance");
-    auto event = wire::Event("toolStarted");
+    auto event = wire::Event(A::EventKind::toolStarted);
     event.id = call.id;
     event.name = call.name;
     event.input_json = call.arguments;
@@ -213,7 +213,7 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
     return {"Guidance sent to connected interfaces", false, {}, {}};
   }
   if (call.name == "delegate") {
-    if (c.role == "guide") return {"Guide cannot delegate", true, {}, {}};
+    if (c.role == A::ConversationRole::guide) return {"Guide cannot delegate", true, {}, {}};
     if (boundary) RequireHelperPermission(*boundary);
     const auto raw_tasks = json::Array(json::Get(args, "tasks", "[]"));
     std::vector<Tsugumi::Agent::HelperTaskT> tasks;
@@ -340,7 +340,7 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
                   std::shared_ptr<HelperScope> boundary) -> RuntimeHooks {
   const auto role = [&] {
     std::lock_guard lock(mutex);
-    return conversations->GetConversation(id).role == "guide"
+    return conversations->GetConversation(id).role == A::ConversationRole::guide
                           ? ModelRole::Guide
                       : boundary && boundary->scoped() ? ModelRole::ScopedHelper
                       : helper                         ? ModelRole::Helper
@@ -353,7 +353,7 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
   hooks.checkpoint = [this, id](const auto& messages) {
     std::lock_guard lock(mutex);
     conversations->SaveMessages(id, messages);
-    dependencies.event(id, wire::Event("checkpoint"));
+    dependencies.event(id, wire::Event(A::EventKind::checkpoint));
   };
   hooks.execute_tool = [this, id, helper, boundary, role](const ToolCall& call,
                                                     std::stop_token stop) {
@@ -374,13 +374,14 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
     }
   };
   hooks.event = [this, id](const RuntimeEvent& e) {
-    if (e.kind == "toolStarted")
-      turns->RecordOperation(id, "tool", e.id, e.name, e.text);
-    else if (e.kind == "compacting")
-      turns->RecordOperation(id, "compact");
-    else if (e.kind == "toolFinished" || e.kind == "compacted")
-      turns->RecordOperation(id, "model");
-    if (e.kind == "finished") return;
+    using enum A::EventKind;
+    if (e.kind == toolStarted)
+      turns->RecordOperation(id, A::OperationKind::tool, e.id, e.name, e.text);
+    else if (e.kind == compacting)
+      turns->RecordOperation(id, A::OperationKind::compact);
+    else if (e.kind == toolFinished || e.kind == compacted)
+      turns->RecordOperation(id, A::OperationKind::model);
+    if (e.kind == finished) return;
     dependencies.event(id, wire::Event(e));
   };
   hooks.reconcile_tool =
@@ -508,7 +509,8 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
         if (conversation != "external-" + input->project_id()->str())
           throw Failure(FailureCode::invalid_request,
                         "Expected the external project conversation");
-        conversations->Ensure(conversation, input->project_id()->str(), "worker", false);
+        conversations->Ensure(conversation, input->project_id()->str(),
+                              A::ConversationRole::worker, false);
       } else {
         conversations->OwnConversation(conversation, human);
       }
@@ -560,7 +562,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       const auto id = p->conversation_id()->str(),
                  project = Text(p->project_id());
       conversations->OwnConversation(id, human);
-      const auto role = conversations->GetConversation(id).role == "guide"
+      const auto role = conversations->GetConversation(id).role == A::ConversationRole::guide
                             ? ModelRole::Guide : ModelRole::Main;
       const auto call = catalog.ResolveCall(
           {p->op_id()->str(), p->name()->str(), p->arguments_json()->str()}, role);
@@ -601,7 +603,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
           shell_stop->request_stop();
         });
         if (shell_stop->stop_requested()) throw Cancelled();
-        auto event = [&](const char* kind, const std::string& text, bool ok) {
+        auto event = [&](A::EventKind kind, const std::string& text, bool ok) {
           std::lock_guard guard(mutex);
           const auto found = file_calls.find(shell_key);
           // Deletion stops and unregisters calls under this same lock. Never
@@ -616,14 +618,14 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
           update.ok = ok;
           dependencies.event(id, std::move(update));
         };
-        event("toolStarted", call.arguments, true);
+        event(A::EventKind::toolStarted, call.arguments, true);
         try {
           auto result =
               ExecuteTool(id, project, call, false, shell_stop->get_token());
-          event("toolFinished", result.text, !result.is_error);
+          event(A::EventKind::toolFinished, result.text, !result.is_error);
           return result;
         } catch (const std::exception& error) {
-          event("toolFinished", error.what(), false);
+          event(A::EventKind::toolFinished, error.what(), false);
           throw;
         }
       };

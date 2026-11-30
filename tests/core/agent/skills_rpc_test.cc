@@ -383,7 +383,7 @@ TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
   const auto* page = events.Value()->value_as_EventsPage();
   ASSERT_NE(page, nullptr);
   EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind()->str() == "error";
+    return entry->event()->kind() == A::EventKind::error;
   }));
   EXPECT_TRUE(model.Requests().empty());
 }
@@ -414,7 +414,7 @@ TEST_F(SkillsFixture, RevokingTrustStopsFurtherAutomaticProjectSkillRequests) {
   const auto* page = events.Value()->value_as_EventsPage();
   ASSERT_NE(page, nullptr);
   EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind()->str() == "error";
+    return entry->event()->kind() == A::EventKind::error;
   }));
   EXPECT_EQ(model.Requests().size(), 1u);
 }
@@ -632,7 +632,7 @@ TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   EXPECT_EQ(scope->read_cards()->cards()->Get(0)->str(), "selected");
   ASSERT_NE(scope->write_cards(), nullptr);
   EXPECT_EQ(ListSize(scope->write_cards()->cards()), 0u);
-  EXPECT_EQ(helpers->Get(0)->state()->str(), "completed");
+  EXPECT_EQ(helpers->Get(0)->state(), A::HelperState::completed);
   EXPECT_NE(helpers->Get(0)->result_json(), nullptr);
   EXPECT_EQ(model.Requests().size(),
             2u);  // Only the helper; no parent model turn.

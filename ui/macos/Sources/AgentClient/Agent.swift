@@ -8,16 +8,23 @@ public protocol ToolTransport: Sendable {
   func project() async throws -> AgentProject?
 }
 
+public typealias ChatRowKind = Tsugumi_Agent_ChatRowKind
+public typealias ChatRowState = Tsugumi_Agent_ChatRowState
+/// Who wrote a model message or a text row (Agent.Role in the protocol).
+public typealias MessageRole = Tsugumi_Agent_Role
+public typealias DecisionState = Tsugumi_Agent_DecisionState
+public typealias ModelPurpose = Tsugumi_Service_ModelPurpose
+
 /// Presentation assembled by hostd from structured messages and task records.
 public struct ChatRow: Equatable, Sendable, Identifiable {
   public var id: String
-  public var kind: String
-  public var role: String
+  public var kind: ChatRowKind
+  public var role: MessageRole
   public var text: String
   public var name: String
   public var arguments: String
   public var result: String
-  public var state: String
+  public var state: ChatRowState
   public var archived: Bool
   public var summaryJa: String
   public var summaryEn: String
@@ -32,8 +39,8 @@ public struct ChatRow: Equatable, Sendable, Identifiable {
 
 extension ChatRow {
   public init(_ v: Tsugumi_Agent_ChatRowT) {
-    self.init(id: v.id ?? "", kind: v.kind ?? "", role: v.role ?? "", text: v.text ?? "",
-      name: v.name ?? "", arguments: v.arguments ?? "", result: v.result ?? "", state: v.state ?? "",
+    self.init(id: v.id ?? "", kind: v.kind, role: v.role, text: v.text ?? "",
+      name: v.name ?? "", arguments: v.arguments ?? "", result: v.result ?? "", state: v.state,
       archived: v.archived, summaryJa: v.summaryJa ?? "", summaryEn: v.summaryEn ?? "",
       scopeJa: v.scopeJa ?? "", scopeEn: v.scopeEn ?? "", instruction: v.instruction ?? "",
       failed: v.failed, links: v.links.compactMap { $0.map { .init(title: $0.title ?? "", url: $0.url ?? "") } },
@@ -82,7 +89,7 @@ public enum AgentEvent: Sendable {
 /// A UI handle to a durable conversation owned by core. All model calls,
 /// tools, persistence and authorization run behind the Agent socket.
 public actor Agent {
-  public enum Role: String, Sendable { case worker, guide }
+  public typealias Role = Tsugumi_Agent_ConversationRole
   public typealias Approver = @Sendable ([String], String?) async -> Set<String>
   public let id: String
   public private(set) var conversation = Conversation()
@@ -139,7 +146,7 @@ public actor Agent {
   }
 
   public func open() async throws {
-    var fields: [String: Any] = ["conversation_id": id, "role": role.rawValue]
+    var fields: [String: Any] = ["conversation_id": id, "role": role]
     if let project = try await transport.project() {
       fields["project_id"] = project.id
     }
@@ -263,7 +270,7 @@ public actor Agent {
             try await self.view("DecisionListRequest", ["conversation_id": self.id, "pending_only": true, "cursor": cursor])
           }
           try Task.checkCancellation()
-          for request in pending["decisions"] as? [[String: Any]] ?? [] where request["state"] as? String == "pending" {
+          for request in pending["decisions"] as? [[String: Any]] ?? [] where request["state"] as? DecisionState == .pending {
             guard let requestID = request["id"] as? String else { continue }
             _ = try await answerDecision(requestID)
           }
@@ -289,7 +296,7 @@ public actor Agent {
           var refreshed = false
           for item in result.events.compactMap({ $0 }) {
             let event = try ServiceWire.replyView(item.event)
-            if event["kind"] as? String == "decision", let request = event["id"] as? String {
+            if event["kind"] as? Tsugumi_Agent_EventKind == .decision, let request = event["id"] as? String {
               _ = try await answerDecision(request)
             } else if let event = Self.event(event) {
               if case .finished = event { try await AgentObservation.read { try await self.refresh() }; refreshed = true }
@@ -335,11 +342,11 @@ public actor Agent {
     if let answer = answeredDecisions[request] { return answer }
     let listed = try await self.view("DecisionListRequest", ["conversation_id": id, "request_id": request])
     guard let entry = (listed["decisions"] as? [[String: Any]])?.first,
-          let state = entry["state"] as? String else { return false }
-    if state == "unavailable" { return false }
-    if state != "pending" {
-      answeredDecisions[request] = state == "allowed"
-      return state == "allowed"
+          let state = entry["state"] as? DecisionState else { return false }
+    if state == .unavailable { return false }
+    if state != .pending {
+      answeredDecisions[request] = state == .allowed
+      return state == .allowed
     }
     guard let approver else { throw CancellationError() }
     let answer = await approver(entry["asked"] as? [String] ?? [], entry["call_id"] as? String)
@@ -360,21 +367,21 @@ public actor Agent {
     let text = value["text"] as? String ?? ""
     let name = value["name"] as? String ?? ""
     let id = value["id"] as? String ?? ""
-    switch value["kind"] as? String {
-    case "text": return .text(text)
-    case "toolInput": return .toolInput(index: value["index"] as? Int ?? 0, name: name, delta: value["delta"] as? String ?? text)
-    case "toolStarted": return .toolStarted(id: id, name: name, arguments: value["arguments"] as? String ?? text)
-    case "toolFinished": return .toolFinished(id: id, name: name, ok: value["ok"] as? Bool ?? false, summary: value["summary"] as? String ?? text)
-    case "compacting": return .compacting
-    case "compacted": return .compacted
-    case "retrying": return .retrying(value["message"] as? String ?? text)
-    case "discardText": return .discardText
-    case "error": return .error(value["message"] as? String ?? text, code: value["code"] as? FailureCode ?? .unspecified,
+    switch value["kind"] as? Tsugumi_Agent_EventKind {
+    case .text: return .text(text)
+    case .toolInput: return .toolInput(index: value["index"] as? Int ?? 0, name: name, delta: value["delta"] as? String ?? text)
+    case .toolStarted: return .toolStarted(id: id, name: name, arguments: value["arguments"] as? String ?? text)
+    case .toolFinished: return .toolFinished(id: id, name: name, ok: value["ok"] as? Bool ?? false, summary: value["summary"] as? String ?? text)
+    case .compacting: return .compacting
+    case .compacted: return .compacted
+    case .retrying: return .retrying(value["message"] as? String ?? text)
+    case .discardText: return .discardText
+    case .error: return .error(value["message"] as? String ?? text, code: value["code"] as? FailureCode ?? .unspecified,
                                 providerCode: value["provider_code"] as? String)
-    case "cancelled": return .cancelled
-    case "finished": return .finished
-    case "helperStarted": return .helperStarted(text)
-    case "helper":
+    case .cancelled: return .cancelled
+    case .finished: return .finished
+    case .helperStarted: return .helperStarted(text)
+    case .helper:
       guard let nested = value["event"] as? [String: Any], let event = event(nested) else { return nil }
       return .helper(name: name, event: event)
     default: return nil

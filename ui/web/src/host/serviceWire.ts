@@ -70,6 +70,8 @@ import { HostRecentForgetRequestT as HHostRecentForgetRequest } from '../../shar
 
 import { GuideGetRequestT } from '../../shared/gen/tsugumi/host/guide-get-request'
 import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
+import { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
 import { GuideAdvanceRequestT } from '../../shared/gen/tsugumi/host/guide-advance-request'
 import { GuideInputT } from '../../shared/gen/tsugumi/host/guide-input'
 
@@ -86,7 +88,7 @@ function enumValue(e: any, value: unknown): number {
 }
 function provider(v: any): ProviderSelectionT | null {
   if (!v) return null
-  return new ProviderSelectionT(v.profile, v.provider_id, v.account_profile, v.model, v.use_choices, v.purpose)
+  return new ProviderSelectionT(v.profile, v.provider_id, v.account_profile, v.model, v.use_choices, enumValue(ModelPurpose, v.purpose))
 }
 function providerInput(v: any): ProviderInputT | null {
   return v ? new ProviderInputT(v.endpoint, v.api_key, v.model, v.max_tokens, v.context_limit) : null
@@ -99,7 +101,7 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
   if (host) switch (method) {
     case 'DemoListRequest': return new HDemoListRequest()
     case 'DemoReadRequest': return new HDemoReadRequest(v.path)
-    case 'ModelSelectionRequest': return new ModelSelectionRequestT(v.profile, v.purpose)
+    case 'ModelSelectionRequest': return new ModelSelectionRequestT(v.profile, enumValue(ModelPurpose, v.purpose))
     case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, hostLanguage(v.language))
     case 'GuideAdvanceRequest': {
       const e = v.event ?? {}
@@ -151,7 +153,7 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'ToolCatalogRequest': return new AToolCatalogRequest()
     case 'HelloRequest': return new AHelloRequest(v.token)
     case 'ConfigureRequest': return new AConfigureRequest(provider(v.provider), v.conversation_id)
-    case 'ConversationCreateRequest': return new AConversationCreateRequest(v.conversation_id, v.project_id, v.role)
+    case 'ConversationCreateRequest': return new AConversationCreateRequest(v.conversation_id, v.project_id, enumValue(ConversationRole, v.role))
     case 'ConversationListRequest': return new AConversationListRequest(v.project_id)
     case 'ConversationGetRequest': return new AConversationGetRequest(v.conversation_id)
     case 'ConversationDeleteRequest': return new AConversationDeleteRequest(v.conversation_id)

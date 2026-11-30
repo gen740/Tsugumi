@@ -8,6 +8,7 @@
 #include "agent/providers.hh"
 #include "agent/text.hh"
 #include "agent/wire.hh"
+#include "host/enum_names.hh"
 #include "host/failure.hh"
 #include "host/settings.hh"
 #include "host/skills.hh"
@@ -94,12 +95,12 @@ auto Turns::ScrubSend(const std::string& frame) -> std::string {
 }
 
 // This is presentation state only. Reconciliation still uses tool receipts.
-auto Turns::RecordOperation(const std::string& id, const std::string& kind,
+auto Turns::RecordOperation(const std::string& id, A::OperationKind kind,
                             const std::string& call, const std::string& name,
                             const std::string& arguments) -> void {
   std::lock_guard lock(mutex);
   const auto operation = dependencies.scrub(
-      json::Encode(json::Members{{"kind", json::Quote(kind)},
+      json::Encode(json::Members{{"kind", json::Quote(A::EnumNameOperationKind(kind))},
                                  {"id", json::Quote(call)},
                                  {"name", json::Quote(name)},
                                  {"arguments", json::Quote(arguments)}}));
@@ -132,7 +133,9 @@ auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
     const auto operation = json::Object(latest.operation);
     result.interrupted_operation = std::make_unique<A::InterruptedOperationT>();
     auto& saved = *result.interrupted_operation;
-    saved.kind = json::Text(operation, "kind");
+    saved.kind = host::EnumNamed(A::EnumValuesOperationKind(),
+                                 A::EnumNameOperationKind,
+                                 json::Text(operation, "kind"));
     saved.id = json::Text(operation, "id");
     saved.name = json::Text(operation, "name");
     saved.arguments_json = json::Text(operation, "arguments");
@@ -460,9 +463,10 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
     started.approval_digest = approval_digest;
     conversations->PutTurn(id, started);
   }
-  RecordOperation(id, !pending_frame.empty()         ? "preparing"
-                      : action == A::Action::Compact ? "compact"
-                                                     : "model");
+  RecordOperation(id, !pending_frame.empty() ? A::OperationKind::preparing
+                      : action == A::Action::Compact
+                          ? A::OperationKind::compact
+                          : A::OperationKind::model);
   if (c.title.empty() && !text.empty() && note.empty())
     conversations->SetTitle(id, Excerpt(dependencies.scrub(text), 0, 160));
   tx.Commit();
@@ -487,7 +491,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               std::string final_state = "finished";
               try {
                 if (approval_digest) {
-                  RecordOperation(id, "model");
+                  RecordOperation(id, A::OperationKind::model);
                   const auto result = json::Object(
                       dependencies.run_helper(id, turn, 0, *task, stop, true));
                   if (stop.stop_requested()) throw Cancelled();
@@ -519,20 +523,21 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                     conversations->PutTurn(id, prepared);
                     tx.Commit();
                   }
-                  RecordOperation(
-                      id, action == A::Action::Compact ? "compact" : "model");
+                  RecordOperation(id, action == A::Action::Compact
+                                          ? A::OperationKind::compact
+                                          : A::OperationKind::model);
                   auto hooks = dependencies.hooks(id);
-                  const auto system = System(role == "guide") +
+                  const auto system = System(role == A::ConversationRole::guide) +
                                       AutomaticSkills(id, stop, hooks);
                   if (action == A::Action::Compact) {
                     Runtime().Compact(config, system, messages,
-                                      dependencies.specs(role == "guide"), stop,
+                                      dependencies.specs(role == A::ConversationRole::guide), stop,
                                       hooks, context.get());
                     *context = {};
                   } else {
                     const auto result =
                         Runtime().Run(config, system, messages,
-                                      dependencies.specs(role == "guide"), stop,
+                                      dependencies.specs(role == A::ConversationRole::guide), stop,
                                       hooks, context.get());
                     if (result.outcome == RunOutcome::Cancelled)
                       final_state = "cancelled";
@@ -546,7 +551,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               } catch (const std::exception& error) {
                 final_state = "failed";
                 try {
-                  auto event = wire::Event("error");
+                  auto event = wire::Event(A::EventKind::error);
                   auto failure = RuntimeErrorCode(error);
                   event.code = failure.code;
                   event.provider_code = std::move(failure.provider_code);
@@ -583,7 +588,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                 conversations->PutTurn(id, ended);
               }
               tx.Commit();
-              dependencies.event(id, wire::Event("finished"));
+              dependencies.event(id, wire::Event(A::EventKind::finished));
               running.erase(id);
               if (dependencies.turn_ended) dependencies.turn_ended(id);
             } catch (...) {
@@ -592,7 +597,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               if (dependencies.turn_ended) dependencies.turn_ended(id);
               try {
                 log::error("Agent turn failed during finalization");
-                dependencies.event(id, wire::Event("finished"));
+                dependencies.event(id, wire::Event(A::EventKind::finished));
               } catch (...) {
                 // The durable turn is still recoverable if the database is
                 // unavailable.
@@ -710,7 +715,7 @@ auto Turns::Handle(const RequestIn& request, bool human,
           p->provider()->UnPackTo(&selection);
         else
           selection = providers->Selection(id);
-        selection.purpose = "summary";
+        selection.purpose = Tsugumi::Service::ModelPurpose::summary;
         auto config = providers->Resolve(selection);
         auto messages = ParseMessages(c.messages);
         if (config.auth == ProviderAuth::None) {

@@ -8,6 +8,7 @@
 
 #include "../agent_fixture_server.hh"
 #include "agent/helpers.hh"
+#include "host/enum_names.hh"
 #include "agent/presentation.hh"
 #include "agent/providers.hh"
 #include "agent/dispatch.hh"
@@ -41,7 +42,9 @@ auto Snapshot(std::string_view text) -> Tsugumi::Agent::ConversationT {
     helper->anchor = j::UInt(j::Get(fields, "anchor"));
     helper->spec = std::make_unique<A::HelperTaskT>(
         agent::ReadHelperTask(j::Object(j::Get(fields, "spec", "{}"))));
-    helper->state = j::Text(fields, "state");
+    helper->state = host::EnumNamed(A::EnumValuesHelperState(),
+                                    A::EnumNameHelperState,
+                                    j::Text(fields, "state"));
     helper->result_json = j::Get(fields, "result", "");
     helper->messages = agent::wire::Messages(j::Get(fields, "archive", "[]"));
     for (auto& message : agent::wire::Messages(j::Get(fields, "messages", "[]")))
@@ -53,7 +56,8 @@ auto Snapshot(std::string_view text) -> Tsugumi::Agent::ConversationT {
     auto tool = std::make_unique<A::ToolRecordT>();
     tool->id = j::Text(fields, "id");
     tool->name = j::Text(fields, "name");
-    tool->state = j::Text(fields, "state");
+    tool->state = host::EnumNamed(A::EnumValuesToolState(),
+                                  A::EnumNameToolState, j::Text(fields, "state"));
     tool->result_json = j::Text(fields, "result");
     tool->is_error = j::Bool(j::Get(fields, "isError"));
     out.tools.push_back(std::move(tool));
@@ -329,7 +333,7 @@ TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
     return WithRequest(
         request, [&](const auto& event) { return store->Events(event, true); });
   };
-  store->RecordEvent(id, agent::wire::Event("text", "one"));
+  store->RecordEvent(id, agent::wire::Event(A::EventKind::text, "one"));
   auto page = read();
   ASSERT_TRUE(page.presentation);
   EXPECT_FALSE(page.presentation->reset);
@@ -341,8 +345,8 @@ TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
   request.after_seq = page.next_seq;
   busy = true;
   EXPECT_THROW(store->Delete(id), host::Failure);
-  store->RecordEvent(id, agent::wire::Event("text", " two"));
-  store->RecordEvent(id, agent::wire::Event("text", " three"));
+  store->RecordEvent(id, agent::wire::Event(A::EventKind::text, " two"));
+  store->RecordEvent(id, agent::wire::Event(A::EventKind::text, " three"));
   page = read();
   ASSERT_TRUE(page.presentation);
   EXPECT_FALSE(page.presentation->reset);
@@ -355,7 +359,7 @@ TEST_F(ConversationStoreTest, IncrementalEventsCopyOnlyChangedRows) {
   EXPECT_EQ(page.presentation->rows.size(), 1u);
 
   request.after_seq = page.next_seq;
-  store->RecordEvent(id, agent::wire::Event("discardText"));
+  store->RecordEvent(id, agent::wire::Event(A::EventKind::discardText));
   page = read();
   ASSERT_TRUE(page.presentation);
   EXPECT_EQ(page.presentation->row_count, kHistoryRows);
@@ -422,8 +426,8 @@ TEST_F(ConversationStoreTest,
       {{"user", {content}, {}, {}, agent::ProviderAPI::AnthropicMessages}});
   store->SaveMessages("external", {});
   EXPECT_EQ(store->Resources("external"), std::vector<std::string>{"project"});
-  store->RecordEvent("external", agent::wire::Event("finished"));
-  store->RecordEvent("external", agent::wire::Event("finished"));
+  store->RecordEvent("external", agent::wire::Event(A::EventKind::finished));
+  store->RecordEvent("external", agent::wire::Event(A::EventKind::finished));
   A::EventsRequestT events;
   events.conversation_id = "external";
   events.limit = 0;
@@ -690,7 +694,7 @@ TEST_F(ConversationStoreTest,
       "'call','digest','preview','pending')");
   home.db.prepare("INSERT INTO providers VALUES('conversation',?)")
       .bind_blob(1, flat::encode<Tsugumi::Service::ProviderSelection>({.profile = "desktop"})).run();
-  store->RecordEvent("conversation", agent::wire::Event("finished"));
+  store->RecordEvent("conversation", agent::wire::Event(A::EventKind::finished));
   EXPECT_EQ(store->NextCall("conversation", "scope"), 1);
   const auto sessions =
       std::filesystem::path(registry.Location("project").value()) /
@@ -718,7 +722,7 @@ TEST(AgentPresentation, AFailedHelperMarksItsStepFailed) {
     "helpers":[{"call_id":"delegate","task":0,"spec":{"name":"Read"},"state":"completed","result":{"error":"Read failed"}}]})");
   ASSERT_EQ(snapshot.rows.size(), 1u);
   EXPECT_EQ(snapshot.rows.front()->failed, 1u);
-  EXPECT_EQ(snapshot.rows.front()->state, "failed");
+  EXPECT_EQ(snapshot.rows.front()->state, Tsugumi::Agent::ChatRowState::failed);
 }
 TEST(AgentPresentation, GroupsRetriesAndKeepsTasksAndApprovalsAtTheirCall) {
   const auto conversation = Snapshot(R"({"id":"s","archive":[],"messages":[
@@ -732,27 +736,27 @@ TEST(AgentPresentation, GroupsRetriesAndKeepsTasksAndApprovalsAtTheirCall) {
     "helpers":[{"call_id":"delegate","task":0,"spec":{"name":"Copy pipeline","instruction":"Internal instructions","read_cards":["a","b"],"write_cards":["a","b"],"run_cards":[]},"state":"completed","messages":[{"role":"user","content":[{"type":"text","text":"Private prompt and scope"}]},{"role":"assistant","content":[{"type":"tool_use","id":"h","name":"project_file_read","input":"{}"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"h","content":"read"}]},{"role":"assistant","content":[{"type":"text","text":"Copied both"}]}]}]})");
   ASSERT_EQ(conversation.rows.size(), 3u);
   const auto& step = *conversation.rows[1];
-  EXPECT_EQ(step.kind, "step");
+  EXPECT_EQ(step.kind, Tsugumi::Agent::ChatRowKind::step);
   EXPECT_EQ(step.recovered, 1u);
   EXPECT_EQ(step.failed, 0u);
   ASSERT_EQ(step.children.size(), 5u);
-  EXPECT_EQ(step.children[0]->state, "recovered");
+  EXPECT_EQ(step.children[0]->state, Tsugumi::Agent::ChatRowState::recovered);
   EXPECT_EQ(step.children[2]->name, "operation_approval");
   const auto& helper = *step.children[4];
-  EXPECT_EQ(helper.kind, "helper");
+  EXPECT_EQ(helper.kind, Tsugumi::Agent::ChatRowKind::helper);
   EXPECT_EQ(helper.name, "Copy pipeline");
   EXPECT_EQ(helper.instruction, "Internal instructions");
   EXPECT_EQ(helper.text, "Copied both");
   EXPECT_FALSE(helper.scope_en.empty());
   EXPECT_FALSE(helper.scope_ja.empty());
   ASSERT_EQ(helper.children.size(), 2u);
-  EXPECT_EQ(helper.children[0]->kind, "step");
+  EXPECT_EQ(helper.children[0]->kind, Tsugumi::Agent::ChatRowKind::step);
   EXPECT_EQ(conversation.rows[2]->text, "Later answer");
   conversation.helpers.front()->result_json =
       R"({"error":"Provider unavailable"})";
   const auto failed = agent::Presentation(conversation);
   EXPECT_EQ(failed[1]->failed, 1u);
-  EXPECT_EQ(failed[1]->children[4]->state, "failed");
+  EXPECT_EQ(failed[1]->children[4]->state, Tsugumi::Agent::ChatRowState::failed);
 }
 TEST(AgentPresentation, SaveRetryMatchesChangedTargetsAcrossNewRevisions) {
   const auto conversation = Snapshot(R"({"id":"s","messages":[
@@ -777,7 +781,7 @@ TEST(AgentPresentation, FailedToolsHaveReadableSummariesAndSeparateRawDetails) {
          R"({"kind":"not_found","args":[{"key":"path","value":"definitions/share/_outputs.fbs"}],"diagnostic":"DIAGNOSTIC_SENTINEL\nsecond line","current_rev":null})"}});
     A::ConversationT conversation;
     auto call = std::make_unique<A::ModelMessageT>();
-    call->role = "assistant";
+    call->role = A::Role::assistant;
     call->content_json = ::tsugumi::json::Encode(std::vector<std::string>{
         ::tsugumi::json::Encode(::tsugumi::json::Members{
             {"type", "\"tool_use\""},
@@ -786,7 +790,7 @@ TEST(AgentPresentation, FailedToolsHaveReadableSummariesAndSeparateRawDetails) {
             {"input", ::tsugumi::json::Quote(arguments)}})});
     conversation.archive.push_back(std::move(call));
     auto result = std::make_unique<A::ModelMessageT>();
-    result->role = "user";
+    result->role = A::Role::user;
     result->content_json = ::tsugumi::json::Encode(std::vector<std::string>{
         ::tsugumi::json::Encode(::tsugumi::json::Members{
             {"type", "\"tool_result\""},
@@ -796,13 +800,13 @@ TEST(AgentPresentation, FailedToolsHaveReadableSummariesAndSeparateRawDetails) {
     conversation.messages.push_back(std::move(result));
     const auto rows = agent::Presentation(conversation);
     ASSERT_EQ(rows.size(), 1u);
-    EXPECT_EQ(rows[0]->kind, "step");
+    EXPECT_EQ(rows[0]->kind, Tsugumi::Agent::ChatRowKind::step);
     EXPECT_EQ(rows[0]->failed, 1u);
     ASSERT_EQ(rows[0]->children.size(), 1u);
     const auto& row = *rows[0]->children[0];
-    EXPECT_EQ(row.kind, "tool");
+    EXPECT_EQ(row.kind, Tsugumi::Agent::ChatRowKind::tool);
     EXPECT_EQ(row.name, name);
-    EXPECT_EQ(row.state, "failed");
+    EXPECT_EQ(row.state, Tsugumi::Agent::ChatRowState::failed);
     EXPECT_TRUE(row.archived);
     EXPECT_EQ(row.arguments, arguments);
     EXPECT_EQ(row.result, raw);
@@ -826,7 +830,7 @@ TEST(AgentPresentation, PlainToolErrorsKeepTheirDiagnosticInTheSummary) {
     {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"delegate","input":"{}"}]},
     {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"PLAIN_DIAGNOSTIC"}]}]})");
   const auto& row = *conversation.rows[0]->children[0];
-  EXPECT_EQ(row.state, "failed");
+  EXPECT_EQ(row.state, Tsugumi::Agent::ChatRowState::failed);
   EXPECT_EQ(row.result, "PLAIN_DIAGNOSTIC");
   EXPECT_TRUE(row.summary_en.contains("PLAIN_DIAGNOSTIC"));
   EXPECT_TRUE(row.summary_ja.contains("PLAIN_DIAGNOSTIC"));
@@ -842,7 +846,7 @@ TEST(AgentPresentation, LongToolErrorsShowAShortReason) {
     {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"\n  )" +
                                      first + R"(\nTRACE_LINE"}]}]})");
   const auto& row = *conversation.rows[0]->children[0];
-  EXPECT_EQ(row.state, "failed");
+  EXPECT_EQ(row.state, Tsugumi::Agent::ChatRowState::failed);
   EXPECT_EQ(row.result, "\n  " + first + "\nTRACE_LINE");
   for (const auto* summary : {&row.summary_ja, &row.summary_en}) {
     EXPECT_EQ(summary->find("TRACE_LINE"), std::string::npos);
@@ -868,7 +872,7 @@ TEST(AgentPresentation,
   ASSERT_EQ(queued.rows.size(), 1u);
   ASSERT_EQ(queued.rows[0]->children.size(), 2u);
   EXPECT_EQ(queued.rows[0]->children[1]->name, "Queued review");
-  EXPECT_EQ(queued.rows[0]->children[1]->state, "queued");
+  EXPECT_EQ(queued.rows[0]->children[1]->state, Tsugumi::Agent::ChatRowState::queued);
 }
 TEST(AgentPresentation, TasksOfADelegateThatEndedInAnErrorAreNotLeftQueued) {
   std::string tasks;
@@ -887,14 +891,14 @@ TEST(AgentPresentation, TasksOfADelegateThatEndedInAnErrorAreNotLeftQueued) {
   ASSERT_EQ(refused.rows.size(), 2u);
   const auto& step = *refused.rows[0];
   ASSERT_EQ(step.children.size(), 10u);
-  EXPECT_EQ(step.children[0]->state, "failed");
+  EXPECT_EQ(step.children[0]->state, Tsugumi::Agent::ChatRowState::failed);
   for (size_t i = 1; i < step.children.size(); ++i) {
-    EXPECT_EQ(step.children[i]->kind, "helper");
+    EXPECT_EQ(step.children[i]->kind, Tsugumi::Agent::ChatRowKind::helper);
     EXPECT_EQ(step.children[i]->name, "helper-" + std::to_string(i - 1));
-    EXPECT_EQ(step.children[i]->state, "failed");
+    EXPECT_EQ(step.children[i]->state, Tsugumi::Agent::ChatRowState::failed);
   }
   // One refusal is one failure, and the step is finished.
-  EXPECT_EQ(step.state, "failed");
+  EXPECT_EQ(step.state, Tsugumi::Agent::ChatRowState::failed);
   EXPECT_EQ(step.failed, 1u);
   // A delegate stopped after its first task: the second never started.
   const auto stopped = Snapshot(R"({"id":"s","messages":[
@@ -903,10 +907,10 @@ TEST(AgentPresentation, TasksOfADelegateThatEndedInAnErrorAreNotLeftQueued) {
     "helpers":[{"call_id":"two","task":0,"spec":{"name":"first","instruction":"Read a","read_cards":[],"write_cards":[],"run_cards":[]},"state":"interrupted","messages":[{"role":"user","content":[{"type":"text","text":"internal"}]}]}]})");
   ASSERT_EQ(stopped.rows.size(), 1u);
   ASSERT_EQ(stopped.rows[0]->children.size(), 3u);
-  EXPECT_EQ(stopped.rows[0]->children[1]->state, "interrupted");
+  EXPECT_EQ(stopped.rows[0]->children[1]->state, Tsugumi::Agent::ChatRowState::interrupted);
   EXPECT_EQ(stopped.rows[0]->children[2]->name, "second");
-  EXPECT_EQ(stopped.rows[0]->children[2]->state, "interrupted");
-  EXPECT_EQ(stopped.rows[0]->state, "failed");
+  EXPECT_EQ(stopped.rows[0]->children[2]->state, Tsugumi::Agent::ChatRowState::interrupted);
+  EXPECT_EQ(stopped.rows[0]->state, Tsugumi::Agent::ChatRowState::failed);
 }
 TEST(AgentPresentation, AHelpersCompactedOperationsStayInItsSteps) {
   // The archive holds what compaction took out of the helper's context: its
@@ -930,7 +934,7 @@ TEST(AgentPresentation, AHelpersCompactedOperationsStayInItsSteps) {
   const auto& step = *helper.children[0];
   ASSERT_EQ(step.children.size(), 2u);
   EXPECT_EQ(step.children[0]->result, "early failure");
-  EXPECT_EQ(step.children[0]->state, "failed");
+  EXPECT_EQ(step.children[0]->state, Tsugumi::Agent::ChatRowState::failed);
   EXPECT_EQ(step.children[1]->result, "read b");
   EXPECT_EQ(step.failed, 1u);
   EXPECT_EQ(helper.failed, 1u);
@@ -1022,9 +1026,9 @@ TEST(AgentPresentation, ResultsKeepTheirCallIdsAcrossTheArchiveBoundary) {
   EXPECT_TRUE(conversation.rows[0]->archived);
   ASSERT_EQ(conversation.rows[0]->children.size(), 2u);
   EXPECT_EQ(conversation.rows[0]->children[0]->result, "A rejected");
-  EXPECT_EQ(conversation.rows[0]->children[0]->state, "failed");
+  EXPECT_EQ(conversation.rows[0]->children[0]->state, Tsugumi::Agent::ChatRowState::failed);
   EXPECT_EQ(conversation.rows[0]->children[1]->result, "B read");
-  EXPECT_EQ(conversation.rows[0]->children[1]->state, "completed");
+  EXPECT_EQ(conversation.rows[0]->children[1]->state, Tsugumi::Agent::ChatRowState::completed);
 }
 TEST(AgentPresentation,
      LinksUseTypedCardPathsRunReceiptsAndTheRequestedLogInvocation) {
@@ -1072,9 +1076,9 @@ TEST_F(ConversationStoreTest,
   store->SaveMessages(
       "live",
       {{"user", {question}, {}, {}, agent::ProviderAPI::AnthropicMessages}});
-  store->RecordEvent("live", agent::wire::Event("checkpoint"));
-  store->RecordEvent("live", agent::wire::Event("text", "First "));
-  store->RecordEvent("live", agent::wire::Event("text", "answer"));
+  store->RecordEvent("live", agent::wire::Event(A::EventKind::checkpoint));
+  store->RecordEvent("live", agent::wire::Event(A::EventKind::text, "First "));
+  store->RecordEvent("live", agent::wire::Event(A::EventKind::text, "answer"));
   auto snapshot = [&] {
     return store->ConversationData(store->GetConversation("live"));
   };
@@ -1086,8 +1090,8 @@ TEST_F(ConversationStoreTest,
       "live",
       {{"user", {question}, {}, {}, agent::ProviderAPI::AnthropicMessages},
        {"assistant", {reply}, {}, {}, agent::ProviderAPI::AnthropicMessages}});
-  store->RecordEvent("live", agent::wire::Event("checkpoint"));
-  store->RecordEvent("live", agent::wire::Event("finished"));
+  store->RecordEvent("live", agent::wire::Event(A::EventKind::checkpoint));
+  store->RecordEvent("live", agent::wire::Event(A::EventKind::finished));
   ASSERT_EQ(snapshot().rows.size(), 2u);
   EXPECT_EQ(snapshot().rows[1]->text, "First answer");
   Open();

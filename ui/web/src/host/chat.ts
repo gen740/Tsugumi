@@ -5,6 +5,9 @@ import { modelChoices } from '../../shared/agentShared'
 import type { ProviderConfig } from './types'
 import { CoreHost } from './coreHost'
 import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
+import { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
+import { DecisionState } from '../../shared/gen/tsugumi/agent/decision-state'
 import { Environments, projectKey } from './environment'
 import { L, type Language } from '../i18n'
 
@@ -163,7 +166,7 @@ async function providerDisplay(id: ProviderId): Promise<ProviderConfig> {
 /** What the page may know of the connection (no key, no token). */
 async function providerInfo() {
   const p = await chatProvider()
-  const thought = await purposeProvider('summary')
+  const thought = await purposeProvider(ModelPurpose.summary)
   return { name: p.name, model: p.model, api: p.api, remote: p.auth !== 'none', plan: p.auth === 'chatgpt', effort: p.effort, fast: !!p.fast,
            thoughtModel: thought.auth === 'none' ? undefined : thought.model,
            modelNames: p.auth === 'chatgpt' ? (await modelCatalogs()).modelNames : {} }
@@ -224,17 +227,17 @@ function chatGPTState(status: SignInStatus) {
 let guideProject: string | undefined
 
 async function guideTurn() {
-  await core.conversation('guide', guideProject, 'guide')
+  await core.conversation('guide', guideProject, ConversationRole.guide)
   await core.configure(await guideProvider(), 'guide')
 }
 
 /** The host chooses the guide/summary model from settings and its catalog. */
-async function purposeProvider(purpose: 'guide' | 'summary'): Promise<ProviderConfig> {
+async function purposeProvider(purpose: ModelPurpose): Promise<ProviderConfig> {
   const value = await core.user.call<{ provider: { providerId: ProviderId; model: string } }>('ModelSelectionRequest', { profile: providerProfile(), purpose })
   return { ...await providerFor(value.provider.providerId), model: value.provider.model, purpose }
 }
 
-async function guideProvider(): Promise<ProviderConfig> { return purposeProvider('guide') }
+async function guideProvider(): Promise<ProviderConfig> { return purposeProvider(ModelPurpose.guide) }
 
 /** Whether the chosen provider can be used: a key (Anthropic, OpenAI), a
  *  signed-in ChatGPT plan, or the local fixture. */
@@ -296,7 +299,7 @@ async function modelCatalogs() {
 // ---- Agent hosting -------------------------------------------------------------
 
 interface Decision {
-  id: string; state: string; conversation_id: string; project_path?: string
+  id: string; state: DecisionState; conversation_id: string; project_path?: string
   asked: string[]; call_id?: string
 }
 
@@ -307,7 +310,7 @@ async function pendingDecisions(filter: { conversation_id?: string; project_id?:
   do {
     const page = await core.user.call<{ decisions: Decision[]; next_cursor: string }>(
       'DecisionListRequest', { ...filter, cursor, pending_only: true })
-    pending.push(...page.decisions.filter(r => r.state === 'pending'))
+    pending.push(...page.decisions.filter(r => r.state === DecisionState.pending))
     cursor = page.next_cursor
   } while (cursor && cursor !== '0')
   return pending
@@ -496,7 +499,7 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
   'POST /api/chat/thoughts': async (b) => {
     const id = String(b.session)
     await core.conversation(id, projectKey(projectDir(b.path)))
-    return core.summarize(id, await purposeProvider('summary'))
+    return core.summarize(id, await purposeProvider(ModelPurpose.summary))
   },
   'POST /api/chat/resume': conversationAction('Resume'),
   'POST /api/chat/continue': conversationAction('Continue'),
@@ -530,7 +533,7 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
   },
   'POST /api/guide': async () => {
     const state = await guideState()
-    const a = state.available ? await core.conversation('guide', guideProject, 'guide') : undefined
+    const a = state.available ? await core.conversation('guide', guideProject, ConversationRole.guide) : undefined
     return { ...state, conversation: a?.conversation ?? null, busy: a?.busy ?? false, eventSeq: a && String(a.event_seq) }
   },
   'POST /api/guide/get': () => core.user.call('GuideGetRequest', { session_id: guideSession(), language: settings().language }),

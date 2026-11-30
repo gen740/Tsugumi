@@ -69,7 +69,7 @@ import TsugumiTestSupport
         "endpoint": endpoint.url.absoluteString, "token": endpoint.token, "title": "Chat UI fixture",
         "path": project.standardizedFileURL.path])
       let _: Tsugumi_Agent_ConversationResultT = try await CoreHostClient.shared.agentCall("ConversationCreateRequest", ["conversation_id": conversationID,
-        "project_id": endpoint.projectId, "role": "worker"])
+        "project_id": endpoint.projectId, "role": Agent.Role.worker])
       let provider = Tsugumi_Host_ProviderInputT()
       provider.endpoint = "http://127.0.0.1:\(port)"
       provider.model = "fixture"
@@ -289,7 +289,7 @@ import TsugumiTestSupport
       try #require(observing.interrupted, "\(observing.status?.message ?? "")")
       let before = try await t.snapshot()
       try #require(before.resumable)
-      #expect(before.interruptedOperation?.kind == "model")
+      #expect(before.interruptedOperation?.kind == .model)
 
       let reopened = t.makeChat()
       try await until("reopening shows the interruption") { (reopened.ready && reopened.interrupted) || reopened.failed }
@@ -300,7 +300,7 @@ import TsugumiTestSupport
       let after = try await t.snapshot()
       #expect(!after.busy && after.resumable && after.eventSeq == before.eventSeq)
       #expect(!reopened.busy && !reopened.canContinue)
-      #expect(reopened.interruptedOperation?.kind == "model")
+      #expect(reopened.interruptedOperation?.kind == .model)
 
       t.session.start()
       try await SyncTests.connected(t.session)
@@ -362,7 +362,7 @@ import TsugumiTestSupport
       let snapshot = try await t.snapshot()
       let conversation = snapshot.conversation
       let messages = conversation.messages.compactMap { $0 }
-      let user = try #require(messages.first { $0.role == "user" })
+      let user = try #require(messages.first { $0.role == .user })
       let content = try #require(JSONSerialization.jsonObject(with: Data((user.contentJson ?? "[]").utf8)) as? [[String: Any]])
       let text = content.compactMap { $0["text"] as? String }.joined()
       for path in paths { #expect(text.contains(path)) }
@@ -401,7 +401,7 @@ import TsugumiTestSupport
       }
       let complete = try await t.snapshot()
       #expect(!complete.busy && !reopened.failed && reopened.status == nil)
-      #expect(complete.conversation.messages.compactMap { $0 }.last?.role == "assistant")
+      #expect(complete.conversation.messages.compactMap { $0 }.last?.role == .assistant)
     }
   }
 }

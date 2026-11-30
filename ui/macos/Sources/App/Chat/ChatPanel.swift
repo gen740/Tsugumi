@@ -245,7 +245,7 @@ struct ChatPanel: View {
   }
 
   private var currentStep: String {
-    if let step = chat.items.last(where: { $0.presentation?.kind == "step" && $0.presentation?.state == "running" })?.presentation {
+    if let step = chat.items.last(where: { $0.presentation?.kind == .step && $0.presentation?.state == .running })?.presentation {
       return AppPreferences.Language.running == .en ? step.summaryEn : step.summaryJa
     }
     if let t = chat.items.last(where: { $0.role == "tool" && $0.tool?.ok == nil }), let name = t.tool?.name {
@@ -733,16 +733,16 @@ private struct StructuredChatRow: View {
   private var english: Bool { AppPreferences.Language.running == .en }
   private var state: String {
     switch row.state {
-    case "queued": return String(localized: "待機中")
-    case "running": return String(localized: "作業中")
-    case "completed": return String(localized: "終わりました")
-    case "interrupted": return String(localized: "止めました")
+    case .queued: return String(localized: "待機中")
+    case .running: return String(localized: "作業中")
+    case .completed: return String(localized: "終わりました")
+    case .interrupted: return String(localized: "止めました")
     default: return String(localized: "失敗")
     }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if row.kind == "step" || row.kind == "helper" {
+      if row.kind == .step || row.kind == .helper {
         DisclosureGroup {
           VStack(alignment: .leading, spacing: 8) {
             ForEach(row.children) { child in StructuredChatRow(row: child, tab: tab, session: session) }
@@ -753,20 +753,20 @@ private struct StructuredChatRow: View {
             }
           }.padding(.leading, 8)
         } label: {
-          if row.kind == "step" { Text(english ? row.summaryEn : row.summaryJa).font(.caption).foregroundStyle(row.failed > 0 ? .red : .secondary) }
+          if row.kind == .step { Text(english ? row.summaryEn : row.summaryJa).font(.caption).foregroundStyle(row.failed > 0 ? .red : .secondary) }
           else { Text(row.name + " · " + state + (english ? row.summaryEn : row.summaryJa)).font(.caption.weight(.semibold)).foregroundStyle(row.failed > 0 ? .red : .primary) }
         }
-        if row.kind == "helper" {
+        if row.kind == .helper {
           Text(english ? row.scopeEn : row.scopeJa).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           if !row.text.isEmpty { ChatMarkdown(text: row.text).modifier(EvidenceMarkup(text: row.text, session: session, tab: tab)) }
         }
         // Unresolved failures remain visible even when the step is folded.
-        ForEach(row.children.filter { $0.kind == "tool" && $0.state == "failed" }) { failure in
+        ForEach(row.children.filter { $0.kind == .tool && $0.state == .failed }) { failure in
           Text(english ? failure.summaryEn : failure.summaryJa).font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-      } else if row.kind == "tool" {
+      } else if row.kind == .tool {
         ToolRow(item: ChatController.presentedItem(row), tab: tab, session: session)
-        if row.state == "recovered" { Text("再試行で成功").font(.caption).foregroundStyle(.secondary) }
+        if row.state == .recovered { Text("再試行で成功").font(.caption).foregroundStyle(.secondary) }
       } else {
         ChatMarkdown(text: row.text).modifier(EvidenceMarkup(text: row.text, session: session, tab: tab))
       }
@@ -803,7 +803,7 @@ struct ToolRow: View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 5) {
         // Stopped before its result came back: neither running nor failed.
-        let interrupted = item.presentation?.state == "interrupted"
+        let interrupted = item.presentation?.state == .interrupted
         Group {
           if interrupted { Image(systemName: "pause.circle").foregroundStyle(.secondary) }
           else if item.tool?.ok == nil { ProgressView().controlSize(.mini) } else {

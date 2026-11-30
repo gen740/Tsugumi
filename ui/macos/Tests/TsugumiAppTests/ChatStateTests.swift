@@ -19,7 +19,7 @@ import TsugumiTestSupport
 
   nonisolated private func row(_ text: String) -> Tsugumi_Agent_ChatRowT {
     let row = Tsugumi_Agent_ChatRowT()
-    row.id = "message"; row.kind = "text"; row.role = "assistant"; row.text = text
+    row.id = "message"; row.kind = .text; row.role = .assistant; row.text = text
     return row
   }
 

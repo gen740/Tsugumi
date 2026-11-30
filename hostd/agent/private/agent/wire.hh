@@ -19,7 +19,8 @@ auto Messages(std::string_view stored)
     -> std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>;
 auto AppendStreaming(std::vector<std::unique_ptr<Tsugumi::Agent::ModelMessageT>>& messages,
                      const std::string& text) -> void;
-auto Event(std::string kind, std::string text = {}) -> Tsugumi::Agent::EventT;
+auto Event(Tsugumi::Agent::EventKind kind, std::string text = {})
+    -> Tsugumi::Agent::EventT;
 auto Event(const RuntimeEvent& source) -> Tsugumi::Agent::EventT;
 auto Usage(std::string_view stored) -> Tsugumi::Service::UsageT;
 

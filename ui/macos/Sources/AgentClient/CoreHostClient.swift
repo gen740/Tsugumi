@@ -558,7 +558,7 @@ public actor CoreHostClient {
     return result.kinds.compactMap { $0 }
   }
 
-  public func modelSelection(_ purpose: String) async throws -> Tsugumi_Service_ProviderSelectionT {
+  public func modelSelection(_ purpose: ModelPurpose) async throws -> Tsugumi_Service_ProviderSelectionT {
     let request = Tsugumi_Host_ModelSelectionRequestT(); request.profile = "desktop"; request.purpose = purpose
     let result: Tsugumi_Host_ModelSelectionT = try await hostCall(.modelselectionrequest, request)
     return result.provider

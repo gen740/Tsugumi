@@ -141,7 +141,7 @@ table HostPathBindings { bindings:[HostPathBinding]; }
 table ProviderStatusRequest { profile:string (required); id:string (required); }
 // Model choices for guide/summary are read from host settings and catalogs.
 // purpose is guide or summary. The reply contains no credentials.
-table ModelSelectionRequest { profile:string (required); purpose:string (required); }
+table ModelSelectionRequest { profile:string (required); purpose:Tsugumi.Service.ModelPurpose; }
 table ModelSelection { provider:Tsugumi.Service.ProviderSelection (required); }
 // source: hostd (a stored key) or oauth (a signed-in ChatGPT plan).
 table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:string; message:string; code:Tsugumi.Service.FailureCode; }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { ChatRowKind, ChatRowState, Role } from '../shared/gen/tsugumi/agent'
 import { act, create } from 'react-test-renderer'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
 import type { ChatRow } from '../shared/chatPresentation'
@@ -16,12 +17,12 @@ const { StructuredRow } = await import('../src/ui/chat')
 // original receipt behind the details control, including in a folded step.
 const raw = JSON.stringify({ reply: 'Failure', value: { kind: 'not_found', args: [{ key: 'path', value: 'definitions/share/_outputs.fbs' }], diagnostic: 'RAW_DIAGNOSTIC' } })
 const failure: ChatRow = {
-  id: 'call', kind: 'tool', role: '', text: '', name: 'project_file_read',
-  arguments: '{"path":"definitions/share/_outputs.fbs"}', result: raw, state: 'failed', archived: false,
+  id: 'call', kind: ChatRowKind.tool, role: Role.none, text: '', name: 'project_file_read',
+  arguments: '{"path":"definitions/share/_outputs.fbs"}', result: raw, state: ChatRowState.failed, archived: false,
   summaryJa: 'HOST_SUMMARY_JA', summaryEn: 'HOST_SUMMARY_EN', scopeJa: '', scopeEn: '',
   instruction: '', failed: 0, recovered: 0, links: [], children: [],
 }
-const step: ChatRow = { ...failure, id: 'step', kind: 'step', name: '', arguments: '', result: '', failed: 1, children: [failure] }
+const step: ChatRow = { ...failure, id: 'step', kind: ChatRowKind.step, name: '', arguments: '', result: '', failed: 1, children: [failure] }
 const session = { displayPath: (p: string[]) => p.join('/') } as ProjectSession
 const summary = language() === 'en' ? failure.summaryEn : failure.summaryJa
 const html = renderToStaticMarkup(<StructuredRow row={step} session={session} />)

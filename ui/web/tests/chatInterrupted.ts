@@ -1,10 +1,11 @@
 // Reading an interrupted conversation never starts work.
 import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
+import { OperationKind, Role } from '../shared/gen/tsugumi/agent'
 import { L } from '../src/i18n'
 
-const operation = { kind: 'tool', id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' }
-const conversation = { id: 's', rows: [], messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 }, updatedAt: 0 }
+const operation = { kind: OperationKind.tool, id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' }
+const conversation = { id: 's', rows: [], messages: [{ role: Role.user, content: [{ type: 'text', text: 'hello' }] }], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 }, updatedAt: 0 }
 const snapshot = { conversation, busy: false, resumable: true, continuable: true, interruptedOperation: operation, event_seq: 7n }
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }

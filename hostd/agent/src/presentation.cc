@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include "agent/helper_scope.hh"
+#include "host/enum_names.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
@@ -96,7 +97,7 @@ auto ShortReason(std::string_view text) -> std::string {
   return OneLine(std::string(line)) + (more ? "…" : "");
 }
 auto FailureSummary(A::ChatRowT& row) -> void {
-  if (row.kind != "tool" || row.state != "failed") return;
+  if (row.kind != A::ChatRowKind::tool || row.state != A::ChatRowState::failed) return;
   const auto envelope = ObjectOrEmpty(row.result);
   const auto failure = json::Text(envelope, "reply") == "Failure"
                            ? ObjectOrEmpty(json::Get(envelope, "value"))
@@ -185,9 +186,10 @@ auto NoteRow(std::string_view raw) -> std::unique_ptr<A::ChatRowT> {
   const auto names =
       found == kStates.end() ? std::pair{state, state} : found->second;
   auto row = std::make_unique<A::ChatRowT>();
-  row->kind = "note";
+  row->kind = A::ChatRowKind::note;
   row->name = "run_ended";
-  row->state = state;
+  row->state = host::EnumNamed(A::EnumValuesChatRowState(),
+                               A::EnumNameChatRowState, state);
   row->summary_ja =
       "実行 #" + run + " が終わりました（" + names.first + "）— 続けています";
   row->summary_en = "Run #" + run + " ended (" + names.second + ") — continuing";
@@ -297,15 +299,15 @@ auto RetryKey(const A::ChatRowT& row) -> std::string {
 auto Recover(Rows& rows) -> void {
   std::map<std::string, std::vector<A::ChatRowT*>> failures;
   for (auto& row : rows) {
-    if (row->kind == "text" && row->role == "user") failures.clear();
-    if (row->kind != "step") continue;
+    if (row->kind == A::ChatRowKind::text && row->role == A::Role::user) failures.clear();
+    if (row->kind != A::ChatRowKind::step) continue;
     for (auto& call : row->children) {
-      if (call->kind != "tool" || call->name == "operation_approval") continue;
+      if (call->kind != A::ChatRowKind::tool || call->name == "operation_approval") continue;
       const auto key = RetryKey(*call);
-      if (call->state == "failed")
+      if (call->state == A::ChatRowState::failed)
         failures[key].push_back(call.get());
-      else if (call->state == "completed") {
-        for (auto* failed : failures[key]) failed->state = "recovered";
+      else if (call->state == A::ChatRowState::completed) {
+        for (auto* failed : failures[key]) failed->state = A::ChatRowState::recovered;
         failures[key].clear();
       }
     }
@@ -313,25 +315,25 @@ auto Recover(Rows& rows) -> void {
 }
 auto Summarize(Rows& rows) -> void {
   for (auto& row : rows) {
-    if (row->kind != "step") continue;
+    if (row->kind != A::ChatRowKind::step) continue;
     row->failed = row->recovered = 0;
     for (const auto& call : row->children) {
-      if (call->kind == "helper") row->failed += call->failed;
-      if (call->kind != "tool" || call->name == "operation_approval") continue;
-      row->failed += call->state == "failed";
-      row->recovered += call->state == "recovered";
+      if (call->kind == A::ChatRowKind::helper) row->failed += call->failed;
+      if (call->kind != A::ChatRowKind::tool || call->name == "operation_approval") continue;
+      row->failed += call->state == A::ChatRowState::failed;
+      row->recovered += call->state == A::ChatRowState::recovered;
     }
     const auto count = std::ranges::count_if(row->children, [](const auto& c) {
-      return c->kind == "tool" && c->name != "operation_approval";
+      return c->kind == A::ChatRowKind::tool && c->name != "operation_approval";
     });
     row->state = std::ranges::any_of(row->children,
                                      [](const auto& child) {
-                                       return child->state == "running" ||
-                                              child->state == "queued";
+                                       return child->state == A::ChatRowState::running ||
+                                              child->state == A::ChatRowState::queued;
                                      })
-                     ? "running"
-                 : row->failed ? "failed"
-                               : "completed";
+                     ? A::ChatRowState::running
+                 : row->failed ? A::ChatRowState::failed
+                               : A::ChatRowState::completed;
     row->summary_ja = std::to_string(count) + " 件の操作";
     row->summary_en =
         std::to_string(count) + (count == 1 ? " operation" : " operations");
@@ -379,9 +381,12 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
     auto row = std::make_unique<A::ChatRowT>();
     const auto& spec = *task.spec;
     row->id = "helper:" + task.call_id + ":" + std::to_string(task.task);
-    row->kind = "helper";
+    row->kind = A::ChatRowKind::helper;
     row->name = spec.name;
-    row->state = task.state;
+    // HelperState and ChatRowState name their shared states alike.
+    row->state = host::EnumNamed(A::EnumValuesChatRowState(),
+                                 A::EnumNameChatRowState,
+                                 A::EnumNameHelperState(task.state));
     row->instruction = spec.instruction;
     row->scope_ja = Scope(spec, false);
     row->scope_en = Scope(spec, true);
@@ -393,21 +398,21 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
         BuildRows(trace, 0, conversation,
                   task.call_id + "." + std::to_string(task.task) + ".", true);
     for (auto it = row->children.rbegin(); it != row->children.rend(); ++it)
-      if ((*it)->kind == "text" && (*it)->role == "assistant") {
+      if ((*it)->kind == A::ChatRowKind::text && (*it)->role == A::Role::assistant) {
         row->text = (*it)->text;
         break;
       }
     if (const auto error = json::Text(ObjectOrEmpty(task.result_json), "error");
         !error.empty()) {
-      row->state = error == "cancelled" ? "interrupted" : "failed";
+      row->state = error == "cancelled" ? A::ChatRowState::interrupted : A::ChatRowState::failed;
       row->text = error;
     }
     if (row->text.empty())
-      row->text = task.state == "completed"
+      row->text = task.state == A::HelperState::completed
                       ? json::Text(ObjectOrEmpty(task.result_json), "report")
                       : "";
     for (const auto& child : row->children) row->failed += child->failed;
-    if (row->state == "failed" && !row->failed) row->failed = 1;
+    if (row->state == A::ChatRowState::failed && !row->failed) row->failed = 1;
     if (row->failed) {
       row->summary_ja = "・" + std::to_string(row->failed) + " 件失敗";
       row->summary_en = "; " + std::to_string(row->failed) + " failed";
@@ -450,7 +455,7 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
           auto& row = *found->second;
           row.result = json::Text(block, "content");
           row.state =
-              json::Bool(json::Get(block, "is_error")) ? "failed" : "completed";
+              json::Bool(json::Get(block, "is_error")) ? A::ChatRowState::failed : A::ChatRowState::completed;
           Links(row, ObjectOrEmpty(row.result));
         }
         continue;
@@ -461,13 +466,13 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
       row->id = prefix + ":" + std::to_string(i) + ":" + std::to_string(b);
       row->archived = i < archived;
       if (type == "text") {
-        row->kind = "text";
+        row->kind = A::ChatRowKind::text;
         row->role = message.role;
         row->text = json::Text(block, "text");
         if (!row->text.empty()) rows.push_back(std::move(row));
         continue;
       }
-      row->kind = "tool";
+      row->kind = A::ChatRowKind::tool;
       row->id = prefix + ":call:" + json::Text(block, "id");
       row->name =
           type == "web_search" ? "web_search" : json::Text(block, "name");
@@ -486,16 +491,16 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
         if (const auto error = json::Text(block, "error"); !error.empty())
           row->result = error;
         row->state =
-            !json::Text(block, "error").empty() ? "failed" : "completed";
+            !json::Text(block, "error").empty() ? A::ChatRowState::failed : A::ChatRowState::completed;
       } else
-        row->state = "running";
+        row->state = A::ChatRowState::running;
       Links(*row, ObjectOrEmpty(row->arguments));
       calls[json::Text(block, "id")] = row.get();
-      if (rows.empty() || rows.back()->kind != "step" ||
+      if (rows.empty() || rows.back()->kind != A::ChatRowKind::step ||
           rows.back()->archived != row->archived) {
         auto step = std::make_unique<A::ChatRowT>();
         step->id = row->id + ":step";
-        step->kind = "step";
+        step->kind = A::ChatRowKind::step;
         step->archived = row->archived;
         rows.push_back(std::move(step));
       }
@@ -508,13 +513,13 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
             approval->id != "approval:" + receipt)
           continue;
         auto a = std::make_unique<A::ChatRowT>();
-        a->kind = "tool";
+        a->kind = A::ChatRowKind::tool;
         a->id = approval->id;
         a->name = approval->name;
         a->result = approval->result_json;
-        a->state = approval->state == "pending" ? "running"
-                   : approval->is_error         ? "failed"
-                                                : "completed";
+        a->state = approval->state == A::ToolState::pending ? A::ChatRowState::running
+                   : approval->is_error         ? A::ChatRowState::failed
+                                                : A::ChatRowState::completed;
         children.push_back(std::move(a));
       }
       {
@@ -541,9 +546,9 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
                 task->task = index;
                 task->spec =
                     std::make_unique<A::HelperTaskT>(ReadHelperTask(spec));
-                task->state = !failed_calls.contains(call) ? "queued"
-                              : started                    ? "interrupted"
-                                                           : "failed";
+                task->state = !failed_calls.contains(call) ? A::HelperState::queued
+                              : started ? A::HelperState::interrupted
+                                        : A::HelperState::failed;
                 tasks[index] = task.get();
                 queued.push_back(std::move(task));
               }
@@ -602,30 +607,30 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
         continue;
       auto row = std::make_unique<A::ChatRowT>();
       row->id = record->id;
-      row->kind = "tool";
+      row->kind = A::ChatRowKind::tool;
       row->name = record->name;
       row->result = record->result_json;
-      row->state = record->state == "pending" ? "running"
-                   : record->is_error         ? "failed"
-                                              : "completed";
+      row->state = record->state == A::ToolState::pending ? A::ChatRowState::running
+                   : record->is_error         ? A::ChatRowState::failed
+                                              : A::ChatRowState::completed;
       rows.push_back(std::move(row));
     }
     if (rows.empty() && !conversation.tools.empty()) {
       auto step = std::make_unique<A::ChatRowT>();
       step->id = "external-operations";
-      step->kind = "step";
+      step->kind = A::ChatRowKind::step;
       for (const auto& record : conversation.tools) {
         auto row = std::make_unique<A::ChatRowT>();
         row->id = record->id;
-        row->kind = "tool";
+        row->kind = A::ChatRowKind::tool;
         row->name = record->name;
         row->arguments = record->arguments_json;
         row->result = record->result_json;
         row->summary_ja = "操作の記録";
         row->summary_en = "Operation record";
-        row->state = record->state == "completed"
-                         ? (record->is_error ? "failed" : "completed")
-                         : "running";
+        row->state = record->state == A::ToolState::completed
+                         ? (record->is_error ? A::ChatRowState::failed : A::ChatRowState::completed)
+                         : A::ChatRowState::running;
         step->children.push_back(std::move(row));
       }
       rows.push_back(std::move(step));
@@ -644,8 +649,8 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
 auto SettleStopped(Rows& rows) -> void {
   for (auto& row : rows) {
     SettleStopped(row->children);
-    if (row->state == "running" || row->state == "queued")
-      row->state = "interrupted";
+    if (row->state == A::ChatRowState::running || row->state == A::ChatRowState::queued)
+      row->state = A::ChatRowState::interrupted;
   }
 }
 

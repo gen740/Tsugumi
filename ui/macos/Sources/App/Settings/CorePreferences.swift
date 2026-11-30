@@ -33,7 +33,7 @@ final class CorePreferences {
         } else if event["type"] as? String == "ProviderChanged", event["profile"] as? String == "desktop" {
           Task { @MainActor [weak self] in
             await self?.refreshProviderAvailability()
-            self?.summarySelection = try? await CoreHostClient.shared.modelSelection("summary")
+            self?.summarySelection = try? await CoreHostClient.shared.modelSelection(.summary)
           }
         }
       }
@@ -64,7 +64,7 @@ final class CorePreferences {
       })
       let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.model") || $0.key.hasPrefix("agent.speechModel") }
       if summarySelection == nil || !NSDictionary(dictionary: modelValues).isEqual(to: newModels) {
-        summarySelection = try await CoreHostClient.shared.modelSelection("summary")
+        summarySelection = try await CoreHostClient.shared.modelSelection(.summary)
       }
       modelValues = newModels
       if firstSnapshot { await refreshProviderAvailability() }

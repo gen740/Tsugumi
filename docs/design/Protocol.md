@@ -602,7 +602,7 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | --- | --- |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
 | `ConfigureRequest` | `provider: Tsugumi.Service.ProviderSelection` (required), `conversation_id: string` (required) |
-| `ConversationCreateRequest` | `conversation_id: string`, `project_id: string`, `role: string` |
+| `ConversationCreateRequest` | `conversation_id: string`, `project_id: string`, `role: ConversationRole` |
 | `ConversationListRequest` | `project_id: string` |
 | `ConversationGetRequest` | `conversation_id: string` (required) |
 | `ConversationDeleteRequest` | `conversation_id: string` (required) |
@@ -672,7 +672,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `HostVersionGraphRequest` | `project: string` (required), `language: Language`, `limit: uint` |
 | `PermissionKindsRequest` | `language: Language` |
 | `ProjectOperateRequest` | `project_id: string` (required), `op_id: string` (required), `body: ProjectOperationBody` |
-| `ModelSelectionRequest` | `profile: string` (required), `purpose: string` (required) |
+| `ModelSelectionRequest` | `profile: string` (required), `purpose: Tsugumi.Service.ModelPurpose` |
 | `DemoListRequest` | None |
 | `DemoReadRequest` | `path: string` (required) |
 | `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: Language` |

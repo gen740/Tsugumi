@@ -14,7 +14,7 @@ const observer = new ConversationEvents(
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 const reply = (seq: bigint, text: string) => new A.EventsPageT(
   [new A.SequencedEventT(seq, Object.assign(new A.EventT(), {
-    kind: 'toolStarted', name: 'guide_show', inputJson: text,
+    kind: A.EventKind.toolStarted, name: 'guide_show', inputJson: text,
   }))], seq, true,
 )
 const after = 1n << 56n

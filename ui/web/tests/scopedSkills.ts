@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { ChatRowKind, ChatRowState } from '../shared/gen/tsugumi/agent'
 
 const page = globalThis as Record<string, any>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -26,7 +27,7 @@ try {
   assert.deepEqual(send.skillNames, ['review'])
   assert.equal(send.scopedSkill, 'review')
   assert.equal(send.text, '$review', 'The client never inserts a Skill body or manufactures scope sets')
-  rows = [{ id: 'turn:0', kind: 'helper', name: 'review', state: 'completed', text: 'Read only: finding', instruction: 'Review the selected Cards', scopeJa: '読む: outer/a, b, 変更: なし, 実行: なし', scopeEn: 'Read: outer/a, b, Change: none, Run: none', children: [] }]
+  rows = [{ id: 'turn:0', kind: ChatRowKind.helper, name: 'review', state: ChatRowState.completed, text: 'Read only: finding', instruction: 'Review the selected Cards', scopeJa: '読む: outer/a, b, 変更: なし, 実行: なし', scopeEn: 'Read: outer/a, b, Change: none, Run: none', children: [] }]
   chat.select('scope-chat')
   await flush()
   assert.equal(chat.items[0].role, 'helper')

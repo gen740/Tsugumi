@@ -225,13 +225,13 @@ struct Daemon {
         field = host::Settings::Redact(std::move(field), secrets);
     }
     if (turns->running.contains(id))
-      turns->ThoughtsFor(id)->Note(event.kind == "helper" && event.event
+      turns->ThoughtsFor(id)->Note(event.kind == A::EventKind::helper && event.event
                                        ? event.event->kind
                                        : event.kind);
     conversations->RecordEvent(id, event);
     Call("host.changed",
          Object({{"conversation", Quote(id)},
-                 {"answered", Quote(event.kind == "decisionAnswered"
+                 {"answered", Quote(event.kind == A::EventKind::decisionAnswered
                                         ? event.id
                                         : std::string{})}}));
   }
@@ -438,7 +438,7 @@ struct Daemon {
       std::lock_guard lock(mutex);
       const auto& state = conversations->State(conversation);
       return Object({{"project", Quote(state.project)},
-                     {"role", Quote(state.role)},
+                     {"role", Quote(A::EnumNameConversationRole(state.role))},
                      {"owner", Quote(state.owner)}});
     }
     if (method == "agent.own") {

@@ -1,5 +1,7 @@
 #include "host/service.hh"
 
+#include "host/enum_names.hh"
+
 #include <flatbuffers/flatbuffers.h>
 
 #include <algorithm>
@@ -809,10 +811,11 @@ struct Service::State {
     }
     lock.unlock();
     A::ClosedT result;
-    result.held_by = Holder(path);
-    if (result.held_by.empty() && environments) {
+    result.held_by = host::EnumNamed(A::EnumValuesHolder(), A::EnumNameHolder,
+                                     Holder(path));
+    if (result.held_by == A::Holder::none && environments) {
       result.stopped = environments->StopUnused(path);
-      if (!result.stopped) result.held_by = "busy";
+      if (!result.stopped) result.held_by = A::Holder::busy;
     }
     return wire::AgentReply(request.request_id, std::move(result));
   }
@@ -947,7 +950,7 @@ struct Service::State {
         const auto* p = r->value_as_ConfigureRequest();
         S::ProviderSelectionT selection;
         p->provider()->UnPackTo(&selection);
-        if (role == "guide") selection.purpose = "guide";
+        if (role == "guide") selection.purpose = S::ModelPurpose::guide;
         host_providers.configure(p->conversation_id()->str(), selection);
         return wire::AgentReply(request.request_id, S::AcknowledgementT{});
       }
@@ -1472,7 +1475,8 @@ auto Service::hello(const RequestIn& request) -> std::pair<std::string, bool> {
   }
   S::HelloResultT result;
   result.server_id = state_->options.server_id;
-  result.principal = human ? "user" : "external_agent";
+  result.principal =
+      human ? S::Principal::user : S::Principal::external_agent;
   return {host ? wire::HostReply(request.request_id, std::move(result))
                : wire::AgentReply(request.request_id, std::move(result)),
           true};

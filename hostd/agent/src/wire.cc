@@ -2,6 +2,7 @@
 
 #include "tsugumi/util/json_object.hh"
 #include "agent/runtime.hh"
+#include "host/enum_names.hh"
 
 namespace tsugumi::agent::wire {
 namespace A = Tsugumi::Agent;
@@ -13,14 +14,17 @@ auto Messages(std::string_view stored)
   for (const auto& raw : json::Array(stored)) {
     const auto o = json::Object(raw);
     auto m = std::make_unique<A::ModelMessageT>();
-    m->role = json::Text(o, "role");
+    m->role = host::EnumNamed(A::EnumValuesRole(), A::EnumNameRole,
+                              json::Text(o, "role"));
     m->content_json = json::Get(o, "content", "[]");
     m->display = json::Text(o, "display");
     m->note = json::Text(o, "note");
     m->context_summary = json::Bool(json::Get(o, "contextSummary"));
     if (o.contains("providerContent"))
       m->provider_content_json = json::Get(o, "providerContent");
-    m->provider_api = json::Text(o, "providerApi");
+    m->provider_api =
+        host::EnumNamed(A::EnumValuesProviderAPI(), A::EnumNameProviderAPI,
+                        json::Text(o, "providerApi"));
     out.push_back(std::move(m));
   }
   return out;
@@ -39,15 +43,15 @@ auto AppendStreaming(std::vector<std::unique_ptr<A::ModelMessageT>>& messages,
                      const std::string& text) -> void {
   if (text.empty()) return;
   auto streamed = std::make_unique<A::ModelMessageT>();
-  streamed->role = "assistant";
+  streamed->role = A::Role::assistant;
   streamed->content_json = json::Encode(std::vector<std::string>{json::Encode(
       json::Members{{"type", json::Quote("text")}, {"text", json::Quote(text)}})});
   messages.push_back(std::move(streamed));
 }
 
-auto Event(std::string kind, std::string text) -> A::EventT {
+auto Event(A::EventKind kind, std::string text) -> A::EventT {
   A::EventT event;
-  event.kind = std::move(kind);
+  event.kind = kind;
   event.text = std::move(text);
   return event;
 }

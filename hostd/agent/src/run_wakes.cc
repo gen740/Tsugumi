@@ -108,7 +108,7 @@ auto RunWakes::ToolResult(const std::string& conversation,
   try {
     std::lock_guard state(turns_.mutex);
     const auto c = turns_.conversations->GetConversation(conversation);
-    if (c.role == "guide") return;
+    if (c.role == A::ConversationRole::guide) return;
     // Turns are numbered by their place in the conversation, from 1.
     turn = static_cast<int64_t>(
         turns_.conversations->State(conversation).turns.size());

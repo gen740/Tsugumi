@@ -57,7 +57,7 @@ final class ThoughtSummarizer {
 
   static func summarize(conversationID: String, usage: @escaping (Usage) -> Void) async throws -> String {
     let client = CoreHostClient.shared
-    let config = AgentSettings.selected(try await client.modelSelection("summary"))
+    let config = AgentSettings.selected(try await client.modelSelection(.summary))
     let value = try await client.call("ConversationSummarizeRequest", ["conversation_id": conversationID,
       "provider": try await client.provider(config)])
     if let counts = value["usage"], let data = try? JSONSerialization.data(withJSONObject: counts),

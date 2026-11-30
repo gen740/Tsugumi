@@ -5,6 +5,7 @@ import * as H from '../../shared/gen/tsugumi/host'
 // run by the host server with its own persisted transcript.
 import { api, onServerEvent } from '../api'
 import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
+import { ChatRowKind, ChatRowState, EventKind, HelperState, OperationKind, Role, ToolState } from '../../shared/gen/tsugumi/agent'
 import type { ChatRow } from '../../shared/chatPresentation'
 import { s, uuid } from '../wire/rpc'
 import type { AppModel } from './app'
@@ -19,16 +20,19 @@ import { ProjectSession } from './session'
 import { L, language, modelErrorMessage } from '../i18n'
 import { cardRequest } from '../../shared/agentShared'
 
+/** A chat item's role: who wrote a text row, or the kind of the other rows. */
+export type ItemRole = 'user' | 'assistant' | 'tool' | 'step' | 'helper' | 'note'
+
 export interface ChatItem {
   id: string
-  role: string
+  role: ItemRole
   text: string
   tool?: { name: string; ok?: boolean }
   archived?: boolean
   /** A helper's row (role "helper", delegate): its name, its current or last
    *  tool call (text: the arguments) and how its work ended. */
   helper?: string
-  ended?: string
+  ended?: ChatRowState
   presentation?: ChatRow
 }
 
@@ -89,7 +93,7 @@ interface ContentBlock {
 }
 
 interface Message {
-  role: string
+  role: Role
   content: ContentBlock[]
   display?: string
 }
@@ -97,15 +101,15 @@ interface Message {
 interface Conversation {
   id: string
   rows: ChatRow[]
-  helpers?: { call_id: string; task: number; messages: Message[]; state: string }[]
-  tools?: { id: string; name: string; result?: string; state: string }[]
+  helpers?: { call_id: string; task: number; messages: Message[]; state: HelperState }[]
+  tools?: { id: string; name: string; result?: string; state: ToolState }[]
   messages: Message[]
   archive: Message[]
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
   summary?: string
 }
 
-interface InterruptedOperation { kind: string; id?: string; name?: string; arguments?: string }
+interface InterruptedOperation { kind: OperationKind; id?: string; name?: string; arguments?: string }
 
 const COMPACTING = L('会話を圧縮しています…')
 
@@ -195,7 +199,7 @@ export class ChatController extends Observable {
     this.offHost = onHostEvent((event) => {
       if (event.valueType !== H.EventPayload.ConversationChanged) return
       const id = s((event.value as H.ConversationChangedT).answeredDecision)
-      if (id && this.permissions.some(p => p.id === id)) this.handle({ kind: 'decisionAnswered', id })
+      if (id && this.permissions.some(p => p.id === id)) this.handle({ kind: EventKind.decisionAnswered, id })
     })
     let run = session.currentRunId
     this.offSession = session.subscribe(() => {
@@ -331,9 +335,9 @@ export class ChatController extends Observable {
       this.usageLimited = false
       this.contextFull = false
       const op = r.interruptedOperation
-      const doing = op?.kind === 'tool' ? `${op.name} (${op.id}) ${op.arguments ?? ''}`
-        : op?.kind === 'compact' ? L('会話の圧縮')
-        : op?.kind === 'preparing' ? L('メッセージの準備') : L('モデルの応答')
+      const doing = op?.kind === OperationKind.tool ? `${op.name} (${op.id}) ${op.arguments ?? ''}`
+        : op?.kind === OperationKind.compact ? L('会話の圧縮')
+        : op?.kind === OperationKind.preparing ? L('メッセージの準備') : L('モデルの応答')
       this.status = L('会話は中断しています。中断時の処理: {0}。再開するか、新しいメッセージを送れます。', doing)
     } else if (wasInterrupted) this.status = undefined
   }
@@ -523,7 +527,7 @@ export class ChatController extends Observable {
   /** Without a model connection: Tsugumi's fixed reply from hostd to what
    *  was asked or what the app noted, with its choices and buttons. */
   showScripted(asked: string | undefined, reply: string, shown: GuideShow) {
-    this.items = [...this.items, ...(asked ? [{ id: uuid(), role: 'user', text: asked }] : []), { id: uuid(), role: 'assistant', text: reply }]
+    this.items = [...this.items, ...(asked ? [{ id: uuid(), role: 'user' as const, text: asked }] : []), { id: uuid(), role: 'assistant', text: reply }]
     this.choices = shown.choices
     this.offered = shown.actions
     this.changed()
@@ -621,33 +625,33 @@ export class ChatController extends Observable {
   private noteWriting(who: string, e: any) {
     const now = Date.now() / 1000
     switch (e.kind) {
-      case 'text':
+      case EventKind.text:
         this.session.presence?.finish()
         this.writers.get(who)?.stop()
         return false
-      case 'toolInput':
+      case EventKind.toolInput:
         this.session.presence?.finish()
         // Many a second, so nothing else changes: the panel looks for itself.
         if (!writesSources(e.name)) return true
         this.writer(who).input(e.index, e.delta, now)
         if (!who && !this.demoMode) guide.writer = this.writer()
         return true
-      case 'toolFinished':
+      case EventKind.toolFinished:
         if (writesSources(e.name)) {
           this.writer(who).ended(e.ok, now)
           if (e.ok && e.name === 'project_save') this.writer(who).saved(now)
         }
         return false
-      case 'toolStarted':
+      case EventKind.toolStarted:
         this.session.presence?.finish()
         // A new tool supersedes the previous file's presentation hold.
         if (!writesSources(e.name)) this.writers.get(who)?.stop()
         if (e.name === 'run') this.showRunning(now)
         return false
-      case 'finished':
+      case EventKind.finished:
         this.writer(who).ended(true, now)
         return false
-      case 'discardText': case 'retrying': case 'error': case 'cancelled':
+      case EventKind.discardText: case EventKind.retrying: case EventKind.error: case EventKind.cancelled:
         this.writer(who).ended(false, now)
         return false
     }
@@ -657,9 +661,9 @@ export class ChatController extends Observable {
   private handle(e: any) {
     // A turn the host started (a run the Agent started has ended) answers
     // like one this page started, and can be stopped the same way.
-    if (!this.busy && (e.kind === 'text' || e.kind === 'toolStarted' || e.kind === 'toolInput')) this.busy = true
+    if (!this.busy && (e.kind === EventKind.text || e.kind === EventKind.toolStarted || e.kind === EventKind.toolInput)) this.busy = true
     if (this.noteWriting('', e)) return
-    if (e.kind === 'helper' && this.noteWriting(e.name, e.event)) return
+    if (e.kind === EventKind.helper && this.noteWriting(e.name, e.event)) return
     switch (e.kind) {
       case 'presentation': {
         const update: PresentationUpdate = e
@@ -671,13 +675,13 @@ export class ChatController extends Observable {
         this.items = items
         break
       }
-      case 'decision':
+      case EventKind.decision:
         this.enqueuePermission({ id: e.id, asked: e.asked, from: e.from, call_id: e.call_id })
         break
-      case 'decisionAnswered':
+      case EventKind.decisionAnswered:
         this.removePermission(e.id)
         break
-      case 'toolStarted':
+      case EventKind.toolStarted:
         if (e.name === 'guide_show') {
           // The bird flies and speaks; the chat keeps the choices under the answer.
           const shown = parseShow(e.arguments)
@@ -693,52 +697,52 @@ export class ChatController extends Observable {
         if (!this.demoMode) guide.chatWork(e.name, e.arguments)
         if (e.name === 'delegate') this.startHelpers(e.arguments)
         break
-      case 'helperStarted':
+      case EventKind.helperStarted:
         this.startHelpers(JSON.stringify({ tasks: [JSON.parse(e.text)] }))
         break
-      case 'helper':
+      case EventKind.helper:
         this.handleHelper(e.name, e.event)
         break
-      case 'compacting':
+      case EventKind.compacting:
         // The next reply waits for it (over a minute with a long conversation).
         this.status = COMPACTING
         break
-      case 'compacted':
+      case EventKind.compacted:
         // Earlier messages were summarized for the model; the whole text stays
         // in the conversation, so nothing is announced.
         if (this.status === COMPACTING) this.status = undefined
         this.reloadCurrent()
         break
-      case 'retrying':
+      case EventKind.retrying:
         this.status = L('再試行中: {0}', e.message)
         break
-      case 'cancelled':
-      case 'error':
+      case EventKind.cancelled:
+      case EventKind.error:
         // The stopped answer ended after the next one began, which goes on.
-        if (e.kind === 'cancelled' && this.stopping && this.busy) {
+        if (e.kind === EventKind.cancelled && this.stopping && this.busy) {
           this.stopping = false
           break
         }
         this.stopping = false
         guide.chatTurnEnded(this, this.lastReply)
         guide.chatWorkEnded()
-        this.team.endAll(e.kind === 'cancelled' ? 'stopped' : 'failed', Date.now() / 1000)
-        if (e.kind === 'cancelled') {
+        this.team.endAll(e.kind === EventKind.cancelled ? 'stopped' : 'failed', Date.now() / 1000)
+        if (e.kind === EventKind.cancelled) {
           this.canContinue = true
           this.notes = []
         }
         this.busy = false
-        this.failed = e.kind === 'error'
-        this.usageLimited = e.kind === 'error' && e.code === FailureCode.provider_error &&
+        this.failed = e.kind === EventKind.error
+        this.usageLimited = e.kind === EventKind.error && e.code === FailureCode.provider_error &&
           e.providerCode === 'subscription_sharing_usage_limit_exceeded'
-        this.contextFull = e.kind === 'error' && e.code === FailureCode.context_full
-        this.status = e.kind === 'cancelled' ? L('回答を停止しました（Workflow の実行は止めていません）。')
+        this.contextFull = e.kind === EventKind.error && e.code === FailureCode.context_full
+        this.status = e.kind === EventKind.cancelled ? L('回答を停止しました（Workflow の実行は止めていません）。')
           : this.usageLimited ? L('Usage limit reached: ChatGPT の設定で、プランかこのアプリの利用上限を確かめてください。')
           : this.contextFull ? L('この会話はモデルの文脈に収まらなくなりました。新しい会話を始めてください（この会話は一覧に残ります）。')
           : L('エラー: {0}', modelErrorMessage(e.message, e.code))
         this.refreshAfterTurn()
         break
-      case 'finished':
+      case EventKind.finished:
         if (this.failed || this.canContinue) {
           this.refreshAfterTurn()
           break
@@ -785,11 +789,21 @@ export class ChatController extends Observable {
   }
 }
 
+function itemRole(row: ChatRow): ItemRole {
+  switch (row.kind) {
+    case ChatRowKind.text: return row.role === Role.user ? 'user' : 'assistant'
+    case ChatRowKind.step: return 'step'
+    case ChatRowKind.helper: return 'helper'
+    case ChatRowKind.note: return 'note'
+    default: return 'tool'
+  }
+}
+
 function presentedItem(row: ChatRow): ChatItem {
-  return { id: row.id, role: row.kind === 'text' ? row.role : row.kind,
-    text: row.kind === 'tool' ? row.arguments + (row.result ? '\n→ ' + row.result : '')
-      : row.kind === 'note' ? (language() === 'en' ? row.summaryEn : row.summaryJa) : row.text,
-    archived: row.archived, helper: row.kind === 'helper' ? row.name : undefined,
-    tool: row.kind === 'tool' ? { name: row.name, ok: row.state === 'running' ? undefined : row.state === 'completed' } : undefined,
-    ended: row.kind === 'helper' && row.state !== 'running' ? row.state : undefined, presentation: row }
+  return { id: row.id, role: itemRole(row),
+    text: row.kind === ChatRowKind.tool ? row.arguments + (row.result ? '\n→ ' + row.result : '')
+      : row.kind === ChatRowKind.note ? (language() === 'en' ? row.summaryEn : row.summaryJa) : row.text,
+    archived: row.archived, helper: row.kind === ChatRowKind.helper ? row.name : undefined,
+    tool: row.kind === ChatRowKind.tool ? { name: row.name, ok: row.state === ChatRowState.running ? undefined : row.state === ChatRowState.completed } : undefined,
+    ended: row.kind === ChatRowKind.helper && row.state !== ChatRowState.running ? row.state : undefined, presentation: row }
 }

@@ -1,4 +1,8 @@
 import type { ChatRow } from '../../shared/chatPresentation'
+import type { HelperState } from '../../shared/gen/tsugumi/agent/helper-state'
+import type { Role } from '../../shared/gen/tsugumi/agent/role'
+import type { ToolState } from '../../shared/gen/tsugumi/agent/tool-state'
+import type { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
 // Presentation DTOs of the Agent the page's host adapter assembles.
 type ContentBlock =
   | { type: 'text'; text: string }
@@ -14,7 +18,7 @@ interface WebSource { url: string; title?: string }
 interface ToolImage { media_type: string; data: string }
 
 interface ChatMessage {
-  role: 'user' | 'assistant'
+  role: Role
   content: ContentBlock[]
   /** What the chat shows for a request the app wrote for the model (the
    *  model gets `content`; this is never sent). */
@@ -26,7 +30,7 @@ interface ToolRecord {
   name: string
   arguments: string
   opId?: string
-  state: 'pending' | 'sent' | 'completed' | 'skipped'
+  state: ToolState
   result?: string
 }
 
@@ -39,7 +43,7 @@ export interface Conversation {
   archive: ChatMessage[]
   tools: ToolRecord[]
   rows: ChatRow[]
-  helpers?: { call_id: string; task: number; messages: ChatMessage[]; state: string }[]
+  helpers?: { call_id: string; task: number; messages: ChatMessage[]; state: HelperState }[]
   /** inputTokens: context of the last request (uncached, cache read and cache
    *  written); the cache counts add up over the conversation. */
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
@@ -50,7 +54,7 @@ export interface Conversation {
 // ---- Provider ------------------------------------------------------------------
 
 export interface ProviderConfig {
-  purpose?: string
+  purpose?: ModelPurpose
   name: string
   model: string
   /** Wire protocol of the endpoint. */

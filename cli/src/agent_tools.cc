@@ -123,8 +123,7 @@ auto AgentTools::Close() -> std::optional<Closed> {
   const auto reply = AgentCall<A::Closed>(*Agent(), std::move(request));
   std::lock_guard lock(mutex_);
   if (current_ && current_->path == project->path) current_.reset();
-  return Closed{project->path, reply.view->stopped(),
-                reply.view->held_by() ? reply.view->held_by()->str() : ""};
+  return Closed{project->path, reply.view->stopped(), reply.view->held_by()};
 }
 
 auto AgentTools::Call(const std::string& name, const std::string& arguments, const Track& track) -> Content {
