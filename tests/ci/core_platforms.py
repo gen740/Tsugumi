@@ -13,6 +13,8 @@ NATIVE_CORE_FILES = {
 }
 NATIVE_CORE_CASES = {
     "test_contract.py": {"test_session_requires_hello_and_matching_project"},
+    "test_rpc_scheduler.py": {"test_merge_forwards_heterogeneous_arrivals_unchanged"},
+    "test_run_lists.py": {"test_run_list_labels_name_each_invocation"},
     "test_rpc_execution.py": {
         "test_cancel_a_worker_waiting_to_return",
         "test_timeout_ends_a_worker_that_ignores_cancellation",

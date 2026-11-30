@@ -2,7 +2,7 @@
 
 import pytest
 
-from harness.native_card import STATIC_RESULT_ENTRY, native_card
+from harness.native_card import static_result_card
 from harness.scenario import Project
 from harness.values import reference_json
 from projects import run_and_wait, wait_run, wait_run_notification
@@ -17,7 +17,7 @@ TEXT = "table Text { value:string; } table Outputs { out:Text; } root_type Outpu
 
 
 def add_code(graph, directory, name, *, inputs=(), outputs=None, values=(), runs=None):
-    packages = [native_card(directory / name, STATIC_RESULT_ENTRY, values)] if runs is None else runs
+    packages = [static_result_card(directory / name, values)] if runs is None else runs
     return graph.card(name, {"type": "code", "recordIO": "on",
                             "sandbox": {"filesystem": False},
                             "inputs": [{"name": name} for name in inputs]},
@@ -130,7 +130,7 @@ def test_merge_forwards_heterogeneous_arrivals_unchanged(core_factory, project, 
     graph.connect("absent", "out", "merge", "c").save(c)
 
     run, status = run_and_wait(c, "start")
-    assert status.state == RunState.succeeded, status.failure
+    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
     arrivals = set()
     for row in records(c, run, "merge"):
         assert row.state == CardState.succeeded
@@ -148,8 +148,8 @@ def test_collect_keeps_only_members_that_emit_the_port(core_factory, project, tm
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project)
     packages = [
-        native_card(tmp_path / "present", STATIC_RESULT_ENTRY, [("out", b"member")]),
-        native_card(tmp_path / "empty", STATIC_RESULT_ENTRY),
+        static_result_card(tmp_path / "present", [("out", b"member")]),
+        static_result_card(tmp_path / "empty"),
     ]
     graph.card("start", {"type": "trigger"})
     add_code(graph, tmp_path, "batch", outputs=NUMBER, runs=packages)

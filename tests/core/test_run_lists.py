@@ -14,6 +14,7 @@ from projects import wait_invocation, wait_run_notification
 from harness.document import project_document
 from harness.file_events import changes
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
+from harness.native_card import static_result_card
 from harness.observations import decode_scalar, read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
@@ -79,12 +80,13 @@ def test_run_list_labels_name_each_invocation(core_factory, project, tmp_path):
     """Labels from the execution plan are recorded on every member, and an unlabeled entry keeps only its index."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     graph = Project(project)
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on"}, outputs=NUMBER,
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on"}, outputs=NUMBER,
                plan=mock_plan(numeric_implementations(tmp_path, [1, 2, 3]), execution_list=True, labels=["threshold 10", "", "threshold 14"]))
     graph.save(client)
 
     run_id = run(client, "work", propagate=False)
-    assert wait_run(client, run_id).state == RunState.succeeded
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
     page = invocation_page(client, run_id, "work")
     assert [(row.implementationIndex, label(row)) for row in page.records] == [
         (1, "threshold 10"), (2, None), (3, "threshold 14")]
@@ -101,7 +103,7 @@ def test_run_list_labels_name_each_invocation(core_factory, project, tmp_path):
 ])
 def test_invalid_run_list_labels_fail_before_any_member_runs(core_factory, project, tmp_path, labels, message):
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                                   plan=mock_plan(numeric_implementations(tmp_path, [1, 2]), execution_list=True, labels=labels))
     graph.save(client)
 
@@ -187,7 +189,7 @@ def test_empty_batch_is_delivered_to_collect_without_starting_a_worker(core_fact
     diagnostic = "the evaluation selected no implementations"
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    graph.card("left", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph.card("left", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                plan=mock_plan([], execution_list=True, log=diagnostic))
     producer(graph, "right", [1])
     consumer(graph)
@@ -213,16 +215,14 @@ def test_empty_batch_is_delivered_to_collect_without_starting_a_worker(core_fact
 
 def test_singleton_run_list_and_vector_value_have_different_execution_shapes(core_factory, project, tmp_path):
     """A vector remains one value, while a singleton run list stays a one-item execution batch."""
-    from harness.native_card import STATIC_RESULT_ENTRY, native_card
-
     client = core_factory(mocked_builds=True).connect()
     graph = Project(project)
     vector = 'table Vector { items:[ulong]; } table Outputs { out:Vector (required); } root_type Outputs;'
-    vector_run = native_card(tmp_path / "vector", STATIC_RESULT_ENTRY, [
+    vector_run = static_result_card(tmp_path / "vector", [
         ("out", encode_message(tmp_path / "encode", vector,
                                                     {"items": [1, 2, 3]}, root_type="Vector")),
     ])
-    work_run = native_card(tmp_path / "work", STATIC_RESULT_ENTRY, [
+    work_run = static_result_card(tmp_path / "work", [
         ("out", encode_message(tmp_path / "encode", NUMBER,
                                                     {"value": 42}, root_type="Number")),
     ])
@@ -301,7 +301,7 @@ def test_output_batch_limit_withholds_successful_members(core_factory, project, 
         [{"op": "output", "port": "out", "type": "string", "value": "x" * (9 * 1024 * 1024)}],
     ])
     schema = 'table Value { value:string; } table Outputs { out:Value; } root_type Outputs;'
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=schema,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=schema,
                                   plan=mock_plan([body] * 4, execution_list=True))
     connect_collect(graph)
     graph.save(client)
@@ -321,10 +321,10 @@ def test_collected_artifact_members_preserve_opaque_payload_order(core_factory, 
         [{"op": "file", "port": "out", "path": "first.txt", "text": "one"}],
         [{"op": "directory", "port": "out", "path": "second", "files": {"data.txt": "two"}}],
     ])
-    graph.card("work", {"type": "code", "recordIO": "on", "sandbox": {"filesystem": False}},
+    graph.card("work", {"type": "code", "recordIO": "on", "sandbox": SCRIPTED_WORKER_SANDBOX},
                outputs=ARTIFACT_OUTPUT, plan=mock_plan(packages, execution_list=True))
     connect_collect(graph)
-    graph.card("consumer", {"type": "code", "recordIO": "on", "sandbox": {"filesystem": False},
+    graph.card("consumer", {"type": "code", "recordIO": "on", "sandbox": SCRIPTED_WORKER_SANDBOX,
                             "inputs": [{"name": "in"}]},
                outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path / "consumer", [1])))
     graph.connect("collect", "out", "consumer", "in").save(client)
