@@ -37,6 +37,7 @@ Off<R::RunStatus> run_status(
 Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s);
 Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s);
 auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch>;
+auto checkpoint(FBB& b, const CheckpointData& c) -> Off<R::CheckpointReached>;
 // Finishes a reply Message.
 auto finish_reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
                   Off<void> value) -> void;

@@ -121,6 +121,18 @@ struct InvocationSummaryData {
   std::vector<OutputArtifactData> artifact_outputs;
 };
 
+// A checkpoint Card a run reached and the notification it sent, with the
+// expanded text.
+struct CheckpointData {
+  std::string run_id;
+  CardPath card;
+  uint64_t invocation = 0;
+  int64_t reached_at = 0;  // Unix milliseconds
+  std::string title;
+  std::string body;
+  std::string sound;
+};
+
 struct RunBatchOutputData {
   std::string port;
   uint32_t count = 0;

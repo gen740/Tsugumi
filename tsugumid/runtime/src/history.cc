@@ -454,6 +454,11 @@ CREATE TABLE IF NOT EXISTS view_pictures(
   path TEXT NOT NULL,
   PRIMARY KEY(run_id, card, implementation_index, implementation_label, name),
   UNIQUE(run_id, session));
+CREATE TABLE IF NOT EXISTS checkpoints(
+  run_id TEXT NOT NULL, card TEXT NOT NULL, invocation INTEGER NOT NULL,
+  reached_at INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+  sound TEXT NOT NULL,
+  PRIMARY KEY(run_id, card, invocation));
 CREATE TABLE IF NOT EXISTS run_definition_paths(
   run_id TEXT NOT NULL, card TEXT NOT NULL, path TEXT NOT NULL,
   PRIMARY KEY(run_id, card));
@@ -1923,6 +1928,55 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
   }
 }
 
+auto History::put_checkpoint(sql::Db& db, const Checkpoint& checkpoint)
+    -> void {
+  db.prepare("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?,?)")
+      .bind(1, checkpoint.run_id)
+      .bind(2, path_key(checkpoint.card))
+      .bind(3, static_cast<int64_t>(checkpoint.invocation))
+      .bind(4, checkpoint.reached_at)
+      .bind(5, checkpoint.title)
+      .bind(6, checkpoint.body)
+      .bind(7, checkpoint.sound)
+      .run();
+}
+
+namespace {
+auto checkpoint_row(sql::Stmt& row, const std::string& run_id)
+    -> History::Checkpoint {
+  return {run_id,
+          path_from_key(row.text(0)),
+          static_cast<uint64_t>(row.i64(1)),
+          row.i64(2),
+          row.text(3),
+          row.text(4),
+          row.text(5)};
+}
+}  // namespace
+
+auto History::checkpoints(sql::Db& db, const std::string& run_id)
+    -> std::vector<Checkpoint> {
+  auto rows = db.prepare(
+      "SELECT card, invocation, reached_at, title, body, sound FROM "
+      "checkpoints WHERE run_id=? ORDER BY reached_at, card, invocation");
+  rows.bind(1, run_id);
+  std::vector<Checkpoint> out;
+  while (rows.step()) out.push_back(checkpoint_row(rows, run_id));
+  return out;
+}
+
+auto History::checkpoint(sql::Db& db, const std::string& run_id,
+                         const CardPath& card, uint64_t invocation)
+    -> std::optional<Checkpoint> {
+  auto row = db.prepare(
+      "SELECT card, invocation, reached_at, title, body, sound FROM "
+      "checkpoints WHERE run_id=? AND card=? AND invocation=?");
+  row.bind(1, run_id).bind(2, path_key(card)).bind(
+      3, static_cast<int64_t>(invocation));
+  if (!row.step()) return std::nullopt;
+  return checkpoint_row(row, run_id);
+}
+
 auto History::put_view_picture(sql::Db& db, const ViewPicture& picture)
     -> bool {
   const auto path =
@@ -2009,7 +2063,7 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
        {"history_files", "runs", "run_cards", "run_batches", "run_commits",
         "invocations", "ivalues", "log_frames", "log_tails",
         "log_ends", "log_truncations", "artifacts", "run_definition_paths",
-        "view_pictures"})
+        "view_pictures", "checkpoints"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run_id IN (SELECT run_id FROM temp.deleting_runs)");
   return selected_ids;

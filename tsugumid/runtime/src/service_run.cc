@@ -127,7 +127,8 @@ auto packed_inputs(
     for (const auto& edge : graph.edges) {
       if (edge.to != to || edge.to_port != port) continue;
       const auto& producer = graph.nodes[edge.from];
-      if (producer.kind == CardType::Merge) {
+      if (producer.kind == CardType::Merge ||
+          producer.kind == CardType::Checkpoint) {
         const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
         if (auto found = candidates.find(schema); found != candidates.end())
           type = found->second;
@@ -578,6 +579,7 @@ void Service::run_record(RequestIn& req) {
     std::optional<uint64_t> selected;
     std::optional<InvocationRecordData> record;
     std::optional<InvocationSummaryData> status;
+    std::optional<CheckpointData> checkpoint;
     std::vector<StoredValueMeta> in_meta;
     std::vector<StoredValueMeta> out_meta;
     History::Aggregate agg;
@@ -600,6 +602,7 @@ void Service::run_record(RequestIn& req) {
     if (o.selected) {
       o.record = History::invocation(db, run_id, card, *o.selected);
       o.status = History::status(db, run_id, card, *o.selected);
+      o.checkpoint = History::checkpoint(db, run_id, card, *o.selected);
       if (o.status) history_->overlay(*o.status);
       if (o.record) {
         size_t budget = kInlineLimit;
@@ -705,7 +708,11 @@ void Service::run_record(RequestIn& req) {
                                                    b.CreateString(value)));
       params = D::CreateInvocationParams(b, b.CreateVector(entries));
     }
+    const auto reached =
+        o.checkpoint ? wire::checkpoint(b, *o.checkpoint)
+                     : flatbuffers::Offset<R::CheckpointReached>();
     R::InvocationRecordBuilder rb(b);
+    if (!reached.IsNull()) rb.add_checkpoint(reached);
     rb.add_summary(sum);
     rb.add_inputs(ins);
     rb.add_outputs(outs);

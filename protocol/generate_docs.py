@@ -20,7 +20,7 @@ GROUPS = [
     ("Running", ["RunPlan", "Run", "RunCancel", "RunStatus", "WorkerProbeMeasure"]),
     ("History and artifacts", ["RunHistory", "RunInvocations", "RunLatestInvocations", "RunRecord", "RunValueRead", "RunCategoryDelete", "RunHistoryDelete",
                  "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange",
-                 "RunViewPictures", "RunViewPictureRead"]),
+                 "RunViewPictures", "RunViewPictureRead", "RunCheckpoints"]),
     ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit", "ViewPicture"]),
     ("Versions", ["VersionInit", "VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments"]),
 ]

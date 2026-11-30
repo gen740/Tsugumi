@@ -20,6 +20,7 @@
 #include "remote_execution_service.hh"
 #include "run_scratch.hh"
 #include "service.hh"
+#include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/document/schema_id.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -106,6 +107,14 @@ Note timeline_note(const std::string& run_id, const CardPath& card,
   n.coalesce_key = "timeline|" + run_id + "|" + path_key(card) + "|" +
                    std::to_string(int(phase));
   return n;
+}
+
+Note checkpoint_note(const History::Checkpoint& c) {
+  return run_event_note(c.run_id, [c](FBB& b) {
+    const auto reached = wire::checkpoint(b, c);
+    return std::make_pair(R::RunEventValue::RunCheckpointReached,
+                          R::CreateRunCheckpointReached(b, reached).Union());
+  });
 }
 
 Note finished_note(const RunSummaryData& s) {
@@ -1710,7 +1719,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
 
   auto validate_outputs(const Node& node, std::vector<Value>& outputs) -> void {
     if (node.kind == CardType::Code || node.kind == CardType::Collect ||
-        node.kind == CardType::Merge)
+        node.kind == CardType::Merge || node.kind == CardType::Checkpoint)
       return;
     std::set<std::string> seen;
     for (auto& value : outputs) {
@@ -1761,6 +1770,17 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         p.outputs.push_back(std::move(value));
         break;
       }
+      case CardType::Checkpoint: {
+        if (in.size() != 1)
+          throw Failed(FailureKind::input_missing,
+                       "a checkpoint consumes exactly one arrival");
+        reach_checkpoint(node, s.invocation, in.front());
+        // It passes on what reached it, so it can sit inside a chain.
+        auto value = in.front();
+        value.name = node.outputs.front().name;
+        p.outputs.push_back(std::move(value));
+        break;
+      }
       default:
         throw Failed(
             FailureKind::unsupported,
@@ -1769,6 +1789,40 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     svc_.server()->broadcast(timeline_note(run_id_, node.path, s.invocation,
                                            Phase::execute, 0, t0, now_ms()));
     return p;
+  }
+
+  // Records what the checkpoint sends, then tells the UIs. The text is
+  // expanded here once, so every UI and the history show the same words.
+  auto reach_checkpoint(const Node& node, uint64_t invocation,
+                        const Value& input) -> void {
+    const auto& notice = node.settings.notice;
+    std::optional<std::string> value;
+    const auto uses_input = [](const std::string& text) {
+      return !checkpoint::references(text).empty();
+    };
+    if (input.type && (uses_input(notice.title) || uses_input(notice.body)))
+      value = checkpoint::value_json(*input.type, input.bytes.view());
+    History::Checkpoint reached;
+    reached.run_id = run_id_;
+    reached.card = node.path;
+    reached.invocation = invocation;
+    reached.reached_at = now_ms();
+    reached.title = checkpoint::expand(notice.title, value);
+    if (reached.title.empty())
+      reached.title = node.settings.title.empty() ? node.path.back()
+                                                  : node.settings.title;
+    reached.title = checkpoint::shorten(reached.title, checkpoint::kTitleMax);
+    reached.body = checkpoint::expand(notice.body, value);
+    reached.sound = notice.sound;
+    svc_.history().submit(
+        [reached](sql::Db& db) { History::put_checkpoint(db, reached); },
+        [self = shared_from_this(), reached](bool ok) {
+          if (!ok) {
+            self->persistence_lost("checkpoint " + path_key(reached.card));
+            return;
+          }
+          self->svc_.server()->broadcast(checkpoint_note(reached));
+        });
   }
 
   // ---- code Cards

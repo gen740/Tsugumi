@@ -13,6 +13,7 @@
 //                 systems [secrets] [pushOutputs] [recordViews]
 //   merge:        type symbol inputs maxRuns recordIO
 //   collect:      type symbol maxRuns recordIO
+//   checkpoint:   type symbol maxRuns recordIO notification
 //   draft, trigger, subgraph: type symbol
 
 namespace Tsugumi.Document;
@@ -25,6 +26,7 @@ enum CardType:ubyte {
   merge,
   collect,
   subgraph,
+  checkpoint,
 }
 
 /// Whether a Card records: as its project says, or on or off for this Card.
@@ -70,6 +72,18 @@ table Grants {
   hostPaths:[HostFolder];
 }
 
+/// What a checkpoint tells the person when a run reaches it.
+table CheckpointNotice {
+  /// The notification's title; "" uses the Card's title.
+  title:string;
+  /// Text with `${input}` (the whole input value as short text) and
+  /// `${input.a.b}` (a field of the input value). See docs/design/Workflow.md.
+  body:string;
+  /// "" for no sound, a preset sound name (dekita, kirari, pokon, fuwari,
+  /// tonton) or a project-relative path of a sound file.
+  sound:string;
+}
+
 table Card {
   type:CardType = null;
   /// The Card's icon (a symbol name the UIs draw), or "none" for the UI's own
@@ -100,6 +114,8 @@ table Card {
   /// environment variables of the same name. Values live only in hostd's
   /// secret store.
   secrets:[string];
+  /// Checkpoint Cards: the notification sent when a run reaches the Card.
+  notification:CheckpointNotice;
 }
 
 root_type Card;

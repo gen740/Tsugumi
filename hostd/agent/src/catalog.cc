@@ -974,7 +974,7 @@ auto IsReadOnlyProjectRequest(std::string_view name) -> bool {
       "version_note", "nix_path_lock_source", "rewrite_param_literal", "run_latest_invocations",
       "project_cache_usage", "project_host_requirements", "project_activity",
       "run_definition_paths", "card_view_read", "run_view_pictures",
-      "run_view_picture_read", "card_dependencies"};
+      "run_view_picture_read", "run_checkpoints", "card_dependencies"};
   return std::ranges::contains(reads, name);
 }
 

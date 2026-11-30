@@ -24,7 +24,8 @@ enum class CardType {
   Merge,
   Collect,
   Subgraph,
-  Draft
+  Draft,
+  Checkpoint
 };
 // The _card.json "type" value of each kind.
 const char* card_type_name(CardType t);
@@ -52,6 +53,14 @@ struct CardGrants {
 
 inline constexpr char kLocalExecutionService[] = "local";
 
+// What a checkpoint Card sends when a run reaches it, as written: the core
+// expands the body when it is reached.
+struct CheckpointNotice {
+  std::string title;  // "" uses the Card's title
+  std::string body;
+  std::string sound;  // "", a preset sound name or a project-relative path
+};
+
 struct Settings {
   std::string name;  // the Card id
   uint64_t max_runs = 1;
@@ -74,6 +83,8 @@ struct Settings {
   // name of the environment variable that carries its value.
   std::vector<std::string> secrets;
   std::vector<ParamDef> params;  // with their values in data
+  CheckpointNotice notice;       // checkpoint Cards
+  std::string title;             // the README title, or "" without one
 };
 
 // The system a worker builds and runs the Card as: its own native system when
@@ -135,7 +146,8 @@ struct Resolution {
   auto endpoint(const CardPath& card, const std::string& port,
                 bool output) const
       -> std::optional<std::pair<size_t, std::string>>;
-  // Concrete producer types reachable through a Merge output, by schema ID.
+  // Concrete producer types reachable through a Merge or checkpoint output
+  // (a checkpoint passes on what reaches it), by schema ID.
   auto merge_candidates(size_t node, const std::string& port) const
       -> std::map<std::string, types::TypeRef>;
 

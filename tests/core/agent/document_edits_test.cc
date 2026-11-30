@@ -85,7 +85,8 @@ TEST(BuiltinCard, WritesCompleteDefinitionsThatLoadInTheCore) {
   for (const auto& [kind, type] : {std::pair{Kind::Draft, "draft"},
                                    {Kind::Trigger, "trigger"},
                                    {Kind::Collect, "collect"},
-                                   {Kind::Merge, "merge"}}) {
+                                   {Kind::Merge, "merge"},
+                                   {Kind::Checkpoint, "checkpoint"}}) {
     test::TemporaryDirectory directory;
     const auto files = BuiltinCard(kind, "new_card");
     const auto card = json::Object(files.at("_card.json"));

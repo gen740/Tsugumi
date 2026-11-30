@@ -273,6 +273,7 @@ class Service : public RequestSink {
   void view_send(RequestIn& req);
   void view_picture(RequestIn& req);
   void run_view_pictures(RequestIn& req);
+  void run_checkpoints(RequestIn& req);
   void run_view_picture_read(RequestIn& req);
   void view_credit(RequestIn& req);
   void card_view_read(RequestIn& req);

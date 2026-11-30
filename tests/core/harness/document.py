@@ -22,7 +22,7 @@ SYMBOLS = {
     "code": "chevron.left.forwardslash.chevron.right",
     "trigger": "play.circle", "merge": "arrow.triangle.merge",
     "collect": "line.3.horizontal.decrease", "draft": "pencil.and.outline",
-    "subgraph": "link",
+    "subgraph": "link", "checkpoint": "flag",
 }
 
 
@@ -39,8 +39,10 @@ def project_document(**fields):
 def card_document(fields):
     kind = fields["type"]
     body = {"type": kind, "symbol": SYMBOLS[kind]}
-    if kind in {"code", "merge", "collect"}:
+    if kind in {"code", "merge", "collect", "checkpoint"}:
         body.update(maxRuns=1, recordIO="project")
+    if kind == "checkpoint":
+        body["notification"] = {"title": "", "body": "", "sound": "dekita"}
     if kind == "merge":
         body["inputs"] = [{"name": "a"}, {"name": "b"}]
     if kind == "code":

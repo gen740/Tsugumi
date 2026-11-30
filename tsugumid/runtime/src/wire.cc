@@ -209,6 +209,15 @@ Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s) {
   return rb.Finish();
 }
 
+auto checkpoint(FBB& b, const CheckpointData& c) -> Off<R::CheckpointReached> {
+  const auto card = path(b, c.card);
+  const auto title = b.CreateString(c.title);
+  const auto body = b.CreateString(c.body);
+  const auto sound = b.CreateString(c.sound);
+  return R::CreateCheckpointReached(b, card, c.invocation, c.reached_at, title,
+                                    body, sound);
+}
+
 Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   auto run = b.CreateString(s.run_id);
   auto card = path(b, s.card);

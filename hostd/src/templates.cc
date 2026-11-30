@@ -165,6 +165,9 @@ auto BuiltinCard(H::BuiltinCard kind, const std::string& id) -> TemplateFiles {
     case H::BuiltinCard::Collect:
       return card(
           R"({"type":"collect","symbol":"none","maxRuns":1,"recordIO":"project"})");
+    case H::BuiltinCard::Checkpoint:
+      return card(
+          R"({"type":"checkpoint","symbol":"none","maxRuns":1,"recordIO":"project","notification":{"title":"","body":"","sound":"dekita"}})");
   }
   throw Failure("invalid_request", "Unknown built-in Card kind");
 }

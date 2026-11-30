@@ -754,6 +754,8 @@ void Service::dispatch(RequestIn req) {
       return on_lane(r, std::move(req), &Service::view_picture);
     case P::RunViewPicturesRequest:
       return on_lane(r, std::move(req), &Service::run_view_pictures);
+    case P::RunCheckpointsRequest:
+      return on_lane(r, std::move(req), &Service::run_checkpoints);
     case P::RunViewPictureReadRequest:
       return on_lane(r, std::move(req), &Service::run_view_picture_read);
     case P::ViewSaveRequest:
@@ -3113,6 +3115,23 @@ void Service::run_view_pictures(RequestIn& req) {
   }
   const auto value = R::CreateRunViewPictures(b, b.CreateVector(rows));
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunViewPictures,
+                         value.Union()));
+}
+
+void Service::run_checkpoints(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_RunCheckpointsRequest();
+  const auto run_id = r->run_id()->str();
+  const auto reached = history_->read([&](sql::Db& db) {
+    if (!History::run(db, run_id))
+      throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
+    return History::checkpoints(db, run_id);
+  });
+  FBB b;
+  std::vector<flatbuffers::Offset<R::CheckpointReached>> rows;
+  for (const auto& checkpoint : reached)
+    rows.push_back(wire::checkpoint(b, checkpoint));
+  const auto value = R::CreateRunCheckpoints(b, b.CreateVector(rows));
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunCheckpoints,
                          value.Union()));
 }
 

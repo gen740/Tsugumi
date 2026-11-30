@@ -11,8 +11,10 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/document/collect_type.hh"
 #include "tsugumi/document/input_schema.hh"
+#include "tsugumi/document/readme.hh"
 #include "tsugumi/document/schema_id.hh"
 #include "tsugumi/protocol/parameter_float.hh"
 #include "tsugumi/util/json_object.hh"
@@ -38,6 +40,7 @@ constexpr std::pair<CardType, const char*> kCardTypes[] = {
     {CardType::Code, "code"},         {CardType::Draft, "draft"},
     {CardType::Trigger, "trigger"},   {CardType::Merge, "merge"},
     {CardType::Collect, "collect"},   {CardType::Subgraph, "subgraph"},
+    {CardType::Checkpoint, "checkpoint"},
 };
 }  // namespace
 
@@ -143,8 +146,10 @@ const PortType* Node::output(const std::string& n) const {
 
 auto Resolution::merge_candidates(size_t node, const std::string& port) const
     -> std::map<std::string, types::TypeRef> {
-  if (nodes.at(node).kind != CardType::Merge || !nodes[node].output(port))
-    return {};
+  const auto passes = [](CardType kind) {
+    return kind == CardType::Merge || kind == CardType::Checkpoint;
+  };
+  if (!passes(nodes.at(node).kind) || !nodes[node].output(port)) return {};
   std::vector<size_t> pending{node};
   std::set<size_t> visited;
   std::map<std::string, types::TypeRef> candidates;
@@ -155,7 +160,7 @@ auto Resolution::merge_candidates(size_t node, const std::string& port) const
     for (const auto& edge : edges) {
       if (edge.to != merge) continue;
       const auto& producer = nodes[edge.from];
-      if (producer.kind == CardType::Merge) {
+      if (passes(producer.kind)) {
         pending.push_back(edge.from);
         continue;
       }
@@ -217,6 +222,7 @@ class Builder {
     for (const auto& edge : res_->edges)
       res_->incoming[edge.to].emplace(edge.to_port, edge.from);
     resolve_types();
+    check_checkpoints();
     resolve_boundary_types();
     resolve_nix_exports();
     for (auto& node : res_->nodes) {
@@ -287,6 +293,14 @@ class Builder {
       for (const auto* name : *secrets) s.secrets.push_back(name->str());
     if (const auto* systems = d.systems())
       for (const auto* system : *systems) s.systems.push_back(system->str());
+    if (const auto* notice = d.notification())
+      s.notice = {notice->title()->str(), notice->body()->str(),
+                  notice->sound()->str()};
+    if (def->readme)
+      if (const auto parsed = readme::parse(*def->readme))
+        if (const auto title = parsed->fields.find("title");
+            title != parsed->fields.end())
+          s.title = title->second;
     if (n.kind != CardType::Subgraph) read_params(n);
   }
 
@@ -415,6 +429,7 @@ class Builder {
           n.outputs = {{"out", false, nullptr}};
           break;
         case CardType::Collect:
+        case CardType::Checkpoint:
           n.inputs = {{"in", false, nullptr}};
           n.outputs = {{"out", false, nullptr}};
           break;
@@ -614,7 +629,8 @@ class Builder {
     }
     for (size_t i = 0; i < res_->nodes.size(); ++i) {
       auto& node = res_->nodes[i];
-      if (node.kind != CardType::Merge) continue;
+      if (node.kind != CardType::Merge && node.kind != CardType::Checkpoint)
+        continue;
       auto& output = node.outputs.front();
       const auto candidates = res_->merge_candidates(i, output.name);
       if (candidates.size() == 1) output.type = candidates.begin()->second;
@@ -641,6 +657,31 @@ class Builder {
       if (!from || !to) continue;
       to->type = from->type;
       to->merge_member_types = from->merge_member_types;
+    }
+  }
+
+  // A checkpoint's text names fields its input has, and its sound is a preset
+  // or a file of the project. Both are warnings: the run still notifies.
+  auto check_checkpoints() -> void {
+    for (size_t i = 0; i < res_->nodes.size(); ++i) {
+      auto& node = res_->nodes[i];
+      if (node.kind != CardType::Checkpoint) continue;
+      std::vector<types::TypeRef> candidates;
+      for (auto& [_, type] : res_->merge_candidates(i, "out"))
+        candidates.push_back(std::move(type));
+      const auto& notice = node.settings.notice;
+      for (const auto& text : {notice.title, notice.body})
+        for (const auto& field :
+             checkpoint::unknown_references(text, candidates))
+          node.diags.push_back(diag(node.path, "checkpoint_field",
+                                    field + ": the input has no such field",
+                                    false, node.def_dir + "_card.json"));
+      const auto& sound = notice.sound;
+      if (!sound.empty() && !checkpoint::preset_sound(sound) &&
+          !doc_.sources.contains(node.project_dir + sound))
+        node.diags.push_back(diag(node.path, "checkpoint_sound",
+                                  sound + ": no such sound in the project",
+                                  false, node.def_dir + "_card.json"));
     }
   }
 
@@ -762,7 +803,8 @@ class Builder {
           break;
         }
         case CardType::Collect:
-          // The exports of the Card it collects from.
+        case CardType::Checkpoint:
+          // The exports of the Card it collects from or passes on.
           for (size_t i = 0; i < wires.size(); ++i) {
             for (auto& [name, targets] : wires[i])
               exposed[index][name].insert(targets.begin(), targets.end());

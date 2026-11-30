@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 54 requests.
+There are 55 requests.
 
 ## Connection
 
@@ -313,6 +313,7 @@ No fields.
 | [`LogRange`](#logrange) | LogSlice | Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. |
 | [`RunViewPictures`](#runviewpictures) | RunViewPictures | The recorded pictures of a run's views. |
 | [`RunViewPictureRead`](#runviewpictureread) | RunViewPictureContent | Read one whole recorded PNG. |
+| [`RunCheckpoints`](#runcheckpoints) | RunCheckpoints | The checkpoints a run reached, in the order reached. |
 
 ### RunHistory
 
@@ -430,6 +431,12 @@ No fields.
 | --- | --- | --- | --- |
 | `run_id` | `string` | yes |  |
 | `session` | `string` | yes |  |
+
+### RunCheckpoints
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `run_id` | `string` | yes |  |
 
 ## Views
 
@@ -588,6 +595,7 @@ The `value` inside a `RunEvent` has one of these types.
 - `RunTimeline`
 - `RunFinished`
 - `RunBatchChanged`
+- `RunCheckpointReached`
 
 ## Host and Agent service contracts
 
@@ -621,8 +629,9 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool` |
 | `ConversationRunWakeRequest` | `conversation_id: string` (required), `run_wake: bool` |
 | `CloseRequest` | `path: string` (required) |
+| `SavedStateRequest` | `database: string`, `discard: [string]` |
 
-Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`.
+Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`, `SavedState`.
 
 ### Host service
 
@@ -702,5 +711,13 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `CachePushTargetGetRequest` | None |
 | `CachePushTargetPutRequest` | `kind: CachePushKind`, `endpoint: string`, `cache_name: string`, `credential_user: string`, `credential_secret: string`, `clear_credentials: bool` |
 | `HostReleaseRequest` | None |
+| `SavedStateRequest` | `database: string`, `discard: [string]` |
+| `McpRegisterRequest` | `resource: string` (required), `auth_method: string` (required), `redirect_uris: [string]` (required) |
+| `McpAuthorizeRequest` | `client_id: string` (required), `resource: string` (required), `redirect_uri: string` (required), `challenge: string` (required), `state: string` |
+| `McpPollRequest` | `match_code: string` (required), `handle: string` (required), `resource: string` (required) |
+| `McpTokenRequest` | `client_id: string` (required), `resource: string` (required), `auth_method: string` (required), `secret: string`, `refresh: bool`, `credential: string` (required), `redirect_uri: string`, `code_verifier: string` |
+| `McpInspectRequest` | `resource: string` (required), `token: string` (required) |
+| `McpConnectionsRequest` | None |
+| `McpConnectionActionRequest` | `id: string` (required), `action: McpAction` |
 
-Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`.
+Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`.

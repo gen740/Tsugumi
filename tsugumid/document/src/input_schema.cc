@@ -18,7 +18,8 @@ auto add_candidates(const Resolution& graph, size_t source,
                     const std::string& port,
                     std::map<std::string, types::TypeRef>& result) -> void {
   const auto& producer = graph.nodes[source];
-  if (producer.kind == CardType::Merge) {
+  if (producer.kind == CardType::Merge ||
+      producer.kind == CardType::Checkpoint) {
     auto candidates = graph.merge_candidates(source, port);
     result.merge(candidates);
     return;
@@ -65,7 +66,9 @@ auto generated_input_schema(const Resolution& graph, const Node& node)
       add_candidates(graph, wire->from, wire->from_port, candidates);
     }
     const bool multiple_merge_candidates =
-        (collect || producer.kind == CardType::Merge) && candidates.size() > 1;
+        (collect || producer.kind == CardType::Merge ||
+         producer.kind == CardType::Checkpoint) &&
+        candidates.size() > 1;
 
     std::vector<std::string> names;
     for (const auto& [id, type] : candidates) {

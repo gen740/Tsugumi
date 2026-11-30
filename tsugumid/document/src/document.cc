@@ -6,6 +6,7 @@
 #include <set>
 #include <string_view>
 
+#include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/document/readme.hh"
 #include "tsugumi/util/crypto.hh"
@@ -411,7 +412,8 @@ auto parse_card_json(const std::string& id, const std::string& text,
   const auto type = json::Text(fields, "type");
   const bool executable = type == "code";
   const bool inputs = executable || type == "merge";
-  const bool runs = inputs || type == "collect";
+  const bool is_checkpoint = type == "checkpoint";
+  const bool runs = inputs || type == "collect" || is_checkpoint;
   static const json::Members kCommonDefaults{{"symbol", R"("none")"}};
   static const json::Members kRunDefaults{{"maxRuns", "1"},
                                           {"recordIO", R"("project")"}};
@@ -426,6 +428,8 @@ auto parse_card_json(const std::string& id, const std::string& text,
       {"grants", R"({"network":false,"gui":false})"},
       {"systems", R"(["aarch64-linux","x86_64-linux","aarch64-darwin"])"},
   };
+  static const json::Members kCheckpointDefaults{
+      {"notification", R"({"title":"","body":"","sound":"dekita"})"}};
   require_field(json::Get(fields, "type") != "null", rel, "type");
   if (type == "merge")
     require_field(json::Get(fields, "inputs") != "null", rel, "inputs");
@@ -434,6 +438,7 @@ auto parse_card_json(const std::string& id, const std::string& text,
         !(runs && kRunDefaults.contains(field)) &&
         !(type == "merge" && field == "inputs") &&
         !(executable && kCodeDefaults.contains(field)) &&
+        !(is_checkpoint && kCheckpointDefaults.contains(field)) &&
         !(executable && (field == "secrets" || field == "pushOutputs" ||
                           field == "recordViews")))
       invalid(rel + ": " + field + " is not allowed on type " + type,
@@ -445,6 +450,7 @@ auto parse_card_json(const std::string& id, const std::string& text,
     apply_card_defaults(fields, kCommonDefaults, rel);
     if (runs) apply_card_defaults(fields, kRunDefaults, rel);
     if (executable) apply_card_defaults(fields, kCodeDefaults, rel);
+    if (is_checkpoint) apply_card_defaults(fields, kCheckpointDefaults, rel);
   } catch (const json::DecodeFailure& error) {
     invalid(error.what(), {{"path", rel}});
   }
@@ -480,6 +486,23 @@ auto parse_card_json(const std::string& id, const std::string& text,
     invalid(rel + ": type must be a Card type name");
   if (runs && *card.maxRuns() == 0)
     invalid(rel + ": maxRuns must be at least 1");
+  if (is_checkpoint) {
+    const auto& notice = *card.notification();
+    if (notice.title()->size() > checkpoint::kTitleMax)
+      invalid(rel + ": notification.title exceeds " +
+                  std::to_string(checkpoint::kTitleMax) + " bytes",
+              {{"path", rel}});
+    if (notice.body()->size() > checkpoint::kBodyMax)
+      invalid(rel + ": notification.body exceeds " +
+                  std::to_string(checkpoint::kBodyMax) + " bytes",
+              {{"path", rel}});
+    if (const auto sound = notice.sound()->string_view();
+        !sound.empty() && !checkpoint::preset_sound(sound) &&
+        !checkpoint::sound_path(sound))
+      invalid(rel + ": notification.sound must be empty, a preset sound or "
+                    "a project-relative path of a sound file",
+              {{"path", rel}});
+  }
   if (inputs) {
     if (type == "merge" && card.inputs()->size() == 0)
       invalid(rel + ": merge inputs must contain at least one port");

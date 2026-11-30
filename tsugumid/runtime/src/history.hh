@@ -283,6 +283,16 @@ class History {
                            const std::string& session)
       -> std::optional<std::string>;
 
+  using Checkpoint = CheckpointData;
+  static auto put_checkpoint(sql::Db& db, const Checkpoint& checkpoint)
+      -> void;
+  // In the order reached.
+  static auto checkpoints(sql::Db& db, const std::string& run_id)
+      -> std::vector<Checkpoint>;
+  static auto checkpoint(sql::Db& db, const std::string& run_id,
+                         const CardPath& card, uint64_t invocation)
+      -> std::optional<Checkpoint>;
+
   static auto delete_category(sql::Db& db, const std::string& run_id,
                               Tsugumi::RPC::RunRecordCategory category) -> void;
 

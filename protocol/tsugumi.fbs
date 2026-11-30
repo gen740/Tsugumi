@@ -833,6 +833,9 @@ table ViewPictureRequest {
 /// -> RunViewPictures. The recorded pictures of a run's views.
 table RunViewPicturesRequest { run_id:string (required); }
 
+/// -> RunCheckpoints. The checkpoints a run reached, in the order reached.
+table RunCheckpointsRequest { run_id:string (required); }
+
 /// -> RunViewPictureContent. Read one whole recorded PNG.
 table RunViewPictureReadRequest {
   run_id:string (required);
@@ -899,6 +902,7 @@ union RequestPayload {
   ViewPictureRequest = 67,
   RunViewPicturesRequest = 68,
   RunViewPictureReadRequest = 69,
+  RunCheckpointsRequest = 71,
 }
 
 /// -> WorkerProbeMeasurement. Replay the identified probe with the Card's current permissions.
@@ -1214,7 +1218,24 @@ table InvocationRecord {
   record_io:bool = null (id: 4);
   /// Parameters captured from the run's immutable document; absent if unavailable.
   params:Tsugumi.Data.InvocationParams (id: 5);
+  /// A checkpoint Card's invocation: what it sent.
+  checkpoint:CheckpointReached (id: 6);
 }
+
+/// A checkpoint Card a run reached, and the notification it sent. Recorded
+/// with the run; title and body are the expanded text.
+table CheckpointReached {
+  card:Tsugumi.Data.CardPath (required);
+  invocation:uint64;
+  /// Unix milliseconds.
+  reached_at:int64;
+  title:string (required);
+  body:string (required);
+  /// "" for none, a preset sound name or a project-relative file path.
+  sound:string (required);
+}
+
+table RunCheckpoints { checkpoints:[CheckpointReached] (required); }
 
 table HistoryState {
   state:Tsugumi.Data.CardState (id: 0);
@@ -1349,6 +1370,7 @@ union ReplyPayload {
   WorkerProbeMeasurement = 49,
   RunViewPictures = 50,
   RunViewPictureContent = 54,
+  RunCheckpoints = 56,
 }
 
 // ---- Notifications -----------------------------------------------------------
@@ -1369,6 +1391,8 @@ table RunStatusChanged { status:RunStatus (id: 0, required); }
 table RunCardChanged { invocation:InvocationSummary (id: 0, required); }
 table RunBatchChanged { batch:RunBatch (id: 0, required); }
 table RunFinished { summary:RunSummary (id: 0, required); }
+/// The run reached a checkpoint Card; the UIs notify the person.
+table RunCheckpointReached { checkpoint:CheckpointReached (id: 0, required); }
 
 union RunEventValue {
   RunAcceptedEvent = 1,
@@ -1377,6 +1401,7 @@ union RunEventValue {
   RunTimeline = 4,
   RunFinished = 5,
   RunBatchChanged = 6,
+  RunCheckpointReached = 7,
 }
 
 table RunEvent {
