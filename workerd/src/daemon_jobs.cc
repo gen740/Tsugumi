@@ -322,7 +322,7 @@ auto Daemon::spawn(Journal& p, const Sha256Hex& job, int lock) -> pid_t {
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_adddup2(&actions, lock, 5);
+  posix_spawn_file_actions_adddup2(&actions, lock, kSupervisorLockFd);
   posix_spawn_file_actions_adddup2(&actions, cache_adapter.value,
                                    kCacheSettingsFd);
   if (relay_adapter.value >= 0)
@@ -345,7 +345,7 @@ auto Daemon::spawn(Journal& p, const Sha256Hex& job, int lock) -> pid_t {
                                 "--supervise",
                                 p.root().string(),
                                 std::string(job.view()),
-                                "5",
+                                std::to_string(kSupervisorLockFd),
                                 (config_.root / "store").string(),
                                 config_.cgroup.string(),
                                 setting(own.nix_max_jobs),

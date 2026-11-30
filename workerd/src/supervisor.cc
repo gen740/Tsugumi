@@ -3,6 +3,7 @@
 #include "supervisor.hh"
 
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/file.h>
@@ -13,6 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fstream>
@@ -29,6 +31,15 @@
 extern char** environ;
 
 namespace tsugumi::workerd {
+
+namespace {
+// Runs the rest of its command line as PID 1 of new user, mount and PID
+// namespaces, which end with the process that started it.
+constexpr std::array<const char*, 7> kUnshare{
+    "unshare", "--map-current-user",   "--pid",
+    "--fork",  "--kill-child=SIGKILL", "--mount-proc",
+    "--"};
+}  // namespace
 
 auto boot() -> std::string {
   return fs::read_file_or_throw("/proc/sys/kernel/random/boot_id");
@@ -82,7 +93,7 @@ auto check_cgroups(const stdfs::path& root) -> void {
   struct statfs s{};
   struct stat st{};
   if (!root.is_absolute() || ::statfs(root.c_str(), &s) != 0 ||
-      s.f_type != 0x63677270 || ::stat(root.c_str(), &st) != 0 ||
+      s.f_type != CGROUP2_SUPER_MAGIC || ::stat(root.c_str(), &st) != 0 ||
       st.st_uid != ::geteuid())
     throw std::runtime_error(
         "--cgroup-root must be an owned delegated cgroup v2 subtree");
@@ -118,15 +129,8 @@ auto try_supervisor_lock(const Fd& lock) -> bool {
 }
 
 auto check_namespace(const std::string& self) -> void {
-  std::vector<std::string> args{"unshare",
-                                "--map-current-user",
-                                "--pid",
-                                "--fork",
-                                "--kill-child=SIGKILL",
-                                "--mount-proc",
-                                "--",
-                                self,
-                                "--check-namespace"};
+  std::vector<std::string> args(kUnshare.begin(), kUnshare.end());
+  args.insert(args.end(), {self, "--check-namespace"});
   std::vector<char*> argv;
   for (auto& arg : args) argv.push_back(arg.data());
   argv.push_back(nullptr);
@@ -156,7 +160,7 @@ auto supervise(const std::string& self, const stdfs::path& root,
                const stdfs::path& cgroup_root, const std::string& nix_max_jobs,
                const std::string& nix_cores) -> int {
   Journal journal(root);
-  Fd expected(supervisor_lock(journal, job));
+  const auto expected = supervisor_lock(journal, job);
   struct stat held{}, named{};
   if (expected.value < 0 || ::fstat(lockfd, &held) != 0 ||
       ::fstat(expected.value, &named) != 0 || held.st_dev != named.st_dev ||
@@ -197,6 +201,12 @@ auto supervise(const std::string& self, const stdfs::path& root,
     Fd adapter(::open((work / "adapter.log").c_str(),
                       O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
     if (adapter.value < 0) throw std::runtime_error("cannot open adapter log");
+    const auto blobs = directory / "blobs";
+    std::vector<const char*> invocation(kUnshare.begin(), kUnshare.end());
+    invocation.insert(
+        invocation.end(),
+        {self.c_str(), "--invoke", work.c_str(), blobs.c_str(), store.c_str(),
+         group.c_str(), nix_max_jobs.c_str(), nix_cores.c_str(), nullptr});
     const pid_t parent = ::getpid();
     child = ::fork();
     if (child < 0) throw std::runtime_error("cannot start isolated worker");
@@ -206,11 +216,7 @@ auto supervise(const std::string& self, const stdfs::path& root,
         ::_exit(126);
       ::dup2(adapter.value, 1);
       ::dup2(adapter.value, 2);
-      const auto blobs = directory / "blobs";
-      ::execlp("unshare", "unshare", "--map-current-user", "--pid", "--fork",
-               "--kill-child=SIGKILL", "--mount-proc", "--", self.c_str(),
-               "--invoke", work.c_str(), blobs.c_str(), store.c_str(),
-               group.c_str(), nix_max_jobs.c_str(), nix_cores.c_str(), nullptr);
+      ::execvp(invocation.front(), const_cast<char* const*>(invocation.data()));
       ::_exit(127);
     }
     if (!spec->secrets.empty()) ::close(kSecretChannelFd);

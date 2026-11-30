@@ -13,6 +13,7 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #else
+#include <linux/magic.h>
 #include <sys/vfs.h>
 #endif
 
@@ -167,7 +168,8 @@ auto worker_limits_available() -> bool {
   const auto root = delegated_root();
   struct statfs kind{};
   if (!worker_has_bwrap() || !root.is_absolute() ||
-      ::statfs(root.c_str(), &kind) != 0 || kind.f_type != 0x63677270 ||
+      ::statfs(root.c_str(), &kind) != 0 ||
+      kind.f_type != CGROUP2_SUPER_MAGIC ||
       ::access(root.c_str(), W_OK | X_OK) != 0 ||
       ::access((root / "cgroup.procs").c_str(), W_OK) != 0)
     return false;

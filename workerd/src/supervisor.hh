@@ -14,6 +14,9 @@
 
 namespace tsugumi::workerd {
 
+// The descriptor a supervisor inherits its job's lock on.
+inline constexpr int kSupervisorLockFd = 5;
+
 // This boot's identity; a recorded supervisor pid is only valid within it.
 auto boot() -> std::string;
 // When `pid` started, in clock ticks since boot, to tell a reused pid apart.
