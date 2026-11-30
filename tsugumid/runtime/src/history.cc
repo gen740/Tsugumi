@@ -739,12 +739,12 @@ CREATE TABLE IF NOT EXISTS remote_releases(
   job_id BLOB PRIMARY KEY, service TEXT NOT NULL,
   instance TEXT NOT NULL, fingerprint BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS last_inputs(
-  card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, path TEXT NOT NULL);
+  card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, file BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_history_deletions(
   op_id TEXT PRIMARY KEY, digest BLOB NOT NULL, ids TEXT NOT NULL,
   artifact_bytes INTEGER NOT NULL, database_bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS receipts(
-  op_id TEXT PRIMARY KEY, kind INTEGER NOT NULL, digest BLOB NOT NULL, result BLOB NOT NULL, path TEXT, size INTEGER NOT NULL);
+  op_id TEXT PRIMARY KEY, kind INTEGER NOT NULL, digest BLOB NOT NULL, result BLOB NOT NULL, file BLOB, size INTEGER NOT NULL);
 )SQL");
 }
 
@@ -1227,6 +1227,16 @@ void History::complete_invocation(sql::Db& db,
   }
 }
 
+namespace {
+// Saved inputs and large receipts are generations named by a UUID.
+auto last_input_path(std::string_view uuid) -> std::string {
+  return "last-inputs/" + history_files::uuid_text(uuid);
+}
+auto receipt_path(std::string_view uuid) -> std::string {
+  return "receipts/" + history_files::uuid_text(uuid);
+}
+}  // namespace
+
 auto History::put_last_input(sql::Db& db, const CardPath& card,
                              const std::string& run_id, uint64_t activation,
                              const std::vector<SavedInputGroup>& groups)
@@ -1247,18 +1257,20 @@ auto History::put_last_input(sql::Db& db, const CardPath& card,
     }
     list.groups.push_back(std::move(entry));
   }
-  const auto path = "last-inputs/" + crypto::uuid4();
+  const auto generation = crypto::uuid4();
+  const auto path = "last-inputs/" + generation;
   const auto bytes = flat::encode<S::SavedInputs>(list);
   history_files::create(db, path, bytes);
-  auto old = db.prepare("SELECT path FROM last_inputs WHERE card=?");
-  if (old.bind(1, path_key(card)).step()) history_files::retire(db, old.text(0));
+  auto old = db.prepare("SELECT file FROM last_inputs WHERE card=?");
+  if (old.bind(1, path_key(card)).step())
+    history_files::retire(db, last_input_path(old.blob(0)));
   db.prepare(
         "INSERT OR REPLACE INTO last_inputs(card, run_id, invocation, "
-        "path) VALUES(?,?,?,?)")
+        "file) VALUES(?,?,?,?)")
       .bind(1, path_key(card))
       .bind(2, run_id)
       .bind(3, activation)
-      .bind(4, path)
+      .bind_blob(4, history_files::uuid_bytes(generation))
       .run();
 }
 
@@ -1327,24 +1339,27 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
                           const std::string& kind, const std::string& digest,
                           const std::string& bytes) {
   auto old = db.prepare(
-      "SELECT path FROM receipts WHERE op_id=? AND path IS NOT NULL");
-  if (old.bind(1, op_id).step()) history_files::retire(db, old.text(0));
-  std::optional<std::string> path;
+      "SELECT file FROM receipts WHERE op_id=? AND file IS NOT NULL");
+  if (old.bind(1, op_id).step())
+    history_files::retire(db, receipt_path(old.blob(0)));
+  std::optional<std::string> file;
   if (bytes.size() > kInlineHistoryBytes) {
-    path = "receipts/" + crypto::uuid4();
-    history_files::create(db, *path, bytes);
+    file = history_files::uuid_bytes(crypto::uuid4());
+    history_files::create(db, receipt_path(*file), bytes);
   }
-  db.prepare(
-        "INSERT OR REPLACE INTO receipts(op_id, kind, digest, result, path, "
-        "size) "
-        "VALUES(?,?,?,?,?,?)")
-      .bind(1, op_id)
+  auto insert = db.prepare(
+      "INSERT OR REPLACE INTO receipts(op_id, kind, digest, result, file, "
+      "size) VALUES(?,?,?,?,?,?)");
+  insert.bind(1, op_id)
       .bind(2, receipt_kind(kind))
       .bind_blob(3, hex_bytes(digest))
-      .bind_blob(4, path ? std::string_view("") : std::string_view(bytes))
-      .bind(5, path)
-      .bind(6, static_cast<uint64_t>(bytes.size()))
-      .run();
+      .bind_blob(4, file ? std::string_view("") : std::string_view(bytes))
+      .bind(6, static_cast<uint64_t>(bytes.size()));
+  if (file)
+    insert.bind_blob(5, *file);
+  else
+    insert.bind_null(5);
+  insert.run();
 
   // Bound replay payloads the same way as document receipts. Shell
   // uncertainty markers must remain durable because replaying the operation
@@ -1354,7 +1369,7 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
   std::vector<int64_t> expired;
   {
     auto rows = db.prepare(R"sql(
-      SELECT rowid, kind, CASE WHEN kind = ?3 THEN result END, path FROM receipts
+      SELECT rowid, kind, CASE WHEN kind = ?3 THEN result END, file FROM receipts
       WHERE rowid IN (
         SELECT rowid FROM (
           SELECT rowid, row_number() OVER recent AS count,
@@ -1372,7 +1387,8 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
       if (rows.i64(1) == receipt_kind("shell")) {
         const auto result =
             rows.is_null(3) ? rows.blob(2)
-                            : history_files::read_registered(db, rows.text(3));
+                            : history_files::read_registered(
+                                  db, receipt_path(rows.blob(3)));
         flatbuffers::Verifier verifier(
             reinterpret_cast<const uint8_t*>(result.data()), result.size());
         if (!verifier.VerifyBuffer<R::OperationReceipt>(nullptr)) continue;
@@ -1381,13 +1397,14 @@ void History::put_receipt(sql::Db& db, const std::string& op_id,
         const auto* failure = receipt->result_as_Failure();
         if (failure && failure->kind() == FailureKind::interrupted) continue;
       }
-      if (!rows.is_null(3)) history_files::retire(db, rows.text(3));
+      if (!rows.is_null(3))
+        history_files::retire(db, receipt_path(rows.blob(3)));
       expired.push_back(rows.i64(0));
     }
   }
   // Keep the idempotency key even after discarding the reply payload.
   auto remove = db.prepare(
-      "UPDATE receipts SET result=X'', path=NULL, size=0 WHERE rowid=?");
+      "UPDATE receipts SET result=X'', file=NULL, size=0 WHERE rowid=?");
   for (const auto row : expired) {
     remove.reset();
     remove.bind(1, row).run();
@@ -1510,7 +1527,7 @@ std::optional<RunSummaryData> History::latest_run(sql::Db& db) {
 std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
                                                     const std::string& op_id) {
   auto st = db.prepare(
-      "SELECT kind, digest, result, path FROM receipts WHERE op_id=?1 "
+      "SELECT kind, digest, result, file FROM receipts WHERE op_id=?1 "
       "UNION ALL SELECT ?2, digest, NULL, NULL "
       "FROM pending_history_deletions WHERE op_id=?1");
   st.bind(1, op_id).bind(2, receipt_kind("history_delete"));
@@ -1519,7 +1536,8 @@ std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
   const auto digest = bytes_hex(st.blob(1));
   if (st.is_null(2)) return ReceiptRow{kind, digest, {}, true};
   auto bytes = st.is_null(3) ? st.blob(2)
-                             : history_files::read_registered(db, st.text(3));
+                             : history_files::read_registered(
+                                   db, receipt_path(st.blob(3)));
   if (bytes.empty()) {
     flatbuffers::FlatBufferBuilder builder;
     const auto failure = wire::failure(
@@ -2051,14 +2069,14 @@ void History::update_detail(sql::Db& db, const InvocationSummaryData& s) {
 std::optional<History::LastInput> History::last_input(sql::Db& db,
                                                       const CardPath& card) {
   auto st = db.prepare(
-      "SELECT run_id, invocation, path FROM last_inputs WHERE card=?");
+      "SELECT run_id, invocation, file FROM last_inputs WHERE card=?");
   st.bind(1, path_key(card));
   if (!st.step()) return std::nullopt;
   LastInput li;
   li.run_id = st.text(0);
   li.invocation = st.u64(1);
   const auto list = flat::decode<S::SavedInputs>(
-      history_files::read_registered(db, st.text(2)));
+      history_files::read_registered(db, last_input_path(st.blob(2))));
   if (!list) return std::nullopt;
   std::map<std::pair<std::string, std::string>, types::TypeRef> loaded_types;
   for (const auto& entry : list->groups) {
