@@ -11,6 +11,7 @@
 
 #include "agent/helper_scope.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
@@ -246,10 +247,7 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
       name = file.filename().string();
       file /= "SKILL.md";
     } else {
-      auto extension = file.extension().string();
-      std::transform(extension.begin(), extension.end(), extension.begin(),
-                     [](unsigned char c) { return std::tolower(c); });
-      if (extension != ".md") continue;
+      if (text::lowercase(file.extension().string()) != ".md") continue;
     }
     auto skill = std::make_unique<H::SkillT>();
     skill->name = Normalize(CleanName(RepairUTF8(name)));

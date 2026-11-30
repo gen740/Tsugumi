@@ -1,7 +1,6 @@
 #include "host/guide.hh"
 
 #include <algorithm>
-#include <cctype>
 #include <map>
 #include <set>
 #include <sstream>
@@ -13,6 +12,7 @@
 #include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 extern const unsigned char tsugumi_guide_script_ja[];
 extern const unsigned long tsugumi_guide_script_ja_size;
@@ -24,11 +24,6 @@ namespace {
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::HostState;
 namespace G = Tsugumi::GuideScript;
-auto Lower(std::string s) -> std::string {
-  std::transform(s.begin(), s.end(), s.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
-  return s;
-}
 auto Path(const std::string& s) -> std::string {
   if (s.empty()) return {};
   return std::filesystem::weakly_canonical(s).string();
@@ -84,7 +79,7 @@ struct Script {
     };
     for (const auto& tour : script->tours) {
       std::vector<std::string> keywords;
-      for (const auto& k : tour->keywords) keywords.push_back(Lower(k));
+      for (const auto& k : tour->keywords) keywords.push_back(text::lowercase(k));
       tours.emplace_back(tour->id, std::move(keywords));
       for (const auto& step : tour->home)
         add(tour->id + "/" + step->id, *step, tour->id, true);
@@ -98,7 +93,7 @@ struct Script {
     return steps.contains(demo + "/start") ? demo + "/start" : "otherProject";
   }
   auto Demo(const std::string& interest) const -> std::string {
-    const auto text = Lower(interest);
+    const auto text = text::lowercase(interest);
     for (const auto& [demo, keywords] : tours)
       for (const auto& k : keywords)
         if (text.contains(k)) return demo;

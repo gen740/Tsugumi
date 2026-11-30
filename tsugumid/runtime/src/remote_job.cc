@@ -25,6 +25,7 @@
 #include "tsugumi/rpc/unix_socket.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi {
 namespace {
@@ -201,10 +202,7 @@ auto job_state(const R::ReplyT& reply) -> RemoteJobState {
   if (!j) throw BrokerDisconnected("expected remote job status");
   const auto* name = R::EnumNameJobState(j->state);
   if (!name || !*name) throw BrokerDisconnected("unknown remote job state");
-  std::string state(name);
-  std::ranges::transform(state, state.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
+  auto state = text::lowercase(name);
   if (j->log_bytes.size() > workerd::kLogChunkBytes)
     throw BrokerDisconnected("remote log slice exceeds its limit");
   if (!j->displays.empty() && (j->displays.size() != 1 || !j->display_sequence))

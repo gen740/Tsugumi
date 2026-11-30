@@ -9,6 +9,9 @@
 
 namespace tsugumi::text {
 
+// Byte-wise case conversion in the current C locale.
+auto lowercase(std::string value) -> std::string;
+
 constexpr auto is_utf8_continuation(unsigned char byte) -> bool {
   return (byte & 0xc0) == 0x80;
 }

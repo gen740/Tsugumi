@@ -1,10 +1,17 @@
 #include "tsugumi/util/text.hh"
 
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
 
 namespace tsugumi::text {
+
+auto lowercase(std::string value) -> std::string {
+  for (char& c : value)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return value;
+}
 
 auto public_cache_endpoint(std::string url) -> std::string {
   if (const auto suffix = url.find_first_of("?#"); suffix != url.npos)

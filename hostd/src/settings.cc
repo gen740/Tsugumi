@@ -1132,10 +1132,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                 if (entry->kind != H::ValueKind::String || domain.empty() ||
                     domain.find_first_of(" \t\r\n/:") != domain.npos)
                   throw std::runtime_error("Invalid web search domain");
-                std::ranges::transform(
-                    domain, domain.begin(), [](unsigned char c) {
-                      return static_cast<char>(std::tolower(c));
-                    });
+                domain = text::lowercase(std::move(domain));
               }
             }
             if ((key == "agent.webSearch" || key == "agent.drawThoughts" ||

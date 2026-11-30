@@ -20,6 +20,7 @@
 #include "tsugumi/protocol/binary_caches_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::host {
 namespace {
@@ -75,11 +76,6 @@ auto NameValid(const std::string& name) -> bool {
 #endif
   return nonempty && count <= 80;
 }
-auto Lower(std::string text) -> std::string {
-  std::ranges::transform(text, text.begin(),
-                         [](unsigned char c) { return std::tolower(c); });
-  return text;
-}
 // Every check of one list; a failure names the rule, never a value.
 auto Check(std::vector<B::CacheT> entries) -> std::vector<Cache> {
   std::vector<Cache> caches;
@@ -90,7 +86,7 @@ auto Check(std::vector<B::CacheT> entries) -> std::vector<Cache> {
   for (auto& entry : entries) {
     Cache cache{std::move(entry), {}, {}};
     auto& stored = cache.stored;
-    stored.id = Lower(std::move(stored.id));
+    stored.id = text::lowercase(std::move(stored.id));
     if (stored.id.size() != 36 || !std::ranges::all_of(stored.id, [](char c) {
           return c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         }))
@@ -222,7 +218,7 @@ auto SaveBinaryCaches(const std::filesystem::path& support,
   std::vector<B::CacheT> entries;
   for (const auto& edit : request.caches) {
     B::CacheT entry;
-    entry.id = Lower(edit->id);
+    entry.id = text::lowercase(edit->id);
     entry.name = edit->name;
     entry.url = edit->url;
     entry.public_key = edit->public_key;

@@ -18,6 +18,7 @@
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::host {
 namespace {
@@ -70,10 +71,6 @@ auto Mime(const std::filesystem::path& file) -> const char* {
   return it == types.end() ? "application/octet-stream" : it->second;
 }
 
-auto Lower(std::string s) -> std::string {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 auto Trim(std::string_view s) -> std::string {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
@@ -124,7 +121,7 @@ auto Parse(std::string_view head) -> std::optional<Request> {
                                                      ? std::string_view::npos
                                                      : next - line_end - 2);
     if (const auto colon = field.find(':'); colon != std::string_view::npos)
-      r.headers[Lower(Trim(field.substr(0, colon)))] = Trim(field.substr(colon + 1));
+      r.headers[text::lowercase(Trim(field.substr(0, colon)))] = Trim(field.substr(colon + 1));
     line_end = next;
   }
   return r;
@@ -375,7 +372,7 @@ auto WebEdge::serve(int fd) -> void {
                             std::string::npos;
     if (!host_ || !agent_ || r.method != "GET" || !authorized() ||
         r.headers["origin"] != "http://" + host ||
-        Lower(r.headers["upgrade"]) != "websocket" ||
+        text::lowercase(r.headers["upgrade"]) != "websocket" ||
         r.headers["sec-websocket-protocol"] !=
             (to_host ? "tsugumi.host.v0" : "tsugumi.agent.v0") ||
         r.headers["sec-websocket-version"] != "13" || !key_ok) {
