@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -17,7 +16,6 @@
 #include <shared_mutex>
 #include <thread>
 
-#include "agent/store.hh"
 #include "host/projects.hh"
 #include "host/vm_process.hh"
 #include "tsugumi/document/document.hh"
@@ -1138,8 +1136,6 @@ auto Environments::List() -> H::EnvironmentListT {
 }
 
 auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
-  if (impl_->shutdown.stop_requested())
-    throw std::runtime_error("Host service is stopping");
   auto operation = impl_->BeginOperation();
   auto [entry, project] = impl_->EntryFor(request.project);
   const auto generation = entry->start_generation.load();
