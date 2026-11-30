@@ -22,118 +22,52 @@
 #include "tsugumi/document/text.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/protocol/version_state_generated.h"
-#include "tsugumi/util/c_handle.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
+#include "version_git.hh"
 #include "version_record.hh"
 
 namespace tsugumi {
 namespace stdfs = std::filesystem;
 
+using version_git::Blob;
+using version_git::check;
+using version_git::Commit;
+using version_git::commit_tree;
+using version_git::compare_comments;
+using version_git::Diff;
+using version_git::file_at;
+using version_git::GitOut;
+using version_git::head_oid;
+using version_git::hex;
+using version_git::Index;
+using version_git::init_once;
+using version_git::kNotesRef;
+using version_git::kRecordRef;
+using version_git::lookup_version;
+using version_git::new_branch_name;
+using version_git::Object;
+using version_git::open;
+using version_git::parent_tree;
+using version_git::Patch;
+using version_git::read_note;
+using version_git::Ref;
+using version_git::RefIter;
+using version_git::Repo;
+using version_git::resolve_commit;
+using version_git::Sig;
+using version_git::signature;
+using version_git::Tree;
+using version_git::Walk;
+using version_git::write_note;
+
 namespace {
 
-constexpr const char* kNotesRef = "refs/notes/tsugumi";
-constexpr const char* kRecordRef = "refs/notes/tsugumi-record";
 constexpr const char* kHistoryFile = ".tsugumi-history";
 constexpr const char* kIgnore = ".tsugumi/\n.DS_Store\n";
-
-// ---- libgit2 handles
-// ---------------------------------------------------------
-
-// libgit2 initializes handles through T** out parameters. Transfer the
-// result into its owner when the C call returns.
-template <class Owner>
-class GitOut {
- public:
-  explicit GitOut(Owner& owner) : owner_(owner) {}
-  GitOut(const GitOut&) = delete;
-  auto operator=(const GitOut&) -> GitOut& = delete;
-  ~GitOut() { owner_.reset(value_); }
-  using Pointer = typename Owner::pointer;
-  operator Pointer*() { return &value_; }
-
- private:
-  Owner& owner_;
-  Pointer value_ = nullptr;
-};
-
-using Repo = CHandle<git_repository, git_repository_free>;
-using Index = CHandle<git_index, git_index_free>;
-using Tree = CHandle<git_tree, git_tree_free>;
-using Commit = CHandle<git_commit, git_commit_free>;
-using Sig = CHandle<git_signature, git_signature_free>;
-using Ref = CHandle<git_reference, git_reference_free>;
-using Note = CHandle<git_note, git_note_free>;
-using Walk = CHandle<git_revwalk, git_revwalk_free>;
-using Diff = CHandle<git_diff, git_diff_free>;
-using Object = CHandle<git_object, git_object_free>;
-using RefIter = CHandle<git_reference_iterator, git_reference_iterator_free>;
-using Patch = CHandle<git_patch, git_patch_free>;
-using TreeEntry = CHandle<git_tree_entry, git_tree_entry_free>;
-using Blob = CHandle<git_blob, git_blob_free>;
-
-void check(int rc, const std::string& what) {
-  if (rc >= 0) return;
-  const git_error* e = git_error_last();
-  throw Failed(
-      FailureKind::internal_error,
-      "git: " + what + ": " +
-          (e && e->message ? e->message : "error " + std::to_string(rc)));
-}
-
-auto init_once() -> void {
-  static const auto initialized = [] {
-    check(git_libgit2_init(), "initialize");
-    check(git_libgit2_opts(GIT_OPT_ENABLE_FSYNC_GITDIR, 1),
-          "enable durable repository writes");
-    return true;
-  }();
-  (void)initialized;
-}
-
-std::string hex(const git_oid* id) {
-  char buf[GIT_OID_MAX_HEXSIZE + 1];
-  git_oid_tostr(buf, sizeof buf, id);
-  return buf;
-}
-
-auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
-    -> bool {
-  Object object;
-  if (git_revparse_single(GitOut(object), repo, name.c_str()) != 0)
-    return false;
-  const bool commit = git_object_type(object.get()) == GIT_OBJECT_COMMIT;
-  if (commit) oid = *git_object_id(object.get());
-  return commit;
-}
-
-bool open(Repo& r, const stdfs::path& root) {
-  return git_repository_open_ext(GitOut(r), root.c_str(),
-                                 GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0;
-}
-
-// The user's git identity when there is one (git config), else Tsugumi's.
-void signature(Sig& s, git_repository* r,
-               std::optional<int64_t> when = std::nullopt) {
-  if (!when && git_signature_default(GitOut(s), r) == 0) return;
-  if (when)
-    check(
-        git_signature_new(GitOut(s), "Tsugumi", "tsugumi@localhost", *when, 0),
-        "signature");
-  else
-    check(git_signature_now(GitOut(s), "Tsugumi", "tsugumi@localhost"),
-          "signature");
-}
-
-std::optional<git_oid> head_oid(git_repository* r) {
-  git_oid id;
-  if (git_reference_name_to_id(&id, r, "HEAD") != 0)
-    return std::nullopt;  // unborn
-  return id;
-}
 
 // Use the same document/source areas as Store and ProjectFileList. Other
 // files enter a version only through the project's literal opt-in paths.
@@ -284,111 +218,6 @@ auto stage_project(git_repository* r, const stdfs::path& root,
   return tree;
 }
 
-std::string commit_tree(git_repository* r, const git_oid& tree_id,
-                        const std::vector<git_oid>& parents,
-                        const std::string& message, const char* update,
-                        std::optional<int64_t> when = std::nullopt) {
-  Tree tree;
-  check(git_tree_lookup(GitOut(tree), r, &tree_id), "tree");
-  std::vector<Commit> owned(parents.size());
-  std::vector<const git_commit*> ps;
-  for (size_t i = 0; i < parents.size(); ++i) {
-    check(git_commit_lookup(GitOut(owned[i]), r, &parents[i]), "parent");
-    ps.push_back(owned[i].get());
-  }
-  Sig sig;
-  signature(sig, r, when);
-  git_oid id;
-  check(git_commit_create(&id, r, update, sig.get(), sig.get(), "UTF-8",
-                          message.c_str(), tree.get(), ps.size(), ps.data()),
-        "commit");
-  return hex(&id);
-}
-
-// A branch name for a detached HEAD about to get a commit.
-std::string new_branch_name(git_repository* r, const std::string& from) {
-  std::string base = "try-" + from.substr(0, 7);
-  for (int n = 1;; ++n) {
-    std::string name = n == 1 ? base : base + "-" + std::to_string(n);
-    Ref ref;
-    if (git_branch_lookup(GitOut(ref), r, name.c_str(), GIT_BRANCH_LOCAL) != 0)
-      return name;
-  }
-}
-
-// A file of a commit's tree as text.
-std::optional<std::string> file_at(git_repository* r, git_tree* tree,
-                                   const char* path) {
-  TreeEntry e;
-  if (!tree || git_tree_entry_bypath(GitOut(e), tree, path) != 0)
-    return std::nullopt;
-  Blob b;
-  if (git_blob_lookup(GitOut(b), r, git_tree_entry_id(e.get())) != 0)
-    return std::nullopt;
-  return std::string(static_cast<const char*>(git_blob_rawcontent(b.get())),
-                     git_blob_rawsize(b.get()));
-}
-
-// Version presentation accepts object IDs rather than revspecs.
-auto lookup_version(git_repository* repo, const std::string& name, Commit& out)
-    -> void {
-  if (name.size() < 7 || name.size() > GIT_OID_HEXSZ ||
-      name.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-    throw Failed(FailureKind::invalid_request,
-                 "Use a Git version object ID or unambiguous abbreviation");
-  git_oid oid;
-  check(git_oid_fromstrn(&oid, name.c_str(), name.size()), "version id");
-  const auto status =
-      git_commit_lookup_prefix(GitOut(out), repo, &oid, name.size());
-  if (status == GIT_ENOTFOUND || status == GIT_EAMBIGUOUS)
-    throw Failed(FailureKind::not_found, "no unambiguous version " + name);
-  check(status, "version lookup");
-}
-
-auto parent_tree(git_commit* commit, Tree& tree) -> void {
-  if (git_commit_parentcount(commit) == 0) return;
-  Commit parent;
-  check(git_commit_parent(GitOut(parent), commit, 0), "parent");
-  check(git_commit_tree(GitOut(tree), parent.get()), "parent tree");
-}
-
-auto comment_files(git_repository* repo, git_tree* tree) -> comments::Files {
-  comments::Files files;
-  if (!tree) return files;
-  struct WalkData {
-    git_repository* repo;
-    comments::Files& files;
-  } data{repo, files};
-  check(git_tree_walk(
-            tree, GIT_TREEWALK_PRE,
-            [](const char* prefix, const git_tree_entry* entry, void* payload) {
-              auto& walk = *static_cast<WalkData*>(payload);
-              if (git_tree_entry_type(entry) != GIT_OBJECT_BLOB) return 0;
-              const std::string path =
-                  std::string(prefix) + git_tree_entry_name(entry);
-              if (!comments::is_comments(path) &&
-                  !(path.ends_with("/_card.json") && comments::card_of(path)))
-                return 0;
-              Blob blob;
-              const auto status = git_blob_lookup(GitOut(blob), walk.repo,
-                                                  git_tree_entry_id(entry));
-              if (status != 0) return status;
-              walk.files[path] = std::string(
-                  static_cast<const char*>(git_blob_rawcontent(blob.get())),
-                  git_blob_rawsize(blob.get()));
-              return 0;
-            },
-            &data),
-        "comment trees");
-  return files;
-}
-
-auto compare_comments(git_repository* repo, git_tree* before, git_tree* after)
-    -> std::vector<comments::Change> {
-  return comments::changes(comments::of(comment_files(repo, before)),
-                           comments::of(comment_files(repo, after)));
-}
-
 auto diff_reads(const std::string& path) -> bool {
   if (path == "tsugumi.json" || Document::is_lock_file(path))
     return true;  // layout.bin is where things sit, not what they do
@@ -496,47 +325,6 @@ bool Versions::enabled() const {
 std::string Versions::iso_utc(int64_t ms) { return iso(ms / 1000); }
 
 namespace {
-
-auto read_note(git_repository* repo, const char* ref, const git_oid& target)
-    -> std::optional<std::string> {
-  Note note;
-  const auto code = git_note_read(GitOut(note), repo, ref, &target);
-  if (code == GIT_ENOTFOUND) return std::nullopt;
-  check(code, "read note");
-  Blob blob;
-  check(git_blob_lookup(GitOut(blob), repo, git_note_id(note.get())),
-        "note blob");
-  return std::string(static_cast<const char*>(git_blob_rawcontent(blob.get())),
-                     git_blob_rawsize(blob.get()));
-}
-
-void write_note(git_repository* repo, const char* ref, const git_oid& target,
-                std::string_view bytes, std::optional<int64_t> when = {}) {
-  // git_note_create takes a NUL-terminated message. Store the FlatBuffer as a
-  // blob in the same notes tree so Git can still find it by commit id.
-  Index index;
-  check(git_index_new(GitOut(index)), "notes index");
-  std::vector<git_oid> parents;
-  git_oid tip;
-  if (resolve_commit(repo, ref, tip)) {
-    Commit parent;
-    check(git_commit_lookup(GitOut(parent), repo, &tip), "notes commit");
-    Tree tree;
-    check(git_commit_tree(GitOut(tree), parent.get()), "notes tree");
-    check(git_index_read_tree(index.get(), tree.get()), "notes index tree");
-    parents.push_back(tip);
-  }
-  const auto path = hex(&target);
-  git_index_entry entry{};
-  entry.path = path.c_str();
-  entry.mode = GIT_FILEMODE_BLOB;
-  check(git_blob_create_from_buffer(&entry.id, repo, bytes.data(), bytes.size()),
-        "write note blob");
-  check(git_index_add(index.get(), &entry), "write note entry");
-  git_oid tree_id;
-  check(git_index_write_tree_to(&tree_id, index.get(), repo), "write notes tree");
-  commit_tree(repo, tree_id, parents, "Record Tsugumi version", ref, when);
-}
 
 auto encode_runs(const std::vector<VersionRunNote>& entries) -> std::string {
   Tsugumi::Version::RunsT runs;
