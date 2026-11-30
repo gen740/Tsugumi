@@ -18,6 +18,7 @@ Writes docs/site/player-data/assets/<language>-<demo>.run.json.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -275,6 +276,33 @@ def resolved_ports(language, names) -> dict:
     return out
 
 
+def record_demo(language, name, project, key):
+    # A second recorder of this demo must not mix its images with the first
+    # run, or leave the first record published after its own attempt fails.
+    locks = ROOT / "build/player-recording-locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with (locks / key).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        record = OUT / f"{key}.run.json"
+        record.unlink(missing_ok=True)
+        for card, member in PREVIEWS.get(name, {}).items():
+            if member.endswith(".png"):
+                (OUT / f"{key}-{card}.png").unlink(missing_ok=True)
+        with (
+            tempfile.TemporaryDirectory(prefix="tsg-harvest-") as tmp,
+            tempfile.TemporaryDirectory(prefix=".harvest-", dir=OUT.parent) as staging_dir,
+        ):
+            staging = Path(staging_dir)
+            timeout = float(os.environ.get("HARVEST_TIMEOUT", 1800 if name == "glowroot" else 600))
+            result = harvest(language, name, project, Path(tmp), staging, timeout)
+            staged = staging / record.name
+            staged.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            for asset in staging.glob("*.png"):
+                asset.replace(OUT / asset.name)
+            staged.replace(record)
+            return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=("en", "ja"))
@@ -301,34 +329,21 @@ def main() -> int:
                 parser.error(f"unknown demo: {language}/{name}")
             key = name if name == "card-guide" else f"{language}-{name}"
             print(f"== {key}", flush=True)
-            record = OUT / f"{key}.run.json"
-            record.unlink(missing_ok=True)
-            for card, member in PREVIEWS.get(name, {}).items():
-                if member.endswith(".png"):
-                    (OUT / f"{key}-{card}.png").unlink(missing_ok=True)
-            with (
-                tempfile.TemporaryDirectory(prefix="tsg-harvest-") as tmp,
-                tempfile.TemporaryDirectory(prefix=".harvest-", dir=OUT.parent) as staging_dir,
-            ):
-                try:
-                    staging = Path(staging_dir)
-                    result = harvest(language, name, paths[name], Path(tmp), staging,
-                                     float(os.environ.get("HARVEST_TIMEOUT", 1800 if name == "glowroot" else 600)))
-                    staged = staging / record.name
-                    staged.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-                    for asset in staging.glob("*.png"):
-                        asset.replace(OUT / asset.name)
-                    staged.replace(record)
-                except Exception as e:
-                    print(f"{key}: FAILED {type(e).__name__}: {e}", flush=True)
-                    code = 1
-                    continue
+            try:
+                result = record_demo(language, name, paths[name], key)
+            except Exception as e:
+                print(f"{key}: FAILED {type(e).__name__}: {e}", flush=True)
+                code = 1
+                continue
             print(f"{key}: succeeded in {result['run']['wallSeconds']} s, "
                   f"{len(result['timeline'])} Cards, {len(result['artifacts'])} artifacts", flush=True)
         if args.ports:
             ports = resolved_ports(language, paths.values())
-            (OUT / f"{language}-ports.json").write_text(json.dumps(
-                {key: ports[value] for key, value in paths.items()}, ensure_ascii=False, separators=(",", ":")))
+            with tempfile.TemporaryDirectory(dir=OUT.parent) as staging_dir:
+                staged = Path(staging_dir) / f"{language}-ports.json"
+                staged.write_text(json.dumps({key: ports[value] for key, value in paths.items()},
+                                             ensure_ascii=False, separators=(",", ":")))
+                staged.replace(OUT / staged.name)
     return code
 
 
