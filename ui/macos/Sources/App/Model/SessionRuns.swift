@@ -1,0 +1,246 @@
+import Foundation
+import TsugumiAgentClient
+import TsugumiRPC
+
+/// Runs of a ProjectSession: starting and stopping them, and the state each
+/// Card shows from run notifications (invocations, execution-list batches,
+/// the timeline), with the core's clock. Also the run records and caches.
+extension ProjectSession {
+  var stopRequested: Bool { stopRunId != nil }
+  var canStopRun: Bool { runActive && !stopRequested && runStatus?.state != .cancelling }
+  /// Every Card of the run that is under way only waits (for a worker slot or its Nix store).
+  var runOnlyWaits: Bool {
+    let live = cardStates.values.filter { $0.state == .running || $0.state == .preparing }
+    return !live.isEmpty && live.allSatisfy { ExecutionActivityText($0)?.waiting == true }
+  }
+
+  var runActive: Bool {
+    guard let s = runStatus?.state else { return false }
+    return [.queued, .preparing, .running, .cancelling].contains(s)
+  }
+  var currentRunId: String? { runStatus?.runId }
+
+  /// The core clock now (ms since 1970), for elapsed times of a running run.
+  func coreNow() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) - (coreClockOffset ?? 0) }
+  private func sampleClock(_ coreMs: Int64?) {
+    guard let coreMs else { return }
+    let d = Int64(Date().timeIntervalSince1970 * 1000) - coreMs
+    if coreClockOffset == nil || d < coreClockOffset! { coreClockOffset = d }
+  }
+
+  func subscribeLogs(_ listener: @escaping (Tsugumi_RPC_LogAvailableT?) -> Void) -> () -> Void {
+    let id = UUID()
+    logListeners[id] = listener
+    return { [weak self] in self?.logListeners.removeValue(forKey: id) }
+  }
+
+  func refreshCacheUsage() async {
+    guard let rpc else { return }
+    do {
+      let request = Tsugumi_Host_HostRuntimeRequestT(); request.action = .command; request.command = "cache-usage"
+      let _: Tsugumi_Host_HostRuntimeT = try await CoreHostClient.shared.hostCall(.hostruntimerequest, request)
+      let usage = try await rpc.cacheUsage()
+      cacheUsage = usage
+    } catch { /* A failed measurement never interrupts execution. */ }
+  }
+
+  /// What a Card's invocation says about the Card, from a notification or from the run's record.
+  private func noteInvocation(_ inv: Tsugumi_RPC_InvocationSummaryT) {
+    let k = key(inv.card.path)
+    let prev = cardStates[k]
+    let n = inv.invocation ?? 0
+    if prev == nil || prev!.invocation <= n {
+      var next = CardRunState(state: inv.state, invocation: n, failure: inv.failure?.plainText)
+      next.notStarted = inv.failure?.notStartedText
+      next.executionState = inv.executionState
+      next.executionService = inv.executionService
+      next.executionActivity = inv.executionActivity
+      next.executionActivityDetail = inv.executionActivityDetail
+      next.executionLastActivity = inv.executionLastActivity
+      next.cpuMs = inv.cpuMs
+      next.lastOutputAt = inv.lastOutputAt
+      if (inv.state == .running || inv.state == .preparing) && inv.transferDirection?.isEmpty == false && inv.transferDone < inv.transferTotal {
+        next.transfer = String(localized: "ファイル転送: \(inv.transferName ?? "") (\(inv.transferDone)/\(inv.transferTotal) bytes)")
+      }
+      // Each notification carries the invocation's stages so far.
+      next.stages = inv.stages.compactMap { $0 }.compactMap { t in
+        Stage(phase: t.phase).map { StageRecord(stage: $0, outcome: t.outcome, start: t.start, end: t.end) }
+      }
+      next.cached = inv.buildCached == true
+      next.workerReused = inv.workerReused == true
+      next.sent = Set(inv.outputsSent.compactMap { $0 })
+      next.sentInRun = (prev?.sentInRun ?? []).union(next.sent)
+      next.startedAt = inv.startedAt
+      next.endedAt = inv.endedAt
+      cardStates[k] = next
+    }
+  }
+
+  private func noteBatch(_ batch: Tsugumi_RPC_RunBatchT) {
+    let card = key(batch.card.path)
+    if let current = runBatches[card] {
+      guard batch.activation > current.activation ||
+        (batch.activation == current.activation && (!current.complete || batch.complete)) else { return }
+    }
+    runBatches[card] = batch
+  }
+
+  func executionBatch(_ card: CardKey) -> Tsugumi_RPC_RunBatchT? {
+    guard let batch = runBatches[card], currentRunId != nil, runStatus?.executionRev == executionRev, !dirty else { return nil }
+    return batch
+  }
+
+  // The state the Canvas shows is presentation: each UI derives it from run
+  // notifications (execution-list batches) rather than asking hostd.
+  func canvasCardState(_ card: CardKey) -> Tsugumi_Data_CardState? {
+    if let batch = executionBatch(card), batch.executionList {
+      if runStatus?.state == .cancelled, !batch.complete || batch.failed { return .cancelled }
+      return batch.complete ? (batch.failed ? .failed : .succeeded) : .running
+    }
+    return cardStates[card]?.state
+  }
+
+  func executionWire(_ card: CardKey, _ port: String, output: Bool = true) -> (executionList: Bool, count: UInt32?) {
+    if output, kind(card) == .subgraph, let inner = boundarySource(card, output: port) {
+      return executionWire(inner.0, inner.1)
+    }
+    let batch = output ? executionBatch(card) : nil
+    if let emitted = batch?.outputs.compactMap({ $0 }).first(where: { $0.port == port }) {
+      return (emitted.executionList, emitted.executionList ? emitted.count : nil)
+    }
+    return (batch?.executionList == true && kind(card) != .collect, nil)
+  }
+
+  /// The Cards of the last run, for a project just opened: their notifications were sent before it was.
+  func restoreCardStates(_ c: RPCClient) async {
+    guard let run = runStatus?.runId, let page = try? await c.latestInvocations(runId: run),
+      runStatus?.runId == run  // a run started meanwhile has its own states
+    else { return }
+    for inv in page.records.compactMap({ $0 }) { noteInvocation(inv) }
+    for batch in page.batches.compactMap({ $0 }) { noteBatch(batch) }
+    if !runActive { await showRunPictures(run) }
+  }
+
+  func applyRunEvent(_ e: Tsugumi_RPC_RunEventT) {
+    guard let v = e.value else { return }
+    switch v.type {
+    case .runacceptedevent:
+      for bird in presences { bird.running() }
+      if let s = (v.value as? Tsugumi_RPC_RunAcceptedEventT)?.status, currentRunId != s.runId {
+        runStatus = s
+        sampleClock(s.acceptedAt)
+      }
+    case .runstatuschanged:
+      if let s = (v.value as? Tsugumi_RPC_RunStatusChangedT)?.status, s.runId == runStatus?.runId || runStatus == nil {
+        runStatus = s
+      }
+    case .runcardchanged:
+      if let inv = (v.value as? Tsugumi_RPC_RunCardChangedT)?.invocation {
+        if inv.batchActivation != nil {
+          batchHistoryRevision += 1
+          guard e.runId == currentRunId else { break }
+        }
+        if inv.executionState != .unspecified {
+          remoteHistoryRevision += 1
+          for listener in logListeners.values { listener(nil) }
+          // Recovery also publishes events for runs already in history.
+          guard e.runId == currentRunId else { break }
+        }
+        noteInvocation(inv)
+        sampleClock(inv.endedAt ?? (inv.state == .running ? inv.stages.last??.start : nil))
+        recordTimeline(key(inv.card.path), inv)
+      }
+    case .runbatchchanged:
+      if let batch = (v.value as? Tsugumi_RPC_RunBatchChangedT)?.batch {
+        batchHistoryRevision += 1
+        if e.runId == currentRunId { noteBatch(batch) }
+      }
+    case .runfinished:
+      if let s = (v.value as? Tsugumi_RPC_RunFinishedT)?.summary.status { runStatus = s }
+      lastFinished = Date()
+    default:
+      break
+    }
+  }
+
+  private func recordTimeline(_ k: CardKey, _ inv: Tsugumi_RPC_InvocationSummaryT) {
+    let n = inv.invocation ?? 0
+    let stages = TimelineEntry.stages(inv.stages)
+    if let i = timeline.firstIndex(where: { $0.card == k && $0.invocation == n }) {
+      timeline[i].state = inv.state
+      timeline[i].startedAt = inv.startedAt ?? timeline[i].startedAt
+      timeline[i].endedAt = inv.endedAt ?? timeline[i].endedAt
+      if !stages.isEmpty { timeline[i].stages = stages }
+    } else {
+      timeline.append(TimelineEntry(card: k, invocation: n, state: inv.state, startedAt: inv.startedAt, endedAt: inv.endedAt,
+                                    stages: stages))
+    }
+  }
+
+  /// A Card that took a name another Card had starts without that Card's result and run state.
+  func forgetResult(_ k: CardKey) {
+    cardStates[k] = nil
+  }
+
+  func run(card: [String], propagate: Bool) async throws {
+    _ = await finishDraftEdit()
+    guard inlineDraft == nil else {
+      throw RPCFailure(kind: .validationFailed, diagnostic: String(localized: "変更を保存できないため実行できません。"))
+    }
+    guard let client else { throw RPCError.disconnected }
+    if dirty { await save() }
+    if dirty {
+      throw RPCFailure(kind: .validationFailed, diagnostic: saveError ?? String(localized: "変更を保存できないため実行できません。"))
+    }
+    let op = UUID()
+    let parallel = UInt32(max(1, min(64, AppPreferences.shared.maxConcurrency)))
+    do {
+      let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate, maxConcurrency: parallel)
+      // A fast or empty run may already have reported newer state.
+      if currentRunId != accepted.run.runId {
+        runStatus = accepted.run
+      }
+    } catch let failure as RPCFailure where failure.kind == .notFound && failure.args["host_path_name"] != nil {
+      guard let projectId, let name = failure.args["host_path_name"] else { throw failure }
+      if failure.args["host_path_refresh"] == "true" {
+        reconnect()
+        notice = .info(String(localized: "ホストパスを更新するために再接続しています。接続後にもう一度実行してください。"))
+        return
+      }
+      let scope = failure.args["host_path_scope"] ?? ""
+      let declarations = (scope.isEmpty ? project : external(scope)?.project)?["hostPaths"]?.array ?? []
+      let description = declarations.first { $0["name"]?.string == name }?["description"]?.string
+      guard let folder = await HostPathsSettings.chooseFolder(name, description: description) else { throw failure }
+      _ = try await HostPathsSettings.setBinding(project: projectId, scope: scope, name: name, folder: folder)
+      reconnect()
+      notice = .info(String(localized: "フォルダを割り当てました。もう一度実行してください。"))
+    } catch RPCError.disconnected {
+      // Never re-send blindly: look the operation up after reconnecting.
+      reconnect()
+      throw RPCError.disconnected
+    }
+  }
+
+  func cancelRun() async {
+    await cancelRun { [client] id in
+      guard let client else { throw RPCError.disconnected }
+      return try await client.cancel(runId: id)
+    }
+  }
+
+  func cancelRun(send: (String) async throws -> Tsugumi_RPC_RunStatusT) async {
+    guard canStopRun, let id = currentRunId else { return }
+    stopRunId = id
+    stopError = nil
+    do {
+      let status = try await send(id)
+      guard stopRunId == id, status.runId == id else { return }
+      runStatus = status
+    } catch {
+      guard stopRunId == id else { return }
+      stopRunId = nil
+      let reason = error.localizedDescription
+      stopError = String(localized: "停止を要求できませんでした（\(reason)）")
+    }
+  }
+}
