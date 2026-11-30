@@ -160,10 +160,10 @@ public actor EnvironmentManager {
   public func activityBeforeQuit() async throws -> Bool { try await client.activityBeforeQuit() }
   public func releaseForQuit() async { await client.releaseForQuit() }
   public func shutdownForUpdate() async { await client.stopResident() }
-  /// The shared VM's size: what its next start uses, the defaults and limits
-  /// of this Mac (hostd's), and the store disk file now (GiB).
+  /// The shared VM's size: the defaults and limits of this Mac (hostd's), and
+  /// the store disk file now (GiB).
   public struct VMSize: Sendable, Equatable {
-    public var next: VMResources, defaults: VMResources, limits: VMResources
+    public var defaults: VMResources, limits: VMResources
     public var storeDiskGiB: Int
   }
   public func vmSize() async throws -> VMSize {
@@ -171,7 +171,7 @@ public actor EnvironmentManager {
     func size(_ value: Tsugumi_Host_VMResourcesT?) -> VMResources {
       VMResources(cpus: Int(value?.cpus ?? 0), memoryGiB: Int(value?.memoryGib ?? 0), storeGiB: Int(value?.storeGib ?? 0))
     }
-    return VMSize(next: size(reply.vmResources), defaults: size(reply.vmDefaultResources),
+    return VMSize(defaults: size(reply.vmDefaultResources),
                   limits: size(reply.vmLimits), storeDiskGiB: Int(reply.storeDiskGib))
   }
   public func resetConfirmation(english: Bool) async throws -> String {
