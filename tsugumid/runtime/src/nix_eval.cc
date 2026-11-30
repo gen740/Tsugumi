@@ -101,6 +101,27 @@ auto executable_path() -> std::filesystem::path {
 
 }  // namespace
 
+// Nix's initGC expands the Boehm heap at start to a quarter of physical
+// memory, up to 384 MiB, so that small evaluations never collect. The
+// evaluator then fills that heap instead of collecting, and a project's
+// evaluator stayed around 505 MiB RSS after a few runs. With a 64 MiB start
+// it held 287 MiB after the same four runs, in the same run time (19-20 s);
+// the heap still grows when an evaluation needs more. An explicit
+// GC_INITIAL_HEAP_SIZE in the core's environment is kept.
+auto nix_evaluator_environment(char** env) -> std::vector<std::string> {
+  constexpr std::string_view heap = "GC_INITIAL_HEAP_SIZE=";
+  std::vector<std::string> out;
+  bool heap_set = false;
+  for (auto e = env; *e; ++e) {
+    const std::string_view entry(*e);
+    if (entry.starts_with("NIX_PATH=")) continue;
+    heap_set = heap_set || entry.starts_with(heap);
+    out.emplace_back(entry);
+  }
+  if (!heap_set) out.push_back(std::string(heap) + std::to_string(64u << 20));
+  return out;
+}
+
 // One process keeps the evaluator and its cache warm. The front waiter owns
 // the connection. Cancelling a queued caller removes only that waiter.
 struct NixEvaluator::Impl {
@@ -142,9 +163,7 @@ struct NixEvaluator::Impl {
 
     proc::Spec spec;
     spec.argv = {executable_path(), "--nix-evaluator"};
-    for (auto e = environ; *e; ++e)
-      if (!std::string_view(*e).starts_with("NIX_PATH="))
-        spec.env.emplace_back(*e);
+    spec.env = nix_evaluator_environment(environ);
     spec.stderr_fd = STDERR_FILENO;
     spec.fds.emplace_back(kEvaluatorSocket, child.get());
     spec.fds.emplace_back(kCoreLifetime, reader.get());

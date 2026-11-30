@@ -41,6 +41,19 @@ TEST(DefinitionEvaluationKey, SeparatesDefinitionContentAndTargetSystem) {
   EXPECT_EQ(key, operational.evaluation_key());
 }
 
+TEST(NixEvaluatorEnvironment, StartsWithA64MiBGcHeapAndNoNixPath) {
+  std::string path = "PATH=/bin", nix_path = "NIX_PATH=nixpkgs=/elsewhere";
+  char* inherited[] = {path.data(), nix_path.data(), nullptr};
+  EXPECT_EQ(nix_evaluator_environment(inherited),
+            (std::vector<std::string>{"PATH=/bin",
+                                      "GC_INITIAL_HEAP_SIZE=67108864"}));
+  // An explicit setting in the core's environment is kept.
+  std::string heap = "GC_INITIAL_HEAP_SIZE=1048576";
+  char* tuned[] = {heap.data(), nullptr};
+  EXPECT_EQ(nix_evaluator_environment(tuned),
+            std::vector<std::string>{heap});
+}
+
 class DefinitionEvaluation : public ::testing::Test {
  protected:
   static auto SetUpTestSuite() -> void { NixEvaluator::init_process(); }

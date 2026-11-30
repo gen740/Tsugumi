@@ -108,6 +108,10 @@ struct ExpressionResult {
   std::optional<std::string> build_error;
 };
 
+// The environment of the evaluator process: the core's own, without NIX_PATH,
+// with a 64 MiB initial Boehm GC heap unless GC_INITIAL_HEAP_SIZE is set.
+auto nix_evaluator_environment(char** env) -> std::vector<std::string>;
+
 inline auto sandboxed_daemon_build_allowed(bool trusted_client,
                                            std::string_view guest_sandbox)
     -> bool {
