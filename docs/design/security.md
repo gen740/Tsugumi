@@ -135,7 +135,7 @@ The host loads an `html` view in an isolated frame and carries its data over a t
 
 ## 5. Limits on Nix evaluation
 
-A Card's `default.nix` may contain any Nix expression, but evaluation enforces these limits (`tsugumid/runtime/src/nix_eval.cc`, `vm/guest/vm-boot.nix`):
+A Card's `default.nix` may contain any Nix expression, but evaluation enforces these limits (`tsugumid/runtime/src/nix_evaluator_process.cc`, `vm/guest/vm-boot.nix`):
 
 - `restrictEval = true` limits reads to participating Card definitions, generated input files and sources materialized from the participating projects' locks. The core verifies each NAR hash before handing its store path to the evaluator. Named lookups from a Card use its owning project's declarations and lock, independently for every external. Host `NIX_PATH` is ignored and `builtins.nixPath` is empty.
 - `enableImportFromDerivation = false` and empty `allowedUris` keep evaluation separate from builds and network fetching. Evaluation rejects fetch primitives and `builtins.getFlake`. Explicit lock updates resolve URLs with `fetchTree`. Fixed-output build derivations can fetch content pinned by hash.

@@ -10,7 +10,7 @@ if(TSUGUMI_HOST_SQLITE_LIBRARY)
 else()
   target_link_libraries(native_sqlite INTERFACE PkgConfig::SQLITE3)
 endif()
-# A project's versions are a git repository (tsugumid/runtime/src/versions.cc).
+# A project's versions are a git repository (tsugumid/runtime/src/version_git.cc).
 pkg_check_modules(LIBGIT2 REQUIRED IMPORTED_TARGET libgit2)
 # The embedded Nix evaluator: the same Nix version as the environment's daemon.
 pkg_check_modules(NIX REQUIRED IMPORTED_TARGET nix-expr nix-store nix-fetchers nix-flake nix-util)
