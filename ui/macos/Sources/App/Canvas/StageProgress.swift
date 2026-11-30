@@ -56,27 +56,6 @@ enum Stage: Int, CaseIterable, Identifiable {
     }
   }
 
-  /// The filled variant shown while the stage runs (where one exists).
-  var activeSymbol: String {
-    switch self {
-    case .prepare: return "shippingbox.fill"
-    case .build: return "hammer.fill"
-    case .execute: return "play.fill"
-    case .validate: return "checkmark.shield.fill"
-    case .save: return "externaldrive.fill"
-    case .waiting, .evaluate, .done: return symbol
-    }
-  }
-
-  /// The log stream that holds what this stage printed.
-  var logStream: Tsugumi_Data_LogStream {
-    switch self {
-    case .prepare, .evaluate, .build: return .build
-    case .execute: return .output
-    case .waiting, .validate, .save, .done: return .journal
-    }
-  }
-
   init?(phase: Tsugumi_Data_Phase) {
     switch phase {
     case .prepare: self = .prepare
