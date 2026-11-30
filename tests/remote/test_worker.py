@@ -1548,6 +1548,45 @@ def test_limits_require_delegation(worker):
     assert response.bodyType == R.ReplyBody.Failure and response.body.code == R.ErrorCode.Rejected
 
 
+def test_limits_respect_delegated_parent_capacity(worker, tmp_path):
+    # Use only a new, empty subtree of the test runner's existing delegation.
+    parent = Path("/sys/fs/cgroup") / ("tsugumi-test-" + uuid4().hex)
+    try:
+        parent.mkdir()
+    except OSError as error:
+        pytest.skip(f"no writable test delegation: {error}")
+    child = parent / "jobs"
+    try:
+        if not {"cpu", "memory"} <= set((parent / "cgroup.controllers").read_text().split()):
+            pytest.skip("test runner has no delegated CPU and memory controllers")
+        (parent / "cgroup.subtree_control").write_text("+cpu +memory")
+        (parent / "cpu.max").write_text("25000 100000")
+        (parent / "memory.max").write_text(str(128 << 20))
+        child.mkdir()
+        root = tmp_path / "delegated"
+        root.mkdir()
+        peer = Worker(root, worker.command[0], extra=("--cgroup-root", str(child)))
+        try:
+            assert peer.caps.resourceLimits
+            assert 0 < peer.caps.cpuCapacityMillis <= 250
+            assert 0 < peer.caps.memoryCapacityBytes <= 128 << 20
+            job = "a" * 64
+            digest = peer.upload(job, b"input")
+            spec = R.JobSpecT.InitFromPackedBuf(peer.spec(digest))
+            for field, value in (("cpuMillis", 251), ("memoryBytes", 129 << 20)):
+                setattr(spec, field, value)
+                response = peer.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=R.pack(spec)), job=job)
+                assert response.bodyType == R.ReplyBody.Failure and response.body.code == R.ErrorCode.Rejected
+                assert "capacity" in R.string(response.body.message)
+                setattr(spec, field, 0)
+        finally:
+            peer.close()
+    finally:
+        if child.exists():
+            child.rmdir()
+        parent.rmdir()
+
+
 def test_card_secret_names_and_delivery_admission(worker):
     """A spec names its Card secrets only; their values are accepted once, for
     the job's fingerprint, while the job waits for them, and never kept."""

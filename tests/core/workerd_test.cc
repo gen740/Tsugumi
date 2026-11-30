@@ -213,11 +213,14 @@ auto journal_test(const stdfs::path& root) -> void {
          "chunked binary transfer");
   get.limit = kChunkBytes + 1;
   rejected([&] { get_blob(j, job, get, core); });
+  const auto inputs = parse_input_blobs(*parse_spec(bytes));
+  rejected([&] { j.submit(job, bytes, inputs, core, "capacity exceeded"); });
   auto accepted = submit(j, job, bytes, core);
   expect(accepted.state == R::JobState::Queued &&
              accepted.fingerprint == fingerprint,
          "submit receipt");
-  expect(submit(j, job, bytes, core).fingerprint == accepted.fingerprint,
+  expect(j.submit(job, bytes, inputs, core, "capacity exceeded").fingerprint ==
+             accepted.fingerprint,
          "resubmission changed the receipt");
   rejected([&] { submit(j, job, spec(p.digest, 61), core); });
   rejected([&] { j.cancel(job, std::string(64, 'f')); });
