@@ -89,8 +89,8 @@ The lock below is an example of the pins for these declarations. Use an explicit
     {
       "name": "tsugumi-kit",
       "url": "github:gen740/tsugumi-kit/main",
-      "rev": "2a14f78b158489dd573d18cb1bc164be8131fe72",
-      "narHash": "sha256-MfV/Ni2vt3G2ODCrRmgqCO182zk6oq6AhjNSDLUqf54="
+      "rev": "e0b1d2d3e93256653e08537605dbe2677e18e27b",
+      "narHash": "sha256-WykdjcdDEEWSxJIKcyw5qAQ9gzFfhxJ/x5PqTcR5vqA="
     }
   ]
 }

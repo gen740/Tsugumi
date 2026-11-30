@@ -44,7 +44,7 @@ export TSUGUMI_DEMOS_DIR=$(nix build --no-link --print-out-paths .#demos)
 
 With no demo IDs, the recorder runs every executable demo in both catalogs and the English Card guide. Drafts remain plans. Use `--language ja report` to refresh one recording. Live Stream receives its seed from the recorder. The recorder consumes point-cloud messages and plays Glowroot through its view protocol. It records these inputs alongside the starting Card, concurrency, source revision and hash, host, execution timeline and artifact inventory. `HARVEST_TIMEOUT` sets the per-run deadline in seconds.
 
-Each language has its own resolved ports, recordings and preview images under `player-data/assets/`. The player matches the SHA-256 of the entire project tree, including nested definitions, parameters, file contents, executable bits and dependency locks. A recording attempt removes the previous record first and publishes a replacement only after the new run succeeds. Any failed attempt makes the command exit unsuccessfully.
+Each language has its own resolved ports, recordings and preview images under `player-data/assets/`. The source revision identifies the pinned demo commit or, for the Card guide, the Git blob of the Markdown file containing the project. The player matches the SHA-256 of the entire project tree, including nested definitions, parameters, file contents, executable bits and dependency locks. A recording attempt removes the previous record first and publishes a replacement only after the new run succeeds. Any failed attempt makes the command exit unsuccessfully.
 
 ## Moving SVGs
 

@@ -233,7 +233,7 @@ def harvest(language: str, demo: str, project: str, tmp: Path, staging: Path, ti
                 outputs[card] = artifact_preview(c, artifact_id, preview, f"{language}-{demo}", card, staging)
         if demo == "card-guide":
             revision = subprocess.check_output(
-                ["git", "log", "-1", "--format=%H", "--", "docs/CardGuide.md"], cwd=ROOT, text=True).strip()
+                ["git", "hash-object", "docs/CardGuide.md"], cwd=ROOT, text=True).strip()
         else:
             revision = json.loads((ROOT / "flake.lock").read_text())["nodes"]["tsugumi-demos"]["locked"]["rev"]
         with daemon.binary.open("rb") as executable:
