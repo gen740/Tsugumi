@@ -1,7 +1,8 @@
+import { type Notification, SessionConnection } from './sessionConnection'
 import { errorMessage } from '../errorMessage'
 import { fileCard, fileComments, fileProject } from '../../shared/gen/document-values'
 import { structuredValue } from "../../shared/structuredValue"
-import type { EnvironmentState, InlineDraft, SyncState, UndoEntry } from './sessionState'
+import type { InlineDraft, SyncState, UndoEntry } from './sessionState'
 import { type CardRunState, cardState, executionActivityText, livenessText, remoteExecutionLabel, stageRecords, type TimelineEntry } from './cardRunState'
 import { parameterFloat } from './cardParameters'
 import { BUILTIN_CARDS, cardIcon, type CardKind, type DefinitionTemplate, definitionKind, templateBaseName } from './cardDefinition'
@@ -17,17 +18,15 @@ import { VersionCommentT } from '../../shared/gen/tsugumi/rpc/version-comment'
 import { RevisionEdit } from '../ui/revisionEdit'
 import { LiveView, LiveViews } from './liveViews'
 import { api, onServerEvent } from '../api'
-import { projectHost } from '../wire/projectHost'
 import { hostCall, onHostEvent, onHostOpen, sharedHost, type HostConnection } from '../wire/host'
 import { decodeViewInput } from '../wire/hostViews'
-import { environmentHost, environmentProgress, environmentState } from '../wire/environment'
+import { environmentProgress, environmentState } from '../wire/environment'
 import { parse, arr, clone, dbl, get, isObj, J, jeq, JObj, num, obj, real, serialize, str, tryParse } from '../../shared/json'
-import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, Transport, uuid, webSocketTransport, rpcErrorText } from '../wire/rpc'
+import { cardPath, D, R, LiveDisplayUpdate, RPCClient, RPCError, RPCFailure, s, segs, sOpt, uuid, rpcErrorText } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid, StageProgress } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
 import { type CardKey, cloneDef, defEq, type DefinitionDraft, diag, type Diagnostic, type ExternalProject, key, path, type PortInfo, portTypeName, type ResolvedCard } from './documentValues'
 import { cardNotes, layoutView, noteId, parseReadme, printReadme, splitCardNotes } from './documents'
-import { Observable } from './observable'
 import { prefs } from './prefs'
 import { runMark } from './runMark'
 import { failureText, notStartedText } from './workerSelection'
@@ -40,66 +39,18 @@ const mapEq = <V>(a: Map<string, V>, b: Map<string, V>, eq: (x: V, y: V) => bool
 
 const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.RunState.cancelling]
 
-/** A failure to reach the tsugumid, as opposed to one while reading the project. */
-class Unreached extends Error {
-  constructor(readonly cause: unknown) {
-    super(rpcErrorText(cause))
-  }
-}
-type Notification = Parameters<NonNullable<RPCClient['onNotification']>>[0]
-
 // One open project: shared by every view showing it. Owns the RPC
 // connection, the confirmed document (from tsugumid), the local draft with
 // undo/redo, run progress, displays and logs. Every edit is saved at once:
 // the draft holds only what is on its way to the core, or what could not be
 // saved (a run in progress, a lost connection).
-export class ProjectSession extends Observable {
+export class ProjectSession extends SessionConnection {
   readonly presence = new SavePresence()
-
-  projectHost = projectHost
-  projectTrust: number | undefined
-  trustedFolder = ''
-  async refreshProjectTrust() {
-    const result = await this.projectHost.trust(this.dir)
-    this.projectTrust = result.decision
-    this.trustedFolder = s(result.trustedFolder)
-    this.changed()
-  }
-  async setProjectTrust(trusted: boolean) {
-    try {
-      const result = await this.projectHost.trust(this.dir, trusted ? H.ProjectTrustDecision.Trusted : H.ProjectTrustDecision.Untrusted)
-      this.projectTrust = result.decision
-      this.trustedFolder = s(result.trustedFolder)
-    } catch (error) { this.connectionMessage = rpcErrorText(error) }
-    this.changed()
-  }
 
   readonly viewId: string
   readonly origin: string
-
-  // Connection
-  environmentHost = environmentHost
-  private environmentKey?: string
-  environment: EnvironmentState = { state: 'stopped' }
-  connected = false
-  connectionMessage?: string
-  /** The last connection failed before the project could be read (tsugumid was not reached), not while reading it. */
-  connectionFailed = false
-  /** Opens the transport to a tsugumid (the tests give their own). */
-  openTransport: (url: string, signal?: AbortSignal) => Promise<Transport> = webSocketTransport
-  private connectionEpoch?: symbol
-  private connecting?: AbortController
-  private client?: RPCClient
   private subscription?: string
   private lastSeq = 0n
-  projectId?: string
-  endpoint?: string
-  readyFile?: string
-  private reconnecting = false
-  private environmentChange?: Promise<unknown>
-  /** Hostd is restarting the environment to change its shared folders: the
-   *  window keeps the project and the chat and shows the restart as a status. */
-  restartingEnvironment = false
 
   // Confirmed document (owned by core)
   rev = 0n
@@ -134,10 +85,8 @@ export class ProjectSession extends Observable {
   redoStack: UndoEntry[] = []
   saveError?: string
   cacheUsage?: R.ProjectCacheUsageResultT
-  /** Last user-facing problem of an action (run refused, import failed, ...). */
-  notice?: string
 
-  private readonly documentRevisions = new DocumentRevisions()
+  protected readonly documentRevisions = new DocumentRevisions()
   operateProject = projectOperation
   private operationTask?: Promise<R.SaveResultT>
 
@@ -147,7 +96,6 @@ export class ProjectSession extends Observable {
   cameras = new Map<CardKey, { x: number; y: number; zoom: number }>()
   private viewRev = 0n
   private viewSaveTimer?: ReturnType<typeof setTimeout>
-  private closed = false
 
   // Runs
   private stopRunId?: string
@@ -258,7 +206,7 @@ export class ProjectSession extends Observable {
     })().catch(() => {})
   }
 
-  private resetLiveViews() {
+  protected resetLiveViews() {
     for (const view of this.liveViews.values()) if (view.live) this.reportLiveView(view, true)
     this.liveViews.reset()
   }
@@ -393,10 +341,6 @@ export class ProjectSession extends Observable {
     return { executionList: batch?.executionList === true && this.kind(card) !== 'collect' }
   }
 
-  get rpc(): RPCClient | undefined {
-    return this.client
-  }
-
   async refreshExecutionServices() {
     const client = this.client
     if (!client) return
@@ -411,155 +355,11 @@ export class ProjectSession extends Observable {
     return this.connected && !this.runActive
   }
 
-  // ---- Connection ------------------------------------------------------------------
-
-  start(moveAside = false) {
-    // Shown as starting at once: the loading card, never a "stopped" page.
-    if (this.environment.state === 'stopped' || moveAside) {
-      this.environment = { state: 'starting', message: '' }
-    }
-    void this.openConnection(moveAside)
-  }
-
-  private async openConnection(moveAside = false) {
-    if (this.closed) return
-    const epoch = this.connectionEpoch = Symbol()
-    this.connecting?.abort()
-    const connection = this.connecting = new AbortController()
-    this.connectionMessage = undefined
-    this.changed()
-    try {
-      await this.refreshProjectTrust()
-      connection.signal.throwIfAborted()
-      const env = await this.environmentHost.start(this.dir, moveAside)
-      if (epoch !== this.connectionEpoch || this.closed) return
-      this.environment = env
-      this.changed()
-      if (env.state !== 'ready') return
-      const { client: c, opened } = await this.openProject(env.endpoint!, env.token, env.projectId, connection.signal)
-      if (this.closed || epoch !== this.connectionEpoch) {
-        c.close()
-        return
-      }
-      this.client = c
-      this.projectId = env.projectId
-      this.endpoint = env.endpoint
-      this.readyFile = env.readyFile
-      this.applyOpen(opened)
-      this.connected = true
-      this.listen(c)
-      c.onClose = () => {
-        if (this.client !== c) return
-        this.documentRevisions.disconnect(new RPCError('disconnected', L('接続していません')))
-        this.connected = false
-        this.resetLiveViews()
-        this.changed()
-        this.reconnect()
-      }
-      if (this.makeRepositoryOnConnect) {
-        this.makeRepositoryOnConnect = false
-        await c.versionInit(uuid(), 'ui').catch(() => {})
-      }
-      this.changed()
-      await this.restoreCardStates(c)
-    } catch (e) {
-      if (epoch !== this.connectionEpoch || this.closed) return
-      this.connected = false
-      this.resetLiveViews()
-      this.connectionFailed = e instanceof Unreached
-      this.connectionMessage = rpcErrorText(e instanceof Unreached ? e.cause : e)
-      if (this.environment.state === 'starting' || this.environment.state === 'reconnecting') this.environment = { state: 'ready' }
-      this.changed()
-    } finally {
-      if (this.connecting === connection) this.connecting = undefined
-    }
-  }
-
-  private applyOpen(opened: R.OpenResultT) {
+  protected applyOpen(opened: R.OpenResultT) {
     this.apply(opened.snapshot!)
     this.subscription = s(opened.subscriptionId)
     this.lastSeq = opened.seq ?? 1n
     if (opened.movedState) this.notice = L('古い保存データを「{0}」に退避しました。不要になったら削除できます。', s(opened.movedState))
-  }
-
-  private async openProject(endpoint: string, token: string | undefined, projectId: string | undefined, signal: AbortSignal) {
-    let client: RPCClient | undefined
-    const cancel = () => client?.close()
-    try {
-      try {
-        client = new RPCClient(await this.openTransport(endpoint, signal))
-        signal.throwIfAborted()
-        signal.addEventListener('abort', cancel, { once: true })
-        await client.connect(token, projectId || undefined)
-      } catch (e) {
-        if (e instanceof RPCError && e.code === 'disconnected') throw new Unreached(e)
-        throw e
-      }
-      const opened = await client.open(this.viewId)
-      signal.throwIfAborted()
-      return { client, opened }
-    } catch (e) {
-      client?.close()
-      throw e
-    } finally {
-      signal.removeEventListener('abort', cancel)
-    }
-  }
-
-  /** Reconnects after a lost connection: Hello -> Open -> re-read state. */
-  reconnect() {
-    if (this.closed || this.reconnecting || this.environmentChange) return
-    this.reconnecting = true
-    this.environment = { state: 'reconnecting' }
-    const old = this.client
-    this.client = undefined
-    old?.close()
-    this.connected = false
-    this.resetLiveViews()
-    this.changed()
-    void (async () => {
-      // The host Start request joins a restart and answers only when ready or
-      // failed; a fixed number of browser retries cannot budget VM startup.
-      if (!this.closed && !this.environmentChange) await this.openConnection()
-      this.reconnecting = false
-    })()
-  }
-
-  /** Pause this view while hostd changes shares and restarts the environment. */
-  async withEnvironmentChange<T>(operation: () => Promise<T>): Promise<T> {
-    while (this.environmentChange) { try { await this.environmentChange } catch {} }
-    if (this.closed) throw new Error(L('接続していません'))
-    const run = (async () => {
-      let completed: { value: T } | undefined
-      this.connectionEpoch = Symbol()
-      const old = this.client
-      this.client = undefined
-      old?.close()
-      this.connected = false
-      this.resetLiveViews()
-      this.environment = { state: 'starting', message: L('tsugumid の応答を待っています') }
-      this.restartingEnvironment = true
-      this.changed()
-      try {
-        const value = await operation()
-        completed = { value }
-        await this.openConnection()
-        if (!this.connected) throw new Error(this.connectionMessage ?? L('接続していません'))
-        return value
-      } catch (error) {
-        if (!this.connected) await this.openConnection()
-        if (completed && this.connected) return completed.value
-        throw error
-      }
-    })()
-    this.environmentChange = run
-    try { return await run } finally {
-      if (this.environmentChange === run) {
-        this.environmentChange = undefined
-        this.restartingEnvironment = false
-        this.changed()
-      }
-    }
   }
 
   /** The project was left: no more connections, whatever is under way. */
@@ -577,53 +377,12 @@ export class ProjectSession extends Observable {
     this.resetLiveViews()
   }
 
-  async stopEnvironment() {
-    this.connectionEpoch = Symbol()
-    this.connecting?.abort()
-    const c = this.client
-    this.client = undefined
-    c?.close()
-    this.connected = false
-    this.resetLiveViews()
-    this.changed()
-    try { this.environment = await this.environmentHost.stop(this.dir) }
-    catch (error) { this.connectionMessage = rpcErrorText(error) }
-    this.changed()
-  }
-
   dispose() {
     this.offEvents()
     this.offHost()
     this.offHostOpen()
     this.client?.close()
     this.resetLiveViews()
-  }
-
-  /** Notifications are taken in as they arrive and applied in batches at most
-   *  once per frame (or four times a second with no frames): a run with thousands of short invocations causes one
-   *  view update per batch, not per event. */
-  private listen(c: RPCClient) {
-    let inbox: Notification[] = []
-    c.onNotification = (e) => {
-      if (this.client !== c) return
-      inbox.push(e)
-      if (inbox.length > 1) return
-      const apply = () => {
-        cancelAnimationFrame(frame)
-        clearTimeout(timer)
-        const batch = inbox
-        inbox = []
-        if (this.client !== c) return
-        for (const ev of batch) {
-          if (this.client !== c) break
-          this.handle(ev)
-        }
-        this.changed()
-      }
-      const frame = requestAnimationFrame(apply)
-      // A tab in the background has no frames: the run still goes on, and must be seen to.
-      const timer = setTimeout(apply, 250)
-    }
   }
 
   /** What a Card's invocation says about the Card, from a notification or from the run's record. */
@@ -659,7 +418,7 @@ export class ProjectSession extends Observable {
   }
 
   /** The Cards of the last run, for a project just opened: their notifications were sent before it was. */
-  private async restoreCardStates(c: RPCClient) {
+  protected async restoreCardStates(c: RPCClient) {
     const run = sOpt(this.runStatus?.runId)
     if (!run) return
     const page = await c.latestInvocations(run).catch(() => undefined)
@@ -671,7 +430,7 @@ export class ProjectSession extends Observable {
     if (!this.runActive) await this.showRunPictures(run)
   }
 
-  private handle(e: Notification) {
+  protected handle(e: Notification) {
     this.notificationCount++
     if (e.subscriptionId !== this.subscription) return // stale subscription
     if (e.seq !== this.lastSeq + 1n) {
@@ -750,8 +509,6 @@ export class ProjectSession extends Observable {
         break
     }
   }
-
-  // ---- Applying core state -----------------------------------------------------------
 
   private readDefinitions(defs: R.DefinitionT[]) {
     for (const d of defs) {
@@ -930,8 +687,6 @@ export class ProjectSession extends Observable {
     }
   }
 
-  // ---- Editing (draft, undo/redo) ------------------------------------------------------
-
   /** Confirmed definitions as definition files (card, meta, link). */
   get confirmedDefinitionDrafts(): Map<string, DefinitionDraft> {
     const d = new Map<string, DefinitionDraft>()
@@ -1102,8 +857,6 @@ export class ProjectSession extends Observable {
     this.changed()
   }
 
-  // ---- View state ------------------------------------------------------------------
-
   saveViewSoon(scope: string[], selection: Set<CardKey>) {
     clearTimeout(this.viewSaveTimer)
     this.viewSaveTimer = setTimeout(async () => {
@@ -1130,8 +883,6 @@ export class ProjectSession extends Observable {
     this.changed()
     return true
   }
-
-  // ---- Runs --------------------------------------------------------------------
 
   hostPathPrompt?: { scope: string; name: string }
 
@@ -1184,8 +935,6 @@ export class ProjectSession extends Observable {
     }
     this.changed()
   }
-
-  // ---- Document helpers ------------------------------------------------------------
 
   private isSubgraph(prefix: string, id: string): boolean {
     const card = prefix === '' ? this.definitions.get(id) : this.external(prefix)?.definitions.get(id)?.card
@@ -1323,8 +1072,6 @@ export class ProjectSession extends Observable {
     fn(n.meta as JObj)
     this.setCardDefinition(k, n)
   }
-
-  // ---- Comments on a Card (its _comments.json) ------------------------------------------
 
   /** What the user asks of this Card, in the order written. */
   comments(k: CardKey): CardComment[] {
@@ -1517,8 +1264,6 @@ export class ProjectSession extends Observable {
     }
   }
 
-  // ---- Reading -------------------------------------------------------------------
-
   kind(k: CardKey): CardKind {
     return definitionKind(this.cardDefinitionDraft(k)?.card)
   }
@@ -1579,8 +1324,6 @@ export class ProjectSession extends Observable {
     this.notice = rpcErrorText(e)
     this.changed()
   }
-
-  // ---- Cards and connections ---------------------------------------------------------
 
   /** A replaceable RPC boundary for clients that embed the session. */
   cardIdProvider?: (name: string, projectPath: string) => Promise<string>
@@ -1682,8 +1425,6 @@ export class ProjectSession extends Observable {
     this.changed()
   }
 
-  // ---- A Draft written on the canvas -------------------------------------------------
-
   /** Starts writing a Draft's content on its Card. */
   async startDraftEdit(k: CardKey, revision?: RevisionEdit) {
     if (!revision && this.inlineDraft) {
@@ -1781,8 +1522,6 @@ export class ProjectSession extends Observable {
       return key([...scope, id])
     } catch (e) { this.cardEditFailed(e); return undefined }
   }
-
-  // ---- Layout: notes and groups --------------------------------------------
 
   referenceIdProvider?: (kind: string, scope: string, occupied: string[]) => Promise<string>
   private async reserveReference(kind: string, scope = ''): Promise<string> {
@@ -1944,8 +1683,6 @@ export class ProjectSession extends Observable {
     return { grid: prefs.gridSize, snap: prefs.showGrid, cards, wires, notes, inputs: bar('inputs'), outputs: bar('outputs') }
   }
 
-  // ---- Definitions ---------------------------------------------------------------
-
   removeDefinition(id: string) {
     this.selectOperation(H.ProjectSelectionAction.DeleteDefinitions, [], [key([id])])
   }
@@ -1975,8 +1712,6 @@ export class ProjectSession extends Observable {
     if (!this.client) throw new RPCError('disconnected', L('接続していません'))
     return this.client.clearCache(uuid())
   }
-
-  // ---- Versions (git) ----------------------------------------------------------
 
   /** The project's versions as last read (tsugumid/runtime/src/versions.cc). */
   versionComments = new Map<string, VersionCommentT[]>()
@@ -2080,8 +1815,6 @@ export class ProjectSession extends Observable {
     if (!this.client) throw new RPCError('disconnected', L('接続していません'))
     return this.client.deleteHistory(uuid(), endedBefore ? endedBefore.getTime() : null)
   }
-
-  // ---- Canvas data (CardNode) ---------------------------------------------------------
 
   /** Ports for drawing: resolved ports when available, else declared inputs. */
   ports(k: CardKey): { inputs: string[]; outputs: string[] } {
@@ -2292,8 +2025,6 @@ export class ProjectSession extends Observable {
     }
     try { await this.operateFields(edits) } catch (error) { this.cardEditFailed(error) }
   }
-
-  // ---- Junctions: where one output's wires split (layout only) ----
 
   /** The inputs an output of a Card is connected to, each once. */
   fanout(k: CardKey, port: string): number {
