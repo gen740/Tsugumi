@@ -1,5 +1,7 @@
 #include "tsugumi/rpc/transport.hh"
 
+#include "tsugumi/rpc/lanes.hh"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -666,6 +668,16 @@ void TransportServer::parse_input(Conn& c) {
   }
 }
 
+auto RequestIn::submit(Lane& lane, std::function<void()> task) const -> bool {
+  return lane.submit([task = std::move(task), fail = handler_failed] {
+    try {
+      task();
+    } catch (...) {
+      fail();
+    }
+  });
+}
+
 void TransportServer::handle_frame(Conn& c, std::string frame) {
   const auto info = opts_.codec.inspect(frame, opts_.limits.max_frame_bytes);
   if (!info) return drop(c, "invalid request frame");
@@ -682,10 +694,14 @@ void TransportServer::handle_frame(Conn& c, std::string frame) {
                    opts_.trace_codec, info->trace);
     if (c.hello_seen) return fail(AdmissionFailure::AlreadyHello);
     c.hello_seen = true;
-    auto [bytes, ok] = sink_->hello(in);
-    c.authenticated = ok;
-    enqueue_raw(c, std::move(bytes), false, info->trace);
-    if (!ok) c.close_after_flush = true;
+    try {
+      auto [bytes, ok] = sink_->hello(in);
+      c.authenticated = ok;
+      enqueue_raw(c, std::move(bytes), false, info->trace);
+    } catch (...) {
+      fail(AdmissionFailure::HandlerFailed);
+    }
+    if (!c.authenticated) c.close_after_flush = true;
     return;
   }
   trace::Observe(c.trace_link, c.peer, opts_.trace_endpoint, false, *in.frame,
@@ -695,7 +711,14 @@ void TransportServer::handle_frame(Conn& c, std::string frame) {
   if (c.inflight.size() >= limit) return fail(AdmissionFailure::Busy);
   c.inflight.emplace(rid, Conn::InFlight{info->trace, info->reply_budget});
   c.reserved_bytes += info->reply_budget;
-  sink_->dispatch(std::move(in));
+  in.handler_failed = [this, conn = c.id, rid] {
+    reply(conn, opts_.codec.failure(rid, AdmissionFailure::HandlerFailed));
+  };
+  try {
+    sink_->dispatch(std::move(in));
+  } catch (...) {
+    reply(c.id, opts_.codec.failure(rid, AdmissionFailure::HandlerFailed));
+  }
 }
 
 void TransportServer::loop() {

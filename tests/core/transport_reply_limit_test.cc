@@ -9,6 +9,7 @@
 
 #include "host/wire_endpoint.hh"
 #include "tsugumi/client/client.hh"
+#include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::test {
@@ -31,12 +32,18 @@ class EchoSink final : public RequestSink {
                            ->payload_as_Request()
                            ->value_as_ToolCallRequest();
     const auto size = call ? std::stoul(call->arguments_json()->str()) : 0;
+    if (size == 1) throw std::runtime_error("private dispatch detail");
+    if (size == 2) {
+      request.submit(lane_, [] { throw 17; });
+      return;
+    }
     server->reply(request.conn,
                   Reply(request.request_id, std::string(size, 'x')));
   }
   auto disconnected(ConnId) -> void override {}
 
  private:
+  Lane lane_{1};
   static auto Reply(uint64_t id, const std::string& text) -> std::string {
     flatbuffers::FlatBufferBuilder b;
     flatbuffers::Offset<void> value;
@@ -119,6 +126,16 @@ TEST(TransportReplyLimit, OversizedReplyFailsOnlyItsRequest) {
                               ->value_as_Failure();
     ASSERT_NE(failure, nullptr);
     EXPECT_EQ(failure->code()->str(), "resource_limit");
+
+    for (auto size : {1, 2}) {
+      const auto failed = ToolCall(connection, size);
+      ASSERT_FALSE(failed.error) << failed.error.message;
+      const auto* error = A::GetMessage(failed.bytes.data())
+                              ->payload_as_Reply()->value_as_Failure();
+      ASSERT_NE(error, nullptr);
+      EXPECT_EQ(error->code()->str(), "internal_error");
+      EXPECT_EQ(error->message()->str(), "The service could not complete the request");
+    }
 
     const auto small = ToolCall(connection, 16);
     ASSERT_FALSE(small.error) << small.error.message;

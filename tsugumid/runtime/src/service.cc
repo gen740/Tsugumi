@@ -533,7 +533,7 @@ void Service::on_lane(Lane& lane, RequestIn req,
     std::lock_guard lock(cancellations_mu_);
     save_cancellations_[key] = req.cancelled;
   }
-  bool ok = lane.submit([this, req, fn]() mutable {
+  bool ok = req.submit(lane, [this, req, fn]() mutable {
     auto cleanup = [this, &req](void*) {
       if (!req.cancelled) return;
       std::lock_guard lock(cancellations_mu_);

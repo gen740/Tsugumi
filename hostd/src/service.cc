@@ -1318,6 +1318,12 @@ auto Service::dispatch(RequestIn request) -> void {
   auto* server = host ? state_->events->host_server : state_->server;
   const auto fail = host ? HostFailed : Failed;
   auto task = [this, request, human, host, server, fail, tool_stop]() {
+    auto cleanup = [&](void*) {
+      if (!tool_stop) return;
+      std::lock_guard lock(state_->mutex);
+      state_->tool_stops.erase({request.conn, request.request_id});
+    };
+    std::unique_ptr<void, decltype(cleanup)> guard(this, cleanup);
     std::stop_callback disconnected(request.connection_stop, [tool_stop] {
       if (tool_stop) tool_stop->request_stop();
     });
@@ -1356,10 +1362,6 @@ auto Service::dispatch(RequestIn request) -> void {
       bytes = fail(request.request_id, "invalid_request",
                    state_->Scrub(e.what()), {});
     }
-    if (tool_stop) {
-      std::lock_guard lock(state_->mutex);
-      state_->tool_stops.erase({request.conn, request.request_id});
-    }
     server->reply(request.conn, std::move(bytes));
   };
   const auto* terminal =
@@ -1383,7 +1385,7 @@ auto Service::dispatch(RequestIn request) -> void {
       : waiting  ? state_->wait_requests
       : tool     ? state_->tool_requests
                  : state_->requests;
-  if (!lane.submit(task)) {
+  if (!request.submit(lane, std::move(task))) {
     if (tool_stop) {
       std::lock_guard lock(state_->mutex);
       state_->tool_stops.erase({request.conn, request.request_id});

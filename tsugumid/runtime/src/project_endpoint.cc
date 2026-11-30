@@ -57,6 +57,7 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
     const auto kind =
         reason == AdmissionFailure::AlreadyHello      ? K::invalid_request
         : reason == AdmissionFailure::Unauthenticated ? K::unauthenticated
+        : reason == AdmissionFailure::HandlerFailed   ? K::internal_error
         : reason == AdmissionFailure::ReplyTooLarge   ? K::resource_limit
                                                       : K::busy;
     const auto* message =
@@ -64,6 +65,8 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
             ? "Hello was already sent on this connection"
         : reason == AdmissionFailure::Unauthenticated
             ? "SessionHello must succeed first"
+        : reason == AdmissionFailure::HandlerFailed
+            ? "The service could not complete the request"
         : reason == AdmissionFailure::ReplyTooLarge
             ? "the reply exceeds the connection's frame limit; ask for less"
             : "too many requests in flight on this connection";
