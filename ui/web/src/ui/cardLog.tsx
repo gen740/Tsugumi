@@ -6,7 +6,6 @@ import { errorText, formatMillis, path, ProjectSession } from '../model/session'
 import { R, s } from '../wire/rpc'
 import type { CardEditorModel } from './cardSettings'
 import { Button, Empty, Spinner } from './controls'
-import { EnvironmentView } from './environments'
 import { Icon } from './icons'
 import { StageLogView } from './logs'
 
@@ -58,35 +57,8 @@ export function CardLogView({ session, model }: { session: ProjectSession; model
   )
 }
 
-/** What a Card depends on is part of its definition: default.nix chooses the
- *  SDK, the nixpkgs packages and the other Cards it takes outputs from. The
- *  packages are shown as the last invocation recorded them; the current
- *  definition is not evaluated for this. */
 export function DependenciesCategory({ model }: { model: CardEditorModel }) {
-  const session = model.session
-  useObserve(session, model)
-  const [latest, setLatest] = useState<{ runId: string; acceptedAt: bigint | null; invocation: bigint; environmentId: string }>()
-  const [loaded, setLoaded] = useState(false)
-  useEffect(() => {
-    const rpc = session.rpc
-    if (!rpc) return setLoaded(true)
-    let alive = true
-    void (async () => {
-      const runs = (await rpc.history(path(model.cardKey), false, 10).catch(() => undefined))?.runs ?? []
-      for (const run of runs) {
-        const runId = s(run.status!.runId)
-        const record = await rpc.record(runId, path(model.cardKey), null, true).catch(() => undefined)
-        if (!alive) return
-        const id = s(record?.record?.summary?.environmentId)
-        if (id) {
-          setLatest({ runId, acceptedAt: run.status!.acceptedAt, invocation: record?.selectedInvocation ?? 0n, environmentId: id })
-          return
-        }
-      }
-      setLatest(undefined)
-    })().finally(() => alive && setLoaded(true))
-    return () => { alive = false }
-  }, [session.rpc, session.lastFinished, model.cardKey])
+  useObserve(model)
   const hasDefinition = model.files.some((f) => f.endsWith('/default.nix'))
   return (
     <div className="scroll pad12 col gap12">
@@ -95,11 +67,6 @@ export function DependenciesCategory({ model }: { model: CardEditorModel }) {
         {hasDefinition ? <Button onClick={() => model.openDefinition()}>{L('default.nix を開く')}</Button>
           : model.kind === 'code' && <span className="secondary">{L('default.nix がありません')}</span>}
       </div>
-      <h3>{L('最後に記録された環境')}</h3>
-      {!loaded ? <Spinner /> : latest ? <>
-        <div className="caption secondary">{L('実行 {0} の {1} 回目で使われた環境です。default.nix を変えた後は、次に実行したときに変わります。', formatMillis(latest.acceptedAt), String(latest.invocation))}</div>
-        <EnvironmentView key={`${latest.runId}:${latest.environmentId}`} session={session} runId={latest.runId} environmentId={latest.environmentId} />
-      </> : <div className="secondary">{L('まだ記録された環境はありません。実行すると、使った環境がここに出ます。')}</div>}
     </div>
   )
 }

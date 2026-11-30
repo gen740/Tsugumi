@@ -80,22 +80,8 @@ struct CardLogView: View {
   }
 }
 
-/// What a Card depends on is part of its definition: default.nix chooses the
-/// SDK, the nixpkgs packages and the other Cards it takes outputs from. The
-/// packages are shown as the last invocation recorded them; the current
-/// definition is not evaluated for this.
 struct DependenciesCategory: View {
   @Bindable var model: CardEditorModel
-  private struct Recorded {
-    let runId: String
-    let acceptedAt: Int64?
-    let invocation: UInt64
-    let environmentId: String
-  }
-  @State private var latest: Recorded?
-  @State private var loaded = false
-
-  private var session: ProjectSession { model.session }
   private var hasDefinition: Bool { model.files.contains { $0.hasSuffix("/default.nix") } }
 
   var body: some View {
@@ -110,40 +96,9 @@ struct DependenciesCategory: View {
             Text("default.nix がありません").foregroundStyle(.secondary)
           }
         }
-
-        Text("最後に記録された環境").font(.headline)
-        if !loaded {
-          ProgressView()
-        } else if let latest {
-          Text("実行 \(formatMillis(latest.acceptedAt)) の \(latest.invocation) 回目で使われた環境です。default.nix を変えた後は、次に実行したときに変わります。")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          RecordedEnvironmentView(session: session, runId: latest.runId, environmentId: latest.environmentId)
-            .id(latest.runId + ":" + latest.environmentId)
-        } else {
-          Text("まだ記録された環境はありません。実行すると、使った環境がここに出ます。").foregroundStyle(.secondary)
-        }
       }
       .padding(12)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .task(id: ExecutionHistoryRefresh(session: session, card: model.cardKey)) { await load() }
-  }
-
-  /// The newest run that recorded an environment for this Card's last invocation.
-  private func load() async {
-    defer { if !Task.isCancelled { loaded = true } }
-    guard let rpc = session.rpc else { return }
-    guard let runs = try? await rpc.history(card: path(model.cardKey), limit: 10).runs.compactMap({ $0 }) else { return }
-    for run in runs {
-      guard let runId = run.status.runId,
-            let record = try? await rpc.record(runId: runId, card: path(model.cardKey), followLatest: true) else { continue }
-      guard !Task.isCancelled else { return }
-      if let id = record.record?.summary.environmentId, !id.isEmpty {
-        latest = Recorded(runId: runId, acceptedAt: run.status.acceptedAt,
-                          invocation: record.selectedInvocation ?? 0, environmentId: id)
-        return
-      }
-    }
-    latest = nil
   }
 }

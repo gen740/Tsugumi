@@ -84,7 +84,6 @@ await import("./projectTrust")
 await import("./perchScale")
 await import("./demoReplay")
 await import("./evidence")
-await import('./environments')
 
 
 
