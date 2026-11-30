@@ -5,7 +5,7 @@ import path from 'node:path'
 import { demosDir, readJson, readProject } from '../player/build.mjs'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
-const ports = readJson(path.join(root, 'docs/site/player-data/assets/ports.json'))
+const ports = readJson(path.join(root, 'docs/site/player-data/assets/en-ports.json'))
 
 test('player wires reach published ports and Draft Cards', () => {
   const demos = path.join(demosDir(), 'en')

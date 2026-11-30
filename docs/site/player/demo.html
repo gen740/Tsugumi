@@ -21,9 +21,9 @@
 <div id="grid"></div>
 <script type="module">
   import { mountPlayer } from '../js/player.js'
-  const { demos } = await (await fetch('../player-data/index.json')).json()
+  const { demos } = await (await fetch('../player-data/ja-index.json')).json()
   const id = new URLSearchParams(location.search).get('demo') ?? 'report'
-  mountPlayer(document.getElementById('full'), { demo: id, data: `../player-data/${id}.json`, autoplay: new URLSearchParams(location.search).has('autoplay') })
+  mountPlayer(document.getElementById('full'), { demo: id, data: `../player-data/ja-${id}.json`, autoplay: new URLSearchParams(location.search).has('autoplay') })
   for (const d of demos) {
     const a = document.createElement('a')
     a.href = `?demo=${d.id}`
@@ -37,7 +37,7 @@
     label.textContent = d.title
     card.append(box, label)
     document.getElementById('grid').append(card)
-    mountPlayer(box, { demo: d.id, data: `../player-data/${d.id}.json`, compact: true })
+    mountPlayer(box, { demo: d.id, data: `../player-data/ja-${d.id}.json`, compact: true })
   }
 </script>
 </body>

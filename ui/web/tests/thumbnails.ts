@@ -20,7 +20,7 @@ const node = (kind: CardKind, inputs = [] as { name: string }[], outputs = [] as
 }) as unknown as CardNodeData
 
 for (const id of ids) {
-  const d = JSON.parse(fs.readFileSync(path.join(data, `${id}.json`), 'utf8'))
+  const d = JSON.parse(fs.readFileSync(path.join(data, `ja-${id}.json`), 'utf8'))
   const cards = new Map((d as DemoData).cards.map(c => [c.id, c]))
   for (const w of (d as DemoData).wires) {
     for (const [id, port, direction] of [[w.from, w.fromPort, 'outputs'], [w.to, w.toPort, 'inputs']] as const) {

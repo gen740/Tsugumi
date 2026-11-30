@@ -332,8 +332,8 @@ function replay(data, view, compact, kind = compact ? 'tile' : 'large', only, dr
 
 const playerCss = fs.readFileSync(path.join(PLAYER, 'player.css'), 'utf8')
 const FONT = `-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif`
-const readDemo = (id) => JSON.parse(fs.readFileSync(path.join(DATA, `${id}.json`), 'utf8'))
-const titleOf = (data) => `${data.title} — a Tsugumi demo (${data.run ? `replaying the record of a run on ${data.run.date}` : 'replayed in the order of its wires'})`
+const readDemo = (id) => JSON.parse(fs.readFileSync(path.join(DATA, `en-${id}.json`), 'utf8'))
+const titleOf = (data) => `${data.title} — a Tsugumi demo (${data.run ? `replaying the record of a run on ${data.run.date}` : 'not run'})`
 
 /** One SVG for an <img>, as a spec that `render` turns into plain SVG: its HTML and stylesheet (laid out by Chrome), the
  *  animations that show its drawings in turn (`anim`, on the classes the HTML carries), and <defs> its <use>s point at. */
@@ -650,7 +650,7 @@ const TIMELINE = { top: 697, label: 170, row: 18 }
 
 function timelineSvg() {
   const data = casaInWindow()
-  const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'assets', 'casa.run.json'), 'utf8'))
+  const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'assets', 'en-casa.run.json'), 'utf8'))
   const height = WIN.height - TIMELINE.top
   // The panel opens over the Canvas's bottom: the Canvas keeps its place and zoom (as in timeline.png).
   const canvas = { left: 0, top: WIN.bar, width: WIN.width - WIN.chat, height: WIN.height - WIN.bar }
@@ -912,11 +912,11 @@ ${lines.slice(first, last).map((l, j) => `<div class="s-line"><span class="s-no"
 function innerDemo(demo, card) {
   const root = path.join(demosDir(), 'en', demo)
   const inner = path.join(root, 'externals', card)
-  const portsOf = readJson(path.join(DATA, 'assets', 'ports.json'), {})
+  const portsOf = readJson(path.join(DATA, 'assets', 'en-ports.json'), {})
   const { doc, wires, cards } = readProject(inner, portsOf[demo], `${card}/`)
   const layout = readLayout(inner)
   for (const c of cards) Object.assign(c, layout.cards?.[c.id] ?? { x: 0, y: 0 })
-  const recorded = readJson(path.join(DATA, 'assets', `${demo}.run.json`))
+  const recorded = readJson(path.join(DATA, 'assets', `en-${demo}.run.json`))
   const timeline = Object.fromEntries(Object.entries(recorded.timeline).filter(([k]) => k.startsWith(`${card}/`)).map(([k, v]) => [k.slice(card.length + 1), v]))
   const steps = stepsFromRun(cards, timeline)
   const outer = readDemo(demo)
@@ -968,7 +968,7 @@ ${subgraphs.map((id) => `<div class="b-row b-child${id === data.card ? ' on' : '
 
 // The demos in the pinned catalog with a recorded run (player-data/index.json says which).
 const shipped = new Set(JSON.parse(fs.readFileSync(path.join(demosDir(), 'en', 'index.json'), 'utf8')).demos.map((d) => d.id))
-const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'index.json'), 'utf8')).demos.filter((d) => d.recorded && shipped.has(d.id)).map((d) => d.id)
+const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'en-index.json'), 'utf8')).demos.filter((d) => d.recorded && shipped.has(d.id)).map((d) => d.id)
 const ids = process.argv.slice(2).length ? process.argv.slice(2) : recorded
 const write = async (file, spec) => {
   const svg = await render(spec)

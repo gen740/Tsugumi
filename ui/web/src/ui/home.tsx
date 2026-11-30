@@ -15,7 +15,7 @@ import { guide } from '../model/guide'
 import { GuideCorner } from './guide'
 import { FolderPicker } from './sidebar'
 import { birdFeet, drawIdleScene, drawTemariScene, drawProgressScene, drawSpool, drawWorkflowBackdrop, HopWalker, PALETTE, SeededRandom, TsugumiBird } from './tsugumiArt'
-import { L } from '../i18n'
+import { L, language } from '../i18n'
 
 // ---- Art ---------------------------------------------------------------------------
 
@@ -440,7 +440,7 @@ function TagChip({ label, selected, onClick }: { label: string; selected: boolea
 function DemoCard({ demo, onOpen }: { demo: Demo; onOpen: () => void }) {
   return (
     <div className="demo-card" data-guide={`demo:${demo.id}`}>
-      <DemoThumbnailPlayer className="demo-thumb" data={`/player-data/${demo.id}.json`} />
+      <DemoThumbnailPlayer className="demo-thumb" data={`/player-data/${language()}-${demo.id}.json`} />
       <div className="headline">{demo.title}</div>
       <div className="callout secondary clamp3">{demo.description}</div>
       <div className="row gap4 wrap">{demo.tags.map((t) => <span key={t} className="demo-tag caption2">{t}</span>)}</div>
