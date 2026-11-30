@@ -17,7 +17,7 @@ owning run and deletion category and the last committed file size. Below
 Cards, `values/<card path>/@<invocation>/{in,out}/<port>.fb` holds recorded
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics live under `diagnostics/`.
-Each `invocations.detail` BLOB is one independent level-1 zstd frame containing
+The `checkpoints` table holds each checkpoint a run reached, with its expanded text and sound ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. Each `invocations.detail` BLOB is one independent level-1 zstd frame containing
 the invocation detail FlatBuffer. The stage timeline supplies the last phase,
 and the log uses the build reuse flag to label cached builds. Worker selection
 uses probe results in memory. An invocation with no waiting inputs stores SQL NULL. Last saved inputs have independent generations

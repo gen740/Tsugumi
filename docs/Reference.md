@@ -31,22 +31,23 @@ Card ids, input and output port names, boundary port names and child project dir
 
 Each `definitions/<card id>/_card.json` uses the fields for its type. **R** means required, **O** means optional, and **—** means the field is forbidden.
 
-| Field | Code | Merge | Collect | Draft | Trigger | Subgraph | Default |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `type` | R | R | R | R | R | R | |
-| `symbol` | O | O | O | O | O | O | `"none"` |
-| `inputs` | O | R (at least one) | — | — | — | — | `[]` for Code |
-| `maxRuns` | O | O | O | — | — | — | `1` |
-| `reuseWorker` | O | — | — | — | — | — | `false` |
-| `timeoutSeconds`, `buildTimeoutSeconds` | O | — | — | — | — | — | `0` (unlimited) |
-| `recordLogs` | O | — | — | — | — | — | `"project"` |
-| `recordIO` | O | O | O | — | — | — | `"project"` |
-| `pushOutputs` | O | — | — | — | — | — | `"project"` |
-| `recordViews` | O | — | — | — | — | — | `"project"` |
-| `sandbox` | O | — | — | — | — | — | All four restrictions enabled, both limits `0` |
-| `grants` | O | — | — | — | — | — | `network` and `gui` are `false`, `hostPaths` is empty |
-| `systems` | O | — | — | — | — | — | `["aarch64-linux", "x86_64-linux", "aarch64-darwin"]` |
-| `secrets` | O | — | — | — | — | — | `[]` |
+| Field | Code | Merge | Collect | Checkpoint | Draft | Trigger | Subgraph | Default |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `type` | R | R | R | R | R | R | R | |
+| `symbol` | O | O | O | O | O | O | O | `"none"` |
+| `inputs` | O | R (at least one) | — | — | — | — | — | `[]` for Code |
+| `maxRuns` | O | O | O | O | — | — | — | `1` |
+| `reuseWorker` | O | — | — | — | — | — | — | `false` |
+| `timeoutSeconds`, `buildTimeoutSeconds` | O | — | — | — | — | — | — | `0` (unlimited) |
+| `recordLogs` | O | — | — | — | — | — | — | `"project"` |
+| `recordIO` | O | O | O | O | — | — | — | `"project"` |
+| `pushOutputs` | O | — | — | — | — | — | — | `"project"` |
+| `recordViews` | O | — | — | — | — | — | — | `"project"` |
+| `sandbox` | O | — | — | — | — | — | — | All four restrictions enabled, both limits `0` |
+| `grants` | O | — | — | — | — | — | — | `network` and `gui` are `false`, `hostPaths` is empty |
+| `systems` | O | — | — | — | — | — | — | `["aarch64-linux", "x86_64-linux", "aarch64-darwin"]` |
+| `secrets` | O | — | — | — | — | — | — | `[]` |
+| `notification` | — | — | — | O | — | — | — | `{"title": "", "body": "", "sound": "dekita"}` |
 
 - `type` is the lowercase kind name. `symbol` is the icon's symbol name, or `"none"` for the UI's own icon for the kind. Tsugumi writes `"none"` when it creates a Card. `inputs` is an array of objects with a `name` field. `maxRuns` bounds activations per run. `reuseWorker` lets the worker keep state across invocations and runs.
 - `timeoutSeconds` limits a Card call and `buildTimeoutSeconds` limits the build. A positive value is in seconds. Zero means no limit.
@@ -55,6 +56,7 @@ Each `definitions/<card id>/_card.json` uses the fields for its type. **R** mean
 - Omitted members of `sandbox`, `sandbox.limits` and `grants` use the same defaults as when the entire object is omitted. The sandbox's four booleans are `filesystem`, `pid`, `ipc` and `identity`. Its `limits` object declares `cpu` in cores (0 through 256, fractional values allowed) and `memoryMiB` in MiB (0 through 1048576). Zero means no limit for either resource.
 - `grants` contains the booleans `network` and `gui`. An optional `hostPaths` array lists grants. Each entry requires a `name` declared in the containing project and a boolean `write`. Use `false` for read-only access. The optional project `hostPaths` array contains `name` and `description`; host settings store the folder binding.
 - `systems` lists the Nix systems the Card works on, at least one and without duplicates: `"aarch64-linux"`, `"x86_64-linux"`, `"aarch64-darwin"` or `"x86_64-darwin"`. A worker whose native system is in the list builds and runs the Card natively. Any other worker builds and runs the first entry, which needs a matching emulator. Which worker runs the Card does not depend on this list.
+- `notification` is what a checkpoint tells the person when a run reaches it: `title` (`""` uses the Card's title, at most 256 bytes), `body` (at most 4096 bytes) and `sound` (`""`, a preset name or a project-relative path of a sound file). `title` and `body` take `${input}` and `${input.a.b}` ([Checkpoints](design/Workflow.md#checkpoints)).
 - `secrets` lists the names of credentials provided to the process by hostd as environment variables. The project stores the names only.
 
 ## Child projects
@@ -77,6 +79,6 @@ Each Card definition requires a `README.md` beginning with front matter containi
 
 - **Subgraph**: a downstream Card sees `inputs.<subgraph Card id>`, which holds the exports of the inner Cards wired to the subgraph's boundary outputs. When several inner Cards feed boundary outputs, their attribute sets are merged, and the same attribute name from two of them is an evaluation error. Inner Card ids never appear outside, and Cards inside a child project receive no Nix inputs from the parent. Wires across project boundaries still carry runtime data.
 - **Merge** exposes only the upstream exports common to all of its inputs.
-- **Collect** exposes the exports of the Card it collects from.
+- **Collect** exposes the exports of the Card it collects from, and a **checkpoint** those of the Card it passes on.
 - A **feedback wire** exposes nothing, so a Card never depends on its own exports.
 - A **Draft** exposes nothing.

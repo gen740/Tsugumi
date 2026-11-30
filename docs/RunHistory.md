@@ -39,6 +39,10 @@ When a Card runs a batch, its history keeps each invocation separately, includin
 
 The **Info** tab shows the execution service recorded for a Code Card. For a remote job, it also shows the job ID, architecture, any requested CPU and memory limits, and the last reported state. [Run a Card on a remote worker](RemoteExecution.md)
 
+## Checkpoints in a run
+
+A run records each checkpoint it reached: the time, the expanded title and body, and the sound ([Checkpoints](Usage.md#checkpoints)). The bottom timeline marks each one with a flag at the time it was reached, labelled with its title; click the flag to select the checkpoint and open that invocation's log. The checkpoint's run history shows the same record above its other information. A checkpoint that an upstream failure kept from running records nothing. The records belong to the run and are deleted with it.
+
 ## Keep and open artifacts
 
 Open **Artifacts** for a Card and select a run. On Mac, the browser lists files

@@ -65,6 +65,23 @@ Use the bottom **Timeline** to see which steps ran. Select a Card there to inspe
 
 A thick wire carries a batch of values. Its count shows how many items are in that batch. Connect it to a Collect Card to pass one `Collected` list to the next step. [Run lists and Collect](design/Workflow.md#run-lists-and-collect)
 
+## Checkpoints
+
+A checkpoint tells you when a run gets somewhere, so you can step away from a long run. Choose **Add Card → Checkpoint** (**チェックポイント**): a round pill with a flag. Wire the output you want to hear about into it. It passes what reached it on unchanged, so it can also sit in the middle of a chain, for example between training and evaluation.
+
+In the checkpoint's settings, under **Notification** (**通知**):
+
+- **Title**: empty uses the Card's name.
+- **Body**: plain text. `${input}` is the whole value that arrived, as short text, and `${input.loss}` or `${input.metrics.loss}` is one of its fields, for example `loss ${input.loss} at epoch ${input.epoch}`. A field the input does not have becomes empty; after you save, the settings point it out.
+- **Sound**: **None**, a preset (**できた** is the default, then **きらり**, **ぽこん**, **ふわり**, **とんとん**) or a sound file of the project. Type in the search field to narrow the list by name, and press the play button to listen. A project sound is a `.wav` (or `.aiff`, `.caf`, `.mp3`, `.m4a`) file in a Card's folder or in **Additional paths to version**, so it is kept with the project.
+
+When a run reaches the checkpoint:
+
+- **Mac**: a notification with the title, 「project · checkpoint」 and the body, with the sound. The first time, macOS asks whether Tsugumi may send notifications; you decide there and in System Settings. Clicking the notification brings the project's window forward with the checkpoint selected and that run's log open.
+- **Web**: a browser notification when the browser allows them, otherwise a note at the corner of the page with a button to allow them. The page plays the sound. Clicking either shows the checkpoint and the run.
+- **Canvas**: the pill shows when the latest run reached it (「学習の終わり · 19:42」) in the accent colour, or 「届かず」 when an upstream Card failed and the run never got there. A checkpoint that was not reached sends nothing.
+- **Timeline and run history**: a flag marks the time it was reached, labelled with its title; click it to select the checkpoint and that run. The run keeps what was sent. [Checkpoints in a run](RunHistory.md#checkpoints-in-a-run) · [How checkpoints work](design/Workflow.md#checkpoints)
+
 ## Live displays
 
 Right-click a Code Card and choose **Open Display** to inspect its declared views.

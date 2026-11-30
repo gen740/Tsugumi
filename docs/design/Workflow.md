@@ -4,18 +4,19 @@ Every Card has an id for its definition directory, connections and run records. 
 
 ## Kinds of Card
 
-Every Card states its kind in `_card.json` as `"type"`: `code`, `draft`, `trigger`, `merge`, `collect` or `subgraph`. Nothing else decides it; a missing or unknown `type` is a definition error.
+Every Card states its kind in `_card.json` as `"type"`: `code`, `draft`, `trigger`, `checkpoint`, `merge`, `collect` or `subgraph`. Nothing else decides it; a missing or unknown `type` is a definition error.
 
 | Kind | Role |
 | --- | --- |
 | Code Card (`code`) | Builds its processing in `default.nix` with a language SDK into `lib/main.so` (C++, Python, Go, Rust, C#, Julia, R, Ruby, Java, JavaScript or an SDK of your own) |
 | trigger | Starts a Workflow and emits an empty value on `out`. May supply Nix exports to its downstream Cards |
+| checkpoint | Tells the person that a run got this far, and passes what reached it on to `out` unchanged ([Checkpoints](#checkpoints)) |
 | Merge | Forwards every arriving envelope to `out` |
 | Collect | Aggregates a batch into a `Collected` list of envelopes |
 | subgraph (Card in Card) | Handles a child Workflow as one Card. `boundary` maps the outer ports to Cards inside |
 | Draft (`draft`) | An "unimplemented Card": write its name and content directly on the card, and connect it just by dropping a wire on it (it has no ports; the other end names the real port). A wire end on a Draft names only the Card, with no `port`. Implementing one requires explicitly rebinding its wires to real ports in the same save. The Agent can later generate its implementation |
 
-These six kinds are the set for v1.0.0. A Trigger is the explicit start of a run; a Code Card with no inputs does not start one by itself.
+These seven kinds are the set for v1.0.0. A Trigger is the explicit start of a run; a Code Card with no inputs does not start one by itself.
 
 A Card in Card uses full Card paths to distinguish state and history; visual groups in `layout.bin` do not affect execution.
 
@@ -34,6 +35,29 @@ A Card in Card uses full Card paths to distinguish state and history; visual gro
 - A feedback cycle that has no initial value waits for one from a Card, for example an input view. An empty Collect output does not seed it.
 - The core selects a worker for each Code Card invocation. See [Worker selection](RemoteWorker.md#worker-selection) and [run recovery](RunStorage.md#interrupted-runs).
 - Partial runs supply saved inputs to connected ports whose producers are outside the run. A downstream Merge consumes the values that arrive during that run. [Run history](../RunHistory.md) explains partial-run provenance and recording.
+
+## Checkpoints
+
+A checkpoint is a built-in Card the core runs itself, with no worker and no Nix. It has one input, `in`, of any type, and one output, `out`, that passes on the value that reached it, so it can sit inside a chain as well as at its end. Its output type is that of its input, as for a Merge (a union when several types can arrive).
+
+When an invocation reaches it, the core expands the notification text of its `_card.json` (`notification.title`, `notification.body`), records the result with the run and sends `RunCheckpointReached` to every UI subscribed to the project. The UIs notify the person; see [Checkpoints](../Usage.md#checkpoints). A checkpoint that an upstream failure keeps from running is `blocked` like any Card: it sends and records nothing. A checkpoint notifies once per invocation, so one behind a run list notifies once for each member; put a Collect in front of it for one notification per batch. `maxRuns` bounds it as for other Cards.
+
+The record is the run's (`.tsugumi/runs.sqlite`, table `checkpoints`): the Card, the invocation, the time reached, the expanded title and body, and the sound as written. It is deleted with its run. `RunCheckpointsRequest` lists a run's checkpoints in the order reached, and `RunRecordRequest` returns an invocation's in `InvocationRecord.checkpoint`.
+
+### The notification text
+
+The title and the body are plain text with two forms the core replaces when the checkpoint is reached:
+
+- `${input}`: the whole input value as short text (its JSON, cut at 200 bytes with `…`).
+- `${input.name}`, `${input.metrics.loss}`: a field of the input value, by the names of its schema's fields, through nested tables and unions. A string field gives its text, any other field its JSON, each cut at 200 bytes.
+
+There are no other expressions: no indexing, arithmetic or formatting. A field the value does not have expands to an empty string. Any other `${...}` is left as written. The value is read with its own schema (the reflection schema recorded with every value), with default scalars included. A value over 4 MiB is not read, and its fields expand to empty strings. An empty title uses the Card's title. The expanded title is at most 256 bytes and the body at most 4096; longer text is cut with `…`.
+
+The core checks the text against the input's resolved type when it resolves the project. A field none of the candidate types has is a warning (`checkpoint_field`) shown in the checkpoint's settings; the run still notifies. Expansion happens only in the core, so both UIs, the run history and the Agent see the same words.
+
+### Sounds
+
+`notification.sound` is `""` for none, a preset name or a project-relative path. The presets are `dekita` (the default), `kirari`, `pokon`, `fuwari` and `tonton`, synthesized originals in [ui/shared/sounds](../../ui/shared/sounds/README.md) shipped with both UIs. A project sound is a `.wav`, `.aif`, `.aiff`, `.caf`, `.mp3` or `.m4a` file among the project files the core lists: in a Card's definition folder or in `trackedPaths`, so it is versioned with the project. A path the project does not have is a warning (`checkpoint_sound`). The UIs read a project sound through the core (`ProjectFileReadRequest`); only the core reads the project folder.
 
 ## Run lists and Collect
 
