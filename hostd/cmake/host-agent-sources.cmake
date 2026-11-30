@@ -15,6 +15,10 @@ set(_tsugumi_host_agent_sources
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tools_files.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tools.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/dispatch.cc
+  ${PROJECT_SOURCE_DIR}/hostd/agent/src/link.cc
+  ${PROJECT_SOURCE_DIR}/hostd/agent/src/link_codec.cc
+  ${PROJECT_SOURCE_DIR}/hostd/agent/src/scrub.cc
+  ${PROJECT_SOURCE_DIR}/hostd/agent/src/agentd.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tools_edit.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tool_views.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/run_wakes.cc

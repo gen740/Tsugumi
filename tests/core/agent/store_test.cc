@@ -139,7 +139,7 @@ TEST_F(ConversationStoreTest,
       {.profile = "desktop", .provider_id = "fixture", .model = "fixture"});
   bool stopping = false;
   std::stop_source shutdown;
-  host::Decisions decisions(gate, home.db, registry, *store, stopping,
+  host::Decisions decisions(gate, home.db, registry, stopping,
                             {[](const auto&, const auto&) {}});
   agent::Turns::Dependencies turn_dependencies;
   turn_dependencies.scrub = [](std::string text) { return text; };
@@ -208,7 +208,6 @@ TEST_F(ConversationStoreTest,
   helpers.reset();
   Open();
   tools.conversations = store.get();
-  decisions.conversations = store.get();
   turns.conversations = store.get();
   helpers = std::make_unique<agent::Helpers>(
       gate, *store, providers, tools, turns,

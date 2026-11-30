@@ -115,6 +115,11 @@ struct ConversationHost {
   std::function<std::string()> allocate_id;
   std::function<std::vector<Approval>(const std::string&)> approvals;
   std::function<void(const std::string&)> forget;
+  // A project's records were opened at this .tsugumi folder, or closed
+  // (nullopt). The host keeps one identity per folder.
+  std::function<void(const std::string&,
+                     const std::optional<std::filesystem::path>&)>
+      opened = {};
 };
 
 // Owns the conversation files and the project locks. Home conversations are

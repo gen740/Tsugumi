@@ -89,7 +89,7 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
       [](auto value) { return value; },
       [](const auto&) { return false; });
   bool stopping = false;
-  host::Decisions decisions(gate, store.db, registry, conversations, stopping,
+  host::Decisions decisions(gate, store.db, registry, stopping,
                             {[](const auto&, const auto&) {}});
   std::lock_guard lock(gate.mutex);
   Tsugumi::HostState::OperationApprovalT approval;

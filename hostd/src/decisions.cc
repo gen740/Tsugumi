@@ -31,12 +31,10 @@ auto EntryBytes(flatbuffers::FlatBufferBuilder& builder,
 }  // namespace
 
 Decisions::Decisions(StateGate& gate, sql::Db& db, ProjectRegistry& registry,
-                     agent::ConversationStore& conversations, bool& stopping,
-                     Dependencies dependencies)
+                     bool& stopping, Dependencies dependencies)
     : mutex(gate.mutex),
       db(db),
       registry(registry),
-      conversations(&conversations),
       stopping(stopping),
       dependencies(std::move(dependencies)) {}
 
@@ -170,7 +168,6 @@ auto Decisions::Handle(const RequestIn& request, bool human) -> std::string {
       if (!human && id.empty())
         throw Failure("permission_denied",
                       "External clients must name their conversation");
-      if (!id.empty()) conversations->OwnConversation(id, human);
       A::DecisionListT result;
       size_t remaining = kPageBytes;
       flatbuffers::FlatBufferBuilder measure;

@@ -543,7 +543,9 @@ auto ConversationStore::ProjectFolder(const std::string& project, bool create)
   // A newly registered identity can replace a folder whose old records were
   // open here. Release those before locking the current state.
   std::erase_if(project_folders, [&](const auto& entry) {
-    return entry.first != project && entry.second->path == path;
+    if (entry.first == project || entry.second->path != path) return false;
+    if (host_access.opened) host_access.opened(entry.first, std::nullopt);
+    return true;
   });
   std::optional<host::LockHolder> holder;
   auto lock =
@@ -565,6 +567,7 @@ auto ConversationStore::ProjectFolder(const std::string& project, bool create)
   folder->Repair();
   auto* result = folder.get();
   project_folders.emplace(project, std::move(folder));
+  if (host_access.opened) host_access.opened(project, state);
   return result;
 }
 

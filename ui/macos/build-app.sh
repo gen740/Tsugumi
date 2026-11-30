@@ -88,7 +88,8 @@ for binary in "$app/Contents/MacOS/Tsugumi" "$app/Contents/Frameworks/"*.dylib; 
   fi
 done
 vm_bin="$(cd "$repo/vm/macos/runtime" && "${swiftenv[@]}" swift build "${build_opts[@]}" --show-bin-path)"
-cp "$vm_bin/tsugumi-vmhost" "$repo/build-host/hostd/tsugumi-hostd" "$app/Contents/MacOS/"
+# hostd starts tsugumi-agentd from its own folder.
+cp "$vm_bin/tsugumi-vmhost" "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/hostd/tsugumi-agentd" "$app/Contents/MacOS/"
 # The tsugumi command (MCP server for Codex and Claude Code, tool subcommands).
 # It reaches this app's host (cli/src/launch.cc). Not in MacOS: there it would
 # be the app's own Tsugumi on a case-insensitive volume.
@@ -187,6 +188,7 @@ for binary in "$app/Contents/MacOS/"* "$app/Contents/Helpers/tsugumi"; do
   /usr/bin/strip -S "$binary"
 done
 codesign --force --sign "$identity" "$app/Contents/MacOS/tsugumi-hostd" >/dev/null
+codesign --force --sign "$identity" "$app/Contents/MacOS/tsugumi-agentd" >/dev/null
 codesign --force --sign "$identity" "$app/Contents/Helpers/tsugumi" >/dev/null
 codesign --force --sign "$identity" --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app/Contents/MacOS/tsugumi-vmhost" >/dev/null
 codesign --force --sign "$identity" --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app" >/dev/null

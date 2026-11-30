@@ -56,7 +56,7 @@ mkdir -p "$tree/licenses"
 cp -R "$repo/third-party/". "$tree/licenses/"
 install -m 755 "$repo/cli/tsugumi-macos" "$tree/tsugumi"
 
-cp "$bin/tsugumi-vmhost" "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/cli/tsugumi" "$tree/bin/"
+cp "$bin/tsugumi-vmhost" "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/hostd/tsugumi-agentd" "$repo/build-host/cli/tsugumi" "$tree/bin/"
 cp "$repo/build-host/Frameworks/"*.dylib "$tree/Frameworks/"
 cp -R "$repo/build-host/Resources/git" "$tree/Resources/git"
 cp -R "$repo/build-host/Resources/cache" "$tree/Resources/cache"
@@ -74,6 +74,7 @@ for binary in "$tree/bin/"*; do
 done
 codesign --force --sign "$sign_identity" "$tree/bin/tsugumi"
 codesign --force --sign "$sign_identity" "$tree/bin/tsugumi-hostd"
+codesign --force --sign "$sign_identity" "$tree/bin/tsugumi-agentd"
 codesign --force --sign "$sign_identity" --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$tree/bin/tsugumi-vmhost"
 
 # hostd serves ui/web/dist/public; the command finds it under its root, as in the repository.

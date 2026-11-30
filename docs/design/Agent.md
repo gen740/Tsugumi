@@ -1,6 +1,15 @@
 # Agent service
 
-Hostd owns Agent conversations, model connections and tool dispatch. See [permissions and data](security.md#7-the-models-api-keys-agent) and the [workbench controls](../Usage.md#working-with-the-agent).
+The Agent runs in its own process, `tsugumi-agentd`, which hostd starts, supervises and starts again ([The Agent process](#the-agent-process)). It owns conversations, model connections and turns; hostd keeps the listeners, project tools, approvals, settings and keys. See [permissions and data](security.md#7-the-models-api-keys-agent) and the [workbench controls](../Usage.md#working-with-the-agent).
+
+## The Agent process
+
+hostd starts `tsugumi-agentd` from its own folder (`TSUGUMI_AGENTD` names another) with one end of a socket pair, the private link of `protocol/agent_link.fbs`. Each side calls the other's methods, concurrently and cancellably; a call names a method and carries JSON, or a whole Agent RPC frame.
+
+- **In the Agent process:** conversation files and their project locks, turns and helpers, the model loop and provider streaming, Skill reading, the conversation's side of tool calls (roles, receipts, call IDs, delegation) and the run wakes.
+- **In hostd:** the Agent and Host listeners, which relay Agent RPC to the Agent process as whole frames; project tools, approvals, helpers' Card scopes and file staging; settings, keys and OAuth (the Agent asks for a provider configuration and, for a ChatGPT account, for a fresh token); project registration and environments.
+- **Supervision:** hostd starts the Agent process with its services and again on the next call after it has gone away. A turn that was running when it went away is interrupted in its conversation file and resumable; the conversation is unavailable only until the next call starts the process again. hostd stopping closes the link: the Agent process ends its turns and exits, and hostd ends it if it does not within 30 seconds.
+- **Locks:** neither side waits for the other while holding its state gate in a way the other could wait back on: the host's handlers for the Agent never call the Agent while holding the host's gate, and host events for a conversation (decisions) reach the Agent asynchronously.
 
 ## Conversation files
 

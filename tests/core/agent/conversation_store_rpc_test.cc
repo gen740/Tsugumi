@@ -1,7 +1,15 @@
 #include <sqlite3.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
+#include <signal.h>
+#include <sys/types.h>
 
 #include <fstream>
 #include <map>
+#include <thread>
+#include <sstream>
 
 #include "project_fixture.hh"
 #include "tsugumi/util/json_object.hh"
@@ -30,6 +38,54 @@ auto Scalar(const std::filesystem::path& path, const std::string& sql)
   if (sqlite3_step(statement) != SQLITE_ROW)
     throw std::runtime_error(sqlite3_errmsg(raw));
   return sqlite3_column_int64(statement, 0);
+}
+
+auto ParentOf(pid_t pid) -> pid_t {
+#ifdef __APPLE__
+  kinfo_proc info{};
+  size_t size = sizeof info;
+  int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+  if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0 || size == 0) return -1;
+  return info.kp_eproc.e_ppid;
+#else
+  std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+  std::string stat;
+  std::getline(in, stat);
+  const auto end = stat.rfind(')');
+  if (end == std::string::npos) return -1;
+  std::istringstream fields(stat.substr(end + 2));
+  std::string state;
+  pid_t parent = -1;
+  fields >> state >> parent;
+  return parent;
+#endif
+}
+
+// The Agent process a host started.
+auto AgentOf(pid_t host) -> pid_t {
+#ifdef __APPLE__
+  std::vector<pid_t> children(64);
+  const int count = ::proc_listchildpids(
+      host, children.data(), static_cast<int>(children.size() * sizeof(pid_t)));
+  for (int i = 0; i < count; ++i) {
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (::proc_pidpath(children[i], path, sizeof path) > 0 &&
+        std::string_view(path).ends_with("/tsugumi-agentd"))
+      return children[i];
+  }
+#else
+  for (const auto& entry : std::filesystem::directory_iterator("/proc")) {
+    const auto name = entry.path().filename().string();
+    if (name.empty() || !std::isdigit(static_cast<unsigned char>(name[0])))
+      continue;
+    const pid_t pid = std::stoi(name);
+    std::error_code error;
+    const auto exe = std::filesystem::read_symlink(entry.path() / "exe", error);
+    if (!error && exe.filename() == "tsugumi-agentd" && ParentOf(pid) == host)
+      return pid;
+  }
+#endif
+  return -1;
 }
 
 // A conversation file's records, with batch lines expanded.
@@ -139,6 +195,43 @@ TEST_F(ConversationStoreFixture, AFailedFinalWriteLeavesTurnResumable) {
   const auto states = TurnStates(file);
   ASSERT_EQ(states.size(), 1u);
   EXPECT_EQ(states.begin()->second, "finished");
+}
+
+TEST_F(ConversationStoreFixture,
+       TheHostStartsTheAgentAgainAndItsTurnIsInterrupted) {
+  ModelServer model;
+  Configure(model);
+  StartProject();
+  const auto conversation = Conversation("agent-restart");
+  model.Queue(AnthropicText("Never delivered."), true);
+  ASSERT_TRUE(Send(conversation, "Work until the Agent stops.").Code().empty());
+  ASSERT_TRUE(model.WaitForRequests(1));
+  const auto agent = AgentOf(service.Pid());
+  ASSERT_GT(agent, 0);
+  // The Agent process dies in the middle of a turn; hostd stays up.
+  ASSERT_EQ(::kill(agent, SIGKILL), 0);
+  model.Release();
+  // The next request starts a new Agent process, which finds the turn
+  // interrupted in the conversation file.
+  Reply state = Get(conversation, true);
+  for (int i = 0; i < 100 && state.Code() == "unavailable"; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    state = Get(conversation, true);
+  }
+  ASSERT_TRUE(state.Code().empty()) << state.View();
+  EXPECT_TRUE(state.Value()->value_as_ConversationResult()->resumable());
+  const auto restarted = AgentOf(service.Pid());
+  EXPECT_GT(restarted, 0);
+  EXPECT_NE(restarted, agent);
+  model.Queue(AnthropicText("Resumed after the restart."));
+  const auto resumed = Call(
+      *human, A::RequestPayload::ConversationActionRequest, [&](Builder& b) {
+        return A::CreateConversationActionRequest(
+                   b, b.CreateString(conversation), A::Action::Resume)
+            .Union();
+      });
+  ASSERT_TRUE(resumed.Code().empty()) << resumed.View();
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("Resumed after the restart."));
 }
 
 TEST_F(ConversationStoreFixture,
@@ -332,7 +425,8 @@ TEST_F(ConversationStoreFixture,
   ASSERT_NE(owner, nullptr);
   ASSERT_NE(owner->application(), nullptr);
   EXPECT_EQ(owner->application()->str(), "Tsugumi RPC fixture");
-  EXPECT_EQ(owner->pid(), static_cast<uint32_t>(service.Pid()));
+  // The first host's Agent process holds the project's conversations.
+  EXPECT_EQ(ParentOf(static_cast<pid_t>(owner->pid())), service.Pid());
   EXPECT_TRUE(failure->message()->str().contains(
       "Tsugumi RPC fixture (PID " + std::to_string(owner->pid()) +
       ") has this project's conversations open. Quit it"));

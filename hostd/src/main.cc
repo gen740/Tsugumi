@@ -96,6 +96,11 @@ auto RunHost(int argc, char** argv) -> int {
             (bin / "../Resources/cache/tsugumi-cached").lexically_normal();
 #endif
     }
+    if (const auto* agentd = std::getenv("TSUGUMI_AGENTD"))
+      options.agent_executable = agentd;
+    else
+      options.agent_executable =
+          std::filesystem::absolute(argv[0]).parent_path() / "tsugumi-agentd";
     ServerOptions listener;
     AgentEndpoint(listener);
     listener.tcp_host = "127.0.0.1";

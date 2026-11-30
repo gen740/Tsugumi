@@ -1,0 +1,14 @@
+// Private link between tsugumi-hostd and its tsugumi-agentd child, over a
+// socket pair hostd creates when it starts the child: uint32 LE length and
+// one FlatBuffer of at most 64 MiB. Each side calls the other's methods.
+// A Call names the method and carries its arguments: a JSON object, or the
+// Agent RPC message frame for a relayed Agent request. A Reply carries the
+// result the same way; a Failure carries the failure code, message and the
+// decision a failure names (request).
+// Cancel stops the call with the same id. The link has no versions: both
+// ends are built together.
+namespace Tsugumi.AgentLink;
+enum Kind:ubyte { Call, Reply, Failure, Cancel }
+table Frame { id:ulong; kind:Kind; method:string; body:[ubyte]; code:string; message:string; request:string; }
+root_type Frame;
+file_identifier "TALK";

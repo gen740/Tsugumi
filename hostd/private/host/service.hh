@@ -25,6 +25,8 @@ struct HostOptions {
   EnvironmentOptions environment;
   VMProcessOptions vm;
   std::filesystem::path cache_executable;
+  // tsugumi-agentd, which hostd starts and supervises.
+  std::filesystem::path agent_executable;
   // After the Mac app's Quit (HostReleaseRequest): how often hostd checks
   // whether another client still uses it, and how it ends itself once nobody
   // does (the process signals itself; unset: it stays).

@@ -35,8 +35,7 @@ struct Decisions {
     std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
   };
   Decisions(StateGate& gate, sql::Db& db, ProjectRegistry& registry,
-            agent::ConversationStore& conversations, bool& stopping,
-            Dependencies dependencies);
+            bool& stopping, Dependencies dependencies);
   auto Find(const std::string& conversation, const std::string& call,
             const std::string& digest) -> std::optional<Decision>;
   auto Request(const std::string& project, const std::string& conversation,
@@ -47,7 +46,8 @@ struct Decisions {
   // pending decision fails with decision_required, naming what waits.
   auto Wait(std::unique_lock<std::recursive_mutex>& lock,
             const std::string& id, bool wait, std::stop_token stop) -> void;
-  // The authenticated dispatch path holds the shared state gate.
+  // The authenticated dispatch path holds the shared state gate. A named
+  // conversation's ownership is checked by the caller beforehand.
   auto Handle(const RequestIn& request, bool human) -> std::string;
   // What waits, in one line, for a tool result and the logs.
   static auto Summary(const Tsugumi::HostState::OperationApprovalT& approval)
@@ -60,7 +60,6 @@ struct Decisions {
   std::recursive_mutex& mutex;
   sql::Db& db;
   ProjectRegistry& registry;
-  agent::ConversationStore* conversations;
   bool& stopping;
   Dependencies dependencies;
   std::condition_variable_any changed;

@@ -1039,10 +1039,12 @@ auto Tools::ApproveOperation(const std::string& project,
   details.permissions = permissions;
   const auto binding = crypto::sha256_hex(
       flat::encode<Tsugumi::HostState::OperationApproval>(details));
+  // The conversation keeps the project it asked about. Before the lock: the
+  // record may be another process, which may be waiting for this host.
+  if (record.remember) record.remember(project);
   std::unique_lock lock(mutex);
   auto approval = decisions.Find(conversation, call.id, binding);
   if (!approval) {
-    if (record.remember) record.remember(project);
     approval =
         decisions.Request(project, conversation, call.id, binding, details);
   }
