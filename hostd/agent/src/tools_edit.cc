@@ -98,8 +98,7 @@ auto Outcome(const std::string& response) -> json::Members {
 }
 }  // namespace
 
-auto Tools::EditProjectTool(const std::string& conversation,
-                            const std::string& project, const ToolCall& call,
+auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
                             const json::Members& args,
                             const std::string& operation, HelperScope* boundary,
                             bool recovering, std::stop_token stop)
@@ -217,7 +216,7 @@ auto Tools::EditProjectTool(const std::string& conversation,
       if (policy) return;
       policy = ExclusionsFor(project, base);
       if (boundary && boundary->scoped())
-        read = HelperReader(conversation, stop, {}, &base);
+        read = HelperReader(project, stop, {}, &base);
     };
     host::OperationContext context;
     context.origin = "agent";

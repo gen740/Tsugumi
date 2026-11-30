@@ -1038,7 +1038,8 @@ auto Tools::ApproveOperation(const std::string& project,
                              const std::string& conversation,
                              const ToolCall& call, const std::string& digest,
                              bool wait, std::stop_token stop,
-                             const std::vector<std::string>& permissions)
+                             const std::vector<std::string>& permissions,
+                             const CallRecord& record)
     -> void {
   Tsugumi::HostState::OperationApprovalT details;
   details.tool = call.name;
@@ -1050,7 +1051,7 @@ auto Tools::ApproveOperation(const std::string& project,
   std::unique_lock lock(mutex);
   auto approval = decisions.Find(conversation, call.id, binding);
   if (!approval) {
-    conversations->RememberResource(conversation, project);
+    if (record.remember) record.remember(project);
     approval =
         decisions.Request(project, conversation, call.id, binding, details);
   }
@@ -1070,14 +1071,9 @@ auto Tools::ToolResources(const std::string& conversation,
 }
 
 auto Tools::HelperReader(
-    const std::string& conversation, std::stop_token stop,
+    const std::string& project, std::stop_token stop,
     const std::string& revision, const host::SaveBase* inspected)
     -> HelperScope::Reader {
-  std::string project;
-  {
-    std::lock_guard lock(mutex);
-    project = conversations->GetConversation(conversation).project;
-  }
   struct Context {
     std::optional<host::SaveBase> inspected;
     std::optional<host::AgentExclude> policy;
@@ -1387,6 +1383,61 @@ auto Tools::ExecuteTool(const std::string& conversation,
             {},
             ToolResources(conversation, boundary)};
   }
+  // Project tools run in the host. The conversation keeps the receipt.
+  CallRecord record;
+  record.receipt = [this, conversation, id = call.id]()
+      -> std::optional<StoredReceipt> {
+    std::lock_guard lock(mutex);
+    if (const auto* found = conversations->State(conversation).Receipt(id))
+      return *found;
+    return std::nullopt;
+  };
+  record.put = [this, conversation](const StoredReceipt& receipt) {
+    std::lock_guard lock(mutex);
+    conversations->PutReceipt(conversation, receipt);
+  };
+  record.remember = [this, conversation](const std::string& resource) {
+    std::lock_guard lock(mutex);
+    conversations->RememberResource(conversation, resource);
+  };
+  auto outcome = RunProjectTool({conversation, project, role, call, args, wait,
+                                 boundary},
+                                record, stop);
+  {
+    std::lock_guard lock(mutex);
+    if (outcome.cached) {
+      outcome.output.resource_ids = ToolResources(conversation, boundary);
+      return std::move(outcome.output);
+    }
+    for (const auto& resource : outcome.output.resource_ids)
+      conversations->RememberResource(conversation, resource);
+    if (outcome.receipt)
+      if (const auto* sent =
+              conversations->State(conversation).Receipt(call.id)) {
+        auto receipt = *sent;
+        receipt.state = "completed";
+        receipt.result = dependencies.scrub(outcome.result);
+        receipt.error = outcome.output.is_error;
+        conversations->PutReceipt(conversation, receipt);
+      }
+  }
+  // A model turn's runs: one that outlives the turn may bring it back.
+  if (wait && !outcome.output.is_error && dependencies.run_result &&
+      (call.name == "run" || call.name == "run_status"))
+    dependencies.run_result(conversation, project, call.name, outcome.result);
+  return std::move(outcome.output);
+}
+
+auto Tools::RunProjectTool(const ProjectToolCall& request,
+                           const CallRecord& record, std::stop_token stop)
+    -> ProjectToolOutcome {
+  const auto& conversation = request.conversation;
+  const auto& project = request.project;
+  const auto& call = request.call;
+  const auto wait = request.wait;
+  auto* boundary = request.boundary;
+  auto args = request.args;
+  const bool guide = request.role == ModelRole::Guide;
   const auto* spec = catalog.Find(call.name);
   if (!spec) throw Failure("not_found", "Unknown tool");
   if (project.empty())
@@ -1411,7 +1462,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
     // Resolve nested file ownership and read the file at one revision. If
     // the parent changes a container link in between, the project rejects
     // the stale at_rev/base_rev instead of reading a different Card.
-    const auto read = HelperReader(conversation, stop, revision,
+    const auto read = HelperReader(project, stop, revision,
                                    inspected ? &*inspected : nullptr);
     if (boundary->scoped() && call.name == "nix_path_lock_update")
       throw Failure("permission_denied",
@@ -1465,7 +1516,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
   const bool changes_project =
       (!execution && spec->mutating) ||
       call.name == "card_id";
-  if (c.role == "guide" && (changes_project || execution))
+  if (guide && (changes_project || execution))
     throw Failure("permission_denied", "The guide cannot change projects");
   std::string folder_resource;
   if (call.name == "attached_folder_read" ||
@@ -1490,11 +1541,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     const bool error = json::Text(envelope, "reply") == "Failure" ||
                        json::Get(value, "failure", "null") != "null";
-    {
-      std::lock_guard lock(mutex);
-      conversations->RememberResource(conversation, project);
-    }
-    return ToolOutput(result, error, {project});
+    return {ToolOutput(result, error, {project}), result, false, false};
   }
   const auto digest = crypto::sha256_hex(call.name + "\n" + project + "\n" +
                                          json::Encode(args));
@@ -1506,15 +1553,15 @@ auto Tools::ExecuteTool(const std::string& conversation,
   bool interrupted = false;
   std::optional<std::vector<std::string>> prior_approval;
   {
-    std::lock_guard lock(mutex);
-    if (const auto* old = conversations->State(conversation).Receipt(call.id)) {
+    if (const auto old = record.receipt()) {
       if (old->digest != digest)
         throw Failure("conflict",
                       "The operation ID was reused for different arguments");
       if (old->state == "completed")
-        return ToolOutput(old->result, old->error,
-                          ToolResources(conversation, boundary));
+        return {ToolOutput(old->result, old->error, {}), old->result, false,
+                true};
       op_id = old->operation;
+      std::lock_guard lock(mutex);
       interrupted = true;
       {
         auto approval = db.prepare(
@@ -1541,8 +1588,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
         }
       }
     } else {
-      conversations->PutReceipt(
-          conversation, {call.id, digest, "sent", "", false, project, op_id});
+      record.put({call.id, digest, "sent", "", false, project, op_id});
     }
   }
   // Keep the original scoped request across permission approval. Expansion and
@@ -1557,7 +1603,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
           json::Encode(args), stop, nullptr, boundary && boundary->scoped());
     try {
       const auto before =
-          HelperReader(conversation, stop, json::Get(args, "base_rev"));
+          HelperReader(project, stop, json::Get(args, "base_rev"));
       auto expanded = boundary->ExpandSave(host::ReadSavePlan(args), before);
       return SaveProject(
           project, std::move(expanded), stop,
@@ -1649,7 +1695,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
              call.name == "project_layout" || call.name == "template_copy" ||
              call.name == "template_add" || call.name == "template_import" ||
              call.name == "nix_path_lock_update") {
-    result = EditProjectTool(conversation, project, call, args, op_id, boundary,
+    result = EditProjectTool(project, call, args, op_id, boundary,
                              interrupted, stop);
   } else if (interrupted && spec->mutating) {
     result = ProjectCall(
@@ -1766,7 +1812,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
         throw Failure("approval_unavailable",
                       "The project reported no permissions to approve");
       ApproveOperation(project, conversation, call, digest, wait, stop,
-                       permissions);
+                       permissions, record);
       args["approved_permissions"] =
           json::Encode(permissions | std::views::transform(json::Quote));
       if (call.name == "project_copy" &&
@@ -1780,16 +1826,14 @@ auto Tools::ExecuteTool(const std::string& conversation,
                  call.name == "project_make_subgraph" ||
                  call.name == "project_layout" ||
                  call.name == "template_copy") {
-        result = EditProjectTool(conversation, project, call, args, op_id,
+        result = EditProjectTool(project, call, args, op_id,
                                  boundary, false, stop);
       } else {
         op_id += "-approved";
         args["op_id"] = json::Quote(op_id);
-        {
-          std::lock_guard lock(mutex);
-          auto receipt = *conversations->State(conversation).Receipt(call.id);
-          receipt.operation = op_id;
-          conversations->PutReceipt(conversation, receipt);
+        if (auto receipt = record.receipt()) {
+          receipt->operation = op_id;
+          record.put(*receipt);
         }
         result = project_call();
       }
@@ -1850,28 +1894,18 @@ auto Tools::ExecuteTool(const std::string& conversation,
     std::lock_guard lock(mutex);
     db.prepare("UPDATE decisions SET state='consumed' WHERE conversation=? AND call=? AND state='applying'")
         .bind(1, conversation).bind(2, call.id).run();
-    conversations->RememberResource(conversation, project);
-    if (!folder_resource.empty()) {
-      conversations->RememberResource(conversation, folder_resource);
-    }
-    if (const auto* sent =
-            conversations->State(conversation).Receipt(call.id)) {
-      auto receipt = *sent;
-      receipt.state = "completed";
-      receipt.result = dependencies.scrub(result);
-      receipt.error = error;
-      conversations->PutReceipt(conversation, receipt);
-    }
   }
-  // A model turn's runs: one that outlives the turn may bring it back.
-  if (wait && !error && dependencies.run_result &&
-      (call.name == "run" || call.name == "run_status"))
-    dependencies.run_result(conversation, project, call.name, result);
   std::vector<std::string> resources{project};
   if (!folder_resource.empty()) resources.push_back(folder_resource);
-  resources.insert(resources.end(), file_resources.begin(),
-                   file_resources.end());
-  return ToolOutput(result, error, std::move(resources));
+  for (const auto& resource : file_resources)
+    if (!std::ranges::contains(resources, resource))
+      resources.push_back(resource);
+  return {ToolOutput(result, error, std::move(resources)), result, true, false};
+}
+
+auto Tools::ProjectOf(const std::string& conversation) -> std::string {
+  std::lock_guard lock(mutex);
+  return conversations->GetConversation(conversation).project;
 }
 
 auto Tools::AllocateCall(const std::string& conversation,
@@ -1911,7 +1945,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
             "rev", "");
       return ForModel(role, call,
                       boundary ? ScopedResult(*boundary, call, std::move(result),
-                                              HelperReader(id, stop, revision))
+                                              HelperReader(ProjectOf(id), stop, revision))
                                : std::move(result));
     } catch (const Cancelled&) {
       throw;
@@ -2010,7 +2044,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
                           "Delegation ID reused with different tasks");
           return reconcile(call);
         }
-        const auto read = HelperReader(id, shutdown.get_token());
+        const auto read = HelperReader(ProjectOf(id), shutdown.get_token());
         boundary->Check(call.name, json::Object(call.arguments), read);
         auto result = reconcile(call);
         if (result) {
@@ -2021,7 +2055,7 @@ auto Tools::Hooks(const std::string& id, bool helper,
                                                  "value", "{}")),
                           "rev", "");
           return ForModel(role, call, ScopedResult(*boundary, call, std::move(*result),
-                                             HelperReader(id, shutdown.get_token(), revision)));
+                                             HelperReader(ProjectOf(id), shutdown.get_token(), revision)));
         }
         return std::nullopt;
       } catch (const std::exception& error) {

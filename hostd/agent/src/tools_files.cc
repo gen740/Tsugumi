@@ -243,13 +243,13 @@ auto Tools::FileOperation(const std::string& conversation,
           plan.approved_permissions.push_back(json::String(p));
       if (boundary && boundary->scoped())
         boundary->CheckCurrentSave(
-            plan, HelperReader(conversation, stop,
+            plan, HelperReader(project, stop,
                                std::to_string(base.revision), &base));
     };
     return OperateProject(request, context, stop).json;
   }
   const auto read_scope =
-      HelperReader(conversation, stop, revision, &inspected);
+      HelperReader(project, stop, revision, &inspected);
   auto check = [&](const std::string& path, bool writing) {
     policy.Check(path);
     if (boundary) boundary->CheckFile(path, writing, read_scope);
@@ -519,12 +519,6 @@ auto Tools::FileOperation(const std::string& conversation,
     output["full_output_path"] = json::Quote((root / output_path).string());
     output["changed_files"] = "[]";
     shell_result["value"] = json::Encode(output);
-    {
-      std::lock_guard lock(mutex);
-      for (const auto& resource : folder_resources) {
-        conversations->RememberResource(conversation, resource);
-      }
-    }
     if (stop.stop_requested()) throw Cancelled();
     if (json::Get(output, "exit_code", "-1") != "0" ||
         json::Bool(json::Get(output, "cancelled")) ||

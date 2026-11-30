@@ -206,7 +206,7 @@ auto Helpers::RunHelper(const std::string& conversation,
   emit(wire::Event("checkpoint"), name);
   auto boundary = std::make_shared<HelperScope>(task, direct, scope);
   boundary->identity = scope;
-  const auto read = tools->HelperReader(conversation, stop, {});
+  const auto read = tools->HelperReader(tools->ProjectOf(conversation), stop, {});
   // Receipt ownership survives both interruption and transcript compaction.
   std::vector<std::string> owned_receipts;
   {

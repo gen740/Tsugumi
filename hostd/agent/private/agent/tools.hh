@@ -39,6 +39,29 @@ inline constexpr uint64_t kMaxRunWaitSeconds = 1800;
 inline constexpr size_t kFailedCardsShown = 5;
 inline constexpr size_t kFinishedCardsShown = 32;
 inline constexpr uint32_t kFailedLogTailBytes = 2048;
+// What a project tool call needs from the conversation that made it: its
+// receipt, read before and written as the call proceeds, and the resources it
+// reached. The host's executor reaches the conversation only through these.
+struct CallRecord {
+  std::function<std::optional<StoredReceipt>()> receipt;
+  std::function<void(const StoredReceipt&)> put;
+  std::function<void(const std::string&)> remember;
+};
+struct ProjectToolCall {
+  std::string conversation;
+  std::string project;
+  ModelRole role = ModelRole::Main;
+  ToolCall call;  // resolved for the role
+  json::Members args;
+  bool wait = false;
+  HelperScope* boundary = nullptr;
+};
+struct ProjectToolOutcome {
+  ToolResult output;
+  std::string result;     // the reply before the model's projection
+  bool receipt = false;   // complete the call's receipt with this result
+  bool cached = false;    // the receipt already held the result
+};
 struct Tools {
   using Conversation = ConversationStore::Conversation;
   using Project = host::ProjectRegistry::Project;
@@ -70,8 +93,7 @@ struct Tools {
       -> std::string;
   std::recursive_mutex save_mutex;
   host::ProjectOperations operations;
-  auto EditProjectTool(const std::string& conversation,
-                       const std::string& project, const ToolCall& call,
+  auto EditProjectTool(const std::string& project, const ToolCall& call,
                        const json::Members& args, const std::string& operation,
                        HelperScope* boundary, bool recovering,
                        std::stop_token stop) -> std::string;
@@ -120,10 +142,11 @@ struct Tools {
                         const std::string& conversation, const ToolCall& call,
                         const std::string& digest, bool wait,
                         std::stop_token stop,
-                        const std::vector<std::string>& permissions) -> void;
+                        const std::vector<std::string>& permissions,
+                        const CallRecord& record) -> void;
   auto ToolResources(const std::string& conversation,
                      const HelperScope* boundary) -> std::vector<std::string>;
-  auto HelperReader(const std::string& conversation, std::stop_token stop,
+  auto HelperReader(const std::string& project, std::stop_token stop,
                     const std::string& revision = {},
                     const host::SaveBase* inspected = nullptr)
       -> HelperScope::Reader;
@@ -138,6 +161,10 @@ struct Tools {
                    const std::string& requested_project, const ToolCall& call,
                    bool wait, std::stop_token stop, bool helper = false,
                    HelperScope* boundary = nullptr) -> ToolResult;
+  // Runs a project tool in the host. Touches no conversation records.
+  auto RunProjectTool(const ProjectToolCall& request, const CallRecord& record,
+                      std::stop_token stop) -> ProjectToolOutcome;
+  auto ProjectOf(const std::string& conversation) -> std::string;
   auto AllocateCall(const std::string& conversation,
                     const std::string& scope = {}) -> std::string;
   auto Hooks(const std::string& id, bool helper = false,
