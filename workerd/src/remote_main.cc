@@ -48,6 +48,7 @@
 
 #include "dashboard.hh"
 #include "display_channel.hh"
+#include "fd.hh"
 #include "jobs_command.hh"
 #include "store_command.hh"
 #include "journal.hh"
@@ -74,17 +75,6 @@ using namespace std::chrono_literals;
 constexpr size_t kConnections = 64;
 volatile sig_atomic_t stopping = 0;
 auto stop(int) -> void { stopping = 1; }
-struct Fd {
-  int value = -1;
-  Fd() = default;
-  explicit Fd(int fd) : value(fd) {}
-  Fd(const Fd&) = delete;
-  Fd(Fd&& other) noexcept : value(std::exchange(other.value, -1)) {}
-  auto operator=(const Fd&) -> Fd& = delete;
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-};
 
 auto relay_cache_files(int channel, int stopping_fd, peer_tls::Stream& tls)
     -> void {

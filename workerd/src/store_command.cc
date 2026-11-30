@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "fd.hh"
 #include "journal.hh"
 #include "nix_store.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -40,16 +41,6 @@ auto RunLock(const stdfs::path& root) -> stdfs::path {
 auto RecordPath(const stdfs::path& root) -> stdfs::path {
   return root / "store" / "collection.fb";
 }
-
-struct Fd {
-  int value = -1;
-  explicit Fd(int fd) : value(fd) {}
-  Fd(Fd&& other) noexcept : value(std::exchange(other.value, -1)) {}
-  auto operator=(Fd&&) -> Fd& = delete;
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-};
 
 auto OpenRunLock(const stdfs::path& root) -> Fd {
   Fd fd(::open(RunLock(root).c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW,

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <set>
 
+#include "fd.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/workerd/invocation.hh"
@@ -17,12 +18,6 @@
 
 namespace tsugumi::workerd {
 namespace {
-struct Fd {
-  int value;
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-};
 auto bounded_file(const stdfs::path& path, uint64_t limit) -> std::string {
   if (stdfs::file_size(path) > limit)
     throw Error(R::ErrorCode::Invalid, "file exceeds size limit");
