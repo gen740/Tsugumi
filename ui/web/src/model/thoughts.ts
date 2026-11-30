@@ -14,7 +14,6 @@ export class Thoughts {
   enabled = false
   private consent = false
   usage = { inputTokens: 0, outputTokens: 0 }
-  lastError?: string
   private pending = false
   private generation = 0
   private observing = false
@@ -96,9 +95,8 @@ export class Thoughts {
         const text = [...(reply.text.split(/\r?\n/)[0] ?? '').replace(/^[\s「」"'`*#-]+|[\s「」"'`*#-]+$/g, '')].slice(0, 60).join('')
         if (text) this.show(text)
       }
-      this.lastError = undefined
-    } catch (e) {
-      this.lastError = String((e as Error).message ?? e)
+    } catch {
+      // A failed request shows nothing.
     } finally {
       this.pending = false
       this.changed()

@@ -79,7 +79,6 @@ assert.equal(shown, undefined)
 pending = t.refresh()
 reject(new Error('model unavailable'))
 await pending
-assert.equal(t.lastError, 'model unavailable')
 assert.equal(shown, undefined)
 pending = t.refresh()
 t.close()
