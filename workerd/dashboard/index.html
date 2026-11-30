@@ -49,8 +49,13 @@
     <p class="empty" id="empty-jobs" hidden data-l="保持されているジョブはありません。"></p>
   </section>
   <section id="disk-section" aria-labelledby="disk-title">
-    <div class="section-header"><h2 id="disk-title" data-l="ディスク"></h2></div>
+    <div class="section-header">
+      <h2 id="disk-title" data-l="ディスク"></h2>
+      <span class="status" id="store-status" role="status"></span>
+      <button type="button" class="btn" id="collect-store" hidden data-l="Nix ストアを片付ける…"></button>
+    </div>
     <div class="kv" id="disk"></div>
+    <p class="note" id="collection" role="status"></p>
   </section>
   <section id="settings-view" aria-labelledby="settings-view-title">
     <div class="section-header">
@@ -109,7 +114,7 @@
 <div class="overlay" id="login" hidden>
   <form class="card" id="login-form">
     <h1 id="login-title"></h1>
-    <p data-l="ジョブの削除、ホストの追加・削除、設定の変更には管理者パスワードが必要です。"></p>
+    <p data-l="ジョブの削除、Nix ストアの片付け、ホストの追加・削除、設定の変更には管理者パスワードが必要です。"></p>
     <input type="password" id="password" autocomplete="current-password" aria-labelledby="login-title">
     <button type="submit" class="btn primary wide-button" id="login-submit" data-l="ログイン"></button>
     <button type="button" class="btn wide-button" id="login-cancel" data-l="やめる"></button>

@@ -1863,6 +1863,140 @@ def test_dashboard_measures_disk_use_without_holding_up_the_page(worker):
     assert state["disk"]["jobs_bytes"] > 0 and state["disk"]["total_bytes"] > 0
 
 
+def collection(peer, *states, timeout=300):
+    """The dashboard's record of the last store cleanup, once in one of `states`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        status, state = peer.page("/api/state")
+        assert status == 200, state
+        record = state["collection"]
+        if record["state"] in states:
+            return record
+        assert record["state"] != "failed", record
+        assert time.monotonic() < deadline, (record, (peer.root / "worker.log").read_text())
+        time.sleep(0.1)
+
+
+def in_store(peer, path):
+    return peer.state / "store" / path.lstrip("/")
+
+
+def test_store_cleanup_keeps_what_running_jobs_use(worker):
+    store = worker.state / "store"
+    # A finished and released job: nothing uses its output any more.
+    done, running, again = "1" * 64, "3" * 64, "5" * 64
+    plan = slow_plan(worker, "unused")
+    fingerprint = submit_plan(worker, done, plan)
+    realised(worker, done)
+    unused, _, _ = slow_output(worker, plan)
+    released = worker.call(R.RequestBody.ReleaseRequest, R.ReleaseRequestT(fingerprint=fingerprint), job=done)
+    assert released.bodyType == R.ReplyBody.Ack, vars(released.body)
+    assert collection(worker, "none")["deleted_paths"] == 0
+    # A job whose Card runs while the store is cleaned up.
+    spec = card_spec(worker, running, r"""
+        for (int i = 0; i < 300 && !call.effects->cancelled(call.host); ++i) usleep(100000);
+        std::puts("card finished");
+    """)
+    reply = worker.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=running)
+    assert reply.bodyType == R.ReplyBody.JobStatus, vars(reply.body)
+    wait_status(worker, running, lambda s: s.activity == R.JobActivity.Card)
+    output = R.string(R.JobSpecT.InitFromPackedBuf(spec).output)
+    card_plan = json.loads(in_store(worker, output).read_text())
+    used = [output, *card_plan["runs"], card_plan["worker"]]
+    assert all(in_store(worker, path).exists() for path in used)
+    # Only an administrator starts a cleanup.
+    status, refusal = worker.page("/api/store/gc", body={})
+    assert status == 401, refusal
+    status, reply = worker.admin("/api/store/gc", {})
+    assert status == 200, reply
+    record = collection(worker, "done")
+    assert record["kept_roots"] == 1, record
+    assert record["deleted_paths"] > 0 and record["freed_bytes"] > 0, record
+    assert record["started"] and record["finished"] and record["free_after"] > 0, record
+    assert not unused.exists()
+    assert all(in_store(worker, path).exists() for path in used), used
+    # The running Card finishes as if nothing happened.
+    record = worker.wait_state(running, R.JobState.Succeeded)
+    logs = result_logs(worker, running, record)
+    assert "card finished\n" in "".join(text for stream, text in logs if stream == LogStream.output)
+    outcome = WorkerMessageT.InitFromPackedBuf(
+        (worker.journal(running).parent / "work/result/worker.fb").read_bytes())
+    assert outcome.valueType == WorkerPayload.WorkerResult
+    # Its root went with its invocation, and a later job realises what the
+    # cleanup removed again.
+    assert not (worker.journal(running).parent / "work/nix-root").exists()
+    submit_plan(worker, again, plan)
+    realised(worker, again)
+    assert (unused / "end").exists()
+    # The CLI cleans up the same way; nothing runs now, so nothing is kept.
+    result = subprocess.run([worker.command[0], "store", "gc", "--state-dir", str(worker.state)],
+                            capture_output=True, text=True, check=True)
+    assert "Deleted " in result.stdout, result.stdout
+    record = collection(worker, "done")
+    assert record["kept_roots"] == 0 and record["deleted_paths"] > 0, record
+    assert not any(in_store(worker, path).exists() for path in used)
+    assert not unused.exists()
+    assert (store / "nix/store").is_dir()
+
+
+def test_store_cleanup_waits_for_a_realising_job_and_holds_off_new_ones(gated_worker):
+    peer, release = gated_worker
+    building, later = "1" * 64, "3" * 64
+    plan = slow_plan(peer, "gated", BUILD_GATE)
+    submit_plan(peer, building, plan)
+    wait_build_log(peer, building, "slow builder gated started")
+    status, reply = peer.admin("/api/store/gc", {})
+    assert status == 200, reply
+    collection(peer, "waiting")
+    # One cleanup at a time.
+    status, refusal = peer.admin("/api/store/gc", {})
+    assert status == 409 and "already running" in refusal["error"], refusal
+    time.sleep(1)
+    assert collection(peer, "waiting", "collecting")["state"] == "waiting"
+    release.touch()
+    realised(peer, building)
+    record = collection(peer, "done")
+    assert record["kept_roots"] <= 1, record
+    # The finished build's output stays rooted only while its job runs; a
+    # job after the cleanup realises its plan again.
+    submit_plan(peer, later, plan)
+    realised(peer, later)
+    slow_output(peer, plan)
+
+
+def test_cleanup_waiting_for_the_store_and_one_that_stopped(worker):
+    """A cleanup waits while an invocation realises; one killed meanwhile shows as interrupted."""
+    lock = os.open(worker.state / "store" / "collect.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        # As an invocation realising its environment holds it.
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        cleanup = subprocess.Popen([worker.command[0], "store", "gc", "--state-dir", str(worker.state)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            collection(worker, "waiting")
+            status, refusal = worker.admin("/api/store/gc", {})
+            assert status == 409, refusal
+        finally:
+            cleanup.kill()
+            cleanup.wait()
+        _, state = worker.page("/api/state")
+        assert state["collection"]["state"] == "interrupted", state["collection"]
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+    # What a build stopped with its supervisor leaves, read-only as Nix's are.
+    left = worker.state / "store/nix/var/nix/builds/nix-1-12345"
+    (left / "build").mkdir(parents=True)
+    (left / "build/partial").write_bytes(b"x" * 65536)
+    (left / "build").chmod(0o500)
+    status, reply = worker.admin("/api/store/gc", {})
+    assert status == 200, reply
+    record = collection(worker, "done")
+    assert record["kept_roots"] == 0 and record["build_directories"] == 1, record
+    assert record["freed_bytes"] >= 65536, record
+    assert not left.exists()
+
+
 def test_initial_admin_password_is_printed_once_and_only_stored_as_a_hash(worker):
     initial = worker.initial_password
     assert re.fullmatch(r"[2-9A-HJ-NP-Z]{20}", initial)

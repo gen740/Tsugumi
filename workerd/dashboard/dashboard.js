@@ -76,7 +76,7 @@ function report(where, text, error = false) {
   $(where).toggleAttribute('data-error', error)
   return $(where)
 }
-const adminStatuses = ['jobs-status', 'settings-status', 'hosts-status', 'password-status']
+const adminStatuses = ['jobs-status', 'store-status', 'settings-status', 'hosts-status', 'password-status']
 const admin = () => current?.role === 'admin'
 
 async function call(path, body) {
@@ -138,6 +138,7 @@ function controls() {
   $('add-key').disabled = !allowed || !$('host-key').value.trim()
   $('add-cache').disabled = !allowed || !$('cache-url').value.trim() || !$('cache-key').value.trim()
   $('password-edit-submit').disabled = !allowed
+  $('collect-store').disabled = !allowed || collecting()
   for (const input of $('jobs').querySelectorAll('input'))
     input.disabled = !allowed || input.dataset.active === '1' || (!input.checked && selected.size >= 256)
 }
@@ -225,6 +226,26 @@ function renderDisk({ disk }) {
     element('div', L("ジョブの作業領域")), bar(disk.jobs_bytes),
     element('div', L("空き")), element('div', size(disk.free_bytes), 'number'))
 }
+// Waiting for jobs that are realising, or deleting: one cleanup at a time.
+const collecting = () => ['waiting', 'collecting'].includes(current?.collection.state)
+function renderCollection({ collection }) {
+  $('collect-store').hidden = !admin()
+  const result = () => [
+    L("{0} 個のストアパスを削除", collection.deleted_paths),
+    ...(collection.build_directories ? [L("残っていたビルドディレクトリ {0} 個を削除", collection.build_directories)] : []),
+    L("{0} を解放", size(collection.freed_bytes)),
+    L("空き {0}", size(collection.free_before) + ' → ' + size(collection.free_after)),
+  ].join(' · ')
+  const text = {
+    none: L("Nix ストアはまだ片付けていません。片付けるのは管理者が指示したときだけです。"),
+    waiting: L("Nix の環境を準備中のジョブが終わるのを待っています…"),
+    collecting: L("実行中のジョブが使う {0} 件を残して片付けています…", collection.kept_roots),
+    done: L("前回の片付け（{0}）", collection.finished && ago(collection.finished)) + ': ' + result(),
+    failed: L("片付けに失敗しました: {0}", collection.error),
+    interrupted: L("前回の片付けは途中で止まりました。もう一度実行できます。"),
+  }[collection.state] ?? collection.state
+  report('collection', text, collection.state === 'failed' || collection.state === 'interrupted')
+}
 function listen(settings, worker) {
   return worker.listen + ' · ' + L("ダッシュボード") + ' :' + worker.dashboard_port
 }
@@ -297,6 +318,7 @@ function render(data) {
   renderHeader(data)
   renderJobs(data)
   renderDisk(data)
+  renderCollection(data)
   renderSettingsView(data)
   if (admin()) renderSettingsForm(data)
   else {
@@ -447,6 +469,10 @@ $('remove-jobs').addEventListener('click', () => ask(L("ジョブのデータを
         ? failed.map(row => row.job.slice(65, 77) + ' · ' + row.detail).join(' ')
         : L("{0} 件のジョブを削除しました。", data.results.length), !!failed.length)
     })],
+  ]))
+$('collect-store').addEventListener('click', () => ask(L("Nix ストアを片付けますか"),
+  L("実行中のジョブが使っているもの以外の Nix のビルド結果と、止まったビルドが残したディレクトリをすべて削除します。後のジョブは必要なものをキャッシュから取り直すかビルドし直します。ジョブのデータは削除しません。Nix の環境を準備中のジョブがあればその終わりを待ち、片付けている間に始まるジョブは準備を待ちます。"), [
+    [L("片付ける"), 'danger', () => change('/api/store/gc', {}, 'store-status')],
   ]))
 $('save-settings').addEventListener('click', () => {
   let settings

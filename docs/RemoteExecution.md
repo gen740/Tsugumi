@@ -99,7 +99,7 @@ The page refreshes every five seconds; when a refresh fails, it keeps the last d
 
 ### Administrator
 
-**Log in as administrator** to remove jobs, add and remove host keys, save settings, or restart the worker. On the first start, the worker generates a random password and prints it once on standard output, on the `Initial administrator password` line. Keep that output private. Subsequent starts keep the existing password and omit the notice.
+**Log in as administrator** to remove jobs, clean up the Nix store, add and remove host keys, save settings, or restart the worker. On the first start, the worker generates a random password and prints it once on standard output, on the `Initial administrator password` line. Keep that output private. Subsequent starts keep the existing password and omit the notice.
 
 To change it, open **Change password** on the dashboard and enter the current password and the new password twice. This signs out all other sessions. You can also set or reset the password from the worker's command line. The new password takes effect at the next login without a restart.
 
@@ -113,6 +113,7 @@ Use 8 to 1024 bytes. The worker keeps only a salted scrypt hash in `STATE/admin-
 Each change shows its result, or the worker's error, beside its button.
 
 - **Jobs:** select jobs and remove their data after confirming. Jobs recorded as queued, running or cancelling cannot be selected, and a job whose supervisor holds its lock is never removed. Tsugumi never removes job data by itself.
+- **Nix store:** **Clean up the Nix store** deletes, after confirming, every Nix build result that no running job uses and the build directories of stopped builds, and shows how many store paths it deleted, how much it freed and the free space before and after. Later jobs fetch what they need from the caches again or build it again; job data stays. A cleanup waits for jobs that are preparing their Nix environment, and jobs that start meanwhile wait to prepare theirs. Tsugumi never cleans up the store by itself. See [Nix store cleanup](design/RemoteWorker.md#nix-store-cleanup).
 - **Hosts:** add or remove a public key in `authorized_keys`. Add the first key by hand on the worker so a host can connect. Removing a key takes effect at the next handshake.
 - **Settings:** the [settings](#worker-settings) above. The page marks **Restart needed** when a saved value waits for a restart.
 - **Restart:** **Restart after the running jobs finish** starts no new job and restarts when none runs; **Restart now** cancels the running jobs, as a host's cancel does, and restarts at once. The worker starts its own program again with the same command line, reads `settings.json` again and keeps the queued jobs.
@@ -131,5 +132,13 @@ tsugumi-workerd jobs remove PROJECT/JOB...
 `list` prints one row per job: project scope, job ID, state, size on disk, last written time (UTC), the core life that submitted it, and why the data is still there, such as `inputs staged, never submitted`, `not released: the result was never collected` or `running (supervisor pid N)`. The text form shortens IDs to 12 characters; `--json` gives them in full.
 
 `remove` takes `PROJECT/JOB`, each an unambiguous prefix of at least 8 characters, and removes only the jobs named. For each job it takes the job's supervisor lock and journal lock, as the listener does, then commits a `Released` tombstone and erases the job's scratch, exactly as a release from the core does. The tombstone keeps rejecting a late transfer or submission for that job. A job that a supervisor process is running is never removed: cancel its run first. A job the journal records as queued, running or cancelling without a supervisor is kept unless `--active` is added, once nothing should run it any more; a running listener would otherwise start a queued job, or record a supervisor-less one as interrupted.
+
+To clean up the worker's Nix store from its command line, as the dashboard's **Clean up the Nix store** does:
+
+```sh
+tsugumi-workerd store gc             # waits for jobs preparing their Nix environment
+```
+
+It prints the store paths and build directories it deleted, the bytes it freed and the free space before and after. Only one cleanup runs at a time.
 
 The dashboard and the CLI share the worker's listing and removal code. Only the CLI's `--active` removes a job recorded as queued, running or cancelling. `ProjectCacheUsage` covers local and VM build caches. The core sends `ReleaseRequest` when an invocation ends, which erases the job's scratch.

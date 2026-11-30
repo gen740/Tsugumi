@@ -70,6 +70,31 @@ table Disk {
   total_bytes:ulong;
 }
 
+/// The last cleanup of the worker's private Nix store, which runs only when a
+/// person asks for it (the dashboard or `tsugumi-workerd store gc`). The
+/// cleanup keeps its own record in STATE/store/collection.fb with this table.
+table StoreCollection {
+  /// none (never run), waiting (for invocations that are realising their
+  /// Nix environment), collecting, done, failed or interrupted (the cleanup
+  /// process ended before it finished).
+  state:string (required);
+  /// UTC, 2006-01-02T15:04:05Z; empty when not yet.
+  started:string (required);
+  finished:string (required);
+  /// Job outputs kept because a running job uses them.
+  kept_roots:ulong;
+  deleted_paths:ulong;
+  /// Build directories left by builds that were stopped.
+  build_directories:ulong;
+  /// What the deleted paths and build directories took.
+  freed_bytes:ulong;
+  /// Free space on the state directory's file system before and after.
+  free_before:ulong;
+  free_after:ulong;
+  /// Why it failed; empty otherwise.
+  error:string (required);
+}
+
 /// The saved worker settings (protocol/worker_settings.fbs), every field
 /// written; also the body of a save, which must give every field (a number
 /// left out is refused, so the scalars have no default).
@@ -104,6 +129,7 @@ table State {
   disk:Disk (required);
   settings:Settings (required);
   hosts:[Host] (required);
+  collection:StoreCollection (required);
 }
 
 table Removal {
@@ -145,6 +171,9 @@ table KeyRequest {
 table SettingsRequest {
   settings:Settings (required);
 }
+
+/// POST /api/store/gc: clean up the worker's Nix store.
+table StoreCollectionRequest {}
 
 enum RestartMode:ubyte { after_jobs, now }
 

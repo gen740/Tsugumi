@@ -780,6 +780,14 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
   // inputs and results remain in job scratch, outside the store.
   try {
     {
+      // What the Card and the push use stays rooted here from the end of
+      // realise until this invocation ends; a person's store cleanup keeps it.
+      // A root left by a crash goes with the job's scratch.
+      const auto root = directory / "nix-root";
+      struct Unroot {
+        const stdfs::path& root;
+        ~Unroot() { ::unlink(root.c_str()); }
+      } unroot{root};
       const auto caches = read_cache_settings();
       CacheRelay::Exchange relay;
       struct CloseRelay {
@@ -796,7 +804,7 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
         relay = exchange_cache_file;
       }
       environment = RemoteWorkerStore::realise(
-          BinaryCacheDerivationTransport{}, caches, relay, store, limits,
+          BinaryCacheDerivationTransport{}, caches, relay, store, root, limits,
           WorkerDerivation{derivation, output, job->system},
           [&](const std::string& line) {
             if (!job->card_probe) log(LogStream::build, line);

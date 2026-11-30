@@ -18,11 +18,14 @@
 #include <nix/store/derivations.hh>
 #include <nix/store/derived-path.hh>
 #include <nix/store/filetransfer.hh>
+#include <nix/store/gc-store.hh>
 #include <nix/store/globals.hh>
+#include <nix/store/indirect-root-store.hh>
 #include <nix/store/store-api.hh>
 #include <nix/store/store-open.hh>
 #include <nix/util/config-global.hh>
 #include <nix/util/file-descriptor.hh>
+#include <nix/util/file-system.hh>
 #include <nix/util/logging.hh>
 #include <nix/util/signals.hh>
 #include <nix/util/terminal.hh>
@@ -95,30 +98,37 @@ auto ConfigurePulls(const workerd::R::CacheSettingsT& cache)
   return file;
 }
 
+// Takes `lock` in `store_root` (created if missing), shared or exclusive.
+// Calls `waiting` first when another process holds it. Never unlink these
+// locks: surviving supervisors use the same inodes.
+auto LockStore(const std::filesystem::path& store_root, const char* lock,
+               int mode, const std::function<void()>& waiting)
+    -> nix::AutoCloseFD {
+  nix::AutoCloseFD fd{::open((store_root / lock).c_str(),
+                             O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600)};
+  if (!fd) throw std::runtime_error("cannot open remote Nix store lock");
+  if (waiting && ::flock(fd.get(), mode | LOCK_NB) != 0) waiting();
+  while (::flock(fd.get(), mode) != 0) {
+    if (errno == EINTR) continue;
+    throw std::runtime_error("cannot lock remote Nix store");
+  }
+  return fd;
+}
+
 // Opens the worker's persistent private store. Invocations run in separate
 // supervisor processes that share it, so the Nix settings are per process.
 // Opening is serialized: LocalStore creates a missing database and its schema,
 // and runs migrations, under only a shared big-lock, so two first-time
 // openers could race. Everything after the open is safe without this lock:
-// SQLite and its retries guard the database, temp roots are per process, and
-// every addition (closure import, substitution, build) takes the output's
-// path lock and checks validity again under it, so two invocations wanting
-// one path produce it once. Nothing collects this store's garbage (automatic
-// collection is turned off in realise), and job removal touches only job
-// scratch. Never unlink the lock: surviving supervisors also use this inode.
+// SQLite and its retries guard the database, and every addition (closure
+// import, substitution, build) takes the output's path lock and checks
+// validity again under it, so two invocations wanting one path produce it
+// once. Automatic collection is turned off in realise; only a person's
+// cleanup collects garbage (collect_garbage).
 auto OpenWorkerStore(const std::filesystem::path& store_root,
                      const StoreProgress& progress) -> nix::ref<nix::Store> {
-  nix::AutoCloseFD store_lock{::open((store_root / "realise.lock").c_str(),
-                                     O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW,
-                                     0600)};
-  if (!store_lock)
-    throw std::runtime_error("cannot open remote Nix store lock");
-  if (progress.waiting && ::flock(store_lock.get(), LOCK_EX | LOCK_NB) != 0)
-    progress.waiting();
-  while (::flock(store_lock.get(), LOCK_EX) != 0) {
-    if (errno == EINTR) continue;
-    throw std::runtime_error("cannot lock remote Nix store");
-  }
+  const auto store_lock =
+      LockStore(store_root, "realise.lock", LOCK_EX, progress.waiting);
   if (progress.locked) progress.locked();
   return nix::openStore(
       "local", {{"root", store_root.string()}, {"require-sigs", "true"}});
@@ -128,7 +138,7 @@ auto OpenWorkerStore(const std::filesystem::path& store_root,
 auto RemoteWorkerStore::realise(
     const DerivationClosureTransport& transport,
     const workerd::R::CacheSettingsT& caches, CacheRelay::Exchange relay,
-    const std::filesystem::path& store_root,
+    const std::filesystem::path& store_root, const std::filesystem::path& root,
     const workerd::NixBuildLimits& limits, const WorkerDerivation& derivation,
     const std::function<void(const std::string&)>& log, uint64_t timeout_ms,
     const StoreProgress& progress) -> WorkerStoreResult {
@@ -168,12 +178,25 @@ auto RemoteWorkerStore::realise(
   nix::settings.getLocalSettings().buildUsersGroup = "";
   nix::settings.getLocalSettings().requireDropSupplementaryGroups = false;
   // Never collect garbage automatically, whatever min-free the host's
-  // nix.conf sets: once realise returns the store closes and its temp roots
-  // go away while the Card still uses these paths, and other supervisors use
-  // paths of their own that no root protects. With min-free 0, max-free is
+  // nix.conf sets: what other invocations are fetching or building is held
+  // only by temp roots, which do not protect it here (see below), and only a
+  // person decides when the store is cleaned up. With min-free 0, max-free is
   // never consulted.
   nix::settings.getLocalSettings().getGCSettings().minFree = 0;
-  auto store = OpenWorkerStore(store_root, progress);
+  // A person's cleanup (collect_garbage) holds this lock exclusively. Nix's
+  // temp roots cannot keep what this invocation is fetching or building from
+  // it: every invocation is PID 1 of its own namespace, so their temp root
+  // files share one name and replace each other. Realising therefore never
+  // overlaps a cleanup, and what the Card uses afterwards is rooted at `root`
+  // before the lock is released.
+  bool waited = false;
+  const auto collect_lock = LockStore(store_root, "collect.lock", LOCK_SH, [&] {
+    waited = true;
+    if (progress.waiting) progress.waiting();
+  });
+  auto opening = progress;
+  if (waited) opening.waiting = {};
+  auto store = OpenWorkerStore(store_root, opening);
   const auto drv = store->parseStorePath(derivation.path);
   const auto out = store->parseStorePath(derivation.output);
   store->addTempRoot(drv);
@@ -254,6 +277,7 @@ auto RemoteWorkerStore::realise(
   }
   if (!store->isValidPath(out))
     throw std::runtime_error("remote Nix build produced no Card build plan");
+  dynamic_cast<nix::IndirectRootStore&>(*store).addPermRoot(out, root);
   if (timer.joinable()) {
     timer.request_stop();
     timer.join();
@@ -285,6 +309,51 @@ auto RemoteWorkerStore::realise(
     offset += static_cast<size_t>(n);
   }
   result.derivation = derivation;
+  return result;
+}
+
+auto RemoteWorkerStore::collect_garbage(
+    const std::filesystem::path& store_root,
+    const std::function<void()>& waiting,
+    const std::function<void(uint64_t)>& collecting) -> StoreCollected {
+  nix::initLibStore(true);
+  // Only the job roots decide what stays, whatever the machine's nix.conf
+  // keeps besides.
+  auto& gc_settings = nix::settings.getLocalSettings().getGCSettings();
+  gc_settings.minFree = 0;
+  gc_settings.keepOutputs = false;
+  gc_settings.keepDerivations = false;
+  // Nix names each deleted path; a store of tens of gigabytes has hundreds of
+  // thousands. The result carries the counts.
+  nix::verbosity = nix::lvlWarn;
+  const auto collect_lock =
+      LockStore(store_root, "collect.lock", LOCK_EX, waiting);
+  auto store = OpenWorkerStore(store_root, {});
+  auto& gc = dynamic_cast<nix::GcStore&>(*store);
+  StoreCollected result;
+  // The job roots (work/nix-root). Nix also keeps what processes on this
+  // machine use (runtime roots), which are not counted.
+  for (const auto& [path, links] : gc.findRoots(false))
+    result.roots += std::ranges::any_of(
+        links, [](const auto& link) { return link.ends_with("/nix-root"); });
+  if (collecting) collecting(result.roots);
+  nix::GCOptions options;
+  options.action = nix::GCOptions::gcDeleteDead;
+  nix::GCResults collected;
+  gc.collectGarbage(options, collected);
+  result.paths = collected.paths.size();
+  result.bytes = collected.bytesFreed;
+  // Build directories that Nix left behind when a supervisor was stopped
+  // during a build. Every build runs inside realise, so none is in use now.
+  const auto builds = store_root / "nix/var/nix/builds";
+  std::error_code ec;
+  if (std::filesystem::is_directory(builds, ec))
+    for (const auto& entry : std::filesystem::directory_iterator(builds)) {
+      uint64_t freed = 0;
+      nix::deletePath(entry.path(), freed);
+      result.bytes += freed;
+      ++result.build_directories;
+    }
   return result;
 }
 

@@ -18,6 +18,7 @@
 
 #include "dashboard_page.hh"
 #include "jobs_command.hh"
+#include "store_command.hh"
 #include "tsugumi/protocol/worker_dashboard_generated.h"
 #include "tsugumi/rpc/password.hh"
 #include "tsugumi/util/crypto.hh"
@@ -89,6 +90,9 @@ constexpr const char* kName<D::KeyRequest> =
 template <>
 constexpr const char* kName<D::SettingsRequest> =
     "Tsugumi.WorkerDashboard.SettingsRequest";
+template <>
+constexpr const char* kName<D::StoreCollectionRequest> =
+    "Tsugumi.WorkerDashboard.StoreCollectionRequest";
 template <>
 constexpr const char* kName<D::RestartRequest> =
     "Tsugumi.WorkerDashboard.RestartRequest";
@@ -399,6 +403,16 @@ auto Dashboard::state(const Viewer& viewer) -> std::string {
     job->reason = std::move(row.reason);
     result.jobs.push_back(std::move(job));
   }
+  result.collection =
+      std::make_unique<D::StoreCollectionT>(store_collection(root_));
+  if (!result.collection->finished.empty()) {
+    // Measure the store again once a cleanup has finished.
+    std::lock_guard guard(disk_mutex_);
+    if (collected_ != result.collection->finished && !walking_) {
+      if (!collected_.empty()) disk_at_ = {};
+      collected_ = result.collection->finished;
+    }
+  }
   const auto walked = measured();
   auto& disk = *(result.disk = std::make_unique<D::DiskT>());
   disk.measured = walked.done;
@@ -576,6 +590,12 @@ auto Dashboard::handle(const HTTP::Request& request) -> HTTP::Reply {
     next.pull_caches = std::move(values->pull_caches);
     settings_.save(std::move(next));
     return StateReply(state(viewer(request)));
+  }
+  if (path == "/api/store/gc") {
+    if (!Read<D::StoreCollectionRequest>(request.body))
+      return ErrorReply(400, "Invalid store cleanup request");
+    start_store_collection(root_, listener_.executable);
+    return Done();
   }
   if (path == "/api/restart") {
     const auto given = Read<D::RestartRequest>(request.body);

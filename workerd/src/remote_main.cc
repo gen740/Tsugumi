@@ -49,6 +49,7 @@
 #include "dashboard.hh"
 #include "display_channel.hh"
 #include "jobs_command.hh"
+#include "store_command.hh"
 #include "journal.hh"
 #include "tsugumi/rpc/frame.hh"
 #include "tsugumi/rpc/password.hh"
@@ -558,7 +559,8 @@ class Daemon {
                     .restart = [this](bool now) { request_restart(now); },
                     .restart_pending =
                         [this] { return restart_.load() != Restart::None; },
-                    .last_seen = [this] { return last_seen(); }}),
+                    .last_seen = [this] { return last_seen(); },
+                    .executable = config_.executable}),
         dashboard_sha256_(std::move(dashboard_sha256)),
         shutdown_fd_(shutdown_fd),
         journal_events_(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) {
@@ -1632,6 +1634,9 @@ auto remote_workerd_main(int argc, char** argv) -> int {
     if (argc >= 2 && std::string_view(argv[1]) == "jobs")
       return jobs_main(default_root(),
                        std::span(argv + 2, static_cast<size_t>(argc - 2)));
+    if (argc >= 2 && std::string_view(argv[1]) == "store")
+      return store_main(default_root(),
+                        std::span(argv + 2, static_cast<size_t>(argc - 2)));
     if (argc >= 2 && std::string_view(argv[1]) == "admin-password")
       return admin_password_main(
           default_root(), std::span(argv + 2, static_cast<size_t>(argc - 2)));

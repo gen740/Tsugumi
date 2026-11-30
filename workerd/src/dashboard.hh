@@ -35,6 +35,8 @@ class Dashboard {
     std::function<bool()> restart_pending;
     // When each host key last connected since the listener started.
     std::function<std::map<std::string, Wall::time_point>()> last_seen;
+    // This program, which a Nix store cleanup runs as `store gc`.
+    std::string executable;
   };
   Dashboard(std::filesystem::path root, WorkerSettings& settings,
             Listener listener);
@@ -92,6 +94,8 @@ class Dashboard {
   Clock::time_point disk_at_{};
   Measured disk_{};
   bool walking_ = false;
+  // When the last store cleanup that the walk has seen finished.
+  std::string collected_;
   std::atomic<bool> stopping_{false};
   std::thread walker_;
 };
