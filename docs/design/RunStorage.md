@@ -54,7 +54,7 @@ Cards by their path; the core converts at the edge.
   `Phase`/`StageOutcome`
   structs with times relative to `started_at` (the three reused build stages
   of a kept build as one time), output ports sent by index, the execution
-  kind, artifact outputs by port index, CPU time, worker reuse, whether the
+  kind, artifact outputs by port index, CPU time, whether the
   Card's secrets were handed to it, and only those batch positions, service
   names and labels that differ from a plain activation or the Card's
   `RunCard`. `ready_at` is left
@@ -76,7 +76,7 @@ Cards by their path; the core converts at the edge.
   index 0 is the run's own log scope.
 
 Measured with `dbstat` on a Collatz loop of 2880 invocations (no logs,
-recordIO off), the rows written per invocation take about 160 bytes of
+recordIO off), the rows written per invocation take about 145 bytes of
 database pages (`invocations` only), against about 460 before this layout
 (`invocations` 294, `run_batches` 121 and their two key indexes 21 each).
 A Card that prints a line per invocation adds about 10 bytes of `log_ends`;
