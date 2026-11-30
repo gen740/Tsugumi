@@ -927,20 +927,6 @@ final class ProjectSession {
     return d
   }
 
-
-  /// Changes an external's documents in the draft.
-  func updateExternal(_ prefix: String, _ fn: (inout ExternalProject) -> Void) {
-    guard !prefix.isEmpty, let before = externals[prefix] else { return }
-    var after = before; fn(&after)
-    editJSON(prefix + "tsugumi.json", old: before.project, new: after.project)
-    editJSON(prefix + "layout.bin", old: before.layout, new: after.layout)
-    for (id, d) in after.definitions {
-      let old = before.definitions[id], dir = prefix + "definitions/" + id + "/"
-      editJSON(dir + "_card.json", old: old?.card, new: d.card)
-      editNotes(dir, old: old?.meta, new: d.meta)
-    }
-  }
-
   /// Applies an edit and saves it at once. One call is one step of undo. The
   /// change is computed when its turn comes, from the document the earlier
   /// actions left: a quick second edit of the same value is not a conflict.
