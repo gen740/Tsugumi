@@ -62,4 +62,5 @@ share/tsugumi/api/. See the SDK guide.
 A Card in Card has type "subgraph" and its own project at externals/<id>/. Its tsugumi.json may include a boundary
 with inputs and outputs, both lists of {name, card, port}. Use project_edit on files under that directory. To rename
 a subgraph id, move its _card.json and update the canvas references in one project_edit. The Host moves its
-definition files and child project together.
+definition files and child project together. Deleting the Card in Card (tools family canvas action delete_cards) removes its
+child project with it.

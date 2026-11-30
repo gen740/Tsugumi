@@ -1077,7 +1077,8 @@ auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                 path.ends_with("/_comments.json"))) {
       if (!content && path.ends_with("/_card.json"))
         throw Failure("invalid_request",
-                      "definition documents cannot be removed independently");
+                      "definition documents cannot be removed independently; "
+                      "delete the Card instead (canvas delete_cards)");
       definitions.insert(path.substr(12, path.find('/', 12) - 12));
     } else {
       EditSource(plan, path, original ? crypto::sha256_hex(*original) : "",
