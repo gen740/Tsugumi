@@ -52,6 +52,7 @@
 #include <sstream>
 #include <thread>
 
+#include "nix_call_scope.hh"
 #include "nix_eval.hh"
 #include "tsugumi/protocol/nix_evaluator_generated.h"
 #include "tsugumi/protocol/vm_project_generated.h"
@@ -68,6 +69,14 @@ namespace {
 
 namespace E = Tsugumi::NixEvaluator;
 namespace V = Tsugumi::VMProject;
+
+using nix_eval::CallScope;
+using nix_eval::g_logger;
+using nix_eval::interrupted;
+using nix_eval::interruption;
+using nix_eval::message;
+using nix_eval::translated;
+using nix_eval::WakeOnStop;
 
 constexpr size_t kExpressionBytes = 8u << 20;
 constexpr size_t kExpressionEntries = 2000;
@@ -421,105 +430,7 @@ class EvaluationReads : public nix::SourceAccessor {
   }
 };
 
-NixLogSink* g_logger = nullptr;
-
-std::string message(const nix::BaseError& e) {
-  return nix::filterANSIEscapes(e.what(), true);
-}
-
 void on_usr1(int) {}  // interrupts a blocking read of the daemon connection
-
-bool interrupted(const NixCall& c, bool* timed_out) {
-  if (c.cancel.stop_requested()) return true;
-  if (c.deadline && std::chrono::steady_clock::now() >= *c.deadline) {
-    if (timed_out) *timed_out = true;
-    return true;
-  }
-  return false;
-}
-
-auto interruption(const NixCall& call) -> NixInterrupted {
-  bool timed_out = false;
-  interrupted(call, &timed_out);
-  return {timed_out,
-          timed_out ? "Nix exceeded buildTimeoutSeconds" : "Nix cancelled"};
-}
-
-class WakeOnStop {
- public:
-  WakeOnStop(const NixCall& call, std::function<void()> wake)
-      : wake_(std::move(wake)), stop_(call.cancel, wake_) {
-    if (call.deadline) {
-      timer_ =
-          std::jthread([this, deadline = *call.deadline](std::stop_token stop) {
-            std::unique_lock lock(timer_mu_);
-            timer_cv_.wait_until(lock, stop, deadline, [] { return false; });
-            if (!stop.stop_requested()) wake_();
-          });
-    }
-  }
-
- private:
-  std::function<void()> wake_;
-  std::stop_callback<std::function<void()>> stop_;
-  std::mutex timer_mu_;
-  std::condition_variable_any timer_cv_;
-  std::jthread timer_;
-};
-
-class InterruptScope {
- public:
-  explicit InterruptScope(std::function<bool()> check)
-      : previous_(std::exchange(nix::unix::interruptCheck, std::move(check))) {}
-  InterruptScope(const InterruptScope&) = delete;
-  auto operator=(const InterruptScope&) -> InterruptScope& = delete;
-  ~InterruptScope() { nix::unix::interruptCheck = std::move(previous_); }
-
- private:
-  std::function<bool()> previous_;
-};
-
-class CallScope {
- public:
-  explicit CallScope(const NixCall& call,
-                     nix::RemoteStore* build_store = nullptr)
-      : interrupt_([&call] { return interrupted(call, nullptr); }),
-        wake_(call,
-              [thread = pthread_self(), build_store] {
-                if (build_store) build_store->shutdownConnections();
-                pthread_kill(thread, SIGUSR1);
-              }),
-        log_line_([&call](const std::string& line) {
-          call.log({std::span(&line, 1)});
-        }) {
-    g_logger->set_thread(call.log ? &log_line_ : nullptr);
-    g_logger->set_thread_builds(call.on_build ? &call.on_build : nullptr);
-  }
-
-  ~CallScope() {
-    g_logger->set_thread(nullptr);
-    g_logger->set_thread_builds(nullptr);
-  }
-
- private:
-  InterruptScope interrupt_;
-  WakeOnStop wake_;
-  const std::function<void(const std::string&)> log_line_;
-};
-
-// Nix's errors as NixEvaluator promises them.
-template <class F>
-auto translated(const NixCall& call, F f) -> decltype(f()) {
-  if (interrupted(call, nullptr)) throw interruption(call);
-  try {
-    return f();
-  } catch (const nix::Interrupted&) {
-    throw interruption(call);
-  } catch (const nix::BaseError& e) {
-    if (interrupted(call, nullptr)) throw interruption(call);
-    throw std::runtime_error(message(e));
-  }
-}
 
 }  // namespace
 
