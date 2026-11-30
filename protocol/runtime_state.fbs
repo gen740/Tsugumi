@@ -132,11 +132,6 @@ table InvocationArtifactOutput {
   value_path:string (required);
 }
 
-/// One ordered set of worker selection measurements for a Card in a run.
-table WorkerProbeSet {
-  results:[Tsugumi.Data.WorkerProbeResult] (required);
-}
-
 /// invocations.detail: stage times, reuse and delivered
 /// outputs of an invocation.
 table InvocationDetail {
@@ -160,7 +155,6 @@ table InvocationDetail {
   secrets:[string];
   /// Artifact references are retained independently of recording value bytes.
   artifact_outputs:[InvocationArtifactOutput];
-  worker_probe_set:ulong;  // run_probe_sets.id; zero when no probes ran
   build_substituter:string;
   build_pushed:bool = null;
   build_push:Tsugumi.Data.BuildPush;

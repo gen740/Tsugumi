@@ -79,7 +79,7 @@ Each Code Card controls whether its Nix build outputs are published. **Run Histo
 
 Tsugumi chooses among the local environment and authorized external workers. A Card can supply a probe to rank eligible workers. [Worker selection](design/RemoteWorker.md#worker-selection) describes eligibility, scoring and time limits.
 
-In **Settings → Execution service**, use **Measure again** beside a worker or **Measure all again** to invalidate and rerun its known probes immediately. Settings show scores and failures when the measurements finish. A probe runs through the project that supplied its cached measurement. If the project is unavailable or the Card's probe or permissions have changed, settings report the failure. The invocation's history shows the scores and bounded probe output used in its selection even with log and value recording turned off.
+In **Settings → Execution service**, use **Measure again** beside a worker or **Measure all again** to invalidate and rerun its known probes immediately. Settings show scores and failures when the measurements finish. A probe runs through the project that supplied its cached measurement. If the project is unavailable or the Card's probe or permissions have changed, settings report the failure.
 
 A verified worker shows its CPU capacity in cores, memory in GiB and whether it can enforce Card limits. In Card settings, each maximum accounts for the other limit: the same eligible worker must support both. Zero leaves the resource unlimited. A limit caps the Card and its children without reserving capacity for them. Memory is stored in whole MiB (1/1024 GiB).
 

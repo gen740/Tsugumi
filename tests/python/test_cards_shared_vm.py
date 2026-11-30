@@ -306,7 +306,7 @@ def test_stages_and_cache(env):
             if event.valueType == RunEventValue.RunCardChanged:
                 invocation = event.value.invocation
                 if [text(segment) for segment in invocation.card.segments] == ["one"]:
-                    phases.add(invocation.phase)
+                    phases.update(stage.phase for stage in invocation.stages)
             return event.valueType == RunEventValue.RunFinished
 
         c.wait_notification(finished)

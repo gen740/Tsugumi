@@ -170,7 +170,7 @@ class Service : public RequestSink {
       -> Tsugumi::Data::WorkerProbeResultT;
   auto prepare_execution(const Node& node,
                          const std::filesystem::path& directory,
-                         BuildRequest& build, InvocationSummaryData& summary)
+                         BuildRequest& build)
       -> std::unique_ptr<PreparedExecution>;
   // The remote backend uses the same core lifetime as local execution.
   auto remote_execution() -> RemoteExecutionService&;

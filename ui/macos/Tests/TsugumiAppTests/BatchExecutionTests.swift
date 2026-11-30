@@ -24,11 +24,16 @@ import Testing
   invocation.card = card
   invocation.invocation = 1
   invocation.batchActivation = 1
+  let stage = Tsugumi_RPC_StageTimeT()
+  stage.phase = .validate
+  invocation.stages = [stage]
   invocation.state = .succeeded
   let changed = Tsugumi_RPC_RunCardChangedT()
   changed.invocation = invocation
   event.value = Tsugumi_RPC_RunEventValueUnion(changed, type: .runcardchanged)
   session.applyRunEvent(event)
+
+  #expect(session.cardStates["a"]?.phase == .validate)
 
   let batch = Tsugumi_RPC_RunBatchT()
   batch.card = card

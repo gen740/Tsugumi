@@ -74,12 +74,14 @@ const event = (runId: string, state: D.CardState, executionState: D.RemoteExecut
     valueType: R.RunEventValue.RunCardChanged,
     value: Object.assign(new R.RunCardChangedT(), { invocation: Object.assign(new R.InvocationSummaryT(), {
       card: Object.assign(new D.CardPathT(), { segments: [card] }), invocation: 1n, state, executionState,
+      stages: [Object.assign(new R.StageTimeT(), { phase: D.Phase.execute })],
     }) }),
   })
 runEvents.applyRunEvent(event('current', D.CardState.running, D.RemoteExecutionState.running))
 runEvents.applyRunEvent(event('previous', D.CardState.succeeded, D.RemoteExecutionState.succeeded))
 assert.equal(session.remoteHistoryRevision, 2)
 assert.equal(session.cardStates.get(card)?.state, D.CardState.running)
+assert.equal(session.cardStates.get(card)?.phase, D.Phase.execute)
 assert.equal(session.timeline.length, 1)
 assert.equal(session.timeline[0].state, D.CardState.running)
 

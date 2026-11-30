@@ -486,8 +486,7 @@ void Service::worker_probe_measure(RequestIn& req) {
 }
 
 auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
-                                BuildRequest& build,
-                                InvocationSummaryData& summary)
+                                BuildRequest& build)
     -> std::unique_ptr<PreparedExecution> {
   if (packed_builds_) {
 #ifdef __APPLE__
@@ -499,7 +498,7 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
     return execution_service_->prepare(node, directory, build);
   }
   auto targets = remote_targets(build.cancel, true);
-  auto& measurements = summary.worker_probes;
+  std::vector<D::WorkerProbeResultT> measurements;
   std::map<std::string, std::string> remote_lives;
   const auto measure_targets = [&] {
     measurements.clear();

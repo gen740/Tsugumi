@@ -85,7 +85,7 @@ def test_minimal_card_saves_and_runs_with_default_settings(core_factory, project
     ("printf 'reading complete\\n5\\n'; exit 2", None, "exited with status 2"),
     ("printf 'reading complete\\n5 MHz\\n'", None, "must be a finite number"),
 ])
-def test_local_probe_failure_and_ineligible_scores_are_recorded(
+def test_local_probe_failure_and_ineligible_scores_explain_rejection(
         core_factory, project, probe_body, score, diagnostic):
     client = core_factory().connect()
     Project(project).card("work", definition(recordLogs="off", recordIO="off"),
@@ -105,15 +105,8 @@ def test_local_probe_failure_and_ineligible_scores_are_recorded(
                     "worker:local": "not_positive" if score is not None else "failed"}
     record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
     assert not record.recordIo
-    measurement, = record.workerProbes
-    assert measurement.score == score, (text(measurement.failure), text(measurement.outputText))
-    assert (text(measurement.outputText) or "").startswith("reading complete\n"), (
-        text(measurement.failure), text(measurement.outputText)
-    )
-    if diagnostic is None:
-        assert measurement.failure is None
-    else:
-        assert diagnostic in text(measurement.failure)
+    if diagnostic:
+        assert diagnostic in text(status.failure.diagnostic)
 
 
 # The evaluation that times out never finishes: about 10^10 additions.
@@ -143,10 +136,6 @@ def test_probe_evaluation_failure_leaves_no_worker_eligible(
     assert status.failure.kind == FailureKind.unsupported
     # Nix's trace quotes the definition's source: the marker is only whole when thrown.
     assert "run-was-evaluated" not in message, message
-    record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
-    measurement, = record.workerProbes
-    assert measurement.score is None
-    assert diagnostic in text(measurement.failure)
 
 
 def test_a_probe_that_times_out_is_named_as_the_reason_the_card_did_not_start(
@@ -168,10 +157,6 @@ def test_a_probe_that_times_out_is_named_as_the_reason_the_card_did_not_start(
     assert "local: the probe timed out after 5 s" in diagnostic
     args = {text(a.key): text(a.value) for a in status.failure.args}
     assert args == {"stage": "worker_selection", "worker:local": "timeout", "timeout:local": "5"}
-    measurement, = client.call("RunRecordRequest", runId=run_id, card=path("work")).record.workerProbes
-    assert measurement.failureKind == FailureKind.timeout
-    assert measurement.timeLimitSeconds == 5
-    assert text(measurement.outputText).startswith("measuring\n")
 
 
 def test_settings_remeasure_local_probes_without_starting_a_card_run(

@@ -204,7 +204,6 @@ void stage_begin(InvocationSummaryData& s, Phase p,
   st.start = t;
   if (o != StageOutcome::running) st.end = t;
   s.stages.push_back(st);
-  s.phase = p;
 }
 
 // Closes the open stage (if any) with outcome `o`.
@@ -1071,7 +1070,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     request.max_implementations = max_implementations;
     request.cancel = work.cancellation->stop_event.get_token();
     prepared = svc_.prepare_execution(
-        node, invocation_dir(node, work.invocation), request, s);
+        node, invocation_dir(node, work.invocation), request);
     const bool reuses_builds = request.target.kind == WorkerKind::native;
     if (rt.build && reuses_builds && rt.build_target &&
         rt.build_target->kind == request.target.kind &&
@@ -1123,7 +1122,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (received.truncated) pending_budget.truncate();
     };
     request.on_phase = [&](Phase phase) {
-      if (s.phase == phase) return;
+      if (!s.stages.empty() && s.stages.back().phase == phase) return;
       const auto now = now_ms();
       if (published) trace_phase(s.stages.back(), now);
       stage_begin(s, phase, StageOutcome::running, now);
@@ -1356,9 +1355,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::atomic<uint32_t> started{0};
     std::mutex outcome_mu;
     size_t bytes = 0;
-    const auto worker_probes =
-        work.prepared ? work.prepared->worker_probes
-                      : std::vector<Tsugumi::Data::WorkerProbeResultT>{};
     auto execute = [&](uint32_t index, uint32_t worker_lane) {
       // The first member carries the batch's preparation stages.
       if (index != 0 && work.cancellation->stop.load()) return;
@@ -1373,12 +1369,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       member.batch_size = count;
       member.execution = prepared.get();
       member.execution_list = batch.execution_list;
-      if (index == 0) {
-        member.prepared = std::move(work.prepared);
-      } else if (code) {
-        member.prepared = new_invocation(member);
-        member.prepared->worker_probes = worker_probes;
-      }
+      if (index == 0) member.prepared = std::move(work.prepared);
       if (code)
         member.implementation =
             &implementations.at(index % implementations.size());
@@ -1687,7 +1678,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
     svc_.server()->broadcast(card_note(s));
     if (out.failure)
-      journal(phase_name(s.phase.value_or(Phase::execute)),
+      journal(phase_name(s.stages.empty() ? Phase::execute : s.stages.back().phase),
               s.state == CardState::cancelled ? "cancelled" : "failed",
               node.path, w.invocation,
               std::string(failure_kind_name(out.failure->kind)) + ": " +
@@ -1877,7 +1868,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
          },
          w.cancellation->stop_event.get_token(),
          [&](const char* event, const std::string& message) {
-           journal(phase_name(s.phase.value_or(Phase::execute)), event,
+           journal(phase_name(s.stages.empty() ? Phase::execute : s.stages.back().phase), event,
                    node.path, inv, message);
          }});
     s.transfer_direction.clear();

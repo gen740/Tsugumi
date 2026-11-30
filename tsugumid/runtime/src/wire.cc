@@ -280,7 +280,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   ib.add_card(card);
   ib.add_invocation(s.invocation);
   ib.add_state(s.state);
-  if (s.phase) ib.add_phase(*s.phase);
   if (s.started_at) ib.add_started_at(*s.started_at);
   if (s.ended_at) ib.add_ended_at(*s.ended_at);
   if (s.duration_ms) ib.add_duration_ms(*s.duration_ms);

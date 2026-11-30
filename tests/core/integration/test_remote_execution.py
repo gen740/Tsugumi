@@ -408,7 +408,7 @@ def check_success(client, run_id, name, system):
     return summary
 
 
-def test_remote_probe_records_scores_even_without_run_recording(
+def test_remote_probe_selects_worker_and_can_be_remeasured(
         secret_project, project, core_factory, remote_broker):
     definition = {
         **RUN_LIST_REMOTE,
@@ -428,15 +428,12 @@ def test_remote_probe_records_scores_even_without_run_recording(
     result = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
     assert not result.recordIo
     assert text(result.summary.executionService) == "remote-test"
-    scores = {text(row.worker): row for row in result.workerProbes}
-    assert scores["local"].score == 0
-    assert scores["remote-test"].score == 2.5
-    assert text(scores["remote-test"].outputText) == "measuring remote\n2.5\n"
-
     def measurements(response):
         return {text(service.id): service.probes[0] for service in response.services}
 
     previous = measurements(host.call("ExecutionServicesRequest"))
+    assert previous["local"].score == 0
+    assert previous["remote-test"].score == 2.5
     remote_only = measurements(host.call("ExecutionProbeRemeasureRequest", id="remote-test"))
     assert remote_only["remote-test"].score == 2.5
     assert remote_only["remote-test"].measuredAt > previous["remote-test"].measuredAt

@@ -637,7 +637,7 @@ export class ProjectSession extends Observable {
     if (!prev || prev.invocation <= n) {
       const sent = new Set(inv.outputsSent.map((x) => s(x)))
       this.cardStates.set(k, {
-        state: inv.state, invocation: n, phase: inv.phase, failure: failureText(inv.failure), notStarted: notStartedText(inv.failure),
+        state: inv.state, invocation: n, phase: inv.stages.at(-1)?.phase ?? D.Phase.unspecified, failure: failureText(inv.failure), notStarted: notStartedText(inv.failure),
         executionState: inv.executionState,
         executionService: sOpt(inv.executionService), executionActivity: inv.executionActivity,
         executionActivityDetail: sOpt(inv.executionActivityDetail), executionLastActivity: inv.executionLastActivity,

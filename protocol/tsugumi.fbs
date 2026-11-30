@@ -1110,71 +1110,70 @@ table InvocationSummary {
   card:Tsugumi.Data.CardPath (id: 1, required);
   invocation:uint64 = null (id: 2);
   state:Tsugumi.Data.CardState (id: 3);
-  phase:Tsugumi.Data.Phase (id: 4);  // unspecified means omitted
-  started_at:int64 = null (id: 5);
-  ended_at:int64 = null (id: 6);
-  duration_ms:uint64 = null (id: 7);
-  failure:Tsugumi.Data.Failure (id: 8);
-  waiting_inputs:[WaitingInput] (id: 9, required);
+  started_at:int64 = null (id: 4);
+  ended_at:int64 = null (id: 5);
+  duration_ms:uint64 = null (id: 6);
+  failure:Tsugumi.Data.Failure (id: 7);
+  waiting_inputs:[WaitingInput] (id: 8, required);
   /// true when the build was reused from the cache (no evaluate/build work).
-  build_cached:bool = null (id: 10);
+  build_cached:bool = null (id: 9);
   /// Stages this invocation went through, in order, with their times (core
   /// clock, ms since 1970). Stages that do not apply are absent.
-  stages:[StageTime] (id: 11);
+  stages:[StageTime] (id: 10);
   /// true when the call ran in a worker kept from an earlier invocation.
-  worker_reused:bool = null (id: 12);
+  worker_reused:bool = null (id: 11);
   /// Output ports that carried a value downstream (empty while running).
-  outputs_sent:[string] (id: 13);
+  outputs_sent:[string] (id: 12);
   /// When the inputs were all there; started_at - ready_at is the wait for
   /// a free lane (parallel limit, serial Card).
-  ready_at:int64 = null (id: 14);
+  ready_at:int64 = null (id: 13);
   /// The program the kernel ran the Card's binaries with (binfmt_misc), for a
   /// Card built for another system (its `system` setting); absent when it ran
   /// natively.
-  emulator:string (id: 15);
+  emulator:string (id: 14);
   /// Logical service that started this Card's execution, if any.
-  execution_service:string (id: 16);
-  execution_job_id:string (id: 17);
-  execution_system:string (id: 18);
-  execution_resources:ExecutionResources (id: 19);
-  execution_state:Tsugumi.Data.RemoteExecutionState (id: 20);
-  batch_activation:uint64 = null (id: 21);
-  batch_index:uint32 = null (id: 22);
-  batch_size:uint32 = null (id: 23);
-  implementation_index:uint32 = null (id: 24);
-  transfer_name:string (id: 25);
-  transfer_direction:string (id: 26);
-  transfer_done:uint64 (id: 27);
-  transfer_total:uint64 (id: 28);
+  execution_service:string (id: 15);
+  execution_job_id:string (id: 16);
+  execution_system:string (id: 17);
+  execution_resources:ExecutionResources (id: 18);
+  execution_state:Tsugumi.Data.RemoteExecutionState (id: 19);
+  batch_activation:uint64 = null (id: 20);
+  batch_index:uint32 = null (id: 21);
+  batch_size:uint32 = null (id: 22);
+  implementation_index:uint32 = null (id: 23);
+  transfer_name:string (id: 24);
+  transfer_direction:string (id: 25);
+  transfer_done:uint64 (id: 26);
+  transfer_total:uint64 (id: 27);
   /// The invocation omitted log output at this combined limit, in bytes.
-  log_truncated_at_bytes:uint64 = null (id: 29);
+  log_truncated_at_bytes:uint64 = null (id: 28);
   /// Human-readable name of the implementation: a `label` of a Nix run list
   /// entry.
   /// Absent when the implementation has no label; implementation_index still
   /// identifies it.
-  implementation_label:string (id: 30);
+  implementation_label:string (id: 29);
   /// Names of the Card secrets handed to this invocation's process (never
   /// their values), in the order the Card declares them.
-  secrets:[string] (id: 31);
+  secrets:[string] (id: 30);
   /// The cache that supplied this build output, when it was substituted.
-  build_substituter:string (id: 32);
+  build_substituter:string (id: 31);
   /// True after the selected cache accepted the part of the output closure
   /// it lacked and no pull cache serves; false when nothing was published.
-  build_pushed:bool = null (id: 33);
+  build_pushed:bool = null (id: 32);
   /// What the remote job does now while it runs on the worker (live only).
-  execution_activity:Tsugumi.Data.ExecutionActivity (id: 34);
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 33);
   /// The derivation or path name it builds or substitutes, without its hash.
-  execution_activity_detail:string (id: 35);
+  execution_activity_detail:string (id: 34);
   /// CPU time it used, remote or local (see ActiveInvocation.cpu_ms): growing while it runs, then its last value.
-  cpu_ms:uint64 = null (id: 36);
+  cpu_ms:uint64 = null (id: 35);
   /// When it last wrote output or build log (core clock, live only).
-  last_output_at:int64 = null (id: 37);
+  last_output_at:int64 = null (id: 36);
   /// What publishing the build outputs sent or why it failed, when it ran.
-  build_push:Tsugumi.Data.BuildPush (id: 38);
+  build_push:Tsugumi.Data.BuildPush (id: 37);
   /// The last activity the remote job reported (kept after it ended): one
   /// that ended while the worker waited for its store, prepared, built or
   /// fetched never ran the Card.
-  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 39);
+  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 38);
 }
 
 table StageTime {
@@ -1220,8 +1219,6 @@ table InvocationRecord {
   record_io:bool = null (id: 4);
   /// Parameters captured from the run's immutable document; absent if unavailable.
   params:Tsugumi.Data.InvocationParams (id: 5);
-  /// Worker selection measurements retained independently of recording settings.
-  worker_probes:[Tsugumi.Data.WorkerProbeResult] (id: 6);
 }
 
 table HistoryState {

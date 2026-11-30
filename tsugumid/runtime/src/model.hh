@@ -77,7 +77,6 @@ struct InvocationSummaryData {
   CardPath card;
   uint64_t invocation = 0;
   CardState state = CardState::not_started;
-  std::optional<Phase> phase;
   std::optional<int64_t> started_at;
   std::optional<int64_t> ended_at;
   std::optional<uint64_t> duration_ms;
@@ -99,7 +98,6 @@ struct InvocationSummaryData {
   // The invocation's parameters, captured from its immutable document.
   std::optional<std::vector<std::pair<std::string, std::string>>> params;
   std::string execution_service;
-  std::vector<Tsugumi::Data::WorkerProbeResultT> worker_probes;
   std::string transfer_name, transfer_direction;
   uint64_t transfer_done = 0, transfer_total = 0;
   std::string execution_job_id;

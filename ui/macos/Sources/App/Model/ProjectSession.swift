@@ -729,7 +729,7 @@ final class ProjectSession {
     let prev = cardStates[k]
     let n = inv.invocation ?? 0
     if prev == nil || prev!.invocation <= n {
-      var next = CardRunState(state: inv.state, invocation: n, phase: inv.phase, failure: inv.failure?.plainText)
+      var next = CardRunState(state: inv.state, invocation: n, phase: (inv.stages.last ?? nil)?.phase ?? .unspecified, failure: inv.failure?.plainText)
       next.notStarted = inv.failure?.notStartedText
       next.executionState = inv.executionState
       next.executionService = inv.executionService
