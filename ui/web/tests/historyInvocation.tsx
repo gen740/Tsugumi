@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
 import { act, create } from 'react-test-renderer'
 import { L } from '../src/i18n'
 import type { CardEditorModel } from '../src/ui/cardSettings'
@@ -7,6 +8,10 @@ import { D, R } from '../src/wire/rpc'
 import { CardExecutionView } from '../src/ui/history'
 
 const card = new D.CardPathT(['loop'])
+async function update(action: () => void) {
+  act(action)
+  await setImmediate()
+}
 const run = Object.assign(new R.RunSummaryT(), {
   status: Object.assign(new R.RunStatusT(), { runId: 'run', state: D.RunState.succeeded, endedAt: 1000n }),
   target: card,
@@ -41,8 +46,15 @@ for (const count of [525n, 1n, 0n]) {
     },
   } as unknown as ProjectSession
   let tree!: ReturnType<typeof create>
-  await act(async () => { tree = create(<CardExecutionView session={session} model={{ cardKey: 'loop' } as CardEditorModel} />) })
+  await update(() => { tree = create(<CardExecutionView session={session} model={{ cardKey: 'loop' } as CardEditorModel} />) })
   try {
+    // Mount reads the run, latest invocation and record in successive effects.
+    const loaded = count ? 'worker-' + count : L('呼び出しなし')
+    const deadline = Date.now() + 5000
+    while (!JSON.stringify(tree.toJSON()).includes(loaded)) {
+      assert.ok(Date.now() < deadline, 'The initial invocation did not load')
+      await setImmediate()
+    }
     if (count <= 1n) {
       assert.equal(tree.root.findAllByType('input').length, 0)
       assert.ok(JSON.stringify(tree.toJSON()).includes(count ? L('この実行で 1 回だけ') : L('呼び出しなし')))
@@ -54,9 +66,9 @@ for (const count of [525n, 1n, 0n]) {
     const previous = () => button(L('前の呼び出し'))
     const next = () => button(L('次の呼び出し'))
     const edit = (value: string) => act(() => field().props.onChange({ target: { value } }))
-    const enter = () => act(async () => field().props.onKeyDown({ key: 'Enter', nativeEvent: {} }))
-    const blur = () => act(async () => field().props.onBlur())
-    const click = (control: ReturnType<typeof button>) => act(async () => control.props.onClick({ stopPropagation() {} }))
+    const enter = () => update(() => field().props.onKeyDown({ key: 'Enter', nativeEvent: {} }))
+    const blur = () => update(() => field().props.onBlur())
+    const click = (control: ReturnType<typeof button>) => update(() => control.props.onClick({ stopPropagation() {} }))
 
     assert.equal(field().props.value, '525')
     assert.ok(next().props.disabled)
