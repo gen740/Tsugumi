@@ -65,30 +65,20 @@ struct ProjectToolOutcome {
   bool receipt = false;   // complete the call's receipt with this result
   bool cached = false;    // the receipt already held the result
 };
+// The host's tool executor: project tools, approvals, Card scopes, file
+// staging and project connections. It reaches a conversation only through
+// the CallRecord of a call; the conversation's side is ToolDispatch.
 struct Tools {
-  using Conversation = ConversationStore::Conversation;
   using Project = host::ProjectRegistry::Project;
   struct Dependencies {
     std::filesystem::path host_templates = {};
-    std::function<std::string(std::string)> scrub;
-    std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
-    std::function<std::string(const std::string&, const std::string&, size_t,
-                              const Tsugumi::Agent::HelperTaskT&,
-                              std::stop_token, bool)>
-        run_helper;
     std::function<Tsugumi::Host::ViewWindowsT(const std::string&)> view_windows;
     std::function<Tsugumi::Host::ViewActionResultT(
         const Tsugumi::Host::ViewActionRequestT&, std::stop_token)>
         view_action;
-    // conversation, project, tool name, result envelope of a model turn's
-    // run or run_status call.
-    std::function<void(const std::string&, const std::string&,
-                       const std::string&, const std::string&)>
-        run_result = {};
   };
-  Tools(host::StateGate& gate, sql::Db& db, ConversationStore& conversations,
-        Providers& providers, host::Settings& settings,
-        host::DemoReferences& demos, Turns& turns, std::stop_source& shutdown,
+  Tools(host::StateGate& gate, sql::Db& db, host::Settings& settings,
+        host::DemoReferences& demos, std::stop_source& shutdown,
         host::Decisions& decisions, Dependencies dependencies);
   auto SaveProject(const std::string& project, host::SavePlan plan,
                    std::stop_token stop,
@@ -147,23 +137,15 @@ struct Tools {
                         std::stop_token stop,
                         const std::vector<std::string>& permissions,
                         const CallRecord& record) -> void;
-  auto ToolResources(const std::string& conversation,
-                     const HelperScope* boundary) -> std::vector<std::string>;
   auto HelperReader(const std::string& project, std::stop_token stop,
                     const std::string& revision = {},
                     const host::SaveBase* inspected = nullptr)
       -> HelperScope::Reader;
   auto ScopedResult(HelperScope& scope, const ToolCall& call, ToolResult result,
                     const HelperScope::Reader& read) -> ToolResult;
-  /** The model's view of a call's result (tool_views.hh). */
-  auto ForModel(ModelRole role, const ToolCall& call, ToolResult result) -> ToolResult;
   /** A failed run's result with its failed Cards and their log tails. */
   auto WithRunCards(const std::string& project, std::string result,
                        std::stop_token stop) -> std::string;
-  auto ExecuteTool(const std::string& conversation,
-                   const std::string& requested_project, const ToolCall& call,
-                   bool wait, std::stop_token stop, bool helper = false,
-                   HelperScope* boundary = nullptr) -> ToolResult;
   // A helper's Card scope is the host's: opened when the helper starts, with
   // the results of its completed receipts, and closed when it ends.
   auto OpenScope(const std::string& conversation, const std::string& project,
@@ -185,32 +167,17 @@ struct Tools {
   // Runs a project tool in the host. Touches no conversation records.
   auto RunProjectTool(const ProjectToolCall& request, const CallRecord& record,
                       std::stop_token stop) -> ProjectToolOutcome;
-  auto ProjectOf(const std::string& conversation) -> std::string;
-  auto AllocateCall(const std::string& conversation,
-                    const std::string& scope = {}) -> std::string;
-  auto Hooks(const std::string& id, bool helper = false,
-             std::shared_ptr<HelperScope> boundary = {}) -> RuntimeHooks;
   auto RequireHelperPermission(const HelperScope& boundary) -> void;
-  auto Handle(const RequestIn& request, bool human,
-              std::unique_lock<std::recursive_mutex>& lock) -> std::string;
 
   std::recursive_mutex& mutex;
   sql::Db& db;
-  ConversationStore* conversations;
-  Providers* providers;
   host::Settings* host_settings;
   host::DemoReferences& demo_references;
   host::ProjectRegistry& registry;
-  Turns* turns;
   std::stop_source& shutdown;
   host::Decisions& decisions;
   Dependencies dependencies;
   Catalog catalog;
-  struct FileCall {
-    std::string project;
-    std::shared_ptr<std::stop_source> stop;
-  };
-  std::map<std::pair<std::string, std::string>, FileCall> file_calls;
   std::map<std::pair<std::string, std::string>, std::shared_ptr<HelperScope>>
       scopes;
 };

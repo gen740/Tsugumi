@@ -174,8 +174,8 @@ struct Service::State {
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
                             A::EventT event) { Event(id, std::move(event)); },
-            .hooks = [this](const auto& id) { return tools->Hooks(id); },
-            .specs = [this](bool guide) { return tools->Specs(guide); },
+            .hooks = [this](const auto& id) { return dispatch->Hooks(id); },
+            .specs = [this](bool guide) { return dispatch->Specs(guide); },
             .run_helper =
                 [this](const auto& id, const auto& call, size_t index,
                        const auto& task, auto stop, bool direct) {
@@ -184,8 +184,7 @@ struct Service::State {
                 },
             .cancel_file_tools =
                 [this](const auto& id) {
-                  for (const auto& [key, source] : tools->file_calls)
-                    if (key.first == id) source.stop->request_stop();
+                  dispatch->StopCalls(id);
                 },
             .exclusions =
                 [this](const auto& project, auto stop) {
@@ -196,13 +195,21 @@ struct Service::State {
                   if (run_wakes) run_wakes->TurnEnded(id);
                 }});
     tools = std::make_unique<Tools>(
-        state_gate, db, *conversations, *providers, *host_settings,
-        demo_references, *turns, shutdown, *decisions,
+        state_gate, db, *host_settings, demo_references, shutdown, *decisions,
         Tools::Dependencies{
             .host_templates =
                 (options.vm.support.empty() ? options.state_dir.parent_path()
                                             : options.vm.support) /
                 "templates",
+            .view_windows = [this](const auto& project) {
+              return views.List(project);
+            },
+            .view_action = [this](const auto& request, auto stop) {
+              return ExecuteViewAction(request, stop);
+            }});
+    dispatch = std::make_unique<agent::ToolDispatch>(
+        state_gate, *conversations, *turns, shutdown, host::ToolHostFor(db, *tools),
+        agent::ToolDispatch::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
                             A::EventT event) { Event(id, std::move(event)); },
@@ -212,12 +219,6 @@ struct Service::State {
                   return helpers->RunHelper(id, call, index, task, stop,
                                             direct);
                 },
-            .view_windows = [this](const auto& project) {
-              return views.List(project);
-            },
-            .view_action = [this](const auto& request, auto stop) {
-              return ExecuteViewAction(request, stop);
-            },
             .run_result = [this](const auto& conversation, const auto& project,
                                  const auto& name, const auto& result) {
               if (run_wakes)
@@ -229,7 +230,7 @@ struct Service::State {
           return tools->RawProjectCall(project, name, arguments, stop);
         });
     helpers = std::make_unique<Helpers>(
-        state_gate, *conversations, *providers, *tools, *turns,
+        state_gate, *conversations, *providers, *dispatch, *turns,
         Helpers::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .redaction_strings = [this] { return RedactionStrings(); },
@@ -433,6 +434,7 @@ struct Service::State {
   std::unique_ptr<Providers> providers;
   std::unique_ptr<Turns> turns;
   std::unique_ptr<Tools> tools;
+  std::unique_ptr<agent::ToolDispatch> dispatch;
   std::unique_ptr<Helpers> helpers;
   std::unique_ptr<host::Decisions> decisions;
   std::unique_ptr<host::SkillsService> skills_service;
@@ -842,15 +844,7 @@ struct Service::State {
         const auto id =
             r->value_as_ConversationDeleteRequest()->conversation_id()->str();
         conversations->Delete(id);
-        for (auto call = tools->file_calls.begin();
-             call != tools->file_calls.end();) {
-          if (call->first.first != id) {
-            ++call;
-            continue;
-          }
-          call->second.stop->request_stop();
-          call = tools->file_calls.erase(call);
-        }
+        dispatch->ForgetCalls(id);
         turns->jobs.erase(id);
         turns->context_usage.erase(id);
         turns->thoughts.erase(id);
@@ -871,7 +865,7 @@ struct Service::State {
       case A::RequestPayload::CallIdRequest:
       case A::RequestPayload::ToolCatalogRequest:
       case A::RequestPayload::ToolCallRequest:
-        return tools->Handle(request, human, lock);
+        return dispatch->Handle(request, human, lock);
       case A::RequestPayload::ShowRequest:
         return Show(request, *r->value_as_ShowRequest(), human, lock);
       case A::RequestPayload::CloseRequest:
@@ -1022,8 +1016,7 @@ struct Service::State {
                            .string())
               .bind(2, folder->str());
           while (forget.step())
-            for (const auto& [_, call] : tools->file_calls)
-              if (call.project == forget.text(0)) call.stop->request_stop();
+            dispatch->StopProjectCalls(forget.text(0));
         }
       }
       auto input =

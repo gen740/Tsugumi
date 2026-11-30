@@ -8,7 +8,7 @@
 #include "agent/providers.hh"
 #include "agent/store.hh"
 #include "agent/text.hh"
-#include "agent/tools.hh"
+#include "agent/dispatch.hh"
 #include "agent/wire.hh"
 #include "agent/turns.hh"
 #include "host/failure.hh"
@@ -20,7 +20,7 @@
 namespace tsugumi::agent {
 using host::Failure;
 Helpers::Helpers(host::StateGate& gate, ConversationStore& conversations,
-                 Providers& providers, Tools& tools, Turns& turns,
+                 Providers& providers, ToolDispatch& tools, Turns& turns,
                  Dependencies dependencies)
     : mutex(gate.mutex),
       conversations(&conversations),
@@ -215,12 +215,12 @@ auto Helpers::RunHelper(const std::string& conversation,
       if (receipt.id.starts_with(scope) && receipt.state == "completed")
         owned_receipts.push_back(receipt.result);
   }
-  tools->OpenScope(conversation, tools->ProjectOf(conversation), scope, task,
+  tools->host.open_scope(conversation, tools->ProjectOf(conversation), scope, task,
                    direct, owned_receipts);
   struct CloseScope {
-    Tools& tools;
+    ToolDispatch& tools;
     std::string conversation, scope;
-    ~CloseScope() { tools.CloseScope(conversation, scope); }
+    ~CloseScope() { tools.host.close_scope(conversation, scope); }
   } close_scope{*tools, conversation, scope};
   auto hooks = tools->Hooks(conversation, true, boundary);
   const auto execute = hooks.execute_tool;

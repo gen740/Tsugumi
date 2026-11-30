@@ -2,6 +2,7 @@
 // IDs, approvals and the host's per-conversation records in host.sqlite.
 #pragma once
 
+#include "agent/dispatch.hh"
 #include "agent/providers.hh"
 #include "agent/store.hh"
 #include "agent/turns.hh"
@@ -14,4 +15,5 @@ auto ConversationHostFor(sql::Db& db, ProjectRegistry& registry)
 class Settings;
 auto ProviderHostFor(sql::Db& db, Settings& settings) -> agent::ProviderHost;
 auto TurnHostFor(sql::Db& db) -> agent::TurnHost;
+auto ToolHostFor(sql::Db& db, agent::Tools& tools) -> agent::ToolHost;
 }  // namespace tsugumi::host

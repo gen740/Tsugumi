@@ -9,10 +9,8 @@
 
 #include "agent/context.hh"
 #include "agent/helpers.hh"
-#include "agent/providers.hh"
 #include "agent/tool_images.hh"
 #include "agent/tool_views.hh"
-#include "agent/turns.hh"
 #include "agent/version_find.hh"
 #include "agent/wire.hh"
 #include "host/agent_policy.hh"
@@ -52,9 +50,6 @@ namespace H = Tsugumi::Host;
 namespace R = Tsugumi::RPC;
 using host::Failure;
 namespace {
-auto Text(const flatbuffers::String* value) -> std::string {
-  return value ? value->str() : "";
-}
 auto LayoutToolFailure(const std::string& kind, const std::string& message)
     -> std::string {
   return json::Encode(json::Members{
@@ -93,18 +88,14 @@ auto ToolOutput(std::string_view raw, bool error,
 
 }  // namespace
 
-Tools::Tools(host::StateGate& gate, sql::Db& database, ConversationStore& store,
-             Providers& selections, host::Settings& settings,
-             host::DemoReferences& demos, Turns& turns, std::stop_source& stop,
+Tools::Tools(host::StateGate& gate, sql::Db& database, host::Settings& settings,
+             host::DemoReferences& demos, std::stop_source& stop,
              host::Decisions& decisions, Dependencies dependencies)
     : mutex(gate.mutex),
       db(database),
-      conversations(&store),
-      providers(&selections),
       host_settings(&settings),
       demo_references(demos),
       registry(decisions.registry),
-      turns(&turns),
       shutdown(stop),
       decisions(decisions),
       dependencies(std::move(dependencies)) {}
@@ -1063,13 +1054,6 @@ auto Tools::ApproveOperation(const std::string& project,
     throw Failure("outcome_unknown", "This approval was already claimed");
 }
 
-auto Tools::ToolResources(const std::string& conversation,
-                          const HelperScope* boundary)
-    -> std::vector<std::string> {
-  (void)boundary;
-  return conversations->Resources(conversation);
-}
-
 auto Tools::HelperReader(
     const std::string& project, std::stop_token stop,
     const std::string& revision, const host::SaveBase* inspected)
@@ -1184,251 +1168,6 @@ auto Tools::RequireHelperPermission(const HelperScope& boundary) -> void {
                   "explicit read_cards, write_cards and run_cards");
 }
 
-auto Tools::ExecuteTool(const std::string& conversation,
-                        const std::string& requested_project,
-                        const ToolCall& requested_call, bool wait,
-                        std::stop_token stop, bool helper,
-                        HelperScope* boundary) -> ToolResult {
-  Conversation c;
-  {
-    std::lock_guard lock(mutex);
-    c = conversations->GetConversation(conversation);
-  }
-  const auto project =
-      requested_project.empty() ? c.project : requested_project;
-  const auto role = c.role == "guide"                ? ModelRole::Guide
-                    : boundary && boundary->scoped() ? ModelRole::ScopedHelper
-                    : helper                         ? ModelRole::Helper
-                                                     : ModelRole::Main;
-  const auto call = catalog.ResolveCall(requested_call, role);
-  if (c.role == "guide" && call.name != "tools" &&
-      !catalog.Allows(call.name, role))
-    throw Failure("permission_denied", "Tool unavailable for the guide role");
-  auto args = json::Object(call.arguments);
-  // A model-side view choice (ModelView), not a project request field.
-  if (call.name == "project_inspect") args.erase("detail");
-  if (call.name == "tools") {
-    const auto family = json::Text(args, "family");
-    std::vector<std::string> specs;
-    for (const auto& spec : catalog.FamilySpecs(family, role))
-      specs.push_back(json::Encode(
-          json::Members{{"action", json::Quote(spec.name)},
-                        {"description", json::Quote(spec.description)},
-                        {"input_schema", spec.input_schema}}));
-    return {json::Encode(specs), false, {}, {}};
-  }
-  if (call.name == "tool_result_read") {
-    std::lock_guard lock(mutex);
-    const auto wanted = json::Text(args, "call_id");
-    std::vector<Message> saved;
-    if (helper) {
-      // A helper can reread only its own already-filtered transcript. Raw
-      // project receipts contain fields outside a helper's Card boundary.
-      for (const auto& stored : conversations->State(conversation).helpers) {
-        const auto scope =
-            stored.parent_call + "." + std::to_string(stored.task) + ".";
-        if (!call.id.starts_with(scope)) continue;
-        saved = ParseMessages(stored.messages);
-        if (!stored.archive.empty()) {
-          const auto trace = ParseMessages(stored.archive);
-          saved.insert(saved.end(), trace.begin(), trace.end());
-        }
-        break;
-      }
-    } else {
-      saved = ParseMessages(c.messages);
-      const auto& archives = conversations->State(conversation).archives;
-      for (const auto& archive : archives | std::views::reverse) {
-        const auto trace = ParseMessages(archive);
-        saved.insert(saved.end(), trace.begin(), trace.end());
-      }
-    }
-    for (const auto& message : saved) {
-      for (const auto& block : message.content) {
-        if (block.type != "tool_result" || block.id != wanted) continue;
-        const auto offset = json::UInt(json::Get(args, "offset"),
-                                       json::UInt(json::Text(args, "offset")));
-        if (offset > block.text.size())
-          throw Failure("invalid_request", "Result offset exceeds total_bytes");
-        const auto limit = std::clamp(
-            json::UInt(json::Get(args, "limit_bytes"), kResultPageBytes),
-            uint64_t{1}, uint64_t{kResultPageBytes});
-        auto begin = static_cast<size_t>(offset);
-        // Offsets refer to original UTF-8 bytes. Include a crossing character
-        // on this page rather than returning invalid JSON text.
-        while (begin && begin < block.text.size() &&
-               (static_cast<unsigned char>(block.text[begin]) & 0xc0) == 0x80)
-          --begin;
-        auto end =
-            std::min(block.text.size(), begin + static_cast<size_t>(limit));
-        while (end < block.text.size() &&
-               (static_cast<unsigned char>(block.text[end]) & 0xc0) == 0x80)
-          ++end;
-        return {
-            json::Encode(json::Members{
-                {"call_id", json::Quote(wanted)},
-                {"offset", json::Quote(std::to_string(begin))},
-                {"next_offset", json::Quote(std::to_string(end))},
-                {"total_bytes", json::Quote(std::to_string(block.text.size()))},
-                {"eof", end == block.text.size() ? "true" : "false"},
-                {"text", json::Quote(block.text.substr(begin, end - begin))}}),
-            false,
-            {},
-            block.resource_ids};
-      }
-    }
-    throw Failure("not_found", "No saved tool result with this call_id");
-  }
-  // Model-facing defaults belong to the host. UI/core paging is unchanged.
-  if (call.name == "run_value_read" || call.name == "artifact_read" ||
-      call.name == "log_range") {
-    if (!args.contains("limit_bytes"))
-      args["limit_bytes"] = std::to_string(kResultPageBytes);
-  }
-  if (call.name == "run_history" || call.name == "run_invocations" ||
-      call.name == "artifact_list") {
-    if (!args.contains("limit") && !args.contains("artifact_ids"))
-      args["limit"] = "8";
-  }
-  if (call.name == "demo_read" &&
-      json::Text(args, "path") == "reference/project-files.md")
-    return {std::string(reinterpret_cast<const char*>(tsugumi_agent_project_files),
-                        tsugumi_agent_project_files_size),
-            false,
-            {},
-            {}};
-  if (call.name == "demo_list" || call.name == "demo_read") {
-    const auto policy = Exclusions(project, stop);
-    return {call.name == "demo_list"
-                ? demo_references.List(&policy)
-                : demo_references.Read(json::Text(args, "path"), &policy),
-            false,
-            {},
-            {}};
-  }
-  if (call.name == "guide_show") {
-    if (c.role != "guide" || helper)
-      throw Failure("permission_denied", "Only the guide can show guidance");
-    auto event = wire::Event("toolStarted");
-    event.id = call.id;
-    event.name = call.name;
-    event.input_json = call.arguments;
-    dependencies.event(conversation, std::move(event));
-    return {"Guidance sent to connected interfaces", false, {}, {}};
-  }
-  if (call.name == "delegate") {
-    if (c.role == "guide") return {"Guide cannot delegate", true, {}, {}};
-    if (boundary) RequireHelperPermission(*boundary);
-    const auto raw_tasks = json::Array(json::Get(args, "tasks", "[]"));
-    std::vector<Tsugumi::Agent::HelperTaskT> tasks;
-    if (raw_tasks.empty()) return {"Provide at least one task", true, {}, {}};
-    const auto policy = host_settings->AllowUnscopedHelpers();
-    std::set<std::string> names;
-    for (const auto& task : raw_tasks) {
-      try {
-        tasks.push_back(ReadHelperTask(json::Object(task)));
-        const auto& spec = tasks.back();
-        HelperScope::Validate(spec, policy);
-        if (boundary) boundary->CheckChild(spec);
-      } catch (const std::exception& error) {
-        throw Failure("invalid_request", error.what());
-      }
-      const auto& spec = tasks.back();
-      if (spec.name.size() > 128 || spec.instruction.empty() ||
-          spec.name.empty() || !names.insert(spec.name).second)
-        throw Failure(
-            "invalid_request",
-            "Each helper needs a unique name and a nonempty instruction");
-    }
-    if (boundary) {
-      std::lock_guard lock(mutex);
-      const auto& stored = conversations->State(conversation);
-      const auto digest = crypto::sha256_hex(call.arguments);
-      if (const auto* previous =
-              stored.Delegation(boundary->identity, call.id)) {
-        if (previous->digest != digest)
-          throw Failure("conflict",
-                        "Delegation ID reused with different tasks");
-      } else {
-        uint64_t total = 0;
-        for (const auto& delegation : stored.delegations)
-          if (delegation.parent == boundary->identity)
-            total += delegation.count;
-        if (total > boundary->count() ||
-            tasks.size() > boundary->count() - total)
-          throw Failure("permission_denied",
-                        "Helper lifetime child count exhausted");
-        conversations->PutDelegation(
-            conversation,
-            {boundary->identity, call.id, tasks.size(), digest});
-      }
-    }
-    std::vector<std::future<std::string>> pending;
-    for (size_t i = 0; i < tasks.size(); ++i) {
-      if (stop.stop_requested()) throw Cancelled();
-      pending.push_back(std::async(
-          std::launch::async,
-          [this, conversation, id = call.id, i, task = tasks[i], stop] {
-            return Helpers::HelperResult(
-                dependencies.run_helper(conversation, id, i, task, stop,
-                                        false),
-                conversation, id, i);
-          }));
-    }
-    std::vector<std::string> results;
-    for (auto& future : pending) results.push_back(future.get());
-    std::lock_guard lock(mutex);
-    return {json::Encode(results),
-            false,
-            {},
-            ToolResources(conversation, boundary)};
-  }
-  // Project tools run in the host. The conversation keeps the receipt.
-  CallRecord record;
-  record.receipt = [this, conversation, id = call.id]()
-      -> std::optional<StoredReceipt> {
-    std::lock_guard lock(mutex);
-    if (const auto* found = conversations->State(conversation).Receipt(id))
-      return *found;
-    return std::nullopt;
-  };
-  record.put = [this, conversation](const StoredReceipt& receipt) {
-    std::lock_guard lock(mutex);
-    conversations->PutReceipt(conversation, receipt);
-  };
-  record.remember = [this, conversation](const std::string& resource) {
-    std::lock_guard lock(mutex);
-    conversations->RememberResource(conversation, resource);
-  };
-  auto outcome = RunProjectTool(
-      {conversation, project, role, call, args, wait,
-       boundary ? boundary->identity : std::string{}},
-      record, stop);
-  {
-    std::lock_guard lock(mutex);
-    if (outcome.cached) {
-      outcome.output.resource_ids = ToolResources(conversation, boundary);
-      return std::move(outcome.output);
-    }
-    for (const auto& resource : outcome.output.resource_ids)
-      conversations->RememberResource(conversation, resource);
-    if (outcome.receipt)
-      if (const auto* sent =
-              conversations->State(conversation).Receipt(call.id)) {
-        auto receipt = *sent;
-        receipt.state = "completed";
-        receipt.result = dependencies.scrub(outcome.result);
-        receipt.error = outcome.output.is_error;
-        conversations->PutReceipt(conversation, receipt);
-      }
-  }
-  // A model turn's runs: one that outlives the turn may bring it back.
-  if (wait && !outcome.output.is_error && dependencies.run_result &&
-      (call.name == "run" || call.name == "run_status"))
-    dependencies.run_result(conversation, project, call.name, outcome.result);
-  return std::move(outcome.output);
-}
-
 auto Tools::RunProjectTool(const ProjectToolCall& request,
                            const CallRecord& record, std::stop_token stop)
     -> ProjectToolOutcome {
@@ -1440,6 +1179,24 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   auto* boundary = scope.get();
   auto args = request.args;
   const bool guide = request.role == ModelRole::Guide;
+  if (call.name == "demo_read" &&
+      json::Text(args, "path") == "reference/project-files.md")
+    return {ToolResult{std::string(reinterpret_cast<const char*>(
+                                      tsugumi_agent_project_files),
+                                  tsugumi_agent_project_files_size),
+                      false,
+                      {},
+                      {}},
+            "", false, false};
+  if (call.name == "demo_list" || call.name == "demo_read") {
+    const auto policy = Exclusions(project, stop);
+    return {ToolResult{call.name == "demo_list"
+                ? demo_references.List(&policy)
+                : demo_references.Read(json::Text(args, "path"), &policy),
+            false,
+            {},
+            {}}, "", false, false};
+  }
   const auto* spec = catalog.Find(call.name);
   if (!spec) throw Failure("not_found", "Unknown tool");
   if (project.empty())
@@ -1967,177 +1724,6 @@ auto Tools::ScopedReconcile(const std::string& conversation,
                       HelperReader(project, shutdown.get_token(), revision));
 }
 
-auto Tools::ProjectOf(const std::string& conversation) -> std::string {
-  std::lock_guard lock(mutex);
-  return conversations->GetConversation(conversation).project;
-}
-
-auto Tools::AllocateCall(const std::string& conversation,
-                         const std::string& scope) -> std::string {
-  std::lock_guard lock(mutex);
-  return std::to_string(conversations->NextCall(conversation, scope));
-}
-
-auto Tools::Hooks(const std::string& id, bool helper,
-                  std::shared_ptr<HelperScope> boundary) -> RuntimeHooks {
-  const auto role = [&] {
-    std::lock_guard lock(mutex);
-    return conversations->GetConversation(id).role == "guide"
-                          ? ModelRole::Guide
-                      : boundary && boundary->scoped() ? ModelRole::ScopedHelper
-                      : helper                         ? ModelRole::Helper
-                                                       : ModelRole::Main;
-  }();
-  RuntimeHooks hooks;
-  hooks.allocate_call = [this, id, boundary] {
-    return AllocateCall(id, boundary ? boundary->identity : "");
-  };
-  hooks.checkpoint = [this, id](const auto& messages) {
-    std::lock_guard lock(mutex);
-    conversations->SaveMessages(id, messages);
-    dependencies.event(id, wire::Event("checkpoint"));
-  };
-  hooks.execute_tool = [this, id, helper, boundary, role](const ToolCall& call,
-                                                    std::stop_token stop) {
-    try {
-      return ForModel(
-          role, call,
-          ExecuteTool(id, {}, call, true, stop, helper, boundary.get()));
-    } catch (const Cancelled&) {
-      throw;
-    } catch (const Failure& error) {
-      // Host invariant failures terminate the turn; the model cannot repair
-      // them by changing its arguments or retrying the operation.
-      if (error.code == "internal_error") throw;
-      return ToolResult{
-          LayoutToolFailure(error.code, error.what()), true, {}, {}};
-    } catch (const std::exception& error) {
-      return ToolResult{error.what(), true, {}, {}};
-    }
-  };
-  hooks.event = [this, id](const RuntimeEvent& e) {
-    if (e.kind == "toolStarted")
-      turns->RecordOperation(id, "tool", e.id, e.name, e.text);
-    else if (e.kind == "compacting")
-      turns->RecordOperation(id, "compact");
-    else if (e.kind == "toolFinished" || e.kind == "compacted")
-      turns->RecordOperation(id, "model");
-    if (e.kind == "finished") return;
-    dependencies.event(id, wire::Event(e));
-  };
-  hooks.reconcile_tool =
-      [this, id, role, boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
-    std::lock_guard lock(mutex);
-    const auto call = catalog.ResolveCall(requested_call, role);
-    if (call.name == "delegate") {
-      std::vector<const StoredHelper*> helpers;
-      for (const auto& helper : conversations->State(id).helpers)
-        if (helper.parent_call == call.id) helpers.push_back(&helper);
-      std::ranges::sort(helpers, {}, &StoredHelper::task);
-      std::vector<std::string> results;
-      bool incomplete = false;
-      for (const auto* helper : helpers) {
-        incomplete |= helper->state != "completed";
-        if (!helper->result.empty())
-          results.push_back(Helpers::HelperResult(helper->result, id, call.id,
-                                                  helper->task));
-      }
-      const auto tasks =
-          json::Array(json::Get(json::Object(call.arguments), "tasks", "[]"));
-      incomplete |= results.size() != tasks.size();
-      if (!incomplete)
-        return ToolResult{json::Encode(results),
-                          false,
-                          {},
-                          ToolResources(id, boundary.get())};
-      return ToolResult{
-          "Helpers were interrupted. Their saved messages and operation "
-          "receipts remain in the conversation; inspect them before "
-          "assigning more work. Completed results: " +
-              json::Encode(results),
-          true,
-          {},
-          ToolResources(id, boundary.get())};
-    }
-    const auto* receipt = conversations->State(id).Receipt(call.id);
-    if (!receipt) return std::nullopt;
-    if (receipt->state == "completed")
-      return ToolOutput(receipt->result, receipt->error,
-                        ToolResources(id, boundary.get()));
-    return ToolResult{
-        "Operation outcome is unknown. Query operation_get with op_id=" +
-            receipt->operation + " before continuing.",
-        true,
-        {},
-        {receipt->project}};
-  };
-  if (boundary) {
-    const auto reconcile = hooks.reconcile_tool;
-    hooks.reconcile_tool =
-        [this, id, boundary, role, reconcile](
-            const ToolCall& requested_call) -> std::optional<ToolResult> {
-      try {
-        RequireHelperPermission(*boundary);
-        const auto call = catalog.ResolveCall(
-            requested_call,
-            boundary->scoped() ? ModelRole::ScopedHelper : ModelRole::Helper);
-        if (call.name == "tools") return std::nullopt;
-        if (call.name == "delegate") {
-          // Delegate has no core receipt and is not a project tool. Match its
-          // lifetime reservation before returning saved children; do not charge
-          // the capability again or launch work during reconciliation.
-          const auto tasks = json::Array(
-              json::Get(json::Object(call.arguments), "tasks", "[]"));
-          for (const auto& task : tasks)
-            boundary->CheckChild(ReadHelperTask(json::Object(task)));
-          std::lock_guard lock(mutex);
-          const auto* reserved = conversations->State(id).Delegation(
-              boundary->identity, call.id);
-          if (!reserved) return std::nullopt;
-          if (reserved->digest != crypto::sha256_hex(call.arguments) ||
-              reserved->count != tasks.size())
-            throw Failure("conflict",
-                          "Delegation ID reused with different tasks");
-          return reconcile(call);
-        }
-        auto result = ScopedReconcile(id, ProjectOf(id), boundary->identity,
-                                      call, reconcile(call));
-        if (result) return ForModel(role, call, std::move(*result));
-        return std::nullopt;
-      } catch (const std::exception& error) {
-        return ToolResult{error.what(), true, {}, {}};
-      }
-    };
-  } else {
-    const auto reconcile = hooks.reconcile_tool;
-    hooks.reconcile_tool =
-        [this, role, reconcile](
-            const ToolCall& call) -> std::optional<ToolResult> {
-      auto result = reconcile(call);
-      if (result) result = ForModel(role, call, std::move(*result));
-      return result;
-    };
-  }
-  return hooks;
-}
-
-auto Tools::ForModel(ModelRole role, const ToolCall& requested, ToolResult result)
-    -> ToolResult {
-  auto call = requested;
-  try {
-    call = catalog.ResolveCall(requested, role);
-  } catch (const std::exception&) {
-  }
-  json::Members args;
-  try {
-    args = json::Object(call.arguments);
-  } catch (const std::exception&) {
-  }
-  result.text = ModelView(call.name, args, std::move(result.text),
-                          call.name == "run_record" && catalog.Allows("run_value_read", role));
-  return result;
-}
-
 auto Tools::WithRunCards(const std::string& project, std::string result,
                           std::stop_token stop) -> std::string {
   auto envelope = json::Object(result);
@@ -2217,159 +1803,4 @@ auto Tools::WithRunCards(const std::string& project, std::string result,
   return json::Encode(envelope);
 }
 
-auto Tools::Handle(const RequestIn& request, bool human,
-                   std::unique_lock<std::recursive_mutex>& lock)
-    -> std::string {
-  const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
-  switch (r->value_type()) {
-    case A::RequestPayload::CallIdRequest: {
-      const auto* input = r->value_as_CallIdRequest();
-      const auto conversation = input->conversation_id()->str();
-      if (input->project_id()) {
-        if (conversation != "external-" + input->project_id()->str())
-          throw Failure("invalid_request", "Expected the external project conversation");
-        conversations->Ensure(conversation, input->project_id()->str(), "worker", false);
-      } else {
-        conversations->OwnConversation(conversation, human);
-      }
-      A::CallIdT result;
-      if (input->name() && input->arguments_json()) {
-        const auto call = catalog.ResolveCall(
-            {"", input->name()->str(), input->arguments_json()->str()},
-            ModelRole::Main);
-        if (const auto* spec = catalog.Find(call.name)) {
-          auto args = json::Object(call.arguments);
-          host::StripOwnedFields(spec->mutating, args);
-          const auto project =
-              input->project_id() ? input->project_id()->str()
-                                  : conversations->GetConversation(conversation).project;
-          const auto digest = crypto::sha256_hex(call.name + "\n" + project +
-                                                 "\n" + json::Encode(args));
-          std::vector<std::string> unfinished;
-          for (const auto& receipt : conversations->State(conversation).receipts)
-            if (receipt.digest == digest && receipt.state != "completed")
-              unfinished.push_back(receipt.id);
-          std::ranges::sort(unfinished, std::greater{});
-          for (const auto& id : unfinished) {
-            auto approval = db.prepare(
-                "SELECT 1 FROM decisions WHERE conversation=? AND call=? AND "
-                "state IN ('pending','allowed')");
-            approval.bind(1, conversation).bind(2, id);
-            if (approval.step()) {
-              result.id = id;
-              break;
-            }
-          }
-        }
-      }
-      if (result.id.empty()) result.id = AllocateCall(conversation);
-      return wire::AgentReply(request.request_id, std::move(result));
-    }
-    case A::RequestPayload::ToolCatalogRequest: {
-      A::ToolCatalogT result;
-      for (const auto& spec : Specs()) {
-        auto tool = std::make_unique<A::ToolT>();
-        tool->name = spec.name;
-        tool->description = spec.description;
-        tool->input_schema_json = spec.input_schema;
-        result.tools.push_back(std::move(tool));
-      }
-      return wire::AgentReply(request.request_id, std::move(result));
-    }
-    case A::RequestPayload::ToolCallRequest: {
-      auto p = r->value_as_ToolCallRequest();
-      if (p->op_id()->size() == 0 || p->op_id()->size() > 256)
-        throw Failure("invalid_request",
-                      "A tool call needs a nonempty ID of at most 256 bytes");
-      const auto id = p->conversation_id()->str(),
-                 project = Text(p->project_id());
-      conversations->OwnConversation(id, human);
-      const auto role = conversations->GetConversation(id).role == "guide"
-                            ? ModelRole::Guide : ModelRole::Main;
-      const auto call = catalog.ResolveCall(
-          {p->op_id()->str(), p->name()->str(), p->arguments_json()->str()}, role);
-      std::shared_ptr<std::stop_source> shell_stop;
-      const auto shell_key = std::make_pair(id, call.id);
-      if (call.name == "project_shell" || call.name == "project_copy" ||
-          call.name == "template_add" || call.name == "template_import" ||
-          call.name == "run_status" || call.name == "run") {
-        if (file_calls.contains(shell_key))
-          throw Failure("busy", "This tool call is already running");
-        shell_stop = std::make_shared<std::stop_source>();
-        file_calls.emplace(
-            shell_key, FileCall{project.empty()
-                                    ? conversations->GetConversation(id).project
-                                    : project,
-                                shell_stop});
-      }
-      lock.unlock();
-      // External plugins use the same conversation cancellation and visible
-      // tool history as model-issued calls.
-      auto execute = [&]() -> ToolResult {
-        if (!shell_stop)
-          return ExecuteTool(id, project, call, false, shutdown.get_token());
-        struct Registration {
-          Tools& tools;
-          std::pair<std::string, std::string> key;
-          std::shared_ptr<std::stop_source> stop;
-          ~Registration() {
-            std::lock_guard guard(tools.mutex);
-            const auto found = tools.file_calls.find(key);
-            if (found != tools.file_calls.end() && found->second.stop == stop)
-              tools.file_calls.erase(found);
-          }
-        } registration{*this, shell_key, shell_stop};
-        std::stop_callback stop(shutdown.get_token(),
-                                [shell_stop] { shell_stop->request_stop(); });
-        std::stop_callback disconnected(request.connection_stop, [shell_stop] {
-          shell_stop->request_stop();
-        });
-        if (shell_stop->stop_requested()) throw Cancelled();
-        auto event = [&](const char* kind, const std::string& text, bool ok) {
-          std::lock_guard guard(mutex);
-          const auto found = file_calls.find(shell_key);
-          // Deletion stops and unregisters calls under this same lock. Never
-          // record their late events in a new conversation reusing the ID.
-          if (found == file_calls.end() || found->second.stop != shell_stop)
-            return;
-          auto update = wire::Event(kind, text);
-          update.id = call.id;
-          update.name = call.name;
-          update.input_json = call.arguments;
-          update.message = text;
-          update.ok = ok;
-          dependencies.event(id, std::move(update));
-        };
-        event("toolStarted", call.arguments, true);
-        try {
-          auto result =
-              ExecuteTool(id, project, call, false, shell_stop->get_token());
-          event("toolFinished", result.text, !result.is_error);
-          return result;
-        } catch (const std::exception& error) {
-          event("toolFinished", error.what(), false);
-          throw;
-        }
-      };
-      auto result = ForModel(role, call, execute());
-      A::ToolResultT reply;
-      reply.text = call.name == "project_shell" && !result.is_error
-          ? FileResultForModel(result.text, kShellResultBytes,
-                               "read the saved toolFinished event for call " +
-                                   json::Quote(call.id) + " with agent_events in conversation " +
-                                   json::Quote(id))
-          : std::move(result.text);
-      reply.is_error = result.is_error;
-      for (const auto& image : result.images) {
-        auto item = std::make_unique<A::ImageT>();
-        item->media_type = image.media_type;
-        item->data = image.data;
-        reply.images.push_back(std::move(item));
-      }
-      return wire::AgentReply(request.request_id, std::move(reply));
-    }
-    default:
-      throw Failure("invalid_request", "Unsupported tool request");
-  }
-}
 }  // namespace tsugumi::agent

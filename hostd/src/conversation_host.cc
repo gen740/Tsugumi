@@ -1,5 +1,6 @@
 #include "host/conversation_host.hh"
 
+#include "agent/tools.hh"
 #include "host/decisions.hh"
 #include "host/identifiers.hh"
 #include "host/settings.hh"
@@ -123,6 +124,39 @@ auto TurnHostFor(sql::Db& db) -> agent::TurnHost {
         .bind(1, "conversation:" + id)
         .bind_blob(2, flat::encode<Tsugumi::Host::StructuredValue>(flag))
         .run();
+  };
+  return out;
+}
+auto ToolHostFor(sql::Db& db, agent::Tools& tools) -> agent::ToolHost {
+  agent::ToolHost out;
+  out.run_project_tool = [&tools](const auto& request, const auto& record,
+                                  std::stop_token stop) {
+    return tools.RunProjectTool(request, record, stop);
+  };
+  out.open_scope = [&tools](const auto& conversation, const auto& project,
+                            const auto& identity, const auto& task,
+                            bool direct, const auto& completed) {
+    tools.OpenScope(conversation, project, identity, task, direct, completed);
+  };
+  out.close_scope = [&tools](const auto& conversation, const auto& identity) {
+    tools.CloseScope(conversation, identity);
+  };
+  out.scoped_reconcile = [&tools](const auto& conversation,
+                                  const auto& project, const auto& identity,
+                                  const auto& call, auto stored) {
+    return tools.ScopedReconcile(conversation, project, identity, call,
+                                 std::move(stored));
+  };
+  out.pending_approval = [&db](const std::string& conversation,
+                               const std::string& call) {
+    auto q = db.prepare(
+        "SELECT 1 FROM decisions WHERE conversation=? AND call=? AND "
+        "state IN ('pending','allowed')");
+    q.bind(1, conversation).bind(2, call);
+    return q.step();
+  };
+  out.allow_unscoped = [&tools] {
+    return tools.host_settings->AllowUnscopedHelpers();
   };
   return out;
 }

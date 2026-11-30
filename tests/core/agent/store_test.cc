@@ -10,6 +10,7 @@
 #include "agent/helpers.hh"
 #include "agent/presentation.hh"
 #include "agent/providers.hh"
+#include "agent/dispatch.hh"
 #include "agent/tools.hh"
 #include "agent/turns.hh"
 #include "agent/wire.hh"
@@ -149,7 +150,7 @@ TEST_F(ConversationStoreTest,
   std::unique_ptr<agent::Helpers> helpers;
   bool interrupt = true;
   size_t children_started = 0;
-  agent::Tools::Dependencies dependencies;
+  agent::ToolDispatch::Dependencies dependencies;
   dependencies.scrub = [](std::string text) { return text; };
   dependencies.event = [](const auto&, const auto&) {};
   dependencies.run_helper = [&](const auto& conversation, const auto& call,
@@ -164,8 +165,11 @@ TEST_F(ConversationStoreTest,
     if (std::exchange(interrupt, false)) throw agent::Cancelled();
     return result;
   };
-  agent::Tools tools(gate, home.db, *store, providers, settings, demos, turns,
-                     shutdown, decisions, std::move(dependencies));
+  agent::Tools executor(gate, home.db, settings, demos, shutdown, decisions,
+                        {});
+  agent::ToolDispatch tools(gate, *store, turns, shutdown,
+                            host::ToolHostFor(home.db, executor),
+                            std::move(dependencies));
   helpers = std::make_unique<agent::Helpers>(
       gate, *store, providers, tools, turns,
       agent::Helpers::Dependencies{[](std::string text) { return text; },
@@ -177,7 +181,7 @@ TEST_F(ConversationStoreTest,
     auto result =
         std::make_shared<agent::HelperScope>(agent::ReadHelperTask(parent));
     result->identity = "parent-scope:";
-    tools.OpenScope("nested", "", result->identity,
+    executor.OpenScope("nested", "", result->identity,
                     agent::ReadHelperTask(parent), false, {});
     return result;
   };
