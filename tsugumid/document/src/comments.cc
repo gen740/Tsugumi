@@ -29,19 +29,18 @@ std::vector<Comment> parse(const std::string& card,
   } catch (const std::exception&) {
     return {};
   }
-  using document_text::str;
   const auto& root =
       document_text::root<Tsugumi::Document::Comments>(buffer);
   for (const auto* c : *root.comments()) {
     Comment o;
     o.card = card;
-    o.id = str(c->id());
+    o.id = flatbuffers::GetString(c->id());
     o.text = c->text()->str();
     o.resolved = c->resolved().value_or(false);
-    o.resolution = str(c->resolution());
-    o.author = str(c->author());
-    o.edited_by = str(c->edited_by());
-    o.state_by = str(c->state_by());
+    o.resolution = flatbuffers::GetString(c->resolution());
+    o.author = flatbuffers::GetString(c->author());
+    o.edited_by = flatbuffers::GetString(c->edited_by());
+    o.state_by = flatbuffers::GetString(c->state_by());
     if (const auto* cards = c->cards())
       for (const auto* k : *cards) o.cards.push_back(k->str());
     out.push_back(std::move(o));

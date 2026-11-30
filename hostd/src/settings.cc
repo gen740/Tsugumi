@@ -40,9 +40,6 @@ namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace j = ::tsugumi::json;
 namespace {
-auto Text(const flatbuffers::String* p) -> std::string {
-  return p ? p->str() : "";
-}
 auto Now() -> uint64_t {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::system_clock::now().time_since_epoch())
@@ -524,11 +521,11 @@ struct Settings::State {
       -> H::CachePushTargetT {
     H::CachePushTargetT target;
     target.kind = input.kind();
-    target.endpoint = Text(input.endpoint());
-    target.cache_name = Text(input.cache_name());
+    target.endpoint = flatbuffers::GetString(input.endpoint());
+    target.cache_name = flatbuffers::GetString(input.cache_name());
     ValidateCachePushTarget(target);
-    auto user = Text(input.credential_user());
-    auto secret = Text(input.credential_secret());
+    auto user = flatbuffers::GetString(input.credential_user());
+    auto secret = flatbuffers::GetString(input.credential_secret());
     ValidateCachePushCredentials(target, user, secret);
     if (input.clear_credentials() && !secret.empty())
       throw std::runtime_error("Choose whether to replace or clear credentials");
@@ -726,11 +723,11 @@ struct Settings::State {
       }
     }
     const auto id = crypto::uuid4();
-    a->client = Text(p.client_id());
-    a->issuer = Text(p.issuer());
+    a->client = flatbuffers::GetString(p.client_id());
+    a->issuer = flatbuffers::GetString(p.issuer());
     if (a->issuer.empty()) a->issuer = "https://auth.openai.com";
     while (a->issuer.ends_with('/')) a->issuer.pop_back();
-    a->resource = Text(p.resource());
+    a->resource = flatbuffers::GetString(p.resource());
     if (a->resource.empty()) a->resource = "https://api.openai.com/v1";
     if (!URLAllowed(a->issuer) || !URLAllowed(a->resource))
       throw std::runtime_error("Sign-in requires HTTPS or loopback");
@@ -1197,9 +1194,9 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
           q.bind(1, profile).bind(2, provider).run();
         } else if (p.provider()) {
           HS::ProviderConnectionT value;
-          const auto endpoint = Text(p.provider()->endpoint());
+          const auto endpoint = flatbuffers::GetString(p.provider()->endpoint());
           value.endpoint = endpoint;
-          value.model = Text(p.provider()->model());
+          value.model = flatbuffers::GetString(p.provider()->model());
           if (endpoint.empty() && value.model.empty()) {
             auto old = s.db.prepare(
                 "SELECT record FROM provider_connections WHERE profile=? AND id=?");
@@ -1211,7 +1208,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
           }
           if (!endpoint.empty() && !URLAllowed(endpoint))
             throw std::runtime_error("Provider requires HTTPS or loopback");
-          const auto secret = Text(p.provider()->api_key());
+          const auto secret = flatbuffers::GetString(p.provider()->api_key());
           if (!secret.empty()) s.secrets->Put(key, secret);
           s.db.prepare("INSERT OR REPLACE INTO provider_connections VALUES(?,?,?)")
               .bind(1, profile).bind(2, provider)
@@ -1232,7 +1229,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       case H::RequestPayload::HostPathSetRequest: {
         const auto& p = *request.value_as_HostPathSetRequest();
         const auto project = p.project_id()->str();
-        const auto scope = Text(p.scope());
+        const auto scope = flatbuffers::GetString(p.scope());
         const auto name = p.name()->str();
         if (!crypto::is_short_id(project))
           throw std::runtime_error("Invalid project id");
@@ -1247,7 +1244,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
               .bind(3, name)
               .run();
         } else {
-          const auto input = Text(p.path());
+          const auto input = flatbuffers::GetString(p.path());
           if (input.contains('\0') ||
               !std::filesystem::path(input).is_absolute())
             throw std::runtime_error("Choose an absolute folder on this host");
@@ -1276,7 +1273,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         if (p.remove()) {
           s.secrets->Erase(prefix + name);
         } else {
-          const auto value = Text(p.value());
+          const auto value = flatbuffers::GetString(p.value());
           if (value.empty() || value.size() > 65536 ||
               value.find('\0') != value.npos)
             throw std::runtime_error("Invalid Card secret value");
@@ -1300,12 +1297,15 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       case H::RequestPayload::SignInStatusRequest: {
         const auto& p = *request.value_as_SignInStatusRequest();
         return agent::wire::HostReply(
-            id, s.Status(p.profile()->str(), Text(p.attempt_id())));
+            id, s.Status(p.profile()->str(),
+                         flatbuffers::GetString(p.attempt_id())));
       }
       case H::RequestPayload::SignInActionRequest: {
         const auto& p = *request.value_as_SignInActionRequest();
-        const auto profile = p.profile()->str(), client = Text(p.client_id()),
-                   action = p.action()->str(), attempt = Text(p.attempt_id());
+        const auto profile = p.profile()->str();
+        const auto client = flatbuffers::GetString(p.client_id());
+        const auto action = p.action()->str();
+        const auto attempt = flatbuffers::GetString(p.attempt_id());
         bool revoked = false;
         if (action == "cancel") {
           const auto* result = s.FindAttemptResult(attempt);

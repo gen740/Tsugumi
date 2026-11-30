@@ -217,7 +217,6 @@ namespace {
 
 namespace D = Tsugumi::Document;
 using document_text::Schema;
-using document_text::str;
 
 [[noreturn]] void invalid(const std::string& message,
                           std::map<std::string, std::string> args = {}) {

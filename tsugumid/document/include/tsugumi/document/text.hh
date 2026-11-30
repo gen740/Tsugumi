@@ -54,9 +54,4 @@ auto pack(const typename T::NativeTableType& object) -> std::string {
   return {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()};
 }
 
-// A string field's value, or "" when absent.
-inline auto str(const flatbuffers::String* s) -> std::string {
-  return s ? s->str() : std::string();
-}
-
 }  // namespace tsugumi::document_text

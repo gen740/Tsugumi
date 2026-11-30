@@ -22,9 +22,8 @@ namespace D = Tsugumi::DemoIndex;
 namespace f = std::filesystem;
 namespace json = ::tsugumi::json;
 
-auto Text(const flatbuffers::String* value, std::string fallback = {})
-    -> std::string {
-  return value ? value->str() : fallback;
+auto DemoLanguage(const flatbuffers::String* language) -> std::string {
+  return language ? language->str() : "ja";
 }
 
 auto Name(const std::string& name) -> void {
@@ -334,7 +333,7 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
       case A::RequestPayload::HostDemoCopyRequest: {
         const auto* p = request.value_as_HostDemoCopyRequest();
         const auto id = p->id()->str();
-        const auto entries = Catalog(Text(p->language(), "ja"));
+        const auto entries = Catalog(DemoLanguage(p->language()));
         for (const auto& entry : entries) {
           if (entry->id != id) continue;
           const auto parent = Path(p->parent()->str());
@@ -387,8 +386,8 @@ auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
       }
       case A::RequestPayload::HostDemoListRequest: {
         A::DemoListT value;
-        for (const auto& entry : Catalog(Text(
-                 request.value_as_HostDemoListRequest()->language(), "ja"))) {
+        for (const auto& entry : Catalog(DemoLanguage(
+                 request.value_as_HostDemoListRequest()->language()))) {
           auto demo = std::make_unique<A::DemoT>();
           demo->id = entry->id;
           demo->path = entry->path;

@@ -7,11 +7,6 @@
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
-namespace {
-auto Text(const flatbuffers::String* value) -> std::string {
-  return value ? value->str() : "";
-}
-}  // namespace
 ProjectRegistry::ProjectRegistry(StateGate& g, sql::Db& database,
                                  ConversationPath opened)
     : gate(g), db(database), conversation_path(std::move(opened)) {}
@@ -130,8 +125,8 @@ auto ProjectRegistry::RegisterProject(
   auto q = db.prepare("INSERT OR REPLACE INTO projects VALUES(?,?,?,?)");
   q.bind(1, request.project_id()->str())
       .bind(2, endpoint)
-      .bind(3, Text(request.token()))
-      .bind(4, Text(request.title()))
+      .bind(3, flatbuffers::GetString(request.token()))
+      .bind(4, flatbuffers::GetString(request.title()))
       .run();
   if (request.path() && !request.path()->str().empty()) {
     ReplacePath(request.project_id()->str(), request.path()->str());
@@ -146,7 +141,7 @@ auto ProjectRegistry::RegisterFolder(
                   "A folder resource needs a folder: ID and a path");
   AttachFolder(request.project_id()->string_view(),
                request.resource_id()->string_view(),
-               request.folder()->string_view(), Text(request.title()));
+               request.folder()->string_view(), flatbuffers::GetString(request.title()));
 }
 auto ProjectRegistry::AttachFolder(std::string_view project,
                                    std::string_view resource,

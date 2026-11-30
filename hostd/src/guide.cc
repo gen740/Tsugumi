@@ -24,9 +24,6 @@ namespace {
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::HostState;
 namespace G = Tsugumi::GuideScript;
-auto Text(const flatbuffers::String* s) -> std::string {
-  return s ? s->str() : "";
-}
 auto Lower(std::string s) -> std::string {
   std::transform(s.begin(), s.end(), s.begin(),
                  [](unsigned char c) { return std::tolower(c); });
@@ -374,15 +371,15 @@ auto Guide::Handles(H::RequestPayload type) -> bool {
 }
 auto Guide::Handle(const H::Request& request, uint64_t id) -> std::string {
   if (const auto* r = request.value_as_GuideGetRequest()) {
-    const auto session = Text(r->session_id());
+    const auto session = flatbuffers::GetString(r->session_id());
     return agent::wire::HostReply(
         id,
         state_->Show(session, state_->Get(session),
-                     Text(r->language()) == "en" ? state_->en : state_->ja));
+                     flatbuffers::GetString(r->language()) == "en" ? state_->en : state_->ja));
   }
   const auto* r = request.value_as_GuideAdvanceRequest();
   const auto event = std::unique_ptr<H::GuideInputT>(r->event()->UnPack());
   return agent::wire::HostReply(
-      id, state_->Advance(Text(r->session_id()), Text(r->language()), *event));
+      id, state_->Advance(flatbuffers::GetString(r->session_id()), flatbuffers::GetString(r->language()), *event));
 }
 }  // namespace tsugumi::host

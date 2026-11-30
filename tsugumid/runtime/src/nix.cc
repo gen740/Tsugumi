@@ -100,7 +100,7 @@ auto project_pins(const Document& doc, const Store& store, const Node& node)
     for (const auto* entry : *object.entries())
       entries.emplace(entry->name()->str(),
                       NixSource{entry->url()->str(),
-                                document_text::str(entry->rev()),
+                                flatbuffers::GetString(entry->rev()),
                                 entry->narHash()->str()});
   }
 

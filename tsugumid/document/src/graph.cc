@@ -55,7 +55,6 @@ auto parse_card_type(std::string_view name) -> std::optional<CardType> {
 }
 
 namespace D = Tsugumi::Document;
-using document_text::str;
 
 }  // namespace
 
