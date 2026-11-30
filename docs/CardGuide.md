@@ -292,6 +292,9 @@ placeholder, and Subgraph embeds a project from `externals/<id>/`.
 `params.nix` is a flat attrset of literals. A Card without params has no
 `params.nix`; a missing file is the same as `{ }`. Entries can be booleans, signed
 64-bit integers, doubles, strings and nonempty homogeneous lists of these types.
+The smallest integer literal you can write in `params.nix` is
+`-9223372036854775807`. Nix rejects `-9223372036854775808` (`INT64_MIN`)
+because it parses the digits as a signed integer before applying the minus sign.
 `10` and `10.0` have different types. Editing a value in the UI replaces that
 literal in place, preserving the type, other entries and comments. Pass
 the evaluated values to the builder. A derivation depends on the values
