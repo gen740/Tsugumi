@@ -26,7 +26,7 @@ try {
   }
   notRun(build(undefined))
   notRun(build({ ...recording, run: { ...recording.run, state: 'failed' } }))
-  for (const relative of ['tsugumi.lock', 'definitions/generate/params.nix', 'externals/archive/tsugumi.json']) {
+  for (const relative of ['tsugumi.lock', 'definitions/generate/params.nix', 'definitions/generate/src/main.py', 'externals/archive/tsugumi.json']) {
     const file = path.join(root, relative)
     const original = fs.readFileSync(file)
     fs.chmodSync(file, 0o644)

@@ -18,6 +18,7 @@ Writes docs/site/player-data/assets/<language>-<demo>.run.json.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -104,18 +105,16 @@ def project_copy(language: str, demo: str, tmp: Path) -> Path:
     return dst
 
 
-def card_paths(root: Path, prefix: list[str] | None = None) -> list[list[str]]:
-    """Every Card of a project, also inside its Cards in Card."""
-    prefix = prefix or []
+def project_cards(root, prefix=()):
+    """The paths and kinds of Cards on this canvas and its child canvases."""
     doc = json.loads((root / "tsugumi.json").read_text())
-    out: list[list[str]] = []
-    for c in doc["canvas"]["cards"]:
-        cid = c["id"]
-        out.append([*prefix, cid])
-        definition = root / "definitions" / cid / "_card.json"
-        if json.loads(definition.read_text())["type"] == "subgraph":
-            out += card_paths(root / "externals" / cid, [*prefix, cid])
-    return out
+    for card in doc["canvas"]["cards"]:
+        cid = card["id"]
+        segments = (*prefix, cid)
+        kind = json.loads((root / "definitions" / cid / "_card.json").read_text())["type"]
+        yield segments, kind
+        if kind == "subgraph":
+            yield from project_cards(root / "externals" / cid, segments)
 
 
 def rows(c, request, field, **args):
@@ -133,11 +132,14 @@ def interactive_run(client, run_id, subscription, demo, player, inputs, timeout)
     deadline = time.monotonic() + timeout
     began = time.monotonic()
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{demo} did not finish in {timeout} seconds")
         note = client.wait_notification(
             lambda n: n.valueType == NotificationPayload.DisplayUpdated or (
                 n.valueType == NotificationPayload.RunEvent and text(n.value.runId) == run_id
                 and n.value.valueType == RunEventValue.RunStatusChanged and n.value.value.status.state in ENDED),
-            timeout=deadline - time.monotonic(),
+            timeout=remaining,
         )
         if note.valueType == NotificationPayload.RunEvent:
             return note.value.value.status
@@ -157,8 +159,17 @@ def interactive_run(client, run_id, subscription, demo, player, inputs, timeout)
                            "button": name} if player else {"to": target, "bytes": list(payload)})
 
 
-def harvest(language: str, demo: str, tmp: Path, staging: Path, timeout: float) -> dict:
-    root = project_copy(language, demo, tmp)
+def start_card(snapshot):
+    triggers = [text(d.id) for d in snapshot.definitions if d.card.type == CardType.trigger]
+    if len(triggers) == 1:
+        return triggers[0]
+    if len(snapshot.definitions) == 1 and snapshot.definitions[0].card.type == CardType.code:
+        return text(snapshot.definitions[0].id)
+    raise ValueError("the demo needs an unambiguous starting Card")
+
+
+def harvest(language: str, demo: str, project: str, tmp: Path, staging: Path, timeout: float) -> dict:
+    root = project_copy(language, project, tmp)
     source_hash = subprocess.check_output(
         ["node", str(Path(__file__).with_name("build.mjs")), "--source-hash", str(root)], text=True,
     ).strip()
@@ -168,9 +179,7 @@ def harvest(language: str, demo: str, tmp: Path, staging: Path, timeout: float) 
         interactive = demo in {"live-stream", "glowroot", "point-cloud"}
         c = daemon.connect(client=Client.Web) if interactive else daemon.connect()
         snapshot = c.call("ProjectInspectRequest")
-        trigger = ("cloud" if demo == "point-cloud" else
-                   next(text(d.id) for d in snapshot.definitions
-                        if d.card.type == CardType.trigger))
+        trigger = start_card(snapshot)
         inputs = []
         player = GlowrootPlayer(root, tmp) if demo == "glowroot" else None
         if interactive:
@@ -185,7 +194,7 @@ def harvest(language: str, demo: str, tmp: Path, staging: Path, timeout: float) 
         cards = {}
         t0 = None
         artifacts = []
-        for card in card_paths(root):
+        for card, _ in project_cards(root):
             k = "/".join(card)
             try:
                 recs = list(rows(c, "RunInvocationsRequest", "records", runId=run_id, card=path(*card)))
@@ -221,18 +230,23 @@ def harvest(language: str, demo: str, tmp: Path, staging: Path, timeout: float) 
             preview = previews.get(card)
             if preview and any(member["path"] == preview for member in members):
                 outputs[card] = artifact_preview(c, artifact_id, preview, f"{language}-{demo}", card, staging)
-        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-        pin = json.loads((ROOT / "flake.lock").read_text())["nodes"]["tsugumi-demos"]["locked"]["rev"]
+        if demo == "card-guide":
+            revision = subprocess.check_output(
+                ["git", "log", "-1", "--format=%H", "--", "docs/CardGuide.md"], cwd=ROOT, text=True).strip()
+        else:
+            revision = json.loads((ROOT / "flake.lock").read_text())["nodes"]["tsugumi-demos"]["locked"]["rev"]
+        with daemon.binary.open("rb") as executable:
+            daemon_hash = hashlib.file_digest(executable, "sha256").hexdigest()
         return {
-            "sourceRevision": revision if demo == "card-guide" else pin,
+            "sourceRevision": revision,
             "sourceHash": source_hash,
-            "project": "docs/CardGuide.md" if demo == "card-guide" else f"{language}/{demo}",
+            "project": "docs/CardGuide.md" if demo == "card-guide" else f"{language}/{project}",
             "conditions": {"startCard": trigger, "maxConcurrency": 4,
                            "viewInputs": inputs},
             "run": {
                 "id": run_id, "state": "succeeded", "date": date.today().isoformat(), "wallSeconds": round(time.time() - began, 1),
                 "host": f"{platform.system()} {platform.machine()}, tsugumid on the host",
-                "sandbox": "project settings", "commit": revision, "daemon": str(daemon.binary.resolve()),
+                "sandbox": "project settings", "daemon": str(daemon.binary.resolve()), "daemonHash": daemon_hash,
             },
             "timeline": timeline, "outputs": outputs, "artifacts": artifacts,
         }
@@ -267,6 +281,8 @@ def main() -> int:
     parser.add_argument("--ports", action="store_true")
     parser.add_argument("demos", nargs="*", help="defaults to every runnable demo and the Card guide")
     args = parser.parse_args()
+    if args.language == "ja" and "card-guide" in args.demos:
+        parser.error("the Card guide is published in English")
     OUT.mkdir(parents=True, exist_ok=True)
     code = 0
     for language in [args.language] if args.language else ["en", "ja"]:
@@ -274,11 +290,10 @@ def main() -> int:
         paths = {d["id"]: d["path"] for d in entries}
         if language == "en":
             paths["card-guide"] = "card-guide"
-        if args.ports:
-            ports = resolved_ports(language, paths.values())
-            (OUT / f"{language}-ports.json").write_text(json.dumps(
-                {key: ports[value] for key, value in paths.items()}, ensure_ascii=False, separators=(",", ":")))
-        selected = args.demos or [name for name in paths if not name.endswith("-draft")]
+        selected = args.demos or [
+            name for name, project in paths.items()
+            if name == "card-guide" or all(kind != "draft" for _, kind in project_cards(demos_dir() / language / project))
+        ]
         for name in selected:
             if name == "card-guide" and language != "en":
                 continue
@@ -297,7 +312,7 @@ def main() -> int:
             ):
                 try:
                     staging = Path(staging_dir)
-                    result = harvest(language, paths[name], Path(tmp), staging,
+                    result = harvest(language, name, paths[name], Path(tmp), staging,
                                      float(os.environ.get("HARVEST_TIMEOUT", 1800 if name == "glowroot" else 600)))
                     staged = staging / record.name
                     staged.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
@@ -310,6 +325,10 @@ def main() -> int:
                     continue
             print(f"{key}: succeeded in {result['run']['wallSeconds']} s, "
                   f"{len(result['timeline'])} Cards, {len(result['artifacts'])} artifacts", flush=True)
+        if args.ports:
+            ports = resolved_ports(language, paths.values())
+            (OUT / f"{language}-ports.json").write_text(json.dumps(
+                {key: ports[value] for key, value in paths.items()}, ensure_ascii=False, separators=(",", ":")))
     return code
 
 

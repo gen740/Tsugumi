@@ -56,7 +56,7 @@ export interface DemoData {
   cards: CardDoc[]
   wires: WireDoc[]
   notes: NoteDoc[]
-  run?: { id: string; state: string; date: string; host: string; sandbox: string; commit: string; totalMs: number; realOrder: boolean }
+  run?: { id: string; state: string; date: string; host: string; sandbox: string; totalMs: number; realOrder: boolean }
   steps: StepDoc[]
   final: Record<string, FinalState>
   illustrations?: Record<string, Illustration>

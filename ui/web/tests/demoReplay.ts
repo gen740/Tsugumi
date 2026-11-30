@@ -42,7 +42,7 @@ assert.equal(recordedTime({ mode: 'playing', step: 0, sub: 0, tick: 0, ms: 500 }
 
 const failed: DemoData = {
   id: 'failed', title: 'Failed demo', draftOnly: false, cards: [], wires: [], notes: [], steps: [], final: {}, intro: '', finale: '',
-  run: { id: 'run', state: 'failed', date: '', host: '', sandbox: '', commit: '', totalMs: 1000, realOrder: true },
+  run: { id: 'run', state: 'failed', date: '', host: '', sandbox: '', totalMs: 1000, realOrder: true },
 }
 const control = (frame: typeof DONE, data = failed) => renderToStaticMarkup(createElement(RunControl, {
   data, frame, playing: false, onRun() {}, onStop() {},

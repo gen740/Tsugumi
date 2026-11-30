@@ -356,8 +356,9 @@ export function buildDemo(entry, root, portsOf, narrations, recorded) {
       }
       outputs = Object.fromEntries(Object.entries(recorded.outputs).filter(([k]) => cards.some((c) => c.id === k)))
       for (const o of Object.values(outputs)) if (o.type === 'text' && o.markdown) o.html = markdownHtml(o.text)
-      const { id, state, date, host, sandbox, commit } = recorded.run
-      run = { id, state, date, host, sandbox, commit, realOrder: true, totalMs: Math.max(0, ...steps.map((s) => s.endMs)) }
+      run = { ...recorded.run, project: recorded.project, sourceRevision: recorded.sourceRevision,
+        sourceHash: recorded.sourceHash, conditions: recorded.conditions,
+        realOrder: true, totalMs: Math.max(0, ...steps.map((s) => s.endMs)) }
     }
     say(steps, narration, cards)
   }
@@ -365,7 +366,7 @@ export function buildDemo(entry, root, portsOf, narrations, recorded) {
   return {
     id: entry.id, title: entry.title, description: entry.description, tags: entry.tags ?? [], draftOnly,
     cards, wires, notes, run, steps, final, outputs,
-    intro: (run || draftOnly ? narration?.intro : undefined) ?? entry.description ?? '', finale: narration?.finale ?? '',
+    intro: (run || draftOnly ? narration?.intro : undefined) ?? entry.description ?? '', finale: run ? narration?.finale ?? '' : '',
   }
 }
 
@@ -421,8 +422,8 @@ async function main() {
     bundle: true, platform: 'browser', format: 'esm', target: 'es2022', minify: true, jsx: 'automatic', write: false,
     nodePaths: [path.join(WEB, 'node_modules')], absWorkingDir: WEB, tsconfig: path.join(WEB, 'tsconfig.json'),
     define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'warning',
-    // The site is in English: the player's strings (ui/web/src/i18n.ts) from the start.
-    banner: { js: "globalThis.TSUGUMI_LANGUAGE = 'en';" },
+    // Match the page that selected the demo catalog.
+    banner: { js: "globalThis.TSUGUMI_LANGUAGE = document.documentElement.lang === 'ja' ? 'ja' : 'en';" },
   })
   outputs.set(rel(path.join(SITE, 'js', 'player.js')), bundle.outputFiles[0].text)
   const css = await esbuild.transform(scopedStyles(), { loader: 'css', minify: true })
@@ -465,7 +466,13 @@ async function main() {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, text)
   }
-  if (destination !== SITE) fs.cpSync(ASSETS, path.join(data, 'assets'), { recursive: true })
+  if (destination !== SITE) {
+    const assets = path.join(data, 'assets')
+    fs.cpSync(ASSETS, assets, { recursive: true })
+    for (const name of fs.readdirSync(assets)) {
+      if (name.endsWith('.run.json') && !fs.existsSync(path.join(ASSETS, name))) fs.unlinkSync(path.join(assets, name))
+    }
+  }
 
   const kb = (file) => `${(Buffer.byteLength(outputs.get(file)) / 1024).toFixed(0)} KB`
   console.log(`player.js ${kb('docs/site/js/player.js')}, player.css ${kb('docs/site/player.css')}`)
