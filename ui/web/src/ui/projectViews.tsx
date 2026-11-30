@@ -7,7 +7,7 @@ import { useObserve } from '../model/observable'
 import { definitionIcon, definitionKind, KIND_LABEL } from '../model/cardDefinition'
 import { errorText, ProjectSession } from '../model/session'
 import { key, path } from '../model/documentValues'
-import { formatBytes } from '../model/format'
+import { formatBytes, localInput } from '../model/format'
 import { arr, bool, clone, get, isObj, J, JNum, numText, obj, parse, serialize, str } from '../../shared/json'
 import { R, s } from '../wire/rpc'
 import { DEFINITION_DRAG } from './actions'
@@ -427,12 +427,6 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
       </div>
     </div>
   )
-}
-
-/** A date as the value of a datetime-local field (local time). */
-const localInput = (d: Date) => {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function RunHistorySettings({ session }: { session: ProjectSession }) {

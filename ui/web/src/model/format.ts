@@ -14,21 +14,21 @@ export function relativeAge(ms: number, now = Date.now()): string {
   return L('{0} 日前', Math.floor(d / 86400))
 }
 
+const twoDigits = (n: number) => String(n).padStart(2, '0')
+
 /** A duration as a Card's face says it: "4.0 s", "3:12", "1:02:03". */
 export function formatShortDuration(seconds: number): string {
   const t = Math.max(0, seconds)
   if (t < 59.95) return `${t.toFixed(1)} s`
   const s = Math.floor(t)
-  const two = (n: number) => String(n).padStart(2, '0')
-  if (s < 3600) return `${Math.floor(s / 60)}:${two(s % 60)}`
-  return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`
+  if (s < 3600) return `${Math.floor(s / 60)}:${twoDigits(s % 60)}`
+  return `${Math.floor(s / 3600)}:${twoDigits(Math.floor(s / 60) % 60)}:${twoDigits(s % 60)}`
 }
 
 /** One form everywhere (run, stages, timeline, history): hh:mm:ss.xx. */
 export function formatDuration(seconds: number): string {
   const cs = Math.floor(Math.max(0, seconds) * 100)
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `${two(Math.floor(cs / 360_000))}:${two(Math.floor(cs / 6000) % 60)}:${two(Math.floor(cs / 100) % 60)}.${two(cs % 100)}`
+  return `${twoDigits(Math.floor(cs / 360_000))}:${twoDigits(Math.floor(cs / 6000) % 60)}:${twoDigits(Math.floor(cs / 100) % 60)}.${twoDigits(cs % 100)}`
 }
 
 export function formatBytes(n: number | bigint | null | undefined): string {
@@ -41,4 +41,9 @@ export function formatBytes(n: number | bigint | null | undefined): string {
     i++
   }
   return `${x.toFixed(x < 10 ? 1 : 0)} ${units[i]}`
+}
+
+/** A date as the value of a datetime-local field (local time). */
+export function localInput(d: Date) {
+  return `${d.getFullYear()}-${twoDigits(d.getMonth() + 1)}-${twoDigits(d.getDate())}T${twoDigits(d.getHours())}:${twoDigits(d.getMinutes())}`
 }
