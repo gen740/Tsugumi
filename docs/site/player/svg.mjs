@@ -111,7 +111,7 @@ export function innerSurface(data, frame, base, view, boundary) {
   return renderToStaticMarkup(h(Canvas, { data, frame, compact: false, onSelect: () => undefined, motion: true, view: { ...view, camera } },
     h(WireLayer, { wires: draws, animate: true, zoom: z, width: view.width, height: view.height }), bar(top, bars.inputs, true), bar(bottom, bars.outputs, false)))
 }
-export { formatDuration } from '../model/session'
+export { formatDuration } from '../model/format'
 export const icon = (name, size, color) => renderToStaticMarkup(h(Icon, { name, size, style: color ? { color } : undefined }))
 `
 const bundle = await esbuild.build({

@@ -11,7 +11,8 @@ import {
   applicableStages, Camera, CardGeometry, CardNodeData, fitCamera, mergeStageStatus, ParamData, PortData, Pt, Rect, Stage, StageItem, stageParts,
   isDraftWire, NEW_PORT, StageProgress, StageStatus, union, WireRouter,
 } from '../model/canvasKit'
-import { cardIcon, cardState, formatDuration, KIND_LABEL } from '../model/session'
+import { cardIcon, cardState, KIND_LABEL } from '../model/session'
+import { formatDuration } from '../model/format'
 import { permissionInfo, PermissionKind } from '../model/permissions'
 import { D } from '../wire/rpc'
 import { CardNodeView, drive, gridStyle, WireDraw, WireLayer } from './cardNode'

@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
 import * as R from '../shared/gen/tsugumi/rpc'
-import { ProjectSession, formatBytes } from '../src/model/session'
+import { ProjectSession } from '../src/model/session'
+import { formatBytes } from '../src/model/format'
 import { ProjectSettingsContent } from '../src/ui/projectViews'
 import { L } from '../src/i18n'
 

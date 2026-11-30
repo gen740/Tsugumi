@@ -8,7 +8,8 @@ import {
   markedStages, NEW_PORT, StageItem, StageProgress, StageStatus,
 } from '../model/canvasKit'
 import { BoundaryPort, WireStyle } from '../model/canvas'
-import { CardKey, cardState, formatDuration, formatShortDuration, InlineDraft, KIND_LABEL, relativeAge } from '../model/session'
+import { CardKey, cardState, InlineDraft, KIND_LABEL } from '../model/session'
+import { formatDuration, formatShortDuration, relativeAge } from '../model/format'
 import { D } from '../wire/rpc'
 import { Icon } from './icons'
 import { CardStateMark, SECTION_STATUS_LABEL, sectionStatus, StageDot } from './statusSymbol'

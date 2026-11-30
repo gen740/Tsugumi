@@ -16,7 +16,8 @@ page.window ??= globalThis
 page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
 const { CardGeometry, Stage, STAGE_INFO } = await import('../src/model/canvasKit')
-const { ProjectSession, cardState, formatShortDuration, relativeAge, stageProgressOf } = await import('../src/model/session')
+const { ProjectSession, cardState, stageProgressOf } = await import('../src/model/session')
+const { formatShortDuration, relativeAge } = await import('../src/model/format')
 const { stagePipeline } = await import('../src/model/stagePipeline')
 const { CardNodeView, statusLine } = await import('../src/ui/cardNode')
 const { cardHoverContent, HoverBubble, hoverContent } = await import('../src/ui/canvas')

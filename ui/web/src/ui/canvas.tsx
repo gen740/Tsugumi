@@ -13,10 +13,8 @@ import { Boundary, canvasFor, midPoint, noteRect, pathToScreen, SceneDrag } from
 import { CardNodeData, failedStage, markedStages, NEW_PORT, Pt, Rect, snapToGrid, Stage, STAGE_INFO, STAGE_STATUS_LABEL, StageItem } from '../model/canvasKit'
 import { useObserve } from '../model/observable'
 import { CANVAS_ONLY, prefs, ShortcutAction, tip } from '../model/prefs'
-import {
-  CardKey, definitionIcon, DefinitionTemplate, formatDuration, JunctionPlace, key, KIND_LABEL, NOTE_COLORS, path, portTypeName, ProjectSession,
-  runStateStage,
-} from '../model/session'
+import { CardKey, definitionIcon, DefinitionTemplate, JunctionPlace, key, KIND_LABEL, NOTE_COLORS, path, portTypeName, ProjectSession, runStateStage } from '../model/session'
+import { formatDuration } from '../model/format'
 import { Workspace, WorkflowTab } from '../model/workspace'
 import { arr, clone, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
 import {

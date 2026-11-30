@@ -5,7 +5,8 @@
 import { L } from '../i18n'
 import { D } from '../wire/rpc'
 import { mergeStageStatus, Stage, STAGE_INFO, StageProgress, StageStatus, unreachedMark, unreachedStage } from './canvasKit'
-import { CardRunState, executionActivityText, formatShortDuration, StageRecord } from './session'
+import { CardRunState, executionActivityText, StageRecord } from './session'
+import { formatShortDuration } from './format'
 
 export interface PipelineStep {
   stage: Stage
