@@ -543,7 +543,7 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
           {chat.thoughts.enabled && <span className="ellipsis">{L('入力 {0}、出力 {1}', chat.thoughts.usage.inputTokens, chat.thoughts.usage.outputTokens)}</span>}
         </button>
         <span className="spacer" />
-        <span className="tertiary" title={L('直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 {0}、キャッシュに書いた量 {1}', chat.usage.cacheReadTokens ?? 0, chat.usage.cacheWriteTokens ?? 0)}>{Math.floor(chat.usage.inputTokens / 1000)}k</span>
+        <ContextGauge tokens={chat.context.tokens} window={chat.context.windowTokens} />
       </div>
       {askThoughts && <Sheet onClose={() => setAskThoughts(false)} width={520}>
         <div className="confirm">
@@ -780,5 +780,32 @@ function ChatCodeBlock({ code, language }: { code: string; language: string }) {
       <pre className="chat-code-text selectable">{folded ? lines.slice(0, 30).join('\n') : code}</pre>
       {folded && <button type="button" className="link caption chat-code-more" onClick={() => setExpanded(true)}>{L('残り {0} 行を表示', lines.length - 30)}</button>}
     </div>
+  )
+}
+
+/** 1,000,000 as "1m", 200,000 as "200k". */
+export function contextWindowLabel(tokens: number): string {
+  if (tokens < 1_000_000) return `${Math.floor(tokens / 1000)}k`
+  const millions = tokens / 1_000_000
+  return Number.isInteger(millions) ? `${millions}m` : `${millions.toFixed(1)}m`
+}
+
+/** How full the model's context is: a ring filled to the share of the window
+ *  the latest request used, then the window's size. */
+function ContextGauge({ tokens, window }: { tokens: number; window: number }) {
+  const fraction = window > 0 ? Math.min(1, tokens / window) : 0
+  const r = 4, circumference = 2 * Math.PI * r
+  const title = window > 0
+    ? L('{0} / {1} トークン（{2}）', tokens.toLocaleString('en-US'), window.toLocaleString('en-US'), `${Math.round(fraction * 100)}%`)
+    : undefined
+  return (
+    <span className="tertiary row gap4" style={{ alignItems: 'center' }} title={title}>
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        <circle cx="5" cy="5" r={r} fill="none" stroke="currentColor" strokeOpacity="0.4" strokeWidth="1.5" />
+        <circle cx="5" cy="5" r={r} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"
+          strokeDasharray={`${fraction * circumference} ${circumference}`} transform="rotate(-90 5 5)" />
+      </svg>
+      {window > 0 ? contextWindowLabel(window) : '–'}
+    </span>
   )
 }

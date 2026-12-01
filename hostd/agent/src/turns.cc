@@ -505,7 +505,9 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                       final_state = "cancelled";
                     else if (result.outcome == RunOutcome::Failed)
                       final_state = "failed";
-                    AddUsage(id, result.usage);
+                    if (context->input_tokens)
+                      SetContext(id, context->input_tokens,
+                                 config.context_window_tokens);
                   }
                 }
               } catch (const Cancelled&) {
@@ -577,18 +579,13 @@ auto Turns::SummaryReply(uint64_t id, std::string_view raw) -> std::string {
   return wire::AgentReply(id, std::move(result));
 }
 
-auto Turns::AddUsage(const std::string& conversation, const Usage& usage)
-    -> void {
+auto Turns::SetContext(const std::string& conversation, uint64_t tokens,
+                      uint64_t window_tokens) -> void {
   std::lock_guard lock(mutex);
-  const auto& old = conversations->State(conversation).usage;
-  auto values = old.empty() ? json::Members{} : json::Object(old);
-  for (const auto& [key, count] : std::vector<std::pair<std::string, uint64_t>>{
-           {"inputTokens", usage.input_tokens},
-           {"outputTokens", usage.output_tokens},
-           {"cacheReadTokens", usage.cache_read_tokens},
-           {"cacheWriteTokens", usage.cache_write_tokens}})
-    values[key] = std::to_string(json::UInt(json::Get(values, key)) + count);
-  conversations->SetUsage(conversation, json::Encode(values));
+  conversations->SetContext(
+      conversation,
+      json::Encode(json::Members{{"tokens", std::to_string(tokens)},
+                                 {"windowTokens", std::to_string(window_tokens)}}));
 }
 
 auto Turns::Handle(const RequestIn& request, bool human,

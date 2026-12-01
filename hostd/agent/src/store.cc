@@ -199,8 +199,8 @@ auto Apply(SessionState& s, const json::Members& record) -> void {
                              json::Text(record, "model"),
                              json::Text(record, "effort"),
                              json::Bool(json::Get(record, "fast"))};
-  } else if (type == "usage") {
-    s.usage = json::Get(record, "usage", "{}");
+  } else if (type == "context") {
+    s.context = json::Get(record, "context", "{}");
   } else if (type == "counter") {
     s.counters[json::Text(record, "scope")] =
         static_cast<int64_t>(json::UInt(json::Get(record, "value")));
@@ -740,10 +740,10 @@ auto ConversationStore::SetBinding(const std::string& id,
                                         {"fast", Boolean(binding.fast)}}));
 }
 
-auto ConversationStore::SetUsage(const std::string& id,
-                                 const std::string& usage) -> void {
-  Change(id, json::Encode(json::Members{{"type", Quote("usage")},
-                                        {"usage", usage}}));
+auto ConversationStore::SetContext(const std::string& id,
+                                   const std::string& context) -> void {
+  Change(id, json::Encode(json::Members{{"type", Quote("context")},
+                                        {"context", context}}));
 }
 
 auto ConversationStore::NextCall(const std::string& id,
@@ -826,8 +826,6 @@ auto ConversationStore::BuildConversation(const Conversation& c,
   for (const auto& archived : s.archives)
     for (auto& message : wire::Messages(archived))
       if (!is_summary(message)) out.archive.push_back(std::move(message));
-  const auto usage_json =
-      s.usage.empty() ? R"({"inputTokens":0,"outputTokens":0})" : s.usage;
   std::string streaming;
   std::map<std::pair<std::string, uint32_t>, std::string> helper_streams;
   auto tail = session.events.begin();
@@ -910,8 +908,8 @@ auto ConversationStore::BuildConversation(const Conversation& c,
   out.title = c.title;
   out.updated_at = c.updated;
   wire::AppendStreaming(out.messages, streaming);
-  out.usage =
-      std::make_unique<Tsugumi::Service::UsageT>(wire::Usage(usage_json));
+  out.context = std::make_unique<A::ContextSizeT>(
+      wire::Context(s.context.empty() ? "{}" : s.context));
   out.rows = Presentation(out);
   if (!is_running(c.id)) SettleStopped(out.rows);
   return out;

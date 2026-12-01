@@ -132,6 +132,11 @@ inline auto View(const Tsugumi::Service::Usage* value) -> std::string {
                  {"cacheReadTokens", View(value->cache_read_tokens())},
                  {"cacheWriteTokens", View(value->cache_write_tokens())}});
 }
+inline auto View(const A::ContextSize* value) -> std::string {
+  if (!value) return "null";
+  return Object({{"tokens", View(value->tokens())},
+                 {"windowTokens", View(value->window_tokens())}});
+}
 inline auto View(const A::ToolRecord* value) -> std::string {
   if (!value) return "null";
   return Object({{"id", View(value->id())},
@@ -160,7 +165,7 @@ inline auto View(const A::Conversation* value) -> std::string {
                  {"summary", View(value->summary())},
                  {"tools", View(value->tools())},
                  {"helpers", View(value->helpers())},
-                 {"usage", View(value->usage())}});
+                 {"context", View(value->context())}});
 }
 inline auto View(const A::InterruptedOperation* value) -> std::string {
   if (!value) return "null";

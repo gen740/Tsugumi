@@ -135,7 +135,7 @@ final class ChatController {
   private(set) var contextFull = false
   private(set) var sessions: [SessionInfo] = []
   private(set) var currentId: String = ""
-  private(set) var usage = Usage()
+  private(set) var context = ContextSize()
   private(set) var skills: [Skill] = []
   var references: [Reference] = []
   /// Folders of the Mac attached to this chat: shared read-only with the
@@ -354,7 +354,7 @@ final class ChatController {
       }
       let conv = await agent.conversation
       guard !Task.isCancelled, self.agent === agent, selection == answer else { return }
-      usage = conv.usage
+      context = conv.context
       modelBinding = await agent.modelBinding
       await adoptInterruption(agent)
       guard !Task.isCancelled, self.agent === agent, selection == answer else { return }
@@ -963,7 +963,7 @@ final class ChatController {
         await adoptInterruption(agent)
         guard number == answer, self.agent === agent else { return }
         if revision == contentRevision { load(conversation) }
-        usage = conversation.usage
+        context = conversation.context
         modelBinding = await agent.modelBinding
         refreshSessions()
       } catch {

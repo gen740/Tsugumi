@@ -82,7 +82,7 @@ struct SessionState {
   std::string messages = "[]";
   int64_t updated = 0;
   std::vector<std::string> archives;  // serialized message arrays
-  std::string usage;                  // JSON object, or empty
+  std::string context;                // JSON object, or empty
   std::vector<std::string> resources;
   std::vector<StoredTurn> turns;
   std::vector<StoredReceipt> receipts;
@@ -177,7 +177,7 @@ struct ConversationStore {
   auto PutTurn(const std::string& id, const StoredTurn& turn) -> void;
   auto PutReceipt(const std::string& id, const StoredReceipt& receipt) -> void;
   auto SetBinding(const std::string& id, const ModelBinding& binding) -> void;
-  auto SetUsage(const std::string& id, const std::string& usage) -> void;
+  auto SetContext(const std::string& id, const std::string& context) -> void;
   // The next value of a call ID sequence, starting at 1.
   auto NextCall(const std::string& id, const std::string& scope) -> int64_t;
   // Records a helper's fields other than its messages and archive.

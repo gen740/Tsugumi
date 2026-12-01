@@ -31,7 +31,7 @@ const calls: { method: string; fields: any }[] = []
 const events: any[] = []
 let host: CoreHost | undefined
 const conversations = new Map<string, string>()
-const snapshots = (id: string) => ({ conversation: { id, messages: [], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 } },
+const snapshots = (id: string) => ({ conversation: { id, messages: [], archive: [], tools: [] },
   busy, modelBinding: { providerId: ProviderId.chatgpt, model: 'gpt-6.1-terra', effort: 'high', fast: false }, event_seq: 0n })
 try {
   CoreHost.prototype.project = async function(folder) { return folder === folders[0] ? 'project-a' : 'project-b' }

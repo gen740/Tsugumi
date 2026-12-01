@@ -23,6 +23,7 @@ auto Event(Tsugumi::Agent::EventKind kind, std::string text = {})
     -> Tsugumi::Agent::EventT;
 auto Event(const RuntimeEvent& source) -> Tsugumi::Agent::EventT;
 auto Usage(std::string_view stored) -> Tsugumi::Service::UsageT;
+auto Context(std::string_view stored) -> Tsugumi::Agent::ContextSizeT;
 
 template <class T>
 auto AgentReply(uint64_t id, T value) -> std::string {

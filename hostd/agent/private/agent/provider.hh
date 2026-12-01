@@ -53,6 +53,8 @@ struct ProviderConfig {
   uint32_t max_tokens = 32768;
   // Maximum input tokens, after reserving reply tokens and a safety margin.
   uint32_t context_limit_tokens = 100000;
+  // The model's whole context window, as the UI shows it.
+  uint32_t context_window_tokens = 0;
   bool web_search = false;
   // Host-set domain lists for web search, passed to the provider's search
   // tool. A domain on both lists is blocked.

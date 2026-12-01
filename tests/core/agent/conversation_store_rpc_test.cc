@@ -264,7 +264,7 @@ TEST_F(ConversationStoreFixture,
   const auto local = sessions / "project-record.jsonl";
   const auto host_db = directory.path / "state/host.sqlite";
   for (const auto* type :
-       {"conversation", "turn", "receipt", "event", "binding", "usage",
+       {"conversation", "turn", "receipt", "event", "binding", "context",
         "resource"})
     EXPECT_GT(CountRecords(local, type), 0u) << type;
   EXPECT_FALSE(std::filesystem::exists(directory.path /

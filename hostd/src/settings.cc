@@ -1777,6 +1777,7 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
     throw std::runtime_error(
         "The reply token limit leaves no model input room");
   c.context_limit_tokens = window - c.max_tokens - margin;
+  c.context_window_tokens = window;
   return c;
 }
 }  // namespace tsugumi::host

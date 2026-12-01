@@ -487,9 +487,7 @@ struct ChatPanel: View {
         .help("モデル（接続先: \(chat.provider.name)）")
         thoughtsToggle
         Spacer(minLength: 0)
-        Text("\(chat.usage.inputTokens / 1000)k").font(.caption).foregroundStyle(.tertiary)
-          .fixedSize()
-          .help(String(localized: "直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 \(chat.usage.cacheReadTokens)、キャッシュに書いた量 \(chat.usage.cacheWriteTokens)"))
+        ContextGauge(context: chat.context)
       }
       .padding(.horizontal, 12)
     }
@@ -1097,4 +1095,36 @@ func helperScope(_ scope: ChatRow.Scope?) -> String {
   return [String(localized: "読む Card: \(list(scope?.read))"),
           String(localized: "変更する Card: \(list(scope?.write))"),
           String(localized: "実行する Card: \(list(scope?.run))")].joined(separator: ", ")
+}
+
+/// How full the model's context is: a ring filled to the share of the window
+/// the latest request used, then the window's size ("200k", "1m").
+struct ContextGauge: View {
+  let context: ContextSize
+
+  var body: some View {
+    let window = context.windowTokens
+    let fraction = window > 0 ? min(1, Double(context.tokens) / Double(window)) : 0
+    let used = context.tokens.formatted(), total = window.formatted()
+    let percent = "\(Int((fraction * 100).rounded()))%"
+    HStack(spacing: 3) {
+      ZStack {
+        Circle().stroke(.tertiary, lineWidth: 1.5)
+        Circle().trim(from: 0, to: fraction)
+          .stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+      }
+      .frame(width: 10, height: 10)
+      Text(window > 0 ? Self.size(window) : "–").font(.caption).foregroundStyle(.tertiary)
+    }
+    .fixedSize()
+    .help(window > 0 ? String(localized: "\(used) / \(total) トークン（\(percent)）") : "")
+  }
+
+  /// 1,000,000 as "1m", 200,000 as "200k".
+  static func size(_ tokens: Int) -> String {
+    if tokens < 1_000_000 { return "\(tokens / 1000)k" }
+    let millions = Double(tokens) / 1_000_000
+    return millions == millions.rounded() ? "\(Int(millions))m" : String(format: "%.1fm", millions)
+  }
 }

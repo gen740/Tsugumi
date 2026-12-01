@@ -104,7 +104,10 @@ struct Turns {
   auto RunWake(const std::string& id) -> bool;
   auto SetRunWake(const std::string& id, bool on) -> void;
   auto SummaryReply(uint64_t id, std::string_view raw) -> std::string;
-  auto AddUsage(const std::string& conversation, const Usage& usage) -> void;
+  // Record the context the conversation's latest request sent and the
+  // model's window. A helper's requests do not change it.
+  auto SetContext(const std::string& conversation, uint64_t tokens,
+                  uint64_t window_tokens) -> void;
   auto Handle(const RequestIn& request, bool human,
               std::unique_lock<std::recursive_mutex>& lock) -> std::string;
 

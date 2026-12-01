@@ -34,6 +34,13 @@ auto Usage(std::string_view stored) -> Tsugumi::Service::UsageT {
   out.cache_write_tokens = json::UInt(json::Get(o, "cacheWriteTokens"));
   return out;
 }
+auto Context(std::string_view stored) -> Tsugumi::Agent::ContextSizeT {
+  const auto o = json::Object(stored);
+  Tsugumi::Agent::ContextSizeT out;
+  out.tokens = json::UInt(json::Get(o, "tokens"));
+  out.window_tokens = json::UInt(json::Get(o, "windowTokens"));
+  return out;
+}
 auto AppendStreaming(std::vector<std::unique_ptr<A::ModelMessageT>>& messages,
                      const std::string& text) -> void {
   if (text.empty()) return;

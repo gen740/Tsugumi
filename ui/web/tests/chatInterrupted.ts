@@ -5,7 +5,7 @@ import { OperationKind, Role } from '../shared/gen/tsugumi/agent'
 import { L } from '../src/i18n'
 
 const operation = { kind: OperationKind.tool, id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' }
-const conversation = { id: 's', rows: [], messages: [{ role: Role.user, content: [{ type: 'text', text: 'hello' }] }], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 }, updatedAt: 0 }
+const conversation = { id: 's', rows: [], messages: [{ role: Role.user, content: [{ type: 'text', text: 'hello' }] }], archive: [], tools: [], updatedAt: 0 }
 const snapshot = { conversation, busy: false, resumable: true, continuable: true, interruptedOperation: operation, event_seq: 7n }
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }

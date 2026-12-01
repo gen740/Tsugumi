@@ -266,7 +266,6 @@ auto Helpers::RunHelper(const std::string& conversation,
   {
     std::lock_guard lock(mutex);
     ConversationStore::Batch transaction(*conversations, conversation);
-    turns->AddUsage(conversation, result.usage);
     auto trace = messages;
     std::erase_if(trace,
                   [](const auto& message) { return message.context_summary; });

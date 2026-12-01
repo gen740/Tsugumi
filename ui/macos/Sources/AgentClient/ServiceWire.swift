@@ -411,11 +411,9 @@ enum ServiceWire {
     var result = Conversation()
     result.rows = v.rows.compactMap { $0.map(ChatRow.init) }
     result.id = v.id
-    if let counts = v.usage {
-      result.usage.inputTokens = Int(clamping: counts.inputTokens)
-      result.usage.outputTokens = Int(clamping: counts.outputTokens)
-      result.usage.cacheReadTokens = Int(clamping: counts.cacheReadTokens)
-      result.usage.cacheWriteTokens = Int(clamping: counts.cacheWriteTokens)
+    if let context = v.context {
+      result.context.tokens = Int(clamping: context.tokens)
+      result.context.windowTokens = Int(clamping: context.windowTokens)
     }
     return result
   }

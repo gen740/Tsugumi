@@ -386,7 +386,7 @@ TEST_F(ConversationStoreTest, AConversationIsOneReadableAppendOnlyFile) {
   {
     agent::ConversationStore::Batch batch(*store, "readable");
     store->SetTitle("readable", "Title");
-    store->SetUsage("readable", R"({"inputTokens":3})");
+    store->SetContext("readable", R"({"tokens":3})");
     batch.Commit();
   }
   EXPECT_EQ(std::ranges::count(Read(path), '\n'), 4);
@@ -398,7 +398,7 @@ TEST_F(ConversationStoreTest, AConversationIsOneReadableAppendOnlyFile) {
   Write(path, Read(path) + R"({"type":"title","title":"torn)");
   Open();
   EXPECT_EQ(store->State("readable").title, "Title");
-  EXPECT_EQ(store->State("readable").usage, R"({"inputTokens":3})");
+  EXPECT_EQ(store->State("readable").context, R"({"tokens":3})");
   EXPECT_EQ(agent::ParseMessages(store->State("readable").messages).size(), 2u);
   EXPECT_EQ(Read(path).back(), '\n');
   // A damaged complete line is reported, never skipped.

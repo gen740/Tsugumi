@@ -1415,7 +1415,7 @@
   "登録": "Register",
   "登録されていないビルド結果を共有 store から削除します。登録を外したプロジェクトの Card は、次の実行でビルドし直します。": "Deletes build results nothing registers from the shared store. Cards of projects whose registration was removed build again on their next run.",
   "登録したキャッシュには、全プロジェクトのビルドで必要になったパッケージのハッシュが問い合わされます。認証情報は、同じホストから固定ハッシュで取得するビルドにも使われます。": "Registered caches are asked for the hashes of the packages that builds of every project need. Credentials are also used by builds that fetch from the same host by a fixed hash.",
-  "直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 {0}、キャッシュに書いた量 {1}": {"text": "Recent input tokens (compacted automatically near the limit). In this conversation: {0} read from the prompt cache, {1} written to it", "mac": ["lld", "lld"]},
+  "{0} / {1} トークン（{2}）": {"text": "{0} / {1} tokens ({2})", "mac": ["@", "@", "@"]},
   "破棄した変更は取り消せません。": "Discarded changes cannot be undone.",
   "破棄して再読込": "Discard and Reload",
   "確かめています…": "Checking…",

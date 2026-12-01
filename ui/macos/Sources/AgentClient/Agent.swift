@@ -56,7 +56,16 @@ extension ChatRow {
 public struct Conversation: Equatable {
   public var id = ""
   public var rows: [ChatRow] = []
-  public var usage = Usage()
+  public var context = ContextSize()
+  public init() {}
+}
+
+/// How full the model's context was at the conversation's latest request.
+public struct ContextSize: Equatable, Sendable {
+  /// What that request sent: uncached, cache read and cache written.
+  public var tokens = 0
+  /// The model's context window; 0 before the first request.
+  public var windowTokens = 0
   public init() {}
 }
 

@@ -130,10 +130,14 @@ table ChatRow {
   instruction:string; failed:uint; recovered:uint;
   links:[ChatLink]; children:[ChatRow];
 }
+// How full the model's context was at the conversation's latest request:
+// tokens is what that request sent (uncached, cache read and cache written);
+// window_tokens is the model's context window.
+table ContextSize { tokens:ulong; window_tokens:ulong; }
 table Conversation {
   id:string (required); title:string; updated_at:long;
   messages:[ModelMessage]; archive:[ModelMessage]; summary:string;
-  tools:[ToolRecord]; helpers:[Helper]; rows:[ChatRow]; usage:Tsugumi.Service.Usage;
+  tools:[ToolRecord]; helpers:[Helper]; rows:[ChatRow]; context:ContextSize;
 }
 // Core-recorded operation at interruption, not inferred from transcript by clients.
 // Tool details identify the in-flight call.

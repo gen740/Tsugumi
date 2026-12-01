@@ -2,7 +2,6 @@ import Foundation
 import TsugumiRPC
 
 public struct Usage: Codable, Equatable, Sendable {
-  /// Context of the last request (uncached, cache read and cache written).
   public var inputTokens = 0
   public var outputTokens = 0
   /// Input served from the provider's prompt cache, and written to it.
