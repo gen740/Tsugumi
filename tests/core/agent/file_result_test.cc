@@ -105,7 +105,7 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   ASSERT_LE(model_shell.size(), agent::kResultBytes);
   EXPECT_FALSE(model_shell.contains("Omitted bytes"));
   EXPECT_TRUE(
-      JsonString(model_shell, "/value/hint").contains("tool_result_read"));
+      JsonString(model_shell, "/value/hint").contains("\"result:"));
   EXPECT_TRUE(JsonString(model_shell, "/value/hint").contains("shell"));
   EXPECT_EQ(messages[2].content[0].text, shell);
   EXPECT_EQ(JsonString(model_shell, "/reply"), "ProjectShellResult");

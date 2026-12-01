@@ -1,6 +1,6 @@
 # Project and Card files
 
-Read with `demo_read reference/project-files.md`. Card examples and Draft implementation: `demo_read reference/cards.md`.
+Read with `read demo:reference/project-files.md`. Card examples and Draft implementation: `read demo:reference/cards.md`.
 
 ## Layout
 
@@ -71,27 +71,26 @@ by a run.
 Declare nixPath names and URLs in tsugumi.json, then update tsugumi.lock with tools family sdk action lock_update for one name or all names. Each
 external has its own declarations and lock.
 
-evaluate_nix evaluates in the saved Card's directory for the local system, with params and inputs in scope. Use
+The sdk family's evaluate_nix evaluates in the saved Card's directory for the local system, with params and inputs in scope. Use
 (import ./. { inherit params inputs; }).api with build: true to realise the API derivation and read its files under
 share/tsugumi/api/. See the SDK guide.
 
 ## Card in Card
 
 A Card in Card has type "subgraph" and its own project at externals/<id>/. Its tsugumi.json may include a boundary
-with inputs and outputs, both lists of {name, card, port}. Use project_edit on files under that directory. To rename
-a subgraph id, move its _card.json and update the canvas references in one project_edit. The Host moves its
-definition files and child project together. Deleting the Card in Card (tools family canvas action delete_cards) removes its
+with inputs and outputs, both lists of {name, card, port}. Edit files under that directory with edit or project_shell.
+Deleting the Card in Card (the project family's delete_cards) removes its
 child project with it.
 
 ## Drafts
 
 A Draft is definitions/<id>/_card.json {"type": "draft", "symbol": "none"} and README.md (front matter with title and
 description, then Markdown with the person's plan), with its {"id"} and connections in tsugumi.json, all in one
-project_edit. A Draft has no ports: every wire end on it is {"card": "<id>"} without a port; the other end's real port
-name carries the meaning. A Draft and the Cards that need it do not run, and project_validate reports it with the code
+save (one project_shell command). A Draft has no ports: every wire end on it is {"card": "<id>"} without a port; the other end's real port
+name carries the meaning. A Draft and the Cards that need it do not run, and the project family's validate reports it with the code
 "draft".
 
-Implementing a Draft keeps its id: one project_edit sets its definition and sources, rebinds every incoming, outgoing
+Implementing a Draft keeps its id: one save sets its definition and sources, rebinds every incoming, outgoing
 and boundary wire end to a real port (ends on remaining Drafts stay without a port). Upstream Cards come first, since
 their outputs are the types downstream Cards read.
 
@@ -99,13 +98,13 @@ their outputs are the types downstream Cards read.
 
 _comments.json holds {"comments": [{"id", "text", "resolved", "resolution", ...}]}: what the person and the Agent
 write to each other about a Card. A comment with "finding": true records an observation, not a request. A new comment
-needs only "text"; project_edit changes one by its id. The save that does what a comment asks resolves it
+needs only "text"; edit changes one by its id. The save that does what a comment asks resolves it
 ("resolved": true and a one-line "resolution"). Tsugumi fills "author", "edited_by", "state_by" and "cards", and the
 save result lists what it did to the comments. Inside a Card in Card, _comments.json is a source of its external.
 
 ## Runs
 
-run {"base_rev": ..., "card": {"segments": ["<trigger id>"]}} runs the workflow from its trigger Card. A run builds
+run {"base_rev": ..., "card": "<trigger id>"} runs the workflow from its trigger Card. A run builds
 and runs every Card upstream of what it reaches. Edits saved while a run is active reach the next run; files of a Card
-the run still evaluates are refused (busy) until it ends. log_range stream build holds Nix evaluation and build
-output, output the Card process's stdout and stderr, journal the run's own log.
+the run still evaluates are refused (busy) until it ends. read run:<id>/<card>.build reads Nix evaluation and
+build output, run:<id>/<card>.log the Card process's stdout and stderr, run:<id>.log the run's own log.

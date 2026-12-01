@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Project-relative path, absolute path in an attached folder, run:, run:<id>[/<card>[#<invocation>]][.log|.build], artifact:<id>[/<member>], demo:[<path>] or result:<call id>."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "First line, 1-based."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Maximum lines."
+    }
+  },
+  "required": ["path"],
+  "additionalProperties": false
+}

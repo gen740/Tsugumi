@@ -481,6 +481,10 @@ auto Tools::FileOperation(const std::string& conversation,
     // Read only the project portion, never walk mounted attached
     // content/scratch.
     std::set<std::string> seen;
+    std::vector<std::string> changed, removed;
+    // Structural files (documents, a new Card) are saved with the sources in
+    // one project edit, so the whole change lands atomically or not at all.
+    bool structural = false;
     for (const auto* area : {"definitions", "externals"}) {
       if (!std::filesystem::exists(work / area)) continue;
       const auto listing = fs::list_beneath(work, area);
@@ -498,28 +502,81 @@ auto Tools::FileOperation(const std::string& conversation,
         });
         if (initial.contains(path) && initial.at(path) == digest.finish_hex())
           continue;
-        if (!SourcePath(path, true))
-          throw Failure(FailureCode::permission_denied,
-                        "Shell changed a structural file: " + path);
-        stage(path, work_path + '/' + path);
+        structural |= !SourcePath(path, true) ||
+                      !hashes.contains(CardRoot(path) + "/_card.json");
+        changed.push_back(path);
       }
     }
     for (const auto& [path, hash] : initial)
-      if (!seen.contains(path)) {
-        if (!SourcePath(path, true))
-          throw Failure(FailureCode::permission_denied,
-                        "Shell removed a structural file: " + path);
-        check(path, true);
-        removals.push_back(json::Encode(json::Members{
-            {"value_type", json::Quote("RemoveSource")},
-            {"value",
-             json::Encode(json::Members{{"path", json::Quote(path)},
-                                        {"base_hash", json::Quote(hash)}})}}));
-        summaries.push_back(
-            json::Encode(json::Members{{"path", json::Quote(path)},
-                                       {"size_bytes", "\"0\""},
-                                       {"removed", "true"}}));
+      if (!seen.contains(path) && hashes.contains(path)) {
+        structural |= !SourcePath(path, true);
+        removed.push_back(path);
       }
+    const auto project_json = json::Text(snapshot, "project_json");
+    const bool project_changed =
+        (!boundary || !boundary->scoped()) &&
+        fs::read_file(work / "tsugumi.json").value_or(project_json) !=
+            project_json;
+    if (structural || project_changed) {
+      H::ProjectEditsT edits;
+      auto add = [&](auto value) {
+        edits.edits.push_back(std::make_unique<H::ProjectEditT>());
+        edits.edits.back()->value.Set(std::move(value));
+      };
+      auto put = [&](const std::string& path, const std::string& bytes,
+                     const std::string& hash) {
+        H::ProjectFilePutT file;
+        file.file_path = path;
+        file.bytes.assign(bytes.begin(), bytes.end());
+        file.expected_hash = hash;
+        file.expect_missing = hash.empty();
+        add(std::move(file));
+        summaries.push_back(json::Encode(
+            json::Members{{"path", json::Quote(path)},
+                          {"size_bytes", json::Quote(std::to_string(bytes.size()))}}));
+      };
+      for (const auto& path : changed) {
+        check(path, true);
+        const auto found = hashes.find(path);
+        put(path, fs::read_file_or_throw(work / path),
+            found == hashes.end() ? std::string() : found->second);
+      }
+      if (project_changed)
+        put("tsugumi.json", fs::read_file_or_throw(work / "tsugumi.json"),
+            crypto::sha256_hex(project_json));
+      for (const auto& path : removed) {
+        check(path, true);
+        H::ProjectFileRemoveT file;
+        file.file_path = path;
+        file.expected_hash = hashes.at(path);
+        add(std::move(file));
+        summaries.push_back(json::Encode(json::Members{
+            {"path", json::Quote(path)}, {"removed", "true"}}));
+      }
+      const auto saved = json::Object(EditProjectTool(
+          project, {"", "project_edit", "{}"}, {}, operation, boundary, false,
+          stop, &edits));
+      if (json::Text(saved, "reply") == "Failure") return json::Encode(saved);
+      auto output = json::Object(json::Get(shell_result, "value", "{}"));
+      output["changed_files"] = json::Encode(summaries);
+      output["save"] = json::Get(saved, "value", "{}");
+      shell_result["value"] = json::Encode(output);
+      return json::Encode(shell_result);
+    }
+    for (const auto& path : changed) stage(path, work_path + '/' + path);
+    for (const auto& path : removed) {
+      const auto& hash = initial.at(path);
+      check(path, true);
+      removals.push_back(json::Encode(json::Members{
+          {"value_type", json::Quote("RemoveSource")},
+          {"value",
+           json::Encode(json::Members{{"path", json::Quote(path)},
+                                      {"base_hash", json::Quote(hash)}})}}));
+      summaries.push_back(
+          json::Encode(json::Members{{"path", json::Quote(path)},
+                                     {"size_bytes", "\"0\""},
+                                     {"removed", "true"}}));
+    }
   }
   if (transfers.empty() && removals.empty()) return json::Encode(shell_result);
   const bool scratch_copy =

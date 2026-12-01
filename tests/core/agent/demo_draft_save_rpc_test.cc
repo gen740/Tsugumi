@@ -2,6 +2,7 @@
 #include <set>
 
 #include "project_fixture.hh"
+#include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::test {
@@ -26,7 +27,6 @@ TEST_F(AgentProjectFixture,
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
-  const auto sources = json::Array(snapshot.at("sources"));
   auto project = json::Object(document);
   auto canvas = json::Object(project.at("canvas"));
   auto cards = json::Array(canvas.at("cards"));
@@ -98,13 +98,8 @@ TEST_F(AgentProjectFixture,
         {"bytes", Quote("{ rate = 0.001; regularization = 1.0; }")}};
     // The bundled Drafts already have params.nix. Replacing one needs its
     // snapshot hash; the new report Card creates the file without a hash.
-    for (const auto& raw_source : sources) {
-      const auto source = json::Object(raw_source);
-      if (json::Text(source, "path") == params_path) {
-        params["base_hash"] = source.at("hash");
-        break;
-      }
-    }
+    if (std::filesystem::exists(root / params_path))
+      params["base_hash"] = Quote(crypto::sha256_hex(Read(root / params_path)));
     change("PutSource", std::move(params));
   }
   // The bundled Japanese text exercises multibyte clipping in tool events.
@@ -112,12 +107,12 @@ TEST_F(AgentProjectFixture,
   ModelServer model;
   Configure(model);
   model.Queue(AnthropicTool("inspect", "project_inspect", "{}"));
-  model.Queue(AnthropicTool("read-draft", "project_file_read", read_arguments));
-  // The whole-document save is the files family's save action.
+  model.Queue(AnthropicTool("read-draft", "read", read_arguments));
+  // The whole-document save is the project family's save action.
   model.Queue(AnthropicTool(
       "implement", "tools",
       json::Encode(json::Members{
-          {"family", Quote("files")},
+          {"family", Quote("project")},
           {"action", Quote("save")},
           {"arguments",
            json::Encode(json::Members{{"base_rev", json::Get(snapshot, "rev")},
@@ -126,9 +121,9 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(Send(conversation, "Generate Cards: implement the Draft Cards.")
                   .Code()
                   .empty());
-  WaitUntilIdle(conversation);
+  const auto state = WaitUntilIdle(conversation);
   const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 4u);
+  ASSERT_EQ(requests.size(), 4u) << state << Events(conversation).View();
   ASSERT_FALSE(JsonBool(requests.back(), "/messages/6/content/0/is_error"))
       << JsonString(requests.back(), "/messages/6/content/0/content");
   const auto after = json::Object(

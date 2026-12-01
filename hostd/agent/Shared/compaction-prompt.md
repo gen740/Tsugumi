@@ -42,7 +42,7 @@ Rules:
 - One short line per item.
 - Keep file paths, function names, commands and error messages exactly as they were written.
 - Name Cards, runs, invocations, artifacts and tool calls by their IDs. For anything that can be fetched again, give
-  its ID instead of copying it; a tool call's full output is read with tool_result_read and its call_id.
+  its ID instead of copying it; a tool call's full output is read with read result:<call_id>.
 - Keep what was observed apart from what was assumed. Never invent results.
 - Do not call tools and do not answer the person.
 

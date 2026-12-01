@@ -16,6 +16,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/json.hh"
 
 namespace tsugumi::host {
 namespace {
@@ -831,6 +832,11 @@ auto PrepareProjectEdits(
     } else if (const auto* replace = entry->value.AsProjectTextEdit()) {
       auto& text = file(replace->file_path);
       if (!text) throw Failure(FailureCode::target_missing, replace->file_path);
+      // A layout's JSON view is matched one member per line, as read shows it.
+      if ((replace->file_path == "layout.bin" ||
+           IsExternalDocument(replace->file_path, "layout.bin")) &&
+          !text->contains('\n'))
+        text = schema::pretty_text(*text);
       if (replace->old_string.empty() || replace->expected_matches == 0)
         throw Failure(FailureCode::invalid_request,
                       "old_string and expected_matches must be nonempty");

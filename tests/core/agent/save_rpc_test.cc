@@ -247,7 +247,7 @@ TEST_F(AgentProjectFixture, StaleWholeDocumentSaveRefusesAndKeepsInput) {
       "edit");
   ASSERT_FALSE(JsonBool(edited.View(), "/isError")) << edited.View();
   const auto before = Read(directory.path / "project/tsugumi.json");
-  auto proposal = json::Object(json::Text(snapshot, "project_json"));
+  auto proposal = json::Object(before);
   proposal["name"] = json::Quote("Keep my input");
   const auto input = json::Encode(json::Members{
       {"base_rev", json::Get(snapshot, "rev")},
@@ -270,7 +270,10 @@ TEST_F(AgentProjectFixture, StaleWholeDocumentSaveRefusesAndKeepsInput) {
   EXPECT_EQ(Read(directory.path / "project/tsugumi.json"), before);
 }
 
-TEST_F(AgentProjectFixture, NestedScopedCreatorSavesGraphWithoutWritingLayout) {
+// Without selector edits, a scoped helper places a Card only by rewriting the
+// nested document, which names Cards outside its scope: the host refuses it
+// and changes nothing.
+TEST_F(AgentProjectFixture, NestedScopedCreatorCannotRewriteAGraphWithHiddenCards) {
   namespace json = ::tsugumi::json;
   const auto nested = directory.path / "project/externals/outer";
   const std::string document =
@@ -291,8 +294,9 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorSavesGraphWithoutWritingLayout) {
   ModelServer model;
   Configure(model);
   model.Queue(AnthropicTool(
-      "reserve", "card_id",
-      R"({"name":"Nested helper","project_path":"externals/outer/"})"));
+      "reserve", "tools",
+      Family("project", "card_id",
+             R"({"name":"Nested helper","project_path":"externals/outer/"})")));
   auto delegated = std::async(std::launch::async, [&] {
     return Tool(
         conversation, "delegate",
@@ -307,60 +311,37 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorSavesGraphWithoutWritingLayout) {
   ASSERT_TRUE(reserved.starts_with('{')) << reserved;
   const auto id = JsonString(reserved, "/value/id");
   ASSERT_FALSE(id.empty());
-  const auto added = json::Encode(json::Members{{"id", json::Quote(id)}});
-  const auto wire = json::Encode(json::Members{
-      {"from", R"({"card":"upstream"})"},
-      {"to", json::Encode(json::Members{{"card", json::Quote(id)}})}});
-  const auto edit = [&](const std::string& member, const std::string& value) {
+  auto project = json::Object(document);
+  auto graph = json::Object(project.at("canvas"));
+  auto placed = json::Array(graph.at("cards"));
+  placed.push_back(json::Encode(json::Members{{"id", json::Quote(id)}}));
+  graph["cards"] = json::Encode(placed);
+  project["canvas"] = json::Encode(graph);
+  const auto put = [](const std::string& path, const std::string& bytes) {
     return json::Encode(json::Members{
-        {"file_path", json::Quote("externals/outer/tsugumi.json")},
-        {"selector",
-         json::Encode(std::vector<std::string>{
-             R"({"field":"canvas"})",
-             json::Encode(json::Members{{"field", json::Quote(member)}}),
-             json::Encode(json::Members{{"match", value}})})},
-        {"old_value", R"({"present":false})"},
-        {"new_value",
-         json::Encode(json::Members{{"present", "true"}, {"value", value}})}});
+        {"value_type", json::Quote("PutSource")},
+        {"value", json::Encode(json::Members{{"path", json::Quote(path)},
+                                             {"bytes", json::Quote(bytes)}})}});
   };
   const auto args = json::Encode(json::Members{
-      {"edits",
+      {"base_rev", rev},
+      {"changes",
        json::Encode(std::vector<std::string>{
-           edit("cards", added), edit("connections", wire),
-           json::Encode(json::Members{
-               {"file_path", json::Quote("externals/outer/definitions/" + id +
-                                         "/_card.json")},
-               {"put",
-                json::Quote(
-                    R"({"type":"draft","symbol":"pencil.and.outline"})")},
-               {"expect_missing", "true"}}),
-           json::Encode(json::Members{
-               {"file_path", json::Quote("externals/outer/definitions/" + id +
-                                         "/README.md")},
-               {"put", json::Quote(host::CardReadme(id))},
-               {"expect_missing", "true"}})})}});
-  model.Queue(AnthropicTool("save", "project_edit", args));
-  model.Queue(AnthropicText("Saved."));
+           put("externals/outer/tsugumi.json", json::Encode(project)),
+           put("externals/outer/definitions/" + id + "/_card.json",
+               R"({"type":"draft","symbol":"pencil.and.outline"})")})}});
+  model.Queue(AnthropicTool("save", "tools", Family("project", "save", args)));
+  model.Queue(AnthropicText("Refused."));
   ASSERT_TRUE(delegated.get().Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
-  const auto response =
-      JsonString(model.Requests()[2], "/messages/4/content/0/content");
-  EXPECT_FALSE(JsonBool(model.Requests()[2], "/messages/4/content/0/is_error"))
-      << response;
+  EXPECT_TRUE(JsonBool(model.Requests()[2], "/messages/4/content/0/is_error"));
   const auto final = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
-  EXPECT_EQ(json::UInt(json::Text(final, "rev")),
-            json::UInt(json::String(rev, rev)) + 1);
+  EXPECT_EQ(json::Text(final, "rev"), json::String(rev, rev));
+  EXPECT_FALSE(Read(nested / "tsugumi.json").contains(id));
+  EXPECT_FALSE(std::filesystem::exists(nested / "definitions" / id));
   EXPECT_FALSE(std::filesystem::exists(nested / "layout.bin"));
-  const auto canvas =
-      json::Object(json::Object(Read(nested / "tsugumi.json")).at("canvas"));
-  const auto cards = json::Array(canvas.at("cards"));
-  for (const auto& expected : {id, std::string("secret")})
-    EXPECT_TRUE(std::any_of(cards.begin(), cards.end(), [&](const auto& card) {
-      return json::Text(json::Object(card), "id") == expected;
-    }));
-  EXPECT_FALSE(response.contains("secret"));
 }
 }  // namespace
 }  // namespace tsugumi::test
@@ -382,6 +363,9 @@ TEST_P(ScopedSourceOperation, SourceEditsLeaveLayoutsUntouched) {
       Write(root / prefix / "tsugumi.json", graph);
       Write(root / prefix / "layout.bin", FixtureLayout("{}"));
     }
+    // edit changes an existing source; the save adds new ones.
+    if (GetParam() && prefix != "externals/unrelated/")
+      Write(root / prefix / "definitions/a/code.py", "print(0)");
   }
   for (const auto* id : {"outer", "unrelated"})
     Write(root / "definitions" / id / "_card.json",
@@ -390,35 +374,42 @@ TEST_P(ScopedSourceOperation, SourceEditsLeaveLayoutsUntouched) {
       false,
       R"({"name":"Scoped","nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[]}})");
   const auto conversation = Conversation("source-only-scoped");
-  const auto tool = GetParam() ? "project_edit" : "project_save";
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
-  const std::string args =
-      GetParam()
-          ? R"json({"edits":[{"file_path":"definitions/a/code.py","put":"print(1)","expect_missing":true},{"file_path":"externals/outer/definitions/a/code.py","put":"print(2)","expect_missing":true}]})json"
-          : json::Encode(json::Members{
-                {"base_rev", json::Get(snapshot, "rev")},
-                {"changes",
-                 R"json([{"value_type":"PutSource","value":{"path":"definitions/a/code.py","bytes":"print(1)"}},{"value_type":"PutSource","value":{"path":"externals/outer/definitions/a/code.py","bytes":"print(2)"}}])json"}});
   EXPECT_EQ(Read(root / "layout.bin"), FixtureLayout("{}"));
   ModelServer model;
   Configure(model);
-  // The whole-document save is the files family's save action.
-  model.Queue(AnthropicTool(
-      "save", GetParam() ? tool : "tools",
-      GetParam() ? args
-                 : R"({"family":"files","action":"save","arguments":)" + args +
-                       "}"));
+  if (GetParam()) {
+    model.Queue(AnthropicTool(
+        "edit-root", "edit",
+        R"json({"path":"definitions/a/code.py","old_string":"print(0)","new_string":"print(1)"})json"));
+    model.Queue(AnthropicTool(
+        "edit-outer", "edit",
+        R"json({"path":"externals/outer/definitions/a/code.py","old_string":"print(0)","new_string":"print(2)"})json"));
+  } else {
+    // The whole-document save is the project family's save action.
+    model.Queue(AnthropicTool(
+        "save", "tools",
+        Family("project", "save",
+               json::Encode(json::Members{
+                   {"base_rev", json::Get(snapshot, "rev")},
+                   {"changes",
+                    R"json([{"value_type":"PutSource","value":{"path":"definitions/a/code.py","bytes":"print(1)"}},{"value_type":"PutSource","value":{"path":"externals/outer/definitions/a/code.py","bytes":"print(2)"}}])json"}}))));
+  }
   model.Queue(AnthropicText("Saved."));
   const auto delegated = Delegate(
       conversation,
       R"({"tasks":[{"name":"source","instruction":"Save the supplied source edits.","read_cards":["a","outer/a"],"write_cards":["a","outer/a"],"run_cards":[]}]})",
       "source-delegate");
   ASSERT_TRUE(delegated.Code().empty()) << delegated.Code();
-  ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_FALSE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"))
-      << model.Requests()[1];
+  const size_t calls = GetParam() ? 2 : 1;
+  ASSERT_TRUE(model.WaitForRequests(calls + 1));
+  for (size_t call = 0; call < calls; ++call)
+    EXPECT_FALSE(JsonBool(model.Requests()[1 + call],
+                          "/messages/" + std::to_string(2 + 2 * call) +
+                              "/content/0/is_error"))
+        << model.Requests()[1 + call];
   for (const auto& prefix : {std::string{}, std::string{"externals/outer/"}}) {
     EXPECT_EQ(Read(root / prefix / "definitions/a/code.py"),
               prefix.empty() ? "print(1)" : "print(2)");

@@ -620,7 +620,7 @@ table RunStatusRequest { run_id:string (id: 0); }
 
 table ShellMount { path:string (required); name:string (required); project_relative:bool; }
 
-/// -> ProjectShellResult. Run a bash command as the project's shell user in the VM, in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output.
+/// -> ProjectShellResult. Run a bash command as the project's shell user in the VM, in a staged copy of the project; when it exits 0, the files it wrote, deleted or moved are saved atomically. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output.
 table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);

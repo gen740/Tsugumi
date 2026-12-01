@@ -37,6 +37,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/json.hh"
 #include "tsugumi/util/locked.hh"
 #include "tsugumi/util/text.hh"
 
@@ -630,8 +631,16 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       const auto page = host::DecodeSourceBytes(json::Get(value, "bytes", "\"\""));
       bytes += page;
       if (json::Bool(json::Get(value, "eof"))) {
-        const auto document = policy.FileText(
-            file_path, layout_document ? host::LayoutView(bytes, {}) : bytes);
+        // The layout reads as the JSON view project_edit matches: with the
+        // notes' text, one member per line.
+        const auto view = [&] {
+          const auto found = base.files.find(file_path);
+          return schema::pretty_text(found == base.files.end()
+                                       ? host::LayoutView(bytes, {})
+                                       : found->second);
+        };
+        const auto document =
+            policy.FileText(file_path, layout_document ? view() : bytes);
         if (complete_graph && project_document) {
           // ScopedResult applies the helper scope before slicing this graph.
           value["bytes"] = json::Quote(document);
@@ -1325,6 +1334,24 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     throw Failure(FailureCode::permission_denied,
                   "The guide cannot change projects");
   std::string folder_resource;
+  // read names an attached file by its absolute path: find its folder.
+  if (call.name == "attached_folder_read" && json::Text(args, "folder").empty()) {
+    const std::filesystem::path path(json::Text(args, "path"));
+    std::lock_guard lock(mutex);
+    auto folders = db.prepare("SELECT path FROM folders WHERE project=?");
+    folders.bind(1, project);
+    while (folders.step()) {
+      const std::filesystem::path folder(folders.text(0));
+      const auto relative = path.lexically_normal().lexically_relative(folder);
+      if (relative.empty() || *relative.begin() == "..") continue;
+      args["folder"] = json::Quote(folder.string());
+      args["path"] = json::Quote(relative == "." ? "" : relative.generic_string());
+      break;
+    }
+    if (json::Text(args, "folder").empty())
+      throw Failure(FailureCode::not_found,
+                    "No attached folder holds " + path.string());
+  }
   if (call.name == "attached_folder_read" ||
       (call.name == "project_copy" &&
        json::Text(args, "source") == "attached")) {
@@ -1502,7 +1529,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         {"reply", json::Quote("TemplateList")},
         {"value",
          json::Encode(json::Members{{"entries", json::Encode(entries)}})}});
-  } else if (call.name == "project_edit" || call.name == "project_connect" ||
+  } else if (call.name == "project_edit" || call.name == "add_note" ||
+             call.name == "project_connect" ||
              call.name == "project_make_subgraph" ||
              call.name == "project_layout" ||
              call.name == "project_delete_cards" ||
@@ -1635,7 +1663,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
             (args.contains("card") || args.contains("id"))))) {
         result = FileOperation(conversation, project, call.name, args, op_id,
                                boundary, stop, file_resources);
-      } else if (call.name == "project_edit" ||
+      } else if (call.name == "project_edit" || call.name == "add_note" ||
                  call.name == "project_connect" ||
                  call.name == "project_make_subgraph" ||
                  call.name == "project_layout" ||

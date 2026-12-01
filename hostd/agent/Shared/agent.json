@@ -39,6 +39,19 @@
   ],
   "hostTools": [
     {
+      "name": "read",
+      "description": "Read a project file, a file or folder in an attached folder, a run's list, status, record or log, an artifact, a demo or reference, or a saved tool result; images come back as images. Text pages by line."
+    },
+    {
+      "name": "edit",
+      "description": "Replace one exact occurrence of old_string with new_string in a project file and save the project; layout.bin is edited as its JSON view. Returns the save result."
+    },
+    {
+      "name": "add_note",
+      "description": "Add a sticky note with Markdown text next to a Card on its canvas; returns the save result with the note id.",
+      "mutating": true
+    },
+    {
       "name": "view_windows",
       "description": "List the open Card view windows of the project, each with its session."
     },
@@ -123,7 +136,7 @@
     }
   ],
   "runWait": {
-    "description": "wait_seconds waits until the run ends. Returns still_running, wait_reason, active and finished Cards, up to five failed_cards with log tails, and while running the run_status call to continue."
+    "description": "wait_seconds waits until the run ends. Returns its state, active and finished Cards and up to five failed Cards with log tails."
   },
   "saveNote": "PutDefinition keep_readme and keep_comments keep the existing files; PutSource base_hash guards replacement.",
   "notForModels": [
@@ -146,15 +159,21 @@
         "terminal_since",
         "live"
       ]
+    },
+    {
+      "request": "RunRequest",
+      "fields": [
+        "inputs"
+      ]
     }
   ],
   "draftRequest": {
     "root": "the root workflow",
     "child": "the child workflow {scope}",
-    "text": "Implement these Draft Cards in {where}, matching their description, content and existing connections, keeping their ids. Each implementation is one project_edit containing its definition, sources and every incoming, outgoing and boundary wire end rebound to a real port; ends on remaining Drafts stay without a port. Read demo_read reference/cards.md and the SDK guide. Once the wired definition is saved, build its API locally with evaluate_nix using (import ./. { inherit params inputs; }).api and build: true. Then check them with project_validate, run the workflow once from its trigger Card and check each Card's result with run_record.\n{list}"
+    "text": "Implement these Draft Cards in {where}, matching their description, content and existing connections, keeping their ids. Each implementation saves its definition, sources and every incoming, outgoing and boundary wire end rebound to a real port in one change; ends on remaining Drafts stay without a port. Read demo:reference/cards.md and the SDK guide. Once the wired definition is saved, build its API locally with the sdk family's evaluate_nix using (import ./. { inherit params inputs; }).api and build: true. Then check them with the project family's validate, run the workflow once from its trigger Card and read each Card's result (run:<id>/<card>).\n{list}"
   },
   "commentRequest": {
-    "text": "The user left comments on these Cards in {where}; do what they ask. By default the Card a comment is on changes, keeping its id and wiring; a comment may ask for new Cards or a split (project_edit for the Cards and connections in one atomic save). A Draft among them is implemented following its comments. Comments with finding=true are observations, not change requests. The save that does what a comment asks also resolves it: project_edit of the Card's _comments.json with that comment's \"resolved\": true and a one-line \"resolution\" in the user's language; Tsugumi records which Cards that save changed. How to write code Cards: demo_read reference/cards.md. Then check them with project_validate, run what changed once and check each result with run_record; a result that is not what its comment asks means the work is not done. A comment you cannot do stays open, with the reason in your reply.\n{list}"
+    "text": "The user left comments on these Cards in {where}; do what they ask. By default the Card a comment is on changes, keeping its id and wiring; a comment may ask for new Cards or a split (the Cards and connections in one save). A Draft among them is implemented following its comments. Comments with finding=true are observations, not change requests. The save that does what a comment asks also resolves it: edit the Card's _comments.json to set that comment's \"resolved\": true and a one-line \"resolution\" in the user's language; Tsugumi records which Cards that save changed. How to write code Cards: demo:reference/cards.md. Then check them with the project family's validate, run what changed once and read each result (run:<id>/<card>); a result that is not what its comment asks means the work is not done. A comment you cannot do stays open, with the reason in your reply.\n{list}"
   },
   "delegateTool": {
     "name": "delegate",
@@ -162,6 +181,7 @@
   },
   "guide": {
     "tools": [
+      "read",
       "project_inspect",
       "project_file_list",
       "project_file_read",
@@ -435,46 +455,46 @@
   },
   "modelTools": {
     "core": [
-      "project_edit",
-      "project_copy",
-      "project_connect",
-      "project_inspect",
-      "card_id",
-      "project_file_list",
-      "project_file_read",
+      "read",
+      "edit",
       "project_shell",
-      "input_types",
-      "evaluate_nix",
-      "project_validate",
+      "project_inspect",
       "run",
       "run_status",
-      "run_history",
-      "run_invocations",
-      "run_record",
-      "log_range",
-      "artifact_list",
-      "artifact_read",
-      "tool_result_read",
-      "template_list",
-      "demo_list",
-      "demo_read",
+      "add_note",
       "delegate"
     ],
     "families": [
       {
-        "name": "files",
+        "name": "project",
         "actions": [
           {
-            "name": "stat",
-            "tool": "project_file_stat"
+            "name": "validate",
+            "tool": "project_validate"
           },
           {
-            "name": "format",
-            "tool": "project_file_format"
+            "name": "card_id",
+            "tool": "card_id"
           },
           {
-            "name": "attached",
-            "tool": "attached_folder_read"
+            "name": "connect",
+            "tool": "project_connect"
+          },
+          {
+            "name": "copy",
+            "tool": "project_copy"
+          },
+          {
+            "name": "delete_cards",
+            "tool": "project_delete_cards"
+          },
+          {
+            "name": "layout",
+            "tool": "project_layout"
+          },
+          {
+            "name": "make_subgraph",
+            "tool": "project_make_subgraph"
           },
           {
             "name": "reload",
@@ -487,25 +507,16 @@
         ]
       },
       {
-        "name": "sdk",
-        "actions": [
-          {
-            "name": "dependencies",
-            "tool": "card_dependencies"
-          },
-          {
-            "name": "output_types",
-            "tool": "output_types"
-          },
-          {
-            "name": "lock_update",
-            "tool": "nix_path_lock_update"
-          }
-        ]
-      },
-      {
         "name": "runs",
         "actions": [
+          {
+            "name": "history",
+            "tool": "run_history"
+          },
+          {
+            "name": "invocations",
+            "tool": "run_invocations"
+          },
           {
             "name": "plan",
             "tool": "run_plan"
@@ -525,6 +536,31 @@
         ]
       },
       {
+        "name": "sdk",
+        "actions": [
+          {
+            "name": "input_types",
+            "tool": "input_types"
+          },
+          {
+            "name": "output_types",
+            "tool": "output_types"
+          },
+          {
+            "name": "evaluate_nix",
+            "tool": "evaluate_nix"
+          },
+          {
+            "name": "dependencies",
+            "tool": "card_dependencies"
+          },
+          {
+            "name": "lock_update",
+            "tool": "nix_path_lock_update"
+          }
+        ]
+      },
+      {
         "name": "views",
         "actions": [
           {
@@ -538,23 +574,6 @@
           {
             "name": "snapshot",
             "tool": "view_snapshot"
-          }
-        ]
-      },
-      {
-        "name": "canvas",
-        "actions": [
-          {
-            "name": "layout",
-            "tool": "project_layout"
-          },
-          {
-            "name": "make_subgraph",
-            "tool": "project_make_subgraph"
-          },
-          {
-            "name": "delete_cards",
-            "tool": "project_delete_cards"
           }
         ]
       },
@@ -605,16 +624,16 @@
           {
             "name": "operation",
             "tool": "operation_get"
-          },
-          {
-            "name": "validate_layout",
-            "tool": "layout_validate"
           }
         ]
       },
       {
         "name": "templates",
         "actions": [
+          {
+            "name": "list",
+            "tool": "template_list"
+          },
           {
             "name": "copy",
             "tool": "template_copy"
@@ -631,6 +650,8 @@
       }
     ],
     "scoped": [
+      "read",
+      "edit",
       "project_edit",
       "project_copy",
       "project_connect",
@@ -664,7 +685,8 @@
       "tool_result_read",
       "demo_list",
       "demo_read",
-      "delegate"
+      "delegate",
+      "artifact_read"
     ]
   }
 }

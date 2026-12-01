@@ -1,8 +1,11 @@
 // The allow list is the sole source of project tools, including external MCP.
 #include "agent/catalog.hh"
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
+#include "agent/runtime.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
 #include "tsugumi/protocol/host_generated.h"
@@ -257,7 +260,10 @@ TEST(AgentCatalog, TemplateToolsUseTheExpectedApprovalAndRolePolicy) {
   EXPECT_FALSE(catalog.Allows("template_copy", ModelRole::ScopedHelper));
   EXPECT_EQ(catalog.FamilyTool("templates", "copy", ModelRole::Main),
             "template_copy");
-  EXPECT_TRUE(catalog.FamilySpecs("templates", ModelRole::Guide).empty());
+  // The guide lists templates; it copies none.
+  const auto guide = catalog.FamilySpecs("templates", ModelRole::Guide);
+  ASSERT_EQ(guide.size(), 1u);
+  EXPECT_EQ(guide.front().name, "list");
   for (const auto* name :
        {"template_list", "template_copy", "template_add", "template_import"}) {
     const auto* tool = catalog.Find(name);
@@ -297,6 +303,70 @@ TEST(AgentPolicy, ShellDropsTheModelsOrigin) {
                             ->value_as_ProjectShellRequest();
   ASSERT_NE(request, nullptr);
   EXPECT_EQ(request->command()->str(), "true");
+}
+
+TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
+  const Catalog catalog;
+  std::vector<std::string> names;
+  for (const auto& spec : catalog.ModelSpecs()) names.push_back(spec.name);
+  EXPECT_EQ(names, (std::vector<std::string>{
+                       "read", "edit", "project_shell", "project_inspect",
+                       "run", "run_status", "add_note", "delegate", "tools"}));
+  for (const auto& spec : catalog.ModelSpecs()) {
+    EXPECT_FALSE(spec.input_schema.contains("timeout_ms")) << spec.name;
+    EXPECT_FALSE(spec.input_schema.contains("\"inputs\"")) << spec.name;
+  }
+  std::vector<std::string> scoped;
+  for (const auto& spec : catalog.ModelSpecs(ModelRole::ScopedHelper))
+    scoped.push_back(spec.name);
+  EXPECT_TRUE(std::ranges::contains(scoped, "read"));
+  EXPECT_TRUE(std::ranges::contains(scoped, "edit"));
+  EXPECT_FALSE(std::ranges::contains(scoped, "add_note"));
+}
+
+TEST(AgentCatalog, ReadPathsNameTheRecordTheyRead) {
+  const Catalog catalog;
+  const auto resolve = [&](const std::string& path) {
+    const auto call = catalog.ResolveCall(
+        {"1", "read", json::Encode(json::Members{{"path", json::Quote(path)}})},
+        ModelRole::Main);
+    return std::pair{call.name, json::Object(call.arguments)};
+  };
+  EXPECT_EQ(resolve("definitions/a/main.py").first, "project_file_read");
+  EXPECT_EQ(resolve("/Users/x/data/a.csv").first, "attached_folder_read");
+  EXPECT_EQ(resolve("demo:").first, "demo_list");
+  EXPECT_EQ(json::Text(resolve("demo:reference/cards.md").second, "path"),
+            "reference/cards.md");
+  EXPECT_EQ(resolve("result:12").first, "tool_result_read");
+  EXPECT_EQ(resolve("run:").first, "run_history");
+  EXPECT_EQ(resolve("run:7").first, "run_status");
+  const auto [record, record_args] = resolve("run:7/outer/inner");
+  EXPECT_EQ(record, "run_record");
+  EXPECT_EQ(json::Get(record_args, "card"), R"({"segments":["outer","inner"]})");
+  EXPECT_EQ(json::Get(record_args, "follow_latest"), "true");
+  EXPECT_EQ(json::Text(resolve("run:7/a#3").second, "invocation"), "3");
+  const auto [log, log_args] = resolve("run:7/a#3.build");
+  EXPECT_EQ(log, "log_range");
+  EXPECT_EQ(json::Text(log_args, "stream"), "build");
+  EXPECT_EQ(json::Text(resolve("run:7.log").second, "stream"), "journal");
+  EXPECT_EQ(resolve("artifact:u").first, "artifact_list");
+  EXPECT_EQ(json::Text(resolve("artifact:u/plots/a.png").second, "member"),
+            "plots/a.png");
+  EXPECT_THROW(resolve("run:7/Bad"), host::Failure);
+}
+
+TEST(AgentCatalog, EditAndRunTakeTheirShortForms) {
+  const Catalog catalog;
+  const auto edit = catalog.ResolveCall(
+      {"1", "edit", R"({"path":"tsugumi.json","old_string":"a","new_string":"b"})"},
+      ModelRole::Main);
+  EXPECT_EQ(edit.name, "project_edit");
+  EXPECT_EQ(edit.arguments,
+            R"({"edits":[{"file_path":"tsugumi.json","new_string":"b","old_string":"a"}]})");
+  const auto run = catalog.ResolveCall(
+      {"2", "run", R"({"card":"outer/inner","base_rev":"3"})"}, ModelRole::Main);
+  EXPECT_EQ(json::Get(json::Object(run.arguments), "card"),
+            R"({"segments":["outer","inner"]})");
 }
 
 TEST(AgentCatalog, AttachedFoldersHaveNoProjectRPC) {

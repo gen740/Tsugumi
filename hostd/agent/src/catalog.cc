@@ -14,6 +14,7 @@
 #include "agent/shared_catalog.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
+#include "tsugumi/document/document.hh"
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/log_range.hh"
@@ -230,8 +231,8 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   }
   // How much of the snapshot a model reads (tool_views.hh).
   if (object.name()->str() == "Tsugumi.RPC.ProjectInspectRequest")
-    properties["detail"] =
-        R"({"type":"boolean","description":"Return the full snapshot instead of the summary."})";
+    properties["sections"] =
+        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Sections to return; default the first seven."})";
   if (object.name()->str() == "Tsugumi.RPC.CardIdRequest") {
     properties.erase("stem");
     properties["name"] =
@@ -721,9 +722,10 @@ Catalog::Catalog() {
             "project_path: externals/<id>; omitted means the root.";
       if (tool.spec.name == "project_inspect")
         tool.spec.description =
-            "Read the project's revision, Cards (type, title, typed ports, "
-            "params, diagnostics), wires, files, settings, notes and last run. "
-            "detail: true returns the full snapshot.";
+            "Read the project's revision and the chosen sections as objects: "
+            "Cards (type, title, typed ports, params, diagnostics), wires, "
+            "files, settings, notes, diagnostics, last run, layout and "
+            "definitions (_card.json and README.md).";
       if (tool.spec.name == "run_record")
         tool.spec.description +=
             " Values are decoded to JSON.";
@@ -744,10 +746,18 @@ Catalog::Catalog() {
         auto schema = json::Object(tool.spec.input_schema);
         auto properties = json::Object(json::Get(schema, "properties"));
         properties["wait_seconds"] = SharedToolSchema("wait_seconds");
+        if (tool.spec.name == "run")
+          properties["card"] =
+              R"({"type":"string","description":"Card path (outer/inner inside a Card in Card)."})";
         schema["properties"] = json::Encode(properties);
         tool.spec.input_schema = json::Encode(schema);
-        tool.spec.description +=
-            " " + settings.runWait()->description()->str();
+        tool.spec.description =
+            (tool.spec.name == "run"
+                 ? "Start a run from card at base_rev; propagate (default "
+                   "true) also runs the Cards downstream."
+                 : "Read a run's state: run_id, or the active run, else the "
+                   "latest.") +
+            std::string(" ") + settings.runWait()->description()->str();
       }
       tool.mutating = OwnOperationId(object);
       tool.has_origin = object.fields()->LookupByKey("origin") != nullptr;
@@ -894,8 +904,108 @@ auto Catalog::FamilyTool(std::string_view family, std::string_view action,
   return tool->second;
 }
 
+namespace {
+// "outer/inner" as the RPC's CardPath object.
+auto CardPathObject(std::string_view path) -> std::string {
+  std::vector<std::string> segments;
+  for (size_t at = 0;;) {
+    const auto slash = path.find('/', at);
+    const auto segment = path.substr(at, slash - at);
+    if (!valid_name(segment))
+      throw host::Failure(FailureCode::invalid_path,
+                          "Invalid Card path: " + std::string(path));
+    segments.push_back(json::Quote(segment));
+    if (slash == std::string_view::npos) break;
+    at = slash + 1;
+  }
+  return json::Encode(json::Members{{"segments", json::Encode(segments)}});
+}
+
+// read's path forms, as the internal call each one reads.
+auto ReadCall(const json::Members& args) -> std::pair<std::string, json::Members> {
+  const auto path = json::Text(args, "path");
+  const auto rest = [&](std::string_view scheme) {
+    return path.substr(scheme.size());
+  };
+  if (path.starts_with("demo:")) {
+    if (rest("demo:").empty()) return {"demo_list", {}};
+    return {"demo_read", {{"path", json::Quote(rest("demo:"))}}};
+  }
+  if (path.starts_with("result:"))
+    return {"tool_result_read", {{"call_id", json::Quote(rest("result:"))}}};
+  if (path.starts_with("artifact:")) {
+    const auto id = rest("artifact:");
+    const auto slash = id.find('/');
+    if (slash == std::string::npos)
+      return {"artifact_list",
+              {{"artifact_ids",
+                json::Encode(std::vector<std::string>{json::Quote(id)})}}};
+    return {"artifact_read",
+            {{"artifact_id", json::Quote(id.substr(0, slash))},
+             {"member", json::Quote(id.substr(slash + 1))},
+             {"limit_bytes", std::to_string(protocol::kMaxLogRangeBytes)}}};
+  }
+  if (path.starts_with("run:")) {
+    auto run = rest("run:");
+    if (run.empty()) return {"run_history", {{"limit", "20"}}};
+    std::string stream;
+    for (const auto* suffix : {".log", ".build"})
+      if (run.ends_with(suffix)) {
+        stream = std::string_view(suffix) == ".log" ? "output" : "build";
+        run.resize(run.size() - std::string_view(suffix).size());
+      }
+    const auto slash = run.find('/');
+    json::Members query{{"run_id", json::Quote(run.substr(0, slash))}};
+    if (slash == std::string::npos) {
+      if (stream.empty()) return {"run_status", query};
+      query["stream"] = json::Quote("journal");
+    } else {
+      auto card = run.substr(slash + 1);
+      if (const auto at = card.find('#'); at != std::string::npos) {
+        query["invocation"] = json::Quote(card.substr(at + 1));
+        card.resize(at);
+      } else if (stream.empty()) {
+        query["follow_latest"] = "true";
+      }
+      query["card"] = CardPathObject(card);
+      if (stream.empty()) return {"run_record", query};
+      query["stream"] = json::Quote(stream);
+    }
+    query["tail"] = "true";
+    query["limit_bytes"] = std::to_string(protocol::kMaxLogRangeBytes);
+    return {"log_range", query};
+  }
+  if (path.starts_with('/'))
+    return {"attached_folder_read",
+            {{"folder", json::Quote("")},
+             {"path", json::Quote(path)},
+             {"limit_bytes", "1048576"}}};
+  return {"project_file_read",
+          {{"path", json::Quote(path)}, {"limit_bytes", "1048576"}}};
+}
+}  // namespace
+
 auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
     -> ToolCall {
+  if (call.name == "read") {
+    auto [name, args] = ReadCall(json::Object(call.arguments));
+    return {call.id, name, json::Encode(args)};
+  }
+  if (call.name == "edit") {
+    const auto args = json::Object(call.arguments);
+    json::Members edit{{"file_path", json::Get(args, "path", "\"\"")},
+                       {"old_string", json::Get(args, "old_string", "\"\"")},
+                       {"new_string", json::Get(args, "new_string", "\"\"")}};
+    return {call.id, "project_edit",
+            json::Encode(json::Members{
+                {"edits", json::Encode(std::vector{json::Encode(edit)})}})};
+  }
+  if (call.name == "run") {
+    auto args = json::Object(call.arguments);
+    if (const auto card = json::Get(args, "card"); card.starts_with('"'))
+      args["card"] = CardPathObject(json::String(card));
+    return {call.id, call.name, json::Encode(args)};
+  }
   if (call.name != "tools") return call;
   const auto args = json::Object(call.arguments);
   const auto action = json::Text(args, "action");
@@ -946,6 +1056,12 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     for (const auto& tool : all)
       if (tool.name == "guide_show") result.push_back(tool);
   return result;
+}
+
+auto Catalog::Offered(std::string_view name, ModelRole role) const -> bool {
+  return std::ranges::any_of(ModelSpecs(role, true), [&](const ToolSpec& spec) {
+    return spec.name == name;
+  });
 }
 
 auto Catalog::Find(std::string_view name) const -> const CatalogTool* {

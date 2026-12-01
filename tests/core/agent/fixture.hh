@@ -286,7 +286,8 @@ class AgentFixture : public ::testing::Test {
       return A::CreateToolCallRequest(
                  b, b.CreateString(conversation), b.CreateString(project_id),
                  b.CreateString("project_inspect"),
-                 b.CreateString(R"({"detail":true})"), b.CreateString(operation))
+                 b.CreateString(R"({"sections":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]})"),
+                 b.CreateString(operation))
           .Union();
     });
   }

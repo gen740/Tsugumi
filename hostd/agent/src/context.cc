@@ -23,6 +23,8 @@ namespace {
 // A `tools` call runs the family action it names, so its result has that
 // tool's shape. Anything else, including a schema listing, keeps its own name.
 auto ResultTool(const ContentBlock& call) -> std::string {
+  // read's result is already its text, not the operation's reply.
+  if (call.name == "read") return call.name;
   static const Catalog catalog;
   try {
     return catalog
@@ -64,13 +66,10 @@ auto RequestMessages(const std::vector<Message>& messages, size_t limit)
       if (block.type == "tool_use") calls[block.id] = block;
       if (block.type != "tool_result") continue;
       const auto reference =
-          "read the saved result with tool_result_read " +
+          "read the saved result with read " +
           json::Encode(json::Members{
-              {"call_id", json::Quote(block.id)},
-              {"offset", json::Quote("0")},
-              {"limit_bytes", std::to_string(kResultPageBytes)}}) +
-          "; offset is a byte offset in the original result; advance by "
-          "next_offset";
+              {"path", json::Quote("result:" + block.id)}}) +
+          "; offset and limit select its lines";
       const auto name = ResultTool(calls[block.id]);
       if (!block.is_error &&
           (name == "project_shell" || name == "project_file_read" ||

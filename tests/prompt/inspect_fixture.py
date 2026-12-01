@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Captured from the main model catalog via `tsugumi call ToolCatalogRequest '{}'`.
 TOOLS = json.loads((ROOT / "tests/fixtures/agent-tools.json").read_text())
 # The one-Card fixture stores its initial value as a Nix literal. project_inspect
-# returns the summary; detail: true the full snapshot.
+# returns the default sections; sections: ["definitions"] the definitions.
 SNAPSHOT = json.loads(Path(__file__).with_name("inspect_snapshot.json").read_text())
 SUMMARY = json.loads(Path(__file__).with_name("inspect_summary.json").read_text())
 
@@ -27,7 +27,7 @@ def reply(request):
         params = request["params"]
         name = params["name"]
         arguments = params.get("arguments", {})
-        if name == "project_file_read":
+        if name == "read":
             spec = next(tool for tool in TOOLS if tool["name"] == name)
             unknown = sorted(arguments.keys() - spec["inputSchema"]["properties"].keys())
             if unknown:
@@ -37,15 +37,16 @@ def reply(request):
                 return {"isError": True, "content": [{"type": "text", "text": json.dumps(failure)}]}
         if name == "project_inspect" and arguments == {}:
             result = SUMMARY
-        elif name == "project_inspect" and arguments == {"detail": True}:
-            result = SNAPSHOT
-        elif name == "project_file_read" and arguments == {"path": PARAM_PATH}:
-            source = next(s for s in SNAPSHOT["value"]["sources"] if s["path"] == PARAM_PATH)
-            result = {"reply": "FileContent", "value": {
-                "name": Path(PARAM_PATH).name, "bytes": PARAM_TEXT, "hash": source["hash"],
-                "size_bytes": str(len(PARAM_TEXT.encode())), "offset": "0",
-                "next_offset": str(len(PARAM_TEXT.encode())), "eof": True,
+        elif name == "project_inspect" and arguments == {"sections": ["definitions"]}:
+            snapshot = SNAPSHOT["value"]
+            result = {"reply": "ProjectSnapshot", "value": {
+                **{key: snapshot[key] for key in ("project_id", "rev", "execution_rev")},
+                "definitions": {d["id"]: {"card": json.loads(d["card_json"]), "readme": d.get("readme", "")}
+                                for d in snapshot["definitions"]},
             }}
+        elif name == "read" and arguments == {"path": PARAM_PATH}:
+            # read returns a text file's lines as they are.
+            return {"isError": False, "content": [{"type": "text", "text": PARAM_TEXT}]}
         else:
             return {"isError": True, "content": [{"type": "text", "text": "Unexpected replay call."}]}
         return {"isError": False, "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}

@@ -85,7 +85,7 @@ TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
   const auto snapshot = json::Object(R"({
     "project_id":"p","rev":"3","execution_rev":"2",
     "project_json":"{\"name\":\"Report\",\"recordIO\":false,\"canvas\":{\"cards\":[{\"id\":\"start\"},{\"id\":\"sum\"}],\"connections\":[{\"from\":{\"card\":\"start\",\"port\":\"out\"},\"to\":{\"card\":\"sum\",\"port\":\"go\"}}]}}",
-    "layout":"{\"notes\":[{\"id\":\"n1\",\"text\":\"Try a seed\"}]}",
+    "layout":"{\"cards\":{\"sum\":{\"x\":0,\"y\":0},\"start\":{\"x\":900,\"y\":0}},\"notes\":[{\"id\":\"n1\",\"text\":\"Try a seed\",\"x\":10,\"y\":-150}]}",
     "definitions":[{"id":"sum","card_json":"{\"type\":\"code\"}","readme":"---\ntitle: Sum\ndescription: Adds rows\n---\nBody"}],
     "sources":[{"path":"definitions/sum/params.nix","hash":"h","exists":true}],
     "resolution":[{"card":{"segments":["sum"]},"inputs":[{"name":"go","root_type":"tsugumi.builtin.Empty","schema_bfbs":{"base64":"AA=="}}],
@@ -94,7 +94,10 @@ TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
   const auto summary = InspectSummary(snapshot);
   EXPECT_EQ(json::Get(summary, "wires"), R"(["start.out -> sum.go"])");
   EXPECT_EQ(json::Get(summary, "files"), R"(["definitions/sum/params.nix"])");
-  EXPECT_EQ(json::Get(summary, "notes"), R"(["Try a seed"])");
+  EXPECT_EQ(json::Get(summary, "notes"),
+            R"([{"id":"n1","near":"sum","text":"Try a seed"}])");
+  EXPECT_FALSE(summary.contains("layout"));
+  EXPECT_FALSE(summary.contains("definitions"));
   EXPECT_EQ(json::Text(json::Object(json::Get(summary, "settings")), "name"), "Report");
   const auto card = json::Object(json::Array(json::Get(summary, "cards"))[0]);
   EXPECT_EQ(json::Text(card, "title"), "Sum");
@@ -108,12 +111,22 @@ TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
   EXPECT_FALSE(json::Encode(summary).contains("schema_bfbs"));
 }
 
-TEST(ToolViews, DetailKeepsTheSnapshot) {
-  const auto reply = R"({"reply":"ProjectSnapshot","value":{"rev":"1","project_json":"{}","resolution":[]}})";
-  const auto full = json::Object(ModelView("project_inspect", {{"detail", "true"}}, reply));
-  EXPECT_TRUE(json::Object(json::Get(full, "value")).contains("resolution"));
-  const auto summary = json::Object(ModelView("project_inspect", {}, reply));
-  EXPECT_FALSE(json::Object(json::Get(summary, "value")).contains("resolution"));
+TEST(ToolViews, InspectReturnsTheChosenSectionsAsObjects) {
+  const auto reply = R"({"reply":"ProjectSnapshot","value":{"rev":"1","project_json":"{}","resolution":[],
+    "layout":"{\"cards\":{\"a\":{\"x\":1,\"y\":2}}}",
+    "definitions":[{"id":"a","card_json":"{\"type\":\"code\"}","readme":"Body"}]}})";
+  const auto value = json::Object(json::Get(
+      json::Object(ModelView("project_inspect",
+                             {{"sections", R"(["layout","definitions"])"}}, reply)),
+      "value"));
+  EXPECT_FALSE(value.contains("resolution"));
+  EXPECT_FALSE(value.contains("cards"));
+  EXPECT_EQ(json::Get(value, "layout"), R"({"cards":{"a":{"x":1,"y":2}}})");
+  EXPECT_EQ(json::Get(value, "definitions"),
+            R"({"a":{"card":{"type":"code"},"readme":"Body"}})");
+  const auto summary = json::Object(json::Get(json::Object(ModelView("project_inspect", {}, reply)), "value"));
+  EXPECT_TRUE(summary.contains("cards"));
+  EXPECT_FALSE(summary.contains("layout"));
 }
 
 TEST(ToolViews, ASaveReportsWhatChangedAndItsDiagnostics) {

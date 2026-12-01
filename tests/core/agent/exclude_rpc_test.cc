@@ -481,10 +481,10 @@ TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
           R"({"source":"demo","demo":"ja/finished","card":"step","id":"copied","base_rev":"0"})")),
       "not_found");
   ModelServer model;
-  model.Queue(AnthropicTool("list", "demo_list", "{}"));
+  model.Queue(AnthropicTool("list", "read", R"({"path":"demo:"})"));
   model.Queue(
-      AnthropicTool("read", "demo_read",
-                    R"({"path":"ja/finished/definitions/step/src/note.txt"})"));
+      AnthropicTool("read", "read",
+                    R"({"path":"demo:ja/finished/definitions/step/src/note.txt"})"));
   model.Queue(AnthropicText("Done"));
   Configure(model);
   const auto result = Tool(

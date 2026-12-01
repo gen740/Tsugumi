@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Project-relative path."
+    },
+    "old_string": {
+      "type": "string",
+      "description": "Exact text to replace; it must occur once."
+    },
+    "new_string": {
+      "type": "string",
+      "description": "Replacement text."
+    }
+  },
+  "required": ["path", "old_string", "new_string"],
+  "additionalProperties": false
+}

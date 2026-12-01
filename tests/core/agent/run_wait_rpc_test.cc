@@ -581,11 +581,11 @@ TEST_F(AgentRunWaitFixture, AHelperSavesACardOutsideTheActiveRun) {
   Entered();
   ModelServer model;
   model.Queue(AnthropicTool(
-      "helper-edit", "project_edit",
-      R"({"edits":[{"file_path":"definitions/other/value.txt","old_string":"old","new_string":"new"}]})"));
+      "helper-edit", "edit",
+      R"({"path":"definitions/other/value.txt","old_string":"old","new_string":"new"})"));
   model.Queue(AnthropicTool(
-      "helper-edit-running", "project_edit",
-      R"({"edits":[{"file_path":"definitions/work/default.nix","old_string":"{}","new_string":"{ }"}]})"));
+      "helper-edit-running", "edit",
+      R"({"path":"definitions/work/default.nix","old_string":"{}","new_string":"{ }"})"));
   model.Queue(AnthropicText("Saved the change for the next run."));
   Configure(model);
   const auto delegated = Tool(

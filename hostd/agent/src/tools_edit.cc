@@ -2,8 +2,11 @@
 
 #include "agent/tools.hh"
 #include "host/failure.hh"
+#include "host/identifiers.hh"
 #include "host/layout_saving.hh"
 #include "host/project_edit.hh"
+#include "host/save.hh"
+#include "host/structured_value.hh"
 #include "tsugumi/document/document.hh"
 
 namespace tsugumi::agent {
@@ -106,8 +109,8 @@ auto Outcome(const std::string& response) -> json::Members {
 auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
                             const json::Members& args,
                             const std::string& operation, HelperScope* boundary,
-                            bool recovering, std::stop_token stop)
-    -> std::string {
+                            bool recovering, std::stop_token stop,
+                            H::ProjectEditsT* edits) -> std::string {
   if (recovering) {
     const auto status = Outcome(RawProjectCall(
         project, "operation_get",
@@ -135,6 +138,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     request.project_id = project;
     std::optional<uint64_t> expected_rev;
     std::vector<std::string> deleted;
+    std::string note_id;
     request.op_id = operation;
     const auto store = json::Text(args, "store");
     auto selected_store = [&] {
@@ -192,8 +196,71 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       value.x = coordinate("x");
       value.y = coordinate("y");
       request.body.Set(std::move(value));
+    } else if (call.name == "add_note") {
+      // The note goes into the layout of the project holding the Card, above
+      // the Card when it has a place, under an id the host reserves.
+      const auto card = json::Text(args, "card");
+      const auto slash = card.rfind('/');
+      std::string prefix;
+      for (size_t at = 0; slash != std::string::npos && at <= slash;) {
+        const auto next = card.find('/', at);
+        prefix += "externals/" + card.substr(at, next - at) + '/';
+        at = next + 1;
+      }
+      const auto key = slash == std::string::npos ? card : card.substr(slash + 1);
+      if (!valid_name(key))
+        throw Failure(FailureCode::invalid_request, "Invalid Card path: " + card);
+      const auto base = host::CaptureSaveBase(InspectProject(project, stop));
+      if (!base.files.contains(prefix + "definitions/" + key + "/_card.json"))
+        throw Failure(FailureCode::not_found, "No Card " + card);
+      std::vector<std::string> occupied;
+      json::Members place;
+      for (const auto& [path, view] : base.files) {
+        if (path != "layout.bin" && !host::IsExternalDocument(path, "layout.bin"))
+          continue;
+        const auto layout = json::Object(view);
+        for (const auto& raw : json::Array(json::Get(layout, "notes", "[]")))
+          occupied.push_back(json::Text(json::Object(raw), "id"));
+        if (path == prefix + "layout.bin")
+          place = json::Object(json::Get(
+              json::Object(json::Get(layout, "cards", "{}")), key, "{}"));
+      }
+      {
+        std::lock_guard lock(mutex);
+        note_id = host::ReserveOrdinal(
+            db, "annotation:" + project + ":note:", "note-", occupied);
+      }
+      json::Members note{{"id", json::Quote(note_id)},
+                         {"scope", json::Quote("")},
+                         {"text", json::Get(args, "text", "\"\"")},
+                         {"color", json::Quote("yellow")},
+                         {"width", "240"},
+                         {"height", "120"}};
+      if (place.contains("x") && place.contains("y")) {
+        note["x"] = place.at("x");
+        note["y"] = std::to_string(std::stod(place.at("y")) - 150);
+      }
+      H::ProjectFieldEditT field;
+      field.file_path = prefix + "layout.bin";
+      for (const auto& step : {std::pair<std::string, std::string>{"notes", ""},
+                               {"", json::Encode(json::Members{
+                                        {"id", json::Quote(note_id)}})}}) {
+        auto selector = std::make_unique<H::ProjectSelectorT>();
+        selector->field = step.first;
+        if (!step.second.empty())
+          selector->match = host::ParseStructuredValue(step.second);
+        field.selector.push_back(std::move(selector));
+      }
+      field.old_value = std::make_unique<H::ProjectValueT>();
+      field.new_value = std::make_unique<H::ProjectValueT>();
+      field.new_value->present = true;
+      field.new_value->json = json::Encode(note);
+      H::ProjectEditsT edits;
+      edits.edits.push_back(std::make_unique<H::ProjectEditT>());
+      edits.edits.back()->value.Set(std::move(field));
+      request.body.Set(std::move(edits));
     } else if (call.name == "project_edit")
-      request.body.Set(Edits(args));
+      request.body.Set(edits ? std::move(*edits) : Edits(args));
     else if (call.name == "project_connect") {
       H::ProjectConnectT value;
       value.project_path = json::Text(args, "project_path");
@@ -320,7 +387,14 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
         for (const auto& p : json::Array(args.at("approved_permissions")))
           plan.approved_permissions.push_back(json::String(p));
     };
-    return OperateProject(request, context, stop).json;
+    auto result = OperateProject(request, context, stop).json;
+    if (note_id.empty()) return result;
+    auto envelope = json::Object(result);
+    if (json::Text(envelope, "reply") == "Failure") return result;
+    auto value = json::Object(json::Get(envelope, "value", "{}"));
+    value["note_id"] = json::Quote(note_id);
+    envelope["value"] = json::Encode(value);
+    return json::Encode(envelope);
   } catch (const json::DecodeFailure& error) {
     return refused(FailureCode::invalid_request, error.what());
   } catch (const Cancelled&) {

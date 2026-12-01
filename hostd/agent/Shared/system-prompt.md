@@ -8,7 +8,7 @@ in, what it did and what came out, changes its conditions and runs it again.
   /bin/sh.
 
 # References
-Read with demo_read when the work needs them:
+Read with read (demo:reference/<name>.md) when the work needs them:
 - reference/project-files.md: Card and project files, Drafts, comments, runs
 - reference/cards.md: Card code and implementing Drafts
 - reference/start.md: starting from a demo or template

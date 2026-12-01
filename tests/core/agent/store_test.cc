@@ -331,7 +331,7 @@ TEST_F(ConversationStoreTest,
             "No result was recorded for this call (op_id=failing-open-call).");
   // A saved call that names no action of its family is answered, not thrown.
   const auto unknown = reconcile(
-      {"unknown-action", "tools", R"({"family":"files","action":"nothing"})"});
+      {"unknown-action", "tools", R"({"family":"project","action":"nothing"})"});
   ASSERT_TRUE(unknown);
   EXPECT_TRUE(unknown->is_error);
   EXPECT_TRUE(unknown->text.contains("invalid_request")) << unknown->text;

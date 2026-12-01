@@ -11,8 +11,8 @@ from inspect_fixture import PARAM_TEXT, PARAM_PATH, reply
 from inspect_probe import summarize
 
 
-def tool(name="project_file_read", **fields):
-    arguments = fields.pop("arguments", {"path": PARAM_PATH} if name == "project_file_read" else {})
+def tool(name="read", **fields):
+    arguments = fields.pop("arguments", {"path": PARAM_PATH} if name == "read" else {})
     result = reply({"method": "tools/call", "params": {"name": name, "arguments": arguments}})
     return {"id": fields.pop("id", "t"), "type": "mcp_tool_call", "server": "tsugumi", "tool": name,
             "status": fields.pop("status", "completed"), "arguments": arguments, "result": fields.pop("result", result), **fields}
@@ -54,19 +54,16 @@ class InspectProbeTests(unittest.TestCase):
         self.assertEqual(body["reply"], "ProjectSnapshot")
         self.assertEqual(body["value"]["cards"][0]["type"], "code")
         self.assertIn("definitions/initial/params.nix", body["value"]["files"])
-        full = json.loads(call("project_inspect", {"detail": True})["content"][0]["text"])
-        definition = full["value"]["definitions"][0]
-        self.assertEqual(json.loads(definition["card_json"]), {"type": "code"})
-        self.assertIn("definitions/initial/params.nix",
-                      [source["path"] for source in full["value"]["sources"]])
+        full = json.loads(call("project_inspect", {"sections": ["definitions"]})["content"][0]["text"])
+        self.assertEqual(full["value"]["definitions"]["initial"]["card"], {"type": "code"})
         self.assertTrue(call("project_inspect", {"id": "initial"})["isError"])
         self.assertTrue(call("project_save", {})["isError"])
-        invalid = call("project_file_read", {"path": PARAM_PATH, "id": "initial"})
+        invalid = call("read", {"path": PARAM_PATH, "id": "initial"})
         self.assertTrue(invalid["isError"])
         self.assertEqual(json.loads(invalid["content"][0]["text"])["value"],
                          {"kind": "invalid_request", "diagnostic": "Unknown field: id"})
-        file = call("project_file_read", {"path": PARAM_PATH})
-        self.assertEqual(json.loads(file["content"][0]["text"])["value"]["bytes"], PARAM_TEXT)
+        file = call("read", {"path": PARAM_PATH})
+        self.assertEqual(file["content"][0]["text"], PARAM_TEXT)
 
     def test_unexpected_actions_fail_even_if_reply_says_43(self):
         for case, calls in [("concept", [tool()]), ("project", []), ("project", [tool("project_save", status="failed")]),
@@ -87,17 +84,10 @@ class InspectProbeTests(unittest.TestCase):
         self.assertEqual(report["extra_reads"], 1)
         self.assertEqual(report["failed_reads"], 1)
 
-    def test_evidence_allows_extra_metadata_and_rejects_a_wrong_parameter(self):
+    def test_evidence_rejects_a_wrong_parameter(self):
         result = tool()
-        block = result["result"]["content"][0]
-        body = json.loads(block["text"])
-        body["optional_metadata"] = {"anything": True}
-        param = body["value"]
-        param["optional_metadata"] = True
-        block["text"] = json.dumps(body)
         self.assertEqual(summarize("project", transcript(result))["outcome"], "needs_review")
-        param["bytes"] = "{ value = 27; }\n"
-        block["text"] = json.dumps(body)
+        result["result"]["content"][0]["text"] = "{ value = 27; }\n"
         self.assertEqual(summarize("project", transcript(result))["outcome"], "invalid")
 
     def test_snapshot_metadata_alone_cannot_answer_the_question(self):

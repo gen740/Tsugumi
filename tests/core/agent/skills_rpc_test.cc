@@ -517,7 +517,7 @@ TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   ModelServer model;
   model.Queue(AnthropicTool(
       "try-write", "tools",
-      R"({"family":"files","action":"save","arguments":{"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"selected"}}]}})"));
+      R"({"family":"project","action":"save","arguments":{"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"selected"}}]}})"));
   model.Queue(AnthropicText(
       "Read only: [source](card:selected?file=src%2Fmain.py&lines=1-2) uses a "
       "clock."));

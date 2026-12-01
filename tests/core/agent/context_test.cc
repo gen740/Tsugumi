@@ -30,7 +30,7 @@ TEST(AgentContext, ResultCapKeepsBothEndsAndLeavesTheRecordUntouched) {
   EXPECT_TRUE(clipped.ends_with("TAIL"));
   EXPECT_TRUE(text::valid_utf8(clipped));
   EXPECT_TRUE(clipped.contains("Omitted bytes ["));
-  EXPECT_TRUE(clipped.contains("tool_result_read"));
+  EXPECT_TRUE(clipped.contains("\"result:"));
   EXPECT_TRUE(clipped.contains("inspect-1"));
   EXPECT_EQ(messages.back().content[0].text, text);
   // Every request shapes a result the same way, so the prefix stays cached.

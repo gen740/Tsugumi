@@ -297,7 +297,7 @@ TEST_P(CancelledCopy, StopOrDisconnectCancelsThePublicCopyBeforeItCommits) {
   ASSERT_EQ(copying.wait_for(0ms), std::future_status::timeout);
   if (GetParam()) {
     external->Close();
-    EXPECT_THROW(copying.get(), std::runtime_error);
+    EXPECT_THROW((void)copying.get(), std::runtime_error);
     external = Connect(false);
   } else {
     ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationCancelRequest,
@@ -394,17 +394,19 @@ TEST_F(AgentProjectFixture,
                                        "project/definitions/data/copied.csv"));
 }
 
-TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
+TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsLinePages) {
   const auto source = directory.path / "project/definitions/data/src/large.txt";
   Write(directory.path / "project/definitions/data/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
-  Write(source, std::string(300000, '"'));
+  std::string text;
+  for (int line = 1; line <= 20000; ++line)
+    text += "line " + std::to_string(line) + "\n";
+  Write(source, text);
   StartProject();
   const auto conversation = Conversation("model-read-page");
   ModelServer model;
-  model.Queue(AnthropicTool(
-      "page", "project_file_read",
-      R"({"path":"definitions/data/src/large.txt","offset":"32","limit_bytes":262144})"));
+  model.Queue(AnthropicTool("page", "read",
+                            R"({"path":"definitions/data/src/large.txt"})"));
   model.Queue(AnthropicText("Read a bounded page."));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Read the source page.").Code().empty());
@@ -413,20 +415,15 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   ASSERT_EQ(requests.size(), 2u);
   const auto result = JsonString(requests[1], "/messages/2/content/0/content");
   ASSERT_LE(result.size(), agent::kResultBytes);
-  EXPECT_EQ(JsonString(result, "/reply"), "FileContent");
-  const auto data = JsonString(result, "/value/bytes");
-  ASSERT_FALSE(data.empty());
-  EXPECT_EQ(data, std::string(data.size(), '"'));
-  EXPECT_EQ(JsonString(result, "/value/next_offset"),
-            std::to_string(32 + data.size()));
-  EXPECT_EQ(JsonString(result, "/value/size_bytes"), "300000");
-  EXPECT_FALSE(JsonBool(result, "/value/eof"));
-  EXPECT_FALSE(result.contains("Omitted bytes"));
-  EXPECT_TRUE(JsonString(result, "/value/hint").contains("next_offset"));
-  const auto next = JsonString(result, "/value/next_offset");
+  EXPECT_TRUE(result.starts_with("line 1\nline 2\n")) << result.substr(0, 80);
+  // The page ends with the line the next one starts at.
+  const auto note = result.substr(result.rfind("\n[Lines 1-"));
+  const auto at = note.find("offset ") + 7;
+  const auto next = note.substr(at, note.find(' ', at) - at);
+  EXPECT_TRUE(note.contains(" of 20000;")) << note;
   model.Queue(AnthropicTool(
-      "next-page", "project_file_read",
-      "{\"path\":\"definitions/data/src/large.txt\",\"offset\":" + Quote(next) +
+      "next-page", "read",
+      R"({"path":"definitions/data/src/large.txt","limit":2,"offset":)" + next +
           "}"));
   model.Queue(AnthropicText("Continued the read."));
   ASSERT_TRUE(
@@ -434,13 +431,11 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   WaitUntilIdle(conversation);
   const auto continued =
       JsonString(model.Requests().back(), "/messages/6/content/0/content");
-  ASSERT_LE(continued.size(), agent::kResultBytes);
-  EXPECT_EQ(JsonString(continued, "/value/offset"), next);
-  const auto more = JsonString(continued, "/value/bytes");
-  EXPECT_FALSE(more.empty());
-  EXPECT_EQ(more, std::string(more.size(), '"'));
-  EXPECT_EQ(JsonString(continued, "/value/next_offset"),
-            std::to_string(std::stoull(next) + more.size()));
+  const auto first = std::stoi(next);
+  EXPECT_TRUE(continued.starts_with("line " + std::to_string(first) +
+                                    "\nline " + std::to_string(first + 1) +
+                                    "\n\n[Lines " + next + "-"))
+      << continued;
 }
 
 // A helper's workspace links its own scratch. The shell has no sandbox of its
@@ -494,12 +489,8 @@ TEST_F(AgentProjectFixture, HelpersCannotCopyParentOrSiblingScratch) {
   Write(private_root / "helpers" / identity / "scratch/own.csv",
         "HELPER_PRIVATE");
   ModelServer model;
-  model.Queue(AnthropicTool(
-      "parent", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"parent.csv","to":"definitions/own/leaked-parent.csv"}]})"));
-  model.Queue(AnthropicTool(
-      "own", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"own.csv","to":"definitions/own/own.csv"}]})"));
+  model.Queue(AnthropicTool("parent", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"parent.csv","to":"definitions/own/leaked-parent.csv"}]})")));
+  model.Queue(AnthropicTool("own", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"own.csv","to":"definitions/own/own.csv"}]})")));
   model.Queue(AnthropicText("first helper done"));
   Configure(model);
   const auto task =
@@ -510,9 +501,7 @@ TEST_F(AgentProjectFixture, HelpersCannotCopyParentOrSiblingScratch) {
       directory.path / "project/definitions/own/leaked-parent.csv"));
   EXPECT_EQ(Read(directory.path / "project/definitions/own/own.csv"),
             "HELPER_PRIVATE");
-  model.Queue(AnthropicTool(
-      "sibling", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"own.csv","to":"definitions/own/leaked-sibling.csv"}]})"));
+  model.Queue(AnthropicTool("sibling", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"own.csv","to":"definitions/own/leaked-sibling.csv"}]})")));
   model.Queue(AnthropicText("second helper done"));
   ASSERT_TRUE(
       Tool(conversation, "delegate", task, "scratch-helper-b").Code().empty());
@@ -589,10 +578,8 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
                                 "../scratch/parent-only && "
                                 "printf CHILD_PRIVATE > scratch/child-only && "
                                 "printf CHILD_ISOLATED"));
-  model.Queue(AnthropicTool("copy-parent", "project_copy",
-                            copy("parent-only", "leak-parent", 0)));
-  model.Queue(AnthropicTool("copy-own", "project_copy",
-                            copy("child-only", "child.txt", 0)));
+  model.Queue(AnthropicTool("copy-parent", "tools", Family("project", "copy", copy("parent-only", "leak-parent", 0))));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", copy("child-only", "child.txt", 0))));
   model.Queue(AnthropicText("Child finished."));
   model.Queue(AnthropicTool("sibling", "delegate", task("sibling", 0, 0)));
   model.Queue(
@@ -600,18 +587,15 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
             hidden(scratch(parent) / "parent-only") +
                 hidden(scratch(child) / "child-only") +
                 "test ! -r scratch/child-only && cat scratch/sibling-only"));
-  model.Queue(AnthropicTool("copy-child", "project_copy",
-                            copy("child-only", "leak-sibling", 1)));
-  model.Queue(AnthropicTool("copy-own", "project_copy",
-                            copy("sibling-only", "sibling.txt", 1)));
+  model.Queue(AnthropicTool("copy-child", "tools", Family("project", "copy", copy("child-only", "leak-sibling", 1))));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", copy("sibling-only", "sibling.txt", 1))));
   model.Queue(AnthropicText("Sibling finished."));
   model.Queue(
       shell("parent-check",
             hidden(scratch(child) / "child-only") +
                 hidden(scratch(sibling) / "sibling-only") +
                 "test ! -r scratch/child-only && cat scratch/parent-only"));
-  model.Queue(AnthropicTool("copy-own", "project_copy",
-                            copy("parent-only", "parent.txt", 2)));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", copy("parent-only", "parent.txt", 2))));
   model.Queue(AnthropicText("Parent finished."));
   model.Queue(
       shell("outer-check",
@@ -673,37 +657,23 @@ TEST_F(NestedFileFixture, NestedCopyUsesItsOwnScratchAndCannotWidenCardSets) {
   ModelServer model;
   model.Queue(AnthropicTool("child", "delegate", task));
   for (const auto* from : {"main.txt", "parent.txt"})
-    model.Queue(AnthropicTool(
-        from, "project_copy",
-        json::Encode(json::Members{
+    model.Queue(AnthropicTool(from, "tools", Family("project", "copy", json::Encode(json::Members{
             {"source", Quote("scratch")},
             {"base_rev", Quote("0")},
             {"files",
              json::Encode(std::vector<std::string>{json::Encode(json::Members{
                  {"from", Quote(from)},
                  {"to",
-                  Quote("definitions/own/leak-" + std::string(from))}})})}})));
-  model.Queue(AnthropicTool(
-      "read-other", "project_copy",
-      R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/private.txt","to":"definitions/own/leak-card.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "write-other", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/other/leak.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "copy-own", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/own/child.txt"}]})"));
+                  Quote("definitions/own/leak-" + std::string(from))}})})}}))));
+  model.Queue(AnthropicTool("read-other", "tools", Family("project", "copy", R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/private.txt","to":"definitions/own/leak-card.txt"}]})")));
+  model.Queue(AnthropicTool("write-other", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/other/leak.txt"}]})")));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/own/child.txt"}]})")));
   model.Queue(AnthropicText("Child copied its own scratch."));
   model.Queue(AnthropicTool("sibling", "delegate", task));
-  model.Queue(AnthropicTool(
-      "copy-sibling", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-sibling.txt"}]})"));
+  model.Queue(AnthropicTool("copy-sibling", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-sibling.txt"}]})")));
   model.Queue(AnthropicText("Sibling could not copy the first child."));
-  model.Queue(AnthropicTool(
-      "copy-child", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-child.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "copy-own", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"parent.txt","to":"definitions/own/parent.txt"}]})"));
+  model.Queue(AnthropicTool("copy-child", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-child.txt"}]})")));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"parent.txt","to":"definitions/own/parent.txt"}]})")));
   model.Queue(AnthropicText("Parent copied its own scratch."));
   Configure(model);
   const auto result = Delegate(
@@ -824,9 +794,7 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
   EXPECT_EQ(Read(directory.path / "project/definitions/data/generated.csv"),
             "scratch-file-bytes");
   ModelServer model;
-  model.Queue(AnthropicTool(
-      "copy-without-reading", "project_copy",
-      R"({"source":"card","base_rev":"3","files":[{"from":"definitions/data/large.csv","to":"definitions/data/model-copy.csv"}]})"));
+  model.Queue(AnthropicTool("copy-without-reading", "tools", Family("project", "copy", R"({"source":"card","base_rev":"3","files":[{"from":"definitions/data/large.csv","to":"definitions/data/model-copy.csv"}]})")));
   model.Queue(AnthropicText("Copied without reading the data."));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Copy the existing CSV without reading it.")
@@ -1051,12 +1019,8 @@ auto NestedHelperFiles::CheckFileScope(bool shell) -> void {
   }
   for (auto it = delegates.rbegin(); it != delegates.rend(); ++it)
     model.Queue(AnthropicTool("nested", "delegate", *it));
-  model.Queue(AnthropicTool(
-      "denied-copy", "project_copy",
-      R"({"source":"card","base_rev":"0","files":[{"from":"definitions/own/src/note.txt","to":"definitions/other/copied.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "denied-read", "project_copy",
-      R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/src/note.txt","to":"definitions/own/copied.txt"}]})"));
+  model.Queue(AnthropicTool("denied-copy", "tools", Family("project", "copy", R"({"source":"card","base_rev":"0","files":[{"from":"definitions/own/src/note.txt","to":"definitions/other/copied.txt"}]})")));
+  model.Queue(AnthropicTool("denied-read", "tools", Family("project", "copy", R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/src/note.txt","to":"definitions/own/copied.txt"}]})")));
   if (shell) {
     model.Queue(AnthropicTool(
         "denied-shell", "project_shell",
@@ -1315,16 +1279,15 @@ TEST_F(AgentProjectFixture, AContextRefusalCompactsOnceBeforeAskingAgain) {
 
 TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
   ModelServer model;
-  model.Queue(AnthropicTool("parent-read", "project_file_read",
+  model.Queue(AnthropicTool("parent-read", "read",
                             R"({"path":"skills/secret.txt"})"));
   model.Queue(AnthropicTool(
       "delegate-reader", "delegate",
       R"({"tasks":[{"name":"reader","instruction":"Inspect and reread only your own result.","read_cards":[],"write_cards":[],"run_cards":[]}]})"));
   model.Queue(
-      AnthropicTool("guess-parent", "tool_result_read", R"({"call_id":"1"})"));
+      AnthropicTool("guess-parent", "read", R"({"path":"result:1"})"));
   model.Queue(AnthropicTool("own-inspect", "project_inspect", "{}"));
-  model.Queue(AnthropicTool("own-reread", "tool_result_read",
-                            R"({"call_id":"2","limit_bytes":100})"));
+  model.Queue(AnthropicTool("own-reread", "read", R"({"path":"result:2","limit":1})"));
   model.Queue(AnthropicText("Helper report."));
   model.Queue(AnthropicText("Done."));
   Configure(model);
@@ -1342,7 +1305,7 @@ TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
   EXPECT_FALSE(JsonBool(requests[5], "/messages/6/content/0/is_error"));
   const auto page = JsonString(requests[5], "/messages/6/content/0/content");
   const auto own = JsonString(requests[4], "/messages/4/content/0/content");
-  EXPECT_EQ(JsonString(page, "/text"), own.substr(0, 100));
+  EXPECT_TRUE(page.starts_with(own.substr(0, 100))) << page;
   for (size_t i = 2; i <= 5; ++i)
     EXPECT_FALSE(requests[i].contains("PARENT_ONLY_PRIVATE_RESULT"));
   EXPECT_TRUE(state.contains("PARENT_ONLY_PRIVATE_RESULT"));
@@ -1360,26 +1323,25 @@ TEST_F(AgentProjectFixture,
       "delegate-long-reader", "delegate",
       "{\"tasks\":[{\"name\":\"reader\",\"instruction\":" + Quote(instruction) +
           ",\"read_cards\":[\"a\"],\"write_cards\":[],\"run_cards\":[]}]}"));
-  model.Queue(AnthropicTool("helper-read-one", "project_file_read",
+  model.Queue(AnthropicTool("helper-read-one", "read",
                             R"({"path":"definitions/a/src/one.txt"})"));
-  auto second = AnthropicTool("helper-read-two", "project_file_read",
+  auto second = AnthropicTool("helper-read-two", "read",
                               R"({"path":"definitions/a/src/two.txt"})");
   const std::string marker = "\"input_tokens\":12";
-  second.replace(second.find(marker), marker.size(), "\"input_tokens\":99000");
+  second.replace(second.find(marker), marker.size(), "\"input_tokens\":101000");
   model.Queue(std::move(second));
   model.Queue(AnthropicText("## Goal\nINTERNAL_HELPER_HANDOFF"));
   model.Queue(
-      AnthropicTool("helper-reload-one", "tool_result_read",
-                    R"({"call_id":"1","offset":"0","limit_bytes":100})"));
+      AnthropicTool("helper-reload-one", "read", R"({"path":"result:1"})"));
   model.Queue(AnthropicText("Both records inspected."));
   model.Queue(AnthropicText("The helper finished."));
-  // 99000 + 8 measured and the second record's 12000 pass the 102000
+  // 101000 + 8 measured and the second record's 3750 pass the 102000
   // ceiling of 120000.
   Configure(model, 120000);
   Write(directory.path / "project/definitions/a/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
-  const auto one = "FIRST_HELPER_RECORD " + std::string(48000, 'a');
-  const auto two = "SECOND_HELPER_RECORD " + std::string(48000, 'b');
+  const auto one = "FIRST_HELPER_RECORD " + std::string(15000, 'a');
+  const auto two = "SECOND_HELPER_RECORD " + std::string(15000, 'b');
   Write(directory.path / "project/definitions/a/src/one.txt", one);
   Write(directory.path / "project/definitions/a/src/two.txt", two);
   StartProject();
@@ -1399,11 +1361,8 @@ TEST_F(AgentProjectFixture,
   // The old first exchange is absent from the active model context. Reading
   // it must use this helper's archived, filtered result, with the same grant.
   EXPECT_FALSE(requests[4].contains("helper-read-one"));
-  const auto page = JsonString(requests[5], "/messages/4/content/0/content");
-  EXPECT_EQ(JsonString(page, "/text"), visible.substr(0, 100));
-  EXPECT_EQ(JsonString(page, "/next_offset"), "100");
-  EXPECT_EQ(JsonString(page, "/total_bytes"), std::to_string(visible.size()));
-  EXPECT_FALSE(JsonBool(page, "/eof"));
+  const auto page = JsonString(requests[5], "/messages/2/content/0/content");
+  EXPECT_TRUE(page.starts_with(visible.substr(0, 100))) << page;
   const auto report = JsonString(requests[6], "/messages/2/content/0/content");
   EXPECT_EQ(JsonString(report, "/0/report"), "Both records inspected.");
   EXPECT_FALSE(report.contains("FIRST_HELPER_RECORD"));
@@ -1485,7 +1444,7 @@ auto AnthropicReadResult(std::string_view request) -> json::Members {
          json::Array(json::Get(json::Object(message), "content"))) {
       const auto block = json::Object(raw);
       if (json::Text(block, "type") == "tool_use" &&
-          json::Text(block, "name") == "project_file_read")
+          json::Text(block, "name") == "read")
         call = json::Text(block, "id");
       if (!call.empty() && json::Text(block, "type") == "tool_result" &&
           json::Text(block, "tool_use_id") == call)
@@ -1497,7 +1456,7 @@ auto AnthropicReadResult(std::string_view request) -> json::Members {
 
 TEST_F(AgentProjectFixture, AuthorizedProjectImagesReachTheModelAsImages) {
   ModelServer model;
-  model.Queue(AnthropicTool("read-image", "project_file_read",
+  model.Queue(AnthropicTool("read-image", "read",
                             R"({"path":"definitions/picture/src/pixel.png"})"));
   model.Queue(AnthropicText("I received the project image."));
   Configure(model);
@@ -1544,7 +1503,7 @@ TEST_F(AgentProjectFixture,
       Quote(document) + "}}]}";
   // The whole-document save is the files family's save action.
   const auto call =
-      R"({"family":"files","action":"save","arguments":)" + arguments + "}";
+      R"({"family":"project","action":"save","arguments":)" + arguments + "}";
   model.Queue(AnthropicTool("model-save", "tools", call));
   model.Queue(AnthropicText("The project was renamed."));
   ASSERT_TRUE(Send(conversation, "Rename the project.").Code().empty());
@@ -1585,7 +1544,7 @@ TEST_F(AgentProjectFixture,
 TEST_F(AgentProjectFixture,
        AnIncompleteProjectImageIsDescribedButNeverSentAsAnImage) {
   ModelServer model;
-  model.Queue(AnthropicTool("read-incomplete-image", "project_file_read",
+  model.Queue(AnthropicTool("read-incomplete-image", "read",
                             R"({"path":"definitions/picture/src/pixel.png"})"));
   model.Queue(AnthropicText("The picture was incomplete."));
   Configure(model);
@@ -1598,13 +1557,13 @@ TEST_F(AgentProjectFixture,
   ASSERT_FALSE(result.empty());
   EXPECT_FALSE(json::Bool(json::Get(result, "is_error")));
   const auto summary = json::Text(result, "content");
-  EXPECT_EQ(json::Text(json::Object(summary), "reply"), "FileContent");
+  EXPECT_TRUE(summary.contains("incomplete or invalid image")) << summary;
   EXPECT_FALSE(summary.contains("iVBORw0KGgo"));
 }
 
 TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
   ModelServer model;
-  model.Queue(AnthropicTool("read-rejected-image", "project_file_read",
+  model.Queue(AnthropicTool("read-rejected-image", "read",
                             R"({"path":"definitions/picture/src/pixel.png"})"));
   model.QueueHTTP(R"({"error":{"message":"This model cannot accept images"}})",
                   400);
@@ -1725,9 +1684,8 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   const auto call_id =
       JsonString(model.Requests()[1], "/messages/1/content/0/id");
-  model.Queue(AnthropicTool("shell-continuation", "tool_result_read",
-                            "{\"call_id\":" + Quote(call_id) +
-                                R"(,"offset":"12000","limit_bytes":1024})"));
+  model.Queue(AnthropicTool("shell-continuation", "read",
+                            "{\"path\":" + Quote("result:" + call_id) + "}"));
   model.Queue(AnthropicText("Read the saved output."));
   WaitUntilIdle(conversation);
   const auto requests = model.Requests();
@@ -1743,15 +1701,13 @@ TEST_F(AgentProjectFixture,
                 JsonUInt(shell, "/value/stdout_tail_bytes"),
             output.size());
   const auto hint = JsonString(shell, "/value/hint");
-  EXPECT_TRUE(hint.contains("tool_result_read"));
+  EXPECT_TRUE(hint.contains("\"result:"));
   EXPECT_TRUE(hint.contains(call_id));
   EXPECT_FALSE(JsonString(shell, "/value/full_output_path").empty());
   const auto continuation =
       JsonString(requests[2], "/messages/4/content/0/content");
   ASSERT_LE(continuation.size(), agent::kResultBytes);
-  EXPECT_EQ(JsonString(continuation, "/offset"), "12000");
-  EXPECT_EQ(JsonString(continuation, "/next_offset"), "13024");
-  EXPECT_EQ(JsonString(continuation, "/text"), std::string(1024, '0'));
+  EXPECT_TRUE(continuation.contains("SHELL_HEAD")) << continuation;
 }
 
 TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
@@ -2148,24 +2104,20 @@ TEST_F(AgentProjectFixture,
   ModelServer model;
   const std::vector<std::pair<std::string, std::string>> calls{
       {"project_inspect", "{}"},
-      {"project_file_read", R"({"path":"definitions/secret/_card.json"})"},
-      {"project_file_read", R"({"path":"definitions/allowed/_card.json"})"},
-      {"project_file_read",
+      {"read", R"({"path":"definitions/secret/_card.json"})"},
+      {"read", R"({"path":"definitions/allowed/_card.json"})"},
+      {"read",
        R"({"path":"externals/outer/definitions/child/_card.json"})"},
-      {"project_file_read",
+      {"read",
        R"({"path":"externals/outer/definitions/other/_card.json"})"},
-      {"project_save",
-       R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"secret"}}]})"},
+      {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"secret"}}]})")},
       {"run",
        R"({"base_rev":0,"card":{"segments":["secret"]},"propagate":false})"},
-      {"run_record",
-       R"({"run_id":"not-a-run","card":{"segments":["secret"]}})"},
-      {"log_range", R"({"run_id":"not-a-run","card":{"segments":["secret"]}})"},
-      {"project_save",
-       R"({"base_rev":0,"changes":[{"value_type":"SetProject","value":{"json":"{}"}}]})"},
-      {"project_file_read", R"({"path":"definitions/writer/_card.json"})"},
-      {"project_save",
-       R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"allowed"}}]})"}};
+      {"read", R"({"path":"run:not-a-run/secret"})"},
+      {"read", R"({"path":"run:not-a-run/secret.log"})"},
+      {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"SetProject","value":{"json":"{}"}}]})")},
+      {"read", R"({"path":"definitions/writer/_card.json"})"},
+      {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"allowed"}}]})")}};
   for (size_t i = 0; i < calls.size(); ++i) {
     const auto id = "scope-call-" + std::to_string(i);
     model.Queue(AnthropicTool(id, calls[i].first, calls[i].second));
@@ -2203,7 +2155,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
   const auto rev = JsonString(JsonString(Inspect(conversation).View(), "/text"),
                               "/value/rev");
   ModelServer model;
-  model.Queue(AnthropicTool("reserve", "card_id", R"({"name":"Helper card"})"));
+  model.Queue(AnthropicTool("reserve", "tools", R"({"family":"project","action":"card_id","arguments":{"name":"Helper card"}})"));
   Configure(model);
   auto delegated = std::async(std::launch::async, [&] {
     return Tool(
@@ -2238,7 +2190,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
       Quote(id) + R"(}],"connections":[]}})";
   model.Queue(AnthropicTool(
       "save-own", "tools",
-      R"({"family":"files","action":"save","arguments":)"
+      R"({"family":"project","action":"save","arguments":)"
       "{\"base_rev\":" + Quote(rev) +
           ",\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
           Quote(graph) +
@@ -2248,7 +2200,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
           ",\"readme\":" + Quote(host::CardReadme(id)) +
           "}},{\"value_type\":\"PutSource\",\"value\":{\"path\":" +
           Quote(path) + ",\"bytes\":[111,119,110]}}]}}"));
-  model.Queue(AnthropicTool("read-own", "project_file_read",
+  model.Queue(AnthropicTool("read-own", "read",
                             "{\"path\":" + Quote(path) + "}"));
   model.Queue(AnthropicText("The new Card is readable and writable."));
   const auto result = delegated.get();
@@ -2264,9 +2216,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
   EXPECT_EQ(JsonString(requests[3], "/messages/6/content/0/tool_use_id"), "3");
   EXPECT_FALSE(JsonBool(requests[3], "/messages/6/content/0/is_error"));
   const auto content = JsonString(requests[3], "/messages/6/content/0/content");
-  EXPECT_EQ(JsonString(content, "/reply"), "FileContent");
-  EXPECT_EQ(JsonString(content, "/value/bytes"), "own");
-  EXPECT_TRUE(JsonBool(content, "/value/eof"));
+  EXPECT_EQ(content, "own\n");
   EXPECT_EQ(Read(directory.path / "project" / path), "own");
 }
 

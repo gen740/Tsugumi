@@ -2,6 +2,7 @@
 // reply; these views shape it for a model's context.
 #pragma once
 
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -13,9 +14,11 @@ namespace tsugumi::agent {
  *  and binary schemas dropped from ports, anywhere in a reply. */
 auto DecodeRecordedValues(std::string reply) -> std::string;
 
-/** A project snapshot as Cards, wires, files, settings, diagnostics and the
- *  last run. */
-auto InspectSummary(const json::Members& snapshot) -> json::Members;
+/** A project snapshot's chosen sections as objects: cards, wires, files,
+ *  settings, notes, diagnostics, run, layout and definitions. No sections
+ *  means all but layout and definitions. */
+auto InspectSummary(const json::Members& snapshot,
+                    const std::set<std::string>& sections = {}) -> json::Members;
 
 /** A SaveResult as what changed, the diagnostics and the changed Cards'
  *  resolved ports, without the echoed documents. */

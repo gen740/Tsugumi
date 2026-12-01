@@ -89,7 +89,9 @@ struct Tools {
   auto EditProjectTool(const std::string& project, const ToolCall& call,
                        const json::Members& args, const std::string& operation,
                        HelperScope* boundary, bool recovering,
-                       std::stop_token stop) -> std::string;
+                       std::stop_token stop,
+                       Tsugumi::Host::ProjectEditsT* edits = nullptr)
+      -> std::string;
   auto OperateProject(const Tsugumi::Host::ProjectOperateRequestT& operation,
                       const host::OperationContext& context,
                       std::stop_token stop) -> host::OperationReply;
