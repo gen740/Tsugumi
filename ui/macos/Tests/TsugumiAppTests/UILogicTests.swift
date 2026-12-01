@@ -1205,6 +1205,13 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   #expect(MathImages.image("a \\quad b \\bmod 2", size: 13, display: false) != nil)
 }
 
+@Test func everyShortcutActionHasItsStoredName() {
+  for action in ShortcutAction.allCases {
+    #expect(action.stored != .unspecified, "\(action)")
+    #expect(ShortcutAction(action.stored) == action)
+  }
+}
+
 @Test func shortcutFileRestoresOnlyCustomBindings() throws {
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   let url = directory.appendingPathComponent("shortcuts.bin")

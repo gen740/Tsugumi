@@ -116,12 +116,25 @@ struct KeyBinding: Hashable {
   }
 }
 
+extension ShortcutAction {
+  /// The action a shortcuts file names; the schema's names are these cases'.
+  init?(_ stored: Tsugumi_Preferences_ShortcutAction) {
+    self.init(rawValue: String(describing: stored))
+  }
+
+  var stored: Tsugumi_Preferences_ShortcutAction {
+    let stored = (Tsugumi_Preferences_ShortcutAction.min.rawValue...Tsugumi_Preferences_ShortcutAction.max.rawValue)
+      .lazy.compactMap(Tsugumi_Preferences_ShortcutAction.init(rawValue:)).first { String(describing: $0) == rawValue }
+    return stored ?? .unspecified
+  }
+}
+
 enum ShortcutFile {
   static func read(from url: URL) -> [ShortcutAction: KeyBinding] {
     guard let saved: Tsugumi_Preferences_Shortcuts = readFlatFile(url, fileId: Tsugumi_Preferences_Shortcuts.id) else { return [:] }
     var result: [ShortcutAction: KeyBinding] = [:]
     for case let entry? in saved.unpack().bindings {
-      guard let action = ShortcutAction(rawValue: entry.action) else { continue }
+      guard let action = ShortcutAction(entry.action) else { continue }
       result[action] = KeyBinding(key: entry.key, command: entry.command, option: entry.option, shift: entry.shift, control: entry.control)
     }
     return result
@@ -132,7 +145,7 @@ enum ShortcutFile {
     saved.bindings = ShortcutAction.allCases.compactMap { action in
       guard let binding = bindings[action] else { return nil }
       let entry = Tsugumi_Preferences_ShortcutT()
-      entry.action = action.rawValue
+      entry.action = action.stored
       entry.key = binding.key
       entry.command = binding.command
       entry.option = binding.option

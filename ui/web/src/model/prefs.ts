@@ -158,7 +158,7 @@ function readPreferences(): Stored {
   } catch {}
   const shortcuts: Stored['shortcuts'] = {}
   for (const binding of value.shortcuts) {
-    const action = SHORTCUT_ACTIONS.find(a => a === binding.action)
+    const action = SHORTCUT_ACTIONS.find(a => F.ShortcutAction[a] === binding.action)
     if (action && typeof binding.key === 'string') {
       const { key, command, option, shift, control } = binding
       shortcuts[action] = { key, command, option, shift, control }
@@ -172,7 +172,7 @@ function storePreferences(v: Stored) {
   const value = Object.assign(new F.WebPreferencesT(), {
     ...v, sendKey: F.SendKey[v.sendKey], theme: F.Theme[v.theme], editorTheme: F.EditorTheme[v.editorTheme],
     tsugumiMotion: F.Motion[v.tsugumiMotion], shortcuts: Object.entries(v.shortcuts).map(([action, b]) =>
-      new F.ShortcutT(action, b.key, b.command, b.option, b.shift, b.control)),
+      new F.ShortcutT(F.ShortcutAction[action as ShortcutAction], b.key, b.command, b.option, b.shift, b.control)),
   } satisfies Omit<F.WebPreferencesT, 'pack'>)
   const builder = new Builder()
   F.WebPreferences.finishWebPreferencesBuffer(builder, value.pack(builder))
