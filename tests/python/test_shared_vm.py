@@ -187,7 +187,7 @@ def test_build_roots_across_reopen_store_cleanup_and_copies(tmp_path):
         rid, st = run_and_wait(p.client(), "start")
         assert st.state == RunState.succeeded, log(p.client(), rid, "one", 3)
         roots = p.exec(f"ls /nix/var/nix/gcroots/tsugumi/projects/{p.id}")
-        assert "--" in roots and "tsugumi-card.json" in roots, roots
+        assert "--" in roots and "tsugumi-card-plan.json" in roots, roots
         # The folder of roots is vmd's: no project can create one for another.
         assert p.exec("stat -c %a /nix/var/nix/gcroots/tsugumi/projects").strip().splitlines()[-1] == "755"
         assert "denied" in p.exec("mkdir /nix/var/nix/gcroots/tsugumi/projects/someone-else 2>&1")
@@ -202,14 +202,17 @@ def test_build_roots_across_reopen_store_cleanup_and_copies(tmp_path):
         rid, st = run_and_wait(p.client(), "start")
         assert build_outcome(p.client(), rid, "one")[Phase.build] == 3
         # A copy (another id) roots what it uses itself; the original's data
-        # goes and the cleanup runs: the copy still builds nothing.
+        # goes and the cleanup runs: the copy still builds nothing. Like the
+        # app's duplicate, the copy leaves out .tsugumi (the project identity)
+        # and .git.
         p.stop()
         import shutil
-        shutil.copytree(root, tmp_path / "P2", symlinks=True)
+        shutil.copytree(root, tmp_path / "P2", symlinks=True,
+                        ignore=shutil.ignore_patterns(".tsugumi", ".git"))
         copy = VMEnv(tmp_path / "P2").start()
         rid, st = run_and_wait(copy.client(), "start")
         assert build_outcome(copy.client(), rid, "one")[Phase.build] == 3
-        assert "tsugumi-card.json" in copy.exec(f"ls /nix/var/nix/gcroots/tsugumi/projects/{copy.id}")
+        assert "tsugumi-card-plan.json" in copy.exec(f"ls /nix/var/nix/gcroots/tsugumi/projects/{copy.id}")
         copy.stop()
         SharedVM.get().command(f"delete {root}")
         assert SharedVM.get().command("vm gc")[-1].startswith("ok ")
