@@ -16,11 +16,14 @@ Every _card.json requires type. Merge also requires inputs (at least one {"name"
   file in the project's sounds/ folder (e.g. "sounds/bell.wav"). sounds/ is versioned like templates/; other files are not sounds.
 - Code: inputs and secrets default to [], reuseWorker to false, timeoutSeconds and buildTimeoutSeconds to 0, and
   recordLogs and pushOutputs to "project". Omitted sandbox settings default to filesystem, pid, ipc and identity
-  all true and limits.cpu and limits.memoryMiB both 0. Omitted grants default to network and gui false and hostPaths [].
+  all true and limits.cpu and limits.memoryMiB both 0. Omitted grants default to network and gui false and hostPaths and devices [].
   systems defaults to ["aarch64-linux", "x86_64-linux", "aarch64-darwin"]. A worker uses its native system if listed,
   otherwise the first entry through emulation.
 - Each grants.hostPaths entry supplies name and write. Declare each name with its description in the containing
   tsugumi.json's hostPaths. For an unbound path, ask the user to choose its folder in Project Settings > Host Paths.
+- Each grants.devices entry names a device declared with description and kind (serial or usb) in the containing
+  tsugumi.json's devices. The person binds it in Project Settings > Host Devices; the Card reads the device's path
+  from TSUGUMI_DEVICE_<NAME>. A device grant needs sandbox.filesystem and runs only on a native local worker.
 - Each secrets entry names a credential the person sets in Settings > Card secrets. The Card reads it as an
   environment variable of that name.
 

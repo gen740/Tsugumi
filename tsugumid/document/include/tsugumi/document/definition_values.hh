@@ -26,12 +26,18 @@ struct SandboxOptions {
   ExecutionResources limits;
 };
 
-inline auto grant_environment(std::string_view name) -> std::string {
-  std::string key = "TSUGUMI_GRANT_";
+inline auto grant_environment(std::string_view name,
+                              std::string_view prefix = "TSUGUMI_GRANT_")
+    -> std::string {
+  std::string key(prefix);
   for (char c : name) {
     if (c >= 'a' && c <= 'z') c += 'A' - 'a';
     key += (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ? c : '_';
   }
   return key;
+}
+// The variable that holds a granted device's path in the worker.
+inline auto device_environment(std::string_view name) -> std::string {
+  return grant_environment(name, "TSUGUMI_DEVICE_");
 }
 }  // namespace tsugumi

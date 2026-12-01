@@ -420,6 +420,16 @@ auto parse_external_project(const std::string& rel, const std::string& text)
         invalid(rel + ": duplicate hostPaths name " + std::string(name));
     }
   }
+  if (const auto* devices = p.devices()) {
+    std::set<std::string_view> names;
+    for (const auto* device : *devices) {
+      const auto name = device->name()->string_view();
+      check_name(name, rel + " devices name");
+      require_field(device->kind().has_value(), rel, "devices.kind");
+      if (!names.insert(name).second)
+        invalid(rel + ": duplicate devices name " + std::string(name));
+    }
+  }
   check_nix_path(p.nixPath(), rel);
   check_tracked_paths(p, rel);
   check_limits(p, rel);
@@ -582,6 +592,15 @@ auto parse_card_json(const std::string& id, const std::string& text,
           invalid(rel + ": duplicate grants.hostPaths name " + name);
       }
     }
+    if (const auto* devices = grants.devices()) {
+      std::set<std::string_view> names;
+      for (const auto* entry : *devices) {
+        const auto name = entry->string_view();
+        check_name(name, rel + " grants.devices name");
+        if (!names.insert(name).second)
+          invalid(rel + ": duplicate grants.devices name " + std::string(name));
+      }
+    }
     if (card.systems()->size() == 0)
       invalid(rel + ": systems needs at least one entry", {{"path", rel}});
     std::set<std::string_view> systems;
@@ -670,6 +689,10 @@ auto check_scope(const Document& doc, const D::Project& project,
   if (const auto* paths = project.hostPaths())
     for (const auto* path : *paths)
       host_paths.insert(path->name()->string_view());
+  std::set<std::string_view> devices;
+  if (const auto* declared = project.devices())
+    for (const auto* device : *declared)
+      devices.insert(device->name()->string_view());
   const auto check_host_paths = [&](const D::Card& definition,
                                     const std::string& dir) {
     if (const auto* grants = definition.grants())
@@ -678,6 +701,12 @@ auto check_scope(const Document& doc, const D::Project& project,
           if (!host_paths.contains(path->name()->string_view()))
             invalid(dir + "_card.json: unknown host path '" +
                     path->name()->str() + "' in " + prefix + "tsugumi.json");
+    if (const auto* grants = definition.grants())
+      if (const auto* names = grants->devices())
+        for (const auto* name : *names)
+          if (!devices.contains(name->string_view()))
+            invalid(dir + "_card.json: unknown device '" + name->str() +
+                    "' in " + prefix + "tsugumi.json");
   };
   int triggers = 0;
   for (const auto* card : *graph.cards()) {
@@ -780,6 +809,16 @@ auto execution_text(Schema schema, const std::string& buffer) -> std::string {
     fields.erase("agentExclude");
     fields.erase(
         "hostPaths");  // descriptions and declarations do not affect a run
+    // A device's kind decides how a Card opens it; its description does not.
+    if (const auto devices = fields.find("devices"); devices != fields.end()) {
+      auto entries = json::Array(devices->second);
+      for (auto& entry : entries) {
+        auto device = json::Object(entry);
+        device.erase("description");
+        entry = json::Encode(device);
+      }
+      devices->second = json::Encode(entries);
+    }
     return json::Encode(fields);
   }
   return document_text::print(schema, buffer);

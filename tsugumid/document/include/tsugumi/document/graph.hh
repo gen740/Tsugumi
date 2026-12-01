@@ -45,10 +45,20 @@ struct HostFolder {
   bool write = false;
 };
 
+enum class DeviceKind { serial, usb };
+
+// A device the Card opens, with the kind its project declares.
+struct DeviceGrant {
+  std::string name;  // TSUGUMI_DEVICE_<NAME> in the worker
+  DeviceKind kind = DeviceKind::serial;
+  auto operator==(const DeviceGrant&) const -> bool = default;
+};
+
 struct CardGrants {
   bool network = false;
   bool gui = false;
   std::vector<HostFolder> host_paths;
+  std::vector<DeviceGrant> devices;
 };
 
 inline constexpr char kLocalExecutionService[] = "local";

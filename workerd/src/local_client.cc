@@ -158,6 +158,15 @@ auto LocalWorkers::acquire(const std::string& run, const std::string& card,
     value->name = bind.name;
     target->binds.push_back(std::move(value));
   }
+  for (const auto& device : spawn.devices) {
+    auto value = std::make_unique<L::DeviceT>();
+    value->name = device.name;
+    value->source = device.source;
+    value->target = device.target;
+    value->sysfs = device.sysfs;
+    value->sysfs_link = device.sysfs_link;
+    target->devices.push_back(std::move(value));
+  }
   const size_t channel =
       reuse ? 0
             : 1 + next_fresh_channel_.fetch_add(1, std::memory_order_relaxed) %

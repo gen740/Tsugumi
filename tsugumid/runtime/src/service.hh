@@ -192,6 +192,10 @@ class Service : public RequestSink {
   }
   auto host_path_binds(const Node& node) const
       -> std::vector<WorkerSpawn::Bind>;
+  // The device nodes bound to the Card's granted device names on this host,
+  // resolved now: a USB device is found by its ids where it is connected.
+  auto device_binds(const Node& node) const
+      -> std::vector<WorkerSpawn::Device>;
   // The values of the named Card secrets, read from hostd once when a run
   // starts. Does not throw: what could not be read fails the Card that needs
   // it when it runs (RunSecrets::card).

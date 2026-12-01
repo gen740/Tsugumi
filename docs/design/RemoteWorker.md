@@ -90,7 +90,7 @@ While a remote job runs, its status says what it does: waiting for the worker's 
 
 Card canvases display the current filename and transferred/total byte counts while input or output files move, including local copies and the remote worker's staging. These are transport observations, carried by the core and rendered by the UIs. Large-file progress notifications are emitted at most every 100 ms, plus the beginning and completion of a file.
 
-Remote Cards require filesystem and PID isolation and start a fresh worker for each invocation. Remote workers support network grants. Host path and GUI grants require a suitable local worker.
+Remote Cards require filesystem and PID isolation and start a fresh worker for each invocation. Remote workers support network grants. Host path, device and GUI grants require a suitable local worker.
 
 See [interrupted runs](RunStorage.md#interrupted-runs) for startup behavior. A worker or broker outage does not delay local recovery.
 

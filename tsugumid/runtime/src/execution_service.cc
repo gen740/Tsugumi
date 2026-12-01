@@ -322,6 +322,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   sp.network = node.settings.grants.network;
   sp.gui = node.settings.grants.gui;
   sp.binds = service_.host_path_binds(node);
+  sp.devices = service_.device_binds(node);
 
   std::filesystem::path destination;
   if (!build.card_probe) {
@@ -345,6 +346,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
       secret_version;
   for (const auto& b : sp.binds)
     key += "|" + b.source + ">" + b.target + (b.write ? "w" : "r");
+  for (const auto& d : sp.devices) key += "|device:" + d.source + ">" + d.target;
   const bool reuse = node.settings.reuse_worker;
   const auto worker_card =
       card_key + "|" + std::to_string(build.implementation_index);

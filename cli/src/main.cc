@@ -54,6 +54,10 @@ auto Usage() -> void {
                "       tsugumi host-path list PROJECT\n"
                "       tsugumi host-path bind PROJECT NAME FOLDER\n"
                "       tsugumi host-path unbind PROJECT NAME\n"
+               "       tsugumi host-device list PROJECT\n"
+               "       tsugumi host-device bind PROJECT NAME serial PATH\n"
+               "       tsugumi host-device bind PROJECT NAME usb VVVV:PPPP[:SERIAL]\n"
+               "       tsugumi host-device unbind PROJECT NAME\n"
                "       tsugumi call <RequestName> ['<json>']\n"
                "       tsugumi web [--port N] [--no-browser] [project folder]\n"
                "       tsugumi mcp [--http PORT --public-base-url https://HOST/PREFIX]\n"
@@ -130,6 +134,64 @@ auto SavedState(const f::path& executable, const std::vector<std::string>& args)
     std::cout << '\n';
   } else {
     std::cout << "The saved host state is readable.\n";
+  }
+  return 0;
+}
+
+auto HostDevices(const f::path& executable,
+                 const std::vector<std::string>& args) -> int {
+  namespace H = Tsugumi::Host;
+  using Kind = Tsugumi::Document::DeviceKind;
+  const auto action = args.size() > 1 ? args[1] : "";
+  if (!((action == "list" && args.size() == 3) ||
+        (action == "unbind" && args.size() == 4) ||
+        (action == "bind" && args.size() == 6 &&
+         (args[4] == "serial" || args[4] == "usb")))) {
+    Usage();
+    return 64;
+  }
+  const auto folder = f::canonical(args[2]);
+  std::string project;
+  std::ifstream(folder / ".tsugumi/project-id") >> project;
+  if (project.empty())
+    throw std::runtime_error(
+        "Open this project in Tsugumi to create its project id");
+  auto connection = UserHost(executable, "tsugumi host-device");
+  auto list = [&] {
+    if (action == "list") {
+      H::HostDeviceListRequestT request;
+      request.project_id = project;
+      return HostCall<H::HostDevices>(*connection, std::move(request));
+    }
+    H::HostDeviceSetRequestT request;
+    request.project_id = project;
+    const auto slash = args[3].rfind('/');
+    if (slash != std::string::npos)
+      request.scope = args[3].substr(0, slash + 1);
+    request.name = args[3].substr(slash == std::string::npos ? 0 : slash + 1);
+    request.remove = action == "unbind";
+    if (!request.remove) {
+      request.kind = args[4] == "usb" ? Kind::usb : Kind::serial;
+      request.device = args[5];
+    }
+    return HostCall<H::HostDevices>(*connection, std::move(request));
+  }();
+  const auto kind = [](Kind value) {
+    return value == Kind::usb ? "usb" : "serial";
+  };
+  if (const auto* bindings = list.view->bindings())
+    for (const auto* entry : *bindings)
+      std::cout << (entry->scope() ? entry->scope()->str() : "")
+                << entry->name()->str() << '\t' << kind(entry->kind()) << '\t'
+                << entry->device()->str() << '\n';
+  if (const auto* available = list.view->available(); available && available->size()) {
+    std::cout << "Available on this host:\n";
+    for (const auto* entry : *available)
+      std::cout << '\t' << kind(entry->kind()) << '\t' << entry->device()->str()
+                << (entry->label() && entry->label()->size()
+                        ? '\t' + entry->label()->str()
+                        : std::string())
+                << '\n';
   }
   return 0;
 }
@@ -256,6 +318,7 @@ auto main(int argc, char** argv) -> int {
     if (command == "uninstall") return Uninstall({args.begin() + 1, args.end()});
     if (command == "state") return SavedState(executable, args);
     if (command == "host-path") return HostPaths(executable, args);
+    if (command == "host-device") return HostDevices(executable, args);
     if (command == "web") return Open(executable, {args.begin() + 1, args.end()});
     if (command == "call") return RunCall(executable, {args.begin() + 1, args.end()});
     if (command == "lock" && args.size() > 2 && args[1] == "update" &&

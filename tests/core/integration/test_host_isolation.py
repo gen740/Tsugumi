@@ -14,7 +14,7 @@ import os
 import socket
 
 from projects import card, conn, run_and_wait, start_run, write_nix_project as write
-from harness.control import write_host_path_bindings
+from harness.control import write_host_device_bindings, write_host_path_bindings
 from harness.real_cards import TXT, accept_in_background, python_card, txt_main
 from tsugumi_client import RpcFailure, path, text
 from Tsugumi.Data.RunState import RunState
@@ -140,6 +140,67 @@ def test_linux_switches_and_named_grants(core_factory, tmp_path):
         assert status.state == RunState.succeeded, log_of(client, run_id, name, 2)
     assert (shared / "data").read_text() == "readable"
     assert (writable / "data").read_text() == "staged\n"
+
+
+def test_a_device_grant_opens_exactly_the_bound_node(core_factory, tmp_path):
+    """A pty stands in for a serial port. The Card opens the bound node by
+    its variable and sets its line discipline (an ioctl); a second pty of this
+    host stays out of reach. Linux binds the node at /dev/tsugumi/<name>,
+    Seatbelt allows its literal path."""
+    import fcntl
+    import pytest
+
+    bound_master, bound_slave = os.openpty()
+    other_master, other_slave = os.openpty()
+    try:
+        bound, other = os.ttyname(bound_slave), os.ttyname(other_slave)
+        probe = python_card(txt_main(f"""
+    import os, sys, termios
+    path = os.environ["TSUGUMI_DEVICE_CONSOLE"]
+    if sys.platform == "linux":
+        assert path == "/dev/tsugumi/console", path
+        assert os.listdir("/dev/tsugumi") == ["console"]
+    else:
+        assert path == {bound!r}, path
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    attributes = termios.tcgetattr(fd)
+    termios.tcsetattr(fd, termios.TCSANOW, attributes)
+    os.write(fd, b"hello from the card\\n")
+    os.close(fd)
+    try:
+        os.close(os.open({other!r}, os.O_RDWR | os.O_NOCTTY))
+    except OSError:
+        pass
+    else:
+        raise AssertionError("an unbound device was reachable")
+    RESULT = 'done'"""), outputs=TXT, grants={"network": False, "gui": False, "devices": ["console"]})
+        root = tmp_path / "p"
+        write(root, {"probe": probe}, [card("probe", "probe")], [], devices={"console": "serial"})
+        daemon = core_factory(project_root=root)
+        client = daemon.connect()
+        local = client.call("ProjectInspectRequest").executionServices[0]
+        if not local.sandbox.devices:
+            pytest.skip("this worker has no device grants")
+        with pytest.raises(RpcFailure, match="Device 'console' is unbound on this host") as failure:
+            start_run(client, "probe")
+        assert failure.value.args_map["device_name"] == "console"
+        write_host_device_bindings(daemon.control, {"console": ("usb", "0403:6010")})
+        with pytest.raises(RpcFailure, match="bound to a USB device; the project declares serial"):
+            start_run(client, "probe")
+        write_host_device_bindings(daemon.control, {"console": ("serial", bound)})
+        fcntl.fcntl(bound_master, fcntl.F_SETFL, os.O_NONBLOCK)
+        run_id, status = run_and_wait(client, "probe")
+        assert status.state == RunState.succeeded, log_of(client, run_id, "probe", 2)
+        received = b""
+        try:
+            while chunk := os.read(bound_master, 4096):
+                received += chunk
+        except BlockingIOError:
+            pass
+        assert b"hello from the card" in received, received
+    finally:
+        for fd in (bound_master, bound_slave, other_master, other_slave):
+            os.close(fd)
 
 
 def test_linux_wayland_socket_is_visible_only_when_granted(core_factory, tmp_path, monkeypatch):

@@ -187,7 +187,7 @@ private struct StorageNote: View {
 
 /// The settings of one project: kept in the project (or its environment).
 enum ProjectSettingsPane: String, CaseIterable, Identifiable {
-  case general, history, cache, hostPaths, secrets
+  case general, history, cache, hostPaths, hostDevices, secrets
   var id: String { rawValue }
   /// The settings window's selection for this pane.
   var selection: String { "project." + rawValue }
@@ -197,6 +197,7 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     case .history: return String(localized: "実行履歴")
     case .cache: return String(localized: "ビルドキャッシュ")
     case .hostPaths: return String(localized: "ホストパス")
+    case .hostDevices: return String(localized: "ホストデバイス")
     case .secrets: return String(localized: "Card シークレット")
     }
   }
@@ -206,6 +207,7 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     case .history: return "clock.arrow.circlepath"
     case .cache: return "shippingbox"
     case .hostPaths: return "folder"
+    case .hostDevices: return "cable.connector"
     case .secrets: return "key.horizontal"
     }
   }
@@ -215,7 +217,7 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     case .general: return String(localized: "このプロジェクト（\(name)/tsugumi.json）")
     case .history: return String(localized: "このプロジェクトの実行環境（\(name)/.tsugumi/runs.sqlite）")
     case .cache: return String(localized: "このプロジェクトの実行環境（VM の中）")
-    case .hostPaths: return String(localized: "プロジェクトの tsugumi.json とこのホストの hostd")
+    case .hostPaths, .hostDevices: return String(localized: "プロジェクトの tsugumi.json とこのホストの hostd")
     case .secrets: return String(localized: "このホストの hostd（このプロジェクト用、値は表示されません）")
     }
   }

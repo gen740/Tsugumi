@@ -417,7 +417,8 @@ auto RemoteJobClient::catalog(std::stop_token stop, bool recent) const
                        false,
                        t->probe_revision,
                        c.worker_contract.value_or(0),
-                       {c.cpu_capacity_millis, c.memory_capacity_bytes}});
+                       {c.cpu_capacity_millis, c.memory_capacity_bytes},
+                       kRemoteDevicesUnavailable});
   }
   if (recent) {
     std::lock_guard lock(settings_mutex_);

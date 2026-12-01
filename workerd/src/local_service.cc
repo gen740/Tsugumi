@@ -70,6 +70,10 @@ auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
           for (const auto& bind : source.binds)
             spawn.binds.push_back(
                 {bind->source, bind->target, bind->write, bind->name});
+          for (const auto& device : source.devices)
+            spawn.devices.push_back({device->name, device->source,
+                                     device->target, device->sysfs,
+                                     device->sysfs_link});
           auto lease =
               pool.acquire(request.run, request.card, request.key, spawn,
                            request.reuse);

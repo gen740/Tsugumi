@@ -55,6 +55,10 @@ class Settings {
   auto CachePushSettings() -> Tsugumi::RemoteWorker::CachePushSettingsT;
   auto HostPaths(const std::string& project)
       -> Tsugumi::Host::HostPathBindingsT;
+  // The project's device bindings on this host; with `available`, also the
+  // devices this host has now for a person to choose from.
+  auto HostDevices(const std::string& project, bool available = false)
+      -> Tsugumi::Host::HostDevicesT;
   auto AllowUnscopedHelpers() -> bool;
   // vm.cpus, vm.memoryGiB and vm.storeGiB of the host; 0 (the default)
   // takes VMDefaultResources' value.

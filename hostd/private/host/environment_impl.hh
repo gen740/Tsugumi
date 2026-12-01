@@ -133,6 +133,7 @@ struct Environments::Impl {
   auto RefreshRequirements(Entry& entry) -> void;
   auto WriteBindings(const Entry& entry,
                      const Tsugumi::State::HostPathBindingsT& bindings) -> void;
+  auto WriteDeviceBindings(const Entry& entry) -> void;
   auto PrepareControl(const Entry& entry) -> void;
   // The mounts the environment runs with, or would start with.
   auto CurrentMounts(const Entry& entry) -> std::vector<EnvironmentMount>;

@@ -33,6 +33,7 @@ struct CardPermission: RawRepresentable, Hashable {
     case "host_folder_write": return .hostFolderWrite
     case "nix_source": return .nixSource
     case "secret": return .secret
+    case "device": return .device
     default: return nil
     }
   }
@@ -47,6 +48,7 @@ struct CardPermission: RawRepresentable, Hashable {
     case .hostFolderWrite?: return String(localized: "このマシンのフォルダに書く")
     case .nixSource?: return String(localized: "外部の Nix ソースを読む")
     case .secret?: return String(localized: "ホストが保管するシークレットを受け取る")
+    case .device?: return String(localized: "このマシンのデバイスを使う")
     default: return rawValue
     }
   }
@@ -59,6 +61,7 @@ struct CardPermission: RawRepresentable, Hashable {
     case .hostFolderWrite?: return "folder.badge.plus"
     case .nixSource?: return "shippingbox"
     case .secret?: return "key"
+    case .device?: return "cable.connector"
     default: return "hand.raised"
     }
   }
@@ -68,6 +71,7 @@ struct CardPermission: RawRepresentable, Hashable {
   static let sandboxOff = CardPermission(rawValue: "sandbox_off")!
   static let hostFolderRead = CardPermission(rawValue: "host_folder_read")!
   static let hostFolderWrite = CardPermission(rawValue: "host_folder_write")!
+  static let device = CardPermission(rawValue: "device")!
 
   struct Request: Identifiable, Hashable {
     let raw: String
@@ -102,6 +106,7 @@ struct CardPermission: RawRepresentable, Hashable {
     let folders = grants?["hostPaths"]?.array ?? []
     if folders.contains(where: { $0["write"]?.bool == true }) { out.append(.hostFolderWrite) }
     else if !folders.isEmpty { out.append(.hostFolderRead) }
+    if !(grants?["devices"]?.array ?? []).isEmpty { out.append(.device) }
     return out
   }
 }
