@@ -47,6 +47,16 @@ auto DemoReferences::Read(const std::string& path, const AgentExclude* policy)
   if (directory.empty() || !fs::valid_relative_path(path))
     throw Failure(FailureCode::not_found, "Demo reference not found");
   if (policy) policy->Check(directory / path);
+  // A folder reads as the list of the files beneath it.
+  if (std::filesystem::is_directory(directory / path) &&
+      fs::resolves_inside(directory,
+                          std::filesystem::canonical(directory / path))) {
+    std::vector<std::string> files;
+    for (const auto& file : fs::list_beneath(directory / path, ".").files)
+      if (!policy || !policy->Contains(directory / path / file))
+        files.push_back(json::Quote(file));
+    return json::Encode(files);
+  }
   auto value = fs::read_beneath(directory, path);
   if (value.size() > (1u << 20))
     throw Failure(FailureCode::limit_exceeded, "Demo reference is too large");

@@ -1,7 +1,7 @@
 [
   {
     "name": "read",
-    "description": "Read a project file, a file or folder in an attached folder, a run's list, status, record or log, an artifact, a demo or reference, or a saved tool result; images come back as images. Text pages by line.",
+    "description": "Read a project file, a file or folder in an attached folder, a run's list, status, record or log, an artifact, a demo file or folder or a reference, or a saved tool result; images come back as images. Text pages by line.",
     "inputSchema": {
       "type": "object",
       "properties": {
