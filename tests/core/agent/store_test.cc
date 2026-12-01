@@ -929,6 +929,23 @@ TEST(AgentPresentation, PlainToolErrorsKeepTheirDiagnosticInTheSummary) {
   EXPECT_TRUE(row.summary_ja.contains("PLAIN_DIAGNOSTIC"));
 }
 
+TEST(AgentPresentation, AnEvaluationFailureShowsNixsCause) {
+  // EvaluateNixResult carries its failure inside; Nix prints its trace first
+  // and the cause on its last error line.
+  const auto conversation = Snapshot(R"({"id":"s","messages":[
+    {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"evaluate_nix","input":"{\"card\":[\"chandra_fetch\"]}"}]},
+    {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"{\"reply\":\"EvaluateNixResult\",\"value\":{\"rev\":3,\"failure\":{\"kind\":\"nix_failed\",\"diagnostic\":\"error:\\n       … while fetching the input 'https://example.invalid/x'\\n\\n       error: unable to download 'https://example.invalid/x': HTTP error 404\"}}}"}]}]})");
+  const auto& row = *conversation.rows[0]->children[0];
+  EXPECT_EQ(row.state, Tsugumi::Agent::ChatRowState::failed);
+  for (const auto* summary : {&row.summary_ja, &row.summary_en}) {
+    EXPECT_TRUE(summary->contains("nix failed")) << *summary;
+    EXPECT_TRUE(summary->contains(
+        "error: unable to download 'https://example.invalid/x': HTTP error 404"))
+        << *summary;
+    EXPECT_FALSE(summary->contains("while fetching")) << *summary;
+  }
+}
+
 TEST(AgentPresentation, LongToolErrorsShowAShortReason) {
   // A first line far longer than a chat line, in a script with multibyte
   // characters, after blank lines.
