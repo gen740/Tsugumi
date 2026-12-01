@@ -44,36 +44,21 @@ const still = (): BirdPose => ({ hop: 0, tilt: 0, squash: 0, blink: 0, flap: 0 }
 
 type Part = 'body' | 'wing' | 'eye' | 'highlight'
 
-/** The key-visual bird, polygon for polygon, in its SVG coordinates (facing right). */
+/** The key-visual bird, polygon for polygon, in its SVG coordinates (facing right): the app
+ *  icon's bird (docs/assets/tsugumi-icon.svg #tsugumi-bird). `wing` facets flap about the shoulder. */
 export const TsugumiBird = (() => {
   const source: [Part, string, number, number][] = [
-    ['body', '468,600 494,604 486,640 470,640', 0xd9c29e, 1], ['body', '474,640 484,640 478,702 472,702', 0xc08d68, 1],
-    ['body', '472,702 478,694 512,704 476,708', 0xa8744f, 1], ['body', '472,700 476,708 444,708', 0x8e5f3e, 1],
-    ['body', '528,592 554,596 546,636 530,636', 0xcdb48c, 1], ['body', '534,636 544,636 540,700 534,700', 0xb07c58, 1],
-    ['body', '534,700 540,692 572,700 538,706', 0xa8744f, 1], ['body', '534,698 538,706 508,706', 0x8e5f3e, 1],
-    ['body', '330,480 340,585 175,600', 0x4e3320, 1], ['body', '175,600 340,585 215,655', 0x3a2617, 1],
-    ['body', '175,600 215,655 160,640', 0x2f1f13, 1],
-    ['body', '520,330 655,452 420,400', 0x6f4a2c, 1], ['body', '655,452 605,545 420,400', 0xefe0c3, 1],
-    ['body', '420,400 605,545 330,480', 0xe2cca4, 1], ['body', '330,480 605,545 560,610', 0xf4e9d4, 1],
-    ['body', '330,480 560,610 470,628', 0xe9d8b8, 1], ['body', '330,480 470,628 340,585', 0xd4b98d, 1],
-    ['body', '655,452 690,500 605,545', 0xe6d3b0, 1], ['body', '605,545 690,500 560,610', 0xf8efdd, 1],
-    ['body', '610,470 628,478 612,490', 0x3b2718, 1], ['body', '575,500 594,505 580,520', 0x3b2718, 1],
-    ['body', '630,512 648,516 636,532', 0x3b2718, 1], ['body', '548,540 566,546 552,560', 0x3b2718, 1],
-    ['body', '596,552 614,556 602,572', 0x3b2718, 1], ['body', '520,575 536,580 524,592', 0x3b2718, 1],
-    ['body', '570,590 586,593 576,606', 0x3b2718, 1],
-    ['body', '590,298 665,320 628,366', 0x8a5d36, 1], ['body', '520,330 590,298 628,366', 0x7a5232, 1],
-    ['body', '665,320 694,356 628,366', 0x9a6a3f, 1], ['body', '520,330 628,366 655,452', 0xc9a77a, 1],
-    ['body', '628,366 694,356 688,402', 0x3b2718, 1], ['body', '628,366 688,402 655,452', 0xf3e6cc, 1],
-    ['body', '655,452 688,402 690,500', 0xeadbbd, 1],
-    ['body', '575,338 662,334 668,346 592,352', 0xf1e2c4, 1],
-    ['eye', '628,354 641,361 641,376 628,383 615,376 615,361', 0x16100b, 1],
-    ['highlight', '623,360 631,358 628,366', 0xffffff, 0.9],
-    ['body', '694,356 776,394 728,384', 0x2e2117, 1], ['body', '688,402 694,356 728,384', 0x3d2c1f, 1],
-    ['body', '688,402 728,384 776,394', 0xd9a441, 1],
-    ['wing', '545,402 440,418 455,500', 0xb0672f, 1], ['wing', '545,402 455,500 525,522', 0xc97d3d, 1],
-    ['wing', '440,418 298,560 455,500', 0x8f4f22, 1], ['wing', '455,500 298,560 525,522', 0xa35c29, 1],
-    ['wing', '298,560 525,522 400,560', 0x6f3c1a, 1], ['wing', '545,402 525,522 565,470', 0xd58b49, 1],
-    ['wing', '380,470 300,556 410,505', 0x5a3015, 0.6],
+    ['body', '472,612 490,612 484,704 470,704', 0xc08d68, 1], ['body', '530,606 548,606 544,702 530,702', 0xb07c58, 1],
+    ['body', '310,513 338,615 227,706 171,700', 0x3f2a1a, 1],
+    ['body', '385,419 584,349 649,374 668,470 559,601 474,635 338,615 310,513', 0xefe0c3, 1],
+    ['body', '573,449 610,454 585,485', 0x3b2718, 1], ['body', '601,494 638,496 617,528', 0x3b2718, 1],
+    ['body', '537,534 574,538 552,570', 0x3b2718, 1],
+    ['body', '471,333 535,289 612,297 647,328 584,349 625,429 385,419', 0x6f4a2c, 1],
+    ['body', '584,349 647,328 649,374', 0x3b2718, 1], ['body', '523,329 611,310 620,325 544,344', 0xf1e2c4, 1],
+    ['eye', '581,333 598,340 602,358 587,370 570,364 567,345', 0x16100b, 1],
+    ['body', '649,374 647,328 734,351 685,350', 0x2e2117, 1], ['body', '649,374 685,350 734,351', 0xd9a441, 1],
+    ['wing', '508,399 408,433 293,598 393,580 509,521 540,463', 0x9a5526, 1],
+    ['wing', '508,399 437,511 509,521 540,463', 0xc97d3d, 1],
   ]
   const facets = source.map(([part, pts, v, a]) => ({
     part,
@@ -81,20 +66,27 @@ export const TsugumiBird = (() => {
     color: hex(v, a),
   }))
   return {
-    feet: { x: 505, y: 706 },
-    beakTip: 776,
-    tailTip: 160,
+    feet: { x: 507, y: 704 },
+    beakTip: 734,
+    tailTip: 171,
     /** The top of the bird (its crown), for the box the guide's bird lands on. */
-    top: 298,
-    shoulder: { x: 545, y: 402 },
-    eyeCenter: { x: 628, y: 368 },
+    top: 289,
+    shoulder: { x: 508, y: 399 },
+    eyeCenter: { x: 585, y: 352 },
     /** Where the thread crosses the bill (on the gape line). */
-    gape: { x: 752, y: 388 },
-    upperBill: [{ x: 694, y: 356 }, { x: 776, y: 394 }, { x: 728, y: 384 }],
+    gape: { x: 712, y: 351 },
+    upperBill: [{ x: 647, y: 328 }, { x: 734, y: 351 }, { x: 685, y: 350 }],
     billColor: hex(0x2e2117),
     facets,
   }
 })()
+
+/** The guide's bird as SVG polygons in TsugumiBird's coordinates, with its wing apart so it can flap. */
+export function guideBirdPolygons(): { bird: string; wing: string } {
+  const of = (wing: boolean) => TsugumiBird.facets.filter((f) => (f.part === 'wing') === wing)
+    .map((f) => `<polygon points="${f.points.map((q) => `${q.x},${q.y}`).join(' ')}" fill="${f.color}"/>`).join('')
+  return { bird: of(false), wing: of(true) }
+}
 
 function polygon(g: G, pts: Pt[]) {
   g.beginPath()
@@ -413,7 +405,7 @@ const norm = (a: V): V => mul(a, 1 / Math.sqrt(dot(a, a)))
 const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 
 /** The temari (kagari-wound) the bird unwinds, low-poly like the bird: a ball of
- *  young-grass green thread with four wound bands in two tones (docs/assets/tsugumi-icon.svg #temari). */
+ *  young-grass green thread with four wound bands in two tones (docs/assets/tsugumi-hero.svg). */
 const TsugumiTemari = {
   /** Where the thread leaves the ball: its top. */
   lead(center: Pt, radius: number): Pt {
@@ -469,33 +461,20 @@ function buildTemari(spin: number) {
     facets.push({ points: [screen(a), screen(b), screen(c)], color: shade(color, k) })
   }
 
-  // the ball: an icosahedron subdivided once
+  // the ball: an icosahedron, its facets as large as the bird's
   const t = (1 + Math.sqrt(5)) / 2
   const vs: V[] = ([[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t],
     [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]] as V[]).map(norm)
-  let faces: [number, number, number][] = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4],
+  const faces: [number, number, number][] = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4],
     [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11],
     [6, 2, 10], [8, 6, 7], [9, 8, 1]]
-  const mids = new Map<number, number>()
-  const mid = (a: number, b: number) => {
-    const key = Math.min(a, b) * 1000 + Math.max(a, b)
-    const m = mids.get(key)
-    if (m !== undefined) return m
-    vs.push(norm(mul(add(vs[a], vs[b]), 0.5)))
-    mids.set(key, vs.length - 1)
-    return vs.length - 1
-  }
-  faces = faces.flatMap(([a, b, c]) => {
-    const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a)
-    return [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]] as [number, number, number][]
-  })
   const seen = vs.map(view)
   for (const [a, b, c] of faces) tri(seen[a], seen[b], seen[c], 0x9fb070)
 
   // the bands: strips along great circles, two tones (two groups of threads)
   const bands: [V, number, number][] = [[[1, 0, 0], 0xf6ecd8, 0xd8c49e], [[0, 1, 0], 0xd58b49, 0xa35c29],
     [[0, 0, 1], 0xf6ecd8, 0xd8c49e], [[1, 1, 1], 0xd58b49, 0xa35c29]]
-  const steps = 14, spread = 0.15, lift = 1.025
+  const steps = 8, spread = 0.15, lift = 1.025
   for (const [n0, lightHex, darkHex] of bands) {
     const n = norm(n0)
     const u = norm(cross(n, Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), w = cross(n, u)

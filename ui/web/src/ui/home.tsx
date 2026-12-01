@@ -13,7 +13,7 @@ import { Icon } from './icons'
 import { guide } from '../model/guide'
 import { GuideCorner } from './guide'
 import { FolderPicker } from './sidebar'
-import { birdFeet, drawIdleScene, drawTemariScene, drawProgressScene, drawSpool, drawWorkflowBackdrop, HopWalker, PALETTE, SeededRandom, TsugumiBird } from './tsugumiArt'
+import { birdFeet, drawIdleScene, drawTemariScene, drawProgressScene, drawSpool, drawWorkflowBackdrop, guideBirdPolygons, HopWalker, PALETTE, SeededRandom, TsugumiBird } from './tsugumiArt'
 import { L, language } from '../i18n'
 
 // ---- Art ---------------------------------------------------------------------------
@@ -64,40 +64,11 @@ function LowPolyBackground({ className }: { className?: string }) {
   )
 }
 
-/** The bird of the app icon, split into the bird, its wing (to flap around
- *  the shoulder, as the app's TsugumiBird does) and the branch it sits on. */
-type BirdArt = { bird: string; wing: string; perch: string }
-let birdArt: Promise<BirdArt> | undefined
-function loadBird() {
-  birdArt ??= fetch('/icon.svg').then((r) => r.text()).then((text) => {
-    const doc = new DOMParser().parseFromString(text, 'image/svg+xml')
-    const ser = new XMLSerializer()
-    const perch: string[] = [], bird: string[] = [], wing: string[] = []
-    // The icon's perch group also holds leaves above the branch: polygons low enough are the branch.
-    for (const p of [...(doc.querySelector('#perch')?.children ?? [])]) {
-      const ys = (p.getAttribute('points') ?? '').trim().split(/\s+/).map((xy) => Number(xy.split(',')[1]))
-      ;(ys.length && Math.min(...ys) >= 690 ? perch : bird).push(ser.serializeToString(p))
-    }
-    const wingPoints = new Set(TsugumiBird.facets.filter((f) => f.part === 'wing').map((f) => f.points.map((q) => `${q.x},${q.y}`).join(' ')))
-    for (const p of [...(doc.querySelector('#tsugumi-bird')?.children ?? [])]) {
-      const pts = (p.getAttribute('points') ?? '').trim().split(/\s+/).join(' ')
-      ;(wingPoints.has(pts) ? wing : bird).push(ser.serializeToString(p))
-    }
-    return { bird: bird.join(''), wing: wing.join(''), perch: perch.join('') }
-  }).catch(() => ({ bird: '', wing: '', perch: '' }))
-  return birdArt
-}
-
+/** The guide's bird (the in-app art, not the app icon), split into the bird and
+ *  its wing (to flap around the shoulder, as the app's TsugumiBird does). */
+let birdArt: { bird: string; wing: string } | undefined
 export function useBird() {
-  const [art, setArt] = useState<BirdArt>()
-  useEffect(() => {
-    let alive = true
-    void loadBird().then((a) => alive && setArt(a))
-    return () => {
-      alive = false
-    }
-  }, [])
-  return art
+  return (birdArt ??= guideBirdPolygons())
 }
 
 /** Home's bird with the key visual's temari (TsugumiTemariScene.swift), held

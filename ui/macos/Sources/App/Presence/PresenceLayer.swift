@@ -51,7 +51,7 @@ struct AvatarPose {
 /// from its beak tip to the middle of its body (what moves).
 enum BirdMetrics {
   static let scale: CGFloat = 0.075
-  static let feetToCenter = CGVector(dx: (500 - 508) * scale, dy: (480 - 706) * scale)
+  static let feetToCenter = CGVector(dx: (500 - 507) * scale, dy: (480 - 704) * scale)
 }
 
 private func + (p: CGPoint, v: CGVector) -> CGPoint { CGPoint(x: p.x + v.dx, y: p.y + v.dy) }
@@ -477,14 +477,14 @@ struct BirdFigure: View {
         CGAffineTransform(translationX: c.x, y: c.y).rotated(by: a).translatedBy(x: -c.x, y: -c.y)
       }
       if !flying { draw(BirdArt.legs) }
-      draw(BirdArt.tail, rotate(about: CGPoint(x: 330, y: 480), tail))
+      draw(BirdArt.tail, rotate(about: BirdArt.tailBase, tail))
       draw(BirdArt.body)
       draw(BirdArt.spots)
       let head = CGAffineTransform(translationX: peck * 0.4, y: peck)
       draw(BirdArt.head, head)
       draw(BirdArt.eye, head)
       draw(BirdArt.beak, head)
-      draw(BirdArt.wing, rotate(about: CGPoint(x: 545, y: 402), flap))
+      draw(BirdArt.wing, rotate(about: BirdArt.shoulder, flap))
     }
     .frame(width: 76 * zoom, height: 64 * zoom)
   }
