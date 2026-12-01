@@ -59,7 +59,7 @@ struct WorkflowTabs: View {
     // whatever the window size, sidebar width or project name.
     NavigationSplitView(columnVisibility: $workspace.columns) {
       if let tab = workspace.active {
-        WorkbenchSidebar(workspace: workspace, session: session, tab: tab, onSwitchProject: onSwitchProject)
+        WorkbenchSidebar(workspace: workspace, session: session, tab: tab)
           .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
           .windowTopStrip(height: safeTop) { WindowDragArea() }
           // Where the split view's own button was: at the sidebar's end, and

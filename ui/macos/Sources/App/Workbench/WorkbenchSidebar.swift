@@ -5,12 +5,10 @@ import TsugumiRPC
 /// Left column: workflow hierarchy, new Cards (each with a definition folder
 /// of its own) and the Cards shown in the current scope.
 struct WorkbenchSidebar: View {
-  @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
   @Bindable var workspace: Workspace
   let session: ProjectSession
   @Bindable var tab: WorkflowTab
-  let onSwitchProject: (() -> Void)?
   @State private var defSearch = ""
   /// Expanded tree nodes; kept across searches and reloads.
   @State private var expanded: Set<String> = ["origin:"]
@@ -18,9 +16,6 @@ struct WorkbenchSidebar: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if let onSwitchProject {
-        homeButton(onSwitchProject)
-      }
       List(selection: Binding(get: { tab.selection }, set: { tab.selection = $0 })) {
         ScopeRow(workspace: workspace, session: session, tab: tab, scope: [], depth: 0)
         Section {
@@ -43,49 +38,27 @@ struct WorkbenchSidebar: View {
       }
       .listStyle(.sidebar)
       .safeAreaInset(edge: .bottom, spacing: 0) {
-        // The project's versions, and the settings window (⌘,) at its settings.
+        // The settings window (⌘,) at this project's settings. The versions
+        // open from the status bar's revision.
         HStack {
           Button {
-            openWindow(id: "versions", value: ProjectRef(path: session.identity.url.path))
-          } label: { Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 13)).frame(width: 26, height: 22) }
-            .buttonStyle(.borderless)
-            .help("版の履歴（git、⌥⌘Y）")
-            .accessibilityLabel("版の履歴")
-            .guideTarget("versions")
-          Button {
             ProjectSettingsPane.open(session, with: openSettings)
-          } label: { Image(systemName: "gearshape").font(.system(size: 13)).frame(width: 26, height: 22) }
+          } label: {
+            Image(systemName: "gearshape").font(.system(size: 16)).frame(width: 30, height: 28)
+              .contentShape(Rectangle())
+          }
             .buttonStyle(.borderless)
             .help("このプロジェクトの設定（設定ウインドウの「このプロジェクト」）")
             .accessibilityLabel("プロジェクトの設定")
             .guideTarget("project_settings")
           Spacer()
         }
-        .padding(.horizontal, 8).padding(.vertical, 5)
+        .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 4)
       }
     }
     .alert("取り込めませんでした", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
       Button("OK", role: .cancel) {}
     } message: { Text(importError ?? "") }
-  }
-
-  /// Keep the Home mark above the scroll view, outside its title-bar edge effect.
-  private func homeButton(_ action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      HStack(spacing: 8) {
-        Image(nsImage: NSApp.applicationIconImage)
-          .resizable().scaledToFit().frame(width: 36, height: 36)
-        Text(verbatim: "Tsugumi").font(.title2.weight(.semibold))
-      }
-      .frame(height: 50)
-      .padding(.horizontal, 25)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .help(tip(String(localized: "Home へ戻る"), .home))
-    .accessibilityLabel("Home へ戻る")
-    .guideTarget("home")
   }
 
   /// Externals of this project: their definitions (copied into the scope as
