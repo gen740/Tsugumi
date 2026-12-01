@@ -82,19 +82,45 @@ enum TsugumiBird {
   }
 }
 
-/// The bird standing still, facing right, as large as fits (Home and the
-/// loading screen).
+/// The bird standing still on a low-poly branch, facing right, as large as
+/// fits (Home and the loading screen).
 struct StillBird: View {
-  private static let size = CGSize(width: TsugumiBird.beakTip - TsugumiBird.tailTip, height: TsugumiBird.feet.y - TsugumiBird.crown)
+  /// Room below the feet for the branch, in the bird's SVG units.
+  private static let perch: CGFloat = 46
+  private static let size = CGSize(width: TsugumiBird.beakTip - TsugumiBird.tailTip,
+                                   height: TsugumiBird.feet.y - TsugumiBird.crown + perch)
 
   var body: some View {
     Canvas { g, size in
       let k = min(size.width / Self.size.width, size.height / Self.size.height)
-      let left = (size.width - Self.size.width * k) / 2, bottom = (size.height + Self.size.height * k) / 2
-      TsugumiBird.draw(g, at: CGPoint(x: left + (TsugumiBird.feet.x - TsugumiBird.tailTip) * k, y: bottom), scale: k, pose: BirdPose())
+      let left = (size.width - Self.size.width * k) / 2
+      let feetY = (size.height + Self.size.height * k) / 2 - Self.perch * k
+      Self.drawBranch(g, left: left, width: Self.size.width * k, y: feetY, k: k)
+      TsugumiBird.draw(g, at: CGPoint(x: left + (TsugumiBird.feet.x - TsugumiBird.tailTip) * k, y: feetY), scale: k, pose: BirdPose())
     }
     .aspectRatio(Self.size.width / Self.size.height, contentMode: .fit)
     .accessibilityHidden(true)
+  }
+
+  /// A tapering branch under the feet, two facets and two leaves, like the
+  /// key visual's perch.
+  private static func drawBranch(_ g: GraphicsContext, left: CGFloat, width: CGFloat, y: CGFloat, k: CGFloat) {
+    let x0 = left - 6 * k, x1 = left + width + 6 * k
+    let top: [CGPoint] = [CGPoint(x: x0, y: y + 2 * k), CGPoint(x: x1, y: y - 4 * k),
+                          CGPoint(x: x1, y: y + 6 * k), CGPoint(x: x0, y: y + 22 * k)]
+    let under: [CGPoint] = [CGPoint(x: x0, y: y + 12 * k), CGPoint(x: x1, y: y + 1 * k),
+                            CGPoint(x: x1, y: y + 6 * k), CGPoint(x: x0, y: y + 22 * k)]
+    for (points, color) in [(top, TsugumiPalette.hex(0x7a5236)), (under, TsugumiPalette.hex(0x553824))] {
+      var p = Path(); p.addLines(points); p.closeSubpath()
+      g.fill(p, with: .color(color))
+    }
+    for (x, dir) in [(left + width * 0.18, -1.0), (left + width * 0.82, 1.0)] as [(CGFloat, CGFloat)] {
+      var leaf = Path()
+      leaf.addLines([CGPoint(x: x, y: y + 6 * k), CGPoint(x: x + dir * 30 * k, y: y + 26 * k),
+                     CGPoint(x: x + dir * 8 * k, y: y + 34 * k)])
+      leaf.closeSubpath()
+      g.fill(leaf, with: .color(TsugumiPalette.olive))
+    }
   }
 }
 

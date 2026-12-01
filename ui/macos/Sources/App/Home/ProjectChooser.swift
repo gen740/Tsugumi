@@ -297,7 +297,7 @@ struct HomeBackground: View {
   }
 }
 
-/// The left column of home: the bird telling tips, the name, and the ways
+/// The left column of home: the bird on its branch, the name, and the ways
 /// in; together a little above the middle.
 private struct HomeSidebar: View {
   @Binding var showDemos: Bool
@@ -307,8 +307,6 @@ private struct HomeSidebar: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       Spacer(minLength: 0)
-      HomeTipBubble()
-        .padding(.horizontal, 18)
       StillBird()
         .frame(height: 100)
         .frame(maxWidth: .infinity)
