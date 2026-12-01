@@ -108,11 +108,30 @@ enum CheckpointSounds {
   @MainActor static func play(_ sound: String, read: ((String) async throws -> Data)?) async {
     guard !sound.isEmpty else { return }
     if isPreset(sound) {
-      if let url = presetURL(sound) { NSSound(contentsOf: url, byReference: true)?.play() }
+      if let url = presetURL(sound) { start(NSSound(contentsOf: url, byReference: true)) }
       return
     }
     guard let read, isProjectSound(sound), let data = try? await read(sound) else { return }
-    NSSound(data: data)?.play()
+    start(NSSound(data: data))
+  }
+
+  /// Sounds still playing. NSSound stops when it is released, so each one is
+  /// held here until it finishes.
+  @MainActor private static var playing: [ObjectIdentifier: (NSSound, Finished)] = [:]
+
+  @MainActor private static func start(_ sound: NSSound?) {
+    guard let sound else { return }
+    let finished = Finished()
+    sound.delegate = finished
+    playing[ObjectIdentifier(sound)] = (sound, finished)
+    if !sound.play() { playing[ObjectIdentifier(sound)] = nil }
+  }
+
+  private final class Finished: NSObject, NSSoundDelegate {
+    func sound(_ sound: NSSound, didFinishPlaying flag: Bool) {
+      let id = ObjectIdentifier(sound)
+      MainActor.assumeIsolated { CheckpointSounds.playing[id] = nil }
+    }
   }
 }
 
