@@ -98,6 +98,7 @@ enum FailureCode:ubyte {
 table Failure { code:FailureCode; message:string (required); request_id:string; conversation_lock:ConversationLock; provider_code:string; }
 // Empty request inspects schema metadata. Discard requires the human principal
 // and exactly the database and table names reported by the service.
+/// Read the saved state database's tables; discard removes the named tables.
 table SavedStateRequest { database:string; discard:[string]; }
 table SavedState { database:string; tables:[string]; }
 table Acknowledgement { accepted:bool; }

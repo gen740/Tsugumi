@@ -180,8 +180,8 @@ auto AgentOperations() -> const std::vector<AgentOperation>& {
       for (const auto name : kHidden) hidden = hidden || request == name;
       if (hidden) continue;
       const auto operation = std::regex_replace(request, std::regex("Request$"), "");
-      out.push_back({ToolName(request), value->name()->str(),
-                     operation + ": " + Documentation(object->documentation()),
+      const auto doc = Documentation(object->documentation());
+      out.push_back({ToolName(request), value->name()->str(), doc.empty() ? operation : doc,
                      ObjectSchema(value->union_type()->index(), 0)});
     }
     return out;

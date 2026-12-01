@@ -8,19 +8,25 @@ namespace Tsugumi.Agent;
 enum Action:ubyte { Resume, Retry, Continue, Compact, Reset }
 
 // Conversation-specific selection; global provisioning uses the Host contract.
+/// Select the provider and model of one conversation.
 table ConfigureRequest { provider:Tsugumi.Service.ProviderSelection (required); conversation_id:string (required); }
 
 /// What a conversation is for: the person's project worker or the scripted
 /// guide. Absent means worker.
 enum ConversationRole:ubyte { worker, guide }
 
+/// Create a conversation in project_id's project, or open the one named conversation_id; role guide makes the guide's conversation.
 table ConversationCreateRequest { conversation_id:string; project_id:string; role:ConversationRole; }
+/// List the conversations of project_id's project with their id, title and last update.
 table ConversationListRequest { project_id:string; }
 // Reading or observing a conversation never starts or resumes a turn.
+/// Read a conversation: its messages, tool calls, helpers and chat rows.
 table ConversationGetRequest { conversation_id:string (required); }
+/// Delete a conversation and its records.
 table ConversationDeleteRequest { conversation_id:string (required); }
 // text is an explicit user message. Project context is read inside core,
 // after authorization, never silently appended by a UI.
+/// Send the person's message to a conversation and start a turn.
 table ConversationSendRequest {
   conversation_id:string (required); turn_id:string (required); text:string (required);
   selected_cards:[string]; selected_displays:[string]; skill_names:[string]; intent:string;
@@ -31,20 +37,26 @@ table ConversationSendRequest {
   scoped_skill:string;
 }
 // Resume is an explicit user request; restart/reconnect never sends it.
+/// Resume, retry, continue, compact or reset a conversation.
 table ConversationActionRequest { conversation_id:string (required); action:Action; }
+/// Stop a conversation's running turn.
 table ConversationCancelRequest { conversation_id:string (required); }
 // Whether a run the Agent started in this conversation, ending after the
 // turn that started it, brings the conversation back with a note of its
 // outcome. On unless the person turns it off; human principal only.
+/// Set whether a run the Agent started brings the conversation back when it ends.
 table ConversationRunWakeRequest { conversation_id:string (required); run_wake:bool; }
 // Durable sequence numbers allow another connection to resume observation.
+/// Read a conversation's events after after_seq, at most limit.
 table EventsRequest { conversation_id:string (required); after_seq:ulong; limit:uint = 200; }
+/// List the Agent's tools with their descriptions and input schemas.
 table ToolCatalogRequest {}
 // Reserve a durable conversation call number before dispatch, so connection
 // retries and approval retries can reuse it. Not exposed as a model tool.
 // project_id ensures the external tool conversation before reserving the ID.
 table CallIdRequest { conversation_id:string (required); name:string; arguments_json:string; project_id:string; }
 table CallId { id:string (required); }
+/// Call one Agent tool by name with arguments_json in a conversation of project_id's project.
 table ToolCallRequest { conversation_id:string (required); project_id:string; name:string (required); arguments_json:string (required); op_id:string (required); }
 // Cancels only this connection's in-flight ToolCallRequest, including a queued
 // call. It interrupts the call's wait, not the project run it may have started.
@@ -55,6 +67,7 @@ table ToolCallCancelRequest { request_id:ulong; }
 // applies to that one call.
 table DecisionResolveRequest { request_id:string (required); allow:bool; }
 // Pass next_cursor back with the same filters.
+/// List the access decisions of a conversation, request or project, or with pending_only those still waiting; pass next_cursor to continue.
 table DecisionListRequest {
   conversation_id:string; request_id:string; project_id:string; pending_only:bool; cursor:long;
 }
@@ -75,6 +88,7 @@ table Shown { path:string; project_id:string; shown:bool; opened:bool; url:strin
 table CloseRequest { path:string (required); }
 table Closed { stopped:bool; held_by:Tsugumi.Service.Holder; }
 
+/// Summarize a conversation's latest progress with the provider's model.
 table ConversationSummarizeRequest { conversation_id:string (required); provider:Tsugumi.Service.ProviderSelection; }
 
 union RequestPayload {
