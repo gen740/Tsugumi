@@ -32,7 +32,7 @@ import TsugumiTestSupport
   stage.project = "/a"
   stage.away = true
   #expect(guide.birdAway("/a") && !guide.birdAway("/b") && !guide.birdAway(nil))
-  // A window that takes a project on Home while the bird flies into its loading card.
+  // A window on Home that takes a project while the bird is out (by a demo's card).
   let home = GuideStage()
   home.away = true
   #expect(guide.birdAway(nil))

@@ -19,7 +19,6 @@ struct LoadingPresentation<Item: Equatable, Overlay: View>: ViewModifier {
       .overlay {
         if let shown {
           overlay(shown)
-            .environment(\.loadingShown, item != nil)
             .transition(.opacity)
             // let clicks through as soon as loading is over, even while fading
             .allowsHitTesting(item != nil)
@@ -58,16 +57,6 @@ struct LoadingPresentation<Item: Equatable, Overlay: View>: ViewModifier {
   }
 }
 
-private struct LoadingShownKey: EnvironmentKey { static let defaultValue = true }
-
-extension EnvironmentValues {
-  /// False once loading is over and the overlay is fading out.
-  var loadingShown: Bool {
-    get { self[LoadingShownKey.self] }
-    set { self[LoadingShownKey.self] = newValue }
-  }
-}
-
 extension View {
   /// Generic form: any overlay, shown for `item` with the timing above.
   func loadingPresentation<Item: Equatable, Overlay: View>(
@@ -77,13 +66,12 @@ extension View {
     modifier(LoadingPresentation(item: item, minimumVisible: minimumVisible, fadeOut: fadeOut, overlay: overlay))
   }
 
-  /// Covers this view with the Tsugumi loading card while `content` is non-nil.
+  /// Covers this view with the Tsugumi loading screen while `content` is non-nil.
   func tsugumiLoading(_ content: LoadingContent?, onCancel: (() -> Void)? = nil) -> some View {
     loadingPresentation(content) { c in
-      // Part of the window: its own background, no floating panel.
       ZStack {
         Color(nsColor: .windowBackgroundColor)
-        TsugumiLoadingCard(content: c, onCancel: onCancel)
+        TsugumiLoadingView(content: c, onCancel: onCancel)
       }
       .ignoresSafeArea()
     }

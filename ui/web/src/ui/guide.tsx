@@ -226,15 +226,12 @@ const visible = (el: Element | null | undefined) => !!el && (el as HTMLElement).
 
 /** The bird away from home, over the whole page: it flies to what Tsugumi
  *  points at, perches beside it with its bubble, and flies home when the
- *  bubble is closed. When a project loads it flies into the loading card's
- *  bird and grows to its size (the card's bird is it), and comes out of it
- *  again when loading ends. Without motion it appears there instead of flying. */
+ *  bubble is closed. Without motion it appears there instead of flying. */
 export function GuideFlyer() {
   useObserve(guide, prefs)
   const [box, setBox] = useState<Box>()
   const [arrived, setArrived] = useState(false)
   const [moving, setMoving] = useState(false)
-  const [inCard, setInCard] = useState(false)
   const bubbleRef = useRef<HTMLDivElement>(null)
   // Where the bird goes: what Tsugumi points at, or (the chat's Agent at work) the Card it works on.
   const writing = guide.writer?.at(Date.now() / 1000)?.card
@@ -243,7 +240,7 @@ export function GuideFlyer() {
   const workLine = thought ?? working?.line
   const target = guide.present ? guide.bubble?.target ?? (working?.card ? `card:${working.card}` : undefined) : undefined
   const still = prefs.tsugumiStill
-  // Where the target and home are now (Cards move with the canvas, loading comes and goes).
+  // Where the target and home are now (Cards move with the canvas).
   const [tick, setTick] = useState(0)
   useEffect(() => {
     if (!target?.startsWith('card:')) {
@@ -260,14 +257,6 @@ export function GuideFlyer() {
     const el = [...document.querySelectorAll('[data-guide-home]')].find(visible)
     const r = el?.getBoundingClientRect()
     return r ? { left: r.left + r.width / 2 - BIRD.w / 2, top: r.bottom - 4 - BIRD.h, width: BIRD.w, height: BIRD.h, flip: true } : undefined
-  }
-  const loadingBox = (): Box | undefined => {
-    const el = [...document.querySelectorAll('[data-guide-loading] .tsugumi-bird')].find(visible)
-    const r = el?.getBoundingClientRect()
-    if (!r || !r.width) return undefined
-    // The flying bird's picture (viewBox 130 270 680 470) laid over the card's bird.
-    const width = r.width / (616 / 680), height = r.height / (410 / 470)
-    return { left: r.left - (30 / 680) * width, top: r.top - (28 / 470) * height, width, height, flip: false }
   }
   const scrolled = useRef<string>()
   const perchBox = (): Box | undefined => {
@@ -298,14 +287,13 @@ export function GuideFlyer() {
   // Where the user dragged the perched bird out of the way, for the target it stands by.
   const [nudge, setNudge] = useState<{ target: string; dx: number; dy: number }>()
   const [drag, setDrag] = useState<{ x0: number; y0: number; dx: number; dy: number }>()
-  const loading = guide.available ? loadingBox() : undefined
-  let perch = loading ? undefined : perchBox()
+  let perch = perchBox()
   if (perch && nudge && nudge.target === target) perch = { ...perch, left: perch.left + nudge.dx * (perch.zoom ?? 1), top: perch.top + nudge.dy * (perch.zoom ?? 1) }
   // The whole answer is in the chat (to the right): the bird turns to look at it.
   if (perch && guide.bubble?.more && guide.speakingChat) perch = { ...perch, flip: false }
-  const home = !loading && !perch ? homeBox() : undefined
-  const goal = loading ? 'loading' : perch ? 'perch' : 'home'
-  const at = loading ?? perch ?? home
+  const home = !perch ? homeBox() : undefined
+  const goal = perch ? 'perch' : 'home'
+  const at = perch ?? home
   const canvasPerch = target?.startsWith('card:') ? perch : undefined
   const key = goal + (at ? `${Math.round(at.left)},${Math.round(at.top)}` : '')
   void tick
@@ -319,32 +307,16 @@ export function GuideFlyer() {
       const t = setTimeout(() => { setMoving(false); then() }, ms)
       return () => { cancelAnimationFrame(frame); clearTimeout(t) }
     }
-    if (goal === 'loading' && loading) {
-      if (!guide.away) {
-        const h = homeBox()
-        if (!h) return
-        setBox(h)
-        setAway(true)
-      }
-      setInCard(false)
-      setArrived(false)
-      if (guide.bubble?.target?.startsWith('demo:')) guide.dismissBubble()
-      document.body.classList.add('guide-handoff')
-      return flyTo(loading, () => { setInCard(true); document.body.classList.remove('guide-handoff') })
-    }
-    document.body.classList.remove('guide-handoff')
     if (goal === 'perch' && perch) {
       if (canvasPerch) {
         setBox(perch)
-        setInCard(false)
         setAway(true)
         setMoving(false)
         setArrived(true)
         return
       }
-      if (!guide.away || inCard) {
-        if (!inCard) setBox(homeBox() ?? perch)
-        setInCard(false)
+      if (!guide.away) {
+        setBox(homeBox() ?? perch)
         setAway(true)
       }
       setArrived(false)
@@ -352,7 +324,6 @@ export function GuideFlyer() {
     }
     if (guide.away) {
       setArrived(false)
-      setInCard(false)
       // No home shown yet (Home has gone, the chat not there yet): it waits where it is.
       const h = homeBox()
       if (!h) return
@@ -360,9 +331,9 @@ export function GuideFlyer() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
-  if (!guide.away || !box || inCard) return <>
+  if (!guide.away || !box) return <>
     <GuideRings />
-    {!guide.away && !loading && !guide.bubble && home && thought && <div className="guide-work-line material" aria-live="polite"
+    {!guide.away && !guide.bubble && home && thought && <div className="guide-work-line material" aria-live="polite"
       style={{ left: Math.min(home.left, window.innerWidth - 228), top: home.top + home.height + 6, maxWidth: 220 }}>{thought}</div>}
   </>
   const shownBox = canvasPerch ?? box
@@ -459,7 +430,6 @@ async function openDemo(id: string) {
   if (!demo) return
   try {
     const p = await app.copyDemo(demo.id)
-    // The bird stays by the demo's card until the loading card comes, then flies into it.
     guide.startTour(demo, p)
     windowActions?.openProject(p)
     guide.actionFinished('open_demo', p)

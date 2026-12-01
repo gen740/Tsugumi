@@ -13,7 +13,6 @@ enum HomeTips {
     String(localized: "「デモを見る」から、Collatz などの例をすぐに開けるよ"),
     String(localized: "名前は「継ぐ・積む・組む」から。処理を継ぎ、試行を積み、実験を組むよ"),
     String(localized: "つぐみ → つむぐ。試行錯誤をつないで、研究を「紡ぐ」道具でありたいんだ"),
-    String(localized: "くわえている手毬の糸は「紡ぐ」から。この糸が Card をつなぐ配線になるよ"),
     String(localized: "ツグミは冬に日本へ渡ってくる鳥。数歩跳ねては立ち止まって、あたりを確かめるよ"),
     String(localized: "冬はさえずらず口を「噤む」から、ツグミという名になったという説もあるよ"),
   ]

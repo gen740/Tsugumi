@@ -1,4 +1,4 @@
-/* shell area styles: the window, home, loading card, problem page, status
+/* shell area styles: the window, home, loading screen, problem page, status
    bar, bottom panel (log by stage, timeline, terminal) and the sidebar. */
 :root {
   --indigo: #5856d6; --cyan: #32ade6; --mint: #00c7be; --teal: #30b0c7;
@@ -63,33 +63,18 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
   .statusbar .sb-not-min { display: none; }
 }
 
-/* ---- loading card ---- */
+/* ---- loading screen ---- */
 .loading-overlay { position: absolute; inset: 0; z-index: 200; background: var(--window-bg); display: flex; align-items: center; justify-content: center;
   animation: loading-in 0.12s ease-in; transition: opacity 0.2s ease-out; }
 .loading-overlay.leaving { opacity: 0; }
 @keyframes loading-in { from { opacity: 0; } to { opacity: 1; } }
-.loading-card-stack { display: flex; flex-direction: column; align-items: center; }
-.loading-wire { width: 1.7px; height: 54px; background: color-mix(in srgb, var(--secondary) 75%, transparent); }
-.loading-port { width: 10px; height: 10px; margin: -5px 0; z-index: 1; position: relative; }
-.loading-port.input { border-radius: 2px; background: var(--control-bg); border: 1.5px solid var(--secondary); }
-.loading-port.output { border-radius: 50%; background: var(--accent); }
-.loading-card { width: 380px; background: var(--control-bg); border-radius: 12px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--secondary) 50%, transparent);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06); }
-:root[data-theme="dark"] .loading-card { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
-.loading-picture { position: relative; height: 150px; overflow: hidden; }
-.loading-picture .low-poly { position: absolute; inset: 0; width: 100%; height: 100%; }
-.loading-shade { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; background: linear-gradient(transparent, rgba(0, 0, 0, 0.45)); }
-.loading-picture canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-/* the faint workflow behind the bird, fading toward the bottom */
-.loading-picture .loading-backdrop { opacity: 0.5; mask-image: linear-gradient(#000 50%, transparent); }
-/* where the bird stands, for the guide's bird to land on (drawn on the canvas) */
-.loading-picture .tsugumi-bird { position: absolute; pointer-events: none; }
-.loading-text { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; padding: 16px 70px; }
-.loading-percent { font-size: 26px; font-weight: 700; font-family: ui-rounded, system-ui, sans-serif; }
-.loading-spool { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.loading-screen { width: 380px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.loading-screen .still-bird { height: 72px; margin-bottom: 6px; }
+.loading-bar { width: 280px; height: 6px; accent-color: var(--accent); }
 
 /* ---- the bird ---- */
 .low-poly { display: block; }
+.still-bird { display: block; }
 
 /* ---- problem page ---- */
 .problem-page { flex: 1; background: var(--window-bg); padding: 60px 32px 32px; }
@@ -133,7 +118,7 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .home-window { display: flex; height: 100%; min-height: 0; }
 .home-sidebar { position: relative; width: 250px; flex: none; overflow: hidden; color: var(--tsugumi-cream); color-scheme: dark; }
 .home-sidebar-content { position: relative; display: flex; flex-direction: column; gap: 10px; height: 100%; padding-bottom: 12px; }
-.home-scene { position: relative; height: 150px; margin-top: 30px; }
+.home-sidebar .still-bird { height: 100px; margin: 36px auto 6px; }
 .home-title { font-size: 28px; font-weight: 700; padding: 0 18px; color: var(--tsugumi-cream); }
 .home-buttons { padding: 0 18px; }
 .home-buttons .btn:not(.btn-prominent) { background: rgba(255, 255, 255, 0.14); color: var(--tsugumi-cream); border-color: rgba(255, 255, 255, 0.2); }

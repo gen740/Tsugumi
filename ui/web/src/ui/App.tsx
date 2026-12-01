@@ -248,6 +248,12 @@ export function App() {
     return () => window.removeEventListener('beforeunload', before)
   }, [])
 
+  // A project opens in this window: what was said by a demo's card on Home is done.
+  const projectDir = workspace.session?.dir
+  useEffect(() => {
+    if (projectDir && guide.bubble?.target?.startsWith('demo:')) guide.dismissBubble()
+  }, [projectDir])
+
   let body: JSX.Element
   if (app.staleHostState) {
     body = <Empty title={L('保存データが古い形式のため、読み込めません。')} icon="gearshape">

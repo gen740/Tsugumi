@@ -80,7 +80,7 @@ final class AppModel {
   }
 
   /// First-start preparation of the shared VM happens when the first
-  /// project opens (its loading card shows the steps), never here.
+  /// project opens (its loading screen shows the steps), never here.
   let preparing: LoadingContent? = nil
 
   @ObservationIgnored private var launchProjectTaken = false

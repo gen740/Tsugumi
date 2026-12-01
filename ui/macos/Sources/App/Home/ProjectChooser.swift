@@ -297,8 +297,8 @@ struct HomeBackground: View {
   }
 }
 
-/// The left column of home: the bird on its branch with the temari, telling
-/// tips, the name, and the ways in; together a little above the middle.
+/// The left column of home: the bird telling tips, the name, and the ways
+/// in; together a little above the middle.
 private struct HomeSidebar: View {
   @Binding var showDemos: Bool
   let onNew: () -> Void
@@ -309,13 +309,15 @@ private struct HomeSidebar: View {
       Spacer(minLength: 0)
       HomeTipBubble()
         .padding(.horizontal, 18)
-      TsugumiTemariScene(birdScale: 0.19)
-        .frame(height: 150)
-        .padding(.top, -6)
-      // small here: a thicker thread than the key visual's, to read as well
-      TsugumiWordmark(weight: 6.5)
-        .frame(width: 190, alignment: .leading)
+      StillBird()
+        .frame(height: 100)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+      Text(verbatim: "Tsugumi")
+        .font(.system(size: 28, weight: .bold))
+        .foregroundStyle(TsugumiPalette.cream)
         .padding(.horizontal, 18)
+        .accessibilityAddTraits(.isHeader)
       VStack(alignment: .leading, spacing: 8) {
         Button(action: onNew) { Label("新規プロジェクト…", systemImage: "plus.square").frame(maxWidth: .infinity, alignment: .leading) }
           .controlSize(.large).buttonStyle(.borderedProminent)

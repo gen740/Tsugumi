@@ -291,14 +291,14 @@ private struct ChatColumn<Content: View>: View {
 }
 
 /// What the window shows instead of the workbench while the environment is
-/// not usable: the loading card while it starts and connects (`loading(_:)`),
+/// not usable: the loading screen while it starts and connects (`loading(_:)`),
 /// the problem page when it stopped or failed (`hasProblem(_:)`). A restart
 /// for attached folders is neither: the window keeps the project and the chat,
 /// and the status bar shows the restart.
 @MainActor
 enum EnvironmentOverlay {
 
-  /// What the loading card says while the environment starts or the project
+  /// What the loading screen says while the environment starts or the project
   /// opens; nil once connected or when there is a problem to show instead.
   static func loading(_ session: ProjectSession) -> LoadingContent? {
     guard !session.connected, !session.restartingEnvironment else { return nil }
@@ -325,7 +325,7 @@ enum EnvironmentOverlay {
   /// stopped or shows the window's own "starting" state. hostd refuses some
   /// starts before it changes the environment (for example, a project
   /// identity registered in another folder): no state event follows, so the
-  /// loading card would wait forever or the stopped page would hide the
+  /// loading screen would wait forever or the stopped page would hide the
   /// reason. nil while hostd is still starting the environment (its events
   /// carry it on) or once it has reported a failure of its own.
   static func refusedStart(_ environment: EnvironmentState, error: Error) -> EnvironmentState? {

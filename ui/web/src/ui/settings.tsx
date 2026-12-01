@@ -175,7 +175,7 @@ function GeneralSettings() {
         <Row label={L('チャットの送信キー')}>
           <Select<SendKey> value={prefs.sendKey} onChange={(v) => prefs.set('sendKey', v)} options={options(SEND_KEY_LABELS)} />
         </Row>
-        <Row label={L('Tsugumi のアニメーション')} help={L('Home と読み込み中の Tsugumi を動かすかどうか。デフォルトは macOS の「視差効果を減らす」（ブラウザの「動きを減らす」）に合わせます。')}>
+        <Row label={L('Tsugumi のアニメーション')} help={L('ガイドと Agent の Tsugumi を動かすかどうか。デフォルトは macOS の「視差効果を減らす」（ブラウザの「動きを減らす」）に合わせます。')}>
           <Select<Motion> value={prefs.tsugumiMotion} onChange={(v) => prefs.set('tsugumiMotion', v)} options={options(MOTION_LABELS)} />
         </Row>
       </Section>

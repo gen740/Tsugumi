@@ -72,8 +72,6 @@ span[data-guide] { display: inline-flex; }
 .guide-reply-field { display: flex; align-items: center; gap: 4px; }
 .guide-reply-field .field { flex: 1; min-width: 0; font-size: 12.5px; padding: 3px 7px; }
 
-/* The guide's bird is flying into the loading card: the card's bird waits for it. */
-body.guide-handoff [data-guide-loading] .tsugumi-bird { opacity: 0; }
 .guide-more { border: 0; background: none; padding: 0; text-align: left; color: var(--tsugumi-rufous); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .guide-more:hover { text-decoration: underline; }
 .guide-flying-bird.draggable { pointer-events: auto; cursor: grab; }

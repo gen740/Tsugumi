@@ -47,7 +47,7 @@ Why the process itself must be kept, and not only a clean result, is in [Backgro
 
 First, *tsugu*, *tsumu*, *kumu*: to carry on, to stack, to assemble. Pass small steps of processing from one to the next, stack trial and error one layer at a time, and assemble them into the analysis that tests your own question. Try, check, and hand on to the next step—that is what research is.
 
-Then, from *tsugumi* to *tsugumu*, and by swapping its sounds, to *tsumugu*—to spin. The tool helps you spin your own research out of fragments of trial and error. The *temari* thread ball and the thread in the bird's beak, on screen, come from this: a single thread drawn from the *temari* becomes the wire connecting Card to Card.
+Then, from *tsugumi* to *tsugumu*, and by swapping its sounds, to *tsumugu*—to spin. The tool helps you spin your own research out of fragments of trial and error. The *temari* thread ball and the thread in the bird's beak, in the key visual, come from this: a single thread drawn from the *temari* becomes the wire connecting Card to Card.
 
 The other origin is the bird, the dusky thrush (*tsugumi* in Japanese). A winter visitor to Japan about 24 cm long, it hops a few steps on the ground, stops, and stands upright to look around. It does not dash blindly ahead; it moves, pauses to take its bearings, and moves on. That is how research with AI should move.
 
