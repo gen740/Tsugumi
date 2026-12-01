@@ -152,12 +152,15 @@ public final class SharedVM: NSObject, VZVirtualMachineDelegate, VZVirtioSocketL
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       console.open(console: consoleURL)
       setVMState(.starting(.image))
+      // Binary cache settings that cannot be read fail the start like any
+      // other: the VM never runs with other caches than the ones chosen.
+      if !cacheProblem.isEmpty { throw LauncherError.startFailed(reason: cacheProblem, log: "") }
       let files = try installImage(image)
       setVMState(.starting(.disk))
       try ensureDisk(storeImage, gib: resources.storeGiB, what: "store")
       setVMState(.starting(.boot))
       console.note("starting the VM: \(resources.cpus) CPUs, \(resources.memoryGiB) GiB memory, store \(resources.storeGiB) GiB (image \(image.version)), x86_64-linux: \(X86Emulation.chosen.rawValue)")
-      let config = try configuration(files: files, resources: resources, cacheConfiguration: cacheConfiguration, cacheNetrc: cacheNetrc, cacheProblem: cacheProblem)
+      let config = try configuration(files: files, resources: resources, cacheConfiguration: cacheConfiguration, cacheNetrc: cacheNetrc)
       try await boot(config, generation: generation)
     } catch {
       console.note("start failed: \(error)")
@@ -252,7 +255,7 @@ public final class SharedVM: NSObject, VZVirtualMachineDelegate, VZVirtioSocketL
     try h.close()
   }
 
-  private func configuration(files: BootFiles, resources: VMResources, cacheConfiguration: String, cacheNetrc: String, cacheProblem: String) throws -> VZVirtualMachineConfiguration {
+  private func configuration(files: BootFiles, resources: VMResources, cacheConfiguration: String, cacheNetrc: String) throws -> VZVirtualMachineConfiguration {
     let c = VZVirtualMachineConfiguration()
     let boot = VZLinuxBootLoader(kernelURL: files.kernel)
     let x86 = X86Emulation.chosen
@@ -283,7 +286,6 @@ public final class SharedVM: NSObject, VZVirtualMachineDelegate, VZVirtioSocketL
       try handle.close()
       guard rename(temporary.path, file.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
-    if !cacheProblem.isEmpty { console.note(cacheProblem) }
     let caches = VZVirtioFileSystemDeviceConfiguration(tag: "tsugumi-binary-caches")
     caches.share = VZSingleDirectoryShare(directory: VZSharedDirectory(url: cacheDirectory, readOnly: true))
     c.directorySharingDevices = (0..<Self.slotCount).map { i in

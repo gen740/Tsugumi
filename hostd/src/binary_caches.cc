@@ -251,13 +251,12 @@ auto PrepareBinaryCaches(const std::filesystem::path& support)
     caches = Read(support);
   } catch (const std::exception& error) {
     // Parsing/validation diagnostics never include the submitted credentials.
-    result.problem =
-        std::string("The binary cache settings were not applied: ") +
-        (dynamic_cast<const CacheInvalid*>(&error) ? error.what()
-                                                   : kUnreadable) +
-        std::string(
-            " Only the default caches are used until they are saved "
-            "again in Settings.");
+    // The VM helper fails the start with it (no fallback to other caches).
+    result.problem = std::string("The binary cache settings cannot be read: ") +
+                     (dynamic_cast<const CacheInvalid*>(&error)
+                          ? std::string(error.what())
+                          : std::string(kUnreadable) + ".") +
+                     " Save them again in Settings.";
     return result;
   }
   if (caches.empty()) return result;
