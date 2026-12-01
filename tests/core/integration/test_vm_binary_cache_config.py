@@ -55,10 +55,9 @@ def effective(tmp_path: Path, snapshot: str | None) -> tuple[int, dict[str, str]
     return 0, values, ""
 
 
-@pytest.mark.parametrize("snapshot", [None, ""], ids=["snapshot-not-mounted", "no-caches"])
-def test_without_configured_caches_the_guest_uses_only_the_pinned_defaults(tmp_path, snapshot):
-    """A missing snapshot (the mount failed) and an empty one both leave the default caches and keys."""
-    code, values, error = effective(tmp_path, snapshot)
+def test_without_configured_caches_the_guest_uses_only_the_pinned_defaults(tmp_path):
+    """An empty snapshot leaves the default caches and keys."""
+    code, values, error = effective(tmp_path, "")
     assert code == 0, error
     assert values["substituters"].split() == DEFAULTS
     assert {key.split(":")[0] for key in values["trusted-public-keys"].split()} == DEFAULT_KEY_NAMES
@@ -81,11 +80,17 @@ def test_a_configured_cache_is_added_to_the_defaults(tmp_path):
     assert values["netrc-file"] == f"{GUEST}/netrc"
 
 
-def test_a_snapshot_nix_cannot_parse_is_detected_before_the_daemon_starts(tmp_path):
-    """/init asks `nix config show` first: a broken snapshot fails there, and is then left out."""
+def test_a_snapshot_nix_cannot_parse_fails_the_start_before_the_daemon_starts(tmp_path):
+    """/init asks `nix config show` first: a broken snapshot fails there, and
+    the boot stops with the reason instead of starting with other caches than
+    the ones a person chose. A snapshot it cannot mount stops it the same way."""
     code, _, error = effective(tmp_path, "extra-substituters https://cache.example.org/team\n")
     assert code != 0 and "nix.conf" in error
     init = (ROOT / "vm/guest/vm-boot.nix").read_text()
+    mount = init.index("mount -t virtiofs -o ro tsugumi-binary-caches")
     check = init.index("nix config show substituters >/dev/null")
-    assert init.index("mount -t virtiofs -o ro tsugumi-binary-caches") < check < init.index("nix-daemon --daemon")
-    assert "umount /run/tsugumi/binary-caches" in init[check:init.index("nix-daemon --daemon")]
+    daemon = init.index("nix-daemon --daemon")
+    assert mount < check < daemon
+    assert re.match(r"[^\n]*\\\n\s*\|\| fail \"", init[mount:check])
+    assert re.match(r"[^\n]*\\\n\s*\|\| fail \"", init[check:daemon])
+    assert "umount /run/tsugumi/binary-caches" not in init[mount:daemon]
