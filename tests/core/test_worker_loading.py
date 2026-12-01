@@ -314,6 +314,28 @@ def test_v8_card_reports_failure_cleanly(tmp_path):
             assert b"returned 8" in result.value.failure.diagnostic
 
 
+def test_a_build_without_card_library_names_the_kit_pin(tmp_path):
+    # A run package from a tsugumi-kit that predates lib/card.so. Its old
+    # library is not loaded in its place.
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/main.so").write_bytes(b"not loaded")
+    with worker(tmp_path) as (_, data, _):
+        for call_id in (1, 2):
+            send_call(data, tmp_path, call_id)
+            message = receive(data)
+            assert message.callId == call_id
+            assert message.valueType == WorkerPayload.WorkerFailure
+            failure = message.value.failure
+            assert failure.kind == FailureKind.unsupported
+            assert b"tsugumi-kit older than this Tsugumi" in failure.diagnostic
+            assert b"Nix search path" in failure.diagnostic
+            assert b"tsugumi lock update tsugumi-kit" in failure.diagnostic
+            assert b"cannot open" not in failure.diagnostic
+            args = {arg.key: arg.value for arg in failure.args}
+            assert args[b"library"] == b"lib/card.so"
+            assert args[b"package"] == str(tmp_path).encode()
+
+
 @pytest.mark.parametrize("kind", [FailureKind.validation_failed, 60000])
 def test_encoded_failure_preserves_source(tmp_path, kind):
     library(tmp_path, '''

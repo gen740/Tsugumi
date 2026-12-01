@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -582,15 +583,32 @@ auto control_loop(Host& host) -> void {
 
 // The Card's entry point, loaded once per process: a failure stays the
 // answer to every later call.
-using Loaded = std::expected<Main, std::string>;
+using Loaded = std::expected<Main, Failure>;
 auto load_card(const std::string& package) -> Loaded {
   const auto file = package + "/lib/card.so";
+  // A run package without the Card library was built by a language SDK from
+  // before this Card ABI (tsugumi-kit that still built lib/main.so). Nothing
+  // is loaded in its place: the person re-pins the project's tsugumi-kit.
+  // Update keeps the pin of an unchanged URL, so the message says to change it.
+  if (struct stat info{}; ::stat(file.c_str(), &info) != 0 && errno == ENOENT)
+    return std::unexpected(Failure{
+        D::FailureKind::unsupported,
+        "this Card was built by a tsugumi-kit older than this Tsugumi (its "
+        "build has no lib/card.so). Update the project's tsugumi-kit pin: in "
+        "Project settings > Nix search path, edit the tsugumi-kit URL to a "
+        "current revision and choose Update (or change it in tsugumi.json and "
+        "run `tsugumi lock update tsugumi-kit`); Update keeps the existing pin "
+        "while the URL is unchanged",
+        {{"library", "lib/card.so"}, {"package", package}}});
   // Retain the image for the lifetime of Card threads and the effects table.
   void* image = ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!image) return std::unexpected(std::string(::dlerror()));
+  if (!image)
+    return std::unexpected(
+        Failure{D::FailureKind::worker_failed, std::string(::dlerror())});
   auto entry = reinterpret_cast<Main>(::dlsym(image, "tsugumi_main"));
   if (!entry)
-    return std::unexpected(std::string("card.so does not export tsugumi_main"));
+    return std::unexpected(Failure{D::FailureKind::worker_failed,
+                                   "card.so does not export tsugumi_main"});
   return entry;
 }
 
@@ -750,7 +768,7 @@ auto execute(const W::WorkerCall& call, Host& host, uint64_t id,
 
   if (auto failure = stop()) return failure;
   if (!loaded) loaded = load_card(package);
-  if (!*loaded) return Failure{D::FailureKind::worker_failed, loaded->error()};
+  if (!*loaded) return loaded->error();
   const Main entry = **loaded;
   if (auto failure = stop()) return failure;
   const tsugumi_call abi{TSUGUMI_ABI_VERSION, inputs.data(), inputs.size(),
