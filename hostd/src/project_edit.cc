@@ -119,9 +119,11 @@ auto EditProjectField(const std::string& document,
                       const H::ProjectFieldEditT& edit) -> std::string {
   ValidJson(document);
   std::string target_name = edit.file_path;
+  // Names every part a step carries, so a step with both a field and a match
+  // is reported as sent.
   for (const auto& step : edit.selector) {
-    target_name += !step->match ? "." + step->field
-                                : "[" + StructuredText(*step->match) + "]";
+    if (!step->field.empty() || !step->match) target_name += "." + step->field;
+    if (step->match) target_name += "[" + StructuredText(*step->match) + "]";
   }
   if (edit.old_value->present) ValidJson(edit.old_value->json);
   if (edit.new_value->present) ValidJson(edit.new_value->json);

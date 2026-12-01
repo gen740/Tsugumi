@@ -627,6 +627,22 @@ TEST(ProjectEdit, KeyedSelectorsIgnoreArrayPositionsAndRefuseAmbiguity) {
           R"({"cards":[{"id":"b","value":1},{"id":"b","value":1}]})", edit),
       Failure);
 }
+TEST(ProjectEdit, AStepWithBothAFieldAndAMatchIsRefusedAndNamedAsSent) {
+  auto edit = Field({"nixPath"}, "[]", R"([{"name":"a","url":"github:o/a"}])");
+  edit.selector[0]->match = std::make_unique<H::StructuredValueT>();
+  try {
+    EditProjectField(R"({"nixPath":[]})", edit);
+    FAIL() << "a step with a field and a match was accepted";
+  } catch (const Failure& failure) {
+    EXPECT_NE(std::string(failure.what()).find(
+                  "tsugumi.json.nixPath[null]: selector requires exactly one"),
+              std::string::npos)
+        << failure.what();
+  }
+  edit.selector[0]->match.reset();
+  EXPECT_EQ(EditProjectField(R"({"nixPath":[]})", edit),
+            R"({"nixPath":[{"name":"a","url":"github:o/a"}]})");
+}
 TEST(ProjectEdit, MissingNullEmptyAndGuardedRemovalAreDistinct) {
   auto edit = Field({"value"}, "null", "\"\"");
   EXPECT_THROW(EditProjectField("{}", edit), Failure);
