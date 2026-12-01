@@ -66,6 +66,16 @@ auto init_once() -> void {
     check(git_libgit2_init(), "initialize");
     check(git_libgit2_opts(GIT_OPT_ENABLE_FSYNC_GITDIR, 1),
           "enable durable repository writes");
+    // The core opens only the project folder its host gave it, never a
+    // repository found by searching, and libgit2 runs no hooks or programs
+    // named in a repository's config: the owner check guards against
+    // neither here. It does refuse the project in the shared VM, where
+    // virtiofs reports an inode's owner as the uid that last looked it up
+    // (the guest caches it): just after tsugumi-vmd (root) mounts the slot,
+    // the project folder reads as owned by root to the project's user, and
+    // a repository made by an earlier opening did not open.
+    check(git_libgit2_opts(GIT_OPT_SET_OWNER_VALIDATION, 0),
+          "turn off the repository owner check");
     return true;
   }();
   (void)initialized;
@@ -90,9 +100,13 @@ auto resolve_commit(git_repository* repo, const std::string& name, git_oid& oid)
 auto open(Repo& r, const stdfs::path& root) -> void {
   // The core made the folder a repository when the project opened.
   if (git_repository_open_ext(GitOut(r), root.c_str(),
-                              GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) != 0)
+                              GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) != 0) {
+    const git_error* e = git_error_last();
     throw Failed(FailureKind::persistence_failed,
-                 "the project folder is no longer a git repository");
+                 "the project folder is no longer a git repository: " +
+                     std::string(e && e->message ? e->message
+                                                 : "unknown error"));
+  }
 }
 
 auto head_oid(git_repository* r) -> std::optional<git_oid> {

@@ -261,6 +261,34 @@ def test_closed_projects_give_their_slot_back(tmp_path):
             env.stop()
 
 
+def test_a_reopened_project_keeps_its_repository(tmp_path):
+    """Opening makes the folder a repository; every later opening in the VM
+    uses that repository as it is. Through virtiofs the folder's owner is
+    whoever looked it up last (vmd, root, mounts the slot just before), so an
+    owner check refused the repository and the opening used to remove it."""
+    import subprocess
+    from projects import builtin_project
+    root = tmp_path / "versioned"
+    builtin_project(root)
+    env = VMEnv(root).start()
+    env.stop()
+
+    def log():
+        return subprocess.run(["git", "-C", str(root), "log", "--all", "--format=%H %s"],
+                              capture_output=True, text=True, check=True).stdout
+
+    first = log()
+    assert first.strip()
+    for _ in range(2):
+        env.start()
+        try:
+            head = text(env.client().call("VersionGraphRequest", limit=10).head)
+            assert first.startswith(head)
+        finally:
+            env.stop()
+        assert log() == first
+
+
 def test_a_crashed_tsugumid_is_started_again_with_its_documents(tmp_path):
     """The project's tsugumid killed in the VM: the next start (the app's
     reconnection) starts a new one for the same project, which serves its

@@ -175,6 +175,30 @@ TEST_F(VersionFiles,
   EXPECT_FALSE(versions.graph(10).dirty);
 }
 
+// In the shared VM the project folder's owner is whoever looked it up last
+// (virtiofs), so the core does not let libgit2 refuse its own project by
+// owner; a later opening uses the repository an earlier one made.
+TEST_F(VersionFiles, AnOpeningUsesTheRepositoryAnEarlierOneMade) {
+  Put("tsugumi.json", test::project_json(
+      R"({"nixPath": [],"canvas":{"cards":[],"connections":[]}})"));
+  std::string first;
+  {
+    Versions versions(root);
+    versions.init();
+    first = versions.graph(1).head;
+  }
+  int validation = 1;
+  ASSERT_EQ(git_libgit2_opts(GIT_OPT_GET_OWNER_VALIDATION, &validation), 0);
+  EXPECT_EQ(validation, 0);
+  for (int i = 0; i < 2; ++i) {
+    Versions again(root);
+    again.init();
+    const auto g = again.graph(10);
+    EXPECT_EQ(g.head, first);
+    EXPECT_EQ(g.commits.size(), 1u);
+  }
+}
+
 TEST_F(VersionFiles, ProjectValidationRejectsEscapesAndInternalPaths) {
   for (const auto& path :
        {"../outside", "/outside", ".", "", "a/../b", "a//b", ".tsugumi",
