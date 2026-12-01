@@ -34,12 +34,13 @@ All of these except `.tsugumi/` are versioned with the project, with no `tracked
 | `logLimitBytes` | Retained output budget per invocation. |
 | `outputLimitBytes` | Byte budget for an invocation's output directory. |
 | `outputLimitEntries` | Entry budget for an invocation's output directory. |
-| `runWorkerLimit` | Maximum worker invocations per run, including those in nested projects. The root project's value applies. Defaults to 4096. Set to 0 to prevent all worker invocations. |
-| `maxConcurrency` | Maximum invocations running at once in a run, 1 to 64. The root project's value applies, as of the revision the run starts from. Defaults to 4. Project Settings shows it as **Parallel invocations** (**並列実行数**). |
+| `runWorkerLimit` | Maximum worker invocations per run, including those in nested projects. The root project's value applies. A new project writes 4096. Set to 0 to prevent all worker invocations. |
+| `maxConcurrency` | Maximum invocations running at once in a run, 1 to 64. The root project's value applies, as of the revision the run starts from. A new project writes 4. Project Settings shows it as **Parallel invocations** (**並列実行数**). |
+| `nixJobs`, `nixCores` | Nix `max-jobs` and `cores` for a run's local builds, at most the environment's CPUs; 0 keeps the environment's Nix configuration. The root project's values apply, as of the revision the run starts from. A new project writes 0. Project Settings shows them as **Nix jobs** (**Nix のジョブ数**) and **Nix cores** (**Nix のコア数**). |
 | `canvas` | The `cards` and `connections` arrays. A Card entry has `id`. Each connection has `from` and `to` endpoints, each with `card` and `port`. `port` is absent on a Draft end and required on every other end. |
 | `boundary` | Optional, and only for a child project. It requires both `inputs` and `outputs` arrays, which may be empty. An entry has an outer port `name` and an inner endpoint `card` and `port`. A Draft has no ports, so it cannot be on a boundary. |
 
-`boundary`, `pushOutputs`, `recordViews`, `runWorkerLimit` and `maxConcurrency` are optional.
+`boundary`, `pushOutputs` and `recordViews` are optional.
 
 ## Card ids and port names
 

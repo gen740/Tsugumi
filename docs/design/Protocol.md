@@ -249,7 +249,7 @@ No fields.
 | Request | Response | Description |
 | --- | --- | --- |
 | [`RunPlan`](#runplan) | RunPlanResult | Preview the Cards a run reaches; propagate defaults to true. |
-| [`Run`](#run) | RunAccepted | Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once. Omitted nix_jobs and nix_cores use the environment defaults for local builds. |
+| [`Run`](#run) | RunAccepted | Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds. |
 | [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. A step can be silent for a long time: before cancelling, check with run_status that its CPU time has stopped growing and it is not waiting. |
 | [`RunStatus`](#runstatus) | RunStatus | Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage, what a remote execution waits for or builds, the derivations being built, CPU time and time since their last output. |
 | [`WorkerProbeMeasure`](#workerprobemeasure) | WorkerProbeMeasurement | Replay the identified probe with the Card's current permissions. |
@@ -271,8 +271,6 @@ No fields.
 | `origin` | `string` | yes |  |
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
-| `nix_jobs` | `uint32` |  |  |
-| `nix_cores` | `uint32` |  |  |
 | `inputs` | `[PackedRunInput]` |  | Typed starting values for a packed debug run. |
 
 ### RunCancel

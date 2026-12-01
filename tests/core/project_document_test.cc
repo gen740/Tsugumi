@@ -70,21 +70,20 @@ TEST(ProjectDocument, DirectorySyncRejectsInvalidTarget) {
   EXPECT_THROW(fs::fsync_dir("/dev/null"), fs::Error);
 }
 
-TEST(ProjectDocument, RequiresMandatoryFieldsAndAcceptsAnOmittedWorkerLimit) {
+// The run settings have no built-in values either: a project without one is
+// an error, not a project that runs with a value nobody wrote.
+TEST(ProjectDocument, RequiresMandatoryFields) {
   const auto complete = json::Object(test::project_json());
-  for (const auto* field : {"name", "nixPath", "trackedPaths", "agentExclude",
-                            "recordLogs", "recordIO", "logLimitBytes",
-                            "outputLimitBytes", "outputLimitEntries", "canvas"}) {
+  for (const auto* field :
+       {"name", "nixPath", "trackedPaths", "agentExclude", "recordLogs",
+        "recordIO", "logLimitBytes", "outputLimitBytes", "outputLimitEntries",
+        "runWorkerLimit", "maxConcurrency", "nixJobs", "nixCores", "canvas"}) {
     SCOPED_TRACE(field);
     auto project = complete;
     project.erase(field);
     Invalid([&] { parse_project_json(json::Encode(project)); }, field,
             "tsugumi.json");
   }
-  auto without_limit = complete;
-  ASSERT_EQ(without_limit.erase("runWorkerLimit"), 1u);
-  ASSERT_EQ(without_limit.erase("maxConcurrency"), 1u);
-  EXPECT_NO_THROW(parse_project_json(json::Encode(without_limit)));
 }
 
 TEST(ProjectDocument, MaxConcurrencyIsOneToSixtyFour) {

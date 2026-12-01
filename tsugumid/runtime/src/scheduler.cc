@@ -1359,8 +1359,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       batch.invocation_count = count;
       if (code) {
         std::lock_guard lock(mu_);
-        const auto limit =
-            doc_->project().runWorkerLimit().value_or(kDefaultRunWorkerLimit);
+        // Required by the document (parse_external_project).
+        const auto limit = *doc_->project().runWorkerLimit();
         if (count > limit - worker_budget_)
           throw batch_limit(node, "run exceeds the limit of " +
                                       std::to_string(limit) +

@@ -47,6 +47,8 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
   "outputLimitEntries": 1000,
   "runWorkerLimit": 4096,
   "maxConcurrency": 4,
+  "nixJobs": 0,
+  "nixCores": 0,
   "canvas": {
     "cards": [
       {

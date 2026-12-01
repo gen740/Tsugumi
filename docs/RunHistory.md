@@ -21,7 +21,7 @@ It records why a run or invocation failed or was cancelled, warnings such as a
 failed cache push, evaluation diagnostics for empty batches, and which saved
 inputs a partial run used.
 
-The root project's `runWorkerLimit` sets the total number of worker invocations a run may start (default 4096). If a batch needs more invocations than remain, its history shows an `execution_limit` failure before any member starts. Earlier invocations keep their results.
+The root project's `runWorkerLimit` sets the total number of worker invocations a run may start (a new project writes 4096). If a batch needs more invocations than remain, its history shows an `execution_limit` failure before any member starts. Earlier invocations keep their results.
 
 1. Open **Card settings → Run History** and choose a run. From the bottom timeline, select a Card to see its log and the stage it reached.
 2. Select an invocation when the Card ran more than once. Open **Ports** to inspect recorded values, **Log** to read its output and diagnostics, or **Info** to see its status and execution details. The log starts with a line of the stages and their times, then one foldable section per group: preparation, Nix evaluation and build; execution, where the Card's stdout and stderr are one stream in the order it wrote them; output validation and save. Running and failed sections open by themselves.

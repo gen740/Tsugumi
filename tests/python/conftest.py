@@ -39,6 +39,10 @@ EMPTY_PROJECT = {
     "logLimitBytes": 128 << 20,
     "outputLimitBytes": 64 << 30,
     "outputLimitEntries": 1000,
+    "runWorkerLimit": 4096,
+    "maxConcurrency": 4,
+    "nixJobs": 0,
+    "nixCores": 0,
     "canvas": {"cards": [], "connections": []},
 }
 

@@ -10,7 +10,8 @@ from uuid import UUID
 
 import pytest
 
-from projects import set_max_concurrency, wait_invocation, wait_run_notification
+from projects import set_max_concurrency, set_project_settings, wait_invocation, wait_run_notification
+from harness.daemon import StartupFailure
 from harness.document import project_document
 from harness.file_events import changes
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
@@ -18,7 +19,7 @@ from harness.native_card import static_result_card
 from harness.observations import decode_scalar, read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
-from tsugumi_client import path, text
+from tsugumi_client import RpcFailure, path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
@@ -529,6 +530,30 @@ def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, p
         (1, 1, 2), (1, 2, 2), (2, 1, 2), (2, 2, 2)]
     failed, = invocation_page(client, run_id, "merge").batches
     assert failed.activation == 3 and failed.complete and failed.failed and not failed.outputs
+
+
+@pytest.mark.parametrize("field", ["runWorkerLimit", "maxConcurrency", "nixJobs", "nixCores"])
+def test_a_project_without_a_run_setting_does_not_open(core_factory, project, field):
+    """The run settings have no built-in values: a project that leaves one out
+    is an error, not one that runs with a value nobody wrote."""
+    document = project_document()
+    del document[field]
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    with pytest.raises(StartupFailure) as failure:
+        core_factory()
+    assert failure.value.kind == "invalid_document"
+    assert field in failure.value.record["message"]
+
+
+def test_nix_settings_beyond_the_environment_refuse_the_run(core_factory):
+    """nixJobs and nixCores are the project's; a value this environment
+    cannot give refuses the run instead of being lowered."""
+    client = core_factory().connect()
+    set_project_settings(client, nixJobs=100000)
+    with pytest.raises(RpcFailure) as error:
+        run(client, "work")
+    assert error.value.kind == "validation_failed"
+    assert "nixJobs 100000 exceeds the environment's" in str(error.value)
 
 
 @pytest.mark.parametrize("limit", [8, 9])

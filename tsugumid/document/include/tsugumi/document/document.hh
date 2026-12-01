@@ -53,6 +53,7 @@ auto external_document_source(const std::string& path, std::string bytes,
 // A canvas note (notes/<id>.md), carried with its text.
 auto note_source(const std::string& path, std::string bytes) -> SourceEntry;
 
+// What a new project writes (the document has no built-in defaults).
 inline constexpr uint64_t kDefaultLogLimitBytes = uint64_t{128} << 20;
 inline constexpr uint64_t kMaxLogLimitBytes = uint64_t{1} << 30;
 inline constexpr uint64_t kDefaultOutputLimitBytes = uint64_t{64} << 30;

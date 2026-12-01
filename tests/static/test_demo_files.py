@@ -174,13 +174,11 @@ def test_demo_project_files_are_explicit(manifest):
     optional = ["boundary"] if child and "boundary" in doc else []
     if "hostPaths" in doc:
         optional.append("hostPaths")
-    if "runWorkerLimit" in doc:
-        optional.append("runWorkerLimit")
-        assert type(doc["runWorkerLimit"]) is int and 0 <= doc["runWorkerLimit"] < 2**64
-    if "maxConcurrency" in doc:
-        optional.append("maxConcurrency")
-        assert type(doc["maxConcurrency"]) is int and 1 <= doc["maxConcurrency"] <= 64
-    assert list(doc) == PROJECT_FIELDS + optional
+    # The run settings come last in the document's canonical order.
+    run_settings = ["runWorkerLimit", "maxConcurrency", "nixJobs", "nixCores"]
+    assert list(doc) == PROJECT_FIELDS + optional + run_settings
+    assert all(type(doc[key]) is int and 0 <= doc[key] < 2**64 for key in run_settings)
+    assert 1 <= doc["maxConcurrency"] <= 64
     paths = doc.get("hostPaths", [])
     assert all(entry.keys() == {"name", "description"} and NAME.fullmatch(entry["name"])
                and isinstance(entry["description"], str) for entry in paths), manifest

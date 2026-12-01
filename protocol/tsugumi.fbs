@@ -599,17 +599,15 @@ table RunPlanRequest {
   propagate:bool = null (id: 2);
 }
 
-/// -> RunAccepted. Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once. Omitted nix_jobs and nix_cores use the environment defaults for local builds.
+/// -> RunAccepted. Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds.
 table RunRequest {
   base_rev:uint64 = null (id: 0);
   op_id:string (id: 1, required);
   origin:string (id: 2, required);
   card:Tsugumi.Data.CardPath (id: 3, required);
   propagate:bool = null (id: 4);
-  nix_jobs:uint32 = null (id: 5);
-  nix_cores:uint32 = null (id: 6);
   /// Typed starting values for a packed debug run.
-  inputs:[PackedRunInput] (id: 7);
+  inputs:[PackedRunInput] (id: 5);
 }
 
 table PackedRunInput {

@@ -19,7 +19,7 @@ import pytest
 from harness.nix_path import test_lock_entries as fixture_locks
 from harness.real_cards import log, python_card, python_nix
 from harness.scenario import run
-from projects import (MSG_FBS, card, run_and_wait, start_run, wait_for_log, wait_run,
+from projects import (MSG_FBS, card, run_and_wait, set_project_settings, start_run, wait_for_log, wait_run,
                       wait_run_notification, write_nix_project as write)
 from tsugumi_client import path, text
 from Tsugumi.Data.CardState import CardState
@@ -192,7 +192,7 @@ in
         ("0", {}, None),
         ("0", {"nixJobs": 1, "nixCores": 1}, "1\n"),
     ],
-    ids=["defaults", "local-builds-disabled", "explicit-jobs-and-cores"],
+    ids=["environment-configuration", "local-builds-disabled", "project-jobs-and-cores"],
 )
 def test_run_nix_parallelism(core_factory, tmp_path, monkeypatch, max_jobs, options, expected):
     config = os.environ.get("NIX_CONFIG", "")
@@ -214,7 +214,10 @@ in
     }
     write(root, {"probe": definition}, [card("probe", "probe")], [])
     client = core_factory(project_root=root).connect()
-    run_id = run(client, "probe", propagate=False, **options)
+    # The project's nixJobs and nixCores; 0 keeps the environment's Nix
+    # configuration.
+    set_project_settings(client, **options)
+    run_id = run(client, "probe", propagate=False)
     outcome = wait_run(client, run_id)
     if expected is None:
         record = client.call("RunRecordRequest", runId=run_id, card=path("probe"), invocation=1).record

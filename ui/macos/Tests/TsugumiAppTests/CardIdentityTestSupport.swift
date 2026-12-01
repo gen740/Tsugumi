@@ -59,6 +59,7 @@ func fixtureProjectJSON(_ fields: String = "{}") -> String {
     ("name", .string("t")), ("nixPath", .array([])),
     ("trackedPaths", .array([])), ("agentExclude", .array([])), ("recordLogs", .bool(true)), ("recordIO", .bool(false)),
     ("logLimitBytes", .int(134217728)), ("outputLimitBytes", .int(68719476736)), ("outputLimitEntries", .int(1000)),
+    ("runWorkerLimit", .int(4096)), ("maxConcurrency", .int(4)), ("nixJobs", .int(0)), ("nixCores", .int(0)),
     ("canvas", .object([("cards", .array([])), ("connections", .array([]))])),
   ])
   for (key, value) in (try! JSONValue.parse(fields)).object ?? [] { project[key] = value }

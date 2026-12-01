@@ -190,16 +190,6 @@ void Service::run(RequestIn& req) {
     p.digest = digest;
     p.card = wire::card_arg(r->card());
     p.propagate = r->propagate().value_or(true);
-    if (auto jobs = r->nix_jobs()) p.nix_jobs = *jobs;
-    if (auto cores = r->nix_cores()) p.nix_cores = *cores;
-    const auto invalid_parallelism = [&](std::optional<uint32_t> value) {
-      return value && (*value < 1 || *value > opts_.env_cpus);
-    };
-    if (invalid_parallelism(p.nix_jobs) || invalid_parallelism(p.nix_cores))
-      throw Failed(
-          FailureKind::invalid_request,
-          "nix_jobs and nix_cores must be between 1 and the environment's " +
-              std::to_string(opts_.env_cpus) + " CPUs");
     auto doc = store_->current();
     if (*r->base_rev() != doc->rev) {
       FailureData f = FailureData::make(FailureKind::revision_conflict,
@@ -207,11 +197,23 @@ void Service::run(RequestIn& req) {
       f.current_rev = doc->rev;
       throw Failed(f);
     }
-    // The project setting as of the run's revision; validated with the
-    // document (1..64).
-    p.max_concurrency =
-        static_cast<uint32_t>(doc->project().maxConcurrency().value_or(
-            kDefaultMaxConcurrency));
+    // The project's settings as of the run's revision. The document
+    // requires them and checks maxConcurrency (1..64); how many CPUs Nix may
+    // use depends on this environment.
+    const auto& project = doc->project();
+    p.max_concurrency = static_cast<uint32_t>(*project.maxConcurrency());
+    const auto nix_setting = [&](uint64_t value, const char* name)
+        -> std::optional<uint32_t> {
+      if (value > opts_.env_cpus)
+        throw Failed(FailureKind::validation_failed,
+                     std::format("{} {} exceeds the environment's {} CPUs (0 "
+                                 "keeps its Nix configuration)",
+                                 name, value, opts_.env_cpus));
+      if (value == 0) return std::nullopt;
+      return static_cast<uint32_t>(value);
+    };
+    p.nix_jobs = nix_setting(*project.nixJobs(), "nixJobs");
+    p.nix_cores = nix_setting(*project.nixCores(), "nixCores");
     if (store_->halted())
       throw Failed(FailureKind::persistence_failed,
                    "changes are halted after a persistence failure");

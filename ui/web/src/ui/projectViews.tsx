@@ -311,21 +311,25 @@ function projectRecording(project: J) {
     pushOutputs: bool(get(project, 'pushOutputs')) ?? true,
   }
 }
-// [key, label, min, max, value when the optional field is absent]
+// [key, label, min, max]
 const limitFields = [
-  ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 0n, 1073741824n, ''],
-  ['outputLimitBytes', L('出力の保存上限（バイト）'), 0n, 18446744073709551615n, ''],
-  ['outputLimitEntries', L('出力の保存件数上限'), 0n, 18446744073709551615n, ''],
-  ['runWorkerLimit', L('実行ごとのワーカー呼び出し上限'), 0n, 18446744073709551615n, '4096'],
-  ['maxConcurrency', L('並列実行数'), 1n, 64n, '4'],
+  ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 0n, 1073741824n],
+  ['outputLimitBytes', L('出力の保存上限（バイト）'), 0n, 18446744073709551615n],
+  ['outputLimitEntries', L('出力の保存件数上限'), 0n, 18446744073709551615n],
+  ['runWorkerLimit', L('実行ごとのワーカー呼び出し上限'), 0n, 18446744073709551615n],
+  ['maxConcurrency', L('並列実行数'), 1n, 64n],
+  ['nixJobs', L('Nix のジョブ数'), 0n, 18446744073709551615n],
+  ['nixCores', L('Nix のコア数'), 0n, 18446744073709551615n],
 ] as const
 type LimitKey = typeof limitFields[number][0]
 const limitHelp: Partial<Record<LimitKey, string>> = {
   logLimitBytes: L('0〜1073741824。0 の場合もログは実行中に表示されます。'),
-  maxConcurrency: L('同時に動かす呼び出しの上限です。1〜64、既定は 4。実行は開始したときの値を使います。'),
+  maxConcurrency: L('同時に動かす呼び出しの上限です。1〜64。実行は開始したときの値を使います。'),
+  nixJobs: L('Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。'),
+  nixCores: L('Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。'),
 }
 const projectLimits = (project: J) => Object.fromEntries(
-  limitFields.map(([key, , , , absent]) => [key, numText(get(project, key)) ?? absent])
+  limitFields.map(([key]) => [key, numText(get(project, key)) ?? ''])
 ) as Record<LimitKey, string>
 
 function GeneralProjectSettings({ session }: { session: ProjectSession }) {

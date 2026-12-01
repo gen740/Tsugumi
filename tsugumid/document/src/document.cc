@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <format>
+#include <ranges>
 #include <set>
 #include <string_view>
 
@@ -318,8 +320,8 @@ auto check_limits(const D::Project& p, const std::string& where) -> void {
   if (const auto limit = p.logLimitBytes(); limit && *limit > kMaxLogLimitBytes)
     invalid(where + ": logLimitBytes must be between 0 and 1073741824",
             {{"path", where}});
-  if (const auto limit = p.maxConcurrency();
-      limit && (*limit < 1 || *limit > kMaxMaxConcurrency))
+  if (const auto limit = *p.maxConcurrency();
+      limit < 1 || limit > kMaxMaxConcurrency)
     invalid(where + ": maxConcurrency must be between 1 and 64",
             {{"path", where}});
 }
@@ -329,20 +331,18 @@ auto check_limits(const D::Project& p, const std::string& where) -> void {
 auto initial_project_json(const std::string& name,
                           const std::vector<std::string>& agent_exclude)
     -> std::string {
-  std::string exclude;
-  for (const auto& path : agent_exclude)
-    exclude += (exclude.empty() ? "" : ",") + json::Quote(path);
-  return parse_project_json(
-             "{\"name\":" + json::Quote(name) +
-             R"(,"nixPath":[],"trackedPaths":[],"agentExclude":[)" + exclude +
-             R"(],"recordLogs":true,"recordIO":false,"recordViews":true,"pushOutputs":true,"logLimitBytes":)" +
-             std::to_string(kDefaultLogLimitBytes) + ",\"outputLimitBytes\":" +
-             std::to_string(kDefaultOutputLimitBytes) +
-             ",\"outputLimitEntries\":" +
-             std::to_string(kDefaultOutputLimitEntries) +
-             ",\"runWorkerLimit\":" + std::to_string(kDefaultRunWorkerLimit) +
-             ",\"maxConcurrency\":" + std::to_string(kDefaultMaxConcurrency) +
-             R"(,"canvas":{"cards":[],"connections":[]}})")
+  return parse_project_json(std::format(
+             R"({{"name":{},"nixPath":[],"trackedPaths":[],"agentExclude":{},)"
+             R"("recordLogs":true,"recordIO":false,"recordViews":true,)"
+             R"("pushOutputs":true,"logLimitBytes":{},"outputLimitBytes":{},)"
+             R"("outputLimitEntries":{},"runWorkerLimit":{},)"
+             R"("maxConcurrency":{},"nixJobs":0,"nixCores":0,)"
+             R"("canvas":{{"cards":[],"connections":[]}}}})",
+             json::Quote(name),
+             json::Encode(agent_exclude | std::views::transform(json::Quote)),
+             kDefaultLogLimitBytes,
+             kDefaultOutputLimitBytes, kDefaultOutputLimitEntries,
+             kDefaultRunWorkerLimit, kDefaultMaxConcurrency))
       .text;
 }
 
@@ -386,6 +386,10 @@ auto parse_external_project(const std::string& rel, const std::string& text)
   require_field(p.logLimitBytes().has_value(), rel, "logLimitBytes");
   require_field(p.outputLimitBytes().has_value(), rel, "outputLimitBytes");
   require_field(p.outputLimitEntries().has_value(), rel, "outputLimitEntries");
+  require_field(p.runWorkerLimit().has_value(), rel, "runWorkerLimit");
+  require_field(p.maxConcurrency().has_value(), rel, "maxConcurrency");
+  require_field(p.nixJobs().has_value(), rel, "nixJobs");
+  require_field(p.nixCores().has_value(), rel, "nixCores");
   if (const auto* paths = p.hostPaths()) {
     std::set<std::string_view> names;
     for (const auto* path : *paths) {

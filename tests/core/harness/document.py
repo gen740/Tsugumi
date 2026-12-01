@@ -31,7 +31,8 @@ def project_document(**fields):
         "name": "test", "nixPath": [],
         "trackedPaths": [], "agentExclude": [], "recordLogs": True, "recordIO": False,
         "logLimitBytes": 134217728, "outputLimitBytes": 68719476736,
-        "outputLimitEntries": 1000, "canvas": {"cards": [], "connections": []},
+        "outputLimitEntries": 1000, "runWorkerLimit": 4096, "maxConcurrency": 4,
+        "nixJobs": 0, "nixCores": 0, "canvas": {"cards": [], "connections": []},
         **fields,
     }
 

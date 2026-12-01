@@ -84,12 +84,17 @@ table Project {
   boundary:Boundary;
   /// Optional. The project describes each folder; host settings supply it.
   hostPaths:[HostPath];
-  /// Optional. The root project's worker invocation budget for the entire run.
-  /// Defaults to 4096. Zero prevents any worker invocation from starting.
+  /// The root project's worker invocation budget for the entire run. Zero
+  /// prevents any worker invocation from starting.
   runWorkerLimit:ulong = null;
-  /// Optional. The root project's limit on invocations running at once in a
-  /// run, 1..64. Defaults to 4. A run reads it when it starts.
+  /// The root project's limit on invocations running at once in a run,
+  /// 1..64. A run reads it when it starts.
   maxConcurrency:ulong = null;
+  /// The root project's Nix max-jobs and cores for a run's local builds, at
+  /// most the environment's CPUs. 0 keeps the environment's Nix
+  /// configuration. A run reads them when it starts.
+  nixJobs:ulong = null;
+  nixCores:ulong = null;
 }
 
 root_type Project;

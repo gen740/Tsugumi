@@ -309,13 +309,14 @@ private struct GeneralProjectSettings: View {
   @State private var recording: [String: Bool] = [:]
   @State private var limits: [String: String] = [:]
   private let recordingKeys = ["recordLogs", "recordIO", "recordViews", "pushOutputs"]
-  /// `absent` is shown when the optional field is not in tsugumi.json.
-  private let limitFields: [(key: String, label: LocalizedStringKey, min: UInt64, max: UInt64, absent: String, help: LocalizedStringKey)] = [
-    ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 0, 1073741824, "", "0〜1073741824。0 の場合もログは実行中に表示されます。"),
-    ("outputLimitBytes", "出力の保存上限（バイト）", 0, .max, "", ""),
-    ("outputLimitEntries", "出力の保存件数上限", 0, .max, "", ""),
-    ("runWorkerLimit", "実行ごとのワーカー呼び出し上限", 0, .max, "4096", ""),
-    ("maxConcurrency", "並列実行数", 1, 64, "4", "同時に動かす呼び出しの上限です。1〜64、既定は 4。実行は開始したときの値を使います。"),
+  private let limitFields: [(key: String, label: LocalizedStringKey, min: UInt64, max: UInt64, help: LocalizedStringKey)] = [
+    ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 0, 1073741824, "0〜1073741824。0 の場合もログは実行中に表示されます。"),
+    ("outputLimitBytes", "出力の保存上限（バイト）", 0, .max, ""),
+    ("outputLimitEntries", "出力の保存件数上限", 0, .max, ""),
+    ("runWorkerLimit", "実行ごとのワーカー呼び出し上限", 0, .max, ""),
+    ("maxConcurrency", "並列実行数", 1, 64, "同時に動かす呼び出しの上限です。1〜64。実行は開始したときの値を使います。"),
+    ("nixJobs", "Nix のジョブ数", 0, .max, "Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。"),
+    ("nixCores", "Nix のコア数", 0, .max, "Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。"),
   ]
 
   private func recordingValues(_ project: JSONValue) -> [String: Bool] {
@@ -326,7 +327,7 @@ private struct GeneralProjectSettings: View {
 
   private func limitValues(_ project: JSONValue) -> [String: String] {
     Dictionary(uniqueKeysWithValues: limitFields.map { field in
-      (field.key, project[field.key]?.numberText ?? field.absent)
+      (field.key, project[field.key]?.numberText ?? "")
     })
   }
 

@@ -53,7 +53,9 @@ struct RunParams {
   std::string digest;
   CardPath card;
   bool propagate = true;
-  uint32_t max_concurrency = 4;
+  // The root project's settings as of the run's revision.
+  uint32_t max_concurrency = 0;
+  // None keeps the environment's Nix configuration.
   std::optional<uint32_t> nix_jobs;
   std::optional<uint32_t> nix_cores;
   std::optional<std::vector<InjectedInput>> injected_inputs;

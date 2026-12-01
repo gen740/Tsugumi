@@ -566,7 +566,7 @@
   },
   {
     "name": "run",
-    "description": "Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once. Omitted nix_jobs and nix_cores use the environment defaults for local builds. A wait returns as soon as the run ends. For long builds, use 300 seconds per call if the client tool deadline allows. Returns still_running, wait_reason (ended, timeout or idle) and, while running, a suggested run_status call in continue. value.active lists the Cards in progress with their stage, from Nix evaluation on; finished_cards lists the Cards that have ended, with their state. A failed run lists up to five failed_cards with failures and log tails. failed_cards_more counts the rest. For all Cards use tools family runs action latest with run_id.",
+    "description": "Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds. A wait returns as soon as the run ends. For long builds, use 300 seconds per call if the client tool deadline allows. Returns still_running, wait_reason (ended, timeout or idle) and, while running, a suggested run_status call in continue. value.active lists the Cards in progress with their stage, from Nix evaluation on; finished_cards lists the Cards that have ended, with their state. A failed run lists up to five failed_cards with failures and log tails. failed_cards_more counts the rest. For all Cards use tools family runs action latest with run_id.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -629,12 +629,6 @@
             "type": "object"
           },
           "type": "array"
-        },
-        "nix_cores": {
-          "type": "integer"
-        },
-        "nix_jobs": {
-          "type": "integer"
         },
         "propagate": {
           "type": "boolean"
