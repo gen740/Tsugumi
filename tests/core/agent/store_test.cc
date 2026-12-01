@@ -86,17 +86,33 @@ struct ConversationStoreTest : testing::Test {
   TemporaryDirectory directory;
   host::StateGate gate;
   host::HostStore home{directory.path};
+  // The .tsugumi folders whose records the store has open, as hostd keeps
+  // them from the store's reports.
+  std::map<std::string, std::filesystem::path> opened;
   host::ProjectRegistry registry{
-      gate, home.db, [this](const std::string& project) {
-        return store ? store->OpenedPath(project) : std::nullopt;
+      gate, home.db,
+      [this](const std::string& project) -> std::optional<std::filesystem::path> {
+        if (const auto found = opened.find(project); found != opened.end())
+          return found->second;
+        return std::nullopt;
       }};
   std::unique_ptr<agent::ConversationStore> store;
   bool busy = false;
 
   ConversationStoreTest() { Open(); }
   auto Open() -> void {
+    store.reset();
+    opened.clear();
+    auto host = host::ConversationHostFor(home.db, registry);
+    host.opened = [this](const std::string& project,
+                         const std::optional<std::filesystem::path>& path) {
+      if (path)
+        opened[project] = *path;
+      else
+        opened.erase(project);
+    };
     store = std::make_unique<agent::ConversationStore>(
-        gate, host::ConversationHostFor(home.db, registry),
+        gate, std::move(host),
         directory.path / "sessions",
         [](std::string text) { return text; },
         [this](const auto&) { return busy; });
@@ -251,7 +267,7 @@ TEST_F(ConversationStoreTest,
   const auto root = Register("project");
   Create("home");
   Create("local", "project");
-  EXPECT_EQ(store->OpenedPath("project"),
+  EXPECT_EQ(opened.at("project"),
             std::filesystem::canonical(root) / ".tsugumi");
   EXPECT_TRUE(std::filesystem::exists(directory.path / "sessions/home.jsonl"));
   EXPECT_FALSE(std::filesystem::exists(directory.path / "sessions/local.jsonl"));
@@ -574,7 +590,7 @@ TEST_F(ConversationStoreTest,
   ASSERT_TRUE(other_lock);
   Open();
   EXPECT_EQ(store->GetConversation("conversation").project, "known");
-  EXPECT_TRUE(store->OpenedPath("known"));
+  EXPECT_TRUE(opened.contains("known"));
   A::ConversationListRequestT list;
   EXPECT_EQ(
       WithRequest(list,
@@ -630,7 +646,7 @@ TEST_F(ConversationStoreTest,
   Open();
   // A scoped creation must not even try to open the broken database.
   EXPECT_EQ(Create("new", "healthy").project, "healthy");
-  EXPECT_FALSE(store->OpenedPath("broken"));
+  EXPECT_FALSE(opened.contains("broken"));
   A::ConversationListRequestT list;
   list.project_id = "healthy";
   EXPECT_EQ(
@@ -640,7 +656,7 @@ TEST_F(ConversationStoreTest,
       1u);
   Open();
   EXPECT_EQ(store->GetConversation("new").project, "healthy");
-  EXPECT_FALSE(store->OpenedPath("broken"));
+  EXPECT_FALSE(opened.contains("broken"));
   list.project_id = "broken";
   try {
     WithRequest(
@@ -661,9 +677,9 @@ TEST_F(ConversationStoreTest,
   Create("fixed-id", "first");
   Open();
   EXPECT_THROW(Create("fixed-id", "second"), host::Failure);
-  EXPECT_FALSE(store->OpenedPath("second"));
+  EXPECT_FALSE(opened.contains("second"));
   EXPECT_EQ(store->GetConversation("fixed-id").project, "first");
-  EXPECT_FALSE(store->OpenedPath("second"));
+  EXPECT_FALSE(opened.contains("second"));
 }
 
 TEST_F(ConversationStoreTest, RecreatedFolderReplacesEvenAnOpenedIdentity) {

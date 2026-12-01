@@ -145,8 +145,6 @@ struct ConversationStore {
                     IsRunning is_running,
                     std::string application = "tsugumi-hostd");
   ~ConversationStore();
-  auto OpenedPath(const std::string& project)
-      -> std::optional<std::filesystem::path>;
   // Whether the conversation exists. Opens its project's records.
   auto Contains(const std::string& id) -> bool;
   auto State(const std::string& id) -> const SessionState&;

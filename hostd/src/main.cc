@@ -250,6 +250,11 @@ auto RunHost(int argc, char** argv) -> int {
     if (options.environment.directory.empty())
       options.environment.directory = options.state_dir / "environments";
     options.environment.socket_directory = broker_dir / "env";
+    // A selected run storage: --run-scratch-root, else the environment's.
+    if (options.environment.run_scratch_directory.empty())
+      if (const auto* root = std::getenv("TSUGUMI_RUN_SCRATCH_DIR");
+          root && *root)
+        options.environment.run_scratch_directory = root;
     if (!options.vm.binary.empty()) {
       if (options.vm.support.empty() || options.vm.image.empty())
         throw std::runtime_error(

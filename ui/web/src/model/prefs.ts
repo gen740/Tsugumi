@@ -151,8 +151,7 @@ function readPreferences(): Stored {
       const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
       const buffer = new ByteBuffer(bytes)
       if (F.WebPreferences.bufferHasIdentifier(buffer)) {
-        const root = F.WebPreferences.getRootAsWebPreferences(buffer)
-        if (root.shortcutsLength() <= SHORTCUT_ACTIONS.length) value = root.unpack()
+        value = F.WebPreferences.getRootAsWebPreferences(buffer).unpack()
       }
     }
   } catch {}

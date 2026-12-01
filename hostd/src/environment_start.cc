@@ -4,7 +4,6 @@
 #include <sys/stat.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <thread>
@@ -232,8 +231,7 @@ auto Environments::Impl::Start(Entry& entry,
     }
     // Temporaries stay in the system's temporary folder unless the caller
     // selected its own run storage; then they go beside the control files.
-    if (!options.run_scratch_directory.empty() ||
-        std::getenv("TSUGUMI_RUN_SCRATCH_DIR")) {
+    if (!options.run_scratch_directory.empty()) {
       launch.arguments.push_back("--scratch-dir");
       launch.arguments.push_back((control / "scratch").string());
     }

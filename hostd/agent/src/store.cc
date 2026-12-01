@@ -506,14 +506,6 @@ ConversationStore::ConversationStore(host::StateGate& g, ConversationHost h,
       application(std::move(app)) {}
 ConversationStore::~ConversationStore() = default;
 
-auto ConversationStore::OpenedPath(const std::string& project)
-    -> std::optional<std::filesystem::path> {
-  if (auto found = project_folders.find(project);
-      found != project_folders.end())
-    return found->second->path.parent_path();
-  return std::nullopt;
-}
-
 auto ConversationStore::HomeFolder() -> Folder& {
   if (!home) {
     home = std::make_unique<Folder>();

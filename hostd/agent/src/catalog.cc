@@ -597,7 +597,6 @@ auto ReadTable(const reflection::Object& object, const F::Table& table)
                                          : document_text::print(reinterpret_cast<const D::Project&>(*doc));
       values[std::string(editor_field)] = json::Quote(file_text);
     } else if (F::IsScalar(type.base_type())) {
-      if (!present && field->deprecated()) continue;
       values[key] = !present && field->optional()
                         ? "null"
                         : Scalar(type.base_type(), [&]<class T> {

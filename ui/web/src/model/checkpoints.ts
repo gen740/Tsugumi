@@ -33,7 +33,6 @@ export const PRESET_SOUNDS: { id: string; label: string }[] = [
   { id: 'fuwari', label: L('ふわり') },
   { id: 'tonton', label: L('とんとん') },
 ]
-export const DEFAULT_SOUND = 'dekita'
 /** Sound files of the project the page can play (the core accepts the same). */
 export const SOUND_EXTENSIONS = ['wav', 'aif', 'aiff', 'caf', 'mp3', 'm4a']
 

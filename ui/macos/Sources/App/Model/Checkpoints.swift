@@ -57,7 +57,6 @@ enum CheckpointSounds {
     ("fuwari", String(localized: "ふわり")),
     ("tonton", String(localized: "とんとん")),
   ]
-  static let defaultSound = "dekita"
   /// Sound files of the project the app can play (the core accepts the same).
   static let extensions: Set<String> = ["wav", "aif", "aiff", "caf", "mp3", "m4a"]
 
