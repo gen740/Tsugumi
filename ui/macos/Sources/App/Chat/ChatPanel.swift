@@ -24,7 +24,6 @@ struct ChatHeader: View {
       Menu {
         // Only for the conversation that is open, never from the list.
         if !showList {
-          Button("会話を圧縮") { chat.compact() }.disabled(chat.busy)
           Toggle("Agent が始めた実行が終わったら続ける", isOn: Binding(get: { chat.runWake }, set: { chat.setRunWake($0) }))
             .help("この会話で Agent が始めた実行が、回答の後に終わったとき、その結果を見て続けます。あなたが書き込むか回答を停止した後は続けません。")
           Divider()
@@ -147,6 +146,8 @@ struct ChatPanel: View {
   @State private var skillQuery: String?
   /// The highlighted Skill candidate (↑ / ↓, Return or Tab takes it).
   @State private var skillIndex = 0
+  /// The highlighted slash command while `/name` is being typed.
+  @State private var commandIndex = 0
   @State private var foldersToAttach: [URL]?
   /// The conversation is taller than its area (only then a scroll bar shows).
   @State private var overflows = false
@@ -348,6 +349,24 @@ struct ChatPanel: View {
           }
         }
       }
+      if !commandMatches.isEmpty {
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(commandMatches) { c in
+            Button { insertCommand(c) } label: {
+              VStack(alignment: .leading) {
+                Text(c.usage).font(.callout.monospaced())
+                Text(c.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              }
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(c == highlightedCommand ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 4))
+          }
+        }
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+      }
       if skillQuery != nil {
         let matches = skillMatches
         VStack(alignment: .leading, spacing: 0) {
@@ -402,11 +421,15 @@ struct ChatPanel: View {
             .frame(height: min(160, max(22, inputHeight)))
             .scrollIndicators(inputHeight > 160 ? .automatic : .never)
             .focused($inputFocused)
-            .onChange(of: input) { updateSkillQuery() }
+            .onChange(of: input) { updateSkillQuery(); commandIndex = 0 }
             .onKeyPress(.return, phases: .down) { press in
               let cmd = press.modifiers.contains(.command), shift = press.modifiers.contains(.shift)
               if !cmd && !shift, let s = highlightedSkill {
                 insertSkill(s)
+                return .handled
+              }
+              if !cmd && !shift, let c = highlightedCommand, input != "/" + c.name.rawValue {
+                insertCommand(c)
                 return .handled
               }
               // ⌘Return always sends; Return too with the standard setting; ⇧Return is a new line.
@@ -418,16 +441,28 @@ struct ChatPanel: View {
               return .ignored
             }
             .onKeyPress(.tab) {
+              if let c = highlightedCommand {
+                insertCommand(c)
+                return .handled
+              }
               guard let s = highlightedSkill else { return .ignored }
               insertSkill(s)
               return .handled
             }
             .onKeyPress(.upArrow) {
+              if !commandMatches.isEmpty {
+                commandIndex = (commandIndex + commandMatches.count - 1) % commandMatches.count
+                return .handled
+              }
               guard skillQuery != nil, !skillMatches.isEmpty else { return .ignored }
               skillIndex = (skillIndex + skillMatches.count - 1) % skillMatches.count
               return .handled
             }
             .onKeyPress(.downArrow) {
+              if !commandMatches.isEmpty {
+                commandIndex = (commandIndex + 1) % commandMatches.count
+                return .handled
+              }
               guard skillQuery != nil, !skillMatches.isEmpty else { return .ignored }
               skillIndex = (skillIndex + 1) % skillMatches.count
               return .handled
@@ -633,9 +668,54 @@ struct ChatPanel: View {
   private func send() {
     let text = input
     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !chat.busy, chat.ready, !chat.attaching, session.connected else { return }
-    chat.send(text)
+    if let slash = SlashCommand.parse(text) {
+      runSlash(slash.name, slash.argument)
+    } else {
+      chat.send(text)
+    }
     input = ""
     skillQuery = nil
+  }
+
+  /// A slash command: what its button or menu does, from the composer.
+  private func runSlash(_ name: SlashCommand.Name, _ argument: String) {
+    switch name {
+    case .compact:
+      chat.compact(focus: argument)
+    case .run:
+      if argument.isEmpty { return RunActions.runAll(session) }
+      let card = key(argument.split(separator: "/").map(String.init))
+      guard session.cardDefinitionDraft(card) != nil else {
+        session.notice = .error(String(localized: "Card \(argument) はありません"))
+        return
+      }
+      RunActions.run(session, card: card, propagate: true)
+    case .model:
+      let models = connections.flatMap { c in c.models.map { (c.id, $0) } }
+      if argument.isEmpty {
+        let list = models.map { modelName($0.1) }.joined(separator: ", ")
+        session.notice = .info(String(localized: "モデル: \(list)（/model 名前 で切り替え）"))
+        return
+      }
+      guard let found = models.first(where: { $0.1 == argument || modelName($0.1) == argument }) else {
+        session.notice = .error(String(localized: "モデル \(argument) はありません"))
+        return
+      }
+      choose(found.0, found.1)
+    }
+  }
+
+  private var commandMatches: [SlashCommand] { SlashCommand.candidates(input) }
+
+  private var highlightedCommand: SlashCommand? {
+    let m = commandMatches
+    return m.isEmpty ? nil : m[min(commandIndex, m.count - 1)]
+  }
+
+  private func insertCommand(_ c: SlashCommand) {
+    input = "/\(c.name.rawValue) "
+    commandIndex = 0
+    inputFocused = true
   }
 
   private var skillMatches: [Skill] {

@@ -24,6 +24,8 @@ import { Markdown } from './markdown'
 import { findings } from '../model/evidence'
 import { EvidenceContext, evidenceLink } from './evidence'
 import { ChatChoices, GuideNest } from './guide'
+import { runAll, runCard } from './actions'
+import { parseSlash, slashCandidates, SlashCommand } from '../model/slashCommands'
 import { guide } from '../model/guide'
 import { FolderPicker } from './sidebar'
 import { L, language } from '../i18n'
@@ -43,7 +45,6 @@ export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSe
         <Button kind="borderless" iconOnly icon="square.and.pencil" help={L('新しい会話')} onClick={() => { chat.newSession(); setShowList(false) }} />
         <MenuButton icon="ellipsis.circle" help={L('その他')} items={() => [
           // Only for the conversation that is open, never from the list.
-          !showList && { label: L('会話を圧縮'), disabled: chat.busy, action: () => chat.compact() },
           !showList && { label: L('Agent が始めた実行が終わったら続ける'), checked: chat.runWake, action: () => chat.setRunWake(!chat.runWake) },
           !showList && 'divider',
           { label: L('Skill を再読込'), action: () => void chat.reloadSkills() },
@@ -313,6 +314,8 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
   const [skillQuery, setSkillQuery] = useState<string | null>(null)
   /** The highlighted Skill candidate (↑ / ↓, Return or Tab takes it). */
   const [skillIndex, setSkillIndex] = useState(0)
+  /** The highlighted slash command while `/name` is being typed. */
+  const [commandIndex, setCommandIndex] = useState(0)
   /** The connections set up, each with its chosen model and its saved models. */
   const [connections, setConnections] = useState<{ id: string; name: string; models: string[] }[]>([])
   const [picking, setPicking] = useState(false)
@@ -369,15 +372,52 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
 
   const matches: Skill[] = skillQuery === null ? [] : chat.skills.filter((x) => !skillQuery || x.name.toLowerCase().includes(skillQuery.toLowerCase())).slice(0, 8)
   const highlighted = matches.length ? matches[Math.min(skillIndex, matches.length - 1)] : undefined
+  const commands = slashCandidates(input)
+  const command = commands.length ? commands[Math.min(commandIndex, commands.length - 1)] : undefined
   const model = chat.provider.model
   const modelName = (m: string) => chat.provider.modelNames?.[m] ?? m
   const cmd = isMac ? '⌘' : 'Ctrl+'
 
   const send = () => {
     if (!input.trim() || chat.busy || attaching || !session.connected) return
-    chat.send(input)
+    const slash = parseSlash(input)
+    if (slash) runSlash(slash.command, slash.argument)
+    else chat.send(input)
     setInput('')
     setSkillQuery(null)
+  }
+
+  /** A slash command: what its button or menu does, from the composer. */
+  const runSlash = (name: SlashCommand['name'], argument: string) => {
+    if (name === 'compact') return chat.compact(argument)
+    if (name === 'run') {
+      if (!argument) return runAll(session)
+      const card = key(argument.split('/'))
+      if (!session.kind(card)) {
+        chat.status = L('Card {0} はありません', argument)
+        return chat.changed()
+      }
+      return runCard(session, card, true)
+    }
+    void loadConnections().then((list) => {
+      const names = list.flatMap((c) => c.models.map((m) => ({ connection: c.id, model: m })))
+      if (!argument) {
+        chat.status = L('モデル: {0}（/model 名前 で切り替え）', names.map((n) => modelName(n.model)).join(', '))
+        return chat.changed()
+      }
+      const found = names.find((n) => n.model === argument || modelName(n.model) === argument)
+      if (!found) {
+        chat.status = L('モデル {0} はありません', argument)
+        return chat.changed()
+      }
+      choose(found.connection, found.model)
+    }).catch((e) => { chat.status = L('エラー: {0}', (e as Error).message ?? e); chat.changed() })
+  }
+
+  const insertCommand = (c: SlashCommand) => {
+    setInput(`/${c.name} `)
+    setCommandIndex(0)
+    inputRef.current?.focus()
   }
 
   /** `$` at the start of the word being typed opens the Skill picker. */
@@ -416,6 +456,10 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
         e.preventDefault()
         return insertSkill(highlighted)
       }
+      if (!mod && !e.shiftKey && command && input !== `/${command.name}`) {
+        e.preventDefault()
+        return insertCommand(command)
+      }
       // ⌘Return always sends; Return too with the standard setting; ⇧Return is a new line.
       if (mod || (prefs.sendKey === 'returnKey' && !e.shiftKey)) {
         e.preventDefault()
@@ -424,6 +468,12 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
     } else if (e.key === 'Tab' && highlighted) {
       e.preventDefault()
       insertSkill(highlighted)
+    } else if (e.key === 'Tab' && command) {
+      e.preventDefault()
+      insertCommand(command)
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && commands.length) {
+      e.preventDefault()
+      setCommandIndex((i) => (i + (e.key === 'ArrowUp' ? commands.length - 1 : 1)) % commands.length)
     } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && skillQuery !== null && matches.length) {
       e.preventDefault()
       setSkillIndex((i) => (i + (e.key === 'ArrowUp' ? matches.length - 1 : 1)) % matches.length)
@@ -457,6 +507,16 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
           ))}
         </div>
       )}
+      {commands.length > 0 && (
+        <div className="skill-picker">
+          {commands.map((c, i) => (
+            <button key={c.name} type="button" className={`skill-item${c === command ? ' highlighted' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => insertCommand(c)}>
+              <div className="mono callout">{c.usage}</div>
+              <div className="caption secondary ellipsis">{c.description}</div>
+            </button>
+          ))}
+        </div>
+      )}
       {skillQuery !== null && (
         <div className="skill-picker">
           {!matches.length && (
@@ -483,7 +543,7 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
           {!input && !focused && <span className="composer-placeholder">{L('メッセージ（{0} で送信）', prefs.sendKey === 'returnKey' ? 'Return' : `${cmd}Return`)}</span>}
           <textarea ref={inputRef} className="chat-input" rows={1} value={input} aria-label={L('メッセージ')}
             onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-            onChange={(e) => { setInput(e.target.value); updateSkillQuery(e.target.value) }}
+            onChange={(e) => { setInput(e.target.value); updateSkillQuery(e.target.value); setCommandIndex(0) }}
             onKeyDown={onKeyDown} />
         </div>
         <span className="composer-side composer-send">
