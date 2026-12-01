@@ -112,7 +112,8 @@ export function readShell(args: string, result: ToolResult): ShellCall | undefin
     return { text: dec.decode(bytes.slice(0, at)) + '\n…\n' + dec.decode(bytes.slice(at)), omitted: true }
   }
   const so = read('stdout'), se = read('stderr')
-  call.stdout = so.text; call.stderr = se.text
+  // A stream's final newline ends its last line; it adds no line of its own.
+  call.stdout = so.text.replace(/\n$/, ''); call.stderr = se.text.replace(/\n$/, '')
   call.stdoutOmitted = so.omitted; call.stderrOmitted = se.omitted
   call.stdoutBinary = 'binary' in so ? so.binary : undefined
   call.stderrBinary = 'binary' in se ? se.binary : undefined

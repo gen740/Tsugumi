@@ -844,6 +844,11 @@ struct ToolStep {
 
   var running: String { verb.running + (target.map { "（\($0)）" } ?? "") + "…" }
   var done: String { verb.done + (target.map { "（\($0)）" } ?? "") }
+  /// The folded row: the verb, then what it acted on as written.
+  var verbOnly: (running: String, done: String) { (verb.running + "…", verb.done) }
+  var subject: String? {
+    target ?? toolArgumentTarget(try? JSONValue.parse(args.components(separatedBy: "\n→ ").first ?? args))
+  }
 }
 
 /// A helper at work (delegate): its name in its bird's colour and what it
@@ -934,9 +939,33 @@ struct ToolRow: View {
           }
         }
         .frame(width: 14)
-        Text(!title.isEmpty ? title : interrupted ? step.done + String(localized: "：止めました")
-             : item.tool?.ok == nil ? step.running : step.done + (item.tool!.ok! ? "" : String(localized: "：失敗")))
-          .font(.caption).foregroundStyle(item.tool?.ok == false && !interrupted ? .red : .secondary).lineLimit(1)
+        let failed = item.tool?.ok == false && !interrupted
+        let name = item.tool?.name ?? ""
+        let row = name != "web_search" ? item.presentation : nil
+        // A failure names its error; without one, the host's summary says what failed.
+        let found = row.map { toolTrail(name: name, arguments: $0.arguments, result: $0.result, failed: failed) } ?? ""
+        let trail = interrupted ? String(localized: "止めました")
+          : !found.isEmpty ? found : failed ? (!title.isEmpty ? title : String(localized: "失敗")) : ""
+        let subject = step.subject
+        // A shell command reads as typed at a prompt.
+        let verb = name == "project_shell" && subject != nil ? "$"
+          : item.tool?.ok == nil && !interrupted ? step.verbOnly.running : step.verbOnly.done
+        HStack(spacing: 4) {
+          Text(verbatim: verb).layoutPriority(2)
+          if let subject {
+            // Shortened before how it ended, which says more.
+            Text(verbatim: trail.isEmpty || subject.count <= 32 ? subject : subject.prefix(32) + "…")
+              .font(.caption.monospaced()).foregroundStyle(failed ? Color.red : Color.primary)
+              .layoutPriority(trail.isEmpty ? 0 : 1)
+          }
+          if !trail.isEmpty {
+            Text(verbatim: "· " + trail).foregroundStyle(interrupted ? Color.secondary : Color.red)
+          }
+        }
+        .font(.caption).foregroundStyle(failed ? .red : .secondary).lineLimit(1)
+        .contentShape(Rectangle())
+        .onTapGesture { open.toggle() }
+        .help([verb, subject ?? "", trail].filter { !$0.isEmpty }.joined(separator: " "))
         if let k = step.card, let tab, session.instance(k) != nil {
           Button("Card を表示") {
             tab.enter(Array(path(k).dropLast()))
@@ -959,7 +988,8 @@ struct ToolRow: View {
       // The arguments and the result stay folded, failures included.
       if open {
         if item.tool?.name != "web_search", let row = item.presentation {
-          ToolCallDetail(arguments: row.arguments, result: row.result, lineLimit: DebugOptions.shared.fullErrorDetail ? nil : 40)
+          ToolCallDetail(name: item.tool?.name ?? "", arguments: row.arguments, result: row.result,
+                         failed: item.tool?.ok == false && row.state != .interrupted)
         } else {
           (item.tool?.name == "web_search" ? Text(Self.linked(item.text)) : Text(item.text))
             .font(.caption.monospaced()).textSelection(.enabled)
@@ -970,40 +1000,6 @@ struct ToolRow: View {
         }
       }
     }
-  }
-}
-
-/// A tool call unfolded: its arguments and the result as returned, JSON laid
-/// out to read. The folded row shows what was done and the short reason.
-struct ToolCallDetail: View {
-  let arguments: String
-  let result: String
-  var lineLimit: Int? = 40
-
-  static func readable(_ text: String) -> String {
-    guard let data = text.data(using: .utf8), let v = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-          v is [Any] || v is [String: Any],
-          let out = try? JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-          let s = String(data: out, encoding: .utf8) else { return text }
-    // A diagnostic inside the result reads with its own line breaks.
-    return s.replacingOccurrences(of: "\\n", with: "\n")
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("引数").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-      Text(verbatim: Self.readable(arguments)).lineLimit(lineLimit)
-      if !result.isEmpty {
-        Text("結果").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-        Text(verbatim: Self.readable(result)).lineLimit(lineLimit)
-      }
-    }
-    .font(.caption.monospaced())
-    .textSelection(.enabled)
-    .fixedSize(horizontal: false, vertical: true)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(6)
-    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
   }
 }
 
