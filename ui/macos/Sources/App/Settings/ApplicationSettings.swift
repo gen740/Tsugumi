@@ -165,11 +165,14 @@ struct ApplicationSettings: View {
         }
       }
     }
+    // Below the title bar, as in standard settings windows: a list touching
+    // the window's top edge would scroll under the window's buttons and title.
+    .padding(.top, 1)
     .task { await readSavedState() }
-    // The pane is the window's title (with the project for its panes), on the
-    // window's own background, like the Card settings windows.
+    // The pane is the window's title (with the project for its panes), in a
+    // title bar of its own above the list and the pane.
     .navigationTitle(projectPane.map { "\($0.title) — \(project?.scopeName([]) ?? "")" } ?? category.title)
-    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .containerBackground(Color(nsColor: .windowBackgroundColor), for: .window)
   }
 }
