@@ -25,20 +25,33 @@ Use `project_copy` to transfer an explicit list of `{from,to}` files from an att
 
 `attached_folder_read` and Agent `project_file_read` return bounded pages: default 256 KiB, maximum 1 MiB, with total size and continuation offsets. A 200 MB attached file reads only the requested page. The UI can still fetch every page. Model-facing pages may be smaller to preserve valid JSON and correct continuation offsets within the tool-result budget. Use `project_copy` to move large files.
 
-`project_shell` needs no decision: it runs only where the project
-environment isolates it (the shared VM; other environments do not offer it).
-The command runs in a staged project-shaped working directory. It can read
-the scoped Card files and edit writable Cards' sources. Attached folders
-appear at `attached/<SHA-256(folder path)[0:16]>/` and private `scratch/`
-persists for the conversation or helper. Root `tsugumi.json`, `layout.bin`
-and each Card's `_card.json`, `README.md`, `_inputs.fbs` and
-`_outputs.fbs` are read-only in the staging area. Use `project_edit` for
-small changes to those files.
+`project_shell` needs no decision: it runs only in the shared VM (other
+environments do not offer it). The command runs with bash as the project's
+non-root user, with the VM's environment for a project. It has no sandbox of
+its own, by design: the Agent is isolated inside the VM, which is the
+isolation boundary between the Agent and the Mac, and within the VM the
+per-project user, file permissions and the nix-daemon's rules protect the
+rest, so a second layer inside the VM is not needed
+([security](security.md#the-agents-permission-boundary)). It runs in a
+staged project-shaped working directory: a copy of the scoped Card files,
+with attached folders linked at `attached/<SHA-256(folder path)[0:16]>/` and
+private `scratch/`, which persists for the conversation or helper. The copy
+is for saving: after the command, changes to writable Cards' sources are
+saved; a change to root `tsugumi.json`, `layout.bin` or a Card's
+`_card.json`, `README.md`, `_comments.json`, `_inputs.fbs` or `_outputs.fbs`
+fails the save. Use `project_edit` for small changes to those files.
+
+Commands not on PATH are run through Nix, for example
+`nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`: the command uses
+the VM's nix-daemon and `/nix/store` (`NIX_REMOTE=daemon`) and resolves
+names and reaches the network as the VM does.
 
 A successful, uncancelled command produces one validated save. Revision and
 file hashes detect concurrent changes. The timeout defaults to 10 seconds
-and is capped at 30. Each returned stream holds up to 256 KiB, keeping both
-ends when truncated. The model receives both ends within a 60,000-byte JSON
+and is capped at 10 minutes (`timeout_ms` 1..600000): a first `nix shell`
+fetches nixpkgs and substitutes or builds the tool, which can take minutes;
+longer work belongs in a Card's run. Each returned stream holds up to
+256 KiB, keeping both ends when truncated. The model receives both ends within a 60,000-byte JSON
 budget. Total sizes and `full_output_path` identify complete
 `.stdout` and `.stderr` files under `.tsugumi/agent-files/`.
 
