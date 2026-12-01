@@ -21,10 +21,12 @@ table ServerReady {
   moved_state:string;
 }
 
+/// Why a project daemon could not open its project. Host StartupError uses it too.
+enum StartupErrorKind:ubyte { unspecified, invalid_document, stale_project_state, resource_limit, project_open_failed }
+
 /// control/server.startup-error: why the daemon could not open the project.
 table StartupError {
-  /// invalid_document, stale_project_state, resource_limit or project_open_failed.
-  kind:string;
+  kind:StartupErrorKind;
   message:string;
   /// Project-relative for invalid_document.
   path:string;

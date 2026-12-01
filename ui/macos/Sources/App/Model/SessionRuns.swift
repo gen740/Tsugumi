@@ -37,7 +37,7 @@ extension ProjectSession {
   func refreshCacheUsage() async {
     guard let rpc else { return }
     do {
-      let request = Tsugumi_Host_HostRuntimeRequestT(); request.action = .command; request.command = "cache-usage"
+      let request = Tsugumi_Host_HostRuntimeRequestT(); request.action = .command; request.command = .cacheUsage
       let _: Tsugumi_Host_HostRuntimeT = try await CoreHostClient.shared.hostCall(.hostruntimerequest, request)
       let usage = try await rpc.cacheUsage()
       cacheUsage = usage

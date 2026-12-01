@@ -637,7 +637,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `GuideAdvanceRequest` | `session_id: string` (required), `language: Language`, `event: GuideInput` (required) |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
 | `EnvironmentRequest` | `project: string` (required), `action: EnvironmentAction`, `origins: [string]`, `folders: [string]` |
-| `HostRuntimeRequest` | `action: RuntimeAction`, `project_id: string`, `project: string`, `command: string` |
+| `HostRuntimeRequest` | `action: RuntimeAction`, `project_id: string`, `project: string`, `command: RuntimeCommand` |
 | `HostTerminalRequest` | `project: string`, `action: TerminalAction`, `session: ulong`, `rows: uint`, `cols: uint`, `data: [ubyte]` |
 | `SettingsGetRequest` | `profile: string` (required) |
 | `SettingsUpdateRequest` | `profile: string` (required), `revision: string` (required), `changes: [Setting]`, `chatgpt_account: ExpectedAccount` |

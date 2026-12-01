@@ -447,10 +447,10 @@ enum ServiceWire {
         "ready_file": v.readyFile ?? "", "message": v.message ?? "", "log": v.log ?? "",
         "folders": v.folders.compactMap { $0 }]
       if let error = v.startupError {
-        result["startup_error"] = ["kind": error.kind ?? "", "message": error.message ?? "", "path": error.path ?? ""]
+        result["startup_error"] = ["kind": error.kind, "message": error.message ?? "", "path": error.path ?? ""] as [String: Any]
       }
       if v.failureCode == .noprojectslot {
-        result["slot_holders"] = v.slotHolders.compactMap { $0 }.map { ["name": $0.name ?? "", "reason": $0.reason ?? ""] }
+        result["slot_holders"] = v.slotHolders.compactMap { $0 }.map { ["name": $0.name ?? "", "reason": $0.reason] as [String: Any] }
       }
       return result
     case let v as Tsugumi_Host_HostTerminalT: return ["session": v.session]

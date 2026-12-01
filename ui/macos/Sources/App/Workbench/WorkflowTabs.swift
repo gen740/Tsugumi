@@ -310,11 +310,11 @@ enum EnvironmentOverlay {
       return LoadingContent(title: String(localized: "再接続しています…"),
                             message: String(localized: "未保存の変更は保持しています。"), dirty: dirty)
     case .preparing(let s):
-      return LoadingContent(title: String(localized: "初回の準備をしています"), message: stageText(s), fraction: stageFraction(s),
-                            detail: s, dirty: dirty, showsConsole: true)
+      return LoadingContent(title: String(localized: "初回の準備をしています"), message: stageText(s), fraction: s.fraction,
+                            dirty: dirty, showsConsole: true)
     case .starting(let s):
-      return LoadingContent(title: String(localized: "起動しています"), message: stageText(s), fraction: stageFraction(s),
-                            detail: s, dirty: dirty, showsConsole: true)
+      return LoadingContent(title: String(localized: "起動しています"), message: stageText(s), fraction: s.fraction,
+                            dirty: dirty, showsConsole: true)
     case .ready:
       if session.connectionMessage != nil { return nil }
       return LoadingContent(title: String(localized: "プロジェクトを読み込んでいます…"), detail: "project snapshot", dirty: dirty)
@@ -345,30 +345,24 @@ enum EnvironmentOverlay {
     }
   }
 
-  // Words for hostd's stage names are presentation: each UI keeps its own text
+  // Words for hostd's stages are presentation: each UI keeps its own text
   // rather than hostd sending it.
   /// The step in words; the internal name stays in the details line.
-  static func stageText(_ raw: String) -> String {
-    switch EnvironmentStage(rawValue: raw) {
-    case .vmImage?: return String(localized: "VM イメージを展開しています")
-    case .vmDisk?: return String(localized: "Nix store の保存領域を作っています")
-    case .vmBoot?: return String(localized: "VM を起動しています")
-    case .vmStore?: return String(localized: "Nix store の保存領域を開いています（初回は初期化）")
-    case .vmNix?: return String(localized: "Nix を準備しています")
-    case .vmCheckingStore?: return String(localized: "前回の VM が正常に停止しなかったため、Nix store を検査・修復しています")
-    case .vmCheckingStoreUpgrade?: return String(localized: "Nix store の内容を検査・修復しています（初回と VM イメージの更新後）")
-    case .vmNetwork?: return String(localized: "ネットワークを設定しています")
-    case .vmSupervisor?: return String(localized: "実行環境の管理プロセスを起動しています")
-    case .startingDaemon?: return String(localized: "このプロジェクトの tsugumid を起動しています")
-    case .connecting?: return String(localized: "tsugumid の応答を待っています")
-    case nil: return raw
+  static func stageText(_ stage: Tsugumi_Host_EnvironmentStage) -> String {
+    switch stage {
+    case .vmImage: return String(localized: "VM イメージを展開しています")
+    case .vmDisk: return String(localized: "Nix store の保存領域を作っています")
+    case .vmBoot: return String(localized: "VM を起動しています")
+    case .vmStore: return String(localized: "Nix store の保存領域を開いています（初回は初期化）")
+    case .vmNix: return String(localized: "Nix を準備しています")
+    case .vmCheckingStore: return String(localized: "前回の VM が正常に停止しなかったため、Nix store を検査・修復しています")
+    case .vmCheckingStoreUpgrade: return String(localized: "Nix store の内容を検査・修復しています（初回と VM イメージの更新後）")
+    case .vmNetwork: return String(localized: "ネットワークを設定しています")
+    case .vmSupervisor: return String(localized: "実行環境の管理プロセスを起動しています")
+    case .startingDaemon: return String(localized: "このプロジェクトの tsugumid を起動しています")
+    case .connecting: return String(localized: "tsugumid の応答を待っています")
+    case .unspecified: return ""
     }
-  }
-
-  /// How far along the start is: the steps are known, so the branch grows.
-  static func stageFraction(_ raw: String) -> Double? {
-    guard let s = EnvironmentStage(rawValue: raw), let i = EnvironmentStage.allCases.firstIndex(of: s) else { return nil }
-    return Double(i) / Double(EnvironmentStage.allCases.count)
   }
 
   /// Whether the environment or the project cannot be used now (a problem

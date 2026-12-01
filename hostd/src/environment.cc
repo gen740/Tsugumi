@@ -153,7 +153,7 @@ auto Environments::Impl::Notify(Entry& entry) -> void {
   }
   changed(entry.state);
 }
-auto Environments::Impl::Stage(const Entry& entry, const std::string& stage)
+auto Environments::Impl::Stage(const Entry& entry, H::EnvironmentStage stage)
     -> void {
   H::EnvironmentProgressT event;
   event.project = entry.state.project;
@@ -222,7 +222,7 @@ auto Environments::Impl::Failed(Entry& entry, const std::string& message,
   if (const auto* document = dynamic_cast<const DocumentError*>(cause);
       document && document->code == "invalid_document") {
     // The host validates the files while planning the guest's mounts.
-    out->kind = document->code;
+    out->kind = Tsugumi::State::StartupErrorKind::invalid_document;
     out->message = document->what();
     if (const auto path = document->args.find("path");
         path != document->args.end())
@@ -236,7 +236,8 @@ auto Environments::Impl::Failed(Entry& entry, const std::string& message,
       out->path = error->path;
     }
   }
-  if (!out->kind.empty()) entry.state.startup_error = std::move(out);
+  if (out->kind != Tsugumi::State::StartupErrorKind::unspecified)
+    entry.state.startup_error = std::move(out);
   Notify(entry);
 }
 auto Environments::Impl::Alive(int64_t pid, bool child) -> bool {

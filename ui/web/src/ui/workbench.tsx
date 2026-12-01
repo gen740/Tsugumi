@@ -24,6 +24,7 @@ import { LogTimelinePanel } from './logs'
 import { WorkbenchSidebar } from './sidebar'
 import { L } from '../i18n'
 import type { EnvPublicState } from '../wire/environment'
+import * as H from '../../shared/gen/tsugumi/host'
 
 const readWidth = (k: string, fallback: number) => {
   try {
@@ -212,7 +213,8 @@ export function loadingContent(session: ProjectSession): LoadingContent | undefi
     case 'reconnecting':
       return { title: L('再接続しています…'), message: L('未保存の変更は保持しています。'), dirty }
     case 'starting':
-      return { title: L('起動しています'), message: env.message || L('このプロジェクトの tsugumid を起動しています'), fraction: env.fraction, detail: env.stage ?? 'tsugumid', dirty }
+      return { title: L('起動しています'), message: env.message || L('このプロジェクトの tsugumid を起動しています'), fraction: env.fraction,
+        detail: 'tsugumid', dirty }
     case 'ready':
       if (session.connectionMessage) return undefined
       return { title: L('プロジェクトを読み込んでいます…'), detail: 'project snapshot', dirty }

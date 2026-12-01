@@ -6,6 +6,10 @@ table HelloRequest { token:string (required, trace_secret); client:Tsugumi.Trace
 /// Who a connection authenticated as: the person, or an external agent.
 enum Principal:ubyte { unspecified, user, external_agent }
 table HelloResult { server_id:string (required); principal:Principal; }
+/// What keeps a project's environment (and its shared VM slot) in use: a
+/// window or Web UI page shows it, an MCP or command session opened it, or it
+/// runs. Agent Closed.held_by and Host SlotHolder.reason.
+enum Holder:ubyte { none, page, session, busy }
 // Present when project conversations are locked. Identity is optional when
 // the contender cannot verify the process that holds the lock.
 table ConversationLock { pid:uint; application:string; }

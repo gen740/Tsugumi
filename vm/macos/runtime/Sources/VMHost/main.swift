@@ -95,10 +95,10 @@ let watchers = Watchers()
 @Sendable func runtime() -> Tsugumi_Host_HostRuntimeT {
   let value = Tsugumi_Host_HostRuntimeT()
   switch vm.state {
-  case .stopped: value.vmState = "stopped"
-  case .running: value.vmState = "running"
-  case .starting(let stage): value.vmState = "starting"; value.stage = stage.rawValue
-  case .failed(let message): value.vmState = "failed"; value.message = message
+  case .stopped: value.vmState = .stopped
+  case .running: value.vmState = .running
+  case .starting(let stage): value.vmState = .starting; value.stage = Tsugumi_Host_VMStage(stage)
+  case .failed(let message): value.vmState = .failed; value.message = message
   }
   value.storePath = vm.directory.appendingPathComponent("store.img").path
   value.storeExists = FileManager.default.fileExists(atPath: value.storePath ?? "")
@@ -167,8 +167,8 @@ struct Driver {
     let preparing = !FileManager.default.fileExists(atPath: vm.directory.appendingPathComponent("store.img").path)
     let token = vm.observe { state in
       if case .starting(let stage) = state {
-        let value = Tsugumi_VMHost_ProgressT(); value.key = request.key ?? ""; value.stage = EnvironmentStage(vmStage: stage).rawValue; value.preparing = preparing
-        value.fraction = Double(EnvironmentStage.allCases.firstIndex(of: EnvironmentStage(vmStage: stage)) ?? 0) / Double(EnvironmentStage.allCases.count)
+        let value = Tsugumi_VMHost_ProgressT(); value.key = request.key ?? ""; value.stage = Tsugumi_Host_EnvironmentStage(vmStage: stage); value.preparing = preparing
+        value.fraction = value.stage.fraction
         watchers.emit(encode(value, event: .progress))
       }
     }
@@ -239,10 +239,10 @@ struct Driver {
     case .command:
       guard case .running = vm.state else { throw LauncherError.notReady("the VM is not running") }
       switch request.command {
-      case "cache-usage": try await vm.maintenance(.snapshotcacheusage)
-      case "gc": try await vm.maintenance(.collectstore)
-      case "verify-store": result.message = try await vm.maintenance(.verifystore)
-      default: throw LauncherError.notReady("unknown VM runtime command")
+      case .cacheUsage: try await vm.maintenance(.snapshotcacheusage)
+      case .gc: try await vm.maintenance(.collectstore)
+      case .verifyStore: result.message = try await vm.maintenance(.verifystore)
+      case .unspecified: throw LauncherError.notReady("unknown VM runtime command")
       }
     default: throw LauncherError.notReady("unsupported VM runtime operation")
     }

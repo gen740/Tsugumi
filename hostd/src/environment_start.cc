@@ -188,7 +188,7 @@ auto Environments::Impl::Start(Entry& entry,
   entry.state.message = "Starting tsugumid";
   ClearFailure(entry.state);
   Notify(entry);
-  Stage(entry, "starting tsugumid");
+  Stage(entry, H::EnvironmentStage::starting_daemon);
   try {
     const auto control = std::filesystem::path(entry.state.control_dir);
     const auto sockets = options.socket_directory / entry.state.key;
@@ -261,7 +261,7 @@ auto Environments::Impl::Start(Entry& entry,
     launch.stop = start_stop.get_token();
     if (!launch.stop.stop_requested()) entry.pid = LaunchInSlot(entry, launch);
     entry.child = true;
-    Stage(entry, "waiting for tsugumid to become ready");
+    Stage(entry, H::EnvironmentStage::connecting);
     bool ready = false;
     if (entry.pid)
       options.process->WaitForReady(

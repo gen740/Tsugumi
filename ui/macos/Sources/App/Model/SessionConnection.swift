@@ -27,7 +27,7 @@ extension ProjectSession {
     // Shown as starting at once: the loading card, never a "stopped" page
     // for the moment before the environment reports its state.
     switch environment {
-    case .stopped: environment = .starting("")
+    case .stopped: environment = .starting(.unspecified)
     default: break
     }
     startTask = Task { [weak self] in
@@ -204,7 +204,7 @@ extension ProjectSession {
     await client?.close()
     client = nil
     setConnected(false)
-    environment = .starting(EnvironmentStage.connecting.rawValue)
+    environment = .starting(.connecting)
     var registered: [(folder: String, resource: String)]?
     do {
       let (endpoint, folders) = try await environments.attachFolders(identity, paths)

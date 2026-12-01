@@ -6,6 +6,7 @@ import { CoreHost, CoreHostError } from './coreHost'
 import { hostEnvironments } from './environment'
 import { hostProjectErrorText } from './hostProjects'
 import type { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
+import { RuntimeCommand } from '../../shared/gen/tsugumi/host/runtime-command'
 import { language } from '../i18n'
 
 type Handler = (b: any, url: URL, signal?: AbortSignal) => unknown | Promise<unknown>
@@ -30,7 +31,7 @@ export function pageRoutes(broadcast: Listener) {
   const build = async () => {
     const local: Record<string, Handler> = {
       'GET /api/runtime': () => hostRequest('HostRuntimeRequest'),
-      'POST /api/runtime/cache-usage': async () => (await home()).vm ? hostRequest('HostRuntimeRequest', { action: 'Command', command: 'cache-usage' }) : {},
+      'POST /api/runtime/cache-usage': async () => (await home()).vm ? hostRequest('HostRuntimeRequest', { action: 'Command', command: RuntimeCommand.cache_usage }) : {},
       'POST /api/runtime/verify-store': () => hostRequest('HostRuntimeRequest', { action: 'VerifyStore' }),
       'POST /api/runtime/reset': () => hostRequest('HostRuntimeRequest', { action: 'Reset' }),
       'GET /api/status': async () => {

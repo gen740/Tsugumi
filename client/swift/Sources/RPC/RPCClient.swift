@@ -15,6 +15,7 @@ extension Tsugumi_Agent_ConversationRole: @unchecked Sendable {}
 extension Tsugumi_Agent_ChatRowKind: @unchecked Sendable {}
 extension Tsugumi_Agent_ChatRowState: @unchecked Sendable {}
 extension Tsugumi_Agent_Role: @unchecked Sendable {}
+extension Tsugumi_Host_EnvironmentStage: @unchecked Sendable {}
 
 /// A structured failure returned by tsugumid (never matched by its text).
 public struct RPCFailure: LocalizedError, CustomStringConvertible, Sendable {

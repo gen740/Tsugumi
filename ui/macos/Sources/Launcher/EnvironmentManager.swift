@@ -53,15 +53,16 @@ public actor EnvironmentManager {
          let id = value["project_id"] as? String {
         state = .ready(Endpoint(url: url, token: token, projectId: id))
       } else { state = .failed(message: "Invalid environment endpoint", log: "") }
-    case .starting: state = .starting(value["message"] as? String ?? "")
+    // hostd reports a starting environment once it starts the daemon.
+    case .starting: state = .starting(.startingDaemon)
     case .failed:
       let diagnostic = value["startup_error"] as? [String: Any] ?? [:]
       let log = value["log"] as? String ?? ""
-      if diagnostic["kind"] as? String == "stale_project_state" {
+      if diagnostic["kind"] as? Tsugumi_State_StartupErrorKind == .staleProjectState {
         state = .staleProjectState(log: log)
-      } else if diagnostic["kind"] as? String == "invalid_document" {
+      } else if diagnostic["kind"] as? Tsugumi_State_StartupErrorKind == .invalidDocument {
         state = .invalidDocument(path: diagnostic["path"] as? String ?? "", message: diagnostic["message"] as? String ?? "", log: log)
-      } else if let holders = value["slot_holders"] as? [[String: String]] {
+      } else if let holders = value["slot_holders"] as? [[String: Any]] {
         state = .failed(message: Self.noProjectSlot(holders), log: log)
       } else { state = .failed(message: value["message"] as? String ?? "", log: log) }
     case .stopped: state = .stopped
@@ -70,12 +71,12 @@ public actor EnvironmentManager {
     return state
   }
   /// hostd's English no_project_slot failure, in the app's words.
-  static func noProjectSlot(_ holders: [[String: String]]) -> String {
+  static func noProjectSlot(_ holders: [[String: Any]]) -> String {
     let list = holders.map { holder -> String in
-      let name = holder["name"] ?? ""
-      switch holder["reason"] {
-      case "page": return String(localized: "\(name)（ウィンドウで表示中）", bundle: .main)
-      case "session": return String(localized: "\(name)（MCP またはコマンドのセッションが開いています）", bundle: .main)
+      let name = holder["name"] as? String ?? ""
+      switch holder["reason"] as? Tsugumi_Service_Holder {
+      case .page: return String(localized: "\(name)（ウィンドウで表示中）", bundle: .main)
+      case .session: return String(localized: "\(name)（MCP またはコマンドのセッションが開いています）", bundle: .main)
       default: return String(localized: "\(name)（実行中）", bundle: .main)
       }
     }.joined(separator: String(localized: "、", bundle: .main))
@@ -84,7 +85,11 @@ public actor EnvironmentManager {
   private func event(_ event: [String: Any]) {
     switch event["type"] as? String {
     case "EnvironmentState": if let value = event["value"] as? [String: Any] { _ = adopt(value) }
-    case "EnvironmentProgress": if let key = event["key"] as? String { set(key, event["preparing"] as? Bool == true ? .preparing(event["stage"] as? String ?? "") : .starting(event["stage"] as? String ?? "")) }
+    case "EnvironmentProgress":
+      if let key = event["key"] as? String {
+        let stage = event["stage"] as? Tsugumi_Host_EnvironmentStage ?? .unspecified
+        set(key, event["preparing"] as? Bool == true ? .preparing(stage) : .starting(stage))
+      }
     case "HostRuntime": if let value = event["value"] as? Tsugumi_Host_HostRuntimeT { vm.adopt(value) }
     case "HostTerminalData":
       if let value = event["value"] as? [String: Any], let session = value["session"] as? UInt64 {
@@ -135,7 +140,7 @@ public actor EnvironmentManager {
     await prepare()
     _ = try await client.call("EnvironmentRequest", ["project": project.url.path, "action": Tsugumi_Host_EnvironmentAction.removefolders, "folders": paths])
   }
-  private func runtime(_ action: Tsugumi_Host_RuntimeAction = .state, project: String? = nil, command: String? = nil) async throws -> Tsugumi_Host_HostRuntimeT {
+  private func runtime(_ action: Tsugumi_Host_RuntimeAction = .state, project: String? = nil, command: Tsugumi_Host_RuntimeCommand = .unspecified) async throws -> Tsugumi_Host_HostRuntimeT {
     await prepare()
     let request = Tsugumi_Host_HostRuntimeRequestT()
     request.action = action
@@ -154,7 +159,7 @@ public actor EnvironmentManager {
   public func deleteData(_ project: ProjectIdentity) async throws {
     _ = try await runtime(.deleteenvironment, project: project.url.path)
   }
-  public func runtimeCommand(_ command: String) async throws -> String {
+  public func runtimeCommand(_ command: Tsugumi_Host_RuntimeCommand) async throws -> String {
     try await runtime(.command, command: command).message ?? ""
   }
   public func activityBeforeQuit() async throws -> Bool { try await client.activityBeforeQuit() }
@@ -247,10 +252,10 @@ public final class HostRuntimeSnapshot: @unchecked Sendable {
   func adopt(_ value: Tsugumi_Host_HostRuntimeT) {
     let state: VMState
     switch value.vmState {
-    case "running": state = .running
-    case "starting": state = .starting(VMStage(rawValue: value.stage ?? "") ?? .boot)
-    case "failed": state = .failed(value.message ?? "")
-    default: state = .stopped
+    case .running: state = .running
+    case .starting: state = .starting(VMStage(value.stage) ?? .boot)
+    case .failed: state = .failed(value.message ?? "")
+    case .stopped, .unavailable, .unspecified: state = .stopped
     }
     let handlers = lock.withLock { current = state; return Array(observers.values) }
     for handler in handlers { handler(state) }

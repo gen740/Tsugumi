@@ -32,6 +32,7 @@ from Tsugumi.VMHost.Process import ProcessT
 from Tsugumi.VMHost.Failure import FailureT
 from Tsugumi.Service.Acknowledgement import AcknowledgementT
 from Tsugumi.Host.HostRuntime import HostRuntimeT
+from Tsugumi.Host.VMState import VMState
 
 support = Path(sys.argv[sys.argv.index("--support") + 1]).resolve()
 lock = open(support / "vmhost.lock", "a")
@@ -182,7 +183,7 @@ def serve_requests(peer):
                 value, tag = status(key), ReplyPayload.Process
             elif kind == RequestPayload.HostRuntimeRequest:
                 value, tag = HostRuntimeT(), ReplyPayload.HostRuntime
-                value.vmState, value.virtualizationSupported, value.imageAvailable = "running", True, True
+                value.vmState, value.virtualizationSupported, value.imageAvailable = VMState.running, True, True
             send(peer, message.requestId, value, tag)
 
 def finish(_sig, _frame):

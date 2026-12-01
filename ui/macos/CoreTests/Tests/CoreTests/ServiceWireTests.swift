@@ -139,7 +139,7 @@ final class ServiceWireTests: XCTestCase {
 
   func testRuntimeResetConfirmationSurvivesTheAdapter() throws {
     let runtime = Tsugumi_Host_HostRuntimeT()
-    runtime.vmState = "stopped"
+    runtime.vmState = .stopped
     runtime.resetConfirmationJa = "履歴を保持"
     runtime.resetConfirmationEn = "Keep history"
     let reply = try XCTUnwrap(ServiceWire.decodeReply(hostReply(runtime, type: .hostruntime), host: true) as? Tsugumi_Host_HostRuntimeT)
@@ -323,7 +323,7 @@ final class ServiceWireTests: XCTestCase {
   }
 
   func testRuntimeAndTerminalOmittedVectorsAndEvents() throws {
-    let runtime = Tsugumi_Host_HostRuntimeT(); runtime.vmState = "stopped"
+    let runtime = Tsugumi_Host_HostRuntimeT(); runtime.vmState = .stopped
     runtime.virtualizationSupported = true; runtime.imageAvailable = true; runtime.imageVersion = "bundled-image"
     let reply = Tsugumi_Host_ReplyT(); reply.value = Tsugumi_Host_ReplyPayloadUnion(runtime, type: .hostruntime)
     let message = Tsugumi_Host_MessageT(); message.requestId = 1; message.payload = Tsugumi_Host_PayloadUnion(reply, type: .reply)

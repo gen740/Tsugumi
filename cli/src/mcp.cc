@@ -247,8 +247,8 @@ class Server final : public McpSession {
     if (!closed) return {"No project is open.", false, {}};
     const auto& by = closed->held_by;
     return {"Closed " + closed->path + (closed->stopped ? "; its environment stopped." :
-                                        by == Tsugumi::Agent::Holder::page    ? "; a Tsugumi window or page still shows it." :
-                                        by == Tsugumi::Agent::Holder::session ? "; another session still has it open." :
+                                        by == Tsugumi::Service::Holder::page    ? "; a Tsugumi window or page still shows it." :
+                                        by == Tsugumi::Service::Holder::session ? "; another session still has it open." :
                                                           "; its environment keeps running until its run ends."),
             false,
             {}};

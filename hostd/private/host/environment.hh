@@ -115,7 +115,7 @@ struct EnvironmentOptions {
       reserve_project_identity;
   // What holds a project folder open: "page" (a window or Web UI page shows
   // it), "session" (an Agent client opened it) or "" (nothing).
-  std::function<std::string(const std::string&)> holder;
+  std::function<Tsugumi::Service::Holder(const std::string&)> holder;
 };
 
 class Environments {

@@ -92,8 +92,8 @@ auto SavedState(const f::path& executable, const std::vector<std::string>& args)
     const auto& state = *reply.view;
     if (state.phase() != H::EnvironmentPhase::Ready) {
       const auto* error = state.startup_error();
-      if (error && error->kind() &&
-          error->kind()->str() == "stale_project_state") {
+      if (error && error->kind() ==
+                       Tsugumi::State::StartupErrorKind::stale_project_state) {
         std::cerr << args.back() << ": " << error->message()->str()
                   << "\nTo move the old state aside and open this project, run "
                      "tsugumi state move-aside --project <folder>.\n";

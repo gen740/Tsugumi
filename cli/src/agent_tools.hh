@@ -52,7 +52,7 @@ class AgentTools {
   struct Closed {
     std::string path;
     bool stopped = false;
-    Tsugumi::Agent::Holder held_by{};  // what keeps it running
+    Tsugumi::Service::Holder held_by{};  // what keeps it running
   };
   /** CloseRequest on the current project: the tools no longer work on it. */
   auto Close() -> std::optional<Closed>;

@@ -329,12 +329,12 @@ int run_daemon(int argc, char** argv) {
     S::StartupErrorT error;
     const auto* failure = dynamic_cast<const Failed*>(&e);
     error.kind = dynamic_cast<const OldProjectState*>(&e)
-                     ? "stale_project_state"
-                     : "project_open_failed";
+                     ? S::StartupErrorKind::stale_project_state
+                     : S::StartupErrorKind::project_open_failed;
     if (failure && failure->failure.kind == FailureKind::resource_limit)
-      error.kind = "resource_limit";
+      error.kind = S::StartupErrorKind::resource_limit;
     if (failure && failure->failure.kind == FailureKind::invalid_document) {
-      error.kind = "invalid_document";
+      error.kind = S::StartupErrorKind::invalid_document;
       for (const auto& [key, value] : failure->failure.args)
         if (key == "path") error.path = value;
     }

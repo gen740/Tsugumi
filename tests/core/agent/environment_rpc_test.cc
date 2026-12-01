@@ -202,7 +202,7 @@ TEST_F(RealEnvironmentFixture, AuthenticatesTheRealProjectServiceBeforeReady) {
       startup->states.push_back(
           *std::unique_ptr<H::EnvironmentStateT>(state->UnPack()));
     if (const auto* progress = event->value_as_EnvironmentProgress())
-      startup->stage = progress->stage()->str();
+      startup->stage = H::EnumNameEnvironmentStage(progress->stage());
     startup->changed.notify_all();
   });
   // Start owns a 60s startup budget (plus bounded stop/kill cleanup). The
@@ -384,8 +384,8 @@ TEST_F(EnvironmentFixture, FoldersCanBeWithdrawnAndOmittedVectorsMeanEmpty) {
       Call(*host, H::RequestPayload::HostRuntimeRequest,
            [](Builder& b) { return H::CreateHostRuntimeRequest(b).Union(); });
   ASSERT_NE(runtime.HostValue()->value_as_HostRuntime(), nullptr);
-  EXPECT_EQ(runtime.HostValue()->value_as_HostRuntime()->vm_state()->str(),
-            "unavailable");
+  EXPECT_EQ(runtime.HostValue()->value_as_HostRuntime()->vm_state(),
+            H::VMState::unavailable);
 }
 TEST_F(EnvironmentFixture, AttachingAFolderOffersItToTheAgentUntilRemoved) {
   const auto folder = directory.path / "reference";

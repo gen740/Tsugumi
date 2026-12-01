@@ -312,7 +312,6 @@ auto Public(const Entry& entry) -> std::unique_ptr<H::ExecutionServiceT> {
   value->endpoint = entry.endpoint;
   value->worker_public_key = entry.worker_public_key;
   auto& c = value->capabilities = std::make_unique<H::ExecutionCapabilitiesT>();
-  c->isolation = "pid_namespace";
   c->server_id = entry.capabilities.server_id;
   c->native_system = entry.capabilities.native_system;
   c->systems = entry.capabilities.systems;

@@ -93,7 +93,8 @@ extension ChatResumeTests {
                   attempts += 1
                   environment.phase = .failed; environment.message = "cannot open history"
                   let diagnostic = Tsugumi_Host_StartupErrorT()
-                  diagnostic.kind = kind
+                  let kinds: [String: Tsugumi_State_StartupErrorKind] = ["invalid_document": .invalidDocument, "stale_project_state": .staleProjectState]
+                  diagnostic.kind = kinds[kind] ?? .projectOpenFailed
                   diagnostic.path = path; diagnostic.message = validationMessage
                   environment.startupError = diagnostic
                   latest = environment

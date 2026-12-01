@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
 import * as H from '../shared/gen/tsugumi/host'
+import { StartupErrorKind } from '../shared/gen/tsugumi/state/startup-error-kind'
 import { translate } from '../shared/i18n'
 import { ProjectSession } from '../src/model/session'
 import { Workspace } from '../src/model/workspace'
@@ -12,7 +13,7 @@ const path = 'definitions/record/_card.json'
 const message = `${path}: workerCapabilities is not allowed on type code`
 const failed = Object.assign(new H.EnvironmentStateT(), {
   phase: H.EnvironmentPhase.Failed, message: 'tsugumid exited.',
-  startupError: Object.assign(new H.StartupErrorT(), { kind: 'invalid_document', path, message }),
+  startupError: Object.assign(new H.StartupErrorT(), { kind: StartupErrorKind.invalid_document, path, message }),
 })
 const session = new ProjectSession('/project', 'key', 'Project')
 const workspace = new Workspace()
@@ -29,7 +30,7 @@ assert.deepEqual(environmentFailureText(session.environment, en), {
   recovery: 'Correct or remove what the error message identifies, then retry.',
 })
 
-failed.startupError.kind = 'stale_project_state'
+failed.startupError.kind = StartupErrorKind.stale_project_state
 session.environment = environmentState(failed)
 const stale = renderToStaticMarkup(<WorkflowTabs session={session} workspace={workspace} />)
 assert.ok(stale.includes('退避して開く'))

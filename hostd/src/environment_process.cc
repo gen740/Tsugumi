@@ -21,7 +21,7 @@ auto EnvironmentProcess::Runtime(const H::HostRuntimeRequestT& request)
   if (request.action != H::RuntimeAction::State)
     throw std::runtime_error("This operation requires the VM runtime");
   H::HostRuntimeT runtime;
-  runtime.vm_state = "unavailable";
+  runtime.vm_state = H::VMState::unavailable;
   runtime.store_path = "/nix/store";
   runtime.store_exists = std::filesystem::is_directory(runtime.store_path);
   return runtime;

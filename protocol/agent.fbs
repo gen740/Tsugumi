@@ -73,9 +73,7 @@ table Shown { path:string; project_id:string; shown:bool; opened:bool; url:strin
 // its shared VM slot, when no page or other client holds it and nothing runs
 // in it; held_by names what keeps it (page, session or busy).
 table CloseRequest { path:string (required); }
-/// What keeps a project's environment running after a CloseRequest.
-enum Holder:ubyte { none, page, session, busy }
-table Closed { stopped:bool; held_by:Holder; }
+table Closed { stopped:bool; held_by:Tsugumi.Service.Holder; }
 
 table ConversationSummarizeRequest { conversation_id:string (required); provider:Tsugumi.Service.ProviderSelection; }
 

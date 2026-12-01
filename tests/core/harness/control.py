@@ -12,6 +12,7 @@ from Tsugumi.State.HostPathBinding import HostPathBindingT
 from Tsugumi.State.HostPathBindings import HostPathBindingsT
 from Tsugumi.State.ServerReady import ServerReady
 from Tsugumi.State.StartupError import StartupError
+from Tsugumi.State.StartupErrorKind import StartupErrorKind
 
 
 def _text(value):
@@ -33,10 +34,17 @@ def read_ready(path):
     }
 
 
+def _enum_name(enum, value):
+    """The name of a generated enum's value, as the schema spells it."""
+    return next((name for name, number in vars(enum).items()
+                 if not name.startswith("_") and number == value), str(value))
+
+
 def read_startup_error(path):
     error = StartupError.GetRootAs(path.read_bytes())
     return {
-        "kind": _text(error.Kind()),
+        # Tests name the kind as the schema does.
+        "kind": _enum_name(StartupErrorKind, error.Kind()),
         "message": _text(error.Message()), "path": _text(error.Path()),
     }
 

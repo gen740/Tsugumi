@@ -19,9 +19,11 @@ auto NoSlotMessage(std::string vm, const std::vector<H::SlotHolderT>& holders)
   std::string list;
   for (const auto& holder : holders)
     list += (list.empty() ? "" : ", ") + holder.name + " (" +
-            (holder.reason == "page"      ? "shown in a window or page"
-             : holder.reason == "session" ? "open in an MCP or command session"
-                                          : "running") +
+            (holder.reason == Tsugumi::Service::Holder::page
+                 ? "shown in a window or page"
+             : holder.reason == Tsugumi::Service::Holder::session
+                 ? "open in an MCP or command session"
+                 : "running") +
             ")";
   return vm + ", and every slot is held" + (list.empty() ? "" : ": " + list) +
          ". To free one, close a window or page that shows one of them, "
@@ -50,7 +52,8 @@ auto Environments::Impl::LaunchInSlot(Entry& entry,
   }
 }
 auto Environments::Impl::Unused(Entry& entry) -> bool {
-  if (options.holder && !options.holder(entry.state.project).empty())
+  if (options.holder &&
+      options.holder(entry.state.project) != Tsugumi::Service::Holder::none)
     return false;
   try {
     return !options.process->Busy(entry.state);
@@ -89,8 +92,10 @@ auto Environments::Impl::Holders(const Entry& starting)
     H::SlotHolderT holder;
     holder.project = entry->state.project;
     holder.name = ProjectDisplayName(entry->state.project);
-    holder.reason = options.holder ? options.holder(holder.project) : "";
-    if (holder.reason.empty()) holder.reason = "busy";
+    holder.reason = options.holder ? options.holder(holder.project)
+                                   : Tsugumi::Service::Holder::none;
+    if (holder.reason == Tsugumi::Service::Holder::none)
+      holder.reason = Tsugumi::Service::Holder::busy;
     holders.push_back(std::move(holder));
   }
   return holders;

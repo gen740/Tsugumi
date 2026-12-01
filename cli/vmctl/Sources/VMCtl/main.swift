@@ -16,6 +16,7 @@
 import Darwin
 import Foundation
 import TsugumiLauncher
+import TsugumiRPC
 
 signal(SIGPIPE, SIG_IGN)  // a closed socket is an error, never the end of the process
 
@@ -68,7 +69,11 @@ Task {
       case "delete":
         try await manager.deleteData(try ProjectIdentity(url: URL(fileURLWithPath: arg)))
         say("deleted")
-      case "vm": say("ok " + (try await manager.runtimeCommand(arg)))
+      case "vm":
+        // The operator's words for the supervisor diagnoses.
+        let commands: [String: Tsugumi_Host_RuntimeCommand] = ["cache-usage": .cacheUsage, "gc": .gc, "verify-store": .verifyStore]
+        guard let command = commands[arg] else { say("error unknown VM runtime command \(arg)"); continue }
+        say("ok " + (try await manager.runtimeCommand(command)))
       case "sh":
         let sp = arg.split(separator: " ", maxSplits: 1).map(String.init)
         guard sp.count == 2 else { say("error usage: sh <id> <command>"); continue }

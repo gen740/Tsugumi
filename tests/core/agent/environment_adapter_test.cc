@@ -330,7 +330,8 @@ TEST(EnvironmentAdapterTest, InvalidDocumentStopsGuestLaunch) {
   const auto failed = service.Handle(input);
   EXPECT_EQ(failed.phase, H::EnvironmentPhase::Failed);
   ASSERT_NE(failed.startup_error, nullptr);
-  EXPECT_EQ(failed.startup_error->kind, "invalid_document");
+  EXPECT_EQ(failed.startup_error->kind,
+            Tsugumi::State::StartupErrorKind::invalid_document);
   EXPECT_EQ(failed.startup_error->path, path);
   EXPECT_EQ(failed.startup_error->message,
             "definitions/record/_card.json: workerCapabilities is not allowed "
@@ -705,8 +706,9 @@ TEST(EnvironmentAdapterTest, AFullVMStopsAnIdleUnheldProjectForANewOne) {
   options.socket_directory = directory.path / "sockets";
   options.run_scratch_directory = directory.path / "run-scratch";
   options.process = helper;
-  options.holder = [](const std::string& project) -> std::string {
-    return std::filesystem::path(project).filename() == "shown" ? "page" : "";
+  options.holder = [](const std::string& project) -> Tsugumi::Service::Holder {
+    return std::filesystem::path(project).filename() == "shown" ? Tsugumi::Service::Holder::page
+                                                       : Tsugumi::Service::Holder::none;
   };
   host::Environments service(
       options, authorization.Bind(), [](const auto&) {}, [](const auto&) {});
@@ -732,11 +734,12 @@ TEST(EnvironmentAdapterTest, AFullVMStopsAnIdleUnheldProjectForANewOne) {
   const auto full = start("next");
   ASSERT_EQ(full.phase, H::EnvironmentPhase::Failed);
   EXPECT_EQ(full.failure_code, H::EnvironmentFailureCode::NoProjectSlot);
-  std::map<std::string, std::string> holders;
+  std::map<std::string, Tsugumi::Service::Holder> holders;
   for (const auto& holder : full.slot_holders)
     holders[std::filesystem::path(holder->project).filename()] = holder->reason;
-  EXPECT_EQ(holders, (std::map<std::string, std::string>{
-                         {"running", "busy"}, {"shown", "page"}}));
+  EXPECT_EQ(holders, (std::map<std::string, Tsugumi::Service::Holder>{
+                         {"running", Tsugumi::Service::Holder::busy},
+                         {"shown", Tsugumi::Service::Holder::page}}));
   EXPECT_TRUE(full.message.starts_with(
       "The shared VM runs at most 2 projects at once, and every slot is held"))
       << full.message;

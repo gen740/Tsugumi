@@ -384,6 +384,7 @@ def test_demo_and_duplicate_are_writable_and_drop_run_state(host, tmp_path):
 def test_invalid_card_startup_reports_the_project_relative_path(host, project, field, value, diagnostic):
     from Tsugumi.Host.EnvironmentAction import EnvironmentAction
     from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
+    from Tsugumi.State.StartupErrorKind import StartupErrorKind
 
     call, _, _ = host
     fields = {"project": str(project), "action": EnvironmentAction.Start}
@@ -392,7 +393,7 @@ def test_invalid_card_startup_reports_the_project_relative_path(host, project, f
     write_card(project / "definitions/record", **{field: value})
     result = call("EnvironmentRequest", fields)
     assert result["phase"] == EnvironmentPhase.Failed, result
-    assert result["startupError"]["kind"] == "invalid_document"
+    assert result["startupError"]["kind"] == StartupErrorKind.invalid_document
     assert result["startupError"]["path"] == path
     assert result["startupError"]["message"] == f"{path}: {diagnostic}"
 

@@ -186,7 +186,7 @@ function GeneralSettings() {
 }
 
 interface VMSize { cpus?: number; memoryGib?: number; storeGib?: number }
-interface VMRuntime { vmState: string; vmDefaultResources?: VMSize; vmLimits?: VMSize; storeDiskGib?: number }
+interface VMRuntime { vmState: H.VMState; vmDefaultResources?: VMSize; vmLimits?: VMSize; storeDiskGib?: number }
 type VMKey = 'vmCpus' | 'vmMemoryGiB' | 'vmStoreGiB'
 
 /** The shared VM's size, kept by hostd and used from the VM's next start. */
@@ -204,7 +204,7 @@ function VMResourceSettings() {
     refresh()
     return onServerEvent(e => { if (e.type === 'settingsChanged') refresh() })
   }, [])
-  if (!runtime || runtime.vmState === 'unavailable' || !settings) return null
+  if (!runtime || runtime.vmState === H.VMState.unavailable || !settings) return null
   const defaults = runtime.vmDefaultResources ?? {}, limits = runtime.vmLimits ?? {}
   const save = async (change: Partial<Record<VMKey, number>>) => {
     setSaving(true)
@@ -243,8 +243,8 @@ function RuntimeResetSettings() {
     setWorking(true)
     setMessage('')
     try {
-      const state = await api<{ vmState: string; resetConfirmationJa: string; resetConfirmationEn: string }>('/api/runtime')
-      if (state.vmState === 'unavailable') return
+      const state = await api<{ vmState: H.VMState; resetConfirmationJa: string; resetConfirmationEn: string }>('/api/runtime')
+      if (state.vmState === H.VMState.unavailable) return
       const confirmation = language() === 'en' ? state.resetConfirmationEn : state.resetConfirmationJa
       if (!confirmation || !window.confirm(confirmation)) return
       await api('/api/runtime/reset', {})
@@ -262,7 +262,7 @@ function RuntimeResetSettings() {
     finally { setWorking(false) }
   }
   const [available, setAvailable] = useState(false)
-  useEffect(() => { void api<{ vmState: string }>('/api/runtime').then((s) => setAvailable(s.vmState !== 'unavailable')).catch(() => {}) }, [])
+  useEffect(() => { void api<{ vmState: H.VMState }>('/api/runtime').then((s) => setAvailable(s.vmState !== H.VMState.unavailable)).catch(() => {}) }, [])
   if (!available) return null
   return <Section title={L('実行環境のデータ')}>
     <Row><Button disabled={working} onClick={() => void verify()}>{L('共有 store を検査・修復…')}</Button></Row>

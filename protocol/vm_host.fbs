@@ -28,7 +28,7 @@ enum FailureCode:ubyte {
 table Failure { message:string (required); log:string; code:FailureCode; }
 union ReplyPayload { Process, HostRuntime:Tsugumi.Host.HostRuntime, HostTerminal:Tsugumi.Host.HostTerminal, Acknowledgement:Tsugumi.Service.Acknowledgement, Failure }
 table Reply { value:ReplyPayload; }
-table Progress { key:string (required); stage:string (required); fraction:double = null; preparing:bool; }
+table Progress { key:string (required); stage:Tsugumi.Host.EnvironmentStage; fraction:double = null; preparing:bool; }
 union EventPayload { Progress, HostRuntime:Tsugumi.Host.HostRuntime, HostTerminalData:Tsugumi.Host.HostTerminalData, ProjectStatus:Tsugumi.VMGuest.ProjectStatus }
 table Event { value:EventPayload; }
 union Payload { Request, Reply, Event }

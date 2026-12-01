@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import TsugumiRPC
 @_exported import TsugumiVMTypes
 
 /// Connection details for a ready environment. The token stays in memory and
@@ -13,8 +14,8 @@ public struct Endpoint: Sendable, Equatable {
 
 public enum EnvironmentState: Sendable, Equatable {
   case stopped
-  case preparing(String)  // first-time preparation (image load, volume)
-  case starting(String)
+  case preparing(Tsugumi_Host_EnvironmentStage)  // first-time preparation (image load, volume)
+  case starting(Tsugumi_Host_EnvironmentStage)
   case ready(Endpoint)
   case reconnecting
   case failed(message: String, log: String, recovery: String? = nil)

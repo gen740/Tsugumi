@@ -114,7 +114,7 @@ struct Environments::Impl {
   auto EntryForKey(const std::string& key, const std::string& project = "")
       -> std::shared_ptr<Entry>;
   auto Notify(Entry& entry) -> void;
-  auto Stage(const Entry& entry, const std::string& stage) -> void;
+  auto Stage(const Entry& entry, H::EnvironmentStage stage) -> void;
   auto LogTail(const Entry& entry) -> std::string;
   auto Revoke(Entry& entry) -> void;
   static auto ClearFailure(State& state) -> void;

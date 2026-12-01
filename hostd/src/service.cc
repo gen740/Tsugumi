@@ -797,12 +797,12 @@ struct Service::State {
     return std::filesystem::weakly_canonical(a, error) ==
            std::filesystem::weakly_canonical(b, error);
   }
-  auto Holder(const std::string& project) -> std::string {
-    if (web && web->Shows(project)) return "page";
+  auto Holder(const std::string& project) -> Tsugumi::Service::Holder {
+    if (web && web->Shows(project)) return Tsugumi::Service::Holder::page;
     std::lock_guard guard(holds_mutex);
     for (const auto& [_, held] : agent_holds)
-      if (SameFolder(held, project)) return "session";
-    return "";
+      if (SameFolder(held, project)) return Tsugumi::Service::Holder::session;
+    return Tsugumi::Service::Holder::none;
   }
   auto Close(const RequestIn& request, const A::CloseRequest& p,
              std::unique_lock<std::recursive_mutex>& lock) -> std::string {
@@ -815,11 +815,10 @@ struct Service::State {
     }
     lock.unlock();
     A::ClosedT result;
-    result.held_by = host::EnumNamed(A::EnumValuesHolder(), A::EnumNameHolder,
-                                     Holder(path));
-    if (result.held_by == A::Holder::none && environments) {
+    result.held_by = Holder(path);
+    if (result.held_by == Tsugumi::Service::Holder::none && environments) {
       result.stopped = environments->StopUnused(path);
-      if (!result.stopped) result.held_by = A::Holder::busy;
+      if (!result.stopped) result.held_by = Tsugumi::Service::Holder::busy;
     }
     return wire::AgentReply(request.request_id, std::move(result));
   }
@@ -865,7 +864,8 @@ struct Service::State {
       }
       const auto state = environments->Handle(start);
       if (state.startup_error &&
-          state.startup_error->kind == "stale_project_state") {
+          state.startup_error->kind ==
+              Tsugumi::State::StartupErrorKind::stale_project_state) {
         result.stale_project_state = true;
         if (!human)
           throw Failure(FailureCode::stale_project_state,

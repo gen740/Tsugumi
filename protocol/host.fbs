@@ -4,6 +4,7 @@
 include "service_common.fbs";
 include "tsugumi.fbs";
 include "guide_script.fbs";
+include "runtime_state.fbs";
 namespace Tsugumi.Host;
 attribute "trace_secret";
 // Every optional list in this contract is empty when its vector is omitted.
@@ -170,7 +171,7 @@ enum EnvironmentPhase:ubyte { Stopped, Starting, Ready, Failed }
 enum EnvironmentFailureCode:ubyte { None, ProcessExit, Cancelled, LaunchFailed, NoProjectSlot }
 // A project holding a shared VM slot. reason: page (a window or Web UI page
 // shows it), session (an MCP or command session opened it) or busy (it runs).
-table SlotHolder { project:string; name:string; reason:string; }
+table SlotHolder { project:string; name:string; reason:Tsugumi.Service.Holder; }
 table EnvironmentRequest {
   project:string (required);
   action:EnvironmentAction;
@@ -179,7 +180,7 @@ table EnvironmentRequest {
 }
 // Why a project daemon could not open its project (its control folder's
 // server.startup-error). Invalid documents carry their project-relative path.
-table StartupError { kind:string; message:string; path:string; }
+table StartupError { kind:Tsugumi.State.StartupErrorKind; message:string; path:string; }
 // Host-selected attached roots in the running project environment.
 table AttachedRoot { host_path:string (required); execution_path:string (required); }
 table EnvironmentState {
@@ -205,12 +206,31 @@ table EnvironmentState {
   // Only the reply to the start that moved an old project store.
   moved_state:string;
 }
-table EnvironmentProgress { project:string (required); key:string (required); stage:string (required); fraction:double = null; preparing:bool; }
+/// The steps of starting a project environment, in order: the shared VM's
+/// (vm_*, from its helper), then the project daemon's.
+enum EnvironmentStage:ubyte {
+  unspecified,
+  vm_image,
+  vm_disk,
+  vm_boot,
+  vm_store,
+  vm_nix,
+  vm_network,
+  /// After an unclean stop.
+  vm_checking_store,
+  /// The first start and after a VM image update.
+  vm_checking_store_upgrade,
+  vm_supervisor,
+  starting_daemon,
+  /// Waiting for the started daemon to become ready.
+  connecting,
+}
+table EnvironmentProgress { project:string (required); key:string (required); stage:EnvironmentStage; fraction:double = null; preparing:bool; }
 table EnvironmentStopped { state:EnvironmentState (required); }
 table EnvironmentListRequest {}
 table EnvironmentEntry { state:EnvironmentState (required); name:string (required); }
 table EnvironmentList { environments:[EnvironmentEntry]; }
-// Native hosts report vm_state="unavailable"; no VM is booted by this query.
+// Native hosts report vm_state unavailable; no VM is booted by this query.
 // Command carries the operator tool's explicit supervisor diagnosis. Project
 // UIs use EnvironmentRequest; ordinary state queries do not boot a VM.
 enum RuntimeAction:ubyte { State, Shutdown, CleanupStore, ForgetProject, Reset, DeleteEnvironment, Command, VerifyStore, ClearProjectBuildCache }
@@ -225,14 +245,21 @@ table HostActivity { busy:bool; }
 // nobody uses it. A later host client connecting cancels the pending end.
 /// -> Acknowledgement.
 table HostReleaseRequest {}
-table HostRuntimeRequest { action:RuntimeAction; project_id:string; project:string; command:string; }
+/// The operator's supervisor diagnoses (RuntimeAction Command).
+enum RuntimeCommand:ubyte { unspecified, cache_usage, gc, verify_store }
+table HostRuntimeRequest { action:RuntimeAction; project_id:string; project:string; command:RuntimeCommand; }
 enum TerminalAction:ubyte { Open, Input, Resize, Close }
 table HostTerminalRequest { project:string; action:TerminalAction; session:ulong; rows:uint = 24; cols:uint = 80; data:[ubyte] (trace_secret); }
 table HostTerminal { session:ulong; }
 table HostTerminalData { session:ulong; data:[ubyte] (trace_secret); closed:bool; }
-table HostRuntime { vm_state:string (required); store_path:string; store_exists:bool;
+/// The shared VM's state; unavailable on a host without one.
+enum VMState:ubyte { unspecified, stopped, starting, running, failed, unavailable }
+/// The step of a starting VM, named as the guest reports it on its console
+/// (TSUGUMI-STAGE <name>); none when the VM is not starting.
+enum VMStage:ubyte { none, image, disk, boot, store, nix, network, checkingStore, checkingStoreUpgrade, supervisor, ready }
+table HostRuntime { vm_state:VMState; store_path:string; store_exists:bool;
   virtualization_supported:bool; image_available:bool; image_version:string;
-  stage:string; message:string; console:[string];
+  stage:VMStage; message:string; console:[string];
   environments:uint; vm_removed:bool;
   // Host-authored confirmation of the same policy sent to the VM helper.
   reset_confirmation_ja:string; reset_confirmation_en:string;
@@ -537,7 +564,7 @@ table ExecutionServiceRemoveRequest { id:string (required); }
 // hostd writes the scoped capability into this project's control share.
 table ExecutionProjectAuthorizeRequest { project_id:string (required); path:string (required); control_dir:string (required); guest:bool; }
 table ExecutionProjectRevokeRequest { project_id:string (required); }
-table ExecutionCapabilities { server_id:string (required); native_system:string (required); systems:[string]; isolation:string; resource_limits:bool; max_concurrent_jobs:uint; worker_contract:uint;
+table ExecutionCapabilities { server_id:string (required); native_system:string (required); systems:[string]; resource_limits:bool; max_concurrent_jobs:uint; worker_contract:uint;
   // From the worker's settings and its dashboard listener. dashboard_url uses
   // the registered endpoint's host; a client opening it pins the certificate
   // by dashboard_certificate_sha256 (DER, lowercase hex).
