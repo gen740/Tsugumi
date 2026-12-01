@@ -108,11 +108,19 @@ def check_resident_artifacts(core_factory, root):
     """A resident Card keeps its state across the calls of a run with
     artifacts. After a call its input and output paths are gone, the next
     call opens its own input, and a descriptor kept on an output cannot change
-    the sealed copy."""
+    the sealed copy. Each source call reports its own artifact's id: a PID
+    would not tell the calls apart, since in a Card's own PID namespace every
+    worker has the same one."""
     source = run_list_card(r"""
         tsugumi_artifact_id id;
         const auto directory = fs::path(create_artifact(call, id));
-        std::ofstream(directory / "report.txt") << getpid();
+        std::ofstream report(directory / "report.txt");
+        for (const auto byte : id.bytes) {
+          char hex[3];
+          std::snprintf(hex, sizeof(hex), "%02x", byte);
+          report << hex;
+        }
+        report.close();
         out.artifact(id);
     """, 3, outputs=DIRECTORY)
     resident = native_card(RESIDENT_ARTIFACTS, inputs=["doc"], outputs=DIRECTORY, reuseWorker=True)
@@ -127,7 +135,7 @@ def check_resident_artifacts(core_factory, root):
     assert len(given) == 3
     seen = [(store / run_id / f"resident/@{i}/0/seen.txt").read_text().split() for i in (1, 2, 3)]
     assert [calls for _, calls in seen] == ["1", "2", "3"]
-    assert {pid for pid, _ in seen} == given
+    assert {report for report, _ in seen} == given
 
 
 def test_resident_cards_use_artifacts(core_factory, tmp_path):
@@ -182,12 +190,15 @@ def test_stopped_resident_can_interrupt_a_large_send(core_factory, tmp_path, sto
         reuseWorker=True, recordIO="on", maxRuns=2)
     if stop == "deadline":
         definition["timeoutSeconds"] = 5
+    # `holder` waits for a file the test makes outside the project, so it
+    # reads the host's filesystem: under filesystem isolation it never sees it.
     holder = native_card(r'''
         while (!fs::exists(GO)) {
           if (call.effects->cancelled(call.host)) return 1;
           usleep(10000);
         }
-    ''' + LARGE, declarations=f"#define GO {str(go)!r}".replace("'", '"'), inputs=["go"], outputs=TEXT)
+    ''' + LARGE, declarations=f"#define GO {str(go)!r}".replace("'", '"'), inputs=["go"], outputs=TEXT,
+        sandbox={"filesystem": False})
     root = tmp_path / "p"
     write(root, {"payload": native_card(LARGE, outputs=TEXT), "holder": holder, "resident": definition,
                  "loop": {"type": "merge", "maxRuns": 2, "inputs": [{"name": "seed"}, {"name": "again"}]}},
