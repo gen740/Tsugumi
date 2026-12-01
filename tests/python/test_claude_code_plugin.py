@@ -382,13 +382,13 @@ def test_tools_instructions_and_demo_catalog(plugin):
     names = [t["name"] for t in tools]
     assert "tsugumi_open" in names
     assert len(names) == len(set(names))
-    assert {"project_inspect", "project_edit", "run", "run_record", "demo_read", "agent_decision_list", "agent_conversation_get"} <= set(names)
+    assert {"project_inspect", "read", "edit", "run", "run_status", "tools", "agent_decision_list", "agent_conversation_get"} <= set(names)
     assert not {"agent_access", "agent_access_resolve", "agent_decision_resolve"} & set(names)
-    # The plugin sees the same core tool catalog and Agent operations.
-    assert {"tools", "delegate", "demo_list", "project_edit"} <= set(names)
+    # Outside agents have their own subagents, so delegate is omitted from tools/list.
+    assert "delegate" not in names
     assert not any(name.startswith(("guide_", "agent_guide_")) for name in names)
     shared = json.loads((ROOT / "hostd/agent/Shared/agent.json").read_text())
-    assert set(shared["modelTools"]["core"]) <= set(names)
+    assert set(shared["modelTools"]["core"]) - {"delegate"} <= set(names)
     assert not {"agent_hello", "agent_tool_call_cancel", "agent_call_id", "agent_show", "agent_close"} & set(names)
     # The list is resent every turn: it names only the Agent operations that
     # read the person's side; the others stay callable.

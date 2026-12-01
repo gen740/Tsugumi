@@ -40,15 +40,15 @@
   "hostTools": [
     {
       "name": "read",
-      "description": "Read a project file, a file or folder in an attached folder, a run's list, status, record or log, an artifact, a demo file or folder or a reference, or a saved tool result; images come back as images. Text pages by line."
+      "description": "Read a project file, attached folder entry, run (list, status, record, log), artifact, demo, reference, or saved tool result. Text pages by line; images return as images."
     },
     {
       "name": "edit",
-      "description": "Replace one exact occurrence of old_string with new_string in a project file and save the project; layout.bin is edited as its JSON view. Returns the save result."
+      "description": "Replace one exact occurrence of old_string with new_string in a project file and save; layout.bin is edited as JSON."
     },
     {
       "name": "add_note",
-      "description": "Add a sticky note with Markdown text next to a Card on its canvas; returns the save result with the note id.",
+      "description": "Add a Markdown sticky note next to a Card on its canvas.",
       "mutating": true
     },
     {
@@ -87,7 +87,7 @@
     },
     {
       "name": "project_copy",
-      "description": "Copy without passing bytes through the model. source attached: folder + files, folder + id (a project into externals) or folder + card + id (a Card); card or scratch: files; demo: demo (a demo_list path) + card + id. Card and project copies take project_path, x, y. Returns paths, sizes and hashes.",
+      "description": "Copy without passing bytes through the model. source attached: folder + files, folder + id (a project into externals) or folder + card + id (a Card); card or scratch: files; demo: demo (a demo: path) + card + id. Card and project copies take project_path, x, y. Returns paths, sizes and hashes.",
       "mutating": true
     },
     {
@@ -121,7 +121,7 @@
     },
     {
       "name": "template_copy",
-      "description": "Copy a template into the workflow with fresh Card ids, keeping its internal wiring. name and store: as template_list returns them.",
+      "description": "Copy a template into the workflow with fresh Card ids, keeping its internal wiring. name and store: as templates.list returns them.",
       "mutating": true
     },
     {
@@ -136,7 +136,7 @@
     }
   ],
   "runWait": {
-    "description": "wait_seconds waits until the run ends. Returns its state, active and finished Cards and up to five failed Cards with log tails."
+    "description": "Returns state, active and finished Cards, and up to five failed Cards with log tails."
   },
   "saveNote": "PutDefinition keep_readme and keep_comments keep the existing files; PutSource base_hash guards replacement.",
   "notForModels": [
@@ -170,14 +170,14 @@
   "draftRequest": {
     "root": "the root workflow",
     "child": "the child workflow {scope}",
-    "text": "Implement these Draft Cards in {where}, matching their description, content and existing connections, keeping their ids. Each implementation saves its definition, sources and every incoming, outgoing and boundary wire end rebound to a real port in one change; ends on remaining Drafts stay without a port. Read demo:reference/cards.md and the SDK guide. Once the wired definition is saved, build its API locally with the sdk family's evaluate_nix using (import ./. { inherit params inputs; }).api and build: true. Then check them with the project family's validate, run the workflow once from its trigger Card and read each Card's result (run:<id>/<card>).\n{list}"
+    "text": "Implement these Draft Cards in {where}, matching their README and connections, keeping their ids. See demo:reference/cards.md for Card layout and wire rebinding. Save each Card's files and rebound wires together, verify its API derivation if needed via sdk.evaluate_nix, check with project.validate, run from the trigger Card, and read each Card's result (run:<id>/<card>).\n{list}"
   },
   "commentRequest": {
-    "text": "The user left comments on these Cards in {where}; do what they ask. By default the Card a comment is on changes, keeping its id and wiring; a comment may ask for new Cards or a split (the Cards and connections in one save). A Draft among them is implemented following its comments. Comments with finding=true are observations, not change requests. The save that does what a comment asks also resolves it: edit the Card's _comments.json to set that comment's \"resolved\": true and a one-line \"resolution\" in the user's language; Tsugumi records which Cards that save changed. How to write code Cards: demo:reference/cards.md. Then check them with the project family's validate, run what changed once and read each result (run:<id>/<card>); a result that is not what its comment asks means the work is not done. A comment you cannot do stays open, with the reason in your reply.\n{list}"
+    "text": "Apply the user's comments on these Cards in {where} (ignore comments with finding=true). Keep each Card's id and wiring unless a comment asks for new or split Cards. Implement any Draft following its comments. Resolve each applied comment in _comments.json (\"resolved\": true and a one-line \"resolution\" in the user's language) in the same save; leave unapplied comments open and explain why. See demo:reference/cards.md for Card code. Check with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
   },
   "delegateTool": {
     "name": "delegate",
-    "description": "Run helper Agents in parallel, one per task; returns each final reply, errors and trace locations. Card sets are exact Card paths; Cards wired upstream of them are readable too."
+    "description": "Run helper Agents in parallel, one per task. Card sets are exact Card paths; upstream wired Cards are also readable."
   },
   "guide": {
     "tools": [
@@ -461,13 +461,16 @@
       "project_inspect",
       "run",
       "run_status",
-      "add_note",
       "delegate"
     ],
     "families": [
       {
         "name": "project",
         "actions": [
+          {
+            "name": "add_note",
+            "tool": "add_note"
+          },
           {
             "name": "validate",
             "tool": "project_validate"

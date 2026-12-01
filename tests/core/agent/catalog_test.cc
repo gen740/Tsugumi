@@ -311,17 +311,24 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
   for (const auto& spec : catalog.ModelSpecs()) names.push_back(spec.name);
   EXPECT_EQ(names, (std::vector<std::string>{
                        "read", "edit", "project_shell", "project_inspect",
-                       "run", "run_status", "add_note", "delegate", "tools"}));
+                       "run", "run_status", "delegate", "tools"}));
   for (const auto& spec : catalog.ModelSpecs()) {
     EXPECT_FALSE(spec.input_schema.contains("timeout_ms")) << spec.name;
     EXPECT_FALSE(spec.input_schema.contains("\"inputs\"")) << spec.name;
+    if (spec.name == "tools") {
+      EXPECT_TRUE(spec.description.contains("project (")) << spec.description;
+      EXPECT_TRUE(spec.description.contains("add_note")) << spec.description;
+    }
   }
+  EXPECT_EQ(catalog.FamilyTool("project", "add_note", ModelRole::Main),
+            "add_note");
   std::vector<std::string> scoped;
   for (const auto& spec : catalog.ModelSpecs(ModelRole::ScopedHelper))
     scoped.push_back(spec.name);
   EXPECT_TRUE(std::ranges::contains(scoped, "read"));
   EXPECT_TRUE(std::ranges::contains(scoped, "edit"));
-  EXPECT_FALSE(std::ranges::contains(scoped, "add_note"));
+  EXPECT_THROW(catalog.FamilyTool("project", "add_note", ModelRole::ScopedHelper),
+               host::Failure);
 }
 
 TEST(AgentCatalog, ReadPathsNameTheRecordTheyRead) {

@@ -1030,10 +1030,19 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     result.push_back(*found);
   }
   std::vector<std::string> families;
+  std::string family_index;
   for (const auto& [family, actions] : Families()) {
     (void)actions;
-    if (!FamilySpecs(family, role).empty())
-      families.push_back(json::Quote(family));
+    const auto specs = FamilySpecs(family, role);
+    if (specs.empty()) continue;
+    families.push_back(json::Quote(family));
+    if (!family_index.empty()) family_index += "; ";
+    family_index += family + " (";
+    for (size_t i = 0; i < specs.size(); ++i) {
+      if (i) family_index += ", ";
+      family_index += specs[i].name;
+    }
+    family_index += ")";
   }
   const auto schema = json::Encode(json::Members{
       {"type", json::Quote("object")},
@@ -1049,8 +1058,9 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
             R"({"type":"object","additionalProperties":true})"}})}});
   const ToolSpec index{
       "tools",
-      "Without action, list a family's actions and their argument schemas; "
-      "with action, call it with arguments and return its result.",
+      "Call or inspect grouped actions. Omit action to list a family's "
+      "argument schemas. Families: " +
+          family_index + ".",
       schema};
   if (!families.empty()) result.push_back(index);
   if (role == ModelRole::Guide)

@@ -366,8 +366,6 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
   }
   auto expected_helper_tools = main_tools;
   EXPECT_EQ(expected_helper_tools.erase("delegate"), 1u);
-  // Notes are the main Agent's; a scoped helper reports what it found.
-  EXPECT_EQ(expected_helper_tools.erase("add_note"), 1u);
   EXPECT_EQ(helper_tools, expected_helper_tools);
   // The guide lists templates through the templates family.
   EXPECT_TRUE(guide_tools.contains("tools"));

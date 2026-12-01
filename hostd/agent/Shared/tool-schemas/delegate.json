@@ -19,44 +19,44 @@
           "name": {
             "type": "string",
             "minLength": 1,
-            "description": "Unique helper name.",
+            "description": "Unique name.",
             "maxLength": 128
           },
           "instruction": {
             "type": "string",
             "minLength": 1,
-            "description": "The task; the helper does not see this conversation."
+            "description": "Task and context; helper cannot see this conversation."
           },
           "read_cards": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Readable Card paths; empty means none."
+            "description": "Readable Card paths."
           },
           "write_cards": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Writable Card paths; empty means none."
+            "description": "Writable Card paths."
           },
           "run_cards": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Runnable Card paths, covering the whole run plan; empty means none."
+            "description": "Runnable Card paths covering the run plan."
           },
           "depth": {
             "type": "integer",
             "minimum": 0,
-            "description": "Maximum descendant depth."
+            "description": "Max descendant depth."
           },
           "count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Maximum helpers it may start."
+            "description": "Max child helpers."
           }
         }
       }
