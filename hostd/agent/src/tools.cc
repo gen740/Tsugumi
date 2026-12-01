@@ -41,14 +41,16 @@
 #include "tsugumi/util/locked.hh"
 #include "tsugumi/util/text.hh"
 
-// The host's own references (Shared/project-files.md, start.md, cards.md and
-// helpers-skill.md), read on demand as demo_read reference/<name>.md.
+// The host's own references (Shared/project-files.md, card-settings.md,
+// start.md, cards.md and helpers-skill.md), read on demand as demo_read reference/<name>.md.
 extern const unsigned char tsugumi_agent_project_files[];
 extern const unsigned long tsugumi_agent_project_files_size;
 extern const unsigned char tsugumi_agent_start[];
 extern const unsigned long tsugumi_agent_start_size;
 extern const unsigned char tsugumi_agent_cards[];
 extern const unsigned long tsugumi_agent_cards_size;
+extern const unsigned char tsugumi_agent_card_settings[];
+extern const unsigned long tsugumi_agent_card_settings_size;
 extern const unsigned char tsugumi_agent_helpers_skill[];
 extern const unsigned long tsugumi_agent_helpers_skill_size;
 
@@ -1231,6 +1233,9 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       return reference(tsugumi_agent_start, tsugumi_agent_start_size);
     if (path == "reference/cards.md")
       return reference(tsugumi_agent_cards, tsugumi_agent_cards_size);
+    if (path == "reference/card-settings.md")
+      return reference(tsugumi_agent_card_settings,
+                       tsugumi_agent_card_settings_size);
     if (path == "reference/helpers.md")
       return reference(tsugumi_agent_helpers_skill,
                        tsugumi_agent_helpers_skill_size);

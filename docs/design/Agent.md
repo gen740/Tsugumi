@@ -187,8 +187,10 @@ The clients draw anchors, position and animate the bird, open panels and perform
 A Skill reaches the model only when the person names it with `$name`; no Skill
 is applied automatically. The Agent reads the host's own references on demand
 with `read demo:reference/<name>.md`: `project-files` (Card and project file
-fields, Drafts, comments, runs), `start` (starting from a demo or template) and
-`helpers` (delegation, also the built-in `$helpers` Skill). The system prompt
+fields, Drafts, comments, runs), `card-settings` (Checkpoint, host paths,
+devices, secrets, limits, Card in Card), `cards` (implementing a Draft and a
+Python Card with the current tools), `start` (starting from a demo or
+template) and `helpers` (delegation, also the built-in `$helpers` Skill). The system prompt
 lists them in one line each; a helper's instruction says that its final reply
 is all its parent reads.
 
