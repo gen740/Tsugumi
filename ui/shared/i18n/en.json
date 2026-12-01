@@ -723,7 +723,13 @@
     "text": "The project file “{0}” is invalid for this version of Tsugumi.",
     "mac": ["@"]
   },
-  "このバージョンの Tsugumi では、このプロジェクトの文書を読み込めません。": "This version of Tsugumi cannot read a document in this project.",
+  "プロジェクト内の「{0}」に、実行の設定 {1} が書かれていません。このバージョンの Tsugumi では必ず書く設定です。": {
+    "text": "The project file “{0}” does not write the run settings {1}. This version of Tsugumi requires them.",
+    "mac": ["@", "@"]
+  },
+  "「実行の設定を追加して開く」を押すと、新しいプロジェクトと同じ値をこのファイルに書き込んでから開きます。書き込んだ値はプロジェクトの設定で確かめ、変更できます。": "“Add Run Settings and Open” writes them into this file at the values a new project gets, then opens the project. You can check and change the values in the project settings.",
+  "実行の設定を追加して開く": "Add Run Settings and Open",
+  "このバージョンの Tsugumi では、このプロジェクトの文書を読み込めません。":"This version of Tsugumi cannot read a document in this project.",
   "エラーメッセージで指摘された箇所を修正または削除してから、再試行してください。": "Correct or remove what the error message identifies, then retry.",
   "ログを確認してから、再試行してください。": "Check the log, then retry.",
   "原因を取り除いてから、再試行してください。": "Remove the cause, then retry.",

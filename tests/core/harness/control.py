@@ -46,6 +46,8 @@ def read_startup_error(path):
         # Tests name the kind as the schema does.
         "kind": _enum_name(StartupErrorKind, error.Kind()),
         "message": _text(error.Message()), "path": _text(error.Path()),
+        "missing_run_settings": [_text(error.MissingRunSettings(i))
+                                 for i in range(error.MissingRunSettingsLength())],
     }
 
 

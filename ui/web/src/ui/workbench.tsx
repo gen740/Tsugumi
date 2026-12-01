@@ -287,6 +287,11 @@ function causeIn(log: string): string | undefined {
 
 export function environmentFailureText(env: EnvPublicState, localize = L): Pick<Problem, 'message' | 'recovery' | 'cause'> {
   if (env.staleProjectState) return { message: localize('このプロジェクトの保存データは古い形式です。退避すると、新しい形式で開けます。') }
+  const missing = env.missingRunSettings
+  if (missing) {
+    return { message: localize('プロジェクト内の「{0}」に、実行の設定 {1} が書かれていません。このバージョンの Tsugumi では必ず書く設定です。', missing.path, missing.settings.join(', ')),
+      recovery: localize('「実行の設定を追加して開く」を押すと、新しいプロジェクトと同じ値をこのファイルに書き込んでから開きます。書き込んだ値はプロジェクトの設定で確かめ、変更できます。') }
+  }
   const invalid = env.invalidDocument
   if (!invalid) {
     return { message: env.message ?? '', recovery: localize('ログを確認してから、再試行してください。'), cause: causeIn(env.log ?? '') }
@@ -307,6 +312,7 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
   const [copied, setCopied] = useState(false)
   const env = session.environment
   const moveAside = env.state === 'failed' && env.staleProjectState === true
+  const addRunSettings = env.state === 'failed' && env.missingRunSettings !== undefined
   let p: Problem
   if (env.state === 'failed') {
     p = { icon: 'xmark.octagon.fill', color: 'red', title: L('実行環境を起動できませんでした'),
@@ -344,7 +350,11 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
         {p.recovery && <ProblemSection title={L('どうすればよいか')}><div className="selectable wrap-pre">{p.recovery}</div></ProblemSection>}
         {session.dirty && <span className="label callout" style={{ color: 'var(--orange)' }}><Icon name="pencil.circle" />{L('保存できていない変更は保持しています（起動すると保存します）')}</span>}
         <div className="row gap8 center">
-          <Button kind="prominent" onClick={() => session.start(moveAside)}>{moveAside ? L('退避して開く') : p.canStop ? L('再試行') : L('起動')}</Button>
+          {moveAside
+            ? <Button kind="prominent" onClick={() => session.start('moveAside')}>{L('退避して開く')}</Button>
+            : addRunSettings
+              ? <><Button kind="prominent" onClick={() => session.start('addRunSettings')}>{L('実行の設定を追加して開く')}</Button><Button onClick={() => session.start()}>{L('再試行')}</Button></>
+              : <Button kind="prominent" onClick={() => session.start()}>{p.canStop ? L('再試行') : L('起動')}</Button>}
           {p.canStop && <Button onClick={() => void session.stopEnvironment()}>{L('環境を停止')}</Button>}
           <span className="spacer" />
           {onSwitchProject && <Button onClick={onSwitchProject}>{L('別のプロジェクトを開く…')}</Button>}

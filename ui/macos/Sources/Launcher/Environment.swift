@@ -21,6 +21,9 @@ public enum EnvironmentState: Sendable, Equatable {
   case failed(message: String, log: String, recovery: String? = nil)
   case staleProjectState(log: String)
   case invalidDocument(path: String, message: String, log: String)
+  /// The tsugumi.json at `path` is valid except that it leaves out these run
+  /// settings; hostd can add them at a new project's values.
+  case missingRunSettings(path: String, settings: [String], message: String, log: String)
 
   public var label: String {
     switch self {
@@ -30,7 +33,7 @@ public enum EnvironmentState: Sendable, Equatable {
     case .starting(let s): return "Starting: \(s)"
     case .ready: return "Ready"
     case .reconnecting: return "Reconnecting"
-    case .failed(let m, _, _), .invalidDocument(_, let m, _): return "Failed: \(m)"
+    case .failed(let m, _, _), .invalidDocument(_, let m, _), .missingRunSettings(_, _, let m, _): return "Failed: \(m)"
     }
   }
 }

@@ -34,6 +34,9 @@ export interface EnvPublicState {
   log?: string
   staleProjectState?: boolean
   invalidDocument?: { path: string; message: string }
+  /** The tsugumi.json at `path` is valid except that it leaves out these run
+   *  settings; hostd can add them at a new project's values. */
+  missingRunSettings?: { path: string; settings: string[] }
   endpoint?: string
   token?: string
   projectId?: string
@@ -53,8 +56,11 @@ export function environmentState(value: H.EnvironmentStateT): EnvPublicState {
       const invalidDocument = error?.kind === StartupErrorKind.invalid_document
         ? { path: s(error.path), message: s(error.message) }
         : undefined
+      const missingRunSettings = error?.kind === StartupErrorKind.missing_run_settings
+        ? { path: s(error.path), settings: error.missingRunSettings.map((name) => s(name)) }
+        : undefined
       return { state: 'failed', message: value.failureCode === H.EnvironmentFailureCode.NoProjectSlot ? noProjectSlot(value.slotHolders) : message,
-        log: s(value.log), invalidDocument, ...(error?.kind === StartupErrorKind.stale_project_state && { staleProjectState: true }) }
+        log: s(value.log), invalidDocument, ...(missingRunSettings && { missingRunSettings }), ...(error?.kind === StartupErrorKind.stale_project_state && { staleProjectState: true }) }
     }
     default:
       return { state: 'stopped' }
@@ -83,8 +89,17 @@ async function request(project: string, action: H.EnvironmentAction) {
     H.ReplyPayload.EnvironmentState))
 }
 
+/** How a start treats the project first: as it is, with its old store moved
+ *  aside, or with the run settings its tsugumi.json leaves out added. */
+export type StartAction = 'start' | 'moveAside' | 'addRunSettings'
+const startActions: Record<StartAction, H.EnvironmentAction> = {
+  start: H.EnvironmentAction.Start,
+  moveAside: H.EnvironmentAction.MoveAsideAndOpen,
+  addRunSettings: H.EnvironmentAction.AddRunSettingsAndOpen,
+}
+
 export const environmentHost = {
-  start: (project: string, moveAside = false) => request(project, moveAside ? H.EnvironmentAction.MoveAsideAndOpen : H.EnvironmentAction.Start),
+  start: (project: string, action: StartAction = 'start') => request(project, startActions[action]),
   stop: (project: string) => request(project, H.EnvironmentAction.Stop),
   async list() {
     const result = await hostCall<H.EnvironmentListT>(H.RequestPayload.EnvironmentListRequest,

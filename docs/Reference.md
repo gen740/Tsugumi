@@ -2,6 +2,8 @@
 
 Tsugumi reads each project from its own `tsugumi.json`. When a required field is missing or a Card definition contains a field outside its type's set, loading fails with `invalid_document` and identifies the file and field. Creation writes the settings explicitly.
 
+A `tsugumi.json` that is valid except that it leaves out run settings (`runWorkerLimit`, `maxConcurrency`, `nixJobs`, `nixCores`, required since they lost their built-in values) fails with the startup error `missing_run_settings`, which names the file and every setting it leaves out. The failure page of the Mac app and the Web UI then offers **Add Run Settings and Open** (**実行の設定を追加して開く**): hostd writes the missing settings into that file at the values a new project gets (4096, 4, 0 and 0), while the project's core is not running, and opens the project. Nothing writes them unless a person presses it; the values are then in the file, where Project Settings shows them. Any other problem in the same file is reported as itself first.
+
 ## The project folder
 
 | Path | What it holds |

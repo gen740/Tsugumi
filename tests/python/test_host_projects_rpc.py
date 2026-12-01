@@ -401,3 +401,50 @@ def test_invalid_card_startup_reports_the_project_relative_path(host, project, f
     result = call("EnvironmentRequest", fields)
     assert result["phase"] == EnvironmentPhase.Ready, result
     assert "startupError" not in result
+
+
+def test_a_person_adds_missing_run_settings_and_the_project_opens(host, project, tmp_path):
+    """A project that leaves out run settings fails with their names; only the
+    person's AddRunSettingsAndOpen writes them, at a new project's values,
+    into tsugumi.json while no core runs, and the project then opens."""
+    from Tsugumi.Host.EnvironmentAction import EnvironmentAction
+    from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
+    from Tsugumi.Service.FailureCode import FailureCode
+    from Tsugumi.State.StartupErrorKind import StartupErrorKind
+
+    call, _, _ = host
+    document = {**EMPTY_PROJECT}
+    del document["runWorkerLimit"], document["nixJobs"]
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    original = (project / "tsugumi.json").read_bytes()
+    start = {"project": str(project), "action": EnvironmentAction.Start}
+    add = {"project": str(project), "action": EnvironmentAction.AddRunSettingsAndOpen}
+
+    # Before a start has failed for this reason there is nothing to answer.
+    assert call("EnvironmentRequest", add) == {"code": FailureCode.conflict}
+    assert (project / "tsugumi.json").read_bytes() == original
+
+    result = call("EnvironmentRequest", start)
+    assert result["phase"] == EnvironmentPhase.Failed, result
+    error = result["startupError"]
+    assert error["kind"] == StartupErrorKind.missing_run_settings
+    assert error["path"] == "tsugumi.json"
+    assert error["missingRunSettings"] == ["runWorkerLimit", "nixJobs"]
+    assert error["message"] == "tsugumi.json: runWorkerLimit, nixJobs are required"
+    # A failed start writes nothing.
+    assert (project / "tsugumi.json").read_bytes() == original
+
+    result = call("EnvironmentRequest", add)
+    assert result["phase"] == EnvironmentPhase.Ready, result
+    assert "startupError" not in result
+    created = Path(call("HostProjectCreateRequest", {"parent": str(tmp_path), "name": "fresh"})["path"])
+    fresh = json.loads((created / "tsugumi.json").read_text())
+    written = json.loads((project / "tsugumi.json").read_text())
+    assert written == {**document, "runWorkerLimit": fresh["runWorkerLimit"], "nixJobs": fresh["nixJobs"]}
+    assert (written["runWorkerLimit"], written["nixJobs"]) == (4096, 0)
+
+    # While the core runs the action is refused and the file is left alone.
+    before = (project / "tsugumi.json").read_bytes()
+    assert call("EnvironmentRequest", add) == {"code": FailureCode.conflict}
+    assert (project / "tsugumi.json").read_bytes() == before
+    call("EnvironmentRequest", {"project": str(project), "action": EnvironmentAction.Stop})

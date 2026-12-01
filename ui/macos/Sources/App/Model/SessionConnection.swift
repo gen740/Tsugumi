@@ -22,7 +22,8 @@ extension ProjectSession {
     } catch { connectionMessage = String(describing: error) }
   }
 
-  func start(moveAside: Bool = false) {
+  /// `action` is Start, MoveAsideAndOpen or AddRunSettingsAndOpen.
+  func start(action: Tsugumi_Host_EnvironmentAction = .start) {
     guard startTask == nil else { return }
     // Shown as starting at once: the loading card, never a "stopped" page
     // for the moment before the environment reports its state.
@@ -41,7 +42,7 @@ extension ProjectSession {
           }
         }
       }
-      if !Task.isCancelled { await connect(moveAside: moveAside) }
+      if !Task.isCancelled { await connect(action: action) }
     }
   }
 
@@ -77,7 +78,7 @@ extension ProjectSession {
     environment = .stopped
   }
 
-  private func connect(endpoint: Endpoint? = nil, moveAside: Bool = false) async {
+  private func connect(endpoint: Endpoint? = nil, action: Tsugumi_Host_EnvironmentAction = .start) async {
     guard !closed else { return }
     connectionMessage = nil
     do {
@@ -86,7 +87,7 @@ extension ProjectSession {
       if let o = endpoint ?? endpointOverride {
         ep = o
       } else {
-        ep = try await environments.start(identity, moveAside: moveAside)
+        ep = try await environments.start(identity, action: action)
       }
       try Task.checkCancellation()
       let c = try await reach(ep)
@@ -168,6 +169,7 @@ extension ProjectSession {
       if connected || Task.isCancelled { return }
       if case .failed = environment { return }
       if case .invalidDocument = environment { return }
+      if case .missingRunSettings = environment { return }
       if case .staleProjectState = environment { return }
       // A completed host start/connection failure remains explicitly retryable.
       environment = .failed(message: String(localized: "tsugumid に再接続できませんでした") + (connectionMessage.map { ": \($0)" } ?? ""), log: "",

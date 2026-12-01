@@ -22,14 +22,18 @@ table ServerReady {
 }
 
 /// Why a project daemon could not open its project. Host StartupError uses it too.
-enum StartupErrorKind:ubyte { unspecified, invalid_document, stale_project_state, resource_limit, project_open_failed }
+/// missing_run_settings: the tsugumi.json at `path` is valid except that it
+/// leaves out the run settings named in missing_run_settings.
+enum StartupErrorKind:ubyte { unspecified, invalid_document, stale_project_state, resource_limit, project_open_failed, missing_run_settings }
 
 /// control/server.startup-error: why the daemon could not open the project.
 table StartupError {
   kind:StartupErrorKind;
   message:string;
-  /// Project-relative for invalid_document.
+  /// Project-relative for invalid_document and missing_run_settings.
   path:string;
+  /// For missing_run_settings: the setting names, in tsugumi.json's order.
+  missing_run_settings:[string];
 }
 
 /// control/origins: the Web origins the host currently allows.

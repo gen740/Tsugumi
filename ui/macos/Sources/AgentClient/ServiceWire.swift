@@ -447,7 +447,8 @@ enum ServiceWire {
         "ready_file": v.readyFile ?? "", "message": v.message ?? "", "log": v.log ?? "",
         "folders": v.folders.compactMap { $0 }]
       if let error = v.startupError {
-        result["startup_error"] = ["kind": error.kind, "message": error.message ?? "", "path": error.path ?? ""] as [String: Any]
+        result["startup_error"] = ["kind": error.kind, "message": error.message ?? "", "path": error.path ?? "",
+                                  "missing_run_settings": error.missingRunSettings.compactMap { $0 }] as [String: Any]
       }
       if v.failureCode == .noprojectslot {
         result["slot_holders"] = v.slotHolders.compactMap { $0 }.map { ["name": $0.name ?? "", "reason": $0.reason] as [String: Any] }

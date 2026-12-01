@@ -13,6 +13,8 @@ Choose **New Project** on Home and select a destination. A new folder is created
 
 **Open a Copy** on a bundled demo and **Duplicate Project** make writable copies of saved files. Copies omit `.tsugumi` run history, Agent conversations and state, `.git` repository identity and symbolic links; they start as independent projects.
 
+A project made before the run settings became required does not open: the page says which settings its `tsugumi.json` leaves out. **Add Run Settings and Open** (**実行の設定を追加して開く**) writes them into that file at a new project's values and opens the project; check them in Project Settings. Nothing is written until you press it ([Project files](Reference.md)).
+
 ## The screen
 
 | Where | What is there |

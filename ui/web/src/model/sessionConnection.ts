@@ -2,7 +2,7 @@ import type { EnvironmentState } from './sessionState'
 import type { DocumentRevisions } from './documentRevisions'
 import { H } from '../wire/hostLayout'
 import { projectHost } from '../wire/projectHost'
-import { environmentHost } from '../wire/environment'
+import { environmentHost, type StartAction } from '../wire/environment'
 import { R, RPCClient, RPCError, s, Transport, webSocketTransport, rpcErrorText } from '../wire/rpc'
 import { Observable } from './observable'
 import { L } from '../i18n'
@@ -74,15 +74,15 @@ export abstract class SessionConnection extends Observable {
     return this.client
   }
 
-  start(moveAside = false) {
+  start(action: StartAction = 'start') {
     // Shown as starting at once: the loading card, never a "stopped" page.
-    if (this.environment.state === 'stopped' || moveAside) {
+    if (this.environment.state === 'stopped' || action !== 'start') {
       this.environment = { state: 'starting', message: '' }
     }
-    void this.openConnection(moveAside)
+    void this.openConnection(action)
   }
 
-  private async openConnection(moveAside = false) {
+  private async openConnection(action: StartAction = 'start') {
     if (this.closed) return
     const epoch = this.connectionEpoch = Symbol()
     this.connecting?.abort()
@@ -92,7 +92,7 @@ export abstract class SessionConnection extends Observable {
     try {
       await this.refreshProjectTrust()
       connection.signal.throwIfAborted()
-      const env = await this.environmentHost.start(this.dir, moveAside)
+      const env = await this.environmentHost.start(this.dir, action)
       if (epoch !== this.connectionEpoch || this.closed) return
       this.environment = env
       this.changed()

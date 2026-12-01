@@ -109,6 +109,12 @@ extension CanvasWindowTests {
     #expect(english.recovery == "Correct or remove what the error message identifies, then retry.")
     #expect(EnvironmentProblemView.startupFailureText(message: "", documentPath: nil, bundle: ja).recovery == "ログを確認してから、再試行してください。")
     #expect(EnvironmentProblemView.startupFailureText(message: "", documentPath: nil, bundle: en).recovery == "Check the log, then retry.")
+    let settings = ["runWorkerLimit", "nixJobs"]
+    let missingJa = EnvironmentProblemView.missingRunSettingsText(path: "tsugumi.json", settings: settings, bundle: ja)
+    let missingEn = EnvironmentProblemView.missingRunSettingsText(path: "tsugumi.json", settings: settings, bundle: en)
+    #expect(missingJa.message == "プロジェクト内の「tsugumi.json」に、実行の設定 runWorkerLimit, nixJobs が書かれていません。このバージョンの Tsugumi では必ず書く設定です。")
+    #expect(missingEn.message == "The project file “tsugumi.json” does not write the run settings runWorkerLimit, nixJobs. This version of Tsugumi requires them.")
+    #expect(missingEn.recovery.hasPrefix("“Add Run Settings and Open” writes them into this file"))
   }
 
   private func localizationBundle(at resources: URL) throws -> Bundle {

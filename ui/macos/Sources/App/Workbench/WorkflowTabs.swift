@@ -304,7 +304,7 @@ enum EnvironmentOverlay {
     guard !session.connected, !session.restartingEnvironment else { return nil }
     let dirty = session.dirty
     switch session.environment {
-    case .failed, .stopped, .invalidDocument, .staleProjectState:
+    case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState:
       return nil
     case .reconnecting:
       return LoadingContent(title: String(localized: "再接続しています…"),
@@ -370,7 +370,7 @@ enum EnvironmentOverlay {
   static func hasProblem(_ s: ProjectSession) -> Bool {
     guard !s.connected, !s.restartingEnvironment else { return false }
     switch s.environment {
-    case .failed, .stopped, .invalidDocument, .staleProjectState: return true
+    case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState: return true
     case .ready: return s.connectionMessage != nil
     case .reconnecting, .preparing, .starting: return false
     }
@@ -417,8 +417,21 @@ struct EnvironmentProblemView: View {
             String(localized: "エラーメッセージで指摘された箇所を修正または削除してから、再試行してください。", bundle: bundle))
   }
 
+  /// A tsugumi.json that leaves out run settings: which ones, and what the
+  /// button that adds them does.
+  static func missingRunSettingsText(path: String, settings: [String], bundle: Bundle = .main)
+    -> (message: String, recovery: String) {
+    let names = settings.joined(separator: ", ")
+    return (String(localized: "プロジェクト内の「\(path)」に、実行の設定 \(names) が書かれていません。このバージョンの Tsugumi では必ず書く設定です。", bundle: bundle),
+            String(localized: "「実行の設定を追加して開く」を押すと、新しいプロジェクトと同じ値をこのファイルに書き込んでから開きます。書き込んだ値はプロジェクトの設定で確かめ、変更できます。", bundle: bundle))
+  }
+
   private var problem: Problem {
     switch session.environment {
+    case .missingRunSettings(let path, let settings, _, let log):
+      let text = Self.missingRunSettingsText(path: path, settings: settings)
+      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
+                     message: text.message, recovery: text.recovery, log: log)
     case .staleProjectState(let log):
       return Problem(symbol: "archivebox", color: .orange, title: String(localized: "実行環境を起動できませんでした"),
                      message: session.environment.label, log: log)
@@ -482,8 +495,12 @@ struct EnvironmentProblemView: View {
         }
         HStack(spacing: 10) {
           if case .staleProjectState = session.environment {
-            Button("退避して開く") { session.start(moveAside: true) }
+            Button("退避して開く") { session.start(action: .moveasideandopen) }
               .buttonStyle(.borderedProminent)
+          } else if case .missingRunSettings = session.environment {
+            Button("実行の設定を追加して開く") { session.start(action: .addrunsettingsandopen) }
+              .buttonStyle(.borderedProminent)
+            Button("再試行") { session.start() }
           } else {
             Button(p.canStop ? "再試行" : "起動") { session.start() }
               .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -491,8 +508,10 @@ struct EnvironmentProblemView: View {
           if p.canStop {
             Button("環境を停止") { session.stopEnvironment() }
           }
-          if case .invalidDocument = session.environment {
+          switch session.environment {
+          case .invalidDocument, .missingRunSettings:
             Button("Finder で表示") { NSWorkspace.shared.activateFileViewerSelecting([session.identity.url]) }
+          default: EmptyView()
           }
           OpenVMStartupLogButton()
           Spacer()

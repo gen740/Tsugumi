@@ -30,6 +30,34 @@ assert.deepEqual(environmentFailureText(session.environment, en), {
   recovery: 'Correct or remove what the error message identifies, then retry.',
 })
 
+assert.ok(!markup.includes('実行の設定を追加して開く'))
+
+// Only the typed failure "tsugumi.json leaves out run settings" offers to
+// add them, naming each one; pressing it asks hostd for that start.
+const missingRunSettings = ['runWorkerLimit', 'nixJobs']
+failed.startupError = Object.assign(new H.StartupErrorT(), {
+  kind: StartupErrorKind.missing_run_settings, path: 'tsugumi.json',
+  message: 'tsugumi.json: runWorkerLimit, nixJobs are required', missingRunSettings,
+})
+session.environment = environmentState(failed)
+assert.deepEqual(session.environment.missingRunSettings, { path: 'tsugumi.json', settings: missingRunSettings })
+const missing = renderToStaticMarkup(<WorkflowTabs session={session} workspace={workspace} />)
+assert.ok(missing.includes('プロジェクト内の「tsugumi.json」に、実行の設定 runWorkerLimit, nixJobs が書かれていません。'))
+assert.ok(missing.includes('実行の設定を追加して開く'))
+assert.deepEqual(environmentFailureText(session.environment, en), {
+  message: 'The project file “tsugumi.json” does not write the run settings runWorkerLimit, nixJobs. This version of Tsugumi requires them.',
+  recovery: '“Add Run Settings and Open” writes them into this file at the values a new project gets, then opens the project. You can check and change the values in the project settings.',
+})
+const actions: (string | undefined)[] = []
+session.refreshProjectTrust = async () => {}
+session.environmentHost = { ...session.environmentHost, start: async (_project, action) => {
+  actions.push(action)
+  return environmentState(failed)
+} }
+session.start('addRunSettings')
+await new Promise((resolve) => setTimeout(resolve, 0))
+assert.deepEqual(actions, ['addRunSettings'])
+
 failed.startupError.kind = StartupErrorKind.stale_project_state
 session.environment = environmentState(failed)
 const stale = renderToStaticMarkup(<WorkflowTabs session={session} workspace={workspace} />)

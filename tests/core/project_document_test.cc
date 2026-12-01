@@ -86,6 +86,58 @@ TEST(ProjectDocument, RequiresMandatoryFields) {
   }
 }
 
+// A file that leaves out run settings names them all in a typed argument, and
+// adding them writes exactly those at a new project's values.
+TEST(ProjectDocument, AddsOnlyTheMissingRunSettingsAtNewProjectValues) {
+  const auto initial = json::Object(initial_project_json("new", {}));
+  auto project = json::Object(test::project_json());
+  project["maxConcurrency"] = "7";
+  project.erase("runWorkerLimit");
+  project.erase("nixCores");
+  const auto text = json::Encode(project);
+  const std::string rel = "externals/inner/tsugumi.json";
+  try {
+    parse_external_project(rel, text);
+    ADD_FAILURE() << "accepted a project without run settings";
+  } catch (const DocumentError& error) {
+    EXPECT_EQ(error.code, "invalid_document");
+    EXPECT_STREQ(error.what(), (rel + ": runWorkerLimit, nixCores are required").c_str());
+    EXPECT_EQ(error.args.at("path"), rel);
+    EXPECT_EQ(error.args.at(std::string(kMissingRunSettingsArgument)),
+              "runWorkerLimit,nixCores");
+  }
+
+  const auto added = add_run_settings(rel, text);
+  EXPECT_EQ(added.added, (std::vector<std::string>{"runWorkerLimit", "nixCores"}));
+  const auto written = json::Object(added.document.text);
+  EXPECT_EQ(written.at("runWorkerLimit"), initial.at("runWorkerLimit"));
+  EXPECT_EQ(written.at("nixCores"), initial.at("nixCores"));
+  EXPECT_EQ(written.at("maxConcurrency"), "7");
+  EXPECT_EQ(written.at("nixJobs"), project.at("nixJobs"));
+  EXPECT_EQ(written.size(), project.size() + 2);
+  EXPECT_EQ(added.document.text, parse_external_project(rel, added.document.text).text);
+
+  const auto complete = add_run_settings(rel, added.document.text);
+  EXPECT_TRUE(complete.added.empty());
+  EXPECT_EQ(complete.document.text, added.document.text);
+}
+
+// Another problem in the file is reported as itself: the run settings are
+// named only when they are all that is wrong, and nothing is added.
+TEST(ProjectDocument, OtherProblemsComeBeforeMissingRunSettings) {
+  auto project = json::Object(test::project_json());
+  project.erase("nixJobs");
+  project["maxConcurrency"] = "65";
+  try {
+    parse_project_json(json::Encode(project));
+    ADD_FAILURE() << "accepted an invalid project";
+  } catch (const DocumentError& error) {
+    EXPECT_FALSE(error.args.contains(std::string(kMissingRunSettingsArgument)));
+  }
+  Invalid([&] { add_run_settings("tsugumi.json", json::Encode(project)); },
+          "maxConcurrency must be between 1 and 64", "tsugumi.json");
+}
+
 TEST(ProjectDocument, MaxConcurrencyIsOneToSixtyFour) {
   auto project = json::Object(test::project_json());
   EXPECT_EQ(json::UInt(project.at("maxConcurrency")), kDefaultMaxConcurrency);

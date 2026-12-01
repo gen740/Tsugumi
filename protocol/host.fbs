@@ -161,8 +161,11 @@ table SignInStatus { attempt_id:string; state:SignInState; message:string; accou
 // Environments outlive clients and hostd restarts. Stop is explicit, except
 // that a start finding every shared VM slot taken stops an idle project no
 // page or Agent client holds. Start updates origins only; folders change
-// through explicit add/remove operations.
-enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders, MoveAsideAndOpen }
+// through explicit add/remove operations. AddRunSettingsAndOpen answers a
+// failed start whose startup_error is missing_run_settings: hostd writes the
+// settings that tsugumi.json leaves out, at a new project's values, and starts
+// again. It is refused while the project's daemon runs or for any other failure.
+enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders, MoveAsideAndOpen, AddRunSettingsAndOpen }
 enum EnvironmentPhase:ubyte { Stopped, Starting, Ready, Failed }
 // NoProjectSlot: every shared VM slot is held (slot_holders says by what).
 enum EnvironmentFailureCode:ubyte { None, ProcessExit, Cancelled, LaunchFailed, NoProjectSlot }
@@ -176,8 +179,9 @@ table EnvironmentRequest {
   folders:[string];
 }
 // Why a project daemon could not open its project (its control folder's
-// server.startup-error). Invalid documents carry their project-relative path.
-table StartupError { kind:Tsugumi.State.StartupErrorKind; message:string; path:string; }
+// server.startup-error). Invalid documents carry their project-relative path;
+// missing_run_settings also names the settings that file leaves out.
+table StartupError { kind:Tsugumi.State.StartupErrorKind; message:string; path:string; missing_run_settings:[string]; }
 // Host-selected attached roots in the running project environment.
 table AttachedRoot { host_path:string (required); execution_path:string (required); }
 table EnvironmentState {

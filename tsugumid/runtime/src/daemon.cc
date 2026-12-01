@@ -13,12 +13,14 @@
 #include <fstream>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <string>
 #include <vector>
 
 #include "history_copy.hh"
 #include "old_project_state.hh"
 #include "service.hh"
+#include "tsugumi/document/document.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -335,8 +337,14 @@ int run_daemon(int argc, char** argv) {
       error.kind = S::StartupErrorKind::resource_limit;
     if (failure && failure->failure.kind == FailureKind::invalid_document) {
       error.kind = S::StartupErrorKind::invalid_document;
-      for (const auto& [key, value] : failure->failure.args)
+      for (const auto& [key, value] : failure->failure.args) {
         if (key == "path") error.path = value;
+        if (key == kMissingRunSettingsArgument) {
+          error.kind = S::StartupErrorKind::missing_run_settings;
+          for (const auto name : std::views::split(value, ','))
+            error.missing_run_settings.emplace_back(std::string_view(name));
+        }
+      }
     }
     return report_startup_failure(std::move(error), e);
   }

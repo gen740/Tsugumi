@@ -541,8 +541,30 @@ def test_a_project_without_a_run_setting_does_not_open(core_factory, project, fi
     (project / "tsugumi.json").write_text(json.dumps(document))
     with pytest.raises(StartupFailure) as failure:
         core_factory()
-    assert failure.value.kind == "invalid_document"
+    assert failure.value.kind == "missing_run_settings"
+    assert failure.value.record["path"] == "tsugumi.json"
+    assert failure.value.record["missing_run_settings"] == [field]
     assert field in failure.value.record["message"]
+
+
+def test_missing_run_settings_name_every_one_and_only_a_valid_rest(core_factory, project):
+    """The typed failure lists every missing run setting, and is reported
+    only when they are all that is wrong with the file."""
+    document = project_document()
+    del document["maxConcurrency"], document["nixCores"]
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    with pytest.raises(StartupFailure) as failure:
+        core_factory()
+    assert failure.value.kind == "missing_run_settings"
+    assert failure.value.record["missing_run_settings"] == ["maxConcurrency", "nixCores"]
+    assert failure.value.record["message"] == "tsugumi.json: maxConcurrency, nixCores are required"
+
+    document["logLimitBytes"] = (1 << 30) + 1
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    with pytest.raises(StartupFailure) as failure:
+        core_factory()
+    assert failure.value.kind == "invalid_document"
+    assert failure.value.record["missing_run_settings"] == []
 
 
 def test_nix_settings_beyond_the_environment_refuse_the_run(core_factory):

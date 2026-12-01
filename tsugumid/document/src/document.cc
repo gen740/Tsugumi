@@ -320,10 +320,34 @@ auto check_limits(const D::Project& p, const std::string& where) -> void {
   if (const auto limit = p.logLimitBytes(); limit && *limit > kMaxLogLimitBytes)
     invalid(where + ": logLimitBytes must be between 0 and 1073741824",
             {{"path", where}});
-  if (const auto limit = *p.maxConcurrency();
-      limit < 1 || limit > kMaxMaxConcurrency)
+  if (const auto limit = p.maxConcurrency();
+      limit && (*limit < 1 || *limit > kMaxMaxConcurrency))
     invalid(where + ": maxConcurrency must be between 1 and 64",
             {{"path", where}});
+}
+
+// Checked after everything else, so that a file reported as missing run
+// settings opens once they are written.
+auto require_run_settings(const D::Project& p, const std::string& where)
+    -> void {
+  const std::array present{p.runWorkerLimit().has_value(),
+                           p.maxConcurrency().has_value(),
+                           p.nixJobs().has_value(), p.nixCores().has_value()};
+  static_assert(present.size() == kRunSettings.size());
+  std::vector<std::string_view> missing;
+  for (size_t i = 0; i < present.size(); ++i)
+    if (!present[i]) missing.push_back(kRunSettings[i].name);
+  if (missing.empty()) return;
+  const auto names = [&](std::string_view separator) {
+    std::string out;
+    for (const auto name : missing)
+      out += (out.empty() ? "" : std::string(separator)) + std::string(name);
+    return out;
+  };
+  invalid(where + ": " + names(", ") +
+              (missing.size() == 1 ? " is required" : " are required"),
+          {{"path", where},
+           {std::string(kMissingRunSettingsArgument), names(",")}});
 }
 
 }  // namespace
@@ -331,18 +355,19 @@ auto check_limits(const D::Project& p, const std::string& where) -> void {
 auto initial_project_json(const std::string& name,
                           const std::vector<std::string>& agent_exclude)
     -> std::string {
+  std::string run_settings;
+  for (const auto& [setting, value] : kRunSettings)
+    run_settings += std::format(R"("{}":{},)", setting, value);
   return parse_project_json(std::format(
              R"({{"name":{},"nixPath":[],"trackedPaths":[],"agentExclude":{},)"
              R"("recordLogs":true,"recordIO":false,"recordViews":true,)"
              R"("pushOutputs":true,"logLimitBytes":{},"outputLimitBytes":{},)"
-             R"("outputLimitEntries":{},"runWorkerLimit":{},)"
-             R"("maxConcurrency":{},"nixJobs":0,"nixCores":0,)"
+             R"("outputLimitEntries":{},{})"
              R"("canvas":{{"cards":[],"connections":[]}}}})",
              json::Quote(name),
              json::Encode(agent_exclude | std::views::transform(json::Quote)),
-             kDefaultLogLimitBytes,
-             kDefaultOutputLimitBytes, kDefaultOutputLimitEntries,
-             kDefaultRunWorkerLimit, kDefaultMaxConcurrency))
+             kDefaultLogLimitBytes, kDefaultOutputLimitBytes,
+             kDefaultOutputLimitEntries, run_settings))
       .text;
 }
 
@@ -386,10 +411,6 @@ auto parse_external_project(const std::string& rel, const std::string& text)
   require_field(p.logLimitBytes().has_value(), rel, "logLimitBytes");
   require_field(p.outputLimitBytes().has_value(), rel, "outputLimitBytes");
   require_field(p.outputLimitEntries().has_value(), rel, "outputLimitEntries");
-  require_field(p.runWorkerLimit().has_value(), rel, "runWorkerLimit");
-  require_field(p.maxConcurrency().has_value(), rel, "maxConcurrency");
-  require_field(p.nixJobs().has_value(), rel, "nixJobs");
-  require_field(p.nixCores().has_value(), rel, "nixCores");
   if (const auto* paths = p.hostPaths()) {
     std::set<std::string_view> names;
     for (const auto* path : *paths) {
@@ -404,7 +425,25 @@ auto parse_external_project(const std::string& rel, const std::string& text)
   check_limits(p, rel);
   check_graph_shape(*p.canvas(), rel + " canvas");
   check_boundary(p, rel);
+  require_run_settings(p, rel);
   return doc;
+}
+
+auto add_run_settings(const std::string& rel, const std::string& text)
+    -> AddedRunSettings {
+  json::Members fields;
+  try {
+    fields = json::Object(text, rel);
+  } catch (const json::DecodeFailure& error) {
+    invalid(rel + ": " + error.what(), {{"path", rel}});
+  }
+  std::vector<std::string> added;
+  for (const auto& [name, value] : kRunSettings)
+    if (fields.try_emplace(std::string(name), std::to_string(value)).second)
+      added.emplace_back(name);
+  return {parse_external_project(rel, added.empty() ? text
+                                                    : json::Encode(fields)),
+          std::move(added)};
 }
 
 auto parse_card_json(const std::string& id, const std::string& text,

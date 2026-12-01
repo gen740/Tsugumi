@@ -8,10 +8,12 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <ranges>
 #include <shared_mutex>
 #include <thread>
 
 #include "host/environment_impl.hh"
+#include "host/failure.hh"
 #include "host/projects.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
@@ -227,6 +229,13 @@ auto Environments::Impl::Failed(Entry& entry, const std::string& message,
     if (const auto path = document->args.find("path");
         path != document->args.end())
       out->path = path->second;
+    if (const auto missing = document->args.find(
+            std::string(kMissingRunSettingsArgument));
+        missing != document->args.end()) {
+      out->kind = Tsugumi::State::StartupErrorKind::missing_run_settings;
+      for (const auto name : std::views::split(missing->second, ','))
+        out->missing_run_settings.emplace_back(std::string_view(name));
+    }
   } else if (const auto raw =
                  fs::read_file(std::filesystem::path(entry.state.control_dir) /
                                "server.startup-error")) {
@@ -234,6 +243,7 @@ auto Environments::Impl::Failed(Entry& entry, const std::string& message,
       out->kind = error->kind;
       out->message = error->message;
       out->path = error->path;
+      out->missing_run_settings = error->missing_run_settings;
     }
   }
   if (out->kind != Tsugumi::State::StartupErrorKind::unspecified)
@@ -399,6 +409,23 @@ auto Environments::Handle(const H::EnvironmentRequestT& request) -> State {
         entry->requirements.reset();
       impl_->Start(*entry, request, &moved);
       break;
+    case H::EnvironmentAction::AddRunSettingsAndOpen: {
+      // Only the answer to the failure the person sees, and only while no
+      // daemon has the project open: that start ended before the core opened
+      // the project.
+      impl_->CheckDeath(*entry);
+      const auto* error = entry->state.startup_error.get();
+      if (entry->state.phase != H::EnvironmentPhase::Failed || entry->pid ||
+          !error ||
+          error->kind != Tsugumi::State::StartupErrorKind::missing_run_settings)
+        throw Failure(FailureCode::conflict,
+                      "The project did not fail to open for missing run "
+                      "settings; start it again to see why it fails now");
+      AddProjectRunSettings(entry->state.project, error->path);
+      entry->requirements.reset();
+      impl_->Start(*entry, request, &moved);
+      break;
+    }
     case H::EnvironmentAction::Stop:
       impl_->Stop(*entry);
       break;

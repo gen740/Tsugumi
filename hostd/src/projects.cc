@@ -7,6 +7,7 @@
 #include "host/agent_exclude.hh"
 #include "host/demo_index.hh"
 #include "host/failure.hh"
+#include "host/layout_saving.hh"
 #include "host/skills.hh"
 #include "host/state_file.hh"
 #include "tsugumi/document/document.hh"
@@ -171,6 +172,19 @@ auto ProjectOperation(Action action) -> decltype(action()) {
   }
 }
 }  // namespace
+
+auto AddProjectRunSettings(const f::path& project, const std::string& rel)
+    -> std::vector<std::string> {
+  return ProjectOperation([&] {
+    if (rel != "tsugumi.json" && !IsExternalDocument(rel, "tsugumi.json"))
+      throw ProjectFailure(FailureCode::invalid_path,
+                           "Not a project's tsugumi.json: " + rel);
+    auto result = add_run_settings(rel, fs::read_beneath(project, rel));
+    if (!result.added.empty())
+      fs::write_atomic(project / rel, result.document.text);
+    return std::move(result.added);
+  });
+}
 
 auto ReadProjectFiles(const std::string& path,
                       const std::function<void(const std::string&)>& authorize)

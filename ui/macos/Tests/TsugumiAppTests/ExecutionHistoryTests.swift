@@ -13,7 +13,7 @@ import TsugumiTestSupport
 
 // Serialize with the fixtures that temporarily override the core service state directory.
 extension ChatResumeTests {
-  @MainActor @Test(arguments: ["invalid_document", "refused", "stale_project_state"])
+  @MainActor @Test(arguments: ["invalid_document", "missing_run_settings", "refused", "stale_project_state"])
   func startupFailurePreservesTheDiagnostic(kind: String) async throws {
     let dir = try SyncTests.project()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -69,7 +69,9 @@ extension ChatResumeTests {
             var attempts = 0
             var latest = Tsugumi_Host_EnvironmentStateT()
             latest.project = identity.url.path; latest.key = identity.id; latest.phase = .stopped
-            while attempts < 1 {
+            // A missing_run_settings failure is answered once with AddRunSettingsAndOpen.
+            let expected = kind == "missing_run_settings" ? 2 : 1
+            while attempts < expected {
               guard let bytes = try VMHostIPC.read(peer) else { throw POSIXError(.EPROTO) }
               var buffer = ByteBuffer(data: bytes)
               let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
@@ -87,15 +89,17 @@ extension ChatResumeTests {
                   let failure = Tsugumi_Service_FailureT()
                   failure.code = .conflict; failure.message = refusal
                   reply.value = Tsugumi_Host_ReplyPayloadUnion(failure, type: .failure)
-                } else if input.action == .start {
+                } else if input.action == (attempts == 1 ? .addrunsettingsandopen : .start) {
                   let environment = Tsugumi_Host_EnvironmentStateT()
                   environment.project = identity.url.path; environment.key = identity.id
                   attempts += 1
                   environment.phase = .failed; environment.message = "cannot open history"
                   let diagnostic = Tsugumi_Host_StartupErrorT()
-                  let kinds: [String: Tsugumi_State_StartupErrorKind] = ["invalid_document": .invalidDocument, "stale_project_state": .staleProjectState]
+                  let kinds: [String: Tsugumi_State_StartupErrorKind] = ["invalid_document": .invalidDocument, "missing_run_settings": .missingRunSettings,
+                                                                  "stale_project_state": .staleProjectState]
                   diagnostic.kind = kinds[kind] ?? .projectOpenFailed
                   diagnostic.path = path; diagnostic.message = validationMessage
+                  if kind == "missing_run_settings" { diagnostic.missingRunSettings = ["runWorkerLimit", "nixJobs"] }
                   environment.startupError = diagnostic
                   latest = environment
                 } else {
@@ -120,7 +124,8 @@ extension ChatResumeTests {
     try await waitForModel {
       guard EnvironmentOverlay.hasProblem(session), session.connectionMessage != nil else { return false }
       switch (kind, session.environment) {
-      case ("invalid_document", .invalidDocument), ("refused", .failed), ("stale_project_state", .staleProjectState): return true
+      case ("invalid_document", .invalidDocument), ("missing_run_settings", .missingRunSettings), ("refused", .failed),
+           ("stale_project_state", .staleProjectState): return true
       default: return false
       }
     }
@@ -128,6 +133,13 @@ extension ChatResumeTests {
     case ("invalid_document", .invalidDocument(let file, let message, _)):
       #expect(file == path)
       #expect(message == validationMessage)
+    case ("missing_run_settings", .missingRunSettings(let file, let settings, let message, _)):
+      #expect(file == path)
+      #expect(settings == ["runWorkerLimit", "nixJobs"])
+      #expect(message == validationMessage)
+      // The button's action: hostd adds them and starts again.
+      await session.startTask?.value
+      session.start(action: .addrunsettingsandopen)
     case ("stale_project_state", .staleProjectState):
       #expect(session.environment.label.contains("古い形式"))
     case ("refused", .failed(let message, _, _)):
@@ -135,7 +147,7 @@ extension ChatResumeTests {
     default:
       Issue.record("Expected a typed startup error for \(kind)")
     }
-    #expect(try await host.value == 1)
+    #expect(try await host.value == (kind == "missing_run_settings" ? 2 : 1))
     await session.close()
   }
 }

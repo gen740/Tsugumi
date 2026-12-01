@@ -60,6 +60,10 @@ public actor EnvironmentManager {
       let log = value["log"] as? String ?? ""
       if diagnostic["kind"] as? Tsugumi_State_StartupErrorKind == .staleProjectState {
         state = .staleProjectState(log: log)
+      } else if diagnostic["kind"] as? Tsugumi_State_StartupErrorKind == .missingRunSettings {
+        state = .missingRunSettings(path: diagnostic["path"] as? String ?? "",
+                                    settings: diagnostic["missing_run_settings"] as? [String] ?? [],
+                                    message: diagnostic["message"] as? String ?? "", log: log)
       } else if diagnostic["kind"] as? Tsugumi_State_StartupErrorKind == .invalidDocument {
         state = .invalidDocument(path: diagnostic["path"] as? String ?? "", message: diagnostic["message"] as? String ?? "", log: log)
       } else if let holders = value["slot_holders"] as? [[String: Any]] {
@@ -112,10 +116,11 @@ public actor EnvironmentManager {
     let reply = try await client.call("EnvironmentRequest", ["project": project.url.path, "action": action])
     return adopt(reply)
   }
-  @discardableResult public func start(_ project: ProjectIdentity, moveAside: Bool = false) async throws -> Endpoint {
-    switch try await environment(project, moveAside ? .moveasideandopen : .start) {
+  /// `action` is Start, MoveAsideAndOpen or AddRunSettingsAndOpen.
+  @discardableResult public func start(_ project: ProjectIdentity, action: Tsugumi_Host_EnvironmentAction = .start) async throws -> Endpoint {
+    switch try await environment(project, action) {
     case .ready(let endpoint): return endpoint
-    case .failed(let message, let log, _), .invalidDocument(_, let message, let log):
+    case .failed(let message, let log, _), .invalidDocument(_, let message, let log), .missingRunSettings(_, _, let message, let log):
       throw LauncherError.startFailed(reason: message, log: log)
     default: throw LauncherError.notReady("the environment is not ready")
     }

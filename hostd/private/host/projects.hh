@@ -33,6 +33,13 @@ struct ProjectFailure : std::runtime_error {
   FailureCode code;
 };
 
+// Writes the run settings the project's tsugumi.json `rel` (the project's or
+// an external project's) leaves out, at a new project's values, and returns
+// their names. The caller makes sure no daemon has the project open. Throws
+// ProjectFailure when the file is invalid otherwise; then nothing is written.
+auto AddProjectRunSettings(const std::filesystem::path& project,
+                           const std::string& rel) -> std::vector<std::string>;
+
 // Called under the host's request mutex. The daemon is the only registry
 // writer; its lifetime state-directory lock also excludes other daemons.
 class Projects {
