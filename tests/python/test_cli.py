@@ -637,6 +637,45 @@ def test_the_command_in_the_mac_app_starts_the_apps_own_host(tmp_path, channel, 
     assert r.returncode == 1 and "update or remove the app" in r.stderr
 
 
+@needs_cli
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Mac app's launch agent")
+def test_the_command_in_the_mac_app_starts_the_apps_launch_agent(tmp_path):
+    """With the app's own state folder, launchd starts the app's hostd from
+    its launch agent (TsugumiHostAgent in Info.plist): the command spawns no
+    hostd, so it is the parent of none. A label launchd does not know (the app
+    never registered it, or it is off under Login Items) says where to allow it.
+    An isolated state folder (TSUGUMI_HOST_STATE) is a host the command starts."""
+    contents = tmp_path.resolve() / "Some Name.app/Contents"
+    for sub in ("Helpers", "MacOS", "Resources/web"):
+        (contents / sub).mkdir(parents=True)
+    (contents / "Resources/web/index.html").write_text("")
+    label = f"app.tsugumi.test-{os.getpid()}.hostd"
+    (contents / "Info.plist").write_text(textwrap.dedent(f"""\
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>Tsugumi Test</string>
+          <key>CFBundleIdentifier</key><string>app.tsugumi.test</string>
+          <key>TsugumiChannel</key><string>dev</string>
+          <key>TsugumiHostAgent</key><string>{label}</string>
+        </dict></plist>
+        """))
+    command = contents / "Helpers/tsugumi"
+    shutil.copy2(CLI, command)
+    executable(contents / "MacOS/tsugumi-hostd", f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path / "args"}"\n')
+    env = isolated_environment(tmp_path)
+    for key in ("TSUGUMI_HOST_STATE", "TSUGUMI_SUPPORT_DIR", "TSUGUMI_HOSTD", "TSUGUMI_WEB_ROOT"):
+        env.pop(key, None)
+    r = subprocess.run([str(command), "web", "--no-browser"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and label in r.stderr and "Login Items" in r.stderr
+    assert not (tmp_path / "args").exists()
+    env["TSUGUMI_HOST_STATE"] = str(tmp_path / "isolated")
+    r = subprocess.run([str(command), "web", "--no-browser"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and "did not start" in r.stderr
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[args.index("--state-dir") + 1] == str(tmp_path / "isolated")
+
+
 @needs_server
 def test_a_copy_of_a_read_only_demo_can_be_edited(tmp_path):
     from contextlib import closing
