@@ -29,6 +29,10 @@ final class ServiceWireTests: XCTestCase {
         provider.purpose = ["guide": .guide, "summary": .summary][raw["purpose"] as? String ?? ""] ?? .none_
         fields["provider"] = provider
       }
+      if method == "IdentifierReserveRequest" {
+        let kinds: [String: Tsugumi_Host_IdentifierKind] = ["note": .note, "group": .group, "comment": .comment]
+        fields["kind"] = try XCTUnwrap(kinds[fields["kind"] as? String ?? ""])
+      }
       XCTAssertEqual(ServiceWire.hostMethod(method), host, method)
       let encoded = try ServiceWire.encode(method, fields: fields, id: 7, host: host)
       let golden = bytes(try XCTUnwrap(c["hex"] as? String))
@@ -189,13 +193,14 @@ final class ServiceWireTests: XCTestCase {
 
   func testGuideHostStateHasTopLevelPresentationAndEmptyVectors() throws {
     let bytes = try ServiceWire.encode("GuideAdvanceRequest", fields: ["session_id": "desktop", "language": "en",
-      "event": ["kind": "message", "text": "Next", "expected_step": "report/start", "project": "/copy"]], id: 1, host: true)
+      "event": ["kind": Tsugumi_Host_GuideInputKind.message, "text": "Next", "expected_step": "report/start", "project": "/copy"]], id: 1, host: true)
     var buffer = ByteBuffer(data: bytes)
     let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let request = try XCTUnwrap(Tsugumi_Host_MessageT(root).payload?.value as? Tsugumi_Host_RequestT)
     let guide = try XCTUnwrap(request.value?.value as? Tsugumi_Host_GuideAdvanceRequestT)
     XCTAssertEqual(guide.event.expectedStep, "report/start")
     XCTAssertEqual(guide.event.scripted, true)
+    XCTAssertEqual(guide.event.kind, .message)
     XCTAssertTrue(ServiceWire.hostMethod("GuideGetRequest"))
     var b = FlatBufferBuilder(initialSize: 128)
     let session = b.create(string: "desktop")
@@ -241,7 +246,7 @@ final class ServiceWireTests: XCTestCase {
       ("ProviderSetRequest", ["profile": "desktop", "id": "openai", "remove": true]),
       ("ProviderStatusRequest", ["profile": "desktop", "id": "openai"]),
       ("SignInBeginRequest", ["profile": "desktop"]),
-      ("SignInActionRequest", ["profile": "desktop", "attempt_id": "attempt", "action": "cancel"]),
+      ("SignInActionRequest", ["profile": "desktop", "attempt_id": "attempt", "action": Tsugumi_Host_SignInAction.cancel]),
       ("SignInStatusRequest", ["profile": "desktop", "attempt_id": "attempt"]),
     ] as [(String, [String: Any])] {
       XCTAssertTrue(ServiceWire.hostMethod(method))
@@ -285,8 +290,7 @@ final class ServiceWireTests: XCTestCase {
         value = Tsugumi_Host_Settings.createSettings(&b, revisionOffset: revision)
       }
       else {
-        let state = b.create(string: "idle")
-        value = Tsugumi_Host_SignInStatus.createSignInStatus(&b, stateOffset: state)
+        value = Tsugumi_Host_SignInStatus.createSignInStatus(&b, state: .idle)
       }
       let reply = Tsugumi_Host_Reply.createReply(&b, valueType: type, valueOffset: value)
       let message = Tsugumi_Host_Message.createMessage(&b, requestId: 1, payloadType: .reply, payloadOffset: reply)
@@ -365,13 +369,13 @@ final class ServiceWireTests: XCTestCase {
     account.signedIn = true
     account.active = true
     let status = Tsugumi_Host_SignInStatusT()
-    status.state = "complete"
+    status.state = .complete
     status.clientId = "client-1"
     status.planEnabled = true
     status.accounts = [account]
     status.revoked = true
     let signedIn = try ServiceWire.decode(hostReply(status, type: .signinstatus), host: true)
-    XCTAssertEqual(signedIn["state"] as? String, "complete")
+    XCTAssertEqual(signedIn["state"] as? Tsugumi_Host_SignInState, .complete)
     XCTAssertEqual(signedIn["client_id"] as? String, "client-1")
     XCTAssertEqual(signedIn["plan_enabled"] as? Bool, true)
     XCTAssertEqual(signedIn["revoked"] as? Bool, true)

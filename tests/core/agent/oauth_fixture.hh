@@ -93,9 +93,8 @@ class OAuthServer : public OAuthProvider {
         seen = events->count;
       }
       auto status = Status(host, info->attempt_id()->str(), profile);
-      const auto state =
-          status.HostValue()->value_as_SignInStatus()->state()->str();
-      if (state != "pending" && state != "committing") {
+      if (status.HostValue()->value_as_SignInStatus()->state() !=
+          Tsugumi::Host::SignInState::pending) {
         const auto exchange =
             URLFields("?" + server.Requests().at(first_request));
         const auto& verifier = exchange.at("code_verifier");

@@ -10,10 +10,12 @@
 
 namespace Tsugumi.GuideScript;
 
-/// A button. kind is what the client does (open_demo, show_demos, run, stop,
-/// open_card, open_settings, new_project, home); label defaults to kind.
+/// What a guide button makes the client do. Host GuideAction uses it too.
+enum ActionKind:ubyte { unspecified, open_demo, show_demos, run, stop, open_card, open_settings, new_project, home }
+
+/// A button; label defaults to the kind's name.
 table Action {
-  kind:string (required);
+  kind:ActionKind;
   label:string;
   demo:string;
   card:string;

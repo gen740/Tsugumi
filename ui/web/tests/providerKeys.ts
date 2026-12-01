@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { ProviderKeys } from '../src/host/providerKeys'
+import { ProviderSource } from '../shared/gen/tsugumi/host/provider-source'
 
 // API keys live in hostd: the page sends them there and keeps no copy.
 const calls: { method: string; fields: any }[] = []
@@ -7,7 +8,7 @@ let stored = false
 const keys = new ProviderKeys(async <T>(method: string, fields: any): Promise<T> => {
   calls.push({ method, fields })
   if (method === 'ProviderSetRequest') stored = !fields.remove
-  return { configured: stored, source: stored ? 'hostd' : undefined } as T
+  return { configured: stored, source: stored ? ProviderSource.hostd : ProviderSource.none } as T
 })
 assert.equal(await keys.source('anthropic', 'desktop'), undefined)
 await keys.save('anthropic', '  KEY_SENTINEL \n', 'desktop')

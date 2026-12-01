@@ -128,7 +128,7 @@ console.log('Host list readers: omitted vectors are empty')
 for (const type of [HostReplyPayload.Settings, HostReplyPayload.SignInStatus]) {
   const b = new fb.Builder()
   const value = type === HostReplyPayload.Settings ? Settings.createSettings(b, b.createString('host:0'), 0)
-    : SignInStatus.createSignInStatus(b, 0, b.createString('idle'), 0, 0, 0, false, 0, false)
+    : SignInStatus.createSignInStatus(b, 0, H.SignInState.idle, 0, 0, 0, false, 0, false)
   const reply = HostReply.createReply(b, type, value)
   HostMessage.finishMessageBuffer(b, HostMessage.createMessage(b, 1n, HostPayload.Reply, reply))
   const decoded = decodeReply(b.asUint8Array(), true).value
@@ -140,13 +140,14 @@ console.log('Settings and sign-in readers: omitted vectors are empty')
   const b = new fb.Builder()
   const attempt = b.createString('attempt-a')
   const client = b.createString('account-a')
-  const status = SignInStatus.createSignInStatus(b, attempt, b.createString('complete'), 0, 0, 0, false, client, true)
+  const status = SignInStatus.createSignInStatus(b, attempt, H.SignInState.complete, 0, 0, 0, false, client, true)
   const reply = HostReply.createReply(b, HostReplyPayload.SignInStatus, status)
   HostMessage.finishMessageBuffer(b, HostMessage.createMessage(b, 1n, HostPayload.Reply, reply))
   const decoded = decodeReply(b.asUint8Array(), true).value
   assert.equal(decoded.attempt_id, 'attempt-a')
   assert.equal(decoded.client_id, 'account-a')
   assert.equal(decoded.planEnabled, true)
+  assert.equal(decoded.state, H.SignInState.complete)
 }
 {
   const b = new fb.Builder()
@@ -174,12 +175,13 @@ const { GuideAdvanceRequest } = await import('../shared/gen/tsugumi/host/guide-a
   assert.equal(decoded.sessionId, 'web:host')
   assert.equal(decoded.value, undefined)
   const bytes = encodeRequest('GuideAdvanceRequest', { session_id: 'web:host', language: 'en',
-    event: { kind: 'message', text: 'Next', expected_step: 'report/start', project: '/copy' } }, 2n, true)
+    event: { kind: H.GuideInputKind.message, text: 'Next', expected_step: 'report/start', project: '/copy' } }, 2n, true)
   const req = HostMessage.getRootAsMessage(new fb.ByteBuffer(bytes)).payload(new HostRequest())!
   assert.equal(req.valueType(), HostRequestPayload.GuideAdvanceRequest)
   const guide = req.value(new GuideAdvanceRequest())!
   assert.equal(guide.event()?.expectedStep(), 'report/start')
   assert.equal(guide.event()?.scripted(), true)
+  assert.equal(guide.event()?.kind(), H.GuideInputKind.message)
   assert.equal(hostMethod('GuideGetRequest'), true)
 }
 console.log('Guide Host adapter: events, direct presentation and omitted vectors passed')
@@ -230,7 +232,7 @@ const { BFBS } = await import('../shared/bfbs')
 const serviceVectors = JSON.parse(fs.readFileSync(path.join(process.argv[2], 'tests/fixtures/service-contract.json'), 'utf8'))
 const directHost: Record<string, (fields: any) => H.RequestT['value']> = {
   VersionNoteRequest: (f) => new H.VersionNoteRequestT(f.project_id, f.commit, H.Language[f.language as keyof typeof H.Language]),
-  IdentifierReserveRequest: (f) => new H.IdentifierReserveRequestT(f.project_id, f.kind, f.scope, f.occupied),
+  IdentifierReserveRequest: (f) => new H.IdentifierReserveRequestT(f.project_id, H.IdentifierKind[f.kind as keyof typeof H.IdentifierKind], f.scope, f.occupied),
 }
 for (const c of serviceVectors.requests) {
   assert.equal(hostMethod(c.method), c.host, c.method)

@@ -372,7 +372,7 @@ TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
   for (const auto* skill : *skills)
     if (skill->name()->str() == "automatic") {
       found = true;
-      EXPECT_EQ(skill->status()->str(), "invalid_scope");
+      EXPECT_EQ(skill->status(), H::SkillStatus::invalid_scope);
     }
   ASSERT_TRUE(found);
   const auto conversation = Conversation("invalid-automatic-scope");
@@ -429,7 +429,7 @@ TEST_F(SkillsFixture, NoProjectStillHasDemoAndMissingFoldersHaveStatus) {
       List({(directory.path / "missing").string()}, false, true);
   const auto* result = missing.HostValue()->value_as_SkillsList();
   ASSERT_EQ(ListSize(result->folders()), 1u);
-  EXPECT_EQ(result->folders()->Get(0)->status()->str(), "unreadable");
+  EXPECT_EQ(result->folders()->Get(0)->status(), H::SkillStatus::unreadable);
 }
 TEST_F(SkillsFixture, FrontMatterAndFallbackNamesAreAssociatedWithTheirFiles) {
   const auto root = directory.path / "project/skills";
@@ -454,7 +454,7 @@ TEST_F(SkillsFixture, FrontMatterAndFallbackNamesAreAssociatedWithTheirFiles) {
   EXPECT_EQ(Named(list, "Card-review-")->description()->str(),
             "Review outputs");
   EXPECT_EQ(Named(list, "c")->path()->str(), (root / "c.MD").string());
-  EXPECT_EQ(Named(list, "c")->status()->str(), "invalid_scope");
+  EXPECT_EQ(Named(list, "c")->status(), H::SkillStatus::invalid_scope);
   EXPECT_FALSE(std::string(reply.bytes.begin(), reply.bytes.end())
                    .contains("BODY_SENTINEL"));
 }
@@ -494,14 +494,14 @@ TEST_F(SkillsFixture, StrictSizeBoundaryAndUnreadableFilesAndFolders) {
   const auto* result = reply.HostValue()->value_as_SkillsList();
   const auto* list = result->skills();
   ASSERT_GE(ListSize(list), 7u);
-  EXPECT_EQ(list->Get(4)->status()->str(), "ready");
-  EXPECT_EQ(list->Get(5)->status()->str(), "too_large");
-  EXPECT_EQ(list->Get(6)->status()->str(), "too_large");
+  EXPECT_EQ(list->Get(4)->status(), H::SkillStatus::ready);
+  EXPECT_EQ(list->Get(5)->status(), H::SkillStatus::too_large);
+  EXPECT_EQ(list->Get(6)->status(), H::SkillStatus::too_large);
   // Root can read the mode-0000 file and traverse the locked folder.
   if (::geteuid() != 0) {
     ASSERT_EQ(ListSize(list), 8u);
-    EXPECT_EQ(list->Get(7)->status()->str(), "unreadable");
-    EXPECT_EQ(result->folders()->Get(1)->status()->str(), "unreadable");
+    EXPECT_EQ(list->Get(7)->status(), H::SkillStatus::unreadable);
+    EXPECT_EQ(result->folders()->Get(1)->status(), H::SkillStatus::unreadable);
   }
 }
 TEST_F(SkillsFixture,

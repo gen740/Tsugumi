@@ -168,8 +168,8 @@ TEST_F(
   const auto revision =
       SettingsGet(*host).HostValue()->value_as_Settings()->revision()->str();
   const auto signed_in = oauth.SignIn(*host, model.URL(), "desktop", 0);
-  ASSERT_EQ(signed_in.HostValue()->value_as_SignInStatus()->state()->str(),
-            "complete");
+  ASSERT_EQ(signed_in.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::complete);
   EXPECT_EQ(
       SettingsGet(*host).HostValue()->value_as_Settings()->revision()->str(),
       revision);
@@ -199,7 +199,7 @@ TEST_F(
   const auto signout =
       Call(*host, H::RequestPayload::SignInActionRequest, [](Builder& b) {
         return H::CreateSignInActionRequest(b, b.CreateString("desktop"), 0,
-                                            b.CreateString("signout"),
+                                            H::SignInAction::signout,
                                             b.CreateString("client-desktop"))
             .Union();
       });
@@ -221,8 +221,8 @@ TEST_F(AgentFixture, InvalidOAuthNonceDoesNotInstallAnAccount) {
   ModelServer model;
   oauth.bad_nonce = true;
   const auto result = oauth.SignIn(*host, model.URL());
-  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state()->str(),
-            "failed");
+  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::failed);
   EXPECT_EQ(ListSize(result.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
   EXPECT_FALSE(Bytes(result).contains("ACCESS_SENTINEL"));
@@ -232,8 +232,8 @@ TEST_F(AgentFixture, InvalidJWKSSignatureDoesNotInstallAnAccount) {
   ModelServer model;
   oauth.bad_signature = true;
   const auto result = oauth.SignIn(*host, model.URL());
-  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state()->str(),
-            "failed");
+  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::failed);
   EXPECT_EQ(ListSize(result.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
 }
@@ -243,9 +243,8 @@ TEST_F(AgentFixture, RefreshErrorsCannotEchoCredentialsToRepliesEventsOrLogs) {
   ASSERT_EQ(oauth.SignIn(*host, model.URL(), "desktop", 0)
                 .HostValue()
                 ->value_as_SignInStatus()
-                ->state()
-                ->str(),
-            "complete");
+                ->state(),
+            H::SignInState::complete);
   ASSERT_TRUE(
       SettingsPatch(*host, "desktop", {{"agent.provider", Quote("chatgpt")}})
           .Code()
@@ -266,14 +265,13 @@ TEST_F(AgentFixture, FailedRemoteRevocationStillDeletesTheLocalCredential) {
   ASSERT_EQ(oauth.SignIn(*host, model.URL())
                 .HostValue()
                 ->value_as_SignInStatus()
-                ->state()
-                ->str(),
-            "complete");
+                ->state(),
+            H::SignInState::complete);
   oauth.server.QueueHTTP(R"({"error":"REFRESH_SENTINEL"})", 503);
   const auto signout =
       Call(*host, H::RequestPayload::SignInActionRequest, [](Builder& b) {
         return H::CreateSignInActionRequest(b, b.CreateString("desktop"), 0,
-                                            b.CreateString("signout"),
+                                            H::SignInAction::signout,
                                             b.CreateString("client-desktop"))
             .Union();
       });
@@ -290,10 +288,10 @@ TEST_F(AgentFixture, AppAndWebAccountProfilesRemainSeparate) {
   ModelServer model;
   const auto app = oauth.SignIn(*host, model.URL(), "desktop");
   const auto web = oauth.SignIn(*host, model.URL(), "web:fixture");
-  ASSERT_EQ(app.HostValue()->value_as_SignInStatus()->state()->str(),
-            "complete");
-  ASSERT_EQ(web.HostValue()->value_as_SignInStatus()->state()->str(),
-            "complete");
+  ASSERT_EQ(app.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::complete);
+  ASSERT_EQ(web.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::complete);
   ASSERT_EQ(ListSize(web.HostValue()->value_as_SignInStatus()->accounts()), 1u);
   EXPECT_EQ(web.HostValue()
                 ->value_as_SignInStatus()
@@ -325,11 +323,11 @@ TEST_F(AgentFixture, CancelledSignInDoesNotGrantOrExposeCredentials) {
         return H::CreateSignInActionRequest(
                    b, b.CreateString("desktop"),
                    b.CreateString(value->attempt_id()->str()),
-                   b.CreateString("cancel"))
+                   H::SignInAction::cancel)
             .Union();
       });
-  EXPECT_EQ(cancel.HostValue()->value_as_SignInStatus()->state()->str(),
-            "cancelled");
+  EXPECT_EQ(cancel.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::cancelled);
   EXPECT_EQ(ListSize(cancel.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
 }
@@ -349,13 +347,13 @@ TEST_F(AgentFixture, ANewClientCanReplaceAnAbandonedSignIn) {
       replacement.HostValue()->value_as_SignInBegin()->attempt_id()->str();
   EXPECT_NE(next, original);
   const auto cancelled = oauth.Status(*host, original);
-  EXPECT_EQ(cancelled.HostValue()->value_as_SignInStatus()->state()->str(),
-            "cancelled");
+  EXPECT_EQ(cancelled.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::cancelled);
   const auto pending = oauth.Status(*host, "");
   EXPECT_EQ(pending.HostValue()->value_as_SignInStatus()->attempt_id()->str(),
             next);
-  EXPECT_EQ(pending.HostValue()->value_as_SignInStatus()->state()->str(),
-            "pending");
+  EXPECT_EQ(pending.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::pending);
 }
 
 TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
@@ -364,7 +362,7 @@ TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
   const std::string profile = "web:fixture";
   const auto first = oauth.SignIn(*host, model.URL(), profile);
   const auto* completed = first.HostValue()->value_as_SignInStatus();
-  ASSERT_EQ(completed->state()->str(), "complete");
+  ASSERT_EQ(completed->state(), H::SignInState::complete);
   const auto attempt = completed->attempt_id()->str();
   const auto account = completed->client_id()->str();
   const auto before = SettingsGet(*host);
@@ -388,29 +386,29 @@ TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
   const auto second =
       oauth.SignIn(*host, model.URL(), profile, 3600, "second-client", false);
   const auto* no_plan = second.HostValue()->value_as_SignInStatus();
-  ASSERT_EQ(no_plan->state()->str(), "complete");
+  ASSERT_EQ(no_plan->state(), H::SignInState::complete);
   EXPECT_FALSE(no_plan->plan_enabled());
   EXPECT_EQ(select_provider().Code(), "chatgpt_account_changed");
   EXPECT_EQ(
       SettingsGet(*host).HostValue()->value_as_Settings()->revision()->str(),
       revision);
 
-  const auto action = [&](const char* name, const std::string& client) {
+  const auto action = [&](H::SignInAction name, const std::string& client) {
     return Call(*host, H::RequestPayload::SignInActionRequest, [&](Builder& b) {
       return H::CreateSignInActionRequest(b, b.CreateString(profile), 0,
-                                          b.CreateString(name),
+                                          name,
                                           b.CreateString(client))
           .Union();
     });
   };
-  ASSERT_TRUE(action("select", account).Code().empty());
+  ASSERT_TRUE(action(H::SignInAction::select, account).Code().empty());
   ASSERT_TRUE(select_provider().Code().empty());
-  ASSERT_TRUE(action("select", "second-client").Code().empty());
+  ASSERT_TRUE(action(H::SignInAction::select, "second-client").Code().empty());
   oauth.server.QueueHTTP("", 204);
-  ASSERT_TRUE(action("signout", account).Code().empty());
+  ASSERT_TRUE(action(H::SignInAction::signout, account).Code().empty());
   const auto result = oauth.Status(*host, attempt, profile);
   const auto* status = result.HostValue()->value_as_SignInStatus();
-  EXPECT_EQ(status->state()->str(), "complete");
+  EXPECT_EQ(status->state(), H::SignInState::complete);
   EXPECT_EQ(status->client_id()->str(), account);
   EXPECT_TRUE(status->plan_enabled());
   const auto& accounts = *status->accounts();

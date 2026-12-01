@@ -94,7 +94,7 @@ TEST(HostSkillScope, CatalogExposesDeclarationsButNeverSkillBodies) {
   const auto& scope = named("custom").scope;
   EXPECT_EQ((std::set<std::string>{scope.begin(), scope.end()}),
             (std::set<std::string>{"read", "run"}));
-  EXPECT_EQ(named("invalid").status, "invalid_scope");
+  EXPECT_EQ(named("invalid").status, Tsugumi::Host::SkillStatus::invalid_scope);
 }
 TEST(HostSkillScope, AutomaticSkillsCannotDeclareAScope) {
   TemporaryDirectory directory;
@@ -111,7 +111,7 @@ TEST(HostSkillScope, AutomaticSkillsCannotDeclareAScope) {
     const auto bad = std::ranges::find_if(
         list.skills, [](const auto& skill) { return skill->name == "bad"; });
     ASSERT_NE(bad, list.skills.end());
-    EXPECT_EQ((*bad)->status, "invalid_scope");
+    EXPECT_EQ((*bad)->status, Tsugumi::Host::SkillStatus::invalid_scope);
     EXPECT_THROW(host::SelectScopedSkill(list, {"bad"}, "bad", {"a"}, ""),
                  std::runtime_error);
   }
@@ -122,7 +122,7 @@ TEST(HostSkillScope, AutomaticSkillsCannotDeclareAScope) {
   const auto helpers = std::ranges::find_if(
       list.skills, [](const auto& skill) { return skill->name == "helpers"; });
   ASSERT_NE(helpers, list.skills.end());
-  EXPECT_EQ((*helpers)->status, "invalid_scope");
+  EXPECT_EQ((*helpers)->status, Tsugumi::Host::SkillStatus::invalid_scope);
   EXPECT_EQ(host::SkillScope("---\nalways: false\nscope: [read]\n---\n"),
             std::vector<std::string>{"read"});
 }

@@ -55,7 +55,7 @@ import TsugumiTestSupport
     let reply = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": "anthropic",
       "provider": p])
     #expect(reply["configured"] as? Bool == true)
-    #expect(reply["source"] as? String == "hostd")
+    #expect(reply["source"] as? Tsugumi_Host_ProviderSource == .hostd)
     #expect(!String(describing: reply).contains(p.apiKey!))
     let removed = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": "anthropic",
       "remove": true])

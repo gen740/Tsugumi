@@ -429,7 +429,9 @@ struct Settings::State {
   std::recursive_mutex& mutex;
   std::unique_ptr<SecretStore> secrets;
   struct AttemptResult {
-    std::string profile, state = "pending", message, welcome, client;
+    std::string profile;
+    H::SignInState state = H::SignInState::pending;
+    std::string message, welcome, client;
     bool plan_enabled = false;
   };
   struct Attempt {
@@ -479,7 +481,7 @@ struct Settings::State {
       }
       auto& attempt = *finished->second;
       const auto profile = attempt.result.profile;
-      const bool notify = attempt.result.state != "cancelled";
+      const bool notify = attempt.result.state != H::SignInState::cancelled;
       attempt_results.emplace(finished->first, std::move(attempt.result));
       auto worker = std::move(attempt.worker);
       active_attempts.erase(finished);  // Releases the authorization material.
@@ -629,7 +631,7 @@ struct Settings::State {
                           v.plan_enabled;
       }
       if (out.configured) {
-        out.source = "oauth";
+        out.source = H::ProviderSource::oauth;
         out.code = S::FailureCode::unspecified;
         out.message.clear();
       } else if (out.message.empty()) {
@@ -638,7 +640,7 @@ struct Settings::State {
       return out;
     }
     out.configured = !secrets->Get(profile + ":" + id).empty();
-    if (out.configured) out.source = "hostd";
+    if (out.configured) out.source = H::ProviderSource::hostd;
     if (id == "fixture") out.configured = true;
     if (!out.configured) out.message = "No API key configured";
     return out;
@@ -653,21 +655,21 @@ struct Settings::State {
   auto Status(const std::string& profile, const std::string& attempt)
       -> H::SignInStatusT {
     H::SignInStatusT out;
-    out.state = "idle";
+    out.state = H::SignInState::idle;
     const auto selected = attempt.empty() && latest.contains(profile)
                               ? latest.at(profile)
                               : attempt;
     if (!selected.empty()) {
       const auto* a = FindAttemptResult(selected);
       if (!a || a->profile != profile) {
-        out.state = "failed";
+        out.state = H::SignInState::failed;
         out.message = "Sign-in was interrupted; try again";
       } else {
         out.attempt_id = selected;
         out.state = a->state;
         out.message = a->message;
         out.welcome = a->welcome;
-        if (a->state == "complete") {
+        if (a->state == H::SignInState::complete) {
           out.client_id = a->client;
           out.plan_enabled = a->plan_enabled;
         }
@@ -700,9 +702,9 @@ struct Settings::State {
     for (const auto& [key, v] : rows) SaveAccount(profile, key, v);
   }
   auto Cancel(Attempt& attempt) -> void {
-    if (attempt.result.state != "pending") return;
+    if (attempt.result.state != H::SignInState::pending) return;
     attempt.worker.request_stop();
-    attempt.result.state = "cancelled";
+    attempt.result.state = H::SignInState::cancelled;
   }
   auto Begin(const H::SignInBeginRequest& p) -> H::SignInBeginT {
     auto attempt = std::make_unique<Attempt>();
@@ -714,8 +716,8 @@ struct Settings::State {
       if (const auto previous = active_attempts.find(current->second);
           previous != active_attempts.end()) {
         previous_attempt = previous->second.get();
-        const auto& state = previous_attempt->result.state;
-        if (state == "committing" || (state == "pending" && !p.replace_pending()))
+        if (previous_attempt->result.state == H::SignInState::pending &&
+            !p.replace_pending())
           throw std::runtime_error("Sign-in is already in progress");
       }
     }
@@ -950,15 +952,15 @@ struct Settings::State {
         SaveAccount(a->result.profile, a->client, account);
         Choose(a->result.profile, a->client);
         tx.commit();
-        a->result.state = "complete";
+        a->result.state = H::SignInState::complete;
         a->result.client = a->client;
         a->result.plan_enabled = plan;
         if (plan && !welcomed) a->result.welcome = a->client;
       } catch (...) {
         listener.reset();
         std::lock_guard guard(mutex);
-        if (a->result.state != "cancelled") {
-          a->result.state = "failed";
+        if (a->result.state != H::SignInState::cancelled) {
+          a->result.state = H::SignInState::failed;
           a->result.message = "Sign-in failed; try again";
         }
       }
@@ -1301,10 +1303,10 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         const auto& p = *request.value_as_SignInActionRequest();
         const auto profile = p.profile()->str();
         const auto client = flatbuffers::GetString(p.client_id());
-        const auto action = p.action()->str();
+        const auto action = p.action();
         const auto attempt = flatbuffers::GetString(p.attempt_id());
         bool revoked = false;
-        if (action == "cancel") {
+        if (action == H::SignInAction::cancel) {
           const auto* result = s.FindAttemptResult(attempt);
           if (!result || result->profile != profile)
             throw std::runtime_error("Unknown sign-in attempt");
@@ -1313,9 +1315,9 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             s.Cancel(*it->second);
         } else {
           auto value = s.Account(profile, client);
-          if (action == "select")
+          if (action == H::SignInAction::select)
             s.Choose(profile, client);
-          else if (action == "welcomed") {
+          else if (action == H::SignInAction::welcomed) {
             value.welcomed = true;
             s.SaveAccount(profile, client, value);
             const auto clear_welcome = [&](State::AttemptResult& result) {
@@ -1325,7 +1327,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             for (auto& [_, active] : s.active_attempts)
               clear_welcome(active->result);
             for (auto& [_, result] : s.attempt_results) clear_welcome(result);
-          } else if (action == "signout") {
+          } else if (action == H::SignInAction::signout) {
             for (auto& [_, active] : s.active_attempts)
               if (active->result.profile == profile) s.Cancel(*active);
             lock.unlock();

@@ -1,5 +1,6 @@
 // The browser projects core replies; it has no script or transition fixtures.
 import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
+import { GuideInputKind, GuideNote } from '../shared/gen/tsugumi/host'
 import assert from 'node:assert/strict'
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -22,10 +23,10 @@ globalThis.fetch = (async (url: string, init: RequestInit) => {
     throw new Error('Host restarting')
   }
   const state = { revision: calls.length, answerRevision: calls.length, setupDone: true, demoAnswered: true,
-    step: 'server-step', text: 'Server reply', say: 'Server bubble', present: true, tour }
+    step: 'server-step', text: 'Server reply', say: 'Server bubble', present: true, note: GuideNote.none, tour }
   const value = String(url) === '/api/guide' ? { ...state, available, connectionMessage, busy: false, conversation: null }
     : String(url) === '/api/guide/send' ? (sent?.(), {})
-    : body.event.kind === 'action_finished' ? { ...state, present: false } : state
+    : body.event.kind === GuideInputKind.action_finished ? { ...state, present: false } : state
   return { ok: true, status: 200, json: async () => value }
 }) as typeof fetch
 try {
@@ -38,7 +39,7 @@ try {
   assert.deepEqual(guide.bubble?.choices, [])
   assert.deepEqual(guide.bubble?.actions, [])
   assert.equal(calls.at(-1)?.body.event.expected_step, 'server-step')
-  assert.equal(calls.at(-1)?.body.event.kind, 'message')
+  assert.equal(calls.at(-1)?.body.event.kind, GuideInputKind.message)
   assert.equal(calls.at(-1)?.body.event.scripted, true)
   const shown: unknown[] = []
   const chat = { session: { dir: '/copy', scopeName: () => 'Report', connected: true, runActive: false },

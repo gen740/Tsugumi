@@ -644,7 +644,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `ProviderSetRequest` | `profile: string` (required), `id: string` (required), `provider: ProviderInput`, `remove: bool` |
 | `ProviderStatusRequest` | `profile: string` (required), `id: string` (required) |
 | `SignInBeginRequest` | `profile: string` (required), `client_id: string`, `consent: bool`, `issuer: string`, `resource: string`, `replace_pending: bool` |
-| `SignInActionRequest` | `profile: string` (required), `attempt_id: string`, `action: string` (required), `client_id: string` |
+| `SignInActionRequest` | `profile: string` (required), `attempt_id: string`, `action: SignInAction`, `client_id: string` |
 | `SignInStatusRequest` | `profile: string` (required), `attempt_id: string` |
 | `ExecutionServicesRequest` | None |
 | `ExecutionServicePutRequest` | `id: string` (required), `name: string` (required), `endpoint: string` (required), `worker_public_key: string` (required), `verify: bool` |
@@ -677,7 +677,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `DemoReadRequest` | `path: string` (required) |
 | `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: Language` |
 | `LayoutCompleteRequest` | `project_json: string` (required), `positions: [CardPosition]`, `notes: [LayoutBox]`, `definitions: [LayoutDefinition]` (required) |
-| `IdentifierReserveRequest` | `project_id: string` (required), `kind: string` (required), `scope: string`, `occupied: [string]` |
+| `IdentifierReserveRequest` | `project_id: string` (required), `kind: IdentifierKind`, `scope: string`, `occupied: [string]` |
 | `InputTypesRequest` | `project: string` (required), `card: CardPath` (required), `output_port: string`, `at_rev: ulong` |
 | `HostActivityRequest` | None |
 | `EnvironmentListRequest` | None |

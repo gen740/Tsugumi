@@ -8,6 +8,7 @@ import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
 import { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
 import { DecisionState } from '../../shared/gen/tsugumi/agent/decision-state'
+import { GuideInputKind, SignInAction, SignInState, SkillStatus } from '../../shared/gen/tsugumi/host'
 import { Environments, projectKey } from './environment'
 import { L, type Language } from '../i18n'
 
@@ -190,7 +191,7 @@ interface SignInStatus {
   accounts: ChatGPTAccount[]
   attempt_id?: string
   client_id?: string
-  state: string
+  state: SignInState
   planEnabled: boolean
   message?: string
   welcome?: string
@@ -200,19 +201,19 @@ const testIssuer = () => (globalThis as { TSUGUMI_CHATGPT_ISSUER?: string }).TSU
 const testResource = () => (globalThis as { TSUGUMI_CHATGPT_API?: string }).TSUGUMI_CHATGPT_API
 const signInStatus = (attempt_id?: string) =>
   hostRequest<SignInStatus>('SignInStatusRequest', { profile: localProfile(), attempt_id })
-const signInAction = (action: string, fields: { client_id?: string; attempt_id?: string }) =>
+const signInAction = (action: SignInAction, fields: { client_id?: string; attempt_id?: string }) =>
   hostRequest<SignInStatus>('SignInActionRequest', { profile: localProfile(), action, ...fields })
 
 function chatGPTState(status: SignInStatus) {
   const account = status.accounts.find(a => a.clientId === status.client_id)
-  const outcome = status.state === 'complete' && account
+  const outcome = status.state === SignInState.complete && account
     ? { ok: true, clientId: account.clientId, planEnabled: status.planEnabled, welcome: status.welcome, message: status.planEnabled
       ? L('{0} でサインインしました。', account.email ?? account.clientId)
       : L('サインインしましたが、ChatGPT プランの利用は許可されませんでした。「プランの利用を許可」から許可するか、API キーの接続を使ってください。') }
-    : status.state === 'cancelled' ? { ok: false, message: L('サインインを中止しました。') }
-      : status.state === 'failed' ? { ok: false, message: status.message } : null
+    : status.state === SignInState.cancelled ? { ok: false, message: L('サインインを中止しました。') }
+      : status.state === SignInState.failed ? { ok: false, message: status.message } : null
   const active = status.accounts.find(a => a.active)
-  return { accounts: status.accounts, signingIn: ['pending', 'committing'].includes(status.state),
+  return { accounts: status.accounts, signingIn: status.state === SignInState.pending,
     attemptId: status.attempt_id, outcome, usageURL: 'https://chatgpt.com/settings/usage',
     connectionMessage: active && providerConnectionMessage(!active.signedIn ? FailureCode.chatgpt_sign_in_required
       : !active.planEnabled ? FailureCode.chatgpt_plan_disabled : undefined) }
@@ -258,14 +259,14 @@ async function guideState() {
   const available = status.configured
   const connectionMessage = providerConnectionMessage(status.code)
   const progress = await core.user.call('GuideAdvanceRequest', { session_id: guideSession(), language: settings().language,
-    event: { kind: 'connection', connected: available } })
+    event: { kind: GuideInputKind.connection, connected: available } })
   return { available, connectionMessage, ...progress }
 }
 
 // ---- Skills ----------------------------------------------------------------------
 
-interface Skill { name: string; description: string; path: string; source: string; source_folder: string; attachment_folder?: string; status: string; always?: boolean; scoped?: boolean; scope?: string[] }
-interface SkillListing { skills: Skill[]; folders: { path: string; status: string }[] }
+interface Skill { name: string; description: string; path: string; source: string; source_folder: string; attachment_folder?: string; status: SkillStatus; always?: boolean; scoped?: boolean; scope?: string[] }
+interface SkillListing { skills: Skill[]; folders: { path: string; status: SkillStatus }[] }
 
 /** The UI's own one-line description of a built-in Skill (hostd's is in English). */
 function builtinSkillDescription(path: string): string | undefined {
@@ -287,7 +288,7 @@ async function skillMetadata(project?: string, folders = settings().skillFolders
 }
 
 async function skillsFor(project?: string, conversationId?: string): Promise<Skill[]> {
-  return (await skillMetadata(project, undefined, conversationId)).skills.filter((s) => s.status === 'ready')
+  return (await skillMetadata(project, undefined, conversationId)).skills.filter((s) => s.status === SkillStatus.ready)
 }
 
 async function modelCatalogs() {
@@ -436,28 +437,28 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
     return { url, attemptId: attempt_id }
   },
   'POST /api/chatgpt/cancel': async (b) => {
-    await signInAction('cancel', { attempt_id: String(b.attemptId) })
+    await signInAction(SignInAction.cancel, { attempt_id: String(b.attemptId) })
     return {}
   },
   'POST /api/chatgpt/select': async (b) => {
-    await signInAction('select', { client_id: String(b.clientId) })
+    await signInAction(SignInAction.select, { client_id: String(b.clientId) })
     return {}
   },
   'POST /api/chatgpt/welcomed': async (b) => {
-    await signInAction('welcomed', { client_id: String(b.clientId) })
+    await signInAction(SignInAction.welcomed, { client_id: String(b.clientId) })
     return {}
   },
   'POST /api/chatgpt/signout': async (b) => {
     const id = String(b.clientId)
-    const status = await signInAction('signout', { client_id: id })
+    const status = await signInAction(SignInAction.signout, { client_id: id })
     const email = status.accounts.find(a => a.clientId === id)?.email ?? id
     return { message: status.revoked ? L('{0} からサインアウトしました。', email)
       : L('このホストのトークンは消しましたが、OpenAI 側での取り消しを確かめられませんでした。ChatGPT の設定で Tsugumi の接続を解除できます。') }
   },
-  'POST /api/settings/skillCount': async (b) => ({ count: (await skillMetadata(undefined, [String(b.path)])).skills.filter((s) => s.status === 'ready' && s.path !== 'builtin:demo').length }),
+  'POST /api/settings/skillCount': async (b) => ({ count: (await skillMetadata(undefined, [String(b.path)])).skills.filter((s) => s.status === SkillStatus.ready && s.path !== 'builtin:demo').length }),
   'POST /api/settings/skillFolderStatus': async (b) => {
     const paths = Array.isArray(b.paths) ? b.paths.map(String) : []
-    return Object.fromEntries((await skillMetadata(undefined, paths)).folders.map((f) => [f.path, f.status === 'ready']))
+    return Object.fromEntries((await skillMetadata(undefined, paths)).folders.map((f) => [f.path, f.status === SkillStatus.ready]))
   },
   'POST /api/chat/sessions': (b) => chatFor(projectDir(b.path)).sessions(),
   'POST /api/chat/new': async (b) => {

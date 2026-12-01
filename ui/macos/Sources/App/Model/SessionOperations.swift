@@ -31,7 +31,7 @@ extension ProjectSession {
   func addComment(_ k: CardKey, _ text: String, finding: Bool = false) async throws {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return }
-    let id = try await reserveReference("comment", scope: k)
+    let id = try await reserveReference(.comment, scope: k)
     _ = try await applyMutation { s in s.changeComments(k) { $0 + [.object([("id", .string(id)), ("text", .string(t)), ("author", .string("user")), ("finding", .bool(finding))])] } }
   }
 
@@ -251,15 +251,15 @@ extension ProjectSession {
 
   // MARK: - Layout: notes and groups
 
-  func reserveReference(_ kind: String, scope: String = "") async throws -> String {
+  func reserveReference(_ kind: Tsugumi_Host_IdentifierKind, scope: String = "") async throws -> String {
     let project = projectId
     var occupied: [String] = []
-    if kind == "comment" { occupied = comments(scope).map(\.id) }
+    if kind == .comment { occupied = comments(scope).map(\.id) }
     else {
       var queue: [[String]] = [[]]
       while !queue.isEmpty {
         let at = queue.removeFirst()
-        occupied += (layout(of: at)[kind == "note" ? "notes" : "groups"]?.array ?? []).compactMap { $0["id"]?.string }
+        occupied += (layout(of: at)[kind == .note ? "notes" : "groups"]?.array ?? []).compactMap { $0["id"]?.string }
         queue += childScopes(of: at)
       }
     }
@@ -271,7 +271,7 @@ extension ProjectSession {
   }
 
   func addNote(in scope: [String], at p: CGPoint) async throws -> String {
-    let id = try await reserveReference("note")
+    let id = try await reserveReference(.note)
     try await operateLayoutEntity(scope, "notes", id, old: nil, new: .object([
       ("id", .string(id)), ("scope", .string("")), ("text", .string(String(localized: "メモ"))), ("color", .string("yellow")),
       ("x", .real(p.x)), ("y", .real(p.y)), ("width", .real(240)), ("height", .real(120)),
@@ -304,7 +304,7 @@ extension ProjectSession {
   }
 
   func addGroup(_ keys: Set<CardKey>, in scope: [String], name: String = String(localized: "グループ")) async throws -> String {
-    let id = try await reserveReference("group")
+    let id = try await reserveReference(.group)
     try await operateLayoutEntity(scope, "groups", id, old: nil, new: .object([
       ("id", .string(id)), ("scope", .string("")), ("name", .string(name)), ("color", .string("blue")),
       ("cards", .array(keys.compactMap { path($0).last }.sorted().map { .string($0) })),

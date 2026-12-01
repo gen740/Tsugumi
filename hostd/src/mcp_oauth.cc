@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "agent/wire.hh"
+#include "host/enum_names.hh"
 #include "host/failure.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
@@ -198,11 +199,13 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
         .bind(3, Text(p->match_code()));
     if (!row.step()) return Fail(id, FailureCode::invalid_request);
     H::McpAuthorizationT out;
-    out.status = row.text(1);
-    if (out.status != "pending") {
+    // The status column keeps the enum's names (and "code" once redeemed).
+    out.status = host::EnumNamed(H::EnumValuesMcpAuthorizationStatus(),
+                                 H::EnumNameMcpAuthorizationStatus, row.text(1));
+    if (out.status != H::McpAuthorizationStatus::pending) {
       out.redirect_uri = row.text(2);
       out.state = row.text(3);
-      if (out.status == "approved") out.code = crypto::random_token(32);
+      if (out.status == H::McpAuthorizationStatus::approved) out.code = crypto::random_token(32);
       db.prepare(
             "UPDATE mcp_grants SET "
             "status=?,code=NULLIF(?,''),state=NULL,handle=NULL,match_code=NULL,"

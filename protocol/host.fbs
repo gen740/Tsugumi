@@ -3,6 +3,7 @@
 // buffer, subprotocol tsugumi.host.v0. The external Agent token is rejected.
 include "service_common.fbs";
 include "tsugumi.fbs";
+include "guide_script.fbs";
 namespace Tsugumi.Host;
 attribute "trace_secret";
 // Every optional list in this contract is empty when its vector is omitted.
@@ -143,15 +144,22 @@ table ProviderStatusRequest { profile:string (required); id:string (required); }
 // purpose is guide or summary. The reply contains no credentials.
 table ModelSelectionRequest { profile:string (required); purpose:Tsugumi.Service.ModelPurpose; }
 table ModelSelection { provider:Tsugumi.Service.ProviderSelection (required); }
-// source: hostd (a stored key) or oauth (a signed-in ChatGPT plan).
-table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:string; message:string; code:Tsugumi.Service.FailureCode; }
+/// Where a configured provider's credential comes from: hostd (a stored key)
+/// or oauth (a signed-in ChatGPT plan); none when it is not configured.
+enum ProviderSource:ubyte { none, hostd, oauth }
+table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:ProviderSource; message:string; code:Tsugumi.Service.FailureCode; }
 table SignInBeginRequest { profile:string (required); client_id:string; consent:bool; issuer:string; resource:string; replace_pending:bool; }
 table SignInBegin { attempt_id:string (required); url:string (required, trace_secret); }
-table SignInActionRequest { profile:string (required); attempt_id:string; action:string (required); client_id:string; }
+/// cancel: stop the attempt; select: make client_id the active account;
+/// welcomed: the welcome for client_id was shown; signout: sign client_id out.
+enum SignInAction:ubyte { unspecified, cancel, select, welcomed, signout }
+table SignInActionRequest { profile:string (required); attempt_id:string; action:SignInAction; client_id:string; }
 table SignInStatusRequest { profile:string (required); attempt_id:string; }
 table Account { client_id:string (required); email:string; signed_in:bool; plan_enabled:bool; active:bool; }
 // client_id and plan_enabled describe the completed attempt, separate from the current accounts.
-table SignInStatus { attempt_id:string; state:string (required); message:string; accounts:[Account]; welcome:string; revoked:bool; client_id:string; plan_enabled:bool; }
+/// A sign-in attempt's state; idle when the profile has none.
+enum SignInState:ubyte { idle, pending, complete, failed, cancelled }
+table SignInStatus { attempt_id:string; state:SignInState; message:string; accounts:[Account]; welcome:string; revoked:bool; client_id:string; plan_enabled:bool; }
 // Environments outlive clients and hostd restarts. Stop is explicit, except
 // that a start finding every shared VM slot taken stops an idle project no
 // page or Agent client holds. Start updates origins only; folders change
@@ -335,8 +343,10 @@ enum ProjectTrustDecision:ubyte { Unknown, Trusted, Untrusted }
 table ProjectTrustRequest { path:string (required); decision:ProjectTrustDecision; }
 table ProjectTrust { decision:ProjectTrustDecision; trusted_folder:string; }
 table SkillsListRequest { project_path:string; folders:[string]; conversation_id:string; }
-table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:string (required); scope:[string]; scoped:bool; always:bool; }
-table SkillFolder { path:string (required); status:string (required); }
+/// Whether a Skill (or a Skill folder: ready or unreadable) can be used.
+enum SkillStatus:ubyte { unspecified, ready, unreadable, too_large, invalid_scope }
+table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:SkillStatus; scope:[string]; scoped:bool; always:bool; }
+table SkillFolder { path:string (required); status:SkillStatus; }
 table SkillsList { skills:[Skill]; folders:[SkillFolder]; }
 // provider_id keeps the existing per-connection catalogs. Only refresh needs
 // a provider configuration; ordinary reads never need credentials.
@@ -494,24 +504,28 @@ table PermissionKinds { kinds:[Tsugumi.Service.PermissionKind]; }
 // Persisted: setup_done, demo_answered, tour. The live step/run observations
 // last for the hostd lifetime. No model configuration is needed.
 table GuideTour { demo:string (required); title:string (required); path:string (required); started:bool; }
-table GuideAction { kind:string (required); label:string (required); demo:string; card:string; }
+table GuideAction { kind:Tsugumi.GuideScript.ActionKind; label:string (required); demo:string; card:string; }
 table GuideGetRequest { session_id:string (required); language:Language; }
-// kind: connection, setup, introduction, offered, start, end, resume,
-// message, interest, observe, action_finished. Clients report screen facts;
-// only hostd chooses a script step. expected_step guards stale choices.
+/// What a client reports to the guide.
+enum GuideInputKind:ubyte { unspecified, connection, setup, introduction, offered, start, end, resume, message, interest, observe, action_finished }
+// Clients report screen facts; only hostd chooses a script step.
+// expected_step guards stale choices. state is the observed run's state
+// (unspecified when there is none).
 table GuideInput {
-  kind:string (required); text:string; project:string; demo:string; title:string;
-  connected:bool; active:bool; run:string; state:string; scripted:bool = true;
+  kind:GuideInputKind; text:string; project:string; demo:string; title:string;
+  connected:bool; active:bool; run:string; state:Tsugumi.Data.RunState; scripted:bool = true;
   expected_step:string;
 }
+/// The model-mode cue of a guide answer: none, or what just happened.
+enum GuideNote:ubyte { none, start, resume, disconnected, reconnected, run }
 table GuideAdvanceRequest { session_id:string (required); language:Language; event:GuideInput (required); }
 table GuideState {
   session_id:string (required); revision:ulong; answer_revision:ulong; setup_done:bool; demo_answered:bool;
   tour:GuideTour; step:string; text:string; say:string; choices:[string];
   actions:[GuideAction]; highlight:string; open:string; end_tour:bool;
-  // present is true only for a new answer; note is the model-mode cue
-  // (start/resume/run/disconnected/reconnected), with its display text in asked.
-  present:bool; note:string; asked:string; project:string;
+  // present is true only for a new answer; note is the model-mode cue, with
+  // its display text in asked.
+  present:bool; note:GuideNote; asked:string; project:string;
 }
 
 // Execution services contain public pins only. Private TLS keys never cross RPC.
@@ -694,12 +708,14 @@ table InputTypesRequest {
   output_port:string;
   at_rev:ulong = null;
 }
+/// Whether an input port's type is known: no_source (nothing connected),
+/// unresolved (its source's type is not known yet) or resolved.
+enum InputTypeState:ubyte { unspecified, no_source, unresolved, resolved }
 table InputType {
   port:string (required);
   source_card:Tsugumi.Data.CardPath;
   source_port:string;
-  /// no_source, unresolved or resolved.
-  state:string (required);
+  state:InputTypeState;
   /// Complete .fbs schema when resolved.
   definition:string;
 }
@@ -721,7 +737,9 @@ table DemoPaths { paths:[string]; }
 // Reserve an annotation reference across all clients of the project. kind is
 // note, group or comment; comments supply their Card path as scope. occupied
 // carries the client's existing document IDs. Absence means an empty list.
-table IdentifierReserveRequest { project_id:string (required); kind:string (required); scope:string; occupied:[string]; }
+/// What an identifier names; its name prefixes the reserved id.
+enum IdentifierKind:ubyte { unspecified, note, group, comment }
+table IdentifierReserveRequest { project_id:string (required); kind:IdentifierKind; scope:string; occupied:[string]; }
 table Identifier { id:string (required); }
 
 // The Web UI's HTTP edge (hostd/src/web_edge.cc), not a Host RPC message: the
@@ -737,7 +755,9 @@ table McpRegistration { client_id:string (required); secret:string (trace_secret
 table McpAuthorizeRequest { client_id:string (required); resource:string (required); redirect_uri:string (required); challenge:string (required); state:string (trace_secret); }
 table McpWaiting { match_code:string (required); handle:string (required, trace_secret); }
 table McpPollRequest { match_code:string (required); handle:string (required, trace_secret); resource:string (required); }
-table McpAuthorization { status:string (required); redirect_uri:string; state:string (trace_secret); code:string (trace_secret); }
+/// Where a pending MCP authorization stands.
+enum McpAuthorizationStatus:ubyte { unspecified, pending, approved, denied }
+table McpAuthorization { status:McpAuthorizationStatus; redirect_uri:string; state:string (trace_secret); code:string (trace_secret); }
 table McpTokenRequest { client_id:string (required); resource:string (required); auth_method:string (required); secret:string (trace_secret); refresh:bool; credential:string (required, trace_secret); redirect_uri:string; code_verifier:string (trace_secret); }
 table McpTokens { access_token:string (required, trace_secret); refresh_token:string (required, trace_secret); expires_in:uint; }
 table McpInspectRequest { resource:string (required); token:string (required, trace_secret); }

@@ -29,7 +29,7 @@ final class ProjectSession {
   var prepareLayout: (String, String, [String: String]) async throws -> String = {
     try await CoreHostClient.shared.completeLayout(project: $0, layout: $1, definitions: $2)
   }
-  var referenceIdProvider: ((String, String, [String]) async throws -> String)?
+  var referenceIdProvider: ((Tsugumi_Host_IdentifierKind, String, [String]) async throws -> String)?
   var cardIdProvider: ((String, String) async throws -> String)?
   let identity: ProjectIdentity
   let environments: EnvironmentManager

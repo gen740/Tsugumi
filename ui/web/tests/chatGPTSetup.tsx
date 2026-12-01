@@ -1,3 +1,4 @@
+import { GuideInputKind } from '../shared/gen/tsugumi/host'
 import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
 import { act, create } from 'react-test-renderer'
@@ -456,7 +457,7 @@ for (const switched of [false, true]) {
     model.onConnected = clientId => g.finishChatGPTSetup(clientId)
     await model.welcomed(false)
     assert.equal(calls.find(c => c.path === '/api/settings' && c.body.provider)?.body.provider, 'chatgpt')
-    assert.equal(calls.find(c => c.path === '/api/guide/advance')?.body.event.kind, switched ? undefined : 'setup')
+    assert.equal(calls.find(c => c.path === '/api/guide/advance')?.body.event.kind, switched ? undefined : GuideInputKind.setup)
     assert.equal(!!g.setupDone, !switched)
     assert.equal(!!g.connected, !switched)
     if (switched) assert.ok(model.message && model.message !== model.state.outcome?.message)

@@ -33,10 +33,11 @@ import TsugumiLauncher
     return id
   }
   var references: [String: Set<String>] = [:]
-  session.referenceIdProvider = { kind, scope, occupied in
+  session.referenceIdProvider = { identifierKind, scope, occupied in
+    let kind = String(describing: identifierKind)
     let key = kind + ":" + scope
     var used = (references[key] ?? []).union(occupied)
-    let prefix = kind == "comment" ? "" : kind + "-"
+    let prefix = identifierKind == .comment ? "" : kind + "-"
     var number = used.count + 1
     while used.contains(prefix + String(number)) { number += 1 }
     let id = prefix + String(number)

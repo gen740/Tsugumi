@@ -219,11 +219,11 @@ auto Trim(std::string s, std::string_view chars) -> std::string {
 auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
   auto source = std::make_unique<H::SkillFolderT>();
   source->path = folder.string();
-  source->status = "ready";
+  source->status = H::SkillStatus::ready;
   std::error_code error;
   fs::directory_iterator it(folder, error);
   if (error) {
-    source->status = "unreadable";
+    source->status = H::SkillStatus::unreadable;
     out.folders.push_back(std::move(source));
     return;
   }
@@ -232,7 +232,7 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
     if (error) break;
     entries.push_back(*it);
   }
-  if (error) source->status = "unreadable";
+  if (error) source->status = H::SkillStatus::unreadable;
   out.folders.push_back(std::move(source));
   std::stable_sort(entries.begin(), entries.end(),
                    [](const auto& a, const auto& b) {
@@ -253,7 +253,7 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
     skill->name = Normalize(CleanName(RepairUTF8(name)));
     skill->path = file.string();
     skill->source_folder = folder.string();
-    skill->status = "unreadable";
+    skill->status = H::SkillStatus::unreadable;
     // Bound the read itself, including a file that grows after stat().
     if (fs::is_regular_file(file, error)) {
       std::ifstream input(file, std::ios::binary);
@@ -262,9 +262,9 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
         input.read(text.data(), text.size());
         text.resize(input.gcount());
         if (text.size() == kSkillLimit)
-          skill->status = "too_large";
+          skill->status = H::SkillStatus::too_large;
         else if (!input.bad()) {
-          skill->status = "ready";
+          skill->status = H::SkillStatus::ready;
           std::vector<std::string> lines;
           std::istringstream stream(RepairUTF8(text));
           for (std::string line, part; std::getline(stream, part);) {
@@ -283,7 +283,7 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
               skill->scope = *scope;
             }
           } catch (const std::exception& error) {
-            skill->status = "invalid_scope";
+            skill->status = H::SkillStatus::invalid_scope;
             scope_error = error.what();
           }
           size_t body = 0;
@@ -408,7 +408,7 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
       matches.push_back(skill.get());
   if (matches.empty() && explicit_name.empty()) return std::nullopt;
   if (matches.size() != 1 || selected.size() > 1 ||
-      matches.front()->status != "ready" || !matches.front()->scoped)
+      matches.front()->status != H::SkillStatus::ready || !matches.front()->scoped)
     throw std::runtime_error(
         "Select exactly one unambiguous Skill with a valid scope declaration");
   const auto& skill = *matches.front();
@@ -559,13 +559,13 @@ auto ListSkills(const fs::path& project,
     auto demo = std::make_unique<H::SkillT>();
     demo->name = "demo";
     demo->path = "builtin:demo";
-    demo->status = "ready";
+    demo->status = H::SkillStatus::ready;
     out.skills.push_back(std::move(demo));
     for (const auto* name : {"review", "rerun-compare"}) {
       auto skill = std::make_unique<H::SkillT>();
       skill->name = name;
       skill->path = std::string("builtin:") + name;
-      skill->status = "ready";
+      skill->status = H::SkillStatus::ready;
       skill->scoped = true;
       skill->scope = *SkillScope(BundledSkill(skill->path));
       skill->description = FrontmatterDescription(BundledSkill(skill->path));
@@ -576,7 +576,7 @@ auto ListSkills(const fs::path& project,
     helpers->name = "helpers";
     helpers->path = "builtin:helpers";
     helpers->description = "How to delegate when the person asks";
-    helpers->status = "ready";
+    helpers->status = H::SkillStatus::ready;
     helpers->always = true;
     out.skills.push_back(std::move(helpers));
   }
@@ -618,7 +618,7 @@ auto ListSkills(const fs::path& project,
     if (skill->name == "helpers" && (!in_project || trusted))
       skill->always = true;
     if (skill->always && skill->scoped) {
-      skill->status = "invalid_scope";
+      skill->status = H::SkillStatus::invalid_scope;
       skill->description =
           "An automatically applied Skill cannot declare scope; select target "
           "Cards to run a scoped Skill";

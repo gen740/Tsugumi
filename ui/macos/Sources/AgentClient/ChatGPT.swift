@@ -1,4 +1,5 @@
 import Foundation
+import TsugumiRPC
 
 /// Where the sign-in happens (OpenAI, or the local fixture in tests).
 public struct ChatGPTEndpoints: Codable, Equatable, Sendable {
@@ -64,7 +65,7 @@ public actor ChatGPTAuth {
     self.endpoints = endpoints; self.profile = profile; self.call = call
     self.changes = changes
   }
-  private func request(_ action: String? = nil, client: String? = nil, attempt: String? = nil) async throws -> [String: Any] {
+  private func request(_ action: Tsugumi_Host_SignInAction? = nil, client: String? = nil, attempt: String? = nil) async throws -> [String: Any] {
     var fields: [String: Any] = ["profile": profile]
     if let action { fields["action"] = action }
     if let client { fields["client_id"] = client }
@@ -88,15 +89,15 @@ public actor ChatGPTAuth {
   public func status() async -> Status {
     let value = (try? await request()) ?? [:]
     let accounts = infos(value)
-    let result = value["state"] as? String == "complete" ? completed(value, accounts: accounts) : nil
+    let result = value["state"] as? Tsugumi_Host_SignInState == .complete ? completed(value, accounts: accounts) : nil
     return Status(accounts: accounts, result: result, message: accounts.contains { $0.active && !$0.signedIn }
       ? Self.reauthenticationMessage : nil)
   }
   public func accounts() async -> [ChatGPTAccountInfo] { infos((try? await request()) ?? [:]) }
   public func accountsWithoutAsking() async -> [ChatGPTAccountInfo]? { guard let v = try? await request() else { return nil }; return infos(v) }
-  public func select(clientId: String) async throws { _ = try await request("select", client: clientId) }
-  public func markWelcomed(clientId: String) async throws { _ = try await request("welcomed", client: clientId) }
-  public func signOut(clientId: String) async throws -> Bool { try await request("signout", client: clientId)["revoked"] as? Bool ?? false }
+  public func select(clientId: String) async throws { _ = try await request(.select, client: clientId) }
+  public func markWelcomed(clientId: String) async throws { _ = try await request(.welcomed, client: clientId) }
+  public func signOut(clientId: String) async throws -> Bool { try await request(.signout, client: clientId)["revoked"] as? Bool ?? false }
   public struct SignInResult: Sendable {
     public var account: ChatGPTAccountInfo
     public var welcome: Bool
@@ -126,8 +127,7 @@ public actor ChatGPTAuth {
       while true {
         let snapshot = try await request(attempt: attempt)
         try Task.checkCancellation()
-        let state = snapshot["state"] as? String
-        if state != "pending" && state != "committing" {
+        if snapshot["state"] as? Tsugumi_Host_SignInState != .pending {
           status = snapshot
           break
         }
@@ -138,15 +138,15 @@ public actor ChatGPTAuth {
       }
     } catch {
       // Send from an uncancelled task, and keep the attempt alive until its reply.
-      do { try await Task { _ = try await self.request("cancel", attempt: attempt) }.value }
+      do { try await Task { _ = try await self.request(.cancel, attempt: attempt) }.value }
       catch let cancelError { throw ChatGPTError.failed("\(error). Sign-in cancellation failed: \(cancelError)") }
       throw error
     }
-    switch status["state"] as? String {
-    case "complete":
+    switch status["state"] as? Tsugumi_Host_SignInState {
+    case .complete:
       guard let result = completed(status, accounts: infos(status)) else { throw ChatGPTError.failed("No account for the completed sign-in") }
       return result
-    case "cancelled": throw CancellationError()
+    case .cancelled: throw CancellationError()
     default: throw ChatGPTError.failed(status["message"] as? String ?? "Sign-in failed")
     }
   }

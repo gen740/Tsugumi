@@ -213,8 +213,8 @@ export abstract class SessionOperations extends SessionEditing {
     } catch (e) { this.cardEditFailed(e); return undefined }
   }
 
-  referenceIdProvider?: (kind: string, scope: string, occupied: string[]) => Promise<string>
-  private async reserveReference(kind: string, scope = ''): Promise<string> {
+  referenceIdProvider?: (kind: 'note' | 'group' | 'comment', scope: string, occupied: string[]) => Promise<string>
+  private async reserveReference(kind: 'note' | 'group' | 'comment', scope = ''): Promise<string> {
     const project = this.projectId
     const occupied: string[] = []
     if (kind === 'comment') occupied.push(...this.comments(scope).map(c => c.id))
@@ -232,7 +232,7 @@ export abstract class SessionOperations extends SessionEditing {
     if (this.referenceIdProvider) return this.referenceIdProvider(kind, scope, occupied)
     if (!project) throw new RPCError('disconnected', L('接続していません'))
     const result = await hostCall<H.IdentifierT>(H.RequestPayload.IdentifierReserveRequest,
-      new H.IdentifierReserveRequestT(project, kind, scope, occupied), H.ReplyPayload.Identifier)
+      new H.IdentifierReserveRequestT(project, H.IdentifierKind[kind], scope, occupied), H.ReplyPayload.Identifier)
     if (this.projectId !== project || !this.connected) throw new RPCError('disconnected', L('接続していません'))
     return s(result.id)
   }

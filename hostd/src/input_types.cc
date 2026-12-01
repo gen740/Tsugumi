@@ -15,7 +15,8 @@ auto InputTypes(const R::InputTypesResult& resolved) -> H::InputTypesT {
       if (input->source_card())
         item->source_card.reset(input->source_card()->UnPack());
       if (input->source_port()) item->source_port = input->source_port()->str();
-      item->state = input->source_card() ? "unresolved" : "no_source";
+      item->state = input->source_card() ? H::InputTypeState::unresolved
+                                         : H::InputTypeState::no_source;
       if (const auto* port = input->type()) {
         if (port->schema_bfbs() && port->root_type()) {
           types::Type type;
@@ -29,7 +30,7 @@ auto InputTypes(const R::InputTypesResult& resolved) -> H::InputTypesT {
               type, item->port.empty() ? "" : "inputs." + item->port,
               item->definition);
           item->definition += "root_type " + root + ";\n";
-          item->state = "resolved";
+          item->state = H::InputTypeState::resolved;
         }
       }
       result.inputs.push_back(std::move(item));

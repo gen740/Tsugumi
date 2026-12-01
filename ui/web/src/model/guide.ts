@@ -14,6 +14,8 @@ import type { ChatController } from './chat'
 import type { WorkflowTab } from './workspace'
 import { L, modelErrorMessage } from '../i18n'
 import { EventKind, Role } from '../../shared/gen/tsugumi/agent'
+import { GuideInputKind, GuideNote } from '../../shared/gen/tsugumi/host'
+import { ActionKind } from '../../shared/gen/tsugumi/guide-script'
 
 type GuideActionKind = 'open_demo' | 'show_demos' | 'run' | 'stop' | 'open_card' | 'open_settings' | 'new_project' | 'home'
 const KINDS: GuideActionKind[] = ['open_demo', 'show_demos', 'run', 'stop', 'open_card', 'open_settings', 'new_project', 'home']
@@ -133,17 +135,25 @@ export function parseShow(args: string): GuideShow {
 }
 
 const text = (k: Exclude<keyof typeof AGENT.guide, 'tools' | 'showTool' | 'controls'>, values: Record<string, string> = {}) => fill(AGENT.guide[k], values)
-const stateName = (st: D.RunState | undefined) => (st === undefined ? 'none' : D.RunState[st] ?? String(st))
+const stateName = (st: D.RunState | undefined) => (!st ? 'none' : D.RunState[st] ?? String(st))
 const real = (p: string) => p.replace(/\/+$/, '')
 
-interface GuideState extends GuideShow {
+interface HostGuideAction { kind: ActionKind; label: string; demo?: string; card?: string }
+interface GuideState extends Omit<GuideShow, 'actions'> {
   revision: number; answerRevision: number; setupDone: boolean; demoAnswered: boolean; tour?: GuideTour | null
-  step?: string; project?: string; text: string; present: boolean; note?: string; asked?: string
+  step?: string; project?: string; text: string; present: boolean; note: GuideNote; asked?: string
+  actions?: HostGuideAction[]
 }
 interface GuideInput {
-  kind: string; text?: string; project?: string; demo?: string; title?: string; connected?: boolean
-  active?: boolean; run?: string; state?: string; scripted?: boolean; expected_step?: string
+  kind: GuideInputKind; text?: string; project?: string; demo?: string; title?: string; connected?: boolean
+  active?: boolean; run?: string; state?: D.RunState; scripted?: boolean; expected_step?: string
 }
+/** The host's guide answer as the bubble shows it; its buttons by kind name. */
+const hostShow = (r: GuideState): GuideShow => ({ ...r, choices: r.choices ?? [],
+  actions: (r.actions ?? []).flatMap((a) => {
+    const kind = ActionKind[a.kind] as GuideActionKind | undefined
+    return kind && KINDS.includes(kind) ? [{ ...a, kind }] : []
+  }) })
 interface Message { role: Role; content: { type: string; text?: string; name?: string; input?: string }[]; display?: string }
 
 export class GuideController extends Observable {
@@ -391,7 +401,7 @@ export class GuideController extends Observable {
         this.progress(r)
         const chat = this.contextSession && r.project === this.contextSession.dir ? app.chat(this.contextSession) : undefined
         if (freshAnswer && this.scripted && (chat || !r.project && !this.contextSession)) {
-          this.answer({ text: r.text, show: { ...r, choices: r.choices ?? [], actions: r.actions ?? [] } }, undefined, chat)
+          this.answer({ text: r.text, show: hostShow(r) }, undefined, chat)
         }
         this.changed()
       } catch {}
@@ -405,14 +415,14 @@ export class GuideController extends Observable {
     const operation = this.pendingGuide.then(async () => {
       const r = await api<GuideState>('/api/guide/advance', { origin: this.origin, event: { ...event, scripted: this.scripted } })
       this.progress(r)
-      const shown: GuideShow = { ...r, choices: r.choices ?? [], actions: r.actions ?? [] }
+      const shown = hostShow(r)
       if (r.present) this.answer({ text: r.text, show: shown }, asked ?? r.asked, chat)
-      if (!this.scripted && r.note && chat) {
+      if (!this.scripted && r.note && chat) { // GuideNote.none is 0
         const t = this.tour
-        const prompt = r.note === 'start' ? text('tourStart', { demo: t?.demo ?? event.demo ?? '', title: t?.title ?? event.title ?? '' })
-          : r.note === 'resume' ? text('tourResume', { demo: t?.demo ?? '' })
-          : text('event', { event: r.note === 'run' ? text('runEnded', { run: event.run ?? '-', state: event.state ?? 'none' })
-            : r.note === 'disconnected' ? text('disconnected') : text('reconnected', { state: event.state ?? 'none' }) })
+        const prompt = r.note === GuideNote.start ? text('tourStart', { demo: t?.demo ?? event.demo ?? '', title: t?.title ?? event.title ?? '' })
+          : r.note === GuideNote.resume ? text('tourResume', { demo: t?.demo ?? '' })
+          : text('event', { event: r.note === GuideNote.run ? text('runEnded', { run: event.run ?? '-', state: stateName(event.state) })
+            : r.note === GuideNote.disconnected ? text('disconnected') : text('reconnected', { state: stateName(event.state) }) })
         this.tell(prompt, r.asked ?? '', chat.session)
       }
       this.changed()
@@ -434,7 +444,7 @@ export class GuideController extends Observable {
   async finishSetup(connected = false) {
     this.setupDone = true
     this.changed()
-    await this.advance({ kind: 'setup' })
+    await this.advance({ kind: GuideInputKind.setup })
     await this.refresh()
     this.invite(connected)
   }
@@ -462,7 +472,7 @@ export class GuideController extends Observable {
 
   /** Asks the first start's questions again (Settings). */
   async resetIntroduction() {
-    await this.advance({ kind: 'introduction' })
+    await this.advance({ kind: GuideInputKind.introduction })
     this.demoAnswered = false
     this.offerStep = { kind: 'start' }
     await this.refresh()
@@ -472,7 +482,7 @@ export class GuideController extends Observable {
     this.demoAnswered = true
     this.asksAgain = false
     this.changed()
-    void this.advance({ kind: 'offered' })
+    void this.advance({ kind: GuideInputKind.offered })
   }
 
   /** A demo picked from the first questions: the bird flies to its card in the
@@ -504,7 +514,7 @@ export class GuideController extends Observable {
     this.demosRequested = true
     if (this.scripted) {
       if (!await this.availabilityForAnswer()) return
-      if (!this.connected) return this.advance({ kind: 'interest', text: q.trim() }, q.trim())
+      if (!this.connected) return this.advance({ kind: GuideInputKind.interest, text: q.trim() }, q.trim())
     }
     this.ask(q)
   }
@@ -782,7 +792,7 @@ export class GuideController extends Observable {
   // ---- Without a model connection -------------------------------------------------
 
   actionFinished(action: string, project?: string) {
-    void this.advance({ kind: 'action_finished', text: action, project })
+    void this.advance({ kind: GuideInputKind.action_finished, text: action, project })
   }
 
   async answerScripted(t: string, chat?: ChatController, whenConnected?: () => void) {
@@ -799,9 +809,9 @@ export class GuideController extends Observable {
       return
     }
     const session = chat?.session
-    return this.advance({ kind: 'message', text: t, expected_step: this.step,
+    return this.advance({ kind: GuideInputKind.message, text: t, expected_step: this.step,
       project: session?.dir, title: session?.scopeName([]), connected: session?.connected,
-      active: session?.runActive, run: session?.currentRunId, state: session?.runStatus ? stateName(session.runStatus.state) : 'none' }, t, chat)
+      active: session?.runActive, run: session?.currentRunId, state: session?.runStatus?.state }, t, chat)
   }
 
   /** A step of the script as an answer: in the chat (its bird speaks only in
@@ -856,12 +866,12 @@ export class GuideController extends Observable {
     this.observed = undefined
     this.open = false
     this.asksAgain = false
-    void this.advance({ kind: 'start', demo: demo.id, title: demo.title, project: copy })
+    void this.advance({ kind: GuideInputKind.start, demo: demo.id, title: demo.title, project: copy })
   }
 
   endTour() {
     this.observed = undefined
-    void this.advance({ kind: 'end' })
+    void this.advance({ kind: GuideInputKind.end })
   }
 
   /** The path is a presentation snapshot; the core handles resume on observation. */
@@ -880,15 +890,15 @@ export class GuideController extends Observable {
     this.observed = snapshot
     const resume = this.resumeRequested && s.connected
     if (resume) this.resumeRequested = false
-    void this.advance({ kind: resume ? 'resume' : 'observe', project: s.dir, title: this.tour.title,
+    void this.advance({ kind: resume ? GuideInputKind.resume : GuideInputKind.observe, project: s.dir, title: this.tour.title,
       connected: s.connected, active: s.runActive, run: s.currentRunId ?? '-',
-      state: s.runStatus ? stateName(s.runStatus.state) : 'none' }, undefined, app.chat(s))
+      state: s.runStatus?.state }, undefined, app.chat(s))
   }
 
   /** The run as the guide follows it: "offline", or "<run id>:<state>". */
   runKey(s: ProjectSession) {
     if (!s.connected) return 'offline'
-    return `${s.currentRunId ?? '-'}:${s.runStatus ? stateName(s.runStatus.state) : 'none'}`
+    return `${s.currentRunId ?? '-'}:${stateName(s.runStatus?.state)}`
   }
 }
 

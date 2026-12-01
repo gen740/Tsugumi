@@ -9,6 +9,7 @@ import { permissionCatalog } from '../src/model/permissions'
 import { act, create } from 'react-test-renderer'
 import { createElement } from 'react'
 import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
+import { SignInAction, SignInState } from '../shared/gen/tsugumi/host'
 
 // The HTTP adapter must scope lists/search and adopt host edits and the
 // accepted turn's model. No socket, model or environment is used here.
@@ -22,7 +23,7 @@ const original = { settings: CoreHost.prototype.getSettings,
   project: CoreHost.prototype.project }
 let model = 'gpt-6.1-sol'
 let busy = false
-let signInState = 'idle'
+let signInState = SignInState.idle
 const asked = 'operation_approval\nproject_save\n' + JSON.stringify({ project: 'project-a', permissions: ['network fetch'] })
 let pendingAsked = [asked]
 const calls: { method: string; fields: any }[] = []
@@ -38,15 +39,15 @@ try {
     this.user.call = async <T>(method: string, fields: any = {}): Promise<T> => {
       calls.push({ method, fields })
       if (method === 'SignInBeginRequest') {
-        signInState = 'pending'
+        signInState = SignInState.pending
         return { url: 'https://fixture.invalid/authorize', attempt_id: 'attempt-a' } as T
       }
       if (method === 'SignInStatusRequest') {
         return { accounts: [], attempt_id: 'attempt-a', state: signInState } as T
       }
-      if (method === 'SignInActionRequest' && fields.action === 'cancel') {
+      if (method === 'SignInActionRequest' && fields.action === SignInAction.cancel) {
         assert.equal(fields.attempt_id, 'attempt-a')
-        signInState = 'cancelled'
+        signInState = SignInState.cancelled
         return {} as T
       }
       if (method === 'DecisionResolveRequest') return {} as T

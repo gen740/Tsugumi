@@ -582,9 +582,8 @@ TEST_F(AgentFixture,
   ASSERT_EQ(oauth.SignIn(*host, model.URL())
                 .HostValue()
                 ->value_as_SignInStatus()
-                ->state()
-                ->str(),
-            "complete");
+                ->state(),
+            H::SignInState::complete);
   ASSERT_TRUE(
       SettingsPatch(*host, "desktop", {{"agent.provider", Quote("chatgpt")}})
           .Code()

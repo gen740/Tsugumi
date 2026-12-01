@@ -2168,7 +2168,7 @@ TEST_F(AgentProjectFixture,
   StartProject();
   auto second = ConnectHost(true);
   const auto reserve = [&](client::Connection& connection,
-                           const std::string& kind, const std::string& scope,
+                           H::IdentifierKind kind, const std::string& scope,
                            const std::vector<std::string>& occupied) {
     const auto reply =
         Call(connection, H::RequestPayload::IdentifierReserveRequest,
@@ -2177,7 +2177,7 @@ TEST_F(AgentProjectFixture,
                for (const auto& id : occupied)
                  ids.push_back(b.CreateString(id));
                return H::CreateIdentifierReserveRequest(
-                          b, b.CreateString(project_id), b.CreateString(kind),
+                          b, b.CreateString(project_id), kind,
                           b.CreateString(scope), b.CreateVector(ids))
                    .Union();
              });
@@ -2186,19 +2186,19 @@ TEST_F(AgentProjectFixture,
     if (!value) throw std::runtime_error("Missing reserved reference");
     return value->id()->str();
   };
-  EXPECT_EQ(reserve(*host, "note", "", {"note-1"}), "note-2");
-  EXPECT_EQ(reserve(*second, "note", "", {}), "note-3");
-  EXPECT_EQ(reserve(*host, "comment", "lorenz", {}), "1");
-  EXPECT_EQ(reserve(*second, "comment", "other", {}), "1");
-  EXPECT_EQ(reserve(*second, "comment", "lorenz", {}), "2");
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::note, "", {"note-1"}), "note-2");
+  EXPECT_EQ(reserve(*second, H::IdentifierKind::note, "", {}), "note-3");
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::comment, "lorenz", {}), "1");
+  EXPECT_EQ(reserve(*second, H::IdentifierKind::comment, "other", {}), "1");
+  EXPECT_EQ(reserve(*second, H::IdentifierKind::comment, "lorenz", {}), "2");
   second.reset();
   host.reset();
   human.reset();
   external.reset();
   service.Stop();
   StartHost();
-  EXPECT_EQ(reserve(*host, "note", "", {}), "note-4");
-  EXPECT_EQ(reserve(*host, "comment", "lorenz", {}), "3");
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::note, "", {}), "note-4");
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::comment, "lorenz", {}), "3");
 }
 
 

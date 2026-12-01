@@ -65,7 +65,8 @@ struct Script {
         for (const auto& a : r.show->actions) {
           auto action = std::make_unique<H::GuideActionT>();
           action->kind = a->kind;
-          action->label = a->label.empty() ? a->kind : a->label;
+          action->label =
+              a->label.empty() ? G::EnumNameActionKind(a->kind) : a->label;
           action->demo = a->demo;
           action->card = a->card;
           s.show.actions.push_back(std::move(action));
@@ -156,7 +157,9 @@ struct Guide::State {
                         : std::vector<std::string>{};
       if (p.in_chat && p.fallback_here && current != script.steps.end())
         std::erase_if(out.actions,
-                      [](const auto& a) { return a->kind == "open_demo"; });
+                      [](const auto& a) {
+                        return a->kind == G::ActionKind::open_demo;
+                      });
     }
     out.project = p.project;
     out.session_id = session;
@@ -173,9 +176,19 @@ struct Guide::State {
     const auto before_persistent = Persistent(p);
     const bool english = language == H::Language::En;
     const auto& script = english ? en : ja;
-    if (e.kind == "action_finished") return Show(session, p, script);
+    using Kind = H::GuideInputKind;
+    using Note = H::GuideNote;
+    using Run = Tsugumi::Data::RunState;
+    if (e.kind == Kind::action_finished) return Show(session, p, script);
     bool present = false;
-    std::string note, asked;
+    Note note = Note::none;
+    std::string asked;
+    // What the client sees of the project: its latest run and that run's
+    // state, or offline.
+    const auto observed =
+        e.connected
+            ? e.run + ":" + Tsugumi::Data::EnumNameRunState(e.state)
+            : std::string("offline");
     auto play = [&](const std::string& id) {
       if (!script.steps.contains(id)) return;
       p.step = p.shown = id;
@@ -185,7 +198,7 @@ struct Guide::State {
       if (script.steps.at(id).show.end_tour) p.tour.reset();
     };
     auto baseline = [&] {
-      p.seen = e.connected ? e.run + ":" + e.state : "offline";
+      p.seen = observed;
       p.active = e.active;
       p.active_run = e.active ? e.run : "";
     };
@@ -201,31 +214,31 @@ struct Guide::State {
       p.active = false;
       p.finished.clear();
     };
-    if (e.kind == "connection") {
+    if (e.kind == Kind::connection) {
       if (e.connected) p.setup = true;
-    } else if (e.kind == "setup")
+    } else if (e.kind == Kind::setup)
       p.setup = true;
-    else if (e.kind == "introduction") {
+    else if (e.kind == Kind::introduction) {
       p.setup = false;
       p.offered = false;
-    } else if (e.kind == "offered")
+    } else if (e.kind == Kind::offered)
       p.offered = true;
-    else if (e.kind == "start")
+    else if (e.kind == Kind::start)
       begin(e.demo, false);
-    else if (e.kind == "end") {
+    else if (e.kind == Kind::end) {
       p.tour.reset();
       p.seen.clear();
-    } else if (e.kind == "interest") {
+    } else if (e.kind == Kind::interest) {
       p.offered = true;
       play(script.Demo(e.text) + "/pick");
-    } else if (e.kind == "resume" && p.tour) {
+    } else if (e.kind == Kind::resume && p.tour) {
       baseline();
-      note = "resume";
+      note = Note::resume;
       if (e.scripted)
         play(p.step.starts_with(p.tour->demo + "/")
                  ? p.step
                  : script.Start(p.tour->demo));
-    } else if (e.kind == "message") {
+    } else if (e.kind == Kind::message) {
       std::istringstream words(e.text);
       std::string word;
       bool demo_command = false;
@@ -274,24 +287,24 @@ struct Guide::State {
           present = true;
         }
       }
-    } else if (e.kind == "observe" && p.tour &&
+    } else if (e.kind == Kind::observe && p.tour &&
                p.tour->path == Path(e.project)) {
       if (!p.tour->started && e.connected) {
         p.tour->started = true;
         baseline();
-        note = "start";
+        note = Note::start;
         if (e.scripted) play(script.Start(p.tour->demo));
       } else {
-        const auto now = e.connected ? e.run + ":" + e.state : "offline";
+        const auto& now = observed;
         const auto before = p.seen;
         if (before.empty())
           baseline();
         else if (before != now) {
           if (!e.connected) {
-            if (p.active) note = "disconnected";
+            if (p.active) note = Note::disconnected;
             p.seen = now;
           } else if (before == "offline") {
-            if (p.active) note = "reconnected";
+            if (p.active) note = Note::reconnected;
             baseline();
           } else if (e.active) {
             if (!p.finished.contains(e.run)) {
@@ -301,24 +314,24 @@ struct Guide::State {
             }
           } else if (!p.active_run.empty() && p.active_run != e.run)
             p.finished.insert(e.run);
-          else if (!e.state.empty() && e.state != "none" &&
+          else if (e.state != Run::unspecified &&
                    !p.finished.contains(e.run) &&
                    (p.active_run.empty() || p.active_run == e.run) &&
                    (p.active || !before.starts_with(e.run + ":"))) {
             p.finished.insert(e.run);
             baseline();
-            note = "run";
+            note = Note::run;
             const auto current = script.steps.find(p.step);
             if (e.scripted && current != script.steps.end() &&
                 !current->second.finished.empty())
-              play(e.state == "succeeded" ? current->second.finished
+              play(e.state == Run::succeeded ? current->second.finished
                                           : p.tour->demo + "/failed");
           }
         }
       }
-    } else if (e.kind != "action_finished" && e.kind != "observe" &&
-               e.kind != "resume") {
-      throw std::runtime_error("Unknown guide event: " + e.kind);
+    } else if (e.kind != Kind::observe && e.kind != Kind::resume) {
+      throw std::runtime_error("Unknown guide event: " +
+                               std::string(H::EnumNameGuideInputKind(e.kind)));
     }
     ++p.revision;
     if (present && e.scripted) p.answer_revision = p.revision;
@@ -327,26 +340,26 @@ struct Guide::State {
     out.present = present && e.scripted;
     out.note = note;
     // Display strings match the clients' run labels in both languages.
-    if (note == "start")
+    if (note == Note::start)
       asked = english ? "Starting the tour of the demo “" + e.title + "”"
                       : "デモ「" + e.title + "」の案内を始めます";
-    if (note == "resume")
+    if (note == Note::resume)
       asked = english ? "Continuing the demo tour" : "デモの案内を続けます";
-    if (note == "disconnected")
+    if (note == Note::disconnected)
       asked = english ? "Lost the connection to the environment"
                       : "実行環境との接続が切れました";
-    if (note == "reconnected")
+    if (note == Note::reconnected)
       asked = english ? "Reconnected to the environment"
                       : "実行環境に再接続しました";
-    if (note == "run") {
-      const std::map<std::string, std::pair<std::string, std::string>> labels{
-          {"succeeded", {"成功", "Succeeded"}},
-          {"failed", {"失敗", "Failed"}},
-          {"cancelled", {"停止済み", "Stopped"}}};
+    if (note == Note::run) {
+      const std::map<Run, std::pair<std::string, std::string>> labels{
+          {Run::succeeded, {"成功", "Succeeded"}},
+          {Run::failed, {"失敗", "Failed"}},
+          {Run::cancelled, {"停止済み", "Stopped"}}};
       const auto label =
           labels.contains(e.state)
               ? (english ? labels.at(e.state).second : labels.at(e.state).first)
-              : e.state;
+              : std::string(Tsugumi::Data::EnumNameRunState(e.state));
       asked = english ? "The run ended (" + label + ")"
                       : "実行が終わりました（" + label + "）";
     }

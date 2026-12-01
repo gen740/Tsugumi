@@ -39,11 +39,11 @@ enum ServiceWire {
         v.language = hostLanguage(fields["language"])
         let f = fields["event"] as? [String: Any] ?? [:]
         let e = Tsugumi_Host_GuideInputT()
-        e.kind = f["kind"] as? String ?? ""
+        e.kind = f["kind"] as? Tsugumi_Host_GuideInputKind ?? .unspecified
         e.text = f["text"] as? String; e.project = f["project"] as? String
         e.demo = f["demo"] as? String; e.title = f["title"] as? String
         e.connected = f["connected"] as? Bool ?? false; e.active = f["active"] as? Bool ?? false
-        e.run = f["run"] as? String; e.state = f["state"] as? String
+        e.run = f["run"] as? String; e.state = f["state"] as? Tsugumi_Data_RunState ?? .unspecified
         e.scripted = f["scripted"] as? Bool ?? true; e.expectedStep = f["expected_step"] as? String
         v.event = e
         return (Tsugumi_Host_RequestPayload.guideadvancerequest.rawValue, v)
@@ -105,7 +105,7 @@ enum ServiceWire {
         let v = Tsugumi_Host_SignInActionRequestT()
         v.profile = fields["profile"] as? String ?? "desktop"
         v.attemptId = fields["attempt_id"] as? String
-        v.action = fields["action"] as? String ?? ""
+        v.action = fields["action"] as? Tsugumi_Host_SignInAction ?? .unspecified
         v.clientId = fields["client_id"] as? String
         return (Tsugumi_Host_RequestPayload.signinactionrequest.rawValue, v)
       case "SignInStatusRequest":
@@ -144,7 +144,7 @@ enum ServiceWire {
       case "IdentifierReserveRequest":
         let v = Tsugumi_Host_IdentifierReserveRequestT()
         v.projectId = fields["project_id"] as? String ?? ""
-        v.kind = fields["kind"] as? String ?? ""
+        v.kind = fields["kind"] as? Tsugumi_Host_IdentifierKind ?? .unspecified
         v.scope = fields["scope"] as? String
         v.occupied = (fields["occupied"] as? [String] ?? []).map(Optional.some)
         return (Tsugumi_Host_RequestPayload.identifierreserverequest.rawValue, v)
@@ -430,7 +430,7 @@ enum ServiceWire {
         "text": v.text ?? "", "say": v.say ?? "", "highlight": v.highlight ?? "",
         "choices": v.choices.compactMap { $0 }, "actions": try v.actions.compactMap { try $0.map(view) },
         "open": v.open_ ?? "", "endTour": v.endTour, "present": v.present,
-        "note": v.note ?? "", "asked": v.asked ?? "", "project": v.project ?? ""]
+        "note": v.note, "asked": v.asked ?? "", "project": v.project ?? ""]
       if let tour = v.tour { out["tour"] = try view(tour) }
       return out
     case let v as Tsugumi_Host_GuideTourT:

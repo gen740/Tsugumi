@@ -9,6 +9,7 @@
 #include <set>
 
 #include "fixture.hh"
+#include "host/enum_names.hh"
 #include "tsugumi/protocol/guide_script_generated.h"
 
 namespace tsugumi::test {
@@ -61,9 +62,11 @@ auto Advance(client::Connection& c, H::GuideInputT e,
         .Union();
   }));
 }
-auto Event(std::string kind, std::string text = "") -> H::GuideInputT {
+auto Event(std::string_view kind, std::string text = "") -> H::GuideInputT {
   H::GuideInputT e;
-  e.kind = std::move(kind);
+  e.kind = host::EnumNamed(H::EnumValuesGuideInputKind(),
+                           H::EnumNameGuideInputKind, kind);
+  EXPECT_NE(e.kind, H::GuideInputKind::unspecified) << kind;
   e.text = std::move(text);
   return e;
 }
@@ -134,7 +137,7 @@ TEST(GuideScript, BothLanguagesHaveCompleteTransitionsAndRealDemoTargets) {
           EXPECT_TRUE(steps.contains(resolve(step->finished)));
           EXPECT_TRUE(steps.contains(demo + "/failed"));
           EXPECT_TRUE(std::ranges::any_of(show.actions, [](const auto& action) {
-            return action->kind == "run";
+            return action->kind == G::ActionKind::run;
           }));
         }
         for (const auto& action : show.actions)
@@ -157,7 +160,8 @@ TEST(GuideScript, BothLanguagesHaveCompleteTransitionsAndRealDemoTargets) {
     }
     ASSERT_TRUE(script.no_connection->show);
     const auto& actions = script.no_connection->show->actions;
-    for (const std::string_view kind : {"open_settings", "open_demo"})
+    for (const auto kind :
+         {G::ActionKind::open_settings, G::ActionKind::open_demo})
       EXPECT_TRUE(std::ranges::any_of(
           actions, [&](const auto& action) { return action->kind == kind; }));
     if (script.other_project->show)
@@ -189,7 +193,8 @@ class GuideFixture : public AgentFixture {
     e.project = "/copy";
     e.connected = true;
     e.run = run;
-    e.state = state;
+    e.state = host::EnumNamed(Tsugumi::Data::EnumValuesRunState(),
+                              Tsugumi::Data::EnumNameRunState, state);
     e.active = active;
     return Advance(*host, e, "desktop", Lang(lang));
   }
@@ -240,7 +245,7 @@ TEST_F(GuideFixture,
   EXPECT_EQ(s.highlight, "run");
   EXPECT_TRUE(s.choices.empty());
   EXPECT_TRUE(std::ranges::any_of(
-      s.actions, [](const auto& action) { return action->kind == "run"; }));
+      s.actions, [](const auto& action) { return action->kind == G::ActionKind::run; }));
   // A completed client action is not a completed run or an acknowledgement
   // the person has to send. Only the observed terminal state advances.
   auto action = Event("action_finished");
@@ -251,7 +256,7 @@ TEST_F(GuideFixture,
   ASSERT_EQ(s.step, demo + "/failed");
   EXPECT_EQ(s.highlight, "logs");
   EXPECT_TRUE(std::ranges::any_of(
-      s.actions, [](const auto& action) { return action->kind == "run"; }));
+      s.actions, [](const auto& action) { return action->kind == G::ActionKind::run; }));
   Observe("r2", "running", true, lang);
   s = Observe("r2", "succeeded", false, lang);
   ASSERT_EQ(s.step, demo + "/result");
@@ -264,7 +269,7 @@ TEST_F(GuideFixture,
   EXPECT_TRUE(s.highlight.starts_with("param:"));
   EXPECT_TRUE(s.choices.empty());
   EXPECT_TRUE(std::ranges::any_of(
-      s.actions, [](const auto& action) { return action->kind == "run"; }));
+      s.actions, [](const auto& action) { return action->kind == G::ActionKind::run; }));
   Observe("r3", "running", true, lang);
   s = Observe("r3", "cancelled", false, lang);
   EXPECT_EQ(s.step, demo + "/failed");
@@ -320,7 +325,7 @@ TEST_F(GuideFixture, ProgressScopePersistsAndLiveStepResumesAfterRestart) {
   e.project = "/copy";
   e.connected = true;
   e.run = "before-resume";
-  e.state = "succeeded";
+  e.state = Tsugumi::Data::RunState::succeeded;
   EXPECT_EQ(Advance(*host, e).step, s.step);
   EXPECT_FALSE(GuideGet(*host, "web:one").setup_done);
   EXPECT_FALSE(GuideGet(*host, "web:two").tour);

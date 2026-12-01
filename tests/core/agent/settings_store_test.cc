@@ -192,7 +192,7 @@ TEST(HostSettingsStore, SignInCompletionNotifiesAfterWorkerExit) {
   const auto* result = H::GetMessage(reply.data())->payload_as_Reply()
                            ->value_as_SignInStatus();
   ASSERT_NE(result, nullptr);
-  EXPECT_EQ(result->state()->str(), "complete");
+  EXPECT_EQ(result->state(), H::SignInState::complete);
   EXPECT_EQ(result->client_id()->str(), "fixture-client");
   EXPECT_EQ(result->welcome()->str(), "fixture-client");
   EXPECT_TRUE(result->plan_enabled());
@@ -522,7 +522,7 @@ TEST_F(HostPolicyTest, KeysAreStoredInHostdAndStatusAgreesWithResolution) {
   ASSERT_NE(Call(std::move(request))->value.AsProviderStatus(), nullptr);
   EXPECT_EQ(secrets->values["desktop:anthropic"], "STORED_KEY");
   EXPECT_TRUE(Status().configured);
-  EXPECT_EQ(Status().source, "hostd");
+  EXPECT_EQ(Status().source, H::ProviderSource::hostd);
   EXPECT_EQ(Resolve().credential, "STORED_KEY");
   H::ProviderSetRequestT remove;
   remove.profile = "desktop";

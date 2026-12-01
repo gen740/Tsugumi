@@ -312,8 +312,8 @@ class Edge {
     req.handle = found[2];
     req.resource = resource_;
     auto reply = HostCall<H::McpAuthorization>(*Host(), std::move(req));
-    auto status = Str(reply.view->status());
-    if (status == "pending")
+    const auto status = reply.view->status();
+    if (status == H::McpAuthorizationStatus::pending)
       return {
           200,
           "<!doctype html><html lang=ja><meta charset=utf-8><meta "
@@ -329,7 +329,7 @@ class Edge {
                 Escape(base_);
     if (reply.view->state())
       location += "&state=" + Escape(Str(reply.view->state()));
-    location += status == "approved"
+    location += status == H::McpAuthorizationStatus::approved
                     ? "&code=" + Escape(Str(reply.view->code()))
                     : "&error=access_denied";
     return {303, "", {{"Location", location}}};

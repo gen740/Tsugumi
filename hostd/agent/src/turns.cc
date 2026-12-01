@@ -31,6 +31,7 @@ extern const unsigned long tsugumi_agent_demo_skill_size;
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 namespace S = Tsugumi::Service;
+namespace H = Tsugumi::Host;
 using host::Failure;
 using host::FailureCode;
 namespace {
@@ -218,12 +219,14 @@ auto Turns::SkillContent(const std::string& id,
         skill->source_folder ==
             (std::filesystem::path(path) / "skills").string())
       *trusted_project = path;
-    if (skill->status != "ready")
+    if (skill->status != H::SkillStatus::ready)
       throw Failure(
           FailureCode::unavailable,
-          "The selected Skill is " + skill->status +
-              (skill->status == "invalid_scope" ? ": " + skill->description
-                                                : ""));
+          "The selected Skill is " +
+              std::string(H::EnumNameSkillStatus(skill->status)) +
+              (skill->status == H::SkillStatus::invalid_scope
+                   ? ": " + skill->description
+                   : ""));
     std::string bytes;
     if (skill->path.starts_with("builtin:")) {
       bytes = host::BundledSkill(skill->path);

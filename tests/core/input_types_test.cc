@@ -79,7 +79,7 @@ TEST(InputTypes, PlainWireSchemasAndRouting) {
   ASSERT_EQ(result.inputs.size(), 3u);
   EXPECT_EQ(result.rev, 3u);
   EXPECT_EQ(result.inputs[0]->port, "data");
-  EXPECT_EQ(result.inputs[0]->state, "resolved");
+  EXPECT_EQ(result.inputs[0]->state, Tsugumi::Host::InputTypeState::resolved);
   EXPECT_EQ(result.inputs[0]->source_card->segments, (CardPath{"src"}));
   EXPECT_EQ(result.inputs[0]->source_port, "out");
   EXPECT_TRUE(result.inputs[0]->definition.contains("noise_sd:double"));
@@ -87,9 +87,9 @@ TEST(InputTypes, PlainWireSchemasAndRouting) {
   const auto compiled = types::schema_bfbs(result.inputs[0]->definition);
   ASSERT_TRUE(compiled) << compiled.error();
   EXPECT_EQ(compiled->root, "inputs.data.sample.Message");
-  EXPECT_EQ(result.inputs[1]->state, "resolved");
+  EXPECT_EQ(result.inputs[1]->state, Tsugumi::Host::InputTypeState::resolved);
   EXPECT_TRUE(result.inputs[1]->definition.contains("body:string"));
-  EXPECT_EQ(result.inputs[2]->state, "no_source");
+  EXPECT_EQ(result.inputs[2]->state, Tsugumi::Host::InputTypeState::no_source);
   EXPECT_FALSE(result.inputs[2]->source_card);
   EXPECT_TRUE(result.inputs[2]->definition.empty());
   const auto upstream = Present(*graph, {"src"}, "out");

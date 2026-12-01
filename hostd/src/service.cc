@@ -1260,14 +1260,17 @@ struct Service::State {
     switch (r->value_type()) {
       case H::RequestPayload::IdentifierReserveRequest: {
         const auto* input = r->value_as_IdentifierReserveRequest();
-        const auto project = input->project_id()->str(),
-                   kind = input->kind()->str();
+        const auto project = input->project_id()->str();
         registry.Lookup(project);
-        if (kind != "note" && kind != "group" && kind != "comment")
+        if (input->kind() == H::IdentifierKind::unspecified ||
+            !H::EnumNameIdentifierKind(input->kind())[0])
           throw Failure(FailureCode::invalid_request,
                         "Unknown annotation kind");
+        // The kind's name is part of the reservation key and the id prefix.
+        const std::string kind = H::EnumNameIdentifierKind(input->kind());
+        const bool comment = input->kind() == H::IdentifierKind::comment;
         const auto scope = input->scope() ? input->scope()->str() : "";
-        if ((kind == "comment") != !scope.empty())
+        if (comment != !scope.empty())
           throw Failure(FailureCode::invalid_request,
                         "Only comments require a Card scope");
         std::vector<std::string> occupied;
@@ -1277,7 +1280,7 @@ struct Service::State {
         H::IdentifierT result;
         result.id = host::ReserveOrdinal(
             db, "annotation:" + project + ":" + kind + ":" + scope,
-            kind == "comment" ? "" : kind + "-", occupied);
+            comment ? "" : kind + "-", occupied);
         return wire::HostReply(request.request_id, std::move(result));
       }
       case H::RequestPayload::DemoListRequest: {

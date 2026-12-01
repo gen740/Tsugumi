@@ -105,8 +105,8 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, hostLanguage(v.language))
     case 'GuideAdvanceRequest': {
       const e = v.event ?? {}
-      return new GuideAdvanceRequestT(v.session_id, hostLanguage(v.language), new GuideInputT(e.kind, e.text, e.project, e.demo, e.title,
-        e.connected, e.active, e.run, e.state, e.scripted ?? true, e.expected_step))
+      return new GuideAdvanceRequestT(v.session_id, hostLanguage(v.language), new GuideInputT(e.kind ?? 0, e.text, e.project, e.demo, e.title,
+        e.connected, e.active, e.run, e.state ?? 0, e.scripted ?? true, e.expected_step))
     }
     case 'AttachFoldersRequest': return new AttachFoldersRequestT(v.project, v.folders ?? [])
     case 'EnvironmentRequest': return new EnvironmentRequestT(v.project, enumValue(EnvironmentAction, v.action), v.origins ?? [], v.folders ?? [])
@@ -118,7 +118,7 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'ProviderSetRequest': return new HProviderSetRequest(v.profile, v.id, providerInput(v.provider), v.remove)
     case 'ProviderStatusRequest': return new HProviderStatusRequest(v.profile, v.id)
     case 'SignInBeginRequest': return new HSignInBeginRequest(v.profile, v.client_id, v.consent, v.issuer, v.resource)
-    case 'SignInActionRequest': return new HSignInActionRequest(v.profile, v.attempt_id, v.action, v.client_id)
+    case 'SignInActionRequest': return new HSignInActionRequest(v.profile, v.attempt_id, v.action ?? 0, v.client_id)
     case 'SignInStatusRequest': return new HSignInStatusRequest(v.profile, v.attempt_id)
     case 'ExecutionServicesRequest': return new H.ExecutionServicesRequestT()
     case 'ExecutionServicePutRequest': return new H.ExecutionServicePutRequestT(v.id, v.name, v.endpoint, v.workerPublicKey, v.verify)
