@@ -17,10 +17,11 @@ outgoing end a field of `Outputs` in _outputs.fbs. A trigger's output port is `o
 definitions/means/_card.json (omitted fields take their defaults):
 
 ```json
-{"type": "code", "symbol": "none", "inputs": [{"name": "table"}]}
+{"type": "code", "symbol": "none", "inputs": [{"name": "data"}]}
 ```
 
-_outputs.fbs: each output is a table field of `Outputs`.
+_outputs.fbs: each output is a table field of `Outputs`. The bindings are built as C++, so a table named `Table`
+does not compile.
 
 ```
 namespace stats;
@@ -52,13 +53,13 @@ from stats.Mean import MeanT
 from stats.Means import MeansT
 
 def run(input: Input) -> Output:
-    table = input.require("table")  # the upstream output, as generated object-API classes
-    items = [MeanT(name=c.name.decode(), value=sum(c.values) / len(c.values)) for c in table.columns]
+    data = input.require("data")  # the upstream output, as generated object-API classes
+    items = [MeanT(name=c.name.decode(), value=sum(c.values) / len(c.values)) for c in data.columns]
     return Output(means=MeansT(items=items))
 ```
 
 - Inputs are read by name with `input.require("<name>")` or as attributes; string fields arrive as bytes.
-- Generated classes are `<namespace>.<Table>.<Table>T`. An input from a trigger carries no fields.
+- Generated classes are `<namespace>.<Name>.<Name>T` for each table. An input from a trigger carries no fields.
 - params.nix is a flat literal attrset (`{ title = "Means"; }`); the code reads `params.title`.
 - `print` goes to the run's log: `read run:<id>/<card>.log`.
 
