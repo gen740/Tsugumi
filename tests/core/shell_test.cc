@@ -15,10 +15,15 @@
 
 namespace tsugumi::shell {
 namespace {
+auto Quote(const std::string& value) -> std::string {
+  std::string quoted = "'";
+  for (const char c : value)
+    quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
+  return quoted + "'";
+}
 class ShellTest : public testing::Test {
  protected:
   std::filesystem::path root;
-  std::filesystem::path shared_note;
   std::atomic<bool> cancelled = false;
   auto SetUp() -> void override {
     auto pattern =
@@ -26,28 +31,48 @@ class ShellTest : public testing::Test {
             .string();
     ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
     root = std::filesystem::canonical(pattern);
-    shared_note = root.string() + "-shared-note";
-    fs::write_atomic(shared_note, "shared temporary data");
     fs::write_atomic(root / "note", "original");
     std::filesystem::create_directory(root / "control");
     fs::write_atomic(root / "control/token", "secret");
   }
   auto TearDown() -> void override {
     std::filesystem::remove_all(root);
-    std::filesystem::remove(shared_note);
   }
-  auto Run(const std::string& command, bool read_only = false,
-           bool hide_credentials = false, bool no_project_socket = false)
-      -> Output {
-    return Execute(command, root.string(), 1000, cancelled, read_only,
-                   hide_credentials, no_project_socket, root / "control");
+  auto Run(const std::string& command, uint32_t timeout = 5000) -> Output {
+    return Execute(command, root.string(), timeout, cancelled);
   }
 };
-TEST_F(ShellTest, UnrestrictedRequestCanWriteAndReadControl) {
-  const auto output = Run("printf changed > note; cat control/token");
-  EXPECT_EQ(WEXITSTATUS(output.status), 0);
-  EXPECT_EQ(output.streams[0], "secret");
+// The command has no sandbox of its own: it runs as this process's user and
+// reaches what that user can, here its own control folder.
+TEST_F(ShellTest, RunsAsTheServicesUserWithItsAccess) {
+  const auto output = Run("printf changed > note; cat control/token; id -u");
+  EXPECT_EQ(WEXITSTATUS(output.status), 0) << output.streams[1];
+  EXPECT_EQ(output.streams[0], "secret" + std::to_string(::getuid()) + "\n");
   EXPECT_EQ(fs::read_file(root / "note"), "changed");
+}
+// The environment is the VM's for a project: PATH and Nix through the
+// daemon, not the service's own settings.
+TEST_F(ShellTest, PassesTheProjectEnvironmentOnly) {
+  ASSERT_EQ(::setenv("NIX_REMOTE", "daemon", 1), 0);
+  ASSERT_EQ(::setenv("TSUGUMI_EXECUTION_BROKER", "vsock:1027", 1), 0);
+  const auto output = Run(
+      "test \"$NIX_REMOTE\" = daemon && test -z \"$TSUGUMI_EXECUTION_BROKER\" "
+      "&& test \"$PATH\" = " + Quote(std::getenv("PATH")));
+  ::unsetenv("TSUGUMI_EXECUTION_BROKER");
+  EXPECT_EQ(WEXITSTATUS(output.status), 0) << output.streams[1];
+}
+// A command not on PATH runs through Nix. It fetches nixpkgs, so it runs only
+// when asked: TSUGUMI_TEST_NIX_SHELL=1 (and a nix-daemon on this machine).
+TEST_F(ShellTest, NixShellRunsACommandNotOnPath) {
+  if (!std::getenv("TSUGUMI_TEST_NIX_SHELL"))
+    GTEST_SKIP() << "Set TSUGUMI_TEST_NIX_SHELL=1 to fetch through Nix";
+  const auto output =
+      Run("nix --extra-experimental-features 'nix-command flakes' shell "
+          "nixpkgs#hello -c hello",
+          600000);
+  ASSERT_TRUE(WIFEXITED(output.status)) << output.streams[1];
+  EXPECT_EQ(WEXITSTATUS(output.status), 0) << output.streams[1];
+  EXPECT_EQ(output.streams[0], "Hello, world!\n") << output.streams[1];
 }
 TEST_F(ShellTest, ChildSetupFailuresReportTheOperationPathAndErrno) {
   const auto diagnostic = root / "setup-error";
@@ -137,41 +162,5 @@ TEST(Process, AStoppedChildWithClosedOutputStillHasADeadline) {
   EXPECT_EQ(WTERMSIG(result.status), SIGKILL);
 }
 
-TEST_F(ShellTest, ReadOnlyIsIndependentOfCredentialHiding) {
-  const auto output = Run("cat control/token; cat '" + shared_note.string() +
-                              "'; printf changed > note",
-                          true);
-  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
-    GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
-  EXPECT_NE(WEXITSTATUS(output.status), 0);
-  EXPECT_EQ(output.streams[0], "secretshared temporary data");
-  EXPECT_EQ(fs::read_file(root / "note"), "original");
-}
-TEST_F(ShellTest, HiddenCredentialsDoNotMakeTheProjectReadOnly) {
-  const auto output =
-      Run("printf changed > note; cat control/token", false, true);
-  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
-    GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
-  EXPECT_NE(WEXITSTATUS(output.status), 0);
-  EXPECT_EQ(output.streams[0], "");
-  EXPECT_EQ(fs::read_file(root / "note"), "changed");
-}
-TEST_F(ShellTest, SocketRestrictionDoesNotHideCredentialsOrPreventFileEdits) {
-  const auto output =
-      Run("printf changed > note; cat control/token", false, false, true);
-  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
-    GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
-  EXPECT_EQ(WEXITSTATUS(output.status), 0);
-  EXPECT_EQ(output.streams[0], "secret");
-  EXPECT_EQ(fs::read_file(root / "note"), "changed");
-}
-TEST_F(ShellTest, AllRestrictionsPreserveDiagnosticReadsAndRejectWrites) {
-  const auto output = Run("cat note; printf changed > note", true, true, true);
-  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
-    GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
-  EXPECT_EQ(output.streams[0], "original");
-  EXPECT_NE(WEXITSTATUS(output.status), 0);
-  EXPECT_EQ(fs::read_file(root / "note"), "original");
-}
 }  // namespace
 }  // namespace tsugumi::shell

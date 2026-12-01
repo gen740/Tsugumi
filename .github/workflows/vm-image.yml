@@ -38,12 +38,12 @@ jobs:
           echo "identity=${identity##*/}" >> "$GITHUB_OUTPUT"
       - name: Allow user namespaces for bubblewrap
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Build and test the ARM Linux shell boundary
+      - name: Build and test the project shell on ARM Linux
         run: |
           nix build .#ci-runtime --out-link build-ci
           nix build .#ci-arm-shell --out-link build-ci-arm-shell
           build-ci/bin/tsugumi-test-env build-ci-arm-shell/libexec/tsugumi-tests/tsugumi_arm_shell_tests \
-            --gtest_filter=AgentProjectFixture.ShellHidesControlCredentialsAndCannotSendDirectRPC
+            --gtest_filter=AgentProjectFixture.ShellRunsAsTheProjectUserInItsWorkspace
           build-ci/bin/tsugumi-test-env python3 -m pytest -q \
             tests/core/test_system.py::test_snapshot_lists_the_systems_the_local_service_can_run
       - name: Build the VM lifetime test

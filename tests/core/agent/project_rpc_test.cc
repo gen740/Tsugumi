@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 
 #include "agent/context.hh"
 #include "project_fixture.hh"
@@ -12,8 +13,6 @@
 #include "tsugumi/util/json_object.hh"
 
 #ifndef __APPLE__
-#include <sys/socket.h>
-#include <sys/un.h>
 #endif
 
 #include "tsugumi/protocol/tsugumi_generated.h"
@@ -444,8 +443,10 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
             std::to_string(std::stoull(next) + more.size()));
 }
 
-TEST_F(AgentProjectFixture,
-       HelperShellCannotReadParentOrSiblingScratchByAnyPath) {
+// A helper's workspace links its own scratch. The shell has no sandbox of its
+// own, so this is the helper's working layout, not a boundary: other
+// scratch folders belong to the same project user.
+TEST_F(AgentProjectFixture, HelperShellWorkspaceHasItsOwnScratch) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   Write(directory.path / "project/definitions/own/_card.json",
@@ -458,9 +459,7 @@ TEST_F(AgentProjectFixture,
   const auto sibling = root / "helpers" / "sibling.0." / "scratch/secret";
   Write(sibling, "SIBLING_SCRATCH_SENTINEL");
   ModelServer model;
-  const auto command = "printf HELPER_SHELL_STARTED; cat scratch/secret; cat " +
-                       (root / "scratch/secret").string() + "; cat " +
-                       sibling.string();
+  const auto command = "printf HELPER_SHELL_STARTED; cat scratch/secret";
   model.Queue(AnthropicTool("scratch", "project_shell",
                                   "{\"command\":" + Quote(command) + "}"));
   model.Queue(AnthropicText("Checked scratch."));
@@ -570,10 +569,9 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
              json::Members{{"from", Quote(from)},
                            {"to", Quote("definitions/own/" + to)}})})}});
   };
-  const auto hidden = [](const std::filesystem::path& path) {
-    // Fixture paths contain no single quotes.
-    return "test ! -r '" + path.string() + "' && ";
-  };
+  // Each helper's workspace links only its own scratch; other helpers'
+  // folders are the same project user's and are not checked by path.
+  const auto hidden = [](const std::filesystem::path&) { return std::string(); };
   const auto shell = [](const std::string& id, const std::string& command) {
     return AnthropicTool(id, "project_shell",
                                "{\"command\":" + Quote(command) + "}");
@@ -977,7 +975,7 @@ TEST_F(AgentProjectFixture,
   }
 }
 
-TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
+TEST_F(AgentProjectFixture, ShellAttachedFoldersAppearInTheWorkspace) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
@@ -1009,12 +1007,8 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
       Tool(conversation, "project_shell",
            "{\"command\":" + Quote("cat " + mount + "note.txt") + "}");
   EXPECT_TRUE(examined.View().contains("attached-original")) << examined.View();
-  const auto denied =
-      Tool(conversation, "project_shell",
-           "{\"command\":" + Quote("printf forbidden > " + mount + "note.txt") +
-               "}");
-  EXPECT_FALSE(denied.View().contains("\\\"exit_code\\\":0")) << denied.View();
-  EXPECT_EQ(Read(folder / "note.txt"), "attached-original");
+  // Writing is up to the folder's own permissions: in the shared VM an
+  // attached folder is a read-only share (hostd/src/environment_start.cc).
 }
 
 class NestedHelperFiles : public NestedFileFixture {
@@ -1182,76 +1176,6 @@ TEST_F(AgentProjectFixture, ConversationsCannotMoveBetweenCopiedProjects) {
                  })
                 .Code(),
             "conflict");
-}
-
-// Re-executed inside project_shell by the isolation regression below. Supplying
-// the real test credential proves that hiding server.ready is not the only
-// thing preventing an unlisted request over a custom Unix socket path.
-TEST(AgentShellProbe, DirectProjectRequest) {
-  const char* endpoint = std::getenv("TSUGUMI_SHELL_PROBE_ENDPOINT");
-  if (!endpoint) GTEST_SKIP() << "Only used by the shell isolation scenario";
-#ifndef __APPLE__
-  // Local stream pairs remain useful, but cannot be repurposed to dial the
-  // project socket. This still runs when Python is absent from the shell.
-  int pair[2];
-  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), 0);
-  EXPECT_EQ(::send(pair[0], "x", 1, 0), 1);
-  char byte = 0;
-  EXPECT_EQ(::read(pair[1], &byte, 1), 1);
-  EXPECT_EQ(byte, 'x');
-  sockaddr_un address{};
-  address.sun_family = AF_UNIX;
-  const auto path = std::string(endpoint).substr(5);
-  ASSERT_LT(path.size(), sizeof address.sun_path);
-  std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-  const auto connected =
-      ::connect(pair[0], reinterpret_cast<sockaddr*>(&address), sizeof address);
-  ::close(pair[0]);
-  ::close(pair[1]);
-  EXPECT_LT(connected, 0)
-      << "A stream pair connected to the project RPC socket";
-#endif
-  namespace R = Tsugumi::RPC;
-  client::Options options;
-  options.endpoint = endpoint;
-  client::Connection connection(options);
-  if (connection.Start().get()) {
-    std::cout << "DIRECT_RPC_BLOCKED\n";
-    return;
-  }
-  const auto send = [&](bool hello) {
-    return connection
-        .Call([&](uint64_t id) {
-          Builder b;
-          const auto payload =
-              hello
-                  ? R::CreateSessionHelloRequest(
-                        b,
-                        b.CreateString(
-                            std::getenv("TSUGUMI_SHELL_PROBE_PROJECT")),
-                        b.CreateString(
-                            std::getenv("TSUGUMI_SHELL_PROBE_TOKEN")))
-                        .Union()
-                  : R::CreateRunHistoryDeleteRequest(
-                        b,
-                        b.CreateString("00000000-0000-4000-8000-000000000002"),
-                        1)
-                        .Union();
-          const auto request = R::CreateRequest(
-              b,
-              hello ? R::RequestPayload::SessionHelloRequest
-                    : R::RequestPayload::RunHistoryDeleteRequest,
-              payload);
-          R::FinishMessageBuffer(
-              b, R::CreateMessage(b, id, R::Payload::Request, request.Union()));
-          return client::Bytes(b.GetBufferPointer(),
-                               b.GetBufferPointer() + b.GetSize());
-        })
-        .get();
-  };
-  send(true);
-  send(false);
-  FAIL() << "The Agent shell connected directly to the project service";
 }
 
 TEST_F(AgentProjectFixture, ProjectToolsReadChangeAndRunWithoutADecision) {
@@ -1906,75 +1830,38 @@ TEST_F(AgentProjectFixture, ShellOriginAndApprovalsFromTheModelHaveNoEffect) {
   EXPECT_EQ(Read(directory.path / "project/tsugumi.json"), before);
 }
 
-TEST_F(AgentProjectFixture,
-       ShellHidesControlCredentialsAndCannotSendDirectRPC) {
+// The shell has no sandbox of its own: the command runs with bash as the
+// project's user in its staged workspace, with the project's PATH and Nix
+// through the daemon. The VM and the permissions inside it are the boundary.
+TEST_F(AgentProjectFixture, ShellRunsAsTheProjectUserInItsWorkspace) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
-  // A command sees only its own workspace and the tools on the project's
-  // PATH, so that is where the probe (this binary) has to be found.
-  const auto probe =
-      std::filesystem::canonical(::testing::internal::GetArgvs().front());
   const std::string inherited = std::getenv("PATH") ? std::getenv("PATH") : "";
-  ASSERT_EQ(
-      ::setenv("PATH", (probe.parent_path().string() + ":" + inherited).c_str(),
-               1),
-      0);
+  const auto remote = std::getenv("NIX_REMOTE");
+  const std::string previous = remote ? remote : "";
+  ASSERT_EQ(::setenv("NIX_REMOTE", "daemon", 1), 0);
   StartProject(true);
-  ASSERT_EQ(::setenv("PATH", inherited.c_str(), 1), 0);
-  const auto conversation = Conversation("shell-isolation");
-  const auto quote = [](const std::string& value) {
-    std::string result = "'";
-    for (const auto c : value)
-      result += c == '\'' ? "'\\''" : std::string(1, c);
-    return result + "'";
-  };
-  auto socket = JsonString(project_ready, "/unix_socket");
-#ifndef __APPLE__
-  // A filesystem alias in the readable project defeats path hiding alone.
-  // The syscall filter must still prevent connecting to this socket inode.
-  const auto alias = directory.path / "project/rpc-alias";
-  std::filesystem::create_hard_link(socket, alias);
-  socket = alias.string();
-#endif
-  client::Options direct_options;
-  direct_options.endpoint = "unix:" + socket;
-  client::Connection direct(direct_options);
-  const auto direct_error = direct.Start().get();
-  ASSERT_FALSE(direct_error) << direct_error.message;
-  direct.Close();
-  std::filesystem::create_symlink(
-      directory.path / "project-control/server.ready",
-      directory.path / "project/control-alias");
-  const auto marker = directory.path / "shared-temporary";
-  Write(marker, "HOST_TEMP_SECRET");
-  auto run = [&](const std::string& command) {
-    const auto result = Tool(conversation, "project_shell",
-                             "{\"command\":" + Quote(command) + "}");
-    if (!result.Code().empty()) throw std::runtime_error(result.Code());
-    return JsonString(result.View(), "/text");
-  };
-  const auto private_tmp =
-      run("test ! -r " +
-          quote((directory.path / "project-control/server.ready").string()) +
-          " && test ! -r " +
-          quote((directory.path / "project/control-alias").string()) +
-          " && test ! -r " + quote(marker.string()) +
-          " && printf private > \"$TMPDIR/diagnostic\" && cat "
-          "\"$TMPDIR/diagnostic\"");
-  EXPECT_EQ(JsonUInt(private_tmp, "/value/exit_code"), 0u);
-  EXPECT_EQ(JsonString(private_tmp, "/value/stdout_bytes"), "private");
-  const auto next = run("test ! -e \"$TMPDIR/diagnostic\"");
-  EXPECT_EQ(JsonUInt(next, "/value/exit_code"), 0u);
+  if (remote)
+    ::setenv("NIX_REMOTE", previous.c_str(), 1);
+  else
+    ::unsetenv("NIX_REMOTE");
   const auto result =
-      run("TSUGUMI_SHELL_PROBE_ENDPOINT=" + quote("unix:" + socket) +
-          " TSUGUMI_SHELL_PROBE_PROJECT=" + quote(project_id) +
-          " TSUGUMI_SHELL_PROBE_TOKEN=" +
-          quote(JsonString(project_ready, "/token")) + " " +
-          quote(probe.filename().string()) +
-          " --gtest_filter=AgentShellProbe.DirectProjectRequest");
-  EXPECT_EQ(JsonUInt(result, "/value/exit_code"), 0u);
-  EXPECT_TRUE(
-      JsonString(result, "/value/stdout_bytes").contains("DIRECT_RPC_BLOCKED"));
+      Tool(Conversation("shell-environment"), "project_shell",
+           R"({"command":"id -u; pwd; printf '%s\n' \"$NIX_REMOTE\" \"$PATH\""})");
+  ASSERT_TRUE(result.Code().empty()) << result.View();
+  const auto value = JsonString(result.View(), "/text");
+  EXPECT_EQ(JsonUInt(value, "/value/exit_code"), 0u) << value;
+  std::istringstream lines(JsonString(value, "/value/stdout_bytes"));
+  std::string uid, cwd, nix_remote, path;
+  std::getline(lines, uid);
+  std::getline(lines, cwd);
+  std::getline(lines, nix_remote);
+  std::getline(lines, path);
+  EXPECT_EQ(uid, std::to_string(::geteuid()));
+  EXPECT_TRUE(cwd.contains("/.tsugumi/agent-files/")) << cwd;
+  EXPECT_TRUE(cwd.contains("/commands/")) << cwd;
+  EXPECT_EQ(nix_remote, "daemon");
+  EXPECT_EQ(path, inherited);
 }
 
 TEST_F(AgentProjectFixture,

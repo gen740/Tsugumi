@@ -549,43 +549,5 @@ TEST_F(AgentExclusionRPC, AttachedAliasesCannotReadOrCopyExcludedSources) {
               R"(,"base_rev":"0","files":[{"from":"secret.txt","to":"definitions/public/copied.txt"}]})")),
       "not_found");
 }
-// This profile regression must run outside the agent's development sandbox.
-// Keep it separate from the other host tests so it can be selected explicitly.
-TEST_F(AgentExclusionRPC,
-       ShellProfileDeniesExcludedProjectDemoAndMountedPaths) {
-  if (::geteuid() == 0)
-    GTEST_SKIP() << "Shell commands require an unprivileged project user";
-  const auto demo = directory.path / "demos/en/finished";
-  Write(demo / "secret.txt", "EXCLUDED_DEMO");
-  const auto c = Open({".git", "definitions/hidden", demo.string()}, true);
-  // Opening makes the project a repository; the secret goes into that .git
-  // (a .git that is not a repository would keep the project from opening).
-  Write(directory.path / "project/.git/secret", "EXCLUDED_GIT");
-  // Attaching their common ancestor is the route most likely to bypass a
-  // workspace-only allowlist. The explicit deny must survive this mount.
-  const auto attached = directory.path;
-  ASSERT_TRUE(Call(*host, H::RequestPayload::RegisterFolderRequest,
-                   [&](Builder& b) {
-                     return H::CreateRegisterFolderRequest(
-                                b, b.CreateString(project_id),
-                                b.CreateString("folder:root"),
-                                b.CreateString(attached.string()))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  const auto mount =
-      "attached/" + crypto::sha256_hex(attached.string()).substr(0, 16) + '/';
-  const auto command = "cat definitions/hidden/src/secret.txt " +
-                       Quote((demo / "secret.txt").string()) + ' ' + mount +
-                       "project/.git/secret " + mount +
-                       "demos/en/finished/secret.txt; true";
-  const auto result = Tool(c, "project_shell",
-                           j::Encode(j::Members{{"command", Quote(command)}}));
-  ASSERT_EQ(Error(result), "") << result.View();
-  const auto output =
-      JsonString(JsonString(result.View(), "/text"), "/value/stdout_bytes");
-  EXPECT_FALSE(output.contains("EXCLUDED_"));
-}
 }  // namespace
 }  // namespace tsugumi::test

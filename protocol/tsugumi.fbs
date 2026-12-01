@@ -618,34 +618,19 @@ table RunCancelRequest { run_id:string (id: 0, required); }
 /// -> RunStatus. Read a run's state: run_id, or omitted, the active run, else the latest started run.
 table RunStatusRequest { run_id:string (id: 0); }
 
-table ShellMount { path:string (required); name:string (required); project_relative:bool; writable:bool; }
+table ShellMount { path:string (required); name:string (required); project_relative:bool; }
 
 /// -> ProjectShellResult. Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. timeout_ms 1..30000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output.
 table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);
   timeout_ms:uint32 = null (id: 2);
-  /// Make the filesystem read-only except command scratch, writable_paths and writable mounts.
-  read_only:bool (id: 3);
-  /// Hide the control directory, home credentials and shared temporary files.
-  hide_credentials:bool (id: 4);
-  /// Block Unix socket connections (except macOS name resolution). On macOS,
-  /// also block local IP endpoints, session Mach services and outside signals.
-  no_project_socket:bool (id: 5);
   /// Explicit workspace relative to the project root; absent uses the project.
-  working_directory:string (id: 6);
-  /// Writable subtrees relative to working_directory, with a read-only root.
-  writable_paths:[string] (id: 7);
-  /// Workspace mounts by name. Attached folders are read-only; conversation or helper scratch is writable.
-  mounts:[ShellMount] (id: 8);
+  working_directory:string (id: 3);
+  /// Folders linked into the workspace by name while the command runs.
+  mounts:[ShellMount] (id: 4);
   /// Persist full stdout/stderr below this project-relative prefix.
-  output_prefix:string (id: 9);
-  /// Hide the original project while exposing only the workspace.
-  workspace_only:bool (id: 10);
-  /// Read-only files inside writable subtrees (including reserved placeholders).
-  protected_paths:[string] (id: 11);
-  /// Host-selected absolute paths denied in this shell view, including mounts.
-  excluded_paths:[string] (id: 12);
+  output_prefix:string (id: 5);
 }
 
 table ProjectShellResult {

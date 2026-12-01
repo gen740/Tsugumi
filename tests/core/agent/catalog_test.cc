@@ -244,9 +244,7 @@ TEST(AgentCatalog, ExposesThePublicTools) {
         json::Get(json::Object(tool->spec.input_schema), "properties"));
     for (const auto* owned :
          {"origin", "op_id", "approved_permissions", "check_permissions",
-          "read_only", "hide_credentials", "no_project_socket", "transfers",
-          "working_directory", "writable_paths", "mounts", "output_prefix",
-          "workspace_only", "protected_paths"})
+          "transfers", "working_directory", "mounts", "output_prefix"})
       EXPECT_FALSE(properties.contains(owned));
   }
 }
@@ -287,9 +285,9 @@ TEST(AgentPolicy, SaveAndReloadAlwaysRequestPermissionComparison) {
   }
 }
 
-TEST(AgentPolicy, ShellAlwaysRequestsAllRestrictions) {
-  auto arguments = json::Object(
-      R"({"op_id":"operation","command":"true","origin":"ui","read_only":false,"hide_credentials":false,"no_project_socket":false})");
+TEST(AgentPolicy, ShellDropsTheModelsOrigin) {
+  auto arguments =
+      json::Object(R"({"op_id":"operation","command":"true","origin":"ui"})");
   host::RestrictAgentRequest("project_shell", arguments);
   EXPECT_FALSE(arguments.contains("origin"));
   const auto bytes =
@@ -298,9 +296,7 @@ TEST(AgentPolicy, ShellAlwaysRequestsAllRestrictions) {
                             ->payload_as_Request()
                             ->value_as_ProjectShellRequest();
   ASSERT_NE(request, nullptr);
-  EXPECT_TRUE(request->read_only());
-  EXPECT_TRUE(request->hide_credentials());
-  EXPECT_TRUE(request->no_project_socket());
+  EXPECT_EQ(request->command()->str(), "true");
 }
 
 TEST(AgentCatalog, AttachedFoldersHaveNoProjectRPC) {

@@ -27,7 +27,7 @@ the full set.
 | Runner | Jobs on a full run |
 | --- | --- |
 | x86_64 Linux | Runtime build, Core and Agent RPC, host integration and Web behavior (including CLI/plugin adapters), SDK, bundled demos, real remote execution, Web TypeScript |
-| ARM Linux | Release guest image and VM lifetime tests (plus the native system and seccomp shell probes), tsugumi-pack guest |
+| ARM Linux | Release guest image and VM lifetime tests (plus the native system and project shell probes), tsugumi-pack guest |
 | ARM macOS | Runtime build, Core and Agent RPC with Seatbelt and other Mac integrations, Swift, SDK, bundled demos |
 
 Separate runtime consumers reuse Cachix or the current run's read-only artifacts.
@@ -39,8 +39,8 @@ and reach Cachix before another push starts its build.
 The RPC job builds and executes its C++ tests on one runner. Linux runs every
 RPC case and keeps the several-minute host and Web job parallel to the C++ build.
 Mac builds only the translation units needed by the selected native cases.
-The ARM Linux image job exercises the ARM seccomp audit-architecture branch with
-`ShellHidesControlCredentialsAndCannotSendDirectRPC` and checks the daemon's
+The ARM Linux image job runs the project shell on ARM with
+`ShellRunsAsTheProjectUserInItsWorkspace` and checks the daemon's
 native system with `test_snapshot_lists_the_systems_the_local_service_can_run`.
 
 Build `nix build .#ci-core --out-link build-ci` for full Core and Agent suites.
@@ -155,7 +155,7 @@ the core pytest routes and the unfiltered CI runs of the C++ test targets.
 
 | Checks | Full owner | Additional CI coverage |
 | --- | --- | --- |
-| Host settings and public Agent RPC | x86_64 Linux | macOS transport, locks, process lifecycle, credentials and OS adapters. ARM Linux guest job exercises the seccomp shell boundary. |
+| Host settings and public Agent RPC | x86_64 Linux | macOS transport, locks, process lifecycle, credentials and OS adapters. ARM Linux guest job runs the project shell. |
 | Core RPC and remote results | x86_64 Linux | macOS `native_core` pytest marker and scratch and shell gtest filters. ARM Linux guest job checks native system discovery. |
 | Real definition evaluation | x86_64 Linux | The Mac suite also runs the C++ dependency invalidation tests. |
 | Web types, behavior and CLI/plugin/Web adapters | x86_64 Linux | |

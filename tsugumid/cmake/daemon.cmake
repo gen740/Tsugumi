@@ -55,7 +55,6 @@ set(TSUGUMI_BASH "/bin/bash" CACHE FILEPATH "bash of the project shell commands 
 target_compile_definitions(tsugumi_core PRIVATE
   TSUGUMI_CARD_NIXPKGS_REV="${TSUGUMI_CARD_NIXPKGS_REV}"
   TSUGUMI_CARD_NIXPKGS_NARHASH="${TSUGUMI_CARD_NIXPKGS_NARHASH}"
-  TSUGUMI_BWRAP="${TSUGUMI_BWRAP}"
   TSUGUMI_BASH="${TSUGUMI_BASH}")
 
 add_executable(tsugumid ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/main.cc)

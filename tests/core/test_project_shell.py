@@ -136,30 +136,6 @@ def test_running_shell_receipts_are_pending_and_duplicate_calls_join(shell_daemo
     assert (project / "joined-executions").read_text() == "x"
 
 
-@pytest.mark.parametrize("writable", [False, True])
-def test_shell_read_only_is_explicit(shell_daemon, project, writable):
-    """Shell access never substitutes for project_save; a person's path stays writable."""
-    import shlex
-    client = shell_daemon.connect()
-    target = project / "diagnostic.txt"
-    target.write_text("original")
-    (project / "alias").symlink_to(target)
-    read = shell(client, "cat diagnostic.txt", readOnly=not writable)
-    assert read.exitCode == 0 and bytes(read.stdoutBytes) == b"original"
-    for command in ["printf changed > diagnostic.txt", "printf changed > alias",
-                    "rm diagnostic.txt", "mv diagnostic.txt moved.txt",
-                    "mkdir new-directory", "printf changed > " + shlex.quote(str(target))]:
-        result = shell(client, command, readOnly=not writable)
-        assert (result.exitCode == 0) == writable, bytes(result.stderrBytes)
-        if writable:
-            if (project / "moved.txt").exists():
-                (project / "moved.txt").unlink()
-            target.write_text("original")
-        else:
-            assert target.read_text() == "original"
-    assert (project / "new-directory").exists() == writable
-
-
 def test_output_cap_keeps_head_and_tail(shell_daemon):
     result = shell(shell_daemon.connect(), "printf beginning; head -c 300000 /dev/zero; printf ending")
     output = bytes(result.stdoutBytes)

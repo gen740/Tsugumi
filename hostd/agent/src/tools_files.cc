@@ -386,7 +386,8 @@ auto Tools::FileOperation(const std::string& conversation,
       fs::write_atomic(work / "tsugumi.json",
                        json::Text(snapshot, "project_json"));
     }
-    std::set<std::string> writable, protected_paths;
+    // The command edits this copy; afterwards its changes are checked
+    // (structural files, write scope, concurrent edits) and saved atomically.
     std::map<std::string, std::string> initial;
     for (const auto& [path, hash] : hashes) {
       if (CardRoot(path).empty() || policy.Contains(path)) continue;
@@ -394,7 +395,6 @@ auto Tools::FileOperation(const std::string& conversation,
       // existing file when this Card is absent from the separate read set.
       try {
         check(CardRoot(path) + "/source", true);
-        writable.insert(CardRoot(path));
         std::filesystem::create_directories(work / CardRoot(path));
       } catch (const std::exception&) {
       }
@@ -432,27 +432,8 @@ auto Tools::FileOperation(const std::string& conversation,
         throw Failure(FailureCode::external_change,
                       "Reload external edits before running shell: " + path);
       initial[path] = disk_hash;
-      bool may_write = SourcePath(path, true);
-      if (may_write) try {
-          check(path, true);
-        } catch (const std::exception&) {
-          may_write = false;
-        }
-      if (may_write)
-        writable.insert(CardRoot(path));
-      else
-        protected_paths.insert(path);
     }
-    for (const auto& dir : writable)
-      for (const auto& file : kProtected) {
-        const auto path = dir + '/' + file;
-        if (!std::filesystem::exists(work / path))
-          fs::write_atomic(work / path, "");
-        protected_paths.insert(path);
-        initial[path] = fs::sha256_file(work / path);
-      }
-    std::vector<std::string> mounts, writable_json, protected_json,
-        excluded_aliases;
+    std::vector<std::string> mounts;
     std::vector<std::string> folder_resources;
     {
       std::lock_guard lock(mutex);
@@ -464,13 +445,6 @@ auto Tools::FileOperation(const std::string& conversation,
         if (policy.Contains(folder)) continue;
         const auto tag = crypto::sha256_hex(folder).substr(0, 16);
         std::filesystem::create_directories(work / "attached" / tag);
-        const auto real_folder = std::filesystem::weakly_canonical(folder);
-        for (const auto& excluded : policy.Paths()) {
-          const auto relative = excluded.lexically_relative(real_folder);
-          if (!relative.empty() && *relative.begin() != "..")
-            excluded_aliases.push_back(json::Quote("attached/" + tag + '/' +
-                                                   relative.generic_string()));
-        }
         mounts.push_back(json::Encode(json::Members{
             {"path", json::Quote(registry.AttachedRoot(project, folder))},
             {"name", json::Quote("attached/" + tag)}}));
@@ -481,12 +455,7 @@ auto Tools::FileOperation(const std::string& conversation,
     mounts.push_back(
         json::Encode(json::Members{{"path", json::Quote(scratch_path)},
                                    {"project_relative", "true"},
-                                   {"name", json::Quote("scratch")},
-                                   {"writable", "true"}}));
-    for (const auto& path : writable)
-      writable_json.push_back(json::Quote(path));
-    for (const auto& path : protected_paths)
-      protected_json.push_back(json::Quote(path));
+                                   {"name", json::Quote("scratch")}}));
     const auto output_path = private_path + "/output/" + operation;
     std::filesystem::create_directories((root / output_path).parent_path());
     auto shell_args = args;
@@ -494,27 +463,7 @@ auto Tools::FileOperation(const std::string& conversation,
     command_operation[0] = operation[0] == '0' ? '1' : '0';
     shell_args["op_id"] = json::Quote(command_operation);
     shell_args["working_directory"] = json::Quote(work_path);
-    shell_args["writable_paths"] = json::Encode(writable_json);
-    shell_args["protected_paths"] = json::Encode(protected_json);
     shell_args["mounts"] = json::Encode(mounts);
-    shell_args["workspace_only"] = "true";
-    std::vector<std::string> excluded = excluded_aliases;
-    for (const auto& path : policy.Paths()) {
-      excluded.push_back(json::Quote(path.string()));
-      const auto relative =
-          path.lexically_relative(std::filesystem::weakly_canonical(root));
-      // Only content copied into the view gets an alias. Internal state is
-      // never staged; it holds the generated workspace itself.
-      if (!relative.empty() && *relative.begin() != "..")
-        excluded.push_back(json::Quote(relative.generic_string()));
-    }
-    for (const auto& raw : excluded) {
-      const std::filesystem::path path(json::String(raw));
-      if (!path.is_absolute() && !path.string().starts_with("attached/") &&
-          !std::filesystem::exists(work / path))
-        std::filesystem::create_directories(work / path);
-    }
-    shell_args["excluded_paths"] = json::Encode(excluded);
     shell_args["output_prefix"] = json::Quote(output_path);
     shell_args.erase("base_rev");
     const auto shell_reply =

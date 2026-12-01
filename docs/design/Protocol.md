@@ -122,16 +122,9 @@ No fields.
 | `op_id` | `string` | yes |  |
 | `command` | `string` | yes |  |
 | `timeout_ms` | `uint32` |  |  |
-| `read_only` | `bool` |  | Make the filesystem read-only except command scratch, writable_paths and writable mounts. |
-| `hide_credentials` | `bool` |  | Hide the control directory, home credentials and shared temporary files. |
-| `no_project_socket` | `bool` |  | Block Unix socket connections (except macOS name resolution). On macOS, also block local IP endpoints, session Mach services and outside signals. |
 | `working_directory` | `string` |  | Explicit workspace relative to the project root; absent uses the project. |
-| `writable_paths` | `[string]` |  | Writable subtrees relative to working_directory, with a read-only root. |
-| `mounts` | `[ShellMount]` |  | Workspace mounts by name. Attached folders are read-only; conversation or helper scratch is writable. |
+| `mounts` | `[ShellMount]` |  | Folders linked into the workspace by name while the command runs. |
 | `output_prefix` | `string` |  | Persist full stdout/stderr below this project-relative prefix. |
-| `workspace_only` | `bool` |  | Hide the original project while exposing only the workspace. |
-| `protected_paths` | `[string]` |  | Read-only files inside writable subtrees (including reserved placeholders). |
-| `excluded_paths` | `[string]` |  | Host-selected absolute paths denied in this shell view, including mounts. |
 
 ### ProjectCacheClear
 
