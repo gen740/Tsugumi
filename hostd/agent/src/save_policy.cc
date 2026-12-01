@@ -119,17 +119,14 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
       throw host::Failure(FailureCode::validation_failed,
                           comments::card_of(path).value_or(path) + ": " + why);
     };
+    // Implementing a Draft keeps the README text the Draft had.
     if (!Blank(old_readme.fields["description"]) &&
         old_readme.fields["description"] != new_readme.fields["description"])
-      fail(
-          "README.md description changed; send what the Draft had, word for "
-          "word");
+      fail("README.md description differs from the Draft's");
     if (!Blank(old_readme.body) && old_readme.body != new_readme.body)
-      fail("README.md body changed; send what the Draft had, word for word");
+      fail("README.md body differs from the Draft's");
     if (Blank(new_readme.fields["description"]))
-      fail(
-          "README.md description is empty; write a one-line summary of what "
-          "the Card does");
+      fail("README.md description is empty");
   }
   for (const auto& [path, text] : after)
     if (!comments::is_comments(path) &&
