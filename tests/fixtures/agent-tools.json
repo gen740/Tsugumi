@@ -1,23 +1,23 @@
 [
   {
     "name": "read",
-    "description": "Read a project file, attached folder entry, run (list, status, record, log), artifact, demo, reference, or saved tool result. Text pages by line; images return as images.",
+    "description": "Read a project file, attached path, run, artifact, demo/reference, or tool result. Text pages by line; images return as images.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Project-relative path, absolute path in an attached folder, run:, run:<id>[/<card>[#<invocation>]][.log|.build], artifact:<id>[/<member>], demo:[<path>] or result:<call id>."
+          "description": "Relative file, /attached/path, run:[<id>[/<card>[#<n>]][.log|.build]], artifact:<id>[/<member>], demo:[<path>], or result:<call_id>."
         },
         "offset": {
           "type": "integer",
           "minimum": 1,
-          "description": "First line, 1-based."
+          "description": "1-based start line."
         },
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "description": "Maximum lines."
+          "description": "Max lines."
         }
       },
       "required": [
@@ -28,7 +28,7 @@
   },
   {
     "name": "edit",
-    "description": "Replace one exact occurrence of old_string with new_string in a project file and save; layout.bin is edited as JSON.",
+    "description": "Replace one exact match in a project file and save (layout.bin as JSON).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -38,11 +38,11 @@
         },
         "old_string": {
           "type": "string",
-          "description": "Exact text to replace; it must occur once."
+          "description": "Exact text (must match once)."
         },
         "new_string": {
           "type": "string",
-          "description": "Replacement text."
+          "description": "Replacement."
         }
       },
       "required": [
@@ -55,7 +55,7 @@
   },
   {
     "name": "project_shell",
-    "description": "Run a bash command as the project's shell user in the VM, in a staged copy of the project; when it exits 0, the files it wrote, deleted or moved are saved atomically. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output.",
+    "description": "Run bash in the project VM (staged copy; exit 0 saves atomically). Attached: attached/<sha256[:16]>/; scratch/ persists. Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -71,7 +71,7 @@
   },
   {
     "name": "project_inspect",
-    "description": "Read the project's revision and the chosen sections as objects: Cards (type, title, typed ports, params, diagnostics), wires, files, settings, notes, diagnostics, last run, layout and definitions (_card.json and README.md).",
+    "description": "Read project revision and selected sections.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -91,7 +91,7 @@
               "definitions"
             ]
           },
-          "description": "Sections to return; default the first seven."
+          "description": "Default: first seven."
         }
       },
       "type": "object"
@@ -99,7 +99,7 @@
   },
   {
     "name": "run",
-    "description": "Start a run from card at base_rev: a trigger, or a Card whose inputs an earlier run saved; propagate (default true) also runs the Cards downstream. Returns state, active and finished Cards, and up to five failed Cards with log tails.",
+    "description": "Start a run from a trigger Card (or Card with saved inputs; propagate default true). Returns state, active/finished Cards, and failed Card log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -109,7 +109,7 @@
         },
         "card": {
           "type": "string",
-          "description": "Card path (outer/inner inside a Card in Card)."
+          "description": "Card path (outer/inner)."
         },
         "propagate": {
           "type": "boolean"
@@ -117,7 +117,7 @@
         "wait_seconds": {
           "type": "integer",
           "minimum": 0,
-          "description": "Seconds to wait for the run to end, max 1800, default 0; the run continues after the wait."
+          "description": "Wait up to N seconds (max 1800, default 0)."
         }
       },
       "required": [
@@ -128,7 +128,7 @@
   },
   {
     "name": "run_status",
-    "description": "Read a run's state: run_id, or the active run, else the latest. Returns state, active and finished Cards, and up to five failed Cards with log tails.",
+    "description": "Get status of run_id, active run, or latest run. Returns state, active/finished Cards, and failed Card log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -138,7 +138,7 @@
         "wait_seconds": {
           "type": "integer",
           "minimum": 0,
-          "description": "Seconds to wait for the run to end, max 1800, default 0; the run continues after the wait."
+          "description": "Wait up to N seconds (max 1800, default 0)."
         }
       },
       "type": "object"
@@ -146,7 +146,7 @@
   },
   {
     "name": "delegate",
-    "description": "Run helper Agents in parallel, one per task. Card sets are exact Card paths; upstream wired Cards are also readable.",
+    "description": "Run parallel helper Agents. Card sets are exact paths; upstream Cards are also readable.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -168,44 +168,39 @@
               "name": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Unique name.",
                 "maxLength": 128
               },
               "instruction": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Task and context; helper cannot see this conversation."
+                "description": "Task and context (no access to this chat)."
               },
               "read_cards": {
                 "type": "array",
                 "items": {
                   "type": "string"
-                },
-                "description": "Readable Card paths."
+                }
               },
               "write_cards": {
                 "type": "array",
                 "items": {
                   "type": "string"
-                },
-                "description": "Writable Card paths."
+                }
               },
               "run_cards": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Runnable Card paths covering the run plan."
+                "description": "Must cover the whole run plan."
               },
               "depth": {
                 "type": "integer",
-                "minimum": 0,
-                "description": "Max descendant depth."
+                "minimum": 0
               },
               "count": {
                 "type": "integer",
-                "minimum": 0,
-                "description": "Max child helpers."
+                "minimum": 0
               }
             }
           }
@@ -215,7 +210,7 @@
   },
   {
     "name": "tools",
-    "description": "Call or inspect grouped actions. Omit action to list a family's argument schemas. Families: maintenance (clear_cache, delete_history, operation, usage); project (add_note, card_id, connect, copy, delete_cards, layout, make_subgraph, reload, save, validate); runs (cancel, history, invocations, latest, plan, value); sdk (dependencies, evaluate_nix, input_types, lock_update, output_types); templates (add, copy, import, list); versions (canvas, checkout, diff, find, graph, mark); views (input, list, snapshot).",
+    "description": "Call grouped actions (omit action for schemas): maintenance(clear_cache,delete_history,operation,usage) project(add_note,card_id,connect,copy,delete_cards,layout,make_subgraph,reload,save,validate) runs(cancel,history,invocations,latest,plan,value) sdk(dependencies,evaluate_nix,input_types,lock_update,output_types) templates(add,copy,import,list) versions(canvas,checkout,diff,find,graph,mark) views(input,list,snapshot)",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

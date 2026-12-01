@@ -16,10 +16,10 @@ extension Shared {
     "draftRequest": {
       "root": "the root workflow",
       "child": "the child workflow {scope}",
-      "text": "Implement these Draft Cards in {where}, matching their README and connections, keeping their ids. See demo:reference/cards.md for Card layout and wire rebinding. Save each Card's files and rebound wires together, verify its API derivation if needed via sdk.evaluate_nix, check with project.validate, run from the trigger Card, and read each Card's result (run:<id>/<card>).\n{list}"
+      "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see demo:reference/cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
     },
     "commentRequest": {
-      "text": "Apply the user's comments on these Cards in {where} (ignore comments with finding=true). Keep each Card's id and wiring unless a comment asks for new or split Cards. Implement any Draft following its comments. Resolve each applied comment in _comments.json (\"resolved\": true and a one-line \"resolution\" in the user's language) in the same save; leave unapplied comments open and explain why. See demo:reference/cards.md for Card code. Check with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
+      "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See demo:reference/cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
     }
   },
   "connections": {

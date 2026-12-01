@@ -3,17 +3,17 @@
   "properties": {
     "path": {
       "type": "string",
-      "description": "Project-relative path, absolute path in an attached folder, run:, run:<id>[/<card>[#<invocation>]][.log|.build], artifact:<id>[/<member>], demo:[<path>] or result:<call id>."
+      "description": "Relative file, /attached/path, run:[<id>[/<card>[#<n>]][.log|.build]], artifact:<id>[/<member>], demo:[<path>], or result:<call_id>."
     },
     "offset": {
       "type": "integer",
       "minimum": 1,
-      "description": "First line, 1-based."
+      "description": "1-based start line."
     },
     "limit": {
       "type": "integer",
       "minimum": 1,
-      "description": "Maximum lines."
+      "description": "Max lines."
     }
   },
   "required": ["path"],

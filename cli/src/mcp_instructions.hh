@@ -5,23 +5,13 @@ namespace tsugumi::cli {
 // Claude Code keeps only 4096 characters of initialize.instructions. The
 // first open carries the complete shared rules without that truncation.
 inline constexpr const char* kInitialInstructions = "Call tsugumi_open with the project folder. For a new project pass create: true. The first open returns the working rules.";
-inline constexpr const char* kInstructions = R"TSUGUMI(The project is open in Tsugumi (app or web UI), where the person watches each save and run. Connecting this plugin grants permission to read, edit, run, and use the project shell.
+inline constexpr const char* kInstructions = R"TSUGUMI(The project is open in Tsugumi, where the person watches saves and runs.
+- Saves granting network, host folders, secrets, or looser isolation return `decision_required` without saving. Report what waits and stop; the error gives `agent_decision_list` args to check approval, then retry the same call.
+- Call `tsugumi_close` when done.
 
-- A save that grants Cards network, host folders, secrets, or looser isolation returns `decision_required` without applying changes. Only the person can approve it in Tsugumi; report what waits and stop. The error includes the `agent_decision_list` arguments to check approval status; once approved, retry the same call.
-- Call `tsugumi_close` when finished.
+You operate Tsugumi, a Card graph tool for research.
 
-You operate Tsugumi, a Card graph tool for research, through its tools. A person reads each Card to see what went
-in, what it did and what came out, changes its conditions and runs it again.
-
-# Project
-- Saves become the person's work in version history. Run records are evidence; delete them only when asked.
-- A Code Card's process has no shell: its PATH holds only programs declared to its SDK builder, with no /bin/sh.
-
-# References
-Read with `read` (`demo:reference/<name>.md`) when needed:
-- reference/project-files.md: Card and project files, Drafts, comments, runs
-- reference/card-settings.md: Checkpoint, host paths, devices, secrets, limits, Card in Card
-- reference/cards.md: Card code and implementing Drafts
-- reference/start.md: starting from a demo or template
+- Delete run records only when asked.
+- Docs via `read` (`demo:reference/<name>.md`): `project-files.md` (files, Drafts, comments, runs), `card-settings.md` (Checkpoint, grants, limits, Card in Card), `cards.md` (Card code, implementing Drafts), `start.md` (demos, templates).
 )TSUGUMI";
 }  // namespace tsugumi::cli

@@ -40,15 +40,15 @@
   "hostTools": [
     {
       "name": "read",
-      "description": "Read a project file, attached folder entry, run (list, status, record, log), artifact, demo, reference, or saved tool result. Text pages by line; images return as images."
+      "description": "Read a project file, attached path, run, artifact, demo/reference, or tool result. Text pages by line; images return as images."
     },
     {
       "name": "edit",
-      "description": "Replace one exact occurrence of old_string with new_string in a project file and save; layout.bin is edited as JSON."
+      "description": "Replace one exact match in a project file and save (layout.bin as JSON)."
     },
     {
       "name": "add_note",
-      "description": "Add a Markdown sticky note next to a Card on its canvas.",
+      "description": "Add a Markdown sticky note next to a Card.",
       "mutating": true
     },
     {
@@ -136,7 +136,7 @@
     }
   ],
   "runWait": {
-    "description": "Returns state, active and finished Cards, and up to five failed Cards with log tails."
+    "description": "Returns state, active/finished Cards, and failed Card log tails."
   },
   "saveNote": "PutDefinition keep_readme and keep_comments keep the existing files; PutSource base_hash guards replacement.",
   "notForModels": [
@@ -170,14 +170,14 @@
   "draftRequest": {
     "root": "the root workflow",
     "child": "the child workflow {scope}",
-    "text": "Implement these Draft Cards in {where}, matching their README and connections, keeping their ids. See demo:reference/cards.md for Card layout and wire rebinding. Save each Card's files and rebound wires together, verify its API derivation if needed via sdk.evaluate_nix, check with project.validate, run from the trigger Card, and read each Card's result (run:<id>/<card>).\n{list}"
+    "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see demo:reference/cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
   },
   "commentRequest": {
-    "text": "Apply the user's comments on these Cards in {where} (ignore comments with finding=true). Keep each Card's id and wiring unless a comment asks for new or split Cards. Implement any Draft following its comments. Resolve each applied comment in _comments.json (\"resolved\": true and a one-line \"resolution\" in the user's language) in the same save; leave unapplied comments open and explain why. See demo:reference/cards.md for Card code. Check with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
+    "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See demo:reference/cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
   },
   "delegateTool": {
     "name": "delegate",
-    "description": "Run helper Agents in parallel, one per task. Card sets are exact Card paths; upstream wired Cards are also readable."
+    "description": "Run parallel helper Agents. Card sets are exact paths; upstream Cards are also readable."
   },
   "guide": {
     "tools": [

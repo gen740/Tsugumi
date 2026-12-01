@@ -7,11 +7,11 @@
     },
     "old_string": {
       "type": "string",
-      "description": "Exact text to replace; it must occur once."
+      "description": "Exact text (must match once)."
     },
     "new_string": {
       "type": "string",
-      "description": "Replacement text."
+      "description": "Replacement."
     }
   },
   "required": ["path", "old_string", "new_string"],

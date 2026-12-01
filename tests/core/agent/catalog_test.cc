@@ -316,7 +316,7 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
     EXPECT_FALSE(spec.input_schema.contains("timeout_ms")) << spec.name;
     EXPECT_FALSE(spec.input_schema.contains("\"inputs\"")) << spec.name;
     if (spec.name == "tools") {
-      EXPECT_TRUE(spec.description.contains("project (")) << spec.description;
+      EXPECT_TRUE(spec.description.contains("project(")) << spec.description;
       EXPECT_TRUE(spec.description.contains("add_note")) << spec.description;
     }
   }

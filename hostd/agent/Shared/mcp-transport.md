@@ -1,4 +1,3 @@
-The project is open in Tsugumi (app or web UI), where the person watches each save and run. Connecting this plugin grants permission to read, edit, run, and use the project shell.
-
-- A save that grants Cards network, host folders, secrets, or looser isolation returns `decision_required` without applying changes. Only the person can approve it in Tsugumi; report what waits and stop. The error includes the `agent_decision_list` arguments to check approval status; once approved, retry the same call.
-- Call `tsugumi_close` when finished.
+The project is open in Tsugumi, where the person watches saves and runs.
+- Saves granting network, host folders, secrets, or looser isolation return `decision_required` without saving. Report what waits and stop; the error gives `agent_decision_list` args to check approval, then retry the same call.
+- Call `tsugumi_close` when done.

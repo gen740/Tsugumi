@@ -232,7 +232,7 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   // How much of the snapshot a model reads (tool_views.hh).
   if (object.name()->str() == "Tsugumi.RPC.ProjectInspectRequest")
     properties["sections"] =
-        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Sections to return; default the first seven."})";
+        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Default: first seven."})";
   if (object.name()->str() == "Tsugumi.RPC.CardIdRequest") {
     properties.erase("stem");
     properties["name"] =
@@ -716,16 +716,18 @@ Catalog::Catalog() {
           schema["properties"] = json::Encode(properties);
           tool.spec.input_schema = json::Encode(schema);
         }
+      if (tool.spec.name == "project_shell")
+        tool.spec.description =
+            "Run bash in the project VM (staged copy; exit 0 saves atomically). "
+            "Attached: attached/<sha256[:16]>/; scratch/ persists. "
+            "Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.";
       if (tool.spec.name == "card_id")
         tool.spec.description =
             "Reserve a new permanent Card id derived from name; returns id. "
             "project_path: externals/<id>; omitted means the root.";
       if (tool.spec.name == "project_inspect")
         tool.spec.description =
-            "Read the project's revision and the chosen sections as objects: "
-            "Cards (type, title, typed ports, params, diagnostics), wires, "
-            "files, settings, notes, diagnostics, last run, layout and "
-            "definitions (_card.json and README.md).";
+            "Read project revision and selected sections.";
       if (tool.spec.name == "run_record")
         tool.spec.description +=
             " Values are decoded to JSON.";
@@ -748,16 +750,14 @@ Catalog::Catalog() {
         properties["wait_seconds"] = SharedToolSchema("wait_seconds");
         if (tool.spec.name == "run")
           properties["card"] =
-              R"({"type":"string","description":"Card path (outer/inner inside a Card in Card)."})";
+              R"({"type":"string","description":"Card path (outer/inner)."})";
         schema["properties"] = json::Encode(properties);
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "Start a run from card at base_rev: a trigger, or a Card "
-                   "whose inputs an earlier run saved; propagate (default "
-                   "true) also runs the Cards downstream."
-                 : "Read a run's state: run_id, or the active run, else the "
-                   "latest.") +
+                 ? "Start a run from a trigger Card (or Card with saved inputs; "
+                   "propagate default true)."
+                 : "Get status of run_id, active run, or latest run.") +
             std::string(" ") + settings.runWait()->description()->str();
       }
       tool.mutating = OwnOperationId(object);
@@ -1036,10 +1036,10 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     const auto specs = FamilySpecs(family, role);
     if (specs.empty()) continue;
     families.push_back(json::Quote(family));
-    if (!family_index.empty()) family_index += "; ";
-    family_index += family + " (";
+    if (!family_index.empty()) family_index += ' ';
+    family_index += family + "(";
     for (size_t i = 0; i < specs.size(); ++i) {
-      if (i) family_index += ", ";
+      if (i) family_index += ',';
       family_index += specs[i].name;
     }
     family_index += ")";
@@ -1058,9 +1058,7 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
             R"({"type":"object","additionalProperties":true})"}})}});
   const ToolSpec index{
       "tools",
-      "Call or inspect grouped actions. Omit action to list a family's "
-      "argument schemas. Families: " +
-          family_index + ".",
+      "Call grouped actions (omit action for schemas): " + family_index,
       schema};
   if (!families.empty()) result.push_back(index);
   if (role == ModelRole::Guide)

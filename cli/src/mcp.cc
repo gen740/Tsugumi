@@ -29,8 +29,7 @@ auto OpenTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_open")},
       {"description",
-       json::Quote("Open a Tsugumi project folder (containing tsugumi.json) as the active project, starting the host "
-                   "if needed. The first call returns the working rules.")},
+       json::Quote("Open a Tsugumi project folder (starts host if needed). First call returns working rules.")},
       {"inputSchema",
        json::Encode(json::Members{
            {"type", json::Quote("object")},
@@ -38,13 +37,13 @@ auto OpenTool() -> std::string {
             json::Encode(json::Members{
                 {"folder", json::Encode(json::Members{
                                {"type", json::Quote("string")},
-                               {"description", json::Quote("Project folder (absolute, or relative to CLAUDE_PROJECT_DIR).")}})},
+                               {"description", json::Quote("Absolute or CLAUDE_PROJECT_DIR-relative path.")}})},
                 {"create", json::Encode(json::Members{
                                {"type", json::Quote("boolean")},
-                               {"description", json::Quote("Create a new project in an empty or missing folder.")}})},
+                               {"description", json::Quote("Create a new project if empty/missing.")}})},
                 {"browser", json::Encode(json::Members{
                                 {"type", json::Quote("boolean")},
-                                {"description", json::Quote("Open the project in the Tsugumi app or browser when no window is free (default true).")}})}})},
+                                {"description", json::Quote("Open app/browser window if none is free (default true).")}})}})},
            {"required", json::Encode(std::vector<std::string>{json::Quote("folder")})},
            {"additionalProperties", "false"}})}});
 }
@@ -53,7 +52,7 @@ auto CloseTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_close")},
       {"description",
-       json::Quote("Close the active Tsugumi project and release its VM slot unless a window or run holds it.")},
+       json::Quote("Close the active Tsugumi project.")},
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
 }
 
@@ -61,7 +60,7 @@ auto ProjectsTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_projects")},
       {"description",
-       json::Quote("List open and recent Tsugumi projects with name, path, and open status.")},
+       json::Quote("List open and recent Tsugumi projects.")},
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
 }
 
