@@ -851,6 +851,15 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(copied.Code().empty()) << copied.View();
   EXPECT_EQ(Read(directory.path / "project/definitions/edit/copied.txt"),
             "scratch-data");
+  // The command edits the view of tsugumi.json it was given; the save is
+  // checked against the document that view came from.
+  const auto renamed = Tool(
+      conversation, "project_shell",
+      R"({"command":"sed -i 's/\"name\":\"[^\"]*\"/\"name\":\"renamed\"/' tsugumi.json"})");
+  ASSERT_TRUE(renamed.Code().empty()) << renamed.View();
+  EXPECT_NE(Read(directory.path / "project/tsugumi.json").find("\"renamed\""),
+            std::string::npos)
+      << renamed.View();
   for (const auto* command :
        {"printf broken > definitions/edit/src/data.txt; exit 7",
         "printf broken > definitions/edit/src/data.txt; timeout 0.1 sleep 20",

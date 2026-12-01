@@ -541,9 +541,11 @@ auto Tools::FileOperation(const std::string& conversation,
         put(path, fs::read_file_or_throw(work / path),
             found == hashes.end() ? std::string() : found->second);
       }
+      // The command saw the filtered view of tsugumi.json; the save checks
+      // the document it was made from.
       if (project_changed)
         put("tsugumi.json", fs::read_file_or_throw(work / "tsugumi.json"),
-            crypto::sha256_hex(project_json));
+            crypto::sha256_hex(inspected.files.at("tsugumi.json")));
       for (const auto& path : removed) {
         check(path, true);
         H::ProjectFileRemoveT file;
