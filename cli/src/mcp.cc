@@ -59,6 +59,15 @@ auto CloseTool() -> std::string {
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
 }
 
+auto ProjectsTool() -> std::string {
+  return json::Encode(json::Members{
+      {"name", json::Quote("tsugumi_projects")},
+      {"description",
+       json::Quote("List the open projects, then the recently opened ones, each with its display name, folder path "
+                   "and whether it is open.")},
+      {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
+}
+
 auto ResultJson(const Content& c) -> std::string {
   std::vector<std::string> content = {
       json::Encode(json::Members{{"type", json::Quote("text")}, {"text", json::Quote(c.text)}})};
@@ -197,7 +206,7 @@ class Server final : public McpSession {
     // conversations); the others stay callable and are `tsugumi agent` commands.
     constexpr std::string_view kListed[] = {"agent_decision_list", "agent_conversation_list",
                                             "agent_conversation_get"};
-    std::vector<std::string> tools = {OpenTool(), CloseTool()};
+    std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
     for (const auto& tool : tools_.Catalog())
       if (!tool.name.starts_with("agent_") ||
           std::ranges::contains(kListed, tool.name))
@@ -242,6 +251,15 @@ class Server final : public McpSession {
     return {text, false, {}};
   }
 
+  auto Projects() -> Content {
+    std::vector<std::string> rows;
+    for (const auto& project : tools_.Projects())
+      rows.push_back(json::Encode(json::Members{{"name", json::Quote(project.name)},
+                                                {"path", json::Quote(project.path)},
+                                                {"open", project.open ? "true" : "false"}}));
+    return {json::Encode(json::Members{{"projects", json::Encode(rows)}}), false, {}};
+  }
+
   auto Close() -> Content {
     const auto closed = tools_.Close();
     if (!closed) return {"No project is open.", false, {}};
@@ -257,6 +275,7 @@ class Server final : public McpSession {
   auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
     if (name == "tsugumi_open") return Open(args);
     if (name == "tsugumi_close") return Close();
+    if (name == "tsugumi_projects") return Projects();
     std::optional<std::stop_callback<std::function<void()>>> cancel;
     return tools_.Call(name, args, [&](const std::shared_ptr<C::Connection>& agent, uint64_t request) {
       cancel.emplace(stop, [agent, request] { AgentTools::Cancel(agent, request); });

@@ -57,6 +57,13 @@ class AgentTools {
   /** CloseRequest on the current project: the tools no longer work on it. */
   auto Close() -> std::optional<Closed>;
 
+  struct Project {
+    std::string name, path;
+    bool open = false;  // its environment runs (a window, session or run holds it)
+  };
+  /** The open projects, then the recent ones, by path. */
+  auto Projects() -> std::vector<Project>;
+
   /** A project tool (on the current project) or an agent_* operation. */
   auto Call(const std::string& name, const std::string& arguments, const Track& track = {}) -> Content;
   /** An Agent request by its union member name, from JSON; its reply value
