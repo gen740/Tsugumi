@@ -236,7 +236,7 @@ table JobProgress { activity:JobActivity; detail:string; building:[string]; cpu_
 /// One entry of the result's logs member: a LogStream value and its bytes.
 /// The member is a sequence of entries, each a uint32 little-endian size and
 /// then its buffer.
-table LogEntry { stream:ubyte; text:[ubyte]; }
+table LogEntry { stream:Tsugumi.Data.LogStream; text:[ubyte]; }
 /// A job's state in the worker's journal (jobs/<id>/state).
 table JournalState {
   state:JobState; fingerprint:string; result:string; diagnostic:string;

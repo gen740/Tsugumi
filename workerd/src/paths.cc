@@ -27,8 +27,7 @@ auto remote::encode_log_entry(Tsugumi::Data::LogStream stream,
   flatbuffers::FlatBufferBuilder b(text.size() + 64);
   const auto bytes = b.CreateVector(
       reinterpret_cast<const uint8_t*>(text.data()), text.size());
-  b.FinishSizePrefixed(
-      RW::CreateLogEntry(b, static_cast<uint8_t>(stream), bytes));
+  b.FinishSizePrefixed(RW::CreateLogEntry(b, stream, bytes));
   return {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()};
 }
 
@@ -48,16 +47,11 @@ auto remote::decode_log_entries(
     if (!v.VerifySizePrefixedBuffer<RW::LogEntry>(nullptr))
       throw std::runtime_error("invalid remote log entry");
     const auto* log = flatbuffers::GetSizePrefixedRoot<RW::LogEntry>(start);
-    const auto stream = log->stream();
-    if (stream <= static_cast<uint8_t>(Tsugumi::Data::LogStream::unspecified) ||
-        stream > static_cast<uint8_t>(Tsugumi::Data::LogStream::MAX))
-      throw std::runtime_error("invalid remote log entry");
     std::string text;
     if (log->text())
       text.assign(reinterpret_cast<const char*>(log->text()->data()),
                   log->text()->size());
-    entry(static_cast<Tsugumi::Data::LogStream>(stream), std::move(text),
-          bytes.substr(at, total));
+    entry(log->stream(), std::move(text), bytes.substr(at, total));
     at += total;
   }
   return at;
