@@ -557,8 +557,10 @@ TEST_F(AgentExclusionRPC,
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   const auto demo = directory.path / "demos/en/finished";
   Write(demo / "secret.txt", "EXCLUDED_DEMO");
-  Write(directory.path / "project/.git/secret", "EXCLUDED_GIT");
   const auto c = Open({".git", "definitions/hidden", demo.string()}, true);
+  // Opening makes the project a repository; the secret goes into that .git
+  // (a .git that is not a repository would keep the project from opening).
+  Write(directory.path / "project/.git/secret", "EXCLUDED_GIT");
   // Attaching their common ancestor is the route most likely to bypass a
   // workspace-only allowlist. The explicit deny must survive this mount.
   const auto attached = directory.path;
