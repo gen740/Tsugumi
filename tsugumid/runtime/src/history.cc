@@ -1052,36 +1052,6 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
       .run();
 }
 
-auto History::put_run_cards(sql::Db& db, const std::string& run_id,
-                            const std::vector<CardPath>& cards) -> void {
-  const auto run = keys::run(db, run_id);
-  auto insert = db.prepare(
-      "INSERT INTO run_cards(run, card, path, definition) SELECT ?1, "
-      "coalesce(max(card), 0) + 1, ?2, ?3 FROM run_cards WHERE run=?1");
-  S::RunCardT def;
-  def.accepted = true;
-  const auto accepted = flat::encode<S::RunCard>(def);
-  for (const auto& card : cards) {
-    insert.reset();
-    insert.bind(1, run).bind(2, path_key(card)).bind_blob(3, accepted).run();
-  }
-}
-
-auto History::accepted_cards(sql::Db& db, const std::string& run_id)
-    -> std::vector<std::string> {
-  auto rows =
-      db.prepare("SELECT path, definition FROM run_cards WHERE run=" RUN_KEY(
-          1) " AND definition IS NOT NULL ORDER BY card");
-  rows.bind(1, run_id);
-  std::vector<std::string> out;
-  while (rows.step()) {
-    const auto def = flat::decode<S::RunCard>(rows.blob(1));
-    if (!def) throw sql::Error("broken run Card definition");
-    if (def->accepted) out.push_back(rows.text(0));
-  }
-  return out;
-}
-
 namespace {
 
 // invocations.record: how far the invocation's record got.

@@ -46,10 +46,10 @@ index means something only together with its run, since Cards are added,
 removed and renamed between runs. Requests still name runs by their ID and
 Cards by their path; the core converts at the edge.
 
-- `run_cards(run, card, path, definition)`: the run's Card list, written when
-  the run is accepted for its target Cards and their enclosing Cards. A Card
-  first named by a later record (an input source, for example) is appended
-  then. `definition` is a `RunCard` FlatBuffer
+- `run_cards(run, card, path, definition)`: the run's Card list, appended
+  when a record first names a Card. The Cards a run was accepted for are not
+  stored: they are the plan of `runs.target` and `propagate` in the run's
+  commit, with their enclosing Cards. `definition` is a `RunCard` FlatBuffer
   ([runtime_state.fbs](../../protocol/runtime_state.fbs)) with what the run
   learned at run time: the remote execution service, the run list labels
   from the Card's evaluation, and the ports its records name that the Card

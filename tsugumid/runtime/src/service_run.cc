@@ -612,19 +612,30 @@ void Service::run_definition_paths(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunDefinitionPathsRequest();
   require_run_id(*r->run_id(), "run_id");
   const auto card = r->card() ? path_key(wire::card_arg(r->card())) : "";
-  // The accepted Cards come from the history, their definition files from
-  // the run's commit.
-  const auto [accepted, commit] = history_->read([&](sql::Db& db) {
-    const auto run = History::run(db, r->run_id()->str());
-    return std::pair{History::accepted_cards(db, r->run_id()->str()),
-                     run ? run->status.commit : std::nullopt};
+  // The Cards the run was accepted for are the plan of its target in the
+  // definition at its commit, with their enclosing Cards.
+  const auto run = history_->read([&](sql::Db& db) {
+    return History::run(db, r->run_id()->str());
   });
-  const auto definition = run_definition(commit);
+  if (!run)
+    throw Failed(FailureKind::not_found, "unknown run",
+                 {{"run_id", r->run_id()->str()}});
+  const auto definition = run_definition(run->status.commit);
+  std::set<std::string> accepted;
+  if (definition) {
+    const auto include = [&](CardPath path) {
+      while (!path.empty() && accepted.insert(path_key(path)).second)
+        path.pop_back();
+    };
+    include(run->target);
+    for (const auto& target :
+         Scheduler::plan(*definition, run->target, run->propagate).targets)
+      include(target);
+  }
   std::set<std::string> found_paths;
   bool found = false;
   for (const auto& logical : accepted) {
-    const auto* node =
-        definition ? definition->find(path_from_key(logical)) : nullptr;
+    const auto* node = definition->find(path_from_key(logical));
     if (!node) continue;
     const auto file = node->def_dir + "_card.json";
     if (logical == card || card.empty()) found = true;

@@ -2529,13 +2529,6 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     receipt.assign(reinterpret_cast<const char*>(b.GetBufferPointer()),
                    b.GetSize());
     History::insert_run(db, s);
-    std::set<CardPath> cards;
-    const auto include = [&](CardPath path) {
-      while (!path.empty() && cards.insert(path).second) path.pop_back();
-    };
-    include(p.card);
-    for (const auto& target : plan.targets) include(target);
-    History::put_run_cards(db, *s.status.run_id, {cards.begin(), cards.end()});
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);

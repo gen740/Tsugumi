@@ -148,14 +148,6 @@ class History {
   static auto next_run_id(sql::Db& db) -> std::string;
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);
-  // The run's Card list, written when the run is accepted: the Cards it was
-  // accepted for and their enclosing Cards.
-  static auto put_run_cards(sql::Db& db, const std::string& run_id,
-                            const std::vector<CardPath>& cards) -> void;
-  // The Cards the run was accepted for and their enclosing Cards, as path
-  // keys.
-  static auto accepted_cards(sql::Db& db, const std::string& run_id)
-      -> std::vector<std::string>;
   static auto start_execution(sql::Db& db, const InvocationSummaryData& s)
       -> uint64_t;
   static void put_status(sql::Db& db, const InvocationSummaryData& s);

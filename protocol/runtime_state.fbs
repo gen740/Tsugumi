@@ -119,8 +119,6 @@ table Views {
 /// definition itself (declared port names, parameters, secret names, the
 /// _card.json path) is read from the run's commit.
 table RunCard {
-  /// One of the Cards the run was accepted for, or an enclosing Card.
-  accepted:bool;
   /// Ports a record names that the Card does not declare, after the declared
   /// ones.
   inputs:[string];

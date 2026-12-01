@@ -675,9 +675,7 @@ auto accept_run(sql::Db& db, const std::string& run_id,
   run.status.commit = commit_of(run_id);
   History::insert_run(db, run);
   auto definition = std::make_shared<Resolution>();
-  std::vector<CardPath> list;
   for (const auto& card : cards) {
-    list.push_back(card.card);
     auto& node = definition->nodes.emplace_back();
     node.path = card.card;
     for (const auto& name : card.inputs) node.inputs.emplace_back().name = name;
@@ -685,7 +683,6 @@ auto accept_run(sql::Db& db, const std::string& run_id,
     definition->index[path_key(card.card)] = definition->nodes.size() - 1;
   }
   definitions[*run.status.commit] = std::move(definition);
-  History::put_run_cards(db, run_id, list);
 }
 
 auto finished(const std::string& run_id, const CardPath& card,
