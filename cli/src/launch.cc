@@ -8,6 +8,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 
+#include <signal.h>
 #include <sys/file.h>
 
 #include <cerrno>
