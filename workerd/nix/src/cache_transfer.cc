@@ -130,22 +130,24 @@ auto fetch_closure(nix::Store& store, const std::string& root, nix::Store* own,
   if (refs.empty()) return;
   if (report) report(progress);
   // A pull cache holds the closures of its paths, so Nix substitutes them
-  // together, in parallel. Only if one references a path that the built-in
-  // cache alone has does this fall back to one path at a time.
-  if (!pulled.empty()) {
+  // together, in parallel. When one references a path that the built-in
+  // cache alone has, every path goes below in reference order instead. The
+  // plan decides this; the first error of either way is the transfer's error.
+  const bool together = std::ranges::none_of(pulled, [&](const auto& entry) {
+    return std::ranges::any_of(entry.second->references, [&](const auto& ref) {
+      return relayed.contains(ref);
+    });
+  });
+  if (together && !pulled.empty()) {
     std::vector<nix::DerivedPath> paths;
     for (const auto& [path, _] : pulled)
       paths.push_back(nix::DerivedPath::Opaque{path});
-    try {
-      store.buildPaths(paths);
-      for (const auto& [_, info] : pulled) {
-        ++progress.done;
-        progress.bytes_done += info->narSize;
-      }
-      if (report) report(progress);
-    } catch (const std::exception&) {
-      if (relayed.empty()) throw;
+    store.buildPaths(paths);
+    for (const auto& [_, info] : pulled) {
+      ++progress.done;
+      progress.bytes_done += info->narSize;
     }
+    if (report) report(progress);
   }
   for (const auto& path : topological(refs)) {
     if (store.isValidPath(path)) continue;
