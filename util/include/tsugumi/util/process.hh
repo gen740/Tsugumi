@@ -26,10 +26,16 @@ struct Spec {
   int stderr_fd = -1;  // parent fd to dup onto 2 (-1: /dev/null)
   std::optional<uid_t> uid;
   std::optional<gid_t> gid;
+  // A new session (setsid) instead of only a new process group: the child
+  // outlives the caller's terminal.
+  bool session = false;
 };
 
 // Starts the child in its own process group. Throws on failure.
 pid_t spawn(const Spec& spec);
+// This process's own environment as Spec::env entries, for a child that is
+// meant to inherit it.
+auto inherited_env() -> std::vector<std::string>;
 // Sends `sig` to the whole process group of `pid`.
 void kill_group(pid_t pid, int sig);
 // Both waits return -1 when the child status is unavailable. Only a running

@@ -1,12 +1,9 @@
 #include "agent_tools.hh"
 
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include "agent_catalog.hh"
 #include "rpc.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/process.hh"
 
 namespace tsugumi::cli {
 namespace A = Tsugumi::Agent;
@@ -17,18 +14,14 @@ namespace {
 // own (behind the frontmost app) and reaches the same host.
 auto OpenApp(const std::filesystem::path& app, const std::string& folder) -> bool {
 #ifdef __APPLE__
-  const pid_t child = ::fork();
-  if (child < 0) return false;
-  if (child == 0) {
-    const int null = ::open("/dev/null", O_RDWR);
-    ::dup2(null, 0);
-    ::dup2(null, 1);
-    ::dup2(null, 2);
-    ::execl("/usr/bin/open", "open", "-g", "-a", app.c_str(), folder.c_str(), static_cast<char*>(nullptr));
-    _exit(127);
+  proc::Spec spec;
+  spec.argv = {"/usr/bin/open", "-g", "-a", app.string(), folder};
+  spec.env = proc::inherited_env();
+  try {
+    return proc::exited_ok(proc::wait(proc::spawn(spec)));
+  } catch (const std::exception&) {
+    return false;
   }
-  int status = 0;
-  return ::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 #else
   (void)app;
   (void)folder;

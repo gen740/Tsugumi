@@ -16,6 +16,7 @@ while [ -L "$self" ]; do
 done
 root="$(cd "$(dirname "$self")" && pwd -P)"
 
+export TSUGUMI_HOSTD="$root/bin/tsugumi-hostd"
 export TSUGUMI_VMHOST="$root/bin/tsugumi-vmhost"
 export TSUGUMI_VM_IMAGE="$root/vm"
 export TSUGUMI_REPO="$root"

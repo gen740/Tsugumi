@@ -30,6 +30,8 @@
 #include <system_error>
 #include <vector>
 
+extern char** environ;
+
 namespace tsugumi::proc {
 namespace {
 
@@ -186,7 +188,10 @@ pid_t spawn(const Spec& spec) {
   };
   if (pid == 0) {
     ::close(err_pipe[0]);
-    ::setpgid(0, 0);
+    if (spec.session)
+      ::setsid();
+    else
+      ::setpgid(0, 0);
     // Reset signal dispositions the daemon changed.
     ::signal(SIGPIPE, SIG_DFL);
     ::signal(SIGCHLD, SIG_DFL);
@@ -287,7 +292,7 @@ pid_t spawn(const Spec& spec) {
     fail(kOpExecve);
   }
   ::close(err_pipe[1]);
-  ::setpgid(pid, pid);
+  if (!spec.session) ::setpgid(pid, pid);
   ChildError child_err{};
   size_t got = 0;
   while (got < sizeof child_err) {
@@ -339,6 +344,12 @@ pid_t spawn(const Spec& spec) {
                              std::strerror(child_err.err));
   }
   return pid;
+}
+
+auto inherited_env() -> std::vector<std::string> {
+  std::vector<std::string> out;
+  for (char** entry = environ; entry && *entry; ++entry) out.emplace_back(*entry);
+  return out;
 }
 
 void kill_group(pid_t pid, int sig) {

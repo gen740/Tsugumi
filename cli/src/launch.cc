@@ -2,7 +2,6 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef __APPLE__
@@ -19,6 +18,7 @@
 #include "rpc.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/util/process.hh"
 
 namespace tsugumi::cli {
 namespace f = std::filesystem;
@@ -33,12 +33,6 @@ auto Home() -> f::path {
   const auto home = Env("HOME");
   if (home.empty()) throw std::runtime_error("HOME is not set");
   return home;
-}
-
-auto FirstExisting(const std::vector<f::path>& candidates) -> f::path {
-  for (const auto& candidate : candidates)
-    if (f::exists(candidate)) return candidate;
-  return candidates.front();
 }
 
 auto RandomName() -> std::string {
@@ -121,17 +115,16 @@ auto LaunchFromEnvironment(const f::path& executable, std::string application)
     return launch;
   }
 #endif
-  // A checkout's build/cli/tsugumi, or an installed runtime's bin/tsugumi.
+  // Outside a Mac app, the command's own layout is a checkout's CMake build:
+  // <checkout>/<build>/cli/tsugumi beside <build>/hostd, <build>/tsugumid and
+  // <build>/workerd. An installed command is a wrapper (nix/cli.nix,
+  // cli/tsugumi-macos) that names its files through the variables below.
+  const auto build = self.parent_path().parent_path();
   launch.root = !Env("TSUGUMI_REPO").empty() ? f::path(Env("TSUGUMI_REPO"))
-                                              : self.parent_path().parent_path();
-  if (!f::exists(launch.root / "VERSION") && f::exists(launch.root.parent_path() / "VERSION"))
-    launch.root = launch.root.parent_path();
-  const auto build = !Env("TSUGUMI_BUILD_DIR").empty() ? f::path(Env("TSUGUMI_BUILD_DIR"))
-                                                        : launch.root / "build";
+                                              : build.parent_path();
   launch.hostd = !Env("TSUGUMI_HOSTD").empty()
                      ? f::path(Env("TSUGUMI_HOSTD"))
-                     : FirstExisting({self.parent_path() / "tsugumi-hostd", launch.root / "bin" / "tsugumi-hostd",
-                                      build / "hostd" / "tsugumi-hostd"});
+                     : build / "hostd" / "tsugumi-hostd";
   launch.web_root = !Env("TSUGUMI_WEB_ROOT").empty() ? f::path(Env("TSUGUMI_WEB_ROOT"))
                                                       : launch.root / "ui" / "web" / "dist" / "public";
   if (!Env("TSUGUMI_WEB_PORT").empty()) launch.web_port = std::stoi(Env("TSUGUMI_WEB_PORT"));
@@ -162,11 +155,12 @@ auto LaunchFromEnvironment(const f::path& executable, std::string application)
     launch.runtime = {"--vmhost", Env("TSUGUMI_VMHOST"), "--vm-support", vm_support.string(),
                       "--vm-image", Env("TSUGUMI_VM_IMAGE")};
   } else {
-    const auto pick = [&](const char* name, const f::path& fallback) {
-      return !Env(name).empty() ? Env(name) : fallback.string();
+    // hostd reports missing runtime files in its setup status.
+    const auto pick = [&](const char* name, const f::path& built) {
+      return !Env(name).empty() ? Env(name) : built.string();
     };
-    launch.runtime = {"--tsugumid", pick("TSUGUMID", FirstExisting({self.parent_path() / "tsugumid", build / "tsugumid" / "tsugumid"})),
-                      "--worker", pick("TSUGUMI_WORKER", FirstExisting({self.parent_path() / "tsugumi-worker", build / "workerd" / "tsugumi-worker"})),
+    launch.runtime = {"--tsugumid", pick("TSUGUMID", build / "tsugumid" / "tsugumid"),
+                      "--worker", pick("TSUGUMI_WORKER", build / "workerd" / "tsugumi-worker"),
                       "--environment-dir", (data / "env").string()};
     if (const auto dir = Env("TSUGUMI_NIX_DIR"); !dir.empty())
       launch.runtime.insert(launch.runtime.end(), {"--nix-dir", dir});
@@ -242,20 +236,20 @@ auto EnsureHost(const Launch& launch) -> Ready {
   if (::pipe(out) != 0) throw std::runtime_error("pipe failed");
   const int log = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
   if (log < 0) throw std::runtime_error("cannot open " + log_path.string());
-  const pid_t child = ::fork();
-  if (child < 0) throw std::runtime_error("fork failed");
-  if (child == 0) {
-    // Its own session: the host outlives this command and its terminal.
-    ::setsid();
-    const int null = ::open("/dev/null", O_RDONLY);
-    ::dup2(null, 0);
-    ::dup2(out[1], 1);
-    ::dup2(log, 2);
-    std::vector<char*> argv;
-    for (auto& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-    ::execv(argv[0], argv.data());
-    _exit(127);
+  // Its own session: the host outlives this command and its terminal.
+  proc::Spec spec;
+  spec.argv = std::move(args);
+  spec.env = proc::inherited_env();
+  spec.stdout_fd = out[1];
+  spec.stderr_fd = log;
+  spec.session = true;
+  pid_t child = -1;
+  try {
+    child = proc::spawn(spec);
+  } catch (...) {
+    for (const int fd : {out[0], out[1], log}) ::close(fd);
+    f::remove(sockets);
+    throw;
   }
   ::close(out[1]);
   ::close(log);
@@ -263,7 +257,7 @@ auto EnsureHost(const Launch& launch) -> Ready {
   ::close(out[0]);
   const auto* published = reply ? reply->outcome.AsHostReady() : nullptr;
   if (!published) {
-    ::waitpid(child, nullptr, 0);
+    proc::wait(child);
     f::remove(sockets);
     const auto* locked = reply ? reply->outcome.AsHostStateLocked() : nullptr;
     throw std::runtime_error(locked ? locked->message
@@ -274,7 +268,7 @@ auto EnsureHost(const Launch& launch) -> Ready {
     if (log_path != state_log) f::rename(log_path, state_log);
   } else {
     // Another host runs: this child only reported it.
-    ::waitpid(child, nullptr, 0);
+    proc::wait(child);
     f::remove(sockets);
     std::error_code ignored;
     if (log_path != state_log && f::file_size(log_path, ignored) == 0) f::remove(log_path, ignored);
