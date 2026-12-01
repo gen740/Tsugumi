@@ -112,9 +112,10 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     const auto status = Outcome(RawProjectCall(
         project, "operation_get",
         json::Encode(json::Members{{"op_id", json::Quote(operation)}}), stop));
-    if (json::Text(status, "state") != "completed")
+    if (const auto state = json::Text(status, "state"); state != "completed")
       throw Failure(FailureCode::outcome_unknown,
-                    "The earlier operation has no terminal receipt");
+                    "operation_get reports op_id=" + operation + " as " +
+                        state);
     const auto receipt = json::Object(json::Get(status, "receipt"));
     return json::Encode(
         json::Members{{"reply", json::Get(receipt, "result_type")},
@@ -328,8 +329,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     if (!error.request_id.empty() ||
         error.code == FailureCode::outcome_unknown ||
         error.code == FailureCode::unavailable ||
-        error.code == FailureCode::busy ||
-        error.code == FailureCode::internal_error)
+        error.code == FailureCode::busy)
       throw;
     // Preflight scope refusals also need a terminal receipt. ScopedResult
     // redacts the diagnostic when delivering it to a helper.

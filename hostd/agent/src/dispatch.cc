@@ -322,6 +322,19 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
   return std::move(outcome.output);
 }
 
+auto ToolDispatch::CompleteReceipt(const std::string& conversation,
+                                   const std::string& call,
+                                   const std::string& result) -> void {
+  std::lock_guard lock(mutex);
+  const auto* sent = conversations->State(conversation).Receipt(call);
+  if (!sent || sent->state == "completed") return;
+  auto receipt = *sent;
+  receipt.state = "completed";
+  receipt.result = dependencies.scrub(result);
+  receipt.error = true;
+  conversations->PutReceipt(conversation, receipt);
+}
+
 auto ToolDispatch::ProjectOf(const std::string& conversation) -> std::string {
   std::lock_guard lock(mutex);
   return conversations->GetConversation(conversation).project;
@@ -361,13 +374,23 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
     } catch (const Cancelled&) {
       throw;
     } catch (const Failure& error) {
-      // Host invariant failures terminate the turn; the model cannot repair
-      // them by changing its arguments or retrying the operation.
-      if (error.code == FailureCode::internal_error) throw;
-      return ToolResult{
-          LayoutToolFailure(error.code, error.what()), true, {}, {}};
+      // Every failure, internal ones included, is the call's result: the
+      // model sees its kind and cause and the turn goes on.
+      auto text = LayoutToolFailure(error.code, error.what());
+      // An operation whose outcome is unknown may still complete; its
+      // receipt stays open for operation_get to resolve.
+      if (error.code != FailureCode::outcome_unknown)
+        CompleteReceipt(id, call.id, text);
+      return ToolResult{std::move(text), true, {}, {}};
+    } catch (const json::DecodeFailure& error) {
+      auto text = LayoutToolFailure(FailureCode::invalid_request, error.what());
+      CompleteReceipt(id, call.id, text);
+      return ToolResult{std::move(text), true, {}, {}};
     } catch (const std::exception& error) {
-      return ToolResult{error.what(), true, {}, {}};
+      // Unclassified, as the core names such a failure.
+      auto text = LayoutToolFailure(FailureCode::internal_error, error.what());
+      CompleteReceipt(id, call.id, text);
+      return ToolResult{std::move(text), true, {}, {}};
     }
   };
   hooks.event = [this, id](const RuntimeEvent& e) {
@@ -384,7 +407,14 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
   hooks.reconcile_tool =
       [this, id, role, boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
     std::lock_guard lock(mutex);
-    const auto call = catalog.ResolveCall(requested_call, role);
+    ToolCall call;
+    try {
+      call = catalog.ResolveCall(requested_call, role);
+    } catch (const Failure& error) {
+      // The saved call names no tool for this role; that is its result.
+      return ToolResult{
+          LayoutToolFailure(error.code, error.what()), true, {}, {}};
+    }
     if (call.name == "delegate") {
       std::vector<const StoredHelper*> helpers;
       for (const auto& helper : conversations->State(id).helpers)
@@ -420,12 +450,11 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
     if (receipt->state == "completed")
       return ToolOutput(receipt->result, receipt->error,
                         ToolResources(id, boundary.get()));
-    return ToolResult{
-        "Operation outcome is unknown. Query operation_get with op_id=" +
-            receipt->operation + " before continuing.",
-        true,
-        {},
-        {receipt->project}};
+    return ToolResult{"No result was recorded for this call (op_id=" +
+                          receipt->operation + ").",
+                      true,
+                      {},
+                      {receipt->project}};
   };
   if (boundary) {
     const auto reconcile = hooks.reconcile_tool;

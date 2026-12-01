@@ -679,10 +679,10 @@ class ContextBudget : public testing::Test {
   }
 };
 
-TEST_F(ContextBudget,
-       InternalToolFailureEndsTheTurnWithoutAskingTheModelToRetry) {
+TEST_F(ContextBudget, InternalToolFailureIsTheCallsResultAndTheTurnContinues) {
   Add("Implement the Draft");
   model.Queue(AnthropicTool("edit", "project_edit", "{}"));
+  model.Queue(AnthropicText("done"));
   int calls = 0;
   hooks.execute_tool = [&](const auto&, auto) {
     ++calls;
@@ -695,11 +695,11 @@ TEST_F(ContextBudget,
   const auto result = agent::Runtime().Run(config, "system", messages,
                                            {{"project_edit", "edit", "{}"}}, {},
                                            hooks, &context);
-  EXPECT_EQ(result.outcome, agent::RunOutcome::Failed);
+  EXPECT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
   EXPECT_EQ(calls, 1);
-  EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_TRUE(result.error.contains("HOST_IDENTITY_SENTINEL"));
-  EXPECT_FALSE(messages.back().content.size());
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[1].contains("HOST_IDENTITY_SENTINEL"));
 }
 
 TEST_F(ContextBudget, RepairableRefusalsAndNonJsonErrorsRemainToolResults) {

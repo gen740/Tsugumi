@@ -1501,9 +1501,9 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         project, "operation_get",
         json::Encode(json::Members{{"op_id", json::Quote(op_id)}}), stop);
     auto value = json::Object(json::Get(json::Object(result), "value", "{}"));
-    if (json::Text(value, "state") != "completed")
+    if (const auto state = json::Text(value, "state"); state != "completed")
       throw Failure(FailureCode::outcome_unknown,
-                    "The earlier operation has no terminal receipt");
+                    "operation_get reports op_id=" + op_id + " as " + state);
     auto receipt = json::Object(json::Get(value, "receipt", "{}"));
     result = json::Encode(
         json::Members{{"reply", json::Get(receipt, "result_type")},
