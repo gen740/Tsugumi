@@ -299,8 +299,10 @@ extension ProjectSession {
     let field = Tsugumi_Host_ProjectFieldEditT()
     field.filePath = file
     field.selector = selector.map { step in
+      // The generated init() sets `match` to an empty StructuredValue, so a
+      // field step clears it: a step carries exactly one of the two.
       let value = Tsugumi_Host_ProjectSelectorT()
-      if let name = step.string { value.field = name }
+      if let name = step.string { value.field = name; value.match = nil }
       else { value.match = Tsugumi_Host_StructuredValueT.fromDocument(step) }
       return value
     }

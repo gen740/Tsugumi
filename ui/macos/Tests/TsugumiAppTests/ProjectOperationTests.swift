@@ -62,6 +62,26 @@ import TsugumiTestSupport
     return result
   }
 
+  /// Each selector step carries exactly one of a field and a keyed match, as
+  /// sent on the wire (hostd refuses a step with both).
+  @Test func fieldEditStepsCarryOneOfAFieldAndAMatch() throws {
+    let (session, dir) = try session()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let edit = session.fieldEdit("tsugumi.json", [.string("nixPath"), .object([("name", .string("heasoft"))])],
+                                 old: nil, new: .object([("name", .string("heasoft")), ("url", .string("github:o/h"))]))
+    let edits = Tsugumi_Host_ProjectEditsT(); edits.edits = [edit]
+    var builder = FlatBufferBuilder(initialSize: 256)
+    var object: Tsugumi_Host_ProjectEditsT? = edits
+    builder.finish(offset: Tsugumi_Host_ProjectEdits.pack(&builder, obj: &object))
+    var buffer = ByteBuffer(bytes: Array(builder.data))
+    let root: Tsugumi_Host_ProjectEdits = try getCheckedRoot(byteBuffer: &buffer)
+    let field = try #require(root.unpack().edits.first??.value?.value as? Tsugumi_Host_ProjectFieldEditT)
+    let steps = field.selector.compactMap { $0 }
+    #expect(steps.count == 2)
+    #expect(steps[0].field == "nixPath" && steps[0].match == nil)
+    #expect((steps[1].field ?? "").isEmpty && steps[1].match != nil)
+  }
+
   @Test func replyAndEchoOrdersAndAnotherWriter() async throws {
     for echoFirst in [false, true] {
       let (session, dir) = try session()
