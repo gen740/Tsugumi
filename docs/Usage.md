@@ -7,6 +7,49 @@ If something is unclear, ask in the chat on the right. The Agent knows the open 
 
 The steps are in the README's [First steps](../README.md#first-steps). The first time you open the app, after entering an API key (which you can skip), the thrush in the bottom right asks "What would you like to do?" and takes you to a demo chosen by field or from the Drafts.
 
+## Following an experiment on screen
+
+The bundled "Cas A · Chandra RGB" demo fetches an X-ray observation (Chandra) of the supernova remnant Cassiopeia A, pinned with Nix, and splits its photons into three energy bands to make an RGB image.
+It also draws the energy spectrum of the same photons with matplotlib, so you can see which element's emission lines became which colour.
+Switch to the deep observation ObsID 114 (50 ks, about 15 million photons in the three bands) and the lines in the spectrum stand out more clearly ([what to try in this demo](Demos.md#cas-a--chandra-rgb-casa)).
+
+![A Canvas that makes an RGB image and an energy spectrum from an X-ray observation of Cas A](assets/screenshots/workflow.png)
+
+### Seeing the whole flow
+
+A sticky note states the aim of the analysis, and below it runs the flow `load` → `bands` → `rgb` / `spectrum`.
+When it runs, each Card shows its progress on the Canvas, and the table of photon counts per band, the RGB image and the spectrum appear in the Cards' views as they are made.
+The spectrum shows that the green band (1.65–2.25 keV) contains exactly the Si line, while S, Ar, Ca and Fe fall in blue. What the colours of the image mean can be checked on the same screen.
+From the chat on the right you can ask the Agent to implement or change things.
+
+### Reading the code and trying other conditions
+
+Open a Card's settings to see its source code, its input and output ports, and the definition of its environment (`default.nix`).
+`spectrum` draws with Matplotlib and sends the figure to its view.
+Rewrite the band edges or the bin width of the spectrum and rerun only that Card with the saved inputs, and checking continues from the very place you were curious about.
+
+<a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="assets/casa-source.svg" alt="Opening the settings of the spectrum Card and following its matplotlib source down to where it shows the figure" width="100%"></a>
+
+### Looking back at what actually ran
+
+The timeline at the bottom of the screen shows when each Card ran and for how long.
+You can also open each Card's run history, logs and artifacts, and check every step on the way to the conclusion ([Run history](RunHistory.md)).
+
+<a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="assets/casa-timeline.svg" alt="The timeline drawing, as the run goes, when each Card ran and for how long" width="100%"></a>
+
+### Going inside a step
+
+A large step can be gathered into a child Workflow (a Card in a Card). Open "collatz_cpp" in the "Collatz (C++ / Python / Julia / R)" demo and the Workflow inside it appears, with a branch and a loop.
+Most of the time you handle it as a single Card; when you want to check, you can go down to its finest steps.
+
+<a href="https://gen740.github.io/Tsugumi/#demo-collatz"><img src="assets/collatz-subworkflow.svg" alt="The Workflow inside collatz_cpp, going round its branch and loop 112 times" width="100%"></a>
+
+### Letting the thrush show you around
+
+In a project, the chat is the thrush. Write `$demo` and it flies around the screen, pointing at Cards, the start Card's run button and a Card's settings, and explains one step at a time with choices to pick from ([Working with the Agent](#working-with-the-agent)). It needs an OpenAI or Anthropic API key, or a ChatGPT plan; without a key, Data to report has a fixed script.
+
+<a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="assets/casa-guide.svg" alt="The thrush flying to the spectrum Card and explaining it in a speech bubble with choices" width="100%"></a>
+
 ## Creating and copying projects
 
 Choose **New Project** on Home and select a destination. A new folder is created if it does not exist; an existing folder must be completely empty, including hidden files. A non-empty folder is refused without overwriting its contents. Folder names cannot be empty, `.` or `..`, contain separators, control characters or `< > : " | ? *`, start or end with a space, or end with a dot.

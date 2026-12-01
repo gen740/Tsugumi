@@ -5,7 +5,7 @@ What sets Tsugumi apart is that this relationship holds all the way through Draf
 
 For a person to understand an analysis an AI has pushed forward, and to try the next condition, the intention, the code and the results have to be tied together. Tsugumi treats that tie as the Workflow: the diagram of the processing is what gets implemented, and after a run it is where you check the results and make changes.
 
-The [README](../../README.md#are-you-using-ai-in-your-research-as-much-as-you-could) named three reasons we hesitate to hand research to AI: reproducibility is not assured, the path to the conclusion is invisible, and handing data to AI is frightening. This page answers them in turn. Each section ends with **Where to check**: the screens, demos, code and tests that show the answer holds. Operations are in [Usage](../Usage.md) and the implementation in the [design index](README.md).
+The [problem page](../Problem.md#are-you-using-ai-in-your-research-as-much-as-you-could) named three reasons we hesitate to hand research to AI: reproducibility is not assured, the path to the conclusion is invisible, and handing data to AI is frightening. This page answers them in turn. Each section ends with **Where to check**: the screens, demos, code and tests that show the answer holds. Operations are in [Usage](../Usage.md) and the implementation in the [design index](README.md).
 
 | Hesitation | Section | In one line |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ You do not read the AI's report and believe it; you go straight to the place you
 
 **Because the links between steps travel more exactly as a diagram than as prose.**
 
-As in the [README's example](../../README.md#what-we-want-to-ask-of-ai-should-be-simple), what you want may be simple enough to draw as three boxes, yet asking in prose turns into long instructions and long reports. With ten steps, branches and merges, writing out in prose which output goes to which input is harder still, and even the writer cannot see what is missing or contradictory.
+As in the [example of three boxes](../Problem.md#what-we-want-to-ask-of-ai-should-be-simple), what you want may be simple enough to draw as three boxes, yet asking in prose turns into long instructions and long reports. With ten steps, branches and merges, writing out in prose which output goes to which input is harder still, and even the writer cannot see what is missing or contradictory.
 
 - A **Draft** is a Card with only a name and "what it does", not yet implemented. Press `E` to place one and write it; wire it directly to other Cards without declaring ports.
 - The diagram of Drafts is the specification: press "Generate Cards" at the top right to have the Agent implement it.

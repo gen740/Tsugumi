@@ -57,4 +57,4 @@ One account says the bird was named because it stays silent in Japan during wint
 
 Started by a PhD student at the University of Tokyo researching AI for astrophysics, out of questions raised in that work.
 
-[Back to the README](../README.md#the-flow-of-processing-as-a-common-language-for-people-and-ai)
+[Back to the README](../README.md)

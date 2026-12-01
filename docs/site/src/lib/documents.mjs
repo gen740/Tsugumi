@@ -11,14 +11,7 @@ const RAW = 'https://raw.githubusercontent.com/gen740/Tsugumi/main'
 /** Pages read with the thread and the moving figures, in the order the slide show goes through them. */
 const STORY = [
   {
-    out: 'pages/problem.html', source: 'README.md', title: 'The problem Tsugumi addresses', navTitle: 'The problem', know: true,
-    // A section, or its beginning: upTo names the first block left out.
-    sections: [
-      { title: 'Are you using AI in your research as much as you could?' },
-      { title: 'The flow of processing as a common language for people and AI', upTo: 'This idea starts from research' },
-      { title: 'What we want to ask of AI should be simple' },
-      { title: 'Draw the shape of the processing. Implement it with AI. Run it and check.' },
-    ],
+    out: 'pages/problem.html', source: 'docs/Problem.md', navTitle: 'The problem', know: true,
     figures: [
       ['**To hand work to an AI', 'summit', 'Leave the path the AI climbed as footholds you can check, and people can climb it too.'],
       ['What these share is', 'wall', 'The more the AI\'s output piles up, the higher the wall between people and AI grows.'],
@@ -125,7 +118,7 @@ const outName = (rel) => {
 function pageMap(groups) {
   const map = new Map()
   for (const s of STORY) map.set(s.source, s.out)
-  map.set('README.md', 'pages/readme.html')  // the whole README; pages/problem.html is its story
+  map.set('README.md', 'pages/readme.html')
   for (const { source, out } of indexes) map.set(source, out)
   for (const g of groups) for (const d of g.docs) if (!map.has(d)) map.set(d, outName(d))
   return map
@@ -152,23 +145,8 @@ function linker(sourceRel, outRel, pages) {
 }
 
 function storyMarkdown(story) {
-  let tokens = new Marked().lexer(read(story.source))
-  if (story.sections) {
-    const picked = []
-    for (const { title, upTo } of story.sections) {
-      const start = tokens.findIndex((t) => t.type === 'heading' && t.depth === 2 && t.text === title)
-      if (start < 0) throw new Error(`${story.source}: no section "${title}"`)
-      let end = start + 1
-      while (end < tokens.length && !(tokens[end].type === 'heading' && tokens[end].depth === 2)) end++
-      const part = tokens.slice(start, end)
-      const cut = upTo ? part.findIndex((t) => t.raw.includes(upTo)) : part.length
-      if (cut < 0) throw new Error(`${story.source}: section "${title}" has no block with "${upTo}"`)
-      picked.push(...part.slice(0, cut))
-    }
-    tokens = picked
-    tokens.unshift({ type: 'heading', depth: 1, raw: `# ${story.title}`, text: story.title, tokens: [], })
-  }
-  tokens = tokens.filter((t) => !(t.type === 'paragraph' && t.raw.startsWith('[Back to the README]')) && t.type !== 'space')
+  const tokens = new Marked().lexer(read(story.source))
+    .filter((t) => !(t.type === 'paragraph' && t.raw.startsWith('[Back to the README]')) && t.type !== 'space')
   const after = new Map()
   for (const [phrase, what, caption] of story.figures ?? []) {
     const i = tokens.findIndex((t) => t.raw.includes(phrase))
@@ -215,7 +193,7 @@ function llmsTxt(groups, mdPages, tagline) {
   const out = [
     '# Tsugumi', '', `> ${tagline}`, '', about(read('README.md'), tagline).join('\n'), '',
     'The documents are written for both people and AI. The URLs below are the Markdown version of each page.', '',
-    '## Overview', '', ...indexes.map(({ source }) => item(source)), `- [README](${SITE}index.md): the problem, how to use it, and the real screens explained`, '',
+    '## Overview', '', ...indexes.map(({ source }) => item(source)), `- [README](${SITE}index.md): what Tsugumi is, how to install it and the first steps`, '',
   ]
   for (const g of groups) {
     out.push(`## ${g.title}`, '', ...g.docs.map(item), '')
