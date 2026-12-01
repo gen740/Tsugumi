@@ -294,6 +294,11 @@ function Row({ item, streaming, session, tab }: { item: ChatItem; streaming: boo
 
 // ---- Composer ----------------------------------------------------------------------
 
+/** The input's height for one line (17 px line and padding, `.chat-input`). */
+const ONE_LINE = 22
+/** The gap between "+", the text and send in the pill (`.composer-box`). */
+const COMPOSER_GAP = 6
+
 function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatController; tab?: WorkflowTab }) {
   useEffect(() => chat.observePresentation(), [chat])
   const [input, setInput] = useState('')
@@ -308,7 +313,10 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
   const [attaching, setAttaching] = useState(false)
   const [attachError, setAttachError] = useState<string>()
   const [askThoughts, setAskThoughts] = useState(false)
+  /** The text takes more than the pill's one line. */
+  const [multiline, setMultiline] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
 
   // The saved models per connection set up (no request to the provider from here).
   const loadConnections = () => Promise.all([
@@ -329,14 +337,28 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
   }, [chat.provider.name, chat.provider.model])
   const modelLists = useRef(new ModelListRefresher((id) => api('/api/settings/models', { provider: id })))
 
-  // Starts one line high and grows with the text (up to a limit).
+  // Starts one line high in a pill, between "+" and send, and grows with the
+  // text (up to a limit). Text that no longer fits on that line takes the
+  // box's whole width, with "+" and send on a row under it.
   useLayoutEffect(() => {
-    const el = inputRef.current
-    if (!el) return
+    const el = inputRef.current, box = boxRef.current
+    if (!el || !box) return
     el.style.height = 'auto'
+    let wraps: boolean
+    if (input.includes('\n')) wraps = true
+    else if (!multiline) wraps = el.scrollHeight > ONE_LINE
+    else {
+      // Measured at the width the text would have beside "+" and send.
+      const side = [...box.querySelectorAll<HTMLElement>('.composer-side')].reduce((w, x) => w + x.offsetWidth, 0)
+      el.style.maxWidth = `${Math.max(0, el.clientWidth - side - 2 * COMPOSER_GAP)}px`
+      wraps = el.scrollHeight > ONE_LINE
+      el.style.maxWidth = ''
+      el.style.height = 'auto'
+    }
+    if (wraps !== multiline) setMultiline(wraps)
     el.style.height = `${Math.min(160, Math.max(22, el.scrollHeight))}px`
     el.style.overflowY = el.scrollHeight > 160 ? 'auto' : 'hidden'
-  }, [input])
+  }, [input, multiline])
 
   const matches: Skill[] = skillQuery === null ? [] : chat.skills.filter((x) => !skillQuery || x.name.toLowerCase().includes(skillQuery.toLowerCase())).slice(0, 8)
   const highlighted = matches.length ? matches[Math.min(skillIndex, matches.length - 1)] : undefined
@@ -441,7 +463,14 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
           ))}
         </div>
       )}
-      <div className={`composer-box${focused ? ' focused' : ''}`}>
+      {/* A pill: "+", the text, send. Several lines: a rounded box, the text over a row with "+" and send. */}
+      <div ref={boxRef} className={`composer-box${multiline ? ' multiline' : ''}${focused ? ' focused' : ''}`}>
+        <span className="composer-side composer-attach">
+          <MenuButton icon={attaching ? 'hourglass' : 'plus'} help={L('参照・フォルダを添付')} items={() => [
+            { label: L('選択した Card を参照に追加'), disabled: !tab || tab.selection.size === 0, action: () => { if (tab) for (const k of [...tab.selection].sort()) chat.addReference({ kind: 'card', card: k }) } },
+            { label: L('フォルダを添付…'), disabled: attaching || !session.connected, action: () => setPicking(true) },
+          ]} />
+        </span>
         <div className="composer-input">
           {/* Gone while typing (and while an input method composes). */}
           {!input && !focused && <span className="composer-placeholder">{L('メッセージ（{0} で送信）', prefs.sendKey === 'returnKey' ? 'Return' : `${cmd}Return`)}</span>}
@@ -450,64 +479,64 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
             onChange={(e) => { setInput(e.target.value); updateSkillQuery(e.target.value) }}
             onKeyDown={onKeyDown} />
         </div>
-        <div className="composer-bar">
-          <MenuButton icon={attaching ? 'hourglass' : 'paperclip'} help={L('参照・フォルダを添付')} items={() => [
-            { label: L('選択した Card を参照に追加'), disabled: !tab || tab.selection.size === 0, action: () => { if (tab) for (const k of [...tab.selection].sort()) chat.addReference({ kind: 'card', card: k }) } },
-            { label: L('フォルダを添付…'), disabled: attaching || !session.connected, action: () => setPicking(true) },
-          ]} />
-          {/* The model, as quiet text under the input (a menu, not a pop-up box). */}
-          <button type="button" className="model-menu" disabled={!chat.provider.remote} title={L('モデル（接続先: {0}）', chat.provider.name)}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              // Every connection set up, with its models: choosing one switches to it.
-              const items = (list: typeof connections) => {
-                const current = chat.provider.provider
-                const model = chat.provider.model
-                const options = modelOptions(current, model)
-                const { effort, fast } = chat.provider
-                return [
-                  { label: 'Effort', disabled: true },
-                  ...(options.efforts.length
-                    ? [{ label: options.defaultEffort ? L('既定（{0}）', options.defaultEffort) : L('既定'), checked: !effort, action: () => chooseOption({ effort: '' }) },
-                       ...AGENT.modelOptions.efforts.filter((l) => options.efforts.includes(l)).map((l) => ({ label: l, checked: l === effort, action: () => chooseOption({ effort: l }) }))]
-                    : [{ label: L('このモデルでは選べません（公式の文書で対応を確かめたモデルだけ選べます）'), disabled: true }]),
-                  'divider' as const,
-                  options.fastPrice === undefined
-                    ? { label: fastUnavailable(current), disabled: true }
-                    : { label: L('Fast mode（料金は通常の {0} 倍）', options.fastPrice), checked: !!fast, action: () => chooseOption({ fastModel: fast ? '' : model }) },
-                  ...list.flatMap((c) => [
-                    'divider' as const,
-                    { label: c.name, disabled: true },
-                    ...c.models.map((m) => ({ label: modelName(m), checked: c.id === current && m === chat.provider.model, action: () => choose(c.id, m) })),
-                  ]),
-                ]
-              }
-              // The saved lists at once; each connection's new list when it comes.
-              const menu = showMenu({ clientX: r.left, clientY: r.bottom + 2 }, items(connections))
-              const show = () => loadConnections().then((list) => {
-                menu.update(items(list))
-                return list
-              })
-              void chat.refreshProvider().then(show).catch(() => connections).then((list) => modelLists.current.refresh(list.map((c) => c.id), (id, ok) => {
-                if (ok) void (id === 'chatgpt' ? chat.refreshProvider() : Promise.resolve()).then(show).catch(() => {})
-              }))
-            }}>
-            <span className="ellipsis">{[modelName(model), chat.provider.effort, chat.provider.fast && 'Fast'].filter(Boolean).join(' · ')}</span>
-            <Icon name="chevron.down" size={8} />
-          </button>
-          <button type="button" className="model-menu" disabled={!chat.provider.thoughtModel}
-            title={chat.thoughts.label} aria-label={chat.thoughts.label} aria-pressed={chat.thoughts.enabled}
-            onClick={() => { if (!chat.thoughts.toggle()) setAskThoughts(true) }}>
-            <Icon name={chat.thoughts.enabled ? 'bubble.left.and.text.bubble.right.fill' : 'bubble.left.and.text.bubble.right'} />
-            {chat.thoughts.enabled && <span className="caption2">{L('入力 {0}、出力 {1}', chat.thoughts.usage.inputTokens, chat.thoughts.usage.outputTokens)}</span>}
-          </button>
-          <span className="spacer" />
-          <span className="caption2 tertiary" title={L('直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 {0}、キャッシュに書いた量 {1}', chat.usage.cacheReadTokens ?? 0, chat.usage.cacheWriteTokens ?? 0)}>{Math.floor(chat.usage.inputTokens / 1000)}k</span>
+        <span className="composer-side composer-send">
           {chat.busy
-            ? <button type="button" className="send-button" onClick={() => chat.cancel()} title={L('回答を停止（Workflow の実行は止まりません）')} aria-label={L('回答を停止')}><Icon name="stop.circle.fill" size={22} /></button>
+            ? <button type="button" className="send-button" onClick={() => chat.cancel()} title={L('回答を停止（Workflow の実行は止まりません）')} aria-label={L('回答を停止')}><Icon name="stop.fill" size={10} /></button>
             : <button type="button" className="send-button" disabled={!chat.ready || !input.trim() || attaching || !session.connected || !chat.available} onClick={send}
-                title={prefs.sendKey === 'returnKey' ? L('送信（Return）') : L('送信（{0}Return）', cmd)} aria-label={L('送信')}><Icon name="arrow.up.circle.fill" size={22} /></button>}
-        </div>
+                title={prefs.sendKey === 'returnKey' ? L('送信（Return）') : L('送信（{0}Return）', cmd)} aria-label={L('送信')}><Icon name="arrow.up" size={14} /></button>}
+        </span>
+      </div>
+      {/* The conversation's settings, as quiet text under the input (menus, not pop-up boxes). */}
+      <div className="composer-settings">
+        {/* The model. */}
+        <button type="button" className="model-menu" disabled={!chat.provider.remote} title={L('モデル（接続先: {0}）', chat.provider.name)}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            // Every connection set up, with its models: choosing one switches to it.
+            const items = (list: typeof connections) => {
+              const current = chat.provider.provider
+              const model = chat.provider.model
+              const options = modelOptions(current, model)
+              const { effort, fast } = chat.provider
+              return [
+                { label: 'Effort', disabled: true },
+                ...(options.efforts.length
+                  ? [{ label: options.defaultEffort ? L('既定（{0}）', options.defaultEffort) : L('既定'), checked: !effort, action: () => chooseOption({ effort: '' }) },
+                     ...AGENT.modelOptions.efforts.filter((l) => options.efforts.includes(l)).map((l) => ({ label: l, checked: l === effort, action: () => chooseOption({ effort: l }) }))]
+                  : [{ label: L('このモデルでは選べません（公式の文書で対応を確かめたモデルだけ選べます）'), disabled: true }]),
+                'divider' as const,
+                options.fastPrice === undefined
+                  ? { label: fastUnavailable(current), disabled: true }
+                  : { label: L('Fast mode（料金は通常の {0} 倍）', options.fastPrice), checked: !!fast, action: () => chooseOption({ fastModel: fast ? '' : model }) },
+                ...list.flatMap((c) => [
+                  'divider' as const,
+                  { label: c.name, disabled: true },
+                  ...c.models.map((m) => ({ label: modelName(m), checked: c.id === current && m === chat.provider.model, action: () => choose(c.id, m) })),
+                ]),
+              ]
+            }
+            // The saved lists at once; each connection's new list when it comes.
+            const menu = showMenu({ clientX: r.left, clientY: r.bottom + 2 }, items(connections))
+            const show = () => loadConnections().then((list) => {
+              menu.update(items(list))
+              return list
+            })
+            void chat.refreshProvider().then(show).catch(() => connections).then((list) => modelLists.current.refresh(list.map((c) => c.id), (id, ok) => {
+              if (ok) void (id === 'chatgpt' ? chat.refreshProvider() : Promise.resolve()).then(show).catch(() => {})
+            }))
+          }}>
+          <span className="ellipsis">{[modelName(model), chat.provider.effort, chat.provider.fast && 'Fast'].filter(Boolean).join(' · ')}</span>
+          <Icon name="chevron.down" size={8} />
+        </button>
+        <button type="button" className="model-menu" disabled={!chat.provider.thoughtModel}
+          title={chat.thoughts.label} aria-label={chat.thoughts.label} aria-pressed={chat.thoughts.enabled}
+          onClick={() => { if (!chat.thoughts.toggle()) setAskThoughts(true) }}>
+          <Icon name={chat.thoughts.enabled ? 'bubble.left.and.text.bubble.right.fill' : 'bubble.left.and.text.bubble.right'} size={11} />
+          <span className="ellipsis">{L('思考の過程を描く')}</span>
+          {chat.thoughts.enabled && <span className="ellipsis">{L('入力 {0}、出力 {1}', chat.thoughts.usage.inputTokens, chat.thoughts.usage.outputTokens)}</span>}
+        </button>
+        <span className="spacer" />
+        <span className="tertiary" title={L('直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 {0}、キャッシュに書いた量 {1}', chat.usage.cacheReadTokens ?? 0, chat.usage.cacheWriteTokens ?? 0)}>{Math.floor(chat.usage.inputTokens / 1000)}k</span>
       </div>
       {askThoughts && <Sheet onClose={() => setAskThoughts(false)} width={520}>
         <div className="confirm">

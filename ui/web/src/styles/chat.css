@@ -60,17 +60,30 @@
 .skill-picker { background: var(--control-bg); border-radius: 6px; border: 0; padding: 2px; }
 .skill-item { border-radius: 4px; padding: 3px 6px; width: 100%; }
 .skill-item.highlighted { background: var(--accent-soft); }
-.composer-box { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; background: var(--text-bg); border-radius: 12px; border: 1px solid color-mix(in srgb, var(--secondary) 25%, transparent); }
+/* One line: a pill with "+", the text and send. Several lines: a rounded box,
+   the text over a row with "+" (left) and send (right). The gap is COMPOSER_GAP in chat.tsx. */
+.composer-box { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "attach input send"; align-items: center; gap: 6px;
+  padding: 4px 5px; background: var(--text-bg); border-radius: 999px; border: 1px solid color-mix(in srgb, var(--secondary) 25%, transparent); }
+.composer-box.multiline { grid-template-areas: "input input input" "attach . send"; border-radius: 18px; padding: 8px 5px 4px; row-gap: 4px; }
 .composer-box.focused { border-color: color-mix(in srgb, var(--secondary) 50%, transparent); }
-.composer-input { position: relative; display: flex; }
+.composer-attach { grid-area: attach; display: inline-flex; }
+.composer-attach .btn { width: 26px; height: 26px; border-radius: 50%; justify-content: center; color: var(--secondary); }
+.composer-attach .btn:not(:disabled):hover { color: var(--label); background: var(--hover); }
+.composer-send { grid-area: send; display: inline-flex; }
+.composer-input { grid-area: input; position: relative; display: flex; min-width: 0; }
+.composer-box.multiline .composer-input { padding: 0 5px; }
 .composer-placeholder { position: absolute; left: 5px; top: 1px; color: color-mix(in srgb, var(--secondary) 60%, transparent); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 10px); }
-.chat-input { flex: 1; font: inherit; font-size: 13px; line-height: 17px; color: var(--label); background: transparent; border: 0; outline: none; resize: none; padding: 1px 5px; min-height: 22px; max-height: 160px; height: 22px; overflow-y: hidden; user-select: text; }
-.composer-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.model-menu { display: inline-flex; align-items: center; gap: 3px; border: 0; background: none; padding: 0 2px; color: var(--secondary); font-size: 11px; min-width: 0; max-width: 55%; cursor: default; }
+.composer-box.multiline .composer-placeholder { left: 10px; }
+.chat-input { flex: 1; min-width: 0; font: inherit; font-size: 13px; line-height: 17px; color: var(--label); background: transparent; border: 0; outline: none; resize: none; padding: 1px 5px; min-height: 22px; max-height: 160px; height: 22px; overflow-y: hidden; user-select: text; }
+.send-button { width: 26px; height: 26px; border: 0; border-radius: 50%; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: #fff; cursor: default; }
+.send-button:disabled { background: color-mix(in srgb, var(--secondary) 30%, transparent); }
+.send-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The conversation's settings under the box: quiet small text. */
+.composer-settings { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 12px; font-size: 11px; }
+.model-menu { display: inline-flex; align-items: center; gap: 3px; border: 0; background: none; padding: 0; color: var(--secondary); font: inherit; min-width: 0; max-width: 55%; cursor: default; }
 .model-menu:not(:disabled):hover { color: var(--label); }
 .model-menu:disabled { opacity: 0.6; }
-.send-button { border: 0; background: none; padding: 0; display: inline-flex; color: var(--accent); cursor: default; }
-.send-button:disabled { color: color-mix(in srgb, var(--secondary) 50%, transparent); }
+.model-menu[aria-pressed="true"] { color: var(--accent); }
 
 /* ---- Application settings ---- */
 .settings-window { display: flex; height: 100%; min-height: 0; }
