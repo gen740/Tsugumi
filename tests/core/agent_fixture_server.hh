@@ -42,6 +42,9 @@ auto Read(const std::filesystem::path& path) -> std::string;
 // Wait for a file publication or a change to its parent directory.
 auto WaitForPath(const std::filesystem::path& path,
                  const std::function<bool()>& ready, int pid = -1) -> bool;
+// Wait until the process pid, which need not be a child, has exited; false
+// after timeout milliseconds.
+auto WaitForExit(int pid, int timeout) -> bool;
 auto Readiness(ChildProcess& process, const std::filesystem::path& path,
                const std::filesystem::path& log) -> std::string;
 

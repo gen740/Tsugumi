@@ -680,7 +680,7 @@ TEST_F(AgentFixture, RestartAndObservationLeaveTheTurnInterruptedUntilResume) {
   host.reset();
   external.reset();
   human.reset();
-  service.Stop(true);
+  CrashHost();
   StartHost();
   model.Release();
   EXPECT_FALSE(model.WaitForRequests(2, 150ms));
@@ -741,7 +741,7 @@ TEST_F(AgentProjectFixture,
   host.reset();
   external.reset();
   human.reset();
-  service.Stop(true);
+  CrashHost();
   StartHost();
   const auto snapshot = Get(conversation).View();
   EXPECT_TRUE(JsonBool(snapshot, "/resumable"));

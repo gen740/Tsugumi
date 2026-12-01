@@ -209,6 +209,22 @@ class AgentFixture : public ::testing::Test {
     host = ConnectHost();
   }
 
+  // Kills hostd as a crash does, then waits for its tsugumi-agentd. The Agent
+  // ends on its own when its link closes, interrupting its turns and releasing
+  // each project's agent.lock; until then a new host's Agent cannot open those
+  // conversations and reads them as not found.
+  auto CrashHost() -> void {
+    // hostd logs each Agent it starts; host.log begins with this host.
+    const auto log = Read(directory.path / "host.log");
+    constexpr std::string_view started = "Started the Agent process (PID ";
+    const auto at = log.rfind(started);
+    service.Stop(true);
+    if (at == std::string::npos) return;
+    const auto agent = std::stoi(log.substr(at + started.size()));
+    if (!WaitForExit(agent, 10000))
+      throw std::runtime_error("the crashed host's Agent did not exit");
+  }
+
   auto Connect(bool user, bool websocket = false)
       -> std::unique_ptr<client::Connection> {
     client::Options options;

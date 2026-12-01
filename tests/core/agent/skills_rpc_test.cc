@@ -676,7 +676,7 @@ TEST_F(SkillsFixture, ResumeRejectsAChangedSkill) {
   ASSERT_TRUE(
       ScopedSend(conversation, "selected-by-name", false).Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
-  service.Stop(true);
+  CrashHost();
   model.Release();
   StartHost();
 
@@ -734,7 +734,7 @@ TEST_F(SkillsFixture, InterruptedSkillCommitsItsAnswerOnce) {
   model.Queue(AnthropicText("Lost answer."), true);
   ASSERT_TRUE(ScopedSend(conversation, "recovered").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
-  service.Stop(true);
+  CrashHost();
   model.Release();
   const auto path =
       directory.path / "project/.tsugumi/sessions" / (conversation + ".jsonl");
@@ -770,7 +770,7 @@ TEST_F(SkillsFixture, InterruptedSkillCommitsItsAnswerOnce) {
 
   // Reconstruct the durable state between the helper commit and the parent
   // commit. The completed helper stays in the real store.
-  service.Stop(true);
+  CrashHost();
   pending_turn["state"] = json::Quote("running");
   Write(path, Read(path) + "[" +
                   json::Encode(json::Members{
