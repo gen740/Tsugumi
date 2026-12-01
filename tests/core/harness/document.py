@@ -17,6 +17,9 @@ PROTOCOL = Path(__file__).resolve().parents[3] / "protocol"
 MACHINE = {"arm64": "aarch64", "amd64": "x86_64"}.get(
     platform.machine().lower(), platform.machine().lower())
 NATIVE_SYSTEM = f"{MACHINE}-{'darwin' if sys.platform == 'darwin' else 'linux'}"
+# Fixture Cards run on the test host's tsugumid and in the shared VM's Linux
+# guest: list both, so each worker runs them natively (no emulator).
+CARD_SYSTEMS = list(dict.fromkeys([NATIVE_SYSTEM, f"{MACHINE}-linux"]))
 
 SYMBOLS = {
     "code": "chevron.left.forwardslash.chevron.right",
@@ -48,7 +51,7 @@ def card_document(fields):
         body["inputs"] = [{"name": "a"}, {"name": "b"}]
     if kind == "code":
         body.update(inputs=[], reuseWorker=False, timeoutSeconds=0, buildTimeoutSeconds=0,
-                    recordLogs="project", systems=[NATIVE_SYSTEM])
+                    recordLogs="project", systems=CARD_SYSTEMS)
     body.update(fields)
     if kind == "code":
         sandbox = body.get("sandbox", {})

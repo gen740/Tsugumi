@@ -101,9 +101,10 @@ TSUGUMI_TEST_DEMO_RUNS=1 TSUGUMI_TEST_NETWORK_DEMOS=1 \
   nix develop -c python3 tests/run-isolated.py python3 -m pytest -q tests/python/test_demo*.py
 ```
 
-The shared-VM suites also require an explicit opt-in on an Apple silicon Mac with the VM image installed. Build the signed controller first, then run:
+The shared-VM suites also require an explicit opt-in on an Apple silicon Mac with the VM image installed. Build the signed controller, hostd and its cache server first (without `tsugumi-cached` a Card's build outputs cannot be published and its run fails; the tests point hostd at `build/hostd/cache/tsugumi-cached` unless `TSUGUMI_CACHED` is set), then run:
 
 ```sh
+nix develop -c ninja -C build tsugumi-hostd tsugumi-cached
 vm/macos/tools/build-vmctl.sh
 TSUGUMI_TEST_SHARED_VM=1 nix develop -c python3 tests/run-isolated.py python3 -m pytest -q \
   tests/python/test_shared_vm.py tests/python/test_cards_shared_vm.py tests/python/test_workers.py
