@@ -86,6 +86,38 @@ def test_demo_locks_and_parameters(language):
                 assert re.sub(r"\s", "", text) != "{}", params
 
 
+def kit_rev_mismatches(demos: Path, flake_lock: dict) -> list[str]:
+    """Demo locks whose tsugumi-kit rev differs from this repository's pin."""
+    expected = flake_lock["nodes"]["tsugumi-kit"]["locked"]["rev"]
+    mismatches = []
+    for lock in sorted(demos.glob("*/**/tsugumi.lock")):
+        entries = [entry for entry in json.loads(lock.read_text())["entries"]
+                   if entry["name"] == "tsugumi-kit"]
+        if [entry["rev"] for entry in entries] != [expected]:
+            mismatches.append(f"{lock.relative_to(demos)}: {[entry['rev'] for entry in entries]}")
+    return mismatches
+
+
+def test_demo_locks_pin_the_kit_of_flake_lock():
+    """Each bundled demo runs with the kit this repository is tested against.
+    A demo pinning another kit rev can break with an SDK change CI never sees."""
+    flake_lock = json.loads((Path(__file__).resolve().parents[2] / "flake.lock").read_text())
+    assert kit_rev_mismatches(ROOT, flake_lock) == []
+
+
+def test_kit_rev_check_reports_a_differing_rev(tmp_path):
+    flake_lock = json.loads((Path(__file__).resolve().parents[2] / "flake.lock").read_text())
+    lock = sorted(ROOT.glob("*/**/tsugumi.lock"))[0]
+    copy = tmp_path / lock.relative_to(ROOT)
+    copy.parent.mkdir(parents=True)
+    data = json.loads(lock.read_text())
+    for entry in data["entries"]:
+        if entry["name"] == "tsugumi-kit":
+            entry["rev"] = "0" * 40
+    copy.write_text(json.dumps(data))
+    assert kit_rev_mismatches(tmp_path, flake_lock) == [f"{copy.relative_to(tmp_path)}: {['0' * 40]}"]
+
+
 def check_front_matter(path):
     fence, front, _ = path.read_text().split("---\n", 2)
     assert not fence, path
