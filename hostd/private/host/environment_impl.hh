@@ -74,6 +74,7 @@ struct Environments::Impl {
     std::optional<FileIdentity> control_directory;
     std::optional<FileIdentity> ready_file;
     std::optional<FileIdentity> capability_file;
+    std::filesystem::path capability_path;
     int64_t pid = 0;
     bool child = false;
     bool removed = false;

@@ -535,7 +535,7 @@ struct Service::State {
         const auto key = query.text(3);
         if (options.vm.binary.empty() || key.empty()) continue;
         capability = fs::read_file(options.environment.directory / key /
-                                   "control/execution-broker-capability")
+                                   "execution-broker-capability")
                          .value_or("");
         if (capability.empty()) continue;
       }

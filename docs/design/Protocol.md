@@ -56,7 +56,7 @@ No fields.
 | [`ProjectSave`](#projectsave) | SaveResult | Apply whole-document changes atomically at base_rev. |
 | [`ProjectReload`](#projectreload) | SaveResult | Import external edits into the accepted document at base_rev. |
 | [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | Check a revision. targets: Cards to check, empty for all; mode defaults to executable. |
-| [`ProjectShell`](#projectshell) | ProjectShellResult | Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH are run through Nix, e.g. `nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`. timeout_ms 1..600000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output. |
+| [`ProjectShell`](#projectshell) | ProjectShellResult | Run a bash command as the project's shell user in the VM, in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output. |
 | [`ProjectCacheClear`](#projectcacheclear) | ProjectCacheClearResult | Clear this project's build cache. |
 | [`ProjectCacheUsage`](#projectcacheusage) | ProjectCacheUsageResult | Measure build cache usage. |
 | [`OperationGet`](#operationget) | OperationResult | Read the outcome of an operation by op_id. |
@@ -121,7 +121,6 @@ No fields.
 | --- | --- | --- | --- |
 | `op_id` | `string` | yes |  |
 | `command` | `string` | yes |  |
-| `timeout_ms` | `uint32` |  |  |
 | `working_directory` | `string` |  | Explicit workspace relative to the project root; absent uses the project. |
 | `mounts` | `[ShellMount]` |  | Folders linked into the workspace by name while the command runs. |
 | `output_prefix` | `string` |  | Persist full stdout/stderr below this project-relative prefix. |

@@ -2,7 +2,10 @@
 // buffer. Events have request_id 0. Replies echo their request's ID.
 namespace Tsugumi.VMGuest;
 
-table Start { key:string (required); host_name:string (required); slot:ubyte; rpc_trace:bool; origins:[string]; move_old_state:bool; }
+// broker_capability: the project's execution-broker capability. vmd keeps it
+// on the project's private tmpfs, readable by the core's user only, never on
+// a share another user of the project can read.
+table Start { key:string (required); host_name:string (required); slot:ubyte; rpc_trace:bool; origins:[string]; move_old_state:bool; broker_capability:string; }
 table Stop { key:string (required); }
 table Forget { key:string (required); }
 table ClearBuildRoots { key:string (required); }

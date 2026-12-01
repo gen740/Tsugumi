@@ -37,18 +37,40 @@ def test_shell_uses_project_user_and_cwd_and_preserves_binary_output(shell_daemo
     assert result.exitCode == 7
 
 
-@pytest.mark.parametrize("command", ["exec 1>&- 2>&-; sleep 20", "trap '' TERM; while :; do :; done"])
-def test_timeout_works_after_pipes_close_or_term_is_ignored(shell_daemon, command):
-    """A command cannot evade its deadline by closing output or ignoring TERM."""
-    result = shell(shell_daemon.connect(), command, timeoutMs=100)
-    assert result.timedOut
+def cancelled(shell_daemon, project, command):
+    """Starts `command` (which writes ./started first), then cancels it by
+    closing the connection, and returns the operation's recorded result."""
+    client = shell_daemon.connect()
+    operation = new_id()
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        pending = threads.submit(shell, client, command, opId=operation)
+        wait_for_file(project / "started", timeout=TIMEOUT)
+        client.close()
+        with pytest.raises((ConnectionError, OSError)):
+            pending.result()
+    return shell(shell_daemon.connect(), command, opId=operation)
+
+
+@pytest.mark.parametrize("command", ["printf x > started; exec 1>&- 2>&-; sleep 20",
+                                     "trap '' TERM; printf x > started; while :; do :; done"])
+def test_cancelling_works_after_pipes_close_or_term_is_ignored(shell_daemon, project, command):
+    """A command has no time limit of its own, and cannot evade cancellation by
+    closing output or ignoring TERM."""
+    result = cancelled(shell_daemon, project, command)
+    assert result.cancelled
     assert result.exitCode == -1 and result.signal > 0
 
 
-def test_output_without_newlines_is_bounded_and_does_not_block_timeout(shell_daemon):
+def test_a_command_limits_itself_with_timeout(shell_daemon):
+    """A command that wants a limit runs under coreutils' timeout."""
+    result = shell(shell_daemon.connect(), "timeout 0.2 sleep 20")
+    assert result.exitCode == 124 and not result.cancelled
+
+
+def test_output_without_newlines_is_bounded_and_does_not_block_cancelling(shell_daemon, project):
     """Flooding stderr without newlines is truncated while cancellation remains responsive."""
-    result = shell(shell_daemon.connect(), "while :; do printf '012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789' >&2; done", timeoutMs=500)
-    assert result.timedOut and result.stderrTruncated
+    result = cancelled(shell_daemon, project, "head -c 300000 /dev/zero | tr '\\0' 0 >&2; printf x > started; while :; do printf '012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789' >&2; done")
+    assert result.cancelled and result.stderrTruncated
     assert len(result.stderrBytes) == 262144
 
 
@@ -89,9 +111,9 @@ def test_disconnecting_cancels_the_command_and_saves_the_result(shell_daemon, pr
     assert not (project / "escaped").exists()
 
 
-@pytest.mark.parametrize("command,fields", [("", {}), ("x\0y", {}), ("true", {"timeoutMs": 0}), ("true", {"timeoutMs": 600001})])
+@pytest.mark.parametrize("command,fields", [("", {}), ("x\0y", {})])
 def test_invalid_shell_requests_do_not_start_a_command(shell_daemon, command, fields):
-    """Invalid command strings and deadlines fail before execution."""
+    """Invalid command strings fail before execution."""
     with pytest.raises(RpcFailure) as failure:
         shell(shell_daemon.connect(), command, **fields)
     assert failure.value.kind == "invalid_request"

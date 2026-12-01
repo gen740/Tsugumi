@@ -620,17 +620,16 @@ table RunStatusRequest { run_id:string (id: 0); }
 
 table ShellMount { path:string (required); name:string (required); project_relative:bool; }
 
-/// -> ProjectShellResult. Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH are run through Nix, e.g. `nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`. timeout_ms 1..600000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output.
+/// -> ProjectShellResult. Run a bash command as the project's shell user in the VM, in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output.
 table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);
-  timeout_ms:uint32 = null (id: 2);
   /// Explicit workspace relative to the project root; absent uses the project.
-  working_directory:string (id: 3);
+  working_directory:string (id: 2);
   /// Folders linked into the workspace by name while the command runs.
-  mounts:[ShellMount] (id: 4);
+  mounts:[ShellMount] (id: 3);
   /// Persist full stdout/stderr below this project-relative prefix.
-  output_prefix:string (id: 5);
+  output_prefix:string (id: 4);
 }
 
 table ProjectShellResult {
@@ -639,10 +638,9 @@ table ProjectShellResult {
   exit_code:int32 = -1 (id: 2);
   signal:int32 (id: 3);
   cancelled:bool (id: 4);
-  timed_out:bool (id: 5);
-  stdout_truncated:bool (id: 6);
-  stderr_truncated:bool (id: 7);
-  output_prefix:string (id: 8);
+  stdout_truncated:bool (id: 5);
+  stderr_truncated:bool (id: 6);
+  output_prefix:string (id: 7);
 }
 
 /// -> RunPage. List the project's runs, newest first.

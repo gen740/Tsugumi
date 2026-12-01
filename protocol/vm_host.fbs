@@ -13,7 +13,7 @@ table Watch {}
 // helper fails the start with it instead of booting.
 table Boot { key:string; broker_socket:string (required); cache_configuration:string (trace_secret); cache_netrc:string (trace_secret); cache_problem:string; resources:Tsugumi.Host.VMResources (required); }
 table Mount { name:string (required); path:string (required); read_only:bool; }
-table Run { key:string (required); mounts:[Mount]; origins:[string]; host_name:string (required); rpc_trace:bool; move_old_state:bool; }
+table Run { key:string (required); mounts:[Mount]; origins:[string]; host_name:string (required); rpc_trace:bool; move_old_state:bool; broker_capability:string (trace_secret); }
 enum ProcessAction:ubyte { Inspect, Stop }
 table ProcessRequest { key:string (required); action:ProcessAction; }
 union RequestPayload { Watch, Boot, Run, ProcessRequest, Reset, HostRuntimeRequest:Tsugumi.Host.HostRuntimeRequest, HostTerminalRequest:Tsugumi.Host.HostTerminalRequest }

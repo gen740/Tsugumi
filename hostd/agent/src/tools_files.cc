@@ -476,8 +476,7 @@ auto Tools::FileOperation(const std::string& conversation,
     shell_result["value"] = json::Encode(output);
     if (stop.stop_requested()) throw Cancelled();
     if (json::Get(output, "exit_code", "-1") != "0" ||
-        json::Bool(json::Get(output, "cancelled")) ||
-        json::Bool(json::Get(output, "timed_out")))
+        json::Bool(json::Get(output, "cancelled")))
       return json::Encode(shell_result);
     // Read only the project portion, never walk mounted attached
     // content/scratch.

@@ -885,13 +885,13 @@ TEST_F(AgentProjectFixture,
             "scratch-data");
   for (const auto* command :
        {"printf broken > definitions/edit/src/data.txt; exit 7",
-        "printf broken > definitions/edit/src/data.txt; sleep 20",
+        "printf broken > definitions/edit/src/data.txt; timeout 0.1 sleep 20",
         "printf broken > definitions/edit/_card.json",
         "printf broken > tsugumi.json",
         "printf broken > definitions/edit/_outputs.fbs"}) {
     const auto failed =
         Tool(conversation, "project_shell",
-             "{\"command\":" + Quote(command) + ",\"timeout_ms\":100}");
+             "{\"command\":" + Quote(command) + "}");
     EXPECT_EQ(Read(directory.path / "project/definitions/edit/src/data.txt"),
               "after\n")
         << failed.View();
@@ -924,7 +924,7 @@ TEST_F(AgentProjectFixture,
     auto pending = std::async(std::launch::async, [&] {
       return Tool(
           conversation, "project_shell",
-          R"({"command":"printf staged > definitions/edit/src/data.txt; mkfifo scratch/release && printf ready > scratch/started && read -r released < scratch/release","timeout_ms":10000})");
+          R"({"command":"printf staged > definitions/edit/src/data.txt; mkfifo scratch/release && printf ready > scratch/started && read -r released < scratch/release"})");
     });
     std::filesystem::path marker;
     // The private scratch directory is chosen by the Host. Agent exposes
@@ -1762,7 +1762,7 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
   ModelServer model;
   model.Queue(
       AnthropicTool("shell", "project_shell",
-                          R"({"command":"sleep 20","timeout_ms":30000})"));
+                          R"({"command":"sleep 20"})"));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Start a command, then wait.").Code().empty());
   // Scratch is private. Wait for the recorded call rather than writing a
@@ -1793,7 +1793,7 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("external-shell-cancel");
   auto pending = std::async(std::launch::async, [&] {
     return Tool(conversation, "project_shell",
-                R"({"command":"sleep 20","timeout_ms":30000})");
+                R"({"command":"sleep 20"})");
   });
   // Agent exposes toolStarted through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;

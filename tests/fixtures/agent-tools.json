@@ -372,15 +372,12 @@
   },
   {
     "name": "project_shell",
-    "description": "Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH are run through Nix, e.g. `nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`. timeout_ms 1..600000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output.",
+    "description": "Run a bash command as the project's shell user in the VM, in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "command": {
           "type": "string"
-        },
-        "timeout_ms": {
-          "type": "integer"
         }
       },
       "required": [
