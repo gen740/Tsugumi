@@ -231,11 +231,13 @@ auto Service::project_shell(RequestIn& req, const std::atomic<bool>& cancelled)
                  "shell commands must run as an unprivileged project user");
   const auto* request = project_request(req)->value_as_ProjectShellRequest();
   const auto command = request->command()->str();
-  // This short shell endpoint exposes a caller-controlled runtime budget.
+  // The caller chooses the budget. Ten minutes covers a first `nix shell`
+  // fetching nixpkgs and substituting (or building) a tool; longer work is a
+  // Card's run, not a command.
   const auto timeout = request->timeout_ms().value_or(10000);
-  if (timeout == 0 || timeout > 30000)
+  if (timeout == 0 || timeout > 600000)
     throw Failed(FailureKind::invalid_request,
-                 "timeout_ms must be between 1 and 30000");
+                 "timeout_ms must be between 1 and 600000");
   if (command.empty() || command.size() > 65536 || command.contains('\0'))
     throw Failed(FailureKind::invalid_request,
                  "command must contain 1 to 65536 bytes without NUL");

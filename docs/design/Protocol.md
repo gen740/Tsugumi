@@ -50,16 +50,16 @@ No fields.
 | Request | Response | Description |
 | --- | --- | --- |
 | [`ProjectOpen`](#projectopen) | OpenResult | Creates (or replaces) the connection's subscription. |
-| [`ProjectInspect`](#projectinspect) | ProjectSnapshot | Read current documents, definitions, sources and revision. |
+| [`ProjectInspect`](#projectinspect) | ProjectSnapshot | Read the project's documents, definitions, sources and revision. |
 | [`ProjectHostRequirements`](#projecthostrequirements) | ProjectHostRequirements | Reads the accepted document, never the disk. |
-| [`CardId`](#cardid) | CardIdResult | Reserve a permanent unique Card id from stem; repeated calls reserve fresh ids. |
-| [`ProjectSave`](#projectsave) | SaveResult | Apply document changes atomically at base_rev. |
+| [`CardId`](#cardid) | CardIdResult | Reserve a new permanent Card id derived from stem. |
+| [`ProjectSave`](#projectsave) | SaveResult | Apply whole-document changes atomically at base_rev. |
 | [`ProjectReload`](#projectreload) | SaveResult | Import external edits into the accepted document at base_rev. |
-| [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | Check the latest revision; targets = [] means everything; mode = executable. |
-| [`ProjectShell`](#projectshell) | ProjectShellResult | Run a command in a staged Card source workspace; successful source edits save atomically. Attached folders are at attached/<SHA-256(path)[0:16]>; scratch/ persists. timeout_ms defaults to 10000 (1..30000). Returns exit status, bounded stdout/stderr and full-output paths. |
+| [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | Check a revision. targets: Cards to check, empty for all; mode defaults to executable. |
+| [`ProjectShell`](#projectshell) | ProjectShellResult | Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH are run through Nix, e.g. `nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`. timeout_ms 1..600000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output. |
 | [`ProjectCacheClear`](#projectcacheclear) | ProjectCacheClearResult | Clear this project's build cache. |
 | [`ProjectCacheUsage`](#projectcacheusage) | ProjectCacheUsageResult | Measure build cache usage. |
-| [`OperationGet`](#operationget) | OperationResult |  |
+| [`OperationGet`](#operationget) | OperationResult | Read the outcome of an operation by op_id. |
 
 ### ProjectOpen
 
@@ -80,7 +80,7 @@ No fields.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `stem` | `string` | yes |  |
-| `project_path` | `string` |  | Project-relative directory: empty for the root, or externals/<id>/, repeated for nesting. May name a project being created in the same draft. |
+| `project_path` | `string` |  | "" (root) or externals/<id>/, repeated for nesting. |
 
 ### ProjectSave
 
@@ -110,7 +110,7 @@ No fields.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `at_rev` | `uint64` |  | Omitted: the latest revision. |
+| `at_rev` | `uint64` |  |  |
 | `targets` | `[CardPath]` |  |  |
 | `mode` | `ValidateMode` |  |  |
 | `changes` | `[DocumentChange]` |  | Proposed changes (as in project_save): the document as it would be after them is checked and nothing is saved. For the apps' editors; the model is not offered this field (it saves, then checks). |
@@ -147,16 +147,16 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`ProjectFileList`](#projectfilelist) | SourcePage | List project files; depth = 0 (0..8), include_directories = false, limit = 100. |
-| [`ProjectFileStat`](#projectfilestat) | SourceInfo |  |
-| [`ProjectFileRead`](#projectfileread) | FileContent | Read a file page; offset defaults to 0, limit_bytes to 262144 (max 1 MiB). |
+| [`ProjectFileList`](#projectfilelist) | SourcePage | List project files. depth 0..8 (default 0), include_directories default false, limit default 100. |
+| [`ProjectFileStat`](#projectfilestat) | SourceInfo | Read a file's size and hash. |
+| [`ProjectFileRead`](#projectfileread) | FileContent | Read a page of a project file. offset default 0; limit_bytes default 262144, max 1 MiB. |
 
 ### ProjectFileList
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `path` | `string` | yes | Relative to the project; "" or "." is the project folder. |
-| `at_rev` | `uint64` |  | Omitted: the latest revision. |
+| `path` | `string` | yes | Project-relative; "" is the project folder. |
+| `at_rev` | `uint64` |  |  |
 | `depth` | `uint32` |  |  |
 | `include_directories` | `bool` |  |  |
 | `cursor` | `string` |  |  |
@@ -174,7 +174,7 @@ No fields.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `path` | `string` | yes |  |
-| `at_rev` | `uint64` |  | Omitted: the latest revision. |
+| `at_rev` | `uint64` |  |  |
 | `if_hash` | `string` |  |  |
 | `offset` | `uint64` |  |  |
 | `limit_bytes` | `uint32` |  |  |
@@ -183,21 +183,21 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`EvaluateNix`](#evaluatenix) | EvaluateNixResult | Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files. |
-| [`CardDependencies`](#carddependencies) | CardDependenciesResult | Inspect the saved Code Card's build plan for its execution system. Return its runtime closure if the output is already realised in the project core's Nix store. An unbuilt output returns built=false and an empty list. If eligible workers would require different plans, the request returns unsupported without running a placement probe. |
+| [`EvaluateNix`](#evaluatenix) | EvaluateNixResult | Evaluate a Nix expression in a saved Card's directory on the local system, with its nixPath, params and inputs in scope; returns JSON. |
+| [`CardDependencies`](#carddependencies) | CardDependenciesResult | Read a saved Code Card's build plan and, if its output is built, its runtime closure (built=false otherwise). Unsupported when eligible workers need different plans. |
 | [`NixPathLockSource`](#nixpathlocksource) | NixPathLockedSource | Fetch a source for an explicit Host lock update. |
 | [`RewriteParamLiteral`](#rewriteparamliteral) | RewrittenParamLiteral | Prepare a guarded params.nix edit for the Host. |
-| [`InputTypes`](#inputtypes) | InputTypesResult | Read resolved incoming sources and full types. output_port selects an upstream output instead. |
-| [`OutputTypes`](#outputtypes) | OutputTypesResult | Compile _outputs.fbs text to reflection schema; port and type_name optionally set an output's type in returned text. |
+| [`InputTypes`](#inputtypes) | InputTypesResult | Read a Card's incoming wires with their sources and full FlatBuffers schemas, or with output_port, that output's. |
+| [`OutputTypes`](#outputtypes) | OutputTypesResult | Compile _outputs.fbs text; port and type_name set that output's type in the returned text. |
 
 ### EvaluateNix
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `card` | `CardPath` | yes | Card path segments from the root project. |
+| `card` | `CardPath` | yes |  |
 | `at_rev` | `uint64` |  |  |
-| `expression` | `string` | yes | Nix expression relative to this Card's definition directory. |
-| `build` | `bool` |  | Realize the derivation returned by the expression. Defaults to false. |
+| `expression` | `string` | yes |  |
+| `build` | `bool` |  | Build the derivation the expression returns and return its files. |
 
 ### CardDependencies
 
@@ -241,10 +241,10 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`RunPlan`](#runplan) | RunPlanResult | Preview the Cards a run reaches; propagate defaults to true. |
-| [`Run`](#run) | RunAccepted | Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds. |
-| [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. A step can be silent for a long time: before cancelling, check with run_status that its CPU time has stopped growing and it is not waiting. |
-| [`RunStatus`](#runstatus) | RunStatus | Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage, what a remote execution waits for or builds, the derivations being built, CPU time and time since their last output. |
+| [`RunPlan`](#runplan) | RunPlanResult | List the Cards a run from card would reach. propagate default true. |
+| [`Run`](#run) | RunAccepted | Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone. |
+| [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. |
+| [`RunStatus`](#runstatus) | RunStatus | Read a run's state: run_id, or omitted, the active run, else the latest started run. |
 | [`WorkerProbeMeasure`](#workerprobemeasure) | WorkerProbeMeasurement | Replay the identified probe with the Card's current permissions. |
 
 ### RunPlan
@@ -264,7 +264,7 @@ No fields.
 | `origin` | `string` | yes |  |
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
-| `inputs` | `[PackedRunInput]` |  | Typed starting values for a packed debug run. |
+| `inputs` | `[PackedRunInput]` |  | Starting values of a packed debug run. |
 
 ### RunCancel
 
@@ -290,17 +290,17 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`RunHistory`](#runhistory) | RunPage | The project's runs, newest accepted first. |
-| [`RunInvocations`](#runinvocations) | InvocationPage | A Card's invocations in a run, ascending by number. |
+| [`RunHistory`](#runhistory) | RunPage | List the project's runs, newest first. |
+| [`RunInvocations`](#runinvocations) | InvocationPage | List a Card's invocations in a run, ascending. |
 | [`RunLatestInvocations`](#runlatestinvocations) | InvocationPage | Read each Card's latest invocation in a run. |
-| [`RunRecord`](#runrecord) | RecordResult | Read a Card's invocation record; choose invocation or follow_latest=true. |
-| [`RunValueRead`](#runvalueread) | FileContent | Read a recorded port value page; offset defaults to 0. |
+| [`RunRecord`](#runrecord) | RecordResult | Read a Card's invocation record: port values, artifacts and failures. Give invocation or follow_latest=true. |
+| [`RunValueRead`](#runvalueread) | FileContent | Read a page of a recorded port value. |
 | [`RunCategoryDelete`](#runcategorydelete) | RunCategoryDeleteResult | Delete one category from a finished run. |
-| [`RunHistoryDelete`](#runhistorydelete) | RunHistoryDeleteResult | Delete finished runs and their records, values, logs and files. ended_before is a Unix-millisecond cutoff; omitted means all finished runs. |
+| [`RunHistoryDelete`](#runhistorydelete) | RunHistoryDeleteResult | Delete finished runs with their records, values, logs and files. ended_before: Unix-millisecond cutoff; omitted deletes all finished runs. |
 | [`RunDefinitionPaths`](#rundefinitionpaths) | RunDefinitionPaths | Accepted definition files for the recorded Card and its enclosing Cards, or for the whole run if card is absent. |
-| [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken. |
-| [`ArtifactRead`](#artifactread) | FileContent | Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. |
-| [`LogRange`](#logrange) | LogSlice | Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. |
+| [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or the artifacts with artifact_ids. Each row says whether the artifact is broken. |
+| [`ArtifactRead`](#artifactread) | FileContent | Read a page of an artifact member. broken=true marks bytes from a damaged artifact. |
+| [`LogRange`](#logrange) | LogSlice | Read a run's log. invocation requires card. tail=true reads the end; next_offset continues. |
 | [`RunViewPictures`](#runviewpictures) | RunViewPictures | The recorded pictures of a run's views. |
 | [`RunViewPictureRead`](#runviewpictureread) | RunViewPictureContent | Read one whole recorded PNG. |
 | [`RunCheckpoints`](#runcheckpoints) | RunCheckpoints | The checkpoints a run reached, in the order reached. |
@@ -344,7 +344,7 @@ No fields.
 | --- | --- | --- | --- |
 | `run_id` | `string` | yes |  |
 | `card` | `CardPath` | yes |  |
-| `invocation` | `uint64` |  | Required: the invocation number; run_invocations lists a Card's invocations in a run. |
+| `invocation` | `uint64` |  |  |
 | `side` | `ValueSide` |  |  |
 | `port` | `string` | yes |  |
 | `offset` | `uint64` |  |  |
@@ -381,7 +381,7 @@ No fields.
 | `invocation` | `uint64` |  |  |
 | `cursor` | `string` |  |  |
 | `limit` | `uint32` |  |  |
-| `artifact_ids` | `[string]` |  | uuid text; without run_id. |
+| `artifact_ids` | `[string]` |  | UUIDs; without run_id. |
 
 ### ArtifactRead
 
@@ -391,7 +391,7 @@ No fields.
 | `member` | `string` |  |  |
 | `offset` | `uint64` |  |  |
 | `limit_bytes` | `uint32` |  |  |
-| `open_anyway` | `bool` |  | Read the current contents of a broken artifact only when the person chooses Open. |
+| `open_anyway` | `bool` |  | Read a broken artifact's current contents; set when the person chooses Open. |
 
 ### LogRange
 
@@ -400,11 +400,11 @@ No fields.
 | `run_id` | `string` | yes |  |
 | `card` | `CardPath` |  |  |
 | `invocation` | `uint64` |  |  |
-| `stream` | `LogStream` |  | output (a Card's stdout and stderr, in the order written), journal or build. |
+| `stream` | `LogStream` |  | output: a Card process's stdout and stderr; build: a Card's Nix evaluation and build; journal: the run's own log. |
 | `offset` | `uint64` |  |  |
 | `tail` | `bool` |  |  |
-| `limit_bytes` | `uint32` |  | Maximum number of bytes to read. Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice. |
-| `before` | `uint64` |  | Read up to limit_bytes immediately before this exclusive byte offset. Cannot be combined with tail or a nonzero offset. |
+| `limit_bytes` | `uint32` |  | Maximum bytes; the slice also fits this size escaped as JSON. |
+| `before` | `uint64` |  | Read up to limit_bytes ending before this byte offset; not with tail or offset. |
 | `terminal` | `bool` |  | Read the terminal display. Offsets and the size use four units per Unicode scalar. |
 | `terminal_since` | `uint64` |  | Raw byte size of the previous terminal update. Read the tail if a redraw overwrote cells since then. |
 | `live` | `bool` |  | Read the Card's output from the active run's transient log. |
@@ -483,9 +483,9 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`VersionMark`](#versionmark) | VersionResult | Commit saved changes and tag the version with name and message. |
-| [`VersionCheckout`](#versioncheckout) | SaveResult | Commit current changes and restore the project from commit. |
-| [`VersionGraph`](#versiongraph) | VersionGraph, newest first |  |
+| [`VersionMark`](#versionmark) | VersionResult | Commit saved changes as a version named name, with message. |
+| [`VersionCheckout`](#versioncheckout) | SaveResult | Commit current changes, then restore the project from commit. |
+| [`VersionGraph`](#versiongraph) | VersionGraph | List versions, newest first. |
 | [`VersionCanvas`](#versioncanvas) | VersionCanvas | Read a version's layout, definition kinds and connections. |
 | [`VersionNote`](#versionnote) | VersionNote | Neutral facts, cached in refs/notes/tsugumi-record. |
 | [`VersionDiff`](#versiondiff) | VersionDiff | Read a bounded patch of workflow, definitions and code. |
@@ -514,7 +514,7 @@ No fields.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `limit` | `uint32` |  |  |
-| `include_comments` | `bool` |  | Include the comment changes of each commit relative to its first parent. |
+| `include_comments` | `bool` |  | Include each commit's comment changes. |
 
 ### VersionCanvas
 
@@ -682,8 +682,6 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `CardSecretSetRequest` | `project_id: string` (required), `name: string` (required), `value: string`, `remove: bool` |
 | `HostPathListRequest` | `project_id: string` (required) |
 | `HostPathSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `path: string`, `remove: bool` |
-| `HostDeviceListRequest` | `project_id: string` (required) |
-| `HostDeviceSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `kind: Tsugumi.Document.DeviceKind`, `device: string`, `remove: bool` |
 | `RunCategoryDeleteRequest` | `project_id: string` (required), `run_id: string` (required), `category: Tsugumi.RPC.RunRecordCategory`, `op_id: string` (required) |
 | `TemplateListRequest` | `project_id: string` (required) |
 | `HostTemplateAddRequest` | `addition: TemplateAdd` (required) |
@@ -703,5 +701,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `McpInspectRequest` | `resource: string` (required), `token: string` (required) |
 | `McpConnectionsRequest` | None |
 | `McpConnectionActionRequest` | `id: string` (required), `action: McpAction` |
+| `HostDeviceListRequest` | `project_id: string` (required) |
+| `HostDeviceSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `kind: Tsugumi.Document.DeviceKind`, `device: string`, `remove: bool` |
 
-Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`.
+Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`, `HostDevices`.

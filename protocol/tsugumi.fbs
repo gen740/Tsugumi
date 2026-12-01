@@ -620,7 +620,7 @@ table RunStatusRequest { run_id:string (id: 0); }
 
 table ShellMount { path:string (required); name:string (required); project_relative:bool; }
 
-/// -> ProjectShellResult. Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. timeout_ms 1..30000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output.
+/// -> ProjectShellResult. Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH are run through Nix, e.g. `nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`. timeout_ms 1..600000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output.
 table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);

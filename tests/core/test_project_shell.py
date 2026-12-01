@@ -89,7 +89,7 @@ def test_disconnecting_cancels_the_command_and_saves_the_result(shell_daemon, pr
     assert not (project / "escaped").exists()
 
 
-@pytest.mark.parametrize("command,fields", [("", {}), ("x\0y", {}), ("true", {"timeoutMs": 0}), ("true", {"timeoutMs": 30001})])
+@pytest.mark.parametrize("command,fields", [("", {}), ("x\0y", {}), ("true", {"timeoutMs": 0}), ("true", {"timeoutMs": 600001})])
 def test_invalid_shell_requests_do_not_start_a_command(shell_daemon, command, fields):
     """Invalid command strings and deadlines fail before execution."""
     with pytest.raises(RpcFailure) as failure:
