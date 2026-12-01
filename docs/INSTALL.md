@@ -155,4 +155,4 @@ This removes all runtime generations carrying the installer's marker, their Nix 
 
 On Windows, run `tsugumi uninstall --yes` from Windows through the installed `tsugumi.cmd`. The command removes the installation in the default WSL distribution and deletes the Windows launcher only after success. Running it directly inside WSL leaves the Windows launcher in place; remove `%USERPROFILE%\.local\bin\tsugumi.cmd` separately in that case. WSL and its distributions are preserved.
 
-The native Mac app is separate: move `Tsugumi.app` from Applications to the Trash. Its shared support folder (`~/Library/Application Support/Tsugumi`) is preserved, so reinstalling can reuse the VM and settings. Do not remove that folder if another Tsugumi installation still uses it.
+The native Mac app is separate: quit it and move `Tsugumi.app` from Applications to the Trash; macOS removes its background item (the launch agent that runs its host service) with it. Its shared support folder (`~/Library/Application Support/Tsugumi`) is preserved, so reinstalling can reuse the VM and settings. Do not remove that folder if another Tsugumi installation still uses it.
