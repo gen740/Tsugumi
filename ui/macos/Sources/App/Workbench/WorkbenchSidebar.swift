@@ -9,6 +9,7 @@ struct WorkbenchSidebar: View {
   @Bindable var workspace: Workspace
   let session: ProjectSession
   @Bindable var tab: WorkflowTab
+  let onSwitchProject: (() -> Void)?
   @State private var defSearch = ""
   /// Expanded tree nodes; kept across searches and reloads.
   @State private var expanded: Set<String> = ["origin:"]
@@ -16,6 +17,9 @@ struct WorkbenchSidebar: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      if let onSwitchProject {
+        homeButton(onSwitchProject)
+      }
       List(selection: Binding(get: { tab.selection }, set: { tab.selection = $0 })) {
         ScopeRow(workspace: workspace, session: session, tab: tab, scope: [], depth: 0)
         Section {
@@ -111,6 +115,22 @@ struct WorkbenchSidebar: View {
       }
       .selectionDisabled()
     }
+  }
+
+  /// The title above the scroll view, outside its title-bar edge effect; it
+  /// returns to Home.
+  private func homeButton(_ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(verbatim: "Tsugumi").font(.title2.weight(.semibold))
+        .frame(height: 44)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(tip(String(localized: "Home へ戻る"), .home))
+    .accessibilityLabel("Home へ戻る")
+    .guideTarget("home")
   }
 
   private func row(symbol: String, title: String, drag: String, help: String, add: @escaping () -> Void) -> some View {
