@@ -2,6 +2,13 @@
 
 Read with `demo_read reference/project-files.md`. Card examples and Draft implementation: `demo_read reference/cards.md`.
 
+## Layout
+
+A Card lives in definitions/<id>/: _card.json, README.md (front matter title and description, then Markdown),
+_comments.json and, for a Code Card, default.nix, _outputs.fbs, its sources and params.nix; Tsugumi writes
+_inputs.fbs. A Card in Card (type "subgraph") has its own project at externals/<id>/. An input takes one wire; Merge
+joins sources.
+
 ## _card.json
 
 Every _card.json requires type. Merge also requires inputs (at least one {"name": "..."}). Other allowed fields are optional.
