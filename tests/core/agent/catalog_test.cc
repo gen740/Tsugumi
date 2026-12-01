@@ -18,7 +18,7 @@ TEST(AgentCatalog, DraftSaveKeepsPortLessEnds) {
   ASSERT_NE(tool, nullptr);
   const auto request = catalog.Request(
       "project_save",
-      R"({"base_rev":0,"op_id":"save","origin":"agent","changes":[{"value_type":"SetProject","value":{"json":"{\"name\":\"test\",\"nixPath\":[],\"agentExclude\":[],\"trackedPaths\":[],\"recordLogs\":true,\"recordIO\":false,\"logLimitBytes\":1,\"outputLimitBytes\":1,\"outputLimitEntries\":1,\"canvas\":{\"cards\":[],\"connections\":[{\"from\":{\"card\":\"plan\"},\"to\":{\"card\":\"next\",\"port\":\"in\"}}]}}"}}]})",
+      R"({"base_rev":0,"op_id":"save","origin":"agent","changes":[{"value_type":"SetProject","value":{"json":"{\"name\":\"test\",\"nixPath\":[],\"agentExclude\":[],\"trackedPaths\":[],\"recordLogs\":true,\"recordIO\":false,\"logLimitBytes\":1,\"outputLimitBytes\":1,\"outputLimitEntries\":1,\"runWorkerLimit\":1,\"maxConcurrency\":1,\"nixJobs\":0,\"nixCores\":0,\"canvas\":{\"cards\":[],\"connections\":[{\"from\":{\"card\":\"plan\"},\"to\":{\"card\":\"next\",\"port\":\"in\"}}]}}"}}]})",
       1);
   const auto* save = Tsugumi::RPC::GetMessage(request.data())
                          ->payload_as_Request()
