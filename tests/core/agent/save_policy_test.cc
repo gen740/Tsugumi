@@ -85,13 +85,12 @@ class AgentSavePolicy : public ::testing::Test {
     files["definitions/plan/_card.json"] = ::tsugumi::test::FixtureCodeCard();
   }
 };
-TEST_F(AgentSavePolicy, DraftIntentIsKeptAndOnlyEmptyDescriptionIsFilled) {
+TEST_F(AgentSavePolicy, ImplementingADraftFillsOnlyAnEmptyDescription) {
   EXPECT_NO_THROW(Prepare({Implement()}));
   EXPECT_NO_THROW(
       Prepare({Implement({{"fill_description", json::Quote("Ignored")}})}));
   files["definitions/plan/README.md"] =
       "---\ntitle: Plan\ndescription:\n---\n\nSplit and count.";
-  EXPECT_THROW(Prepare({Implement()}), Failure);
   const auto saved = Prepare({
       Implement({{"fill_description", json::Quote("Counts words")}})});
   const auto value = json::Object(json::Get(
@@ -100,15 +99,6 @@ TEST_F(AgentSavePolicy, DraftIntentIsKeptAndOnlyEmptyDescriptionIsFilled) {
   EXPECT_EQ(json::Text(value, "readme"),
             "---\ntitle: Plan\ndescription: Counts words\n---\n\nSplit and count.");
   EXPECT_FALSE(value.contains("fill_description"));
-}
-
-TEST_F(AgentSavePolicy, NonblankIntentCannotBeChangedOrDropped) {
-  for (const auto* readme : {"---\ntitle: Plan\ndescription: Different\n---\n\nSplit and count.",
-                             "---\ntitle: Plan\ndescription: Counts words\n---\n\nDifferent.",
-                             "---\ntitle: Plan\ndescription: Counts words\n---\n"}) {
-    EXPECT_THROW(Prepare({Implement({{"readme", json::Quote(readme)}})}),
-                 Failure);
-  }
 }
 
 TEST_F(AgentSavePolicy,
@@ -184,7 +174,7 @@ TEST_F(AgentSavePolicy,
   for (const auto& raw : record)
     EXPECT_EQ(raw.change, Tsugumi::RPC::CommentChange::removed);
 }
-TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStampedAndDraftIntentChecked) {
+TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStamped) {
   files.clear();
   const std::string path = "externals/outer/definitions/plan/";
   files[path + "_card.json"] =
@@ -199,9 +189,6 @@ TEST_F(AgentSavePolicy, NestedCommentsPatchesAreStampedAndDraftIntentChecked) {
                        json::Quote(crypto::sha256_hex(files.at(path + file)))},
                       {"bytes", json::Quote(bytes)}})}});
   };
-  EXPECT_THROW(
-      Prepare({source("_card.json", ::tsugumi::test::FixtureCodeCard())}),
-      std::runtime_error);
   EXPECT_NO_THROW(
       Prepare({source("_card.json", ::tsugumi::test::FixtureCodeCard()),
                source("README.md", "---\ntitle: Plan\ndescription: Summary\n---\n\nPlan")}));

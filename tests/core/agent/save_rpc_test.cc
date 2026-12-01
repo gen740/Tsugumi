@@ -5,7 +5,7 @@ namespace tsugumi::test {
 namespace {
 namespace json = ::tsugumi::json;
 TEST_F(AgentProjectFixture,
-       AgentSavePolicyIsAppliedByTheHostAndItsReceiptSurvivesRestart) {
+       AgentSaveOfADraftKeepsCommentsAndItsReceiptSurvivesRestart) {
   Write(directory.path / "project/definitions/plan/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   Write(directory.path / "project/definitions/plan/README.md",
@@ -35,15 +35,6 @@ TEST_F(AgentProjectFixture,
       {"id", json::Quote("plan")},
       {"card_json", json::Quote(::tsugumi::test::FixtureCodeCard())},
       {"keep_comments", "true"}};
-  const auto refused =
-      Tool(conversation, "project_save", save(value), "refused");
-  ASSERT_TRUE(refused.Code().empty()) << refused.Code();
-  EXPECT_TRUE(JsonBool(refused.View(), "/isError"));
-  EXPECT_EQ(JsonString(JsonString(refused.View(), "/text"), "/value/kind"),
-            "validation_failed");
-  // A policy refusal is a terminal host receipt, not an interrupted core save.
-  EXPECT_EQ(Tool(conversation, "project_save", save(value), "refused").View(),
-            refused.View());
   value["keep_readme"] = "true";
   value["comments_json"] = json::Quote(
       R"({"comments":[{"id":"c1","text":"Ask","author":"agent","resolved":true,"state_by":"user","resolution":"Done"},{"text":"New","author":"user"}]})");

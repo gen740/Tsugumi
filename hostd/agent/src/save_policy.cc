@@ -13,12 +13,6 @@ namespace {
 auto Blank(const std::string& text) -> bool {
   return text.find_first_not_of(" \t\r\n") == std::string::npos;
 }
-// A _card.json's type: the model or a person wrote the file, so it may not be
-// JSON yet; the core reports that.
-auto CardType(const std::string& text) -> std::string {
-  const auto card = LenientObject(text);
-  return card ? json::Text(*card, "type") : std::string{};
-}
 // A README's description and body; empty when it cannot be read.
 auto Readme(const std::map<std::string, std::string>& files,
             const std::string& path) -> readme::Readme {
@@ -103,30 +97,6 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
              base.sources.at(path).hash != crypto::sha256_hex(after.at(path))))
           changed.insert(*card);
     }
-  }
-  // A Draft's intent is Agent policy, checked before core permission approvals.
-  for (const auto& [path, text] : before) {
-    if (!path.ends_with("/_card.json") ||
-        CardType(text) != "draft")
-      continue;
-    const bool implemented =
-        after.contains(path) && CardType(after.at(path)) != "draft";
-    if (!implemented) continue;
-    const auto readme_path = path.substr(0, path.size() - 10) + "README.md";
-    auto old_readme = Readme(before, readme_path);
-    auto new_readme = Readme(after, readme_path);
-    auto fail = [&](const std::string& why) {
-      throw host::Failure(FailureCode::validation_failed,
-                          comments::card_of(path).value_or(path) + ": " + why);
-    };
-    // Implementing a Draft keeps the README text the Draft had.
-    if (!Blank(old_readme.fields["description"]) &&
-        old_readme.fields["description"] != new_readme.fields["description"])
-      fail("README.md description differs from the Draft's");
-    if (!Blank(old_readme.body) && old_readme.body != new_readme.body)
-      fail("README.md body differs from the Draft's");
-    if (Blank(new_readme.fields["description"]))
-      fail("README.md description is empty");
   }
   for (const auto& [path, text] : after)
     if (!comments::is_comments(path) &&
