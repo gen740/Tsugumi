@@ -1,13 +1,14 @@
 #include "host/version_text.hh"
 
-#include <algorithm>
+#include <ranges>
+#include <string_view>
 
 namespace tsugumi::host {
 namespace {
 auto Names(const std::vector<std::string>& names, bool en) -> std::string {
-  std::string text;
-  for (size_t i = 0; i < std::min(names.size(), size_t{6}); ++i)
-    text += (i ? (en ? ", " : "、") : "") + names[i];
+  auto text = names | std::views::take(6) |
+              std::views::join_with(std::string_view(en ? ", " : "、")) |
+              std::ranges::to<std::string>();
   if (names.size() > 6)
     text += en ? " and " + std::to_string(names.size() - 6) + " more"
                : " ほか " + std::to_string(names.size() - 6);
@@ -87,9 +88,9 @@ auto ChangeText(const Tsugumi::RPC::VersionChangesT& record, bool en)
   if (record.workflow)
     entries.push_back(en ? "Changed Workflow settings"
                          : "Workflow の設定を変更");
-  std::string out;
-  for (size_t i = 0; i < std::min(entries.size(), size_t{6}); ++i)
-    out += (i ? "; " : "") + entries[i];
+  auto out = entries | std::views::take(6) |
+             std::views::join_with(std::string_view("; ")) |
+             std::ranges::to<std::string>();
   if (entries.size() > 6)
     out += en ? "; and " + std::to_string(entries.size() - 6) + " more"
               : " ほか " + std::to_string(entries.size() - 6) + " 件";

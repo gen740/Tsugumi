@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <map>
+#include <ranges>
 #include <set>
 #include <tuple>
 
@@ -17,12 +18,8 @@ namespace A = Tsugumi::Agent;
 namespace {
 using Rows = std::vector<std::unique_ptr<A::ChatRowT>>;
 auto Join(const std::vector<std::string>& values) -> std::string {
-  std::string out;
-  for (const auto& value : values) {
-    if (!out.empty()) out += ", ";
-    out += value;
-  }
-  return out;
+  return values | std::views::join_with(std::string_view(", ")) |
+         std::ranges::to<std::string>();
 }
 auto Scope(const A::HelperTaskT& task) -> std::unique_ptr<A::HelperScopeT> {
   const auto copy = [](const std::unique_ptr<A::HelperCardsT>& list) {

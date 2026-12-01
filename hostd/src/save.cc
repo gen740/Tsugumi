@@ -14,8 +14,7 @@ namespace tsugumi::host {
 auto CardStem(const std::string& name) -> std::string {
   if (valid_name(name)) return name;
   std::string stem;
-  for (unsigned char c : name) {
-    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  for (const unsigned char c : text::lowercase(name)) {
     if ((c >= 'a' && c <= 'z') || (!stem.empty() && c >= '0' && c <= '9'))
       stem += static_cast<char>(c);
     else if (!stem.empty() && stem.back() != '_')

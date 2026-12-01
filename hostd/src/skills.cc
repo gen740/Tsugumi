@@ -6,6 +6,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <sstream>
 
@@ -358,13 +359,14 @@ auto SkillScope(std::string_view text)
       throw std::runtime_error("Skill scope must be an inline access list");
     result.emplace();
     std::set<std::string> seen;
-    std::istringstream values(value.substr(1, value.size() - 2));
-    while (std::getline(values, value, ',')) {
-      value = Trim(value, " \t");
-      if ((value != "read" && value != "write" && value != "run") ||
-          !seen.insert(value).second)
+    for (const auto part :
+         std::string_view(value).substr(1, value.size() - 2) |
+             std::views::split(',')) {
+      auto access = Trim(std::string(std::string_view(part)), " \t");
+      if ((access != "read" && access != "write" && access != "run") ||
+          !seen.insert(access).second)
         throw std::runtime_error("Invalid Skill scope access");
-      result->push_back(value);
+      result->push_back(std::move(access));
     }
   }
   throw std::runtime_error("Unclosed Skill front matter");
