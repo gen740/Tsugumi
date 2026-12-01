@@ -119,6 +119,8 @@ struct ChatPanel: View {
   var shown = true
   @Binding var showList: Bool
   @State private var input = ""
+  /// Whether the status shows its whole text (a Nix failure's cause is on its last lines).
+  @State private var statusExpanded = false
   private var model: String { chat.displayedProvider.model }
   private var displayedProviderID: String { chat.displayedProvider.provider.name }
   /// The connection chosen in Settings > API: the model menu follows it when it changes.
@@ -260,7 +262,11 @@ struct ChatPanel: View {
       if let s = chat.status {
         HStack(spacing: 6) {
           Label(s.message, systemImage: s.symbol)
-            .font(.caption).foregroundStyle(s.color).lineLimit(3).textSelection(.enabled)
+            .font(.caption).foregroundStyle(s.color).lineLimit(statusExpanded ? nil : 3).textSelection(.enabled)
+          if s.message.contains("\n") || s.message.count > 200 {
+            Button(statusExpanded ? "折りたたむ" : "全文を表示") { statusExpanded.toggle() }
+              .controlSize(.small).buttonStyle(.link)
+          }
           Spacer()
           if chat.usageLimited {
             Button("Manage usage") { NSWorkspace.shared.open(ChatGPTAuth.usageURL) }.controlSize(.small).buttonStyle(.borderedProminent)

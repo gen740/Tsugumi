@@ -953,6 +953,8 @@
   "再生中": "Replay",
   "再確認": "Check Again",
   "再試行": "Retry",
+  "全文を表示": "Show All",
+  "折りたたむ": "Show Less",
   "再試行してください。": "Please try again.",
   "再試行してください。WSL や SSH 越しに使っているときは、このプロジェクトのポートがブラウザから届くかを確かめてください（Web UI の文書の「SSH 越しに使う」）。": "Try again. When using it through WSL or SSH, check that this project's port reaches the browser (\"Over SSH\" in the Web UI document).",
   "再試行で成功": "Succeeded on retry",

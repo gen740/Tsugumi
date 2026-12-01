@@ -170,6 +170,8 @@ function Conversation({ session, chat, tab }: { session: ProjectSession; chat: C
   // Tsugumi's bubble sent the user here: its answer is scrolled to and marked for a moment.
   const answer = [...chat.items].reverse().find((x) => x.role === 'assistant')
   const [flash, setFlash] = useState<string>()
+  // The whole status (a Nix failure's cause is on its last lines).
+  const [statusExpanded, setStatusExpanded] = useState(false)
   useEffect(() => {
     if (!guide.chatFlash || !answer) return
     setFlash(answer.id)
@@ -250,7 +252,10 @@ function Conversation({ session, chat, tab }: { session: ProjectSession; chat: C
       {chat.status && (
         <div className="chat-status">
           <Icon name={chat.failed ? 'exclamationmark.triangle.fill' : 'info.circle'} style={{ color: chat.failed ? 'var(--red)' : 'var(--secondary)' }} />
-          <span className="caption clamp3 selectable flex1" style={{ color: chat.failed ? 'var(--red)' : 'var(--secondary)' }}>{chat.status}</span>
+          <span className={'caption selectable flex1 ' + (statusExpanded ? 'wrap-pre' : 'clamp3')}
+            style={{ color: chat.failed ? 'var(--red)' : 'var(--secondary)', ...(statusExpanded ? { maxHeight: '40vh', overflowY: 'auto' } : {}) }}>{chat.status}</span>
+          {(chat.status.includes('\n') || chat.status.length > 200) &&
+            <Button small kind="borderless" onClick={() => setStatusExpanded(!statusExpanded)}>{statusExpanded ? L('折りたたむ') : L('全文を表示')}</Button>}
           {chat.usageLimited
             ? <Button small kind="prominent" onClick={() => window.open(USAGE_URL, '_blank', 'noopener,noreferrer')}>Manage usage</Button>
             : chat.contextFull ? <Button small kind="prominent" onClick={() => chat.newSession()}>{L('新しい会話')}</Button>
