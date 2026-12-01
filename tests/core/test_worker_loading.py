@@ -314,9 +314,9 @@ def test_v8_card_reports_failure_cleanly(tmp_path):
             assert b"returned 8" in result.value.failure.diagnostic
 
 
-def test_a_build_without_card_library_names_the_kit_pin(tmp_path):
-    # A run package from a tsugumi-kit that predates lib/card.so. Its old
-    # library is not loaded in its place.
+def test_a_build_without_card_library_states_the_missing_library(tmp_path):
+    # A run package without lib/card.so. Another library is not loaded in its
+    # place, and the failure states only the missing file.
     (tmp_path / "lib").mkdir()
     (tmp_path / "lib/main.so").write_bytes(b"not loaded")
     with worker(tmp_path) as (_, data, _):
@@ -327,9 +327,11 @@ def test_a_build_without_card_library_names_the_kit_pin(tmp_path):
             assert message.valueType == WorkerPayload.WorkerFailure
             failure = message.value.failure
             assert failure.kind == FailureKind.unsupported
-            assert b"tsugumi-kit older than this Tsugumi" in failure.diagnostic
-            assert b"Nix search path" in failure.diagnostic
-            assert b"tsugumi lock update tsugumi-kit" in failure.diagnostic
+            assert failure.diagnostic == (
+                b"the Card's build output " + str(tmp_path).encode()
+                + b" has no lib/card.so, which the Card ABI requires")
+            for word in (b"tsugumi-kit", b"Update", b"update", b"older", b"pin"):
+                assert word not in failure.diagnostic
             assert b"cannot open" not in failure.diagnostic
             args = {arg.key: arg.value for arg in failure.args}
             assert args[b"library"] == b"lib/card.so"

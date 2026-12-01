@@ -21,14 +21,14 @@ A Code Card's `default.nix` receives `{ params, inputs }`. It imports its depend
 
 Names are unique and match `[A-Za-z0-9][A-Za-z0-9._-]*`. Use different names for different versions, for example `nixpkgs` and `nixpkgs-2505`. URLs use source references accepted by Nix, such as Git repositories or HTTPS tarballs. Flake-only sources are unsupported. A source must expose Nix files that a Card can read with `import <name/path>`.
 
-Open **Project settings → Name and Environment → Nix search path** and add the source. **Update** locks one name and leaves the other entries in place. **Update all** locks the current declarations together and drops entries for removed names. Select the owning project when working on an external. From the CLI:
+Open **Project settings → Name and Environment → Nix search path** and add the source. **Update** re-resolves one name to its URL's current revision, also when the URL is unchanged, and leaves the other entries in place. **Update all** re-resolves every declaration and drops entries for removed names. Nothing else changes a pin. Select the owning project when working on an external. From the CLI:
 
 ```sh
 tsugumi lock update nixpkgs --project /path/to/project
 tsugumi lock update --project /path/to/project
 ```
 
-Use `--project-path externals/id` to select a child project. The Agent uses `nix_path_lock_update`; the lock is in the project, so an update can be undone from version history. The `tsugumi.lock` root contains an `entries` list. Each entry stores `name`, the declared `url`, the resolved `rev` when supplied, and the verifying `narHash`. Updating adds missing entries, removes undeclared ones and resolves changed URLs. It keeps an existing pin for an unchanged declaration. Evaluation requires each declared name's locked URL to match its declaration. [Example lock file](../CardGuide.md#the-files)
+Use `--project-path externals/id` to select a child project. The Agent uses `nix_path_lock_update`; the lock is in the project, so an update can be undone from version history. The `tsugumi.lock` root contains an `entries` list. Each entry stores `name`, the declared `url`, the resolved `rev` when supplied, and the verifying `narHash`. Updating resolves each selected name's URL to its current revision, so a branch URL such as `github:gen740/tsugumi-kit/main` moves to the branch's latest commit; an update of all names also removes undeclared entries. Saving the project without an update keeps the existing pins. Evaluation requires each declared name's locked URL to match its declaration. [Example lock file](../CardGuide.md#the-files)
 
 Imports such as `<nixpkgs>` and `<tsugumi-kit/sdk/cpp>` resolve from Card definition files against their own project's names. An undeclared name raises a catchable evaluation error and lists the declared names. Host `NIX_PATH` is ignored. A project under `externals/<id>/` carries its own `tsugumi.json` and `tsugumi.lock` and resolves names independently of its parent.
 

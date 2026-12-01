@@ -1,9 +1,8 @@
 # Card ABI
 
 The worker calls a Card library at `lib/card.so`. A run package without it
-(built by a tsugumi-kit that predates this name) fails each invocation with
-`unsupported`, naming `lib/card.so` and how to re-pin the project's
-tsugumi-kit; no other library is loaded in its place. The public contract is
+fails each invocation with `unsupported`, naming `lib/card.so` and the build
+output; no other library is loaded in its place. The public contract is
 [card_abi.h](../../protocol/include/tsugumi/card_abi.h) and [card.fbs](../../protocol/card.fbs).
 SDKs turn the Card's schemas into language-level values and implement the entry point.
 Core checks the fixed envelopes, sizes and filesystem boundaries.

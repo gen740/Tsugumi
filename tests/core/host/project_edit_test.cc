@@ -213,11 +213,11 @@ TEST(NixPathOperation, RootAndExternalLocksUpdateOneAndAllAtomically) {
   EXPECT_TRUE(core.save.empty());
 }
 
-TEST(NixPathOperation, KeepsMatchingEntriesAndResolvesChangedURLs) {
+TEST(NixPathOperation, NamedUpdateMovesAnUnchangedURLAndKeepsOtherPins) {
   const std::string project =
-      R"({"nixPath":[{"name":"fixed","url":"https://example.com/a.tgz"},{"name":"changed","url":"github:org/repo/new-ref"},{"name":"missing","url":"git+https://example.com/repo"}]})";
+      R"({"nixPath":[{"name":"kit","url":"github:org/kit/main"},{"name":"other","url":"github:org/other/main"}]})";
   const std::string old =
-      R"({"entries":[{"name":"fixed","url":"https://example.com/a.tgz","narHash":"sha256-keep"},{"name":"changed","url":"github:org/repo/old-ref","narHash":"sha256-outdated"}]})";
+      R"({"entries":[{"name":"kit","url":"github:org/kit/main","rev":"1111111111111111111111111111111111111111","narHash":"sha256-old-kit"},{"name":"other","url":"github:org/other/main","narHash":"sha256-old-other"}]})";
   FakeNixPathCore core;
   core.snapshot = {
       {"rev", "\"7\""},
@@ -227,15 +227,22 @@ TEST(NixPathOperation, KeepsMatchingEntriesAndResolvesChangedURLs) {
   H::ProjectOperateRequestT operation;
   operation.project_id = "p";
   operation.op_id = "update";
+  H::ProjectUpdateNixPathLockT update;
+  update.name = "kit";
+  operation.body.Set(update);
+  core.Execute(operation);
+  EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/kit/main"}));
+  auto text = core.ReadChange("SetProjectLock").at("content");
+  EXPECT_FALSE(text.contains("sha256-old-kit"));
+  EXPECT_FALSE(text.contains("1111111111111111111111111111111111111111"));
+  EXPECT_TRUE(text.contains("0123456789012345678901234567890123456789"));
+  EXPECT_TRUE(text.contains("sha256-old-other"));
   operation.body.Set(H::ProjectUpdateNixPathLockT{});
   core.Execute(operation);
-  EXPECT_EQ(core.calls, (std::vector<std::string>{
-                            "github:org/repo/new-ref",
-                            "git+https://example.com/repo"}));
-  const auto text = core.ReadChange("SetProjectLock").at("content");
-  EXPECT_TRUE(text.contains("sha256-keep"));
-  EXPECT_FALSE(text.contains("sha256-outdated"));
-  EXPECT_TRUE(text.contains("github:org/repo/new-ref"));
+  EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/kit/main",
+                                                  "github:org/other/main"}));
+  text = core.ReadChange("SetProjectLock").at("content");
+  EXPECT_FALSE(text.contains("sha256-old"));
 }
 
 TEST(NixPathOperation, ParamRewriteUsesTheConfirmedSourceAndRevision) {

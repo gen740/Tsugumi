@@ -101,11 +101,8 @@ auto UpdatedLock(const std::string& path, const std::string& project,
   }
   for (const auto& [key, entry] : declarations) {
     if (!name.empty() && name != key) continue;
+    // An explicit update re-resolves the URL even when it is unchanged.
     const auto url = json::Object(entry).at("url");
-    if (const auto found = locked.find(key);
-        found != locked.end() &&
-        json::Text(json::Object(found->second), "url") == json::String(url))
-      continue;
     auto source = Value(call("nix_path_lock_source", {{"url", url}}));
     source.emplace("name", json::Quote(key));
     source.emplace("url", url);

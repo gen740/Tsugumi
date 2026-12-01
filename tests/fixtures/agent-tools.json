@@ -171,7 +171,7 @@
   },
   {
     "name": "nix_path_lock_update",
-    "description": "Update tsugumi.lock for the root project, or an external selected by project_path (externals/<id>). Supply name to check one declaration, or omit it to check all declarations. Missing sources and changed URLs are resolved, matching entries are kept, and undeclared entries are removed.",
+    "description": "Update tsugumi.lock for the root project, or an external selected by project_path (externals/<id>). Supply name to update one declaration, or omit it to update all declarations. Each updated declaration is resolved to its URL's current revision, even when the URL is unchanged; with a name, other entries keep their pins; without one, undeclared entries are removed.",
     "inputSchema": {
       "type": "object",
       "properties": {
