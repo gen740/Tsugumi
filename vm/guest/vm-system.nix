@@ -31,6 +31,7 @@
   gawk,
   gnutar,
   gzip,
+  python3,
   nix,
   attic-client,
   cachix,
@@ -48,6 +49,7 @@ let
     gawk
     gnutar
     gzip
+    python3
     nix
     attic-client
     cachix
