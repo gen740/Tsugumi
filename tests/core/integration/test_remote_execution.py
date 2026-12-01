@@ -47,6 +47,7 @@ from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RemoteExecutionState import RemoteExecutionState
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.Data.ViewType import ViewType
 from Tsugumi.Host.BinaryCacheEdit import BinaryCacheEditT
 from Tsugumi.Host.CachePushKind import CachePushKind
 from Tsugumi.Trace.Client import Client
@@ -663,7 +664,7 @@ def run(input):
     active = wait_invocation(client, run_id, "work", lambda row: row.executionState == RemoteExecutionState.running)
     note = open_view(client, timeout=RUN_LIST_TIMEOUT_SECONDS)
     assert note.card.segments == [b"work"]
-    assert text(note.name) == "notes" and text(note.type) == "html"
+    assert (text(note.name), note.type) == ("notes", ViewType.html)
     session = text(note.session)
     assert b"Empty view" in bytes(client.call("CardViewReadRequest", session=session).bytes)
     shown = wait_for_display(client, run_id, lambda update: text(update.session) == session).value.display
