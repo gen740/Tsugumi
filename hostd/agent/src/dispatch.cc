@@ -654,7 +654,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       auto result = ForModel(role, call, execute());
       A::ToolResultT reply;
       reply.text = call.name == "project_shell" && !result.is_error
-          ? FileResultForModel(result.text, kShellResultBytes,
+          ? FileResultForModel(result.text, kResultBytes,
                                "read the saved toolFinished event for call " +
                                    json::Quote(call.id) + " with agent_events in conversation " +
                                    json::Quote(id))

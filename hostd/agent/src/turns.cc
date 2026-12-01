@@ -492,9 +492,14 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                   auto hooks = dependencies.hooks(id);
                   const auto system = System(role == A::ConversationRole::guide);
                   if (action == A::Action::Compact) {
-                    Runtime().Compact(config, system, messages,
-                                      dependencies.specs(role == A::ConversationRole::guide), stop,
-                                      hooks, context.get());
+                    if (!Runtime().Compact(
+                            config, system, messages,
+                            dependencies.specs(
+                                role == A::ConversationRole::guide),
+                            stop, hooks, context.get()))
+                      throw std::runtime_error(
+                          "No message can be summarized: every message "
+                          "belongs to an unanswered tool call");
                     *context = {};
                   } else {
                     const auto result =
@@ -505,8 +510,8 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                       final_state = "cancelled";
                     else if (result.outcome == RunOutcome::Failed)
                       final_state = "failed";
-                    if (context->input_tokens)
-                      SetContext(id, context->input_tokens,
+                    if (context->tokens)
+                      SetContext(id, context->tokens,
                                  config.context_window_tokens);
                   }
                 }

@@ -55,19 +55,12 @@ auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
          std::string(text.substr(tail));
 }
 
-auto ResultLimits::Halve() -> void {
-  constexpr size_t kMinBytes = 1024;
-  tool = std::max(kMinBytes, tool / 2);
-  shell = std::max(kMinBytes, shell / 2);
-}
-
-auto RequestMessages(const std::vector<Message>& messages,
-                     size_t omitted_before, ResultLimits limits)
+auto RequestMessages(const std::vector<Message>& messages, size_t limit)
     -> std::vector<Message> {
   auto view = messages;
   std::map<std::string, ContentBlock> calls;
-  for (size_t i = 0; i < view.size(); ++i) {
-    for (auto& block : view[i].content) {
+  for (auto& message : view) {
+    for (auto& block : message.content) {
       if (block.type == "tool_use") calls[block.id] = block;
       if (block.type != "tool_result") continue;
       const auto reference =
@@ -78,22 +71,13 @@ auto RequestMessages(const std::vector<Message>& messages,
               {"limit_bytes", std::to_string(kResultPageBytes)}}) +
           "; offset is a byte offset in the original result; advance by "
           "next_offset";
-      if (i < omitted_before) {
-        const auto& call = calls[block.id];
-        block.text = "[Earlier result omitted: " + call.name + " " +
-                     ClipMiddle(call.input, 512, "arguments abbreviated") +
-                     "; " + reference + "]";
-        block.images.clear();
-      } else {
-        const auto name = ResultTool(calls[block.id]);
-        const auto limit = name == "project_shell" ? limits.shell : limits.tool;
-        if (!block.is_error &&
-            (name == "project_shell" || name == "project_file_read" ||
-             name == "attached_folder_read"))
-          block.text = FileResultForModel(block.text, limit, reference);
-        else if (name != "input_types")
-          block.text = ClipMiddle(block.text, limit, reference);
-      }
+      const auto name = ResultTool(calls[block.id]);
+      if (!block.is_error &&
+          (name == "project_shell" || name == "project_file_read" ||
+           name == "attached_folder_read"))
+        block.text = FileResultForModel(block.text, limit, reference);
+      else if (name != "input_types")
+        block.text = ClipMiddle(block.text, limit, reference);
     }
   }
   return view;

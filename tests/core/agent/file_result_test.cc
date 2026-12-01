@@ -102,7 +102,7 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   ASSERT_EQ(requests.size(), 4u);
   const auto model_shell =
       JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(model_shell.size(), agent::kShellResultBytes);
+  ASSERT_LE(model_shell.size(), agent::kResultBytes);
   EXPECT_FALSE(model_shell.contains("Omitted bytes"));
   EXPECT_TRUE(
       JsonString(model_shell, "/value/hint").contains("tool_result_read"));
@@ -126,10 +126,9 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
     EXPECT_TRUE(
         JsonBool(model_shell, std::string("/value/") + stream + "_truncated"));
   }
-  // Overflow recovery reshapes the original record once at the smaller cap.
-  for (const auto cap : {agent::kToolResultBytes / 2, size_t{1024}}) {
-    const auto view =
-        agent::RequestMessages(messages, 0, {.tool = cap, .shell = cap});
+  // A smaller cap reshapes the original record the same way.
+  for (const auto cap : {agent::kResultBytes / 2, size_t{1024}}) {
+    const auto view = agent::RequestMessages(messages, cap);
     for (size_t i : {2u, 4u, 6u}) {
       const auto& shaped = view[i].content[0].text;
       ASSERT_LE(shaped.size(), cap);
@@ -141,7 +140,7 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
     const auto page =
         JsonString(requests[i + 1], "/messages/" + std::to_string(2 * (i + 1)) +
                                         "/content/0/content");
-    ASSERT_LE(page.size(), agent::kToolResultBytes);
+    ASSERT_LE(page.size(), agent::kResultBytes);
     EXPECT_FALSE(page.contains("Omitted bytes"));
     EXPECT_TRUE(JsonString(page, "/value/hint").contains("next_offset"));
     EXPECT_EQ(JsonString(page, "/reply"), "FileContent");

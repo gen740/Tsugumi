@@ -43,7 +43,7 @@ export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSe
         <Button kind="borderless" iconOnly icon="square.and.pencil" help={L('新しい会話')} onClick={() => { chat.newSession(); setShowList(false) }} />
         <MenuButton icon="ellipsis.circle" help={L('その他')} items={() => [
           // Only for the conversation that is open, never from the list.
-          !showList && { label: L('会話を圧縮'), disabled: chat.busy || chat.items.length < 6, action: () => chat.compact() },
+          !showList && { label: L('会話を圧縮'), disabled: chat.busy, action: () => chat.compact() },
           !showList && { label: L('Agent が始めた実行が終わったら続ける'), checked: chat.runWake, action: () => chat.setRunWake(!chat.runWake) },
           !showList && 'divider',
           { label: L('Skill を再読込'), action: () => void chat.reloadSkills() },

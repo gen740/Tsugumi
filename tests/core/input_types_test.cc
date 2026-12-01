@@ -359,7 +359,7 @@ TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
   const auto presented = Present(*graph, {"draft"});
   ASSERT_EQ(presented.inputs.size(), 1u);
   const auto& definition = presented.inputs[0]->definition;
-  ASSERT_GT(definition.size(), agent::kToolResultBytes);
+  ASSERT_GT(definition.size(), agent::kResultBytes);
   EXPECT_TRUE(definition.contains("field_4999:double"));
   EXPECT_TRUE(definition.contains("root_type Large;"));
   agent::ContentBlock call;
@@ -373,7 +373,7 @@ TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
   const std::vector<agent::Message> messages{
       {"assistant", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages},
       {"user", {result}, {}, {}, agent::ProviderAPI::AnthropicMessages}};
-  const auto view = agent::RequestMessages(messages, 0, {.tool = 100});
+  const auto view = agent::RequestMessages(messages, 100);
   EXPECT_EQ(view.back().content[0].text, definition);
 }
 }  // namespace

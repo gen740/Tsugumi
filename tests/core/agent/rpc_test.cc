@@ -17,10 +17,10 @@ namespace {
 // server, then selects it on a human-owned conversation.
 class DesktopChatFixture : public AgentProjectFixture {
  protected:
-  auto ConfigureDesktop(const ModelServer& model, uint32_t input_limit = 0)
+  auto ConfigureDesktop(const ModelServer& model, uint32_t context_window = 0)
       -> void {
     StartProject();
-    Configure(model, input_limit);
+    Configure(model, context_window);
   }
 
   auto DesktopConversation(const std::string& id) -> std::string {
@@ -68,7 +68,8 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
     ASSERT_TRUE(state.contains("Desktop answer " + std::to_string(turn)))
         << Events(conversation, true).View();
   }
-  model.Queue(AnthropicText("Earlier desktop messages were answered."));
+  model.Queue(
+      AnthropicText("## Goal\nEarlier desktop messages were answered."));
   ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationActionRequest,
                    [&](Builder& b) {
                      return A::CreateConversationActionRequest(
@@ -100,8 +101,13 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
 TEST_F(DesktopChatFixture,
        OversizedRequestReportsContextFullAndANewChatCanSend) {
   ModelServer model;
-  ConfigureDesktop(model);
+  // 25000 tokens of a new message leave no room for a summary in 32000.
+  ConfigureDesktop(model, 32000);
   const auto conversation = DesktopConversation("desktop-oversized");
+  model.Queue(AnthropicText("An earlier answer."));
+  ASSERT_TRUE(DesktopSend(conversation, "hello", "earlier").Code().empty());
+  WaitUntilIdle(conversation);
+  ASSERT_EQ(model.Requests().size(), 1u);
   ASSERT_TRUE(DesktopSend(conversation, std::string(100000, 'y'), "too-large")
                   .Code()
                   .empty());
@@ -114,32 +120,71 @@ TEST_F(DesktopChatFixture,
     if (item->event()->kind() == A::EventKind::error) {
       ++errors;
       ASSERT_NE(item->event()->message(), nullptr);
-      EXPECT_EQ(item->event()->message()->str(),
-                "the conversation no longer fits the model's context");
+      EXPECT_TRUE(item->event()->message()->str().starts_with(
+          "the conversation summary request needs about "))
+          << item->event()->message()->str();
+      EXPECT_EQ(item->event()->code(),
+                Tsugumi::Service::FailureCode::context_full);
     }
   EXPECT_EQ(errors, 1u) << trace.View();
-  EXPECT_TRUE(model.Requests().empty());
-  EXPECT_EQ(JsonString(state, "/conversation/messages/0/content/0/text"),
+  EXPECT_EQ(model.Requests().size(), 1u);
+  EXPECT_EQ(JsonString(state, "/conversation/messages/2/content/0/text"),
             std::string(100000, 'y'));
   const auto fresh = DesktopConversation("desktop-fresh");
   model.Queue(AnthropicText("A fresh conversation can answer."));
   ASSERT_TRUE(DesktopSend(fresh, "hello", "fresh-turn").Code().empty());
   EXPECT_TRUE(WaitUntilIdle(fresh).contains("A fresh conversation can answer."))
       << Events(fresh, true).View();
-  EXPECT_EQ(model.Requests().size(), 1u);
+  EXPECT_EQ(model.Requests().size(), 2u);
 }
 
-TEST_F(DesktopChatFixture, TooSmallExplicitBudgetRejectsEvenAShortMessage) {
+TEST_F(DesktopChatFixture, TooSmallWindowEndsWithContextFullUnsent) {
   ModelServer model;
-  ConfigureDesktop(model, 6000);
+  // The real system prompt and tool catalog alone pass the 3400 ceiling, and
+  // even the summary transcript leaves no room in 4000.
+  ConfigureDesktop(model, 4000);
   const auto conversation = DesktopConversation("desktop-small-budget");
   ASSERT_TRUE(
       DesktopSend(conversation, "hello", "small-budget").Code().empty());
   WaitUntilIdle(conversation);
-  EXPECT_EQ(
-      JsonString(Events(conversation, true).View(), "/events/0/event/message"),
-      "the conversation no longer fits the model's context");
+  const auto events = Events(conversation, true).View();
+  EXPECT_TRUE(JsonString(events, "/events/0/event/message")
+                  .starts_with("the conversation summary request needs about"))
+      << events;
   EXPECT_TRUE(model.Requests().empty());
+}
+
+TEST_F(DesktopChatFixture, ManualCompactionIsAvailableFromTheFirstMessage) {
+  ModelServer model;
+  ConfigureDesktop(model);
+  const auto compact = [&](const std::string& conversation) {
+    return Call(*human, A::RequestPayload::ConversationActionRequest,
+                [&](Builder& b) {
+                  return A::CreateConversationActionRequest(
+                             b, b.CreateString(conversation),
+                             A::Action::Compact)
+                      .Union();
+                });
+  };
+  // With no messages, the host says so.
+  const auto empty = DesktopConversation("desktop-compact-empty");
+  const auto refused = compact(empty);
+  EXPECT_EQ(refused.Code(), "invalid_request");
+  ASSERT_NE(refused.Failure(), nullptr);
+  EXPECT_EQ(refused.Failure()->message()->str(),
+            "The conversation has no messages");
+  EXPECT_TRUE(model.Requests().empty());
+  // One exchange is enough to compact.
+  const auto conversation = DesktopConversation("desktop-compact-early");
+  model.Queue(AnthropicText("The only answer."));
+  ASSERT_TRUE(DesktopSend(conversation, "hello", "early").Code().empty());
+  WaitUntilIdle(conversation);
+  model.Queue(AnthropicText("## Goal\nAnswer the greeting."));
+  ASSERT_TRUE(compact(conversation).Code().empty());
+  const auto state = WaitUntilIdle(conversation);
+  EXPECT_TRUE(state.contains("Answer the greeting.")) << state;
+  EXPECT_TRUE(Events(conversation, true).View().contains("compacted"));
+  EXPECT_EQ(model.Requests().size(), 2u);
 }
 
 TEST_F(AgentFixture,
@@ -988,9 +1033,9 @@ TEST_F(AgentFixture,
   model.Queue(AnthropicText(earlier));
   model.Queue(AnthropicText("SECOND_LONG_ANSWER " + std::string(1500, 'b')));
   model.Queue(
-      AnthropicText("THIRD_LONG_ANSWER " + std::string(1500, 'c'), 109000));
-  model.Queue(
-      AnthropicText("Earlier decisions were retained in a brief summary."));
+      AnthropicText("THIRD_LONG_ANSWER " + std::string(1500, 'c'), 140000));
+  model.Queue(AnthropicText(
+      "## Goal\nEarlier decisions were retained in a brief summary."));
   model.Queue(AnthropicText("The fourth turn continued after compaction."));
   Configure(model);
   const auto conversation = Conversation("automatic-compaction");
@@ -1002,9 +1047,8 @@ TEST_F(AgentFixture,
     ASSERT_TRUE(model.WaitForRequests(turn));
     WaitUntilIdle(conversation);
   }
-  // The real system prompt and tool catalog must fit too. Measured usage
-  // triggers compaction; a 4K budget cannot even hold those fixed inputs.
-  Configure(model, 110000);
+  // Measured usage (140000 + 4) passes the 127500 ceiling of 150000.
+  Configure(model, 150000);
   ASSERT_TRUE(Send(conversation, "Keep working.", "turn-4").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(5));
   const auto state = WaitUntilIdle(conversation);
@@ -1053,12 +1097,13 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   };
   model.Queue(AnthropicTool("inspect-0", "demo_list", "{}"));
   model.Queue(full_context_tool("inspect-1"));
-  model.Queue(AnthropicText("FIRST_HELPER_SUMMARY"));
+  model.Queue(AnthropicText("## Goal\nFIRST_HELPER_SUMMARY"));
   model.Queue(full_context_tool("inspect-2"));
-  model.Queue(AnthropicText("SECOND_HELPER_SUMMARY"));
+  model.Queue(AnthropicText("## Goal\nSECOND_HELPER_SUMMARY"));
   model.Queue(AnthropicText("The helper inspected three times."));
   model.Queue(AnthropicText("The parent received the helper's result."));
-  Configure(model, 110000);
+  // 130000 passes the 127500 ceiling of 150000.
+  Configure(model, 150000);
   const auto conversation = Conversation("compacting-helper");
   ASSERT_TRUE(Send(conversation, "Delegate the inspection.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(8));
@@ -1498,9 +1543,9 @@ TEST_F(AgentFixture, ShortenedHelperResultsPointToFullTraceAndSumUsageOnce) {
       JsonString(state,
                  "/conversation/helpers/0/result/messages/1/content/0/text"),
       long_text);
-  // The context size is that of the parent's latest request (12); a helper's
-  // requests (12 + 7 + 3) do not replace it.
-  EXPECT_EQ(JsonUInt(state, "/conversation/context/tokens"), 12u);
+  // The context size is the parent's latest request (12) and its reply (4);
+  // a helper's requests (12 + 7 + 3) do not replace it.
+  EXPECT_EQ(JsonUInt(state, "/conversation/context/tokens"), 16u);
   // Replaying the completed delegation returns its receipt without another
   // model call or charging the helper a second time.
   ASSERT_TRUE(
@@ -1512,11 +1557,11 @@ TEST_F(AgentFixture, ShortenedHelperResultsPointToFullTraceAndSumUsageOnce) {
           .empty());
   EXPECT_EQ(model.Requests().size(), 3u);
   const auto replayed = Get(conversation).View();
-  EXPECT_EQ(JsonUInt(replayed, "/conversation/context/tokens"), 12u);
+  EXPECT_EQ(JsonUInt(replayed, "/conversation/context/tokens"), 16u);
   model.Queue(AnthropicText("A separate turn."));
   ASSERT_TRUE(Send(conversation, "Continue.", "turn-2").Code().empty());
   const auto next = WaitUntilIdle(conversation);
-  EXPECT_EQ(JsonUInt(next, "/conversation/context/tokens"), 12u);
+  EXPECT_EQ(JsonUInt(next, "/conversation/context/tokens"), 16u);
 }
 
 TEST_F(AgentFixture,

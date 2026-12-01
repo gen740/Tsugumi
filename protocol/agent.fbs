@@ -144,9 +144,10 @@ table ChatRow {
   instruction:string; failed:uint; recovered:uint;
   links:[ChatLink]; children:[ChatRow];
 }
-// How full the model's context was at the conversation's latest request:
-// tokens is what that request sent (uncached, cache read and cache written);
-// window_tokens is the model's context window.
+// How full the model's context is after the conversation's latest reply:
+// tokens is what that request sent (uncached, cache read and cache written)
+// plus the reply's output, the count compaction starts from;
+// window_tokens is the model's context window, 0 when unknown.
 table ContextSize { tokens:ulong; window_tokens:ulong; }
 table Conversation {
   id:string (required); title:string; updated_at:long;

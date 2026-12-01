@@ -24,7 +24,7 @@ struct ChatHeader: View {
       Menu {
         // Only for the conversation that is open, never from the list.
         if !showList {
-          Button("会話を圧縮") { chat.compact() }.disabled(chat.busy || chat.items.count < 6)
+          Button("会話を圧縮") { chat.compact() }.disabled(chat.busy)
           Toggle("Agent が始めた実行が終わったら続ける", isOn: Binding(get: { chat.runWake }, set: { chat.setRunWake($0) }))
             .help("この会話で Agent が始めた実行が、回答の後に終わったとき、その結果を見て続けます。あなたが書き込むか回答を停止した後は続けません。")
           Divider()

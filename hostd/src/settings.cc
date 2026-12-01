@@ -1768,16 +1768,10 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
           });
     };
   }
-  const auto window = host::Models::ContextWindowTokens(
+  // The runtime sizes each request and its reply within the window.
+  c.context_window_tokens = host::Models::ContextWindowTokens(
       s.db, S::EnumNameProviderId(id), c.model, profile,
       selection.account_profile);
-  const auto margin =
-      window / 20;  // Reserve 5% for estimation/protocol overhead.
-  if (c.max_tokens >= window - margin)
-    throw std::runtime_error(
-        "The reply token limit leaves no model input room");
-  c.context_limit_tokens = window - c.max_tokens - margin;
-  c.context_window_tokens = window;
   return c;
 }
 }  // namespace tsugumi::host

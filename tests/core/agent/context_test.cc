@@ -10,7 +10,7 @@ namespace tsugumi::agent {
 namespace {
 TEST(AgentContext, ResultCapKeepsBothEndsAndLeavesTheRecordUntouched) {
   std::string text = "HEAD";
-  for (int i = 0; i < 15000; ++i) text += "実験";
+  for (int i = 0; i < 30000; ++i) text += "実験";
   text += "TAIL";
   ContentBlock call;
   call.type = "tool_use";
@@ -23,9 +23,9 @@ TEST(AgentContext, ResultCapKeepsBothEndsAndLeavesTheRecordUntouched) {
   const std::vector<Message> messages{
       {"assistant", {call}, {}, {}, ProviderAPI::AnthropicMessages},
       {"user", {result}, {}, {}, ProviderAPI::AnthropicMessages}};
-  const auto view = RequestMessages(messages, 0);
+  const auto view = RequestMessages(messages);
   const auto& clipped = view.back().content[0].text;
-  EXPECT_LE(clipped.size(), kToolResultBytes);
+  EXPECT_LE(clipped.size(), kResultBytes);
   EXPECT_TRUE(clipped.starts_with("HEAD"));
   EXPECT_TRUE(clipped.ends_with("TAIL"));
   EXPECT_TRUE(text::valid_utf8(clipped));
@@ -33,9 +33,8 @@ TEST(AgentContext, ResultCapKeepsBothEndsAndLeavesTheRecordUntouched) {
   EXPECT_TRUE(clipped.contains("tool_result_read"));
   EXPECT_TRUE(clipped.contains("inspect-1"));
   EXPECT_EQ(messages.back().content[0].text, text);
-  const auto omitted = RequestMessages(messages, 2);
-  EXPECT_TRUE(omitted.back().content[0].text.contains("project_inspect {}"));
-  EXPECT_EQ(omitted.front().content[0].input, call.input);
+  // Every request shapes a result the same way, so the prefix stays cached.
+  EXPECT_EQ(RequestMessages(view).back().content[0].text, clipped);
 }
 
 TEST(AgentContext, ShellResultsKeepTheirHeadAndTail) {
@@ -57,12 +56,10 @@ TEST(AgentContext, ShellResultsKeepTheirHeadAndTail) {
   const std::vector<Message> messages{
       {"assistant", {call}, {}, {}, ProviderAPI::AnthropicMessages},
       {"user", {result}, {}, {}, ProviderAPI::AnthropicMessages}};
-  ResultLimits limits;
-  for (const auto cap : {kShellResultBytes, kShellResultBytes / 2}) {
-    const auto shaped =
-        RequestMessages(messages, 0, limits).back().content[0].text;
+  for (const auto cap : {kResultBytes, kResultBytes / 2}) {
+    const auto shaped = RequestMessages(messages, cap).back().content[0].text;
     ASSERT_LE(shaped.size(), cap);
-    EXPECT_GT(shaped.size(), limits.tool);
+    EXPECT_GT(shaped.size(), cap / 2);
     const auto value = json::Object(json::Get(json::Object(shaped), "value"));
     const auto output = json::String(value.at("stdout_bytes"));
     EXPECT_TRUE(output.starts_with("HEAD"));
@@ -70,7 +67,6 @@ TEST(AgentContext, ShellResultsKeepTheirHeadAndTail) {
     EXPECT_EQ(json::UInt(value.at("stdout_head_bytes")) +
                   json::UInt(value.at("stdout_tail_bytes")),
               output.size());
-    limits.Halve();
   }
 }
 

@@ -51,9 +51,8 @@ struct ProviderConfig {
   // The one reply token limit; Max effort raises it to the catalog's
   // largeOutputTokens.
   uint32_t max_tokens = 32768;
-  // Maximum input tokens, after reserving reply tokens and a safety margin.
-  uint32_t context_limit_tokens = 100000;
-  // The model's whole context window, as the UI shows it.
+  // The model's context window (input and reply together); 0 when unknown,
+  // and then only the provider's refusal limits a request.
   uint32_t context_window_tokens = 0;
   bool web_search = false;
   // Host-set domain lists for web search, passed to the provider's search

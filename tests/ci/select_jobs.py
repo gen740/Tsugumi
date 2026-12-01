@@ -45,6 +45,7 @@ GUEST_SOURCES = (
     "client/CMakeLists.txt", "client/cmake/", "client/include/", "client/src/", "cli/CMakeLists.txt",
     "cli/src/", "nix/card-entry.nix", "nix/worker.nix", "protocol/CMakeLists.txt", "protocol/include/",
     "protocol/trace_codec.cc", "hostd/agent/Shared/system-prompt.md", "hostd/agent/Shared/guide-prompt.md",
+    "hostd/agent/Shared/compaction-prompt.md",
     "hostd/agent/Shared/demo-skill.md", "hostd/agent/Shared/helpers-skill.md",
     "hostd/agent/Shared/review-skill.md", "hostd/agent/Shared/rerun-compare-skill.md",
     "hostd/agent/Shared/project-files.md", "hostd/agent/Shared/start.md",

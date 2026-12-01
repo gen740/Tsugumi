@@ -59,9 +59,9 @@ auto Models::ContextWindowTokens(sql::Db& db, std::string_view provider,
        ReadCatalog(db, {provider, profile, account_profile}).models)
     if (entry->id == model && entry->context_window_tokens)
       return entry->context_window_tokens;
-  // Exact IDs offered in agent/Shared/agent.json. Unknown models deliberately
-  // use 128K; the provider's context refusal remains the final safety net.
-  // Sources: platform.claude.com/docs/en/build-with-claude/context-windows
+  // Exact IDs offered in agent/Shared/agent.json. An unknown model's window
+  // is 0, unknown: no compaction ceiling, and only the provider's refusal
+  // limits a request (opencode). Sources: platform.claude.com/docs/en/build-with-claude/context-windows
   // and developers.openai.com/api/docs/models/<model-id>.
   for (const auto* id :
        {"claude-fable-5-1", "claude-mythos-5-1", "claude-fable-5",
@@ -75,7 +75,7 @@ auto Models::ContextWindowTokens(sql::Db& db, std::string_view provider,
                          "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
                          "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"})
     if (model == id) return 1050000;
-  return 128000;
+  return 0;
 }
 
 auto Models::Handle(const RequestIn& request, bool human,

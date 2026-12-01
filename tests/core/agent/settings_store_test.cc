@@ -656,10 +656,15 @@ class ContextBudget : public testing::Test {
     config.base_url = model.URL();
     config.auth = agent::ProviderAuth::None;
     config.model = "fixture";
-    config.context_limit_tokens = 200000;
+    config.context_window_tokens = 200000;
     hooks.checkpoint = [](const auto&) {};
-    hooks.event = [this](const auto& event) { events.push_back(event.kind); };
+    hooks.event = [this](const auto& event) {
+      events.push_back(event.kind);
+      if (event.kind == Tsugumi::Agent::EventKind::error)
+        failure = event.error.code;
+    };
   }
+  Tsugumi::Service::FailureCode failure{};
   auto Add(std::string text, std::string role = "user") -> void {
     agent::ContentBlock block;
     block.text = std::move(text);
@@ -808,336 +813,365 @@ TEST_F(ContextBudget, ChatGPTCatalogUsesTheAccountsActiveWindow) {
   EXPECT_EQ(catalog[1].context_window_tokens, 272000u);
 }
 
-TEST_F(ContextBudget, EscapedBytesDoNotTriggerCompactionAndUsageSurvivesTurns) {
-  // Quoted tool/code-like text exceeds the old 180KB storage threshold.
+// A summary reply that fills compaction-prompt.md's format.
+auto SummaryReply(uint64_t input_tokens = 12) -> std::string {
+  return AnthropicText(
+      "## Goal\nContinue the work.\n\n## Next Steps\n1. Go on.", input_tokens);
+}
+
+TEST_F(ContextBudget, UsageCoversTheRequestAndItsReply) {
+  // Quoted tool/code-like text is counted as characters, not JSON escapes.
   std::string quoted;
   for (int i = 0; i < 30000; ++i) quoted += "\"\\\n";
   for (int i = 0; i < 6; ++i) Add(quoted.substr(0, 15000));
-  ASSERT_GT(agent::SerializeMessages(messages).size(), 180000u);
   model.Queue(AnthropicText(std::string(110000, 'a'), 1000));
   Run();
   ASSERT_FALSE(Compacted());
-  // A full-text estimate now exceeds the budget. The measured request plus
-  // only its appended assistant/user messages still fits comfortably.
+  EXPECT_EQ(context.tokens, 1004u);  // Input and the fixture's 4 output.
   Add("continue");
   model.Queue(AnthropicText("done", 5000));
   Run();
   EXPECT_FALSE(Compacted());
   EXPECT_EQ(model.Requests().size(), 2u);
-  EXPECT_EQ(context.input_tokens, 5000u);
+  EXPECT_EQ(context.tokens, 5004u);
+  // A reply without usage leaves nothing measured.
+  Add("again");
+  model.Queue(AnthropicText("done", 0));
+  Run();
+  EXPECT_EQ(context.tokens, 0u);
 }
 
-TEST_F(ContextBudget,
-       SummaryKeepsCompleteRecentJapaneseResultsWithoutStreamingIt) {
-  config.context_limit_tokens = 2000;
-  Add("read");
-  auto stream = AnthropicTool("call-1", "read", "{}");
-  const auto at = stream.find("\"input_tokens\":12");
-  ASSERT_NE(at, std::string::npos);
-  stream.replace(at, std::string("\"input_tokens\":12").size(),
-                 "\"input_tokens\":1500");
-  model.Queue(stream);
-  model.Queue(AnthropicText("INTERNAL_HANDOFF"));
-  model.Queue(AnthropicText("done"));
-  std::string text;
-  for (int i = 0; i < 250; ++i) text += "実験";
-  hooks.execute_tool = [&](const auto&, auto) {
-    return agent::ToolResult{text, false, {}, {}};
-  };
-  std::string visible;
-  hooks.event = [&](const auto& event) {
-    events.push_back(event.kind);
-    if (event.kind == Tsugumi::Agent::EventKind::text) visible += event.text;
-  };
-  Run("system", {{"read", "read", "{}"}});
-  ASSERT_TRUE(Compacted());
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 3u);
-  EXPECT_EQ(visible, "done");
-  EXPECT_EQ(JsonString(requests[2], "/messages/2/content/0/content"), text);
-  EXPECT_EQ(messages[2].content[0].text, text);
-  const auto summary = ::tsugumi::json::Object(requests[1]);
-  const auto normal = ::tsugumi::json::Object(requests[0]);
-  EXPECT_EQ(summary.at("system"), normal.at("system"));
-  EXPECT_EQ(summary.at("tools"), normal.at("tools"));
+TEST_F(ContextBudget, EstimatesCountCharactersOverFour) {
+  EXPECT_EQ(agent::EstimateTextTokens(""), 0u);
+  EXPECT_EQ(agent::EstimateTextTokens("abcd"), 1u);
+  EXPECT_EQ(agent::EstimateTextTokens("abcde"), 2u);
+  // Characters, not UTF-8 bytes; outside the BMP a character is two units.
+  EXPECT_EQ(agent::EstimateTextTokens("実験実験"), 1u);
+  EXPECT_EQ(agent::EstimateTextTokens("\xF0\x9F\x98\x80\xF0\x9F\x98\x80"), 1u);
+  agent::Message message;
+  agent::ContentBlock block;
+  block.text = "abcd";
+  block.images.push_back({"image/png", std::string(100000, 'i')});
+  message.content.push_back(block);
+  EXPECT_EQ(agent::EstimateMessageTokens(message), 1u + 1500u);
 }
 
-TEST_F(ContextBudget, ReportedInputPlusNewMessagesCompactsBeforeRefusal) {
+TEST_F(ContextBudget, CeilingReservesFifteenPercentOrSixteenThousand) {
+  EXPECT_EQ(agent::CompactionCeiling(1000000), 850000u);
+  EXPECT_EQ(agent::CompactionCeiling(200000), 170000u);
+  EXPECT_EQ(agent::CompactionCeiling(100000), 84000u);
+  EXPECT_EQ(agent::CompactionCeiling(32000), 16000u);
+  EXPECT_EQ(agent::CompactionCeiling(20000), 17000u);
+  EXPECT_EQ(agent::CompactionCeiling(0), UINT64_MAX);
+}
+
+TEST_F(ContextBudget, ReportedUsageAndLaterEstimatesTriggerCompaction) {
+  config.context_window_tokens = 200000;
   for (int i = 0; i < 6; ++i) Add("earlier decision");
-  model.Queue(AnthropicText(std::string(2000, 'x'), 199000));
+  // 169990 + 4 output + "go" stays below the 170000 ceiling.
+  model.Queue(AnthropicText("first", 169990));
+  Run();
+  Add("go");
+  model.Queue(AnthropicText("second", 169990));
   Run();
   ASSERT_FALSE(Compacted());
-  Add("continue");
-  model.Queue(AnthropicText("handoff", 3000));
-  model.Queue(AnthropicText("done", 4000));
+  ASSERT_EQ(model.Requests().size(), 2u);
+  // Ten more estimated tokens reach it.
+  Add(std::string(40, 'x'));
+  model.Queue(SummaryReply());
+  model.Queue(AnthropicText("done", 3000));
   Run();
   ASSERT_TRUE(Compacted());
   const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 3u);
-  EXPECT_EQ(context.input_tokens, 4000u);  // Summary usage is not the baseline.
+  ASSERT_EQ(requests.size(), 4u);
+  EXPECT_EQ(context.tokens, 3004u);  // Summary usage is not the baseline.
+  // Everything fits in the kept tokens, so the person's latest message is
+  // kept.
+  ASSERT_EQ(messages.size(), 3u);
+  EXPECT_TRUE(messages[0].context_summary);
+  EXPECT_EQ(messages[1].content[0].text, std::string(40, 'x'));
+  EXPECT_EQ(messages[2].content[0].text, "done");
 }
 
-TEST_F(ContextBudget,
-       JapaneseWithoutUsageIsConservativeAndCountsSystemAndTools) {
-  config.context_limit_tokens = 10000;
-  std::string japanese;
-  for (int i = 0; i < 300; ++i) japanese += "実験";
-  EXPECT_EQ(agent::EstimateTextTokens(japanese), japanese.size());
-  for (int i = 0; i < 6; ++i) Add(japanese);
-  model.Queue(AnthropicText("handoff"));
-  model.Queue(AnthropicText("done", 0));
+TEST_F(ContextBudget, OutputLimitIsClampedToTheRoomLeft) {
+  config.context_window_tokens = 100000;
+  Add("start");
+  model.Queue(AnthropicText("first", 80000));
   Run();
-  EXPECT_TRUE(Compacted());
-  ASSERT_EQ(model.Requests().size(), 2u);
-  // A restored transcript has no valid request baseline. System/tools also
-  // occupy the window, even though SerializeMessages omits both of them.
-  context = {};
-  events.clear();
-  for (int i = 0; i < 3; ++i) Add(japanese);
-  model.Queue(AnthropicText("handoff"));
+  Add("go");
   model.Queue(AnthropicText("done"));
-  Run(std::string(1500, 's'), {{"tool", std::string(1500, 't'), "{}"}});
-  EXPECT_TRUE(Compacted());
-}
-
-TEST_F(ContextBudget,
-       MissingUsageFitsAndModelChangesInvalidateMeasuredBaseline) {
-  config.context_limit_tokens = 10000;
-  for (int i = 0; i < 6; ++i) Add(std::string(1000, 'x'));
-  model.Queue(AnthropicText("first", 0));
   Run();
-  EXPECT_FALSE(Compacted());
-  EXPECT_EQ(context.input_tokens, 0u);
-  Add("continue");
-  model.Queue(AnthropicText("second", 1));
-  Run();
-  config.model = "another-model";
-  Add("continue");
-  model.Queue(AnthropicText("handoff"));
-  model.Queue(AnthropicText("done"));
-  Run(std::string(6000, 's'));
-  EXPECT_TRUE(Compacted());
-}
-
-TEST_F(ContextBudget,
-       OldResultsMoveInBatchesAndTheLatestResultAndRecordSurvive) {
-  config.context_limit_tokens = 100000;
-  Add("inspect all records");
-  for (int i = 1; i <= 15; ++i) {
-    auto stream = AnthropicTool("inspect-" + std::to_string(i), "inspect",
-                                "{\"card\":\"a\"}");
-    const std::string marker = "\"input_tokens\":12";
-    stream.replace(stream.find(marker), marker.size(), "\"input_tokens\":0");
-    model.Queue(std::move(stream));
-  }
-  model.Queue(AnthropicText("done", 0));
-  hooks.execute_tool = [](const auto& call, auto) {
-    return agent::ToolResult{
-        call.id + " HEAD " + std::string(40000, 'x') + " TAIL " + call.id,
-        false,
-        {},
-        {}};
-  };
-  Run("system", {{"inspect", "Inspect", "{}"}});
-  EXPECT_FALSE(Compacted());
-  EXPECT_GT(context.omitted_before, 0u);
   const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 16u);
-  size_t rewrites = 0;
-  for (size_t i = 1; i < requests.size(); ++i) {
-    const auto latest =
-        JsonString(requests[i],
-                   "/messages/" + std::to_string(2 * i) + "/content/0/content");
-    EXPECT_TRUE(latest.ends_with("TAIL inspect-" + std::to_string(i)));
-    const auto before = ::tsugumi::json::Get(
-        ::tsugumi::json::Object(requests[i - 1]), "messages");
-    const auto after =
-        ::tsugumi::json::Get(::tsugumi::json::Object(requests[i]), "messages");
-    if (!after.starts_with(before.substr(0, before.size() - 1))) ++rewrites;
-  }
-  EXPECT_GT(rewrites, 0u);
-  EXPECT_LT(rewrites, 7u);  // Rewriting each step would defeat prefix caching.
-  const auto omitted =
-      JsonString(requests.back(), "/messages/2/content/0/content");
-  EXPECT_TRUE(omitted.contains("inspect {\"card\":\"a\"}"));
-  EXPECT_TRUE(omitted.contains("tool_result_read"));
-  for (const auto& message : messages)
-    for (const auto& block : message.content)
-      if (block.type == "tool_result") EXPECT_GT(block.text.size(), 40000u);
-  const auto cut = context.omitted_before;
-  Add("continue");
-  model.Queue(AnthropicText("continued", 0));
-  Run("system", {{"inspect", "Inspect", "{}"}});
-  EXPECT_EQ(context.omitted_before, cut);
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_EQ(JsonUInt(requests[0], "/max_tokens"), 32768u);
+  // 100000 - (80000 + 4 output) - ceil(1.15 * 1 estimated token).
+  EXPECT_EQ(JsonUInt(requests[1], "/max_tokens"), 19994u);
 }
 
-TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
-  config.context_limit_tokens = 100000;
+TEST_F(ContextBudget, SummaryRequestIsTheSentRequestPlusThePrompt) {
+  config.context_window_tokens = 200000;
   config.effort = "max";
-  for (int i = 0; i < 6; ++i) Add(std::string(10000, 'x'));
+  for (int i = 0; i < 6; ++i) Add(std::string(40000, 'x'));
   for (int i = 0; i < 30; ++i) Add(std::string(180, 'r'));
   messages[1].role = "assistant";
   messages[1].provider_content =
       R"([{"type":"thinking","thinking":"retained reasoning","signature":"signed-block"},{"type":"text","text":"original answer"}])";
-  const auto original = agent::SerializeMessages(messages);
   std::string visible;
   hooks.event = [&](const auto& event) {
     events.push_back(event.kind);
-    if (event.kind == Tsugumi::Agent::EventKind::text || event.kind == Tsugumi::Agent::EventKind::toolInput)
+    if (event.kind == Tsugumi::Agent::EventKind::text ||
+        event.kind == Tsugumi::Agent::EventKind::toolInput)
       visible += event.text;
   };
-  model.Queue(AnthropicText("INTERNAL_HANDOFF"));
-  agent::Runtime().Compact(config, "unchanged system", messages,
-                           {{"inspect", "Inspect", "{}"}}, {}, hooks, &context);
+  model.Queue(SummaryReply());
+  ASSERT_TRUE(agent::Runtime().Compact(config, "unchanged system", messages,
+                                       {{"inspect", "Inspect", "{}"}}, {},
+                                       hooks, &context));
   EXPECT_TRUE(Compacted());
   EXPECT_TRUE(visible.empty());
-  EXPECT_TRUE(messages.front().context_summary);
-  EXPECT_EQ(messages.back().content[0].text, std::string(180, 'r'));
-  const auto requests = model.Requests();
+  auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 1u);
+  const auto summary = ::tsugumi::json::Object(requests[0]);
+  EXPECT_EQ(::tsugumi::json::Array(summary.at("messages")).size(), 37u);
   EXPECT_TRUE(requests[0].contains("signed-block"));
   EXPECT_TRUE(requests[0].contains("unchanged system"));
   EXPECT_TRUE(requests[0].contains("\"name\":\"inspect\""));
   EXPECT_EQ(JsonString(requests[0], "/output_config/effort"), "max");
-  // A failed continuation leaves the durable transcript untouched.
+  const auto instruction =
+      JsonString(requests[0], "/messages/36/content/0/text");
+  EXPECT_TRUE(instruction.starts_with("Write a checkpoint"));
+  EXPECT_TRUE(instruction.contains("## Critical Context"));
+  // The newest messages within 15000 tokens stay: the last 40000-character
+  // message (10000) and the 30 short ones.
+  ASSERT_EQ(messages.size(), 32u);
+  EXPECT_TRUE(messages[0].context_summary);
+  EXPECT_TRUE(messages[0].content[0].text.contains("## Goal"));
+  EXPECT_EQ(messages[1].content[0].text, std::string(40000, 'x'));
+  EXPECT_EQ(messages.back().content[0].text, std::string(180, 'r'));
+  // The next compaction updates the summary.
+  Add(std::string(60000, 'n'));
+  model.Queue(SummaryReply());
+  ASSERT_TRUE(agent::Runtime().Compact(config, "unchanged system", messages,
+                                       {{"inspect", "Inspect", "{}"}}, {},
+                                       hooks, &context));
+  requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  const auto messages_sent = ::tsugumi::json::Array(
+      ::tsugumi::json::Object(requests[1]).at("messages"));
+  EXPECT_TRUE(JsonString(requests[1],
+                         "/messages/" +
+                             std::to_string(messages_sent.size() - 1) +
+                             "/content/0/text")
+                  .contains("opens with the checkpoint"));
+  // A failed summary leaves the transcript untouched and passes the
+  // provider's error on.
+  Add("later");
   const auto saved = agent::SerializeMessages(messages);
   model.QueueHTTP(R"({"error":{"message":"fixture refusal"}})", 400);
-  EXPECT_THROW(
-      agent::Runtime().Compact(config, "unchanged system", messages,
-                               {{"inspect", "Inspect", "{}"}}, {}, hooks),
-      agent::ProviderError);
+  try {
+    static_cast<void>(
+        agent::Runtime().Compact(config, "unchanged system", messages,
+                                 {{"inspect", "Inspect", "{}"}}, {}, hooks));
+    ADD_FAILURE() << "compaction succeeded";
+  } catch (const agent::ProviderError& error) {
+    EXPECT_STREQ(error.what(), "model returned HTTP 400: fixture refusal");
+  }
   EXPECT_EQ(agent::SerializeMessages(messages), saved);
-  EXPECT_TRUE(original.contains("signed-block"));
 }
 
-TEST_F(ContextBudget, OverLimitConversationSummarizesOnlyTheFittingPast) {
-  config.context_limit_tokens = 128000;
-  for (int i = 0; i < 3; ++i) Add(std::string(20000, 'p'));
-  agent::ContentBlock call;
-  call.type = "tool_use";
-  call.id = "past-call";
-  call.name = "inspect";
-  messages.push_back(
-      {"assistant",
-       {call},
-       {},
-       R"([{"type":"thinking","thinking":"past reasoning","signature":"past-signature"},{"type":"tool_use","id":"past-call","name":"inspect","input":{}}])",
-       agent::ProviderAPI::AnthropicMessages});
-  call.type = "tool_result";
-  call.text = "past result";
-  messages.push_back(
-      {"user", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages});
-  const auto recent = "LATEST_REQUEST " + std::string(80000, 'r');
-  Add(recent);
-  std::jthread provider([&](std::stop_token stop) {
-    size_t next = 1;
-    while (!stop.stop_requested()) {
-      if (!model.WaitForRequests(next, stop)) break;
-      const auto request = model.Requests()[next++ - 1];
-      // A real provider refuses the old whole-conversation summary too.
-      if (request.size() >= config.context_limit_tokens)
-        model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
-      else if (next == 2)
-        model.Queue(AnthropicText("Want: continue. Done: past inspection."));
-      else
-        model.Queue(AnthropicText("done"));
-    }
-  });
-  const auto result =
-      agent::Runtime().Run(config, "system", messages,
-                           {{"inspect", "Inspect", "{}"}}, {}, hooks, &context);
-  provider.request_stop();
-  provider.join();
-  ASSERT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
-  const auto requests = model.Requests();
+TEST_F(ContextBudget, SummaryOutputKeepsTheFloorWhenRoomAllows) {
+  config.context_window_tokens = 100000;
+  for (int i = 0; i < 6; ++i) Add(std::string(40000, 'x'));
+  model.Queue(SummaryReply());
+  ASSERT_TRUE(agent::Runtime().Compact(config, "system", messages, {}, {},
+                                       hooks, &context));
+  // The 15% margin would leave about 30000; the floor gives 32000.
+  EXPECT_EQ(JsonUInt(model.Requests()[0], "/max_tokens"), 32000u);
+}
+
+TEST_F(ContextBudget, ASingleMessageIsSummarizedAndNoMessagesIsReported) {
+  config.context_window_tokens = 200000;
+  EXPECT_FALSE(agent::Runtime().Compact(config, "system", messages, {}, {},
+                                        hooks, &context));
+  EXPECT_TRUE(model.Requests().empty());
+  EXPECT_FALSE(Compacted());
+  Add("only request");
+  model.Queue(SummaryReply());
+  ASSERT_TRUE(agent::Runtime().Compact(config, "system", messages, {}, {},
+                                       hooks, &context));
+  ASSERT_EQ(messages.size(), 1u);
+  EXPECT_TRUE(messages[0].context_summary);
+}
+
+TEST_F(ContextBudget, SummaryWithoutTheFormatGetsOneNudge) {
+  config.context_window_tokens = 200000;
+  for (int i = 0; i < 3; ++i) Add("earlier " + std::to_string(i));
+  model.Queue(AnthropicText("free prose"));
+  model.Queue(SummaryReply());
+  ASSERT_TRUE(agent::Runtime().Compact(config, "system", messages, {}, {},
+                                       hooks, &context));
+  auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 2u);
-  EXPECT_LT(requests[0].size(), config.context_limit_tokens);
-  EXPECT_LT(requests[1].size(), config.context_limit_tokens);
-  EXPECT_FALSE(requests[0].contains("LATEST_REQUEST"));
-  EXPECT_TRUE(requests[0].contains("past-signature"));
-  EXPECT_EQ(JsonString(requests[0], "/messages/3/content/1/id"), "past-call");
-  EXPECT_EQ(JsonString(requests[0], "/messages/4/content/0/tool_use_id"),
-            "past-call");
-  EXPECT_EQ(messages[1].content[0].text, recent);
-  EXPECT_EQ(JsonString(requests[1], "/messages/1/content/0/text"), recent);
+  EXPECT_EQ(JsonString(requests[1], "/messages/4/content/0/text"),
+            "free prose");
+  EXPECT_TRUE(JsonString(requests[1], "/messages/5/content/0/text")
+                  .contains("did not use the sections"));
+  // A second reply without it fails compaction and changes nothing.
+  for (int i = 0; i < 3; ++i) Add("later " + std::to_string(i));
+  const auto saved = agent::SerializeMessages(messages);
+  model.Queue(AnthropicText("free prose"));
+  model.Queue(AnthropicText("still prose"));
+  try {
+    static_cast<void>(
+        agent::Runtime().Compact(config, "system", messages, {}, {}, hooks));
+    ADD_FAILURE() << "compaction succeeded";
+  } catch (const std::runtime_error& error) {
+    EXPECT_STREQ(error.what(),
+                 "the conversation summary has none of the headings of "
+                 "compaction-prompt.md");
+  }
+  EXPECT_EQ(model.Requests().size(), 4u);
+  EXPECT_EQ(agent::SerializeMessages(messages), saved);
 }
 
-TEST_F(ContextBudget, BoundedSummariesKeepParallelResultsWithSignedThinking) {
-  config.context_limit_tokens = 10000;
-  Add(std::string(5000, 'p'));
+TEST_F(ContextBudget, SummaryCutAtTheOutputLimitFailsCompaction) {
+  config.context_window_tokens = 200000;
+  for (int i = 0; i < 3; ++i) Add("earlier " + std::to_string(i));
+  auto cut = SummaryReply();
+  const std::string end_turn = "\"stop_reason\":\"end_turn\"";
+  cut.replace(cut.find(end_turn), end_turn.size(),
+              "\"stop_reason\":\"max_tokens\"");
+  model.Queue(cut);
+  const auto saved = agent::SerializeMessages(messages);
+  try {
+    static_cast<void>(
+        agent::Runtime().Compact(config, "system", messages, {}, {}, hooks));
+    ADD_FAILURE() << "compaction succeeded";
+  } catch (const std::runtime_error& error) {
+    EXPECT_STREQ(error.what(),
+                 "the conversation summary stopped with max_tokens");
+  }
+  EXPECT_EQ(agent::SerializeMessages(messages), saved);
+}
+
+TEST_F(ContextBudget, KeptMessagesStartAfterAClosedToolExchange) {
+  config.context_window_tokens = 200000;
+  Add(std::string(70000, 'p'));
   agent::ContentBlock first, second;
   first.type = second.type = "tool_use";
   first.id = "first";
   second.id = "second";
   first.name = second.name = "inspect";
-  const auto thinking =
-      "[{\"type\":\"thinking\",\"thinking\":\"" + std::string(4500, 't') +
-      R"(","signature":"parallel-signature"},{"type":"tool_use","id":"first","name":"inspect","input":{}},{"type":"tool_use","id":"second","name":"inspect","input":{}}])";
   messages.push_back({"assistant",
                       {first, second},
                       {},
-                      thinking,
+                      {},
                       agent::ProviderAPI::AnthropicMessages});
   first.type = second.type = "tool_result";
-  first.text = second.text = std::string(1000, 'x');
+  first.text = second.text = std::string(20000, 'x');
   for (const auto& block : {first, second})
     messages.push_back(
         {"user", {block}, {}, {}, agent::ProviderAPI::AnthropicMessages});
-  Add(std::string(6000, 'r'));
-  model.Queue(AnthropicText("first handoff"));
-  model.Queue(AnthropicText("second handoff"));
-  model.Queue(AnthropicText("done"));
-  Run("system", {{"inspect", "Inspect", "{}"}});
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 3u);
-  EXPECT_FALSE(requests[0].contains("parallel-signature"));
-  EXPECT_TRUE(requests[1].contains("parallel-signature"));
-  EXPECT_EQ(JsonString(requests[1], "/messages/1/content/1/id"), "first");
-  EXPECT_EQ(JsonString(requests[1], "/messages/1/content/2/id"), "second");
-  EXPECT_EQ(JsonString(requests[1], "/messages/2/content/0/tool_use_id"),
-            "first");
-  EXPECT_EQ(JsonString(requests[1], "/messages/3/content/0/tool_use_id"),
-            "second");
-  for (const auto& request : requests)
-    EXPECT_LT(request.size(), config.context_limit_tokens);
-  EXPECT_EQ(messages[1].content[0].text, std::string(6000, 'r'));
+  Add(std::string(36000, 'r'));
+  // 15000 tokens reach into the second result; its call is still open there.
+  model.Queue(SummaryReply());
+  ASSERT_TRUE(agent::Runtime().Compact(config, "system", messages,
+                                       {{"inspect", "Inspect", "{}"}}, {},
+                                       hooks, &context));
+  ASSERT_EQ(messages.size(), 2u);
+  EXPECT_TRUE(messages[0].context_summary);
+  EXPECT_EQ(messages[1].content[0].text, std::string(36000, 'r'));
 }
 
-TEST_F(ContextBudget, OneOversizedMessageFailsClearlyWithoutSendingOrRetrying) {
-  config.context_limit_tokens = 10000;
-  Add("Earlier history cannot make an oversized new request fit.");
-  Add(std::string(12000, 'x'));
-  const auto original = agent::SerializeMessages(messages);
-  const auto result =
-      agent::Runtime().Run(config, "system", messages, {}, {}, hooks, &context);
-  EXPECT_EQ(result.outcome, agent::RunOutcome::Failed);
-  EXPECT_EQ(result.error,
-            "the conversation no longer fits the model's context");
-  EXPECT_TRUE(model.Requests().empty());
-  EXPECT_EQ(agent::SerializeMessages(messages), original);
-}
-
-TEST_F(ContextBudget, OversizedToolExchangeFailsAfterCappingWithoutRetrying) {
-  config.context_limit_tokens = 10000;
+TEST_F(ContextBudget, ATooLargeRequestIsSummarizedAsATextTranscript) {
+  // Ceiling 24000; the summary request must leave 16000 of 40000.
+  config.context_window_tokens = 40000;
+  Add("start");
   agent::ContentBlock call;
   call.type = "tool_use";
-  call.id = "large-result";
+  call.id = "large";
   call.name = "inspect";
   messages.push_back(
       {"assistant", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages});
   call.type = "tool_result";
-  call.text = std::string(100000, 'x');
+  call.text = "HEAD" + std::string(40000, 'y') + "TAIL";
   messages.push_back(
       {"user", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages});
+  for (int i = 0; i < 4; ++i) Add(std::to_string(i) + std::string(19990, 'z'));
+  model.Queue(SummaryReply());
+  model.Queue(AnthropicText("done"));
+  Run("system", {{"inspect", "Inspect", "{}"}});
+  ASSERT_TRUE(Compacted());
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_FALSE(requests[0].contains("\"tools\""));
+  EXPECT_TRUE(requests[1].contains("\"tools\""));
+  const auto sent = ::tsugumi::json::Array(
+      ::tsugumi::json::Object(requests[0]).at("messages"));
+  ASSERT_EQ(sent.size(), 1u);
+  const auto transcript = JsonString(requests[0], "/messages/0/content/0/text");
+  EXPECT_TRUE(transcript.starts_with("The conversation so far"));
+  EXPECT_TRUE(transcript.contains("[tool call large inspect]"));
+  EXPECT_TRUE(transcript.contains("[tool result large]\nHEAD"));
+  EXPECT_TRUE(transcript.contains("TAIL"));
+  EXPECT_TRUE(transcript.contains("[38008 characters omitted]"));
+  EXPECT_TRUE(transcript.contains("0zzz"));
+  EXPECT_FALSE(transcript.contains("1zzz"));
+  EXPECT_TRUE(JsonString(requests[0], "/messages/0/content/1/text")
+                  .starts_with("Write a checkpoint"));
+  // The newest three messages fit in 15000 tokens and stay as they were.
+  ASSERT_EQ(messages.size(), 5u);
+  EXPECT_TRUE(messages[1].content[0].text.starts_with("1zzz"));
+  EXPECT_EQ(messages[3].content[0].text.substr(0, 1), "3");
+}
+
+TEST_F(ContextBudget, ATranscriptThatDoesNotFitEndsTheTurnUnsent) {
+  config.context_window_tokens = 20000;
+  // The two older messages leave no room for the summary in 20000.
+  Add(std::string(20000, 'a'));
+  Add(std::string(20000, 'a'));
+  Add(std::string(40000, 'b'));
+  Add("latest");
   const auto original = agent::SerializeMessages(messages);
   const auto result =
-      agent::Runtime().Run(config, "system", messages,
-                           {{"inspect", "Inspect", "{}"}}, {}, hooks, &context);
+      agent::Runtime().Run(config, "system", messages, {}, {}, hooks, &context);
   EXPECT_EQ(result.outcome, agent::RunOutcome::Failed);
-  EXPECT_EQ(result.error,
-            "the conversation no longer fits the model's context");
+  EXPECT_TRUE(result.error.starts_with(
+      "the conversation summary request needs about "));
+  EXPECT_TRUE(
+      result.error.ends_with("the model's context window is 20000 tokens"));
+  EXPECT_EQ(failure, Tsugumi::Service::FailureCode::context_full);
   EXPECT_TRUE(model.Requests().empty());
   EXPECT_EQ(agent::SerializeMessages(messages), original);
+}
+
+TEST_F(ContextBudget, ContextRefusalCompactsOnceThenEndsWithContextFull) {
+  // An unknown window: only the provider's refusal limits the request.
+  config.context_window_tokens = 0;
+  for (int i = 0; i < 3; ++i) Add("earlier " + std::to_string(i));
+  model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
+  model.Queue(SummaryReply());
+  model.Queue(AnthropicText("done"));
+  Run();
+  ASSERT_TRUE(Compacted());
+  auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 3u);
+  // The refused conversation goes as text.
+  EXPECT_TRUE(JsonString(requests[1], "/messages/0/content/0/text")
+                  .contains("[user]\nearlier 0"));
+  EXPECT_EQ(JsonString(requests[2], "/messages/1/content/0/text"), "earlier 2");
+  // A refusal after compaction ends the turn with the provider's message.
+  events.clear();
+  for (int i = 0; i < 3; ++i) Add("later " + std::to_string(i));
+  model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
+  model.Queue(SummaryReply());
+  model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
+  const auto result =
+      agent::Runtime().Run(config, "system", messages, {}, {}, hooks, &context);
+  EXPECT_EQ(result.outcome, agent::RunOutcome::Failed);
+  EXPECT_EQ(result.error, "model returned HTTP 400: prompt is too long");
+  EXPECT_EQ(failure, Tsugumi::Service::FailureCode::context_full);
+  EXPECT_EQ(model.Requests().size(), requests.size() + 3);
 }
 
 auto StoreModelWindow(sql::Db& db, std::string_view provider,
@@ -1170,13 +1204,13 @@ TEST(HostContextWindow, CatalogOverridesTheFallbackBudget) {
   host::Settings settings(
       directory.path, credentials,
       std::move(secrets));
-  const auto fallback = settings.Resolve({}).context_limit_tokens;
+  const auto fallback = settings.Resolve({}).context_window_tokens;
   StoreModelWindow(db, "anthropic", "desktop", "desktop", "claude-sonnet-5-5", 100000);
-  const auto override_budget = settings.Resolve({}).context_limit_tokens;
+  const auto override_budget = settings.Resolve({}).context_window_tokens;
   EXPECT_LT(override_budget, fallback);
   const auto config = settings.Resolve(
       {.provider_id = Tsugumi::Service::ProviderId::fixture, .model = "fixture-model"});
-  EXPECT_EQ(config.context_limit_tokens, override_budget);
+  EXPECT_EQ(config.context_window_tokens, override_budget);
   EXPECT_EQ(host::Models::ContextWindowTokens(db, "fixture", "fixture-model"),
             100000u);
 }
@@ -1214,12 +1248,12 @@ TEST(HostContextWindow, ReportedWindowsBelongToTheSelectedConnection) {
                   .Resolve({.profile = profile,
                             .provider_id = Tsugumi::Service::ProviderId::anthropic,
                             .model = "shared-model"})
-                  .context_limit_tokens,
-              expected - 32768u - expected / 20);
+                  .context_window_tokens,
+              expected);
   }
   EXPECT_EQ(host::Models::ContextWindowTokens(home.db, "anthropic",
                                               "shared-model", "other", "first"),
-            128000u);
+            0u);
   StoreModelWindow(home.db, "chatgpt", "desktop", "desktop", "default", 654321);
   EXPECT_EQ(host::Models::ContextWindowTokens(home.db, "chatgpt", "default", ""),
             654321u);

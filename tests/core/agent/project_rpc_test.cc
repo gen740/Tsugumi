@@ -413,7 +413,7 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 2u);
   const auto result = JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(result.size(), agent::kToolResultBytes);
+  ASSERT_LE(result.size(), agent::kResultBytes);
   EXPECT_EQ(JsonString(result, "/reply"), "FileContent");
   const auto data = JsonString(result, "/value/bytes");
   ASSERT_FALSE(data.empty());
@@ -435,7 +435,7 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   WaitUntilIdle(conversation);
   const auto continued =
       JsonString(model.Requests().back(), "/messages/6/content/0/content");
-  ASSERT_LE(continued.size(), agent::kToolResultBytes);
+  ASSERT_LE(continued.size(), agent::kResultBytes);
   EXPECT_EQ(JsonString(continued, "/value/offset"), next);
   const auto more = JsonString(continued, "/value/bytes");
   EXPECT_FALSE(more.empty());
@@ -1345,13 +1345,13 @@ TEST_F(AgentProjectFixture,
       Inspect(conversation).View().contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
-TEST_F(AgentProjectFixture,
-       AContextRefusalShrinksOnlyTheModelViewBeforeAskingAgain) {
+TEST_F(AgentProjectFixture, AContextRefusalCompactsOnceBeforeAskingAgain) {
   ModelServer model;
   model.Queue(AnthropicTool("inspect-large-result", "project_inspect", "{}"));
   model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
+  model.Queue(AnthropicText("## Goal\nInspect the long metadata result."));
   model.Queue(AnthropicText("The smaller context was accepted."));
-  Configure(model, 80000);
+  Configure(model);
   // Exercise generic context fitting with a large inspect result: bounded
   // model-facing file pages intentionally no longer fill this much context.
   Write(directory.path / "project/definitions/long/_card.json",
@@ -1363,17 +1363,20 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("context-refusal");
   ASSERT_TRUE(
       Send(conversation, "Inspect the long metadata result.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(3));
+  ASSERT_TRUE(model.WaitForRequests(4));
   EXPECT_TRUE(WaitUntilIdle(conversation)
                   .contains("The smaller context was accepted."));
   const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 4u);
   EXPECT_LE(JsonString(requests[1], "/messages/2/content/0/content").size(),
-            20480u);
-  EXPECT_LE(JsonString(requests[2], "/messages/2/content/0/content").size(),
-            10240u);
-  EXPECT_LT(requests[2].size(), requests[1].size() - 9000);
-  EXPECT_TRUE(requests[2].contains("Omitted bytes"));
-  EXPECT_FALSE(Events(conversation).View().contains("compacted"));
+            agent::kResultBytes);
+  // The refused conversation is summarized as text with the result clipped,
+  // and the request is sent again once.
+  const auto transcript = JsonString(requests[2], "/messages/0/content/0/text");
+  EXPECT_TRUE(transcript.contains("characters omitted"));
+  EXPECT_FALSE(transcript.contains(std::string(3000, 'x')));
+  EXPECT_FALSE(requests[3].contains(std::string(3000, 'x')));
+  EXPECT_TRUE(Events(conversation).View().contains("compacted"));
   // The full public receipt stays available even when the model sees a page.
   EXPECT_TRUE(Get(conversation).View().contains(std::string(50000, 'x')));
   const auto page =
@@ -1428,7 +1431,7 @@ TEST_F(AgentProjectFixture,
   // first complete exchange is archived. The second reply's measured usage
   // triggers compaction, independently of the smaller send-time file cap.
   const auto instruction = "Read the two records and report. " +
-                           std::string(agent::kToolResultBytes / 8, 'i');
+                           std::string(agent::kResultBytes / 8, 'i');
   model.Queue(AnthropicTool(
       "delegate-long-reader", "delegate",
       "{\"tasks\":[{\"name\":\"reader\",\"instruction\":" + Quote(instruction) +
@@ -1440,13 +1443,15 @@ TEST_F(AgentProjectFixture,
   const std::string marker = "\"input_tokens\":12";
   second.replace(second.find(marker), marker.size(), "\"input_tokens\":99000");
   model.Queue(std::move(second));
-  model.Queue(AnthropicText("INTERNAL_HELPER_HANDOFF"));
+  model.Queue(AnthropicText("## Goal\nINTERNAL_HELPER_HANDOFF"));
   model.Queue(
       AnthropicTool("helper-reload-one", "tool_result_read",
                     R"({"call_id":"1","offset":"0","limit_bytes":100})"));
   model.Queue(AnthropicText("Both records inspected."));
   model.Queue(AnthropicText("The helper finished."));
-  Configure(model, 100000);
+  // 99000 + 8 measured and the second record's 12000 pass the 102000
+  // ceiling of 120000.
+  Configure(model, 120000);
   Write(directory.path / "project/definitions/a/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   const auto one = "FIRST_HELPER_RECORD " + std::string(48000, 'a');
@@ -1752,7 +1757,7 @@ TEST_F(AgentProjectFixture, ExternalShellBoundsTheReplyAndKeepsBothEnds) {
                            R"({"command":"printf 'HEAD%0100000dTAIL' 0"})");
   ASSERT_TRUE(result.Code().empty()) << result.View();
   const auto reply = JsonString(result.View(), "/text");
-  ASSERT_LE(reply.size(), agent::kShellResultBytes);
+  ASSERT_LE(reply.size(), agent::kResultBytes);
   const auto output = JsonString(reply, "/value/stdout_bytes");
   EXPECT_TRUE(output.starts_with("HEAD"));
   EXPECT_TRUE(output.ends_with("TAIL"));
@@ -1804,7 +1809,7 @@ TEST_F(AgentProjectFixture,
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
   const auto shell = JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(shell.size(), agent::kShellResultBytes);
+  ASSERT_LE(shell.size(), agent::kResultBytes);
   ASSERT_EQ(JsonString(shell, "/reply"), "ProjectShellResult") << shell;
   EXPECT_FALSE(shell.contains("Omitted bytes"));
   const auto output = JsonString(shell, "/value/stdout_bytes");
@@ -1819,7 +1824,7 @@ TEST_F(AgentProjectFixture,
   EXPECT_FALSE(JsonString(shell, "/value/full_output_path").empty());
   const auto continuation =
       JsonString(requests[2], "/messages/4/content/0/content");
-  ASSERT_LE(continuation.size(), agent::kToolResultBytes);
+  ASSERT_LE(continuation.size(), agent::kResultBytes);
   EXPECT_EQ(JsonString(continuation, "/offset"), "12000");
   EXPECT_EQ(JsonString(continuation, "/next_offset"), "13024");
   EXPECT_EQ(JsonString(continuation, "/text"), std::string(1024, '0'));
