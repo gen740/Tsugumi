@@ -251,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
     if let icon, let image = NSImage(contentsOf: icon) { NSApp.applicationIconImage = image }
     Task { @MainActor in
+      Self.registerHostAgent()
       CheckpointNotifier.shared.start { AppModel.shared.openCheckpoint($0) }
       AppPreferences.shared.applyTheme()
       SmokeTest.runIfRequested(AppModel.shared)
@@ -260,6 +261,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// The host has been asked to stop before AppKit completes termination.
   /// A downloaded update takes the app's place after orderly runtime shutdown.
+  /// launchd runs the app's hostd from the app's launch agent (HostAgent).
+  /// Registering it needs no approval unless the person turned the app off
+  /// under Login Items; that is said here, with the way to Settings, since no
+  /// host can start until it is on again.
+  @MainActor static func registerHostAgent() {
+    guard let agent = AppModel.shared.environments.hostAgent else { return }
+    do { try agent.prepare() } catch {
+      guard agent.requiresApproval else { NSLog("Tsugumi host agent: \(error)"); return }
+      let alert = NSAlert()
+      alert.messageText = String(localized: "ホストサービスが許可されていません")
+      alert.informativeText = agent.approvalNeeded.description
+      alert.addButton(withTitle: String(localized: "システム設定を開く"))
+      alert.addButton(withTitle: String(localized: "閉じる"))
+      if alert.runModal() == .alertFirstButtonReturn { HostAgent.openLoginItems() }
+    }
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
     MainActor.assumeIsolated { Updater.shared.installIfReady() }
   }

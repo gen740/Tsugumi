@@ -170,6 +170,8 @@ public actor EnvironmentManager {
   public func activityBeforeQuit() async throws -> Bool { try await client.activityBeforeQuit() }
   public func releaseForQuit() async { await client.releaseForQuit() }
   public func shutdownForUpdate() async { await client.stopResident() }
+  /// The app's launch agent that runs hostd (nil for an isolated host).
+  public nonisolated var hostAgent: HostAgent? { client.hostAgent }
   /// The shared VM's size: the defaults and limits of this Mac (hostd's), and
   /// the store disk file now (GiB).
   public struct VMSize: Sendable, Equatable {
