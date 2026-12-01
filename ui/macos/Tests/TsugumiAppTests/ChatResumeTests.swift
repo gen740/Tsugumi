@@ -89,8 +89,35 @@ import TsugumiTestSupport
       let binary = core.executableURL
       let arguments = core.arguments
       let oldPID = servicePID ?? core.processIdentifier
-      try finishFixtureProcess(oldPID, signal: SIGKILL)
-      if oldPID == core.processIdentifier { core.waitUntilExit() }
+      // A conversation does not survive its host: tsugumi-agentd ends when its
+      // link to hostd closes, interrupting the turn and releasing the project
+      // lock. A new host starts only after that, as after a crash. The
+      // reconnecting observer starts a host of its own at once, so until then
+      // every new host waits for a shared lock on a gate this test holds.
+      let agents = fixtureChildren(of: oldPID, named: "tsugumi-agentd")
+      try #require(agents.count == 1, "hostd \(oldPID) runs Agent processes \(agents)")
+      let gate = directory.appendingPathComponent("restart.gate")
+      let held = open(gate.path, O_RDONLY | O_CREAT | O_CLOEXEC, 0o600)
+      try #require(held >= 0 && flock(held, LOCK_EX) == 0)
+      let launcher = directory.appendingPathComponent("hostd-after-gate")
+      try Data("""
+        #!/bin/sh
+        exec /usr/bin/perl -MFcntl=:flock -e 'open(my $g, "<", shift) or die; flock($g, LOCK_SH) or die; close $g; exec @ARGV or die' \
+          '\(gate.path)' '\(binary!.path)' "$@"
+        """.utf8).write(to: launcher)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+      let configured = ProcessInfo.processInfo.environment["TSUGUMI_HOSTD"]
+      setenv("TSUGUMI_HOSTD", launcher.path, 1)
+      do {
+        defer {
+          if let configured { setenv("TSUGUMI_HOSTD", configured, 1) } else { unsetenv("TSUGUMI_HOSTD") }
+          close(held)
+        }
+        try awaitFixtureExits(agents, timeout: 60) {
+          try finishFixtureProcess(oldPID, signal: SIGKILL)
+        }
+        if oldPID == core.processIdentifier { core.waitUntilExit() }
+      }
       // Leave stale readiness in place: the observer may already have replaced
       // it with the winner's file. Validate the new PID instead of unlinking it.
       core = Process()
