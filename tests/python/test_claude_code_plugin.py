@@ -259,7 +259,9 @@ def waiting_plugin(tmp_path):
                                       "canvas": {"cards": [{"id": "work"}], "connections": []}})
     definition = tmp_path / "proj/definitions/work"
     definition.mkdir(parents=True)
-    write_card(definition)
+    # The mock evaluates in this process: a Linux Card on a Mac would fail
+    # for want of the VM before reaching the gate.
+    write_card(definition, systems=[NATIVE_SYSTEM])
     for name, text in {"default.nix": "{}",
                        "_outputs.fbs": "table Outputs {} root_type Outputs;",
                        "mock-build.json": '{"gate":"web-wait","error":"fixture completion"}'}.items():
