@@ -55,6 +55,9 @@ native_agent=(
 )
 # Python suites that exercise native workers, paths or transports keep their
 # own marker. Shared rules and the rest of each mixed fixture run on x86 Linux.
+# Name every test as it ends and dump the stacks of a test that runs over two
+# minutes, so a hung job's log says where it stopped.
+pytest_diag=(-v -o faulthandler_timeout=120)
 core_args=(--ignore=tests/core/integration)
 if ! $full; then
   core_args+=(-m native_core)
@@ -83,7 +86,7 @@ case "$suite" in
     run "$bin/tsugumi_peer_tls_tests"
     gtest tsugumi_host_settings_tests "${native_settings[@]}"
     gtest tsugumi_agent_rpc_tests "${native_agent[@]}"
-    if $full; then run python3 -m pytest -q tests/python/test_host_projects_rpc.py; fi
+    if $full; then run python3 -m pytest "${pytest_diag[@]}" tests/python/test_host_projects_rpc.py; fi
     ;;
   core)
     if [[ "$system" == aarch64-darwin ]]; then
@@ -97,7 +100,7 @@ case "$suite" in
     gtest tsugumi_remote_result_tests 'ShellTest.*' 'RunScratch.*'
     # Evaluation cache invalidation reads real dependencies and filesystem state.
     run "$bin/tsugumi_definition_evaluation_tests"
-    run python3 -m pytest -q -n "${TSUGUMI_PYTEST_WORKERS:-2}" --dist load --durations=40 "${core_args[@]}" tests/core
+    run python3 -m pytest "${pytest_diag[@]}" -n "${TSUGUMI_PYTEST_WORKERS:-2}" --dist load --durations=40 "${core_args[@]}" tests/core
     run "$bin/tsugumi_workerd_tests"
     run "$bin/tsugumi_native_contract_tests"
     run "$bin/tsugumi_execution_service_tests"
@@ -108,13 +111,13 @@ case "$suite" in
     ;;
   host)
     if [[ "$system" == aarch64-darwin ]]; then
-      run python3 -m pytest -q tests/core/integration/test_host_isolation.py tests/core/integration/test_host_sandbox.py \
+      run python3 -m pytest "${pytest_diag[@]}" tests/core/integration/test_host_isolation.py tests/core/integration/test_host_sandbox.py \
         tests/core/integration/test_nix_build_log.py tests/core/integration/test_definition_evaluation.py \
         tests/core/integration/test_cache_server.py tests/core/integration/test_artifact_access.py
     else
       host_args=(--ignore=tests/core/integration/test_host_sandbox.py)
       if ! $full; then host_args+=(--ignore=tests/core/integration/test_definition_evaluation.py); fi
-      run python3 -m pytest -q "${host_args[@]}" tests/core/integration
+      run python3 -m pytest "${pytest_diag[@]}" "${host_args[@]}" tests/core/integration
     fi
     ;;
   adapters)
@@ -123,16 +126,16 @@ case "$suite" in
         nix build .#ci-mock --out-link build-ci-mock
         export TSUGUMI_MOCK_DAEMON="$root/build-ci-mock/libexec/tsugumi-tests/tsugumid-mock"
       fi
-      run python3 -m pytest -q tests/python/test_claude_code_plugin.py tests/python/test_mcp_http.py tests/python/test_web_server.py tests/python/test_cli.py
+      run python3 -m pytest "${pytest_diag[@]}" tests/python/test_claude_code_plugin.py tests/python/test_mcp_http.py tests/python/test_web_server.py tests/python/test_cli.py
     else
-      run python3 -m pytest -q -m package_smoke tests/python/test_web_server.py tests/python/test_cli.py
+      run python3 -m pytest "${pytest_diag[@]}" -m package_smoke tests/python/test_web_server.py tests/python/test_cli.py
     fi
     ;;
   kit)
     run nix build --no-link ".#checks.$system.pinned-kit"
     ;;
   demos)
-    run "${3:?supply the demo Python executable from .#ci-python}" -m pytest -q -m 'not static' -n "${TSUGUMI_PYTEST_WORKERS:-2}" --dist loadfile \
+    run "${3:?supply the demo Python executable from .#ci-python}" -m pytest "${pytest_diag[@]}" -m 'not static' -n "${TSUGUMI_PYTEST_WORKERS:-2}" --dist loadfile \
       --durations=40 tests/python/test_demo*.py tests/python/test_collatz_compare.py
     ;;
   *) echo "Unknown suite: $suite" >&2; exit 2 ;;
