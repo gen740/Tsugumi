@@ -71,10 +71,10 @@ act(() => { sheet.unmount() })
 // ended and where the full output is; the result's bookkeeping stays hidden.
 const shellRow: ChatRow = {
   ...failure, id: 'shell', name: 'project_shell', state: ChatRowState.completed, summaryJa: '', summaryEn: '',
-  arguments: JSON.stringify({ command: 'cd scratch; nix eval .#x\necho done', timeout_ms: 30000 }),
+  arguments: JSON.stringify({ command: 'cd scratch; nix eval .#x\necho done' }),
   result: JSON.stringify({ reply: 'ProjectShellResult', value: {
     stdout_bytes: 'OUT_TEXT\n', stderr_bytes: 'evaluating\nerror:\n  error: attribute x missing\n', exit_code: 1, signal: 0,
-    cancelled: false, timed_out: false, stdout_truncated: true, stderr_truncated: false,
+    cancelled: false, stdout_truncated: true, stderr_truncated: false,
     output_prefix: 'p', full_output_path: '/project/out/0a', changed_files: [] } }),
 }
 const shellHTML = renderToStaticMarkup(<StructuredRow row={shellRow} session={session} />)
@@ -87,7 +87,7 @@ act(() => { shell.root.findByType('button').props.onClick({ stopPropagation() {}
 const shown = text(shell.root)
 for (const part of ['cd scratch; nix eval .#x\necho done', 'OUT_TEXT', 'stderr', '/project/out/0a.stdout'])
   assert.ok(shown.includes(part), part)
-for (const hidden of ['timeout_ms', 'stdout_truncated', 'output_prefix', 'signal', 'changed_files', '0a.stderr'])
+for (const hidden of ['stdout_truncated', 'output_prefix', 'signal', 'changed_files', '0a.stderr'])
   assert.ok(!shown.includes(hidden), hidden)
 act(() => { shell.unmount() })
 console.log('chat failure presentation: passed')

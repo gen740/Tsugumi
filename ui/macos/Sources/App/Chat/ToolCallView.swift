@@ -76,7 +76,7 @@ struct ShellCall {
   var stdoutBinary: Int?, stderrBinary: Int?
   var exitCode: Int?
   var signal: Int?
-  var timedOut = false, cancelled = false
+  var cancelled = false
   /// Full streams saved by the host, for each stream the call did not show in full.
   var fullOutput: [String] = []
   var changedFiles: [String] = []
@@ -85,7 +85,7 @@ struct ShellCall {
   init?(arguments: String, result: ToolResult) {
     guard let a = try? JSONValue.parse(arguments), let command = a["command"]?.string else { return nil }
     self.command = command
-    otherArgs = (a.object ?? []).filter { !["command", "timeout_ms", "op_id"].contains($0.0) }
+    otherArgs = (a.object ?? []).filter { !["command", "op_id"].contains($0.0) }
     if case .none = result { return }
     done = true
     guard case .value(let v) = result, v.object != nil else { return }
@@ -111,7 +111,6 @@ struct ShellCall {
     if stderr.hasSuffix("\n") { stderr.removeLast() }
     exitCode = v["exit_code"]?.numberText.flatMap(Int.init)
     if let s = v["signal"]?.numberText.flatMap(Int.init), s != 0 { signal = s }
-    timedOut = v["timed_out"]?.bool == true
     cancelled = v["cancelled"]?.bool == true
     if let prefix = v["full_output_path"]?.string, !prefix.isEmpty {
       if v["stdout_truncated"]?.bool == true || v["stdout_truncated"]?.string == "true" || out.2 { fullOutput.append(prefix + ".stdout") }
@@ -124,7 +123,6 @@ struct ShellCall {
   /// How the call ended, in a few words; empty for a plain success.
   var ending: [String] {
     var parts: [String] = []
-    if timedOut { parts.append(String(localized: "時間切れ")) }
     if cancelled { parts.append(String(localized: "中止")) }
     if let signal { parts.append(String(localized: "シグナル \(signal)")) }
     if let exitCode, exitCode != 0, parts.isEmpty { parts.append(String(localized: "終了コード \(exitCode)")) }

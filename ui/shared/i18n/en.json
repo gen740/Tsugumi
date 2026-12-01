@@ -1951,6 +1951,5 @@
   "エラー（{0}）": {"text": "Error ({0})", "mac": ["@"]},
   "エラー": "Error",
   "{0} 項目": {"text": "{0} fields", "mac": ["lld"]},
-  "時間切れ": "Timed out",
   "シグナル {0}": {"text": "Signal {0}", "mac": ["lld"]}
 }

@@ -78,7 +78,6 @@ export type ShellCall = {
   stderrBinary?: number
   exitCode?: number
   signal?: number
-  timedOut: boolean
   cancelled: boolean
   /** Full streams saved by the host, for each stream the call did not show in full. */
   fullOutput: string[]
@@ -86,7 +85,7 @@ export type ShellCall = {
   changedFilesCount?: number
 }
 
-const SHELL_HIDDEN = new Set(['command', 'timeout_ms', 'op_id'])
+const SHELL_HIDDEN = new Set(['command', 'op_id'])
 
 export function readShell(args: string, result: ToolResult): ShellCall | undefined {
   const a = parseJSON(args)
@@ -96,7 +95,7 @@ export function readShell(args: string, result: ToolResult): ShellCall | undefin
   const call: ShellCall = {
     command: a.command, otherArgs, done: result.kind !== 'none',
     stdout: '', stderr: '', stdoutOmitted: false, stderrOmitted: false,
-    timedOut: false, cancelled: false, fullOutput: [], changedFiles: [],
+    cancelled: false, fullOutput: [], changedFiles: [],
   }
   if (result.kind !== 'value' || !isObject(result.value)) return call
   const v = result.value
@@ -119,7 +118,6 @@ export function readShell(args: string, result: ToolResult): ShellCall | undefin
   call.stderrBinary = 'binary' in se ? se.binary : undefined
   if (typeof v.exit_code === 'number') call.exitCode = v.exit_code
   if (typeof v.signal === 'number' && v.signal) call.signal = v.signal
-  call.timedOut = v.timed_out === true
   call.cancelled = v.cancelled === true
   const prefix = typeof v.full_output_path === 'string' ? v.full_output_path : ''
   if (prefix) {
@@ -134,10 +132,9 @@ export function readShell(args: string, result: ToolResult): ShellCall | undefin
 /** How a shell call ended, in a few words; empty for a plain success. */
 export function shellEnding(call: ShellCall, L: (ja: string, ...v: unknown[]) => string): string[] {
   const parts: string[] = []
-  if (call.timedOut) parts.push(L('時間切れ'))
   if (call.cancelled) parts.push(L('中止'))
   if (call.signal) parts.push(L('シグナル {0}', call.signal))
-  if (call.exitCode !== undefined && call.exitCode !== 0 && !call.timedOut && !call.cancelled && !call.signal) parts.push(L('終了コード {0}', call.exitCode))
+  if (call.exitCode !== undefined && call.exitCode !== 0 && !call.cancelled && !call.signal) parts.push(L('終了コード {0}', call.exitCode))
   return parts
 }
 

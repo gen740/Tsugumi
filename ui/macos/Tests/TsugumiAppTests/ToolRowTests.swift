@@ -21,8 +21,8 @@ struct ToolRowTests {
   // A shell call reads as a terminal: the command, the streams, how it ended
   // and where the full output is; the result's bookkeeping stays hidden.
   @Test func shellCallReadsAsATerminal() throws {
-    let args = #"{"command":"cd scratch; nix eval .#x\necho done","timeout_ms":30000}"#
-    let result = #"{"reply":"ProjectShellResult","value":{"stdout_bytes":"OUT\n","stderr_bytes":"evaluating\nerror:\n  error: attribute x missing\n","exit_code":1,"signal":0,"cancelled":false,"timed_out":false,"stdout_truncated":true,"stderr_truncated":false,"full_output_path":"/p/out/0a","changed_files":[]}}"#
+    let args = #"{"command":"cd scratch; nix eval .#x\necho done"}"#
+    let result = #"{"reply":"ProjectShellResult","value":{"stdout_bytes":"OUT\n","stderr_bytes":"evaluating\nerror:\n  error: attribute x missing\n","exit_code":1,"signal":0,"cancelled":false,"stdout_truncated":true,"stderr_truncated":false,"full_output_path":"/p/out/0a","changed_files":[]}}"#
     let shell = try #require(ShellCall(arguments: args, result: ToolResult(result, failed: false)))
     #expect(shell.command == "cd scratch; nix eval .#x\necho done")
     #expect(shell.otherArgs.isEmpty)
