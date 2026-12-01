@@ -659,6 +659,7 @@ auto evaluator_main() -> void {
       const auto source = fetch.lock(op->url);
       E::ResolvedSourceT locked;
       locked.rev = source.rev;
+      locked.immutableUrl = source.immutable_url;
       locked.narHash = source.nar_hash;
       send<E::Reply>(sink, std::move(locked));
     } else if (const auto* op = request.body.AsExpression()) {

@@ -59,7 +59,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **Worker** | The core's process that loads a Card's `lib/card.so` and calls it. Serves one call, or with `reuseWorker` the Card's invocations in one run, as part of that run; it ends with the run ([Worker state](CardGuide.md#worker-state)) |
 | **bubblewrap / Seatbelt** | How Cards are isolated: bubblewrap inside the VM and on Linux, Seatbelt in a Web UI run directly on a Mac from the repository |
 | **nixPath** | Named Nix sources declared in `tsugumi.json` and resolved by Cards through `<name/path>` |
-| **tsugumi.lock** | The project document that maps each Nix source name to a URL pinned by revision and NAR hash |
+| **tsugumi.lock** | The project document that maps each Nix source name to a URL pinned by the locked reference Nix gives (revision or immutable URL) and NAR hash |
 | **params.nix** | A Card definition file with a flat set of literals that hold the current parameter values and determine their types; a Card without params has none |
 
 ## Agent

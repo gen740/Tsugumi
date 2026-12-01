@@ -69,7 +69,7 @@ table ExpressionValue {
   drv:string;
   output_name:string;
 }
-table ResolvedSource { rev:string; narHash:string (required); }
+table ResolvedSource { rev:string; immutableUrl:string; narHash:string (required); }
 table Log { line:string; }
 // Size-prefixed stdout frames from the build client. cpu_ms: the CPU time its
 // builds used so far, where it can see them run.

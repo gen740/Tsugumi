@@ -76,7 +76,7 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
 
 See [Project files](Reference.md) for the complete format.
 
-The lock below is an example of the pins for these declarations. Use an explicit update to resolve new pins for your own declarations. [Project Nix search path](design/Nix.md#project-nix-search-path)
+The lock below is an example of the pins for these declarations. Each entry records the locked reference Nix gives for the URL (here the commit `rev`) and the NAR hash of its content, so the same sources can be fetched again anywhere. Use an explicit update to resolve new pins for your own declarations; a URL for which Nix reports no revision or immutable URL, such as a tarball of a branch, cannot be locked. [Project Nix search path](design/Nix.md#project-nix-search-path)
 
 `tsugumi.lock`
 

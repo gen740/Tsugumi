@@ -171,7 +171,7 @@
   },
   {
     "name": "nix_path_lock_update",
-    "description": "Update tsugumi.lock for the root project, or an external selected by project_path (externals/<id>). Supply name to update one declaration, or omit it to update all declarations. Each updated declaration is resolved to its URL's current revision, even when the URL is unchanged; with a name, other entries keep their pins; without one, undeclared entries are removed.",
+    "description": "Update tsugumi.lock for the root project, or an external selected by project_path (externals/<id>). Supply name to update one declaration, or omit it to update all declarations. Each updated declaration is resolved to its URL's current revision, even when the URL is unchanged; with a name, other entries keep their pins; without one, undeclared entries are removed. Each declaration resolves on its own: the ones that resolved are written and each failure is reported with its name. A URL for which Nix reports no revision or immutable URL is not locked.",
     "inputSchema": {
       "type": "object",
       "properties": {

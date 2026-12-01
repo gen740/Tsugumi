@@ -2473,7 +2473,8 @@ void Service::nix_path_lock_source(RequestIn& req) {
   FBB b;
   const auto source = R::CreateNixPathLockedSource(
       b, locked.rev.empty() ? 0 : b.CreateString(locked.rev),
-      b.CreateString(locked.nar_hash));
+      b.CreateString(locked.nar_hash),
+      locked.immutable_url.empty() ? 0 : b.CreateString(locked.immutable_url));
   reply(req, wire::reply(b, req.request_id,
                          R::ReplyPayload::NixPathLockedSource, source.Union()));
 }

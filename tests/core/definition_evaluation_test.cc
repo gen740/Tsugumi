@@ -69,7 +69,7 @@ class DefinitionEvaluation : public ::testing::Test {
     for (const auto& value : json::Array(json::Object(lock).at("entries"))) {
       const auto row = json::Object(value);
       const NixSource source{json::Text(row, "url"), json::Text(row, "rev"),
-                             json::Text(row, "narHash")};
+                             json::Text(row, "narHash"), ""};
       const auto name = json::Text(row, "name");
       pins.emplace(name, source);
       if (name == "nixpkgs") call.core_nixpkgs = source;

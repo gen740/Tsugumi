@@ -1061,6 +1061,7 @@ table FileContent {
 table NixPathLockedSource {
   rev:string (id: 0);
   narHash:string (id: 1, required);
+  immutableUrl:string (id: 2);
 }
 
 table RewrittenParamLiteral {
