@@ -28,8 +28,9 @@ public struct ChatRow: Equatable, Sendable, Identifiable {
   public var archived: Bool
   public var summaryJa: String
   public var summaryEn: String
-  public var scopeJa: String
-  public var scopeEn: String
+  /// A helper's Cards to read, change and run; a nil list is unrestricted.
+  public struct Scope: Equatable, Sendable { public var read: [String]?; public var write: [String]?; public var run: [String]? }
+  public var scope: Scope?
   public var instruction: String
   public var failed: UInt32
   public struct Link: Equatable, Sendable { public var title: String; public var url: String }
@@ -42,7 +43,10 @@ extension ChatRow {
     self.init(id: v.id ?? "", kind: v.kind, role: v.role, text: v.text ?? "",
       name: v.name ?? "", arguments: v.arguments ?? "", result: v.result ?? "", state: v.state,
       archived: v.archived, summaryJa: v.summaryJa ?? "", summaryEn: v.summaryEn ?? "",
-      scopeJa: v.scopeJa ?? "", scopeEn: v.scopeEn ?? "", instruction: v.instruction ?? "",
+      scope: v.scope.map { s in
+        func cards(_ list: Tsugumi_Agent_HelperCardsT?) -> [String]? { list.map { $0.cards.compactMap { $0 } } }
+        return Scope(read: cards(s.readCards), write: cards(s.writeCards), run: cards(s.runCards))
+      }, instruction: v.instruction ?? "",
       failed: v.failed, links: v.links.compactMap { $0.map { .init(title: $0.title ?? "", url: $0.url ?? "") } },
       children: v.children.compactMap { $0.map(ChatRow.init) })
   }

@@ -8,6 +8,8 @@
 // model providers and MCP clients read: they are separate files,
 // hostd/agent/Shared/tool-schemas/<tool name>.json.
 
+include "service_common.fbs";
+
 namespace Tsugumi.AgentCatalog;
 
 /// RPC fields the Agent fills itself, removed from a request's tool schema.
@@ -63,9 +65,6 @@ table Guide {
   showTool:Tool (required);
   shown:string;
   controls:[GuideControl];
-  controlsNote:string;
-  readOnly:string;
-  noProject:string;
   tourStart:string;
   tourResume:string;
   event:string;
@@ -91,7 +90,7 @@ table FastPrice {
 /// What a connection (anthropic, openai, chatgpt) offers. A model not listed
 /// offers nothing.
 table Connection {
-  name:string (required);
+  provider:Tsugumi.Service.ProviderId;
   effort:[EffortGroup];
   fast:[FastPrice];
 }

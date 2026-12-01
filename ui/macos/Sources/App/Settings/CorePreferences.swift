@@ -62,7 +62,7 @@ final class CorePreferences {
         guard let key = item["key"] as? String, let setting = item["value"] else { return nil }
         return (key, setting)
       })
-      let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.model") || $0.key.hasPrefix("agent.speechModel") }
+      let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.summaryModel") }
       if summarySelection == nil || !NSDictionary(dictionary: modelValues).isEqual(to: newModels) {
         summarySelection = try await CoreHostClient.shared.modelSelection(.summary)
       }

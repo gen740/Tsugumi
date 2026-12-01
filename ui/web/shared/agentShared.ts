@@ -6,6 +6,10 @@ import shared from '../../../hostd/agent/Shared/agent.json'
 
 export const AGENT = shared
 
+/** A provider as settings (agent.provider) and the catalog name it: the name
+ *  of Tsugumi.Service.ProviderId. */
+export type ProviderName = 'anthropic' | 'openai' | 'chatgpt' | 'fixture'
+
 /** What a connection offers for a model (hostd/agent/Shared/agent.json, from the
  *  providers' documents). A model not listed offers nothing: nothing is sent
  *  that the provider might refuse. */
@@ -18,8 +22,8 @@ export interface ModelOptions {
 }
 
 export function modelOptions(connection: string, model: string): ModelOptions {
-  const connections: { name: string; effort: { default?: string; levels: string[]; models: string[] }[]; fast: { model: string; price: number }[] }[] = shared.modelOptions.connections
-  const c = connections.find((entry) => entry.name === connection)
+  const connections: { provider: string; effort: { default?: string; levels: string[]; models: string[] }[]; fast: { model: string; price: number }[] }[] = shared.modelOptions.connections
+  const c = connections.find((entry) => entry.provider === connection)
   const group = c?.effort.find((g) => g.models.includes(model))
   return { efforts: group?.levels ?? [], defaultEffort: group?.default, fastPrice: c?.fast.find((f) => f.model === model)?.price }
 }

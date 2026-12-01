@@ -31,9 +31,6 @@ inline auto View(A::EventKind value) -> std::string {
 inline auto View(A::Role value) -> std::string {
   return Quote(A::EnumNameRole(value));
 }
-inline auto View(A::ProviderAPI value) -> std::string {
-  return Quote(A::EnumNameProviderAPI(value));
-}
 inline auto View(A::ToolState value) -> std::string {
   return Quote(A::EnumNameToolState(value));
 }
@@ -126,11 +123,7 @@ inline auto View(const A::ModelMessage* value) -> std::string {
        {"content",
         (value->content_json() ? value->content_json()->str() : "null")},
        {"display", View(value->display())},
-       {"contextSummary", View(value->context_summary())},
-       {"providerContent", value->provider_content_json()
-                               ? value->provider_content_json()->str()
-                               : "null"},
-       {"providerApi", View(value->provider_api())}});
+       {"contextSummary", View(value->context_summary())}});
 }
 inline auto View(const Tsugumi::Service::Usage* value) -> std::string {
   if (!value) return "null";

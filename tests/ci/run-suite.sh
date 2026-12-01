@@ -37,7 +37,7 @@ native_settings=(
 native_agent=(
   'EnvironmentFixture.*' 'RealEnvironmentFixture.*' 'AgentShellProbe.*'
   'AgentFixture.HostUnixAndWebSocketReturnTypedReplies'
-  'AgentFixture.HostRejectsTheExternalAgentCredentialOnBothTransports'
+  'AgentFixture.HostRejectsTheExternalAgentCredential'
   'AgentFixture.UnixAndWebSocketExposeTheSameAgentProtocol'
   'AgentFixture.ProviderSetAndStatusNeverReturnTheSecretAndKeepItInHostd'
   'ViewRpcFixture.*'

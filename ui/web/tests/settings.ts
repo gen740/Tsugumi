@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chatRoutes, type ChatContext } from '../src/host/chat'
 import { CoreHost } from '../src/host/coreHost'
+import { ProviderId } from '../shared/gen/tsugumi/service/provider-id'
 
 // The Web adapter forwards one patch for the current surface and consumes
 // the returned snapshot. Host RPC tests cover the ownership of each key.
@@ -21,7 +22,7 @@ try {
       reads++
       assert.equal(surface, 'desktop')
       this.user.call = async <T = any>(method: string, fields: any = {}): Promise<T> => {
-        if (method === 'ModelSelectionRequest') return { provider: { providerId: 'anthropic', model: 'host-summary-model' } } as T
+        if (method === 'ModelSelectionRequest') return { provider: { providerId: ProviderId.anthropic, model: 'host-summary-model' } } as T
         if (method === 'ModelsListRequest') return [] as T
         if (method === 'ProviderSetRequest' || method === 'ProviderStatusRequest') return {} as T
         assert.equal(method, 'SettingsUpdateRequest')

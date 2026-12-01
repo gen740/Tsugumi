@@ -51,18 +51,6 @@ Models::Models(sql::Db& db, Settings& settings, std::stop_token stop,
       stop(stop),
       redaction_strings(std::move(redaction_strings)) {}
 
-auto Models::StoredChatGPTModels(sql::Db& db) -> std::vector<std::string> {
-  std::vector<std::string> models;
-  auto q = db.prepare("SELECT models FROM model_lists WHERE id='chatgpt'");
-  while (q.step()) {
-    const auto catalog = flat::decode<HS::ModelCatalog>(q.blob(0)).value();
-    for (const auto& model : catalog.models)
-      if (!std::ranges::contains(models, model->id))
-        models.push_back(model->id);
-  }
-  return models;
-}
-
 auto Models::ContextWindowTokens(sql::Db& db, std::string_view provider,
                                  std::string_view model,
                                  std::string_view profile,
@@ -96,16 +84,17 @@ auto Models::Handle(const RequestIn& request, bool human,
   const auto* r = H::GetMessage(request.frame->data())->payload_as_Request();
   Human(human);
   const auto* p = r->value_as_ModelsListRequest();
-  const auto key = p->provider_id()->str();
-  if (key.empty())
+  const auto provider = p->provider_id();
+  if (provider == Tsugumi::Service::ProviderId::none)
     throw Failure(FailureCode::invalid_request,
                   "A model catalog needs a provider ID");
-  const CatalogKey connection{key, flatbuffers::GetStringView(p->profile()),
+  const CatalogKey connection{Tsugumi::Service::EnumNameProviderId(provider),
+                              flatbuffers::GetStringView(p->profile()),
                               flatbuffers::GetStringView(p->account_profile())};
   if (p->refresh()) {
     Tsugumi::Service::ProviderSelectionT selection;
     selection.profile = Text(p->profile());
-    selection.provider_id = key;
+    selection.provider_id = provider;
     selection.account_profile = Text(p->account_profile());
     auto config = host_settings->Resolve(selection);
     lock.unlock();

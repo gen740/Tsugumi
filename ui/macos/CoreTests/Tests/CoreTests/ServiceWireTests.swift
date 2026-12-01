@@ -137,23 +137,22 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(root.resource, "folder:project:data")
   }
 
-  func testRuntimeResetConfirmationSurvivesTheAdapter() throws {
+  func testRuntimeResetPolicySurvivesTheAdapter() throws {
     let runtime = Tsugumi_Host_HostRuntimeT()
     runtime.vmState = .stopped
-    runtime.resetConfirmationJa = "履歴を保持"
-    runtime.resetConfirmationEn = "Keep history"
+    runtime.resetDeletesVmFolder = true
     let reply = try XCTUnwrap(ServiceWire.decodeReply(hostReply(runtime, type: .hostruntime), host: true) as? Tsugumi_Host_HostRuntimeT)
-    XCTAssertEqual(reply.resetConfirmationJa, "履歴を保持")
-    XCTAssertEqual(reply.resetConfirmationEn, "Keep history")
+    XCTAssertTrue(reply.resetDeletesVmFolder)
   }
   func testHostOwnsPurposeAndKeyPolicyWire() throws {
     let input = Tsugumi_Host_ProviderInputT(); input.apiKey = "stored-key"
-    let bytes = try ServiceWire.encode("ProviderSetRequest", fields: ["profile": "desktop", "id": "anthropic",
+    let bytes = try ServiceWire.encode("ProviderSetRequest", fields: ["profile": "desktop", "id": Tsugumi_Service_ProviderId.anthropic,
       "provider": input], id: 1, host: true)
     var buffer = ByteBuffer(data: bytes)
     let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let value = try XCTUnwrap((Tsugumi_Host_MessageT(message).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_ProviderSetRequestT)
     XCTAssertEqual(value.provider?.apiKey, "stored-key")
+    XCTAssertEqual(value.id, .anthropic)
     XCTAssertFalse(value.remove)
 
   }
@@ -243,8 +242,8 @@ final class ServiceWireTests: XCTestCase {
     for (method, fields) in [
       ("SettingsGetRequest", ["profile": "desktop"]),
       ("SettingsUpdateRequest", ["profile": "desktop", "revision": "host:0000000000000000001", "changes": [["key": "agent.webSearch", "value": true]]]),
-      ("ProviderSetRequest", ["profile": "desktop", "id": "openai", "remove": true]),
-      ("ProviderStatusRequest", ["profile": "desktop", "id": "openai"]),
+      ("ProviderSetRequest", ["profile": "desktop", "id": Tsugumi_Service_ProviderId.openai, "remove": true]),
+      ("ProviderStatusRequest", ["profile": "desktop", "id": Tsugumi_Service_ProviderId.openai]),
       ("SignInBeginRequest", ["profile": "desktop"]),
       ("SignInActionRequest", ["profile": "desktop", "attempt_id": "attempt", "action": Tsugumi_Host_SignInAction.cancel]),
       ("SignInStatusRequest", ["profile": "desktop", "attempt_id": "attempt"]),
@@ -385,10 +384,10 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(accounts.first?["signedIn"] as? Bool, true)
 
     let provider = Tsugumi_Host_ProviderStatusT()
-    provider.id = "anthropic"
+    provider.id = .anthropic
     provider.configured = true
     let provisioned = try ServiceWire.decode(hostReply(provider, type: .providerstatus), host: true)
-    XCTAssertEqual(provisioned["id"] as? String, "anthropic")
+    XCTAssertEqual(provisioned["id"] as? Tsugumi_Service_ProviderId, .anthropic)
     XCTAssertEqual(provisioned["configured"] as? Bool, true)
   }
 

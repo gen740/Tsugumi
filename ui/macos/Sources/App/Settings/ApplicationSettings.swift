@@ -618,6 +618,10 @@ private struct APISettings: View {
   @HostStorage("agent.provider") private var provider = "anthropic"
   @HostStorage("agent.model") private var anthropicModel = ProviderConfig.anthropic.model
   @HostStorage("agent.model.openai") private var openAIModel = ProviderConfig.openAI.model
+  @HostStorage("agent.guideModel") private var anthropicGuideModel = ""
+  @HostStorage("agent.guideModel.openai") private var openAIGuideModel = ""
+  @HostStorage("agent.summaryModel") private var anthropicSummaryModel = ""
+  @HostStorage("agent.summaryModel.openai") private var openAISummaryModel = ""
   @HostStorage("agent.fixturePort") private var port = 8765
   @HostStorage(AgentSettings.webSearchKey) private var webSearch = true
   @HostStorage("agent.webSearch.allowedDomains") private var searchAllowedDomains: [String] = []
@@ -642,8 +646,8 @@ private struct APISettings: View {
       } header: {
         InfoHeader("接続先", info: "API キーと ChatGPT のサインインは、下でそれぞれ同時に設定しておけます。チャットのモデルの一覧からも切り替えられます。チャットは任意機能です。通常の操作はすべて UI から行えます。")
       }
-      APIKeySection(id: "anthropic", config: .anthropic, model: $anthropicModel)
-      APIKeySection(id: "openai", config: .openAI, model: $openAIModel)
+      APIKeySection(config: .anthropic, model: $anthropicModel, guideModel: $anthropicGuideModel, summaryModel: $anthropicSummaryModel)
+      APIKeySection(config: .openAI, model: $openAIModel, guideModel: $openAIGuideModel, summaryModel: $openAISummaryModel)
       ChatGPTSettings()
       Section {
         Toggle("範囲を指定しないヘルパーを許可する", isOn: $allowUnscopedHelpers)
@@ -707,9 +711,11 @@ struct ConnectionChoiceBadge: View {
 /// One API key connection: its key (kept by hostd: never in project files,
 /// settings or logs), its model and the models it offers.
 private struct APIKeySection: View {
-  let id: String
   let config: ProviderConfig
   @Binding var model: String
+  @Binding var guideModel: String
+  @Binding var summaryModel: String
+  private var id: String { config.provider.name }
   @HostStorage("agent.provider") private var provider = "anthropic"
   @State private var key = ""
   @State private var stored = false
@@ -725,7 +731,7 @@ private struct APIKeySection: View {
         Button("キーを保存") {
           Task {
           do {
-            try await ProviderCredentials.save(key.trimmingCharacters(in: .whitespacesAndNewlines), account: config.name)
+            try await ProviderCredentials.save(key.trimmingCharacters(in: .whitespacesAndNewlines), provider: config.provider)
             key = ""
             refresh(saved: true)
             message = String(localized: "hostd に保存しました。キーは Card やプロジェクト・設定・ログには残りません。")
@@ -736,7 +742,7 @@ private struct APIKeySection: View {
         Button("キーを削除", role: .destructive) {
           Task {
           do {
-            try await ProviderCredentials.delete(account: config.name)
+            try await ProviderCredentials.delete(config.provider)
             refresh()
             message = String(localized: "\(config.name) のキーを削除しました。")
           } catch { message = String(describing: error) }
@@ -746,7 +752,7 @@ private struct APIKeySection: View {
         Button("モデル一覧を取得") {
           Task {
             do {
-              models = try await MessagesProvider(config: AgentSettings.config(for: id)).models()
+              models = try await MessagesProvider(config: AgentSettings.config(for: config.provider)).models()
               message = String(localized: "\(models.count) 件のモデルを取得しました。")
             } catch { message = "\(error)" }
           }
@@ -759,23 +765,38 @@ private struct APIKeySection: View {
           ForEach(models, id: \.self) { Text($0).tag($0) }
         }
       }
+      PurposeModelFields(guideModel: $guideModel, summaryModel: $summaryModel)
       if let message { Text(message).font(.caption).textSelection(.enabled) }
     } header: {
       HStack {
-        Text(id == "openai" ? "OpenAI API キー" : "Anthropic API キー")
+        Text(config.provider == .openai ? "OpenAI API キー" : "Anthropic API キー")
         ConnectionChoiceBadge(selected: provider == id, ready: stored, missing: "選択中・キー未設定")
       }
     }
     .onAppear {
       refresh()
-      Task { refresh(); models = (try? await CoreHostClient.shared.storedModels(id).map(\.id)) ?? [] }
+      Task { refresh(); models = (try? await CoreHostClient.shared.storedModels(config.provider).map(\.id)) ?? [] }
     }
   }
 
   private func refresh(saved: Bool = false) {
-    stored = ProviderCredentials.exists(account: config.name)
+    stored = ProviderCredentials.exists(config.provider)
     // The guide is there while the connection in use works.
     if saved { GuideController.shared.connectionSaved() } else { GuideController.shared.refreshAvailability() }
+  }
+}
+
+/// A provider's models for the guide and for the summaries of the Agent's
+/// work (the bird's speech on the Canvas).
+struct PurposeModelFields: View {
+  @Binding var guideModel: String
+  @Binding var summaryModel: String
+
+  var body: some View {
+    TextField("ガイドのモデル", text: $guideModel)
+    TextField("要約のモデル", text: $summaryModel)
+    Text("ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。")
+      .font(.caption).foregroundStyle(.secondary)
   }
 }
 
@@ -938,6 +959,14 @@ private struct VMResourceSettings: View {
 /// every step; on a failure the environment's files are kept and the
 /// message says what is left, so the deletion can be retried.
 private struct EnvironmentStorageSettings: View {
+  /// The confirmation of a reset, from the policy hostd sends to the VM helper.
+  static func resetConfirmation(deletesVMFolder: Bool) -> String {
+    [String(localized: "開いているプロジェクトの実行と VM を停止します。"),
+     deletesVMFolder ? String(localized: "VM フォルダのすべて（共有 Nix store、展開した VM イメージ、ログなど）を削除します。") : nil,
+     String(localized: "各プロジェクトの実行環境フォルダ（control フォルダなど）も削除します。プロジェクトの文書・成果物・保存した実行履歴（.tsugumi/runs.sqlite）とホストの /nix/store は保持します。削除した実行環境は次に開くときに作り直します。")]
+      .compactMap { $0 }.joined(separator: AppPreferences.Language.running == .en ? " " : "")
+  }
+
   @Environment(AppModel.self) private var model
   @State private var working = false
   @State private var message: String?
@@ -963,8 +992,8 @@ private struct EnvironmentStorageSettings: View {
             working = true
             Task {
               do {
-                resetConfirmation = try await model.environments.resetConfirmation(english: AppPreferences.Language.running == .en)
-                confirmReset = !resetConfirmation.isEmpty
+                resetConfirmation = Self.resetConfirmation(deletesVMFolder: try await model.environments.resetDeletesVMFolder())
+                confirmReset = true
               } catch { failed = true; message = String(describing: error) }
               working = false
             }

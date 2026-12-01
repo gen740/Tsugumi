@@ -240,6 +240,10 @@ TEST_F(ConversationStoreFixture,
   model.Queue(AnthropicText("HOME_RECORD"));
   model.Queue(AnthropicText("PROJECT_RECORD FIXTURE_API_KEY"));
   Configure(model);
+  ASSERT_TRUE(
+      StoreKey(Tsugumi::Service::ProviderId::anthropic, "FIXTURE_API_KEY")
+          .Code()
+          .empty());
   const auto home = Conversation("home-record");
   ASSERT_TRUE(Send(home, "Keep the Home conversation.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));

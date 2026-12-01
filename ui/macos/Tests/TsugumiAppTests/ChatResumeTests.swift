@@ -70,11 +70,9 @@ import TsugumiTestSupport
         "path": project.standardizedFileURL.path])
       let _: Tsugumi_Agent_ConversationResultT = try await CoreHostClient.shared.agentCall("ConversationCreateRequest", ["conversation_id": conversationID,
         "project_id": endpoint.projectId, "role": Agent.Role.worker])
-      let provider = Tsugumi_Host_ProviderInputT()
-      provider.endpoint = "http://127.0.0.1:\(port)"
-      provider.model = "fixture"
-      // Use the model budget: 6K cannot hold the real system prompt and tools.
-      _ = try await CoreHostClient.shared.call("ProviderSetRequest", ["profile": "desktop", "id": "fixture", "provider": provider])
+      // The fixture provider is this case's model server.
+      CorePreferences.shared.set(port, forKey: "agent.fixturePort")
+      await CorePreferences.shared.finishEditing()
       try await CoreHostClient.shared.configure(.fixture, conversationID: conversationID)
     }
 

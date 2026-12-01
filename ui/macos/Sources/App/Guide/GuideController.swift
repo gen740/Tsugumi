@@ -251,7 +251,7 @@ final class GuideController {
   @ObservationIgnored private var connectionMessage: String?
 
   init(availability: @escaping () async throws -> (usable: Bool, code: FailureCode) = {
-    try await CoreHostClient.shared.availability(await AgentSettings.guide())
+    try await CoreHostClient.shared.availability(try await AgentSettings.guide())
   }, observeHost: Bool = true) {
     self.availability = availability
     if observeHost {
@@ -540,7 +540,7 @@ final class GuideController {
     let prompt = text
     begin()
     Task {
-      await agent.setProvider(await AgentSettings.guide())
+      guard await useGuideModel(agent) else { return }
       await agent.send(prompt: prompt, display: text) { e in Task { @MainActor in self.handle(e) } }
     }
   }
@@ -563,7 +563,7 @@ final class GuideController {
     let full = display
     begin()
     Task {
-      await agent.setProvider(await AgentSettings.guide())
+      guard await useGuideModel(agent) else { return }
       await agent.send(prompt: full, display: display) { e in Task { @MainActor in self.handle(e) } }
     }
   }
@@ -580,7 +580,7 @@ final class GuideController {
     guard connected, !busy, let agent = makeAgent() else { return }
     begin()
     Task {
-      await agent.setProvider(await AgentSettings.guide())
+      guard await useGuideModel(agent) else { return }
       await agent.retry { e in Task { @MainActor in self.handle(e) } }
     }
   }
@@ -595,6 +595,18 @@ final class GuideController {
     failed = false
     clearHighlight()
     bubble = nil
+  }
+
+  /// The guide's model, which hostd chooses from its settings; when hostd
+  /// cannot choose one, the answer ends with why.
+  private func useGuideModel(_ agent: Agent) async -> Bool {
+    do {
+      await agent.setProvider(try await AgentSettings.guide())
+      return true
+    } catch {
+      endWithMessage(String(localized: "うまく答えられませんでした: \(String(describing: error))"), failed: true)
+      return false
+    }
   }
 
   private func begin() {

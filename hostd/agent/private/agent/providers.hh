@@ -30,7 +30,6 @@ struct Providers {
   auto Resolve(const Tsugumi::Service::ProviderSelectionT& selection)
       -> ProviderConfig;
   auto ForConversation(const std::string& id) -> ProviderConfig;
-  auto Profile(const std::string& conversation) -> std::string;
 
   host::StateGate& gate;
   ProviderHost host_access;

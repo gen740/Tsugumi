@@ -281,15 +281,12 @@ TEST(DocumentSubgraph, RejectsInvalidSelectionAndIdWithoutPartialEdits) {
 }  // namespace
 }  // namespace tsugumi::host
 
-TEST(HostPermissionKinds, SuppliesLabelsForTheSamePermissionsInBothLanguages) {
-  const auto named = [](const auto& reply) {
-    std::set<std::string> ids;
-    for (const auto& kind : reply.kinds) {
-      EXPECT_FALSE(kind->label.empty()) << kind->id;
-      EXPECT_TRUE(ids.insert(kind->id).second) << kind->id;
-    }
-    return ids;
-  };
-  const auto en = named(tsugumi::host::PermissionKinds(Tsugumi::Host::Language::En));
-  EXPECT_EQ(en, named(tsugumi::host::PermissionKinds(Tsugumi::Host::Language::Ja)));
+TEST(HostPermissionKinds, ListsEveryPermissionKindOnce) {
+  using Tsugumi::Service::PermissionKind;
+  const auto kinds = tsugumi::host::PermissionKinds().kinds;
+  const std::set<PermissionKind> listed(kinds.begin(), kinds.end());
+  EXPECT_EQ(listed.size(), kinds.size());
+  for (const auto kind : Tsugumi::Service::EnumValuesPermissionKind())
+    EXPECT_EQ(listed.contains(kind), kind != PermissionKind::unspecified)
+        << Tsugumi::Service::EnumNamePermissionKind(kind);
 }

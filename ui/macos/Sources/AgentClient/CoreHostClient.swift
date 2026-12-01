@@ -537,7 +537,7 @@ public actor CoreHostClient {
     value.purpose = config.purpose
     value.useChoices = config.usesChoices
     value.profile = "desktop"
-    value.providerId = config.connection
+    value.providerId = config.provider
     value.accountProfile = "desktop"
     return value
   }
@@ -552,10 +552,10 @@ public actor CoreHostClient {
     return try await hostCall(.hostversiongraphrequest, request)
   }
 
-  public func permissionKinds(language: Tsugumi_Host_Language) async throws -> [Tsugumi_Service_PermissionKindT] {
-    let request = Tsugumi_Host_PermissionKindsRequestT(); request.language = language
-    let result: Tsugumi_Host_PermissionKindsT = try await hostCall(.permissionkindsrequest, request)
-    return result.kinds.compactMap { $0 }
+  /// The permissions hostd asks about; each UI names and draws them.
+  public func permissionKinds() async throws -> [Tsugumi_Service_PermissionKind] {
+    let result: Tsugumi_Host_PermissionKindsT = try await hostCall(.permissionkindsrequest, Tsugumi_Host_PermissionKindsRequestT())
+    return result.kinds
   }
 
   public func modelSelection(_ purpose: ModelPurpose) async throws -> Tsugumi_Service_ProviderSelectionT {
@@ -569,9 +569,9 @@ public actor CoreHostClient {
   }
 
   public func availability(_ config: ProviderConfig) async throws -> (usable: Bool, code: FailureCode) {
-    let request = Tsugumi_Host_ProviderStatusRequestT(); request.profile = "desktop"; request.id = config.connection
+    let request = Tsugumi_Host_ProviderStatusRequestT(); request.profile = "desktop"; request.id = config.provider
     let reply: Tsugumi_Host_ProviderStatusT = try await hostCall(.providerstatusrequest, request)
-    ModelCatalogSnapshot.shared.showAvailability(config.connection, reply.configured)
+    ModelCatalogSnapshot.shared.showAvailability(config.provider.name, reply.configured)
     return (reply.configured, reply.code)
   }
 
@@ -590,31 +590,31 @@ public actor CoreHostClient {
   }
 
   /// Stores (or with nil removes) a provider's API key in hostd.
-  public func saveKey(_ key: String?, id: String) async throws {
+  public func saveKey(_ key: String?, id: ProviderId) async throws {
     let request = Tsugumi_Host_ProviderSetRequestT(); request.profile = "desktop"; request.id = id
     request.remove = key == nil
     if let key { let input = Tsugumi_Host_ProviderInputT(); input.apiKey = key; request.provider = input }
     let result: Tsugumi_Host_ProviderStatusT = try await hostCall(.providersetrequest, request)
-    ModelCatalogSnapshot.shared.showAvailability(id, result.configured)
+    ModelCatalogSnapshot.shared.showAvailability(id.name, result.configured)
   }
 
-  public func storedModels(_ id: String) async throws -> [(id: String, name: String)] {
+  public func storedModels(_ id: ProviderId) async throws -> [(id: String, name: String)] {
     try await modelList(id: id)
   }
 
-  private func modelList(id: String, refresh: Bool = false) async throws -> [(id: String, name: String)] {
+  private func modelList(id: ProviderId, refresh: Bool = false) async throws -> [(id: String, name: String)] {
     let request = Tsugumi_Host_ModelsListRequestT(); request.providerId = id; request.refresh = refresh; request.profile = "desktop"
     let result: Tsugumi_Host_ModelListT = try await hostCall(.modelslistrequest, request)
     let list: [(id: String, name: String)] = result.models.compactMap { item in
       guard let item, let id = item.id else { return nil }
       return (id, item.name ?? id)
     }
-    ModelCatalogSnapshot.shared.show(id, list)
+    ModelCatalogSnapshot.shared.show(id.name, list)
     return list
   }
 
   public func models(_ config: ProviderConfig) async throws -> [(id: String, name: String)] {
-    try await modelList(id: config.connection, refresh: true)
+    try await modelList(id: config.provider, refresh: true)
   }
 }
 

@@ -59,10 +59,10 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   Configure(model);
   const auto conversation = Conversation("view-tools");
 
-  auto renderer = ConnectHost(true);
+  auto renderer = ConnectHost();
   ASSERT_TRUE(Report(*renderer).Code().empty());
   // A second UI showing the same session presents it too; the first serves.
-  auto second = ConnectHost(true);
+  auto second = ConnectHost();
   ASSERT_TRUE(Report(*second).Code().empty());
   const auto listed = List();
   const auto* windows = listed.HostValue()->value_as_ViewWindows();

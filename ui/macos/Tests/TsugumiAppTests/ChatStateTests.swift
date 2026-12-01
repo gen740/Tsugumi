@@ -36,7 +36,7 @@ import TsugumiTestSupport
     var selected = ProviderConfig.chatGPT
     let chat = ChatController(session: try session(at: dir), connection: { selected }, loadOnInit: false)
     selected.model = "new-model"
-    #expect(chat.displayedProvider.auth == .chatGPT)
+    #expect(chat.displayedProvider.provider == .chatgpt)
     let menu = ModelMenu()
     menu.setContents(connections: [.init(id: "chatgpt", name: "ChatGPT", models: ["old-model", "new-model"])],
       provider: "chatgpt", model: chat.displayedProvider.model, names: [:])

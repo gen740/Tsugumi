@@ -6,6 +6,7 @@
 #include <cctype>
 #include <charconv>
 #include <exception>
+#include <format>
 #include <limits>
 #include <map>
 #include <memory>
@@ -166,18 +167,12 @@ auto DiagnosticText(std::string text, std::vector<std::string> secrets)
 auto LogFailure(std::string_view operation, const ProviderConfig& config,
                 const ProviderError& error, std::string_view summary = {})
     -> void {
-  log::warn(
-      std::string(operation) + " api=" +
-      (config.api == ProviderAPI::OpenAIResponses ? "responses" : "messages") +
-      " auth=" +
-      (config.auth == ProviderAuth::ChatGPT  ? "chatgpt"
-       : config.auth == ProviderAuth::ApiKey ? "api_key"
-                                             : "none") +
-      " model=" + Quote(config.model) +
-      " http_status=" + std::to_string(error.status) +
-      " curl_code=" + std::to_string(error.curl_code) +
-      " error_code=" + Quote(error.code) + " message=" + Quote(error.what()) +
-      (summary.empty() ? "" : " stream=" + std::string(summary)));
+  log::warn(std::format(
+      "{} provider={} model={} http_status={} curl_code={} error_code={} "
+      "message={}{}{}",
+      operation, Tsugumi::Service::EnumNameProviderId(config.provider),
+      Quote(config.model), error.status, error.curl_code, Quote(error.code),
+      Quote(error.what()), summary.empty() ? "" : " stream=", summary));
 }
 
 auto TextBlock(std::string_view text) -> std::string {
@@ -1225,6 +1220,25 @@ auto ValidToolArguments(std::string_view json) -> bool {
   }
 }
 
+auto ForProvider(Tsugumi::Service::ProviderId provider) -> ProviderConfig {
+  if (provider == Tsugumi::Service::ProviderId::none ||
+      !*Tsugumi::Service::EnumNameProviderId(provider))
+    throw std::runtime_error("No model provider");
+  ProviderConfig config;
+  config.provider = provider;
+  config.api = Api(provider);
+  config.auth = Auth(provider);
+  return config;
+}
+
+auto ProviderNamed(std::string_view name) -> Tsugumi::Service::ProviderId {
+  for (const auto provider : Tsugumi::Service::EnumValuesProviderId())
+    if (provider != Tsugumi::Service::ProviderId::none &&
+        name == Tsugumi::Service::EnumNameProviderId(provider))
+      return provider;
+  throw std::runtime_error("Unknown provider");
+}
+
 auto StreamReply(const ProviderConfig& config, std::string_view system,
                  const std::vector<Message>& messages,
                  const std::vector<ToolSpec>& tools, std::stop_token stop,
@@ -1359,7 +1373,7 @@ auto RefreshCredential(const CredentialRefresh& request, std::stop_token stop)
         "ChatGPT token refresh failed: " + std::string(error.what()),
         error.retryable, status.http, error.retry_after, error.code,
         status.curl);
-    config.auth = ProviderAuth::ChatGPT;
+    config.provider = Tsugumi::Service::ProviderId::chatgpt;
     LogFailure("Token refresh failed", config, failure);
     throw failure;
   }

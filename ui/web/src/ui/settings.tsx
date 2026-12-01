@@ -1,4 +1,5 @@
 import { agentAppearance } from '../model/agentAppearance'
+import type { ProviderName } from '../../shared/agentShared'
 // App-wide settings; the category on the left switches the content. While a
 // project is open its own settings follow the app's (kept in the project).
 import { useEffect, useState } from 'react'
@@ -235,7 +236,14 @@ function VMResourceSettings() {
   </Section>
 }
 
-/** The host supplies the confirmation from the policy it sends to the helper. */
+/** The confirmation of a reset, from the policy hostd sends to the VM helper. */
+function resetConfirmation(deletesVMFolder: boolean): string {
+  return [L('開いているプロジェクトの実行と VM を停止します。'),
+    deletesVMFolder && L('VM フォルダのすべて（共有 Nix store、展開した VM イメージ、ログなど）を削除します。'),
+    L('各プロジェクトの実行環境フォルダ（control フォルダなど）も削除します。プロジェクトの文書・成果物・保存した実行履歴（.tsugumi/runs.sqlite）とホストの /nix/store は保持します。削除した実行環境は次に開くときに作り直します。'),
+  ].filter(Boolean).join(language() === 'en' ? ' ' : '')
+}
+
 function RuntimeResetSettings() {
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState('')
@@ -243,10 +251,9 @@ function RuntimeResetSettings() {
     setWorking(true)
     setMessage('')
     try {
-      const state = await api<{ vmState: H.VMState; resetConfirmationJa: string; resetConfirmationEn: string }>('/api/runtime')
+      const state = await api<{ vmState: H.VMState; resetDeletesVmFolder: boolean }>('/api/runtime')
       if (state.vmState === H.VMState.unavailable) return
-      const confirmation = language() === 'en' ? state.resetConfirmationEn : state.resetConfirmationJa
-      if (!confirmation || !window.confirm(confirmation)) return
+      if (!window.confirm(resetConfirmation(state.resetDeletesVmFolder))) return
       await api('/api/runtime/reset', {})
       setMessage(L('初期化しました。次に開くときに実行環境を作り直します。'))
     } catch (error) { setMessage(rpcErrorText(error)) }
@@ -545,13 +552,18 @@ function SkillSettings() {
   )
 }
 
-type ProviderId = 'anthropic' | 'openai' | 'chatgpt' | 'fixture'
 type KeySource = 'hostd' | null
 interface APIState {
-  provider: ProviderId
+  provider: ProviderName
   model: string
   openAIModel: string
   chatGPTModel: string
+  guideModel: string
+  openAIGuideModel: string
+  chatGPTGuideModel: string
+  summaryModel: string
+  openAISummaryModel: string
+  chatGPTSummaryModel: string
   fixturePort: number
   models: Partial<Record<'anthropic' | 'openai' | 'chatgpt', string[]>>
   keys: { Anthropic: KeySource; OpenAI: KeySource }
@@ -600,7 +612,7 @@ function APISettings() {
       {/* Every connection can be set up; this picks the one the chat and Tsugumi use (the chat's model menu switches it too). */}
       <Section info={<>{L('API キーと ChatGPT のサインインは、下でそれぞれ同時に設定しておけます。チャットのモデルの一覧からも切り替えられます。')}<br />{L('チャットは任意機能です。通常の操作はすべて UI から行えます。')}</>}>
         <Row label={L('使う接続先')}>
-          <Select<ProviderId> value={s.provider} onChange={(v) => update({ provider: v })} options={[
+          <Select<ProviderName> value={s.provider} onChange={(v) => update({ provider: v })} options={[
             { value: 'anthropic', label: L('Anthropic API（API キー）') }, { value: 'openai', label: L('OpenAI API（API キー）') },
             { value: 'chatgpt', label: L('ChatGPT プラン（Sign in with ChatGPT）') },
             { value: 'fixture', label: L('ローカル fixture（テスト用・通信なし）') },
@@ -617,7 +629,9 @@ function APISettings() {
       </Section>
       <KeySection id="anthropic" s={s} reload={reload} update={update} />
       <KeySection id="openai" s={s} reload={reload} update={update} />
-      <ChatGPTSettings onConnected={() => refreshChats(true)} onChanged={() => refreshChats()} model={s.chatGPTModel} setModel={(m) => update({ chatGPTModel: m })} inUse={s.provider === 'chatgpt'} />
+      <ChatGPTSettings onConnected={() => refreshChats(true)} onChanged={() => refreshChats()} model={s.chatGPTModel} setModel={(m) => update({ chatGPTModel: m })}
+        guideModel={s.chatGPTGuideModel} setGuideModel={(m) => update({ chatGPTGuideModel: m })}
+        summaryModel={s.chatGPTSummaryModel} setSummaryModel={(m) => update({ chatGPTSummaryModel: m })} inUse={s.provider === 'chatgpt'} />
       <Section info={L('オフにすると、各ヘルパーが読める Card と変更・実行できる Card を Agent が指定します。')} title={L('ヘルパー')}>
         <Row label={L('範囲を指定しないヘルパーを許可する')}>
           <Toggle checked={s.allowUnscopedHelpers} onChange={(v) => update({ allowUnscopedHelpers: v })} />
@@ -658,6 +672,8 @@ function KeySection({ id, s, reload, update }: { id: 'anthropic' | 'openai'; s: 
   const source = s.keys[name]
   const model = id === 'openai' ? s.openAIModel : s.model
   const setModel = (m: string) => update(id === 'openai' ? { openAIModel: m } : { model: m })
+  const guideModel = id === 'openai' ? s.openAIGuideModel : s.guideModel
+  const summaryModel = id === 'openai' ? s.openAISummaryModel : s.summaryModel
   const sourceLabel = source === 'hostd' ? L('hostd（このホストの所有者だけが読み書きできます）') : L('未設定')
   const run = async (f: () => Promise<string>) => {
     try {
@@ -698,6 +714,9 @@ function KeySection({ id, s, reload, update }: { id: 'anthropic' | 'openai'; s: 
       {models.length > 0 && (
         <Row label={L('一覧から選択')}><Select value={model} onChange={setModel} options={[...new Set([model, ...models])].map((m) => ({ value: m, label: m }))} /></Row>
       )}
+      <Row label={L('ガイドのモデル')}><TextField value={guideModel} onChange={(m) => update(id === 'openai' ? { openAIGuideModel: m } : { guideModel: m })} /></Row>
+      <Row label={L('要約のモデル')}><TextField value={summaryModel} onChange={(m) => update(id === 'openai' ? { openAISummaryModel: m } : { summaryModel: m })} /></Row>
+      <Row><span className="caption">{L('ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。')}</span></Row>
       {message && <Row><span className="caption selectable">{message}</span></Row>}
     </Section>
   )

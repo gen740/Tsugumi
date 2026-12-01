@@ -177,10 +177,9 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
 
   H::ProviderSetRequestT provider;
   provider.profile = "desktop";
-  provider.id = "openai";
+  provider.id = Tsugumi::Service::ProviderId::openai;
   provider.provider = std::make_unique<H::ProviderInputT>();
   provider.provider->api_key = "private-api-key";
-  provider.provider->model = "test-model";
   ObserveFrame(Request(provider));
 
   H::SettingsUpdateRequestT settings;
@@ -201,7 +200,7 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 3);
   EXPECT_TRUE(Text(entries[0].content).contains("MacOS"));
-  EXPECT_TRUE(Text(entries[1].content).contains("test-model"));
+  EXPECT_TRUE(Text(entries[1].content).contains("desktop"));
   EXPECT_TRUE(Text(entries[2].content).contains("credential"));
   EXPECT_FALSE(entries[0].content.bytes.contains("private-host-token"));
   EXPECT_FALSE(entries[1].content.bytes.contains("private-api-key"));

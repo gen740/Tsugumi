@@ -34,9 +34,8 @@ auto VMDefaultResources() -> Tsugumi::Host::VMResourcesT;
 auto VMResourceLimits() -> Tsugumi::Host::VMResourcesT;
 class Settings {
  public:
-  using Models = std::function<std::vector<std::string>()>;
   Settings(const std::filesystem::path& directory, Credentials& credentials,
-           std::unique_ptr<SecretStore> secrets = {}, Models models = {},
+           std::unique_ptr<SecretStore> secrets = {},
            std::function<void(std::string)> publish = {});
   ~Settings();
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;

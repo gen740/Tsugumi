@@ -20,11 +20,6 @@ auto Messages(std::string_view stored)
     m->display = json::Text(o, "display");
     m->note = json::Text(o, "note");
     m->context_summary = json::Bool(json::Get(o, "contextSummary"));
-    if (o.contains("providerContent"))
-      m->provider_content_json = json::Get(o, "providerContent");
-    m->provider_api =
-        host::EnumNamed(A::EnumValuesProviderAPI(), A::EnumNameProviderAPI,
-                        json::Text(o, "providerApi"));
     out.push_back(std::move(m));
   }
   return out;

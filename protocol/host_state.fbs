@@ -35,13 +35,6 @@ table ModelCatalog {
   models:[CatalogModel] (required);
 }
 
-table ProviderConnection {
-  endpoint:string;
-  model:string;
-  max_tokens:uint = 32768;
-  context_limit:uint;
-}
-
 table Account {
   issuer:string;
   resource:string;

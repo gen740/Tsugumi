@@ -71,6 +71,7 @@ import { HostRecentForgetRequestT as HHostRecentForgetRequest } from '../../shar
 import { GuideGetRequestT } from '../../shared/gen/tsugumi/host/guide-get-request'
 import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import { ProviderId } from '../../shared/gen/tsugumi/service/provider-id'
 import { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
 import { GuideAdvanceRequestT } from '../../shared/gen/tsugumi/host/guide-advance-request'
 import { GuideInputT } from '../../shared/gen/tsugumi/host/guide-input'
@@ -88,10 +89,10 @@ function enumValue(e: any, value: unknown): number {
 }
 function provider(v: any): ProviderSelectionT | null {
   if (!v) return null
-  return new ProviderSelectionT(v.profile, v.provider_id, v.account_profile, v.model, v.use_choices, enumValue(ModelPurpose, v.purpose))
+  return new ProviderSelectionT(v.profile, enumValue(ProviderId, v.provider_id), v.account_profile, v.model, v.use_choices, enumValue(ModelPurpose, v.purpose))
 }
 function providerInput(v: any): ProviderInputT | null {
-  return v ? new ProviderInputT(v.endpoint, v.api_key, v.model, v.max_tokens, v.context_limit) : null
+  return v ? new ProviderInputT(v.api_key) : null
 }
 export function hostMethod(method: string): boolean {
   return method !== 'HelloRequest' && method !== 'ConfigureRequest' &&
@@ -115,8 +116,8 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'SettingsUpdateRequest': return new HSettingsUpdateRequest(v.profile, v.revision ?? '',
       (v.changes ?? []).map((s: any) => new SettingT(s.key, settingBytes(s.value))),
       v.chatgpt_account ? new ExpectedAccountT(v.chatgpt_account.profile, v.chatgpt_account.client_id) : null)
-    case 'ProviderSetRequest': return new HProviderSetRequest(v.profile, v.id, providerInput(v.provider), v.remove)
-    case 'ProviderStatusRequest': return new HProviderStatusRequest(v.profile, v.id)
+    case 'ProviderSetRequest': return new HProviderSetRequest(v.profile, enumValue(ProviderId, v.id), providerInput(v.provider), v.remove)
+    case 'ProviderStatusRequest': return new HProviderStatusRequest(v.profile, enumValue(ProviderId, v.id))
     case 'SignInBeginRequest': return new HSignInBeginRequest(v.profile, v.client_id, v.consent, v.issuer, v.resource)
     case 'SignInActionRequest': return new HSignInActionRequest(v.profile, v.attempt_id, v.action ?? 0, v.client_id)
     case 'SignInStatusRequest': return new HSignInStatusRequest(v.profile, v.attempt_id)
@@ -133,7 +134,7 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'RegisterProjectRequest': return new HRegisterProjectRequest(v.project_id, v.endpoint, v.token, v.title, v.path)
     case 'RegisterFolderRequest': return new HRegisterFolderRequest(v.project_id, v.resource_id, v.folder, v.title)
     case 'SkillsListRequest': return new HSkillsListRequest(v.project_path, v.folders, v.conversation_id)
-    case 'ModelsListRequest': return new HModelsListRequest(v.provider_id, v.refresh, v.profile, v.account_profile)
+    case 'ModelsListRequest': return new HModelsListRequest(enumValue(ProviderId, v.provider_id), v.refresh, v.profile, v.account_profile)
     case 'HostProjectInfoRequest': return new HHostProjectInfoRequest(v.path)
     case 'HostProjectCreateRequest': return new HHostProjectCreateRequest(v.parent, v.name)
     case 'HostProjectDuplicateRequest': return new HHostProjectDuplicateRequest(v.path, v.parent, v.name)

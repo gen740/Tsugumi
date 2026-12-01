@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "../agent_fixture_server.hh"
+#include "settings_values.hh"
 #include "agent/helpers.hh"
 #include "host/enum_names.hh"
 #include "agent/presentation.hh"
@@ -128,19 +129,20 @@ TEST_F(ConversationStoreTest,
   ModelServer model;
   host::Credentials credentials{gate, home.db, {}};
   host::Settings settings(directory.path, credentials, nullptr);
-  H::ProviderSetRequestT provider;
-  provider.profile = "desktop";
-  provider.id = "fixture";
-  provider.provider = std::make_unique<H::ProviderInputT>();
-  provider.provider->endpoint = model.URL();
-  provider.provider->model = "fixture";
-  H::RequestT request;
-  request.value.Set(std::move(provider));
-  WithRequest(request, [&](const auto& value) { settings.Handle(value, 1); });
+  // The fixture provider is this case's model server.
+  const auto port = SettingBytes(std::to_string(model.Port()));
+  home.db
+      .prepare(
+          "INSERT OR REPLACE INTO setting_values "
+          "VALUES('','agent.fixturePort',?)")
+      .bind_blob(1, {reinterpret_cast<const char*>(port.data()), port.size()})
+      .run();
   agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
   providers.Configure(
       "nested",
-      {.profile = "desktop", .provider_id = "fixture", .model = "fixture"});
+      {.profile = "desktop",
+       .provider_id = Tsugumi::Service::ProviderId::fixture,
+       .model = "fixture"});
   bool stopping = false;
   std::stop_source shutdown;
   host::Decisions decisions(gate, home.db, registry, stopping,
@@ -747,8 +749,7 @@ TEST(AgentPresentation, GroupsRetriesAndKeepsTasksAndApprovalsAtTheirCall) {
   EXPECT_EQ(helper.name, "Copy pipeline");
   EXPECT_EQ(helper.instruction, "Internal instructions");
   EXPECT_EQ(helper.text, "Copied both");
-  EXPECT_FALSE(helper.scope_en.empty());
-  EXPECT_FALSE(helper.scope_ja.empty());
+  ASSERT_NE(helper.scope, nullptr);
   ASSERT_EQ(helper.children.size(), 2u);
   EXPECT_EQ(helper.children[0]->kind, Tsugumi::Agent::ChatRowKind::step);
   EXPECT_EQ(conversation.rows[2]->text, "Later answer");

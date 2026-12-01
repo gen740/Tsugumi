@@ -16,7 +16,7 @@ def swift() -> str:
         "requests": {k: catalog[k] for k in ("draftRequest", "commentRequest")},
         # The Mac app's table: by connection, with Fast prices by model.
         "connections": {
-            c["name"]: {"effort": c["effort"],
+            c["provider"]: {"effort": c["effort"],
                         "fast": {f["model"]: f["price"] for f in c["fast"]}}
             for c in catalog["modelOptions"]["connections"]
         },

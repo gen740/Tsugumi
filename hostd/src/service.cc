@@ -142,7 +142,7 @@ struct Service::State {
 
   auto StartServices() -> void {
     host_settings = std::make_unique<host::Settings>(
-        options.state_dir, credentials, nullptr, host::Settings::Models{},
+        options.state_dir, credentials, nullptr,
         [this](std::string event) {
           requests.submit([this, event = std::move(event)]() {
             std::lock_guard lock(mutex);
@@ -1162,8 +1162,6 @@ struct Service::State {
           r->value_as_HostRuntimeRequest()->UnPack());
       auto result = environments->Runtime(*input);
       if (!options.vm.binary.empty()) {
-        result.vm_resources =
-            std::make_unique<H::VMResourcesT>(host_settings->VMResources());
         result.vm_default_resources =
             std::make_unique<H::VMResourcesT>(host::VMDefaultResources());
         result.vm_limits =
@@ -1297,11 +1295,8 @@ struct Service::State {
       }
       case H::RequestPayload::VersionNoteRequest:
         return versions->HandleHost(request, human, lock);
-      case H::RequestPayload::PermissionKindsRequest: {
-        const auto* p = r->value_as_PermissionKindsRequest();
-        return wire::HostReply(request.request_id,
-                               host::PermissionKinds(p->language()));
-      }
+      case H::RequestPayload::PermissionKindsRequest:
+        return wire::HostReply(request.request_id, host::PermissionKinds());
 
       case H::RequestPayload::TemplateListRequest: {
         Human(human);

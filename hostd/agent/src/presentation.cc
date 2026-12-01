@@ -30,19 +30,15 @@ auto Join(const std::vector<std::string>& values) -> std::string {
   }
   return out;
 }
-auto Scope(const A::HelperTaskT& task, bool english) -> std::string {
-  std::vector<std::string> lines;
-  auto add = [&](const char* label,
-                 const std::unique_ptr<A::HelperCardsT>& list) {
-    lines.push_back(std::string(label) + ": " +
-                    (!list ? (english ? "unrestricted" : "制限なし")
-                     : list->cards.empty() ? (english ? "none" : "なし")
-                                           : Join(list->cards)));
+auto Scope(const A::HelperTaskT& task) -> std::unique_ptr<A::HelperScopeT> {
+  const auto copy = [](const std::unique_ptr<A::HelperCardsT>& list) {
+    return list ? std::make_unique<A::HelperCardsT>(*list) : nullptr;
   };
-  add(english ? "Read" : "読む", task.read_cards);
-  add(english ? "Change" : "変更", task.write_cards);
-  add(english ? "Run" : "実行", task.run_cards);
-  return Join(lines);
+  auto scope = std::make_unique<A::HelperScopeT>();
+  scope->read_cards = copy(task.read_cards);
+  scope->write_cards = copy(task.write_cards);
+  scope->run_cards = copy(task.run_cards);
+  return scope;
 }
 auto AddLink(A::ChatRowT& row, const std::string& title, const std::string& url)
     -> void {
@@ -388,8 +384,7 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
                                  A::EnumNameChatRowState,
                                  A::EnumNameHelperState(task.state));
     row->instruction = spec.instruction;
-    row->scope_ja = Scope(spec, false);
-    row->scope_en = Scope(spec, true);
+    row->scope = Scope(spec);
     std::vector<const A::ModelMessageT*> trace;
     // The first message is the internal instruction, shown separately.
     for (size_t i = 1; i < task.messages.size(); ++i)

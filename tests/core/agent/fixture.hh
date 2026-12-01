@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -229,13 +230,11 @@ class AgentFixture : public ::testing::Test {
     return connection;
   }
 
-  auto ConnectHost(bool websocket = false, bool user = true,
-                   bool accepted = true)
+  auto ConnectHost(bool user = true, bool accepted = true)
       -> std::unique_ptr<client::Connection> {
     client::Options options;
     options.protocol = client::Protocol::Host;
-    options.endpoint = websocket ? JsonString(ready, "/host_endpoint")
-                                 : "unix:" + JsonString(ready, "/host_socket");
+    options.endpoint = "unix:" + JsonString(ready, "/host_socket");
     auto connection = std::make_unique<client::Connection>(options);
     if (auto error = connection->Start().get())
       throw std::runtime_error(error.message);
@@ -288,32 +287,7 @@ class AgentFixture : public ::testing::Test {
     });
   }
 
-  auto Configure(const ModelServer& model, std::string provider = "fixture",
-                 uint32_t context_limit_tokens = 600000) -> void {
-    auto reply =
-        Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
-          Tsugumi::Host::ProviderInputT config;
-          config.endpoint = model.URL();
-          config.model = "fixture-model";
-          config.max_tokens = 1024;
-          config.context_limit = context_limit_tokens;
-          const auto p = Tsugumi::Host::ProviderInput::Pack(b, &config);
-          return H::CreateProviderSetRequest(b, b.CreateString("desktop"),
-                                             b.CreateString(provider), p)
-              .Union();
-        });
-    if (!reply.Code().empty())
-      throw std::runtime_error("cannot configure external model fixture");
-    reply = Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
-      Tsugumi::Host::ProviderInputT key;
-      key.api_key = "FIXTURE_API_KEY";
-      return H::CreateProviderSetRequest(
-                 b, b.CreateString("desktop"), b.CreateString(provider),
-                 Tsugumi::Host::ProviderInput::Pack(b, &key))
-          .Union();
-    });
-    if (!reply.Code().empty())
-      throw std::runtime_error("cannot store the model fixture key");
+  auto Settings(const std::map<std::string, std::string>& change) -> Reply {
     const auto current =
         Call(*host, H::RequestPayload::SettingsGetRequest, [](Builder& b) {
           return H::CreateSettingsGetRequest(b, b.CreateString("desktop"))
@@ -321,18 +295,63 @@ class AgentFixture : public ::testing::Test {
         });
     const auto revision =
         current.HostValue()->value_as_Settings()->revision()->str();
-    const auto selected =
-        Call(*host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
-          const auto item =
-              H::CreateSetting(b, b.CreateString("agent.provider"),
-                               b.CreateVector(SettingBytes(Quote(provider))));
-          return H::CreateSettingsUpdateRequest(
-                     b, b.CreateString("desktop"), b.CreateString(revision),
-                     b.CreateVector(std::vector{item}))
-              .Union();
-        });
-    if (!selected.Code().empty())
-      throw std::runtime_error("cannot select fixture provider");
+    return Call(*host, H::RequestPayload::SettingsUpdateRequest,
+                [&](Builder& b) {
+                  std::vector<flatbuffers::Offset<H::Setting>> items;
+                  for (const auto& [key, value] : change)
+                    items.push_back(H::CreateSetting(
+                        b, b.CreateString(key),
+                        b.CreateVector(SettingBytes(value))));
+                  return H::CreateSettingsUpdateRequest(
+                             b, b.CreateString("desktop"),
+                             b.CreateString(revision), b.CreateVector(items))
+                      .Union();
+                });
+  }
+
+  // Stores an API key the host redacts from records and replies.
+  auto StoreKey(Tsugumi::Service::ProviderId provider, const std::string& key)
+      -> Reply {
+    return Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
+      Tsugumi::Host::ProviderInputT input;
+      input.api_key = key;
+      return H::CreateProviderSetRequest(
+                 b, b.CreateString("desktop"), provider,
+                 Tsugumi::Host::ProviderInput::Pack(b, &input))
+          .Union();
+    });
+  }
+
+  // The local fixture provider is this case's model server: agent.fixturePort
+  // names it and agent.provider selects it. An input budget lowers the
+  // fixture model's context window through its catalog, as a provider
+  // reports one, from a separate catalog server so `model` keeps its queue.
+  auto Configure(const ModelServer& model, uint32_t input_budget = 0) -> void {
+    if (input_budget) {
+      ModelServer catalog;
+      // The host reserves the reply limit (32768) and 5% of the window.
+      const auto window = (input_budget + 32768) * 20 / 19 + 1;
+      catalog.QueueHTTP(R"({"data":[{"id":"fixture","max_input_tokens":)" +
+                        std::to_string(window) + "}]}");
+      if (!Settings({{"agent.fixturePort", std::to_string(catalog.Port())}})
+               .Code()
+               .empty())
+        throw std::runtime_error("cannot point the fixture at its catalog");
+      const auto refreshed =
+          Call(*host, H::RequestPayload::ModelsListRequest, [](Builder& b) {
+            return H::CreateModelsListRequest(
+                       b, Tsugumi::Service::ProviderId::fixture, true,
+                       b.CreateString("desktop"))
+                .Union();
+          });
+      if (!refreshed.Code().empty())
+        throw std::runtime_error("cannot store the fixture's context window");
+    }
+    if (!Settings({{"agent.provider", Quote("fixture")},
+                   {"agent.fixturePort", std::to_string(model.Port())}})
+             .Code()
+             .empty())
+      throw std::runtime_error("cannot select the fixture provider");
   }
 
   auto Send(const std::string& conversation, const std::string& text,

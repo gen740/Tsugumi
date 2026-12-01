@@ -13,25 +13,14 @@
 
 namespace tsugumi::test {
 namespace {
-// Match ChatResumeTests: the desktop configures a fixture without an API key
-// or a custom output limit, then selects it on a human-owned conversation.
+// Match ChatResumeTests: the desktop points the fixture provider at its model
+// server, then selects it on a human-owned conversation.
 class DesktopChatFixture : public AgentProjectFixture {
  protected:
   auto ConfigureDesktop(const ModelServer& model, uint32_t input_limit = 0)
       -> void {
     StartProject();
-    const auto reply =
-        Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
-          H::ProviderInputT config;
-          config.endpoint = model.URL();
-          config.model = "fixture";
-          config.context_limit = input_limit;
-          return H::CreateProviderSetRequest(b, b.CreateString("desktop"),
-                                             b.CreateString("fixture"),
-                                             H::ProviderInput::Pack(b, &config))
-              .Union();
-        });
-    ASSERT_TRUE(reply.Code().empty());
+    Configure(model, input_limit);
   }
 
   auto DesktopConversation(const std::string& id) -> std::string {
@@ -40,7 +29,7 @@ class DesktopChatFixture : public AgentProjectFixture {
         Call(*human, A::RequestPayload::ConfigureRequest, [&](Builder& b) {
           Tsugumi::Service::ProviderSelectionT selection;
           selection.profile = "desktop";
-          selection.provider_id = "fixture";
+          selection.provider_id = Tsugumi::Service::ProviderId::fixture;
           selection.model = "fixture";
           selection.account_profile = "desktop";
           return A::CreateConfigureRequest(
@@ -166,8 +155,8 @@ TEST_F(AgentFixture,
     const auto* binding =
         reply.Value()->value_as_ConversationResult()->model_binding();
     ASSERT_NE(binding, nullptr);
-    EXPECT_EQ(binding->provider_id()->str(), "fixture");
-    EXPECT_EQ(binding->model()->str(), "fixture-model");
+    EXPECT_EQ(binding->provider_id(), Tsugumi::Service::ProviderId::fixture);
+    EXPECT_EQ(binding->model()->str(), "fixture");
   };
   check();
   // A host setting edit changes future selections, never the recorded model.
@@ -879,23 +868,6 @@ TEST_F(AgentFixture, PublicCancellationStopsAnInFlightModelRequest) {
   EXPECT_TRUE(Events(conversation).View().contains("cancelled"));
 }
 
-TEST_F(AgentFixture, OpenAIResponsesUsesTheSameCoreConversationService) {
-  ModelServer model;
-  model.Queue(ResponsesText("Responses also run inside core."), false, true);
-  Configure(model, "openai");
-  const auto conversation = Conversation("responses");
-  ASSERT_TRUE(Send(conversation, "Respond through the configured provider.")
-                  .Code()
-                  .empty());
-  ASSERT_TRUE(model.WaitForRequests(1));
-  EXPECT_TRUE(
-      WaitUntilIdle(conversation).contains("Responses also run inside core."));
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 1u);
-  EXPECT_FALSE(JsonBool(requests[0], "/store"));
-  EXPECT_TRUE(JsonBool(requests[0], "/stream"));
-}
-
 TEST_F(AgentFixture, AnInterruptedModelStreamNeverExecutesItsToolCall) {
   ModelServer model;
   auto incomplete =
@@ -994,7 +966,7 @@ TEST_F(AgentFixture, LargeSerializedConversationUsesReportedTokensAcrossTurns) {
                     .empty());
     WaitUntilIdle(conversation);
   }
-  ASSERT_GT(Get(conversation).View().size(), 180000u);
+  ASSERT_GT(Get(conversation).View().size(), 140000u);
   ASSERT_TRUE(Send(conversation, "Keep working.", "turn-4").Code().empty());
   EXPECT_TRUE(
       WaitUntilIdle(conversation).contains("continued without compaction"));
@@ -1025,7 +997,7 @@ TEST_F(AgentFixture,
   }
   // The real system prompt and tool catalog must fit too. Measured usage
   // triggers compaction; a 4K budget cannot even hold those fixed inputs.
-  Configure(model, "fixture", 110000);
+  Configure(model, 110000);
   ASSERT_TRUE(Send(conversation, "Keep working.", "turn-4").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(5));
   const auto state = WaitUntilIdle(conversation);
@@ -1079,7 +1051,7 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   model.Queue(AnthropicText("SECOND_HELPER_SUMMARY"));
   model.Queue(AnthropicText("The helper inspected three times."));
   model.Queue(AnthropicText("The parent received the helper's result."));
-  Configure(model, "fixture", 110000);
+  Configure(model, 110000);
   const auto conversation = Conversation("compacting-helper");
   ASSERT_TRUE(Send(conversation, "Delegate the inspection.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(8));

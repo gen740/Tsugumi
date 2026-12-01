@@ -25,7 +25,7 @@ import { ChatChoices, GuideNest } from './guide'
 import { guide } from '../model/guide'
 import { FolderPicker } from './sidebar'
 import { L, language } from '../i18n'
-import type { ChatRow } from '../../shared/chatPresentation'
+import type { ChatRow, HelperScope } from '../../shared/chatPresentation'
 import { ChatRowKind, ChatRowState } from '../../shared/gen/tsugumi/agent'
 
 export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSession; chat: ChatController; detached: boolean; tab?: WorkflowTab }) {
@@ -53,6 +53,12 @@ export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSe
       {showList ? <SessionList chat={chat} onPick={() => setShowList(false)} /> : <Conversation session={session} chat={chat} tab={tab} />}
     </div></EvidenceContext.Provider>
   )
+}
+
+/** The Cards a helper may read, change and run. */
+export function helperScope(scope: HelperScope | undefined): string {
+  const list = (cards: string[] | undefined) => cards === undefined ? L('制限なし') : cards.length ? cards.join(', ') : L('なし')
+  return [L('読む Card: {0}', list(scope?.read)), L('変更する Card: {0}', list(scope?.write)), L('実行する Card: {0}', list(scope?.run))].join(', ')
 }
 
 /** Why Fast mode cannot be chosen for the model in use. */
@@ -455,7 +461,7 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
               const r = e.currentTarget.getBoundingClientRect()
               // Every connection set up, with its models: choosing one switches to it.
               const items = (list: typeof connections) => {
-                const current = chat.provider.plan ? 'chatgpt' : chat.provider.api === 'openAIResponses' ? 'openai' : 'anthropic'
+                const current = chat.provider.provider
                 const model = chat.provider.model
                 const options = modelOptions(current, model)
                 const { effort, fast } = chat.provider
@@ -602,7 +608,7 @@ export function StructuredRow({ row, session, tab }: { row: ChatRow; session: Pr
         {row.children.map(child => <StructuredRow key={child.id} row={child} session={session} tab={tab} />)}
         {row.instruction && <details><summary className="caption">{L('指示の全文')}</summary><div className="selectable wrap-pre caption">{row.instruction}</div></details>}
       </div></details>
-      {row.kind === ChatRowKind.helper && <><div className="caption secondary">{en ? row.scopeEn : row.scopeJa}</div>{row.text && <ChatMarkdown text={row.text} />}</>}
+      {row.kind === ChatRowKind.helper && <><div className="caption secondary">{helperScope(row.scope)}</div>{row.text && <ChatMarkdown text={row.text} />}</>}
       {row.children.filter(c => c.kind === ChatRowKind.tool && c.state === ChatRowState.failed).map(c => <div key={c.id} className="caption selectable wrap-pre" style={{ color: 'var(--red)' }}>{en ? c.summaryEn : c.summaryJa}</div>)}
     </> : row.kind === ChatRowKind.tool ? <><ToolRow item={tool} session={session} tab={tab} />{row.state === ChatRowState.recovered && <div className="caption secondary">{L('再試行で成功')}</div>}</> : <ChatMarkdown text={row.text} />}
     {!!row.links.length && <Markdown text={row.links.map(l => `[${l.title}](${l.url})`).join(' · ')} renderLink={evidenceLink} />}

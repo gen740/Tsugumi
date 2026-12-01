@@ -5,9 +5,6 @@ extension Shared {
 {
   "guide": {
     "shown": "Shown. Nothing has happened yet: the user decides whether to press a button.",
-    "controlsNote": "The app is in the user's chosen language, and its controls are labelled as they see them: {controls}. Call a control by that label.",
-    "readOnly": "{tool} is not one of the guide's tools: the guide only reads. Offer the user a button with guide_show or tell them how to do it.",
-    "noProject": "No project is open on the user's screen, so there is no project to read.",
     "tourStart": "[Tour] The user chose to see the demo \"{demo}\" ({title}). An editable copy is open (the bundled original is untouched). Begin the tour at step 1.",
     "tourResume": "[Tour] The user is back in the demo \"{demo}\". Continue the tour from where it was (look at the last run first).",
     "event": "[Event] {event}",

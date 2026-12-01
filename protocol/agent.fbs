@@ -86,19 +86,18 @@ table Request { value:RequestPayload; }
 
 /// Who wrote a model message or a text row; none for the other rows.
 enum Role:ubyte { none, user, assistant }
-/// The provider API whose own content a message keeps (provider_content_json);
-/// none when it keeps none. Stored by name as providerApi.
-enum ProviderAPI:ubyte { none, anthropicMessages, openAIResponses }
 // Content blocks are the provider/model's open-ended JSON data, not envelopes.
 // note: a host note shown as a row instead of the message's text (JSON with
 // kind "run_ended", run_id and state).
-table ModelMessage { role:Role; content_json:string; display:string; context_summary:bool; provider_content_json:string; provider_api:ProviderAPI; note:string; }
+table ModelMessage { role:Role; content_json:string; display:string; context_summary:bool; note:string; }
 /// sent: the model asked for the call; pending: it waits for a decision;
 /// completed: it has a result.
 enum ToolState:ubyte { unspecified, sent, completed, pending }
 table ToolRecord { id:string; name:string; arguments_json:string; state:ToolState; result_json:string; is_error:bool; }
 // A missing card list is unrestricted. A present, empty list grants no Cards.
 table HelperCards { cards:[string]; }
+/// The Cards a helper may read, change and run.
+table HelperScope { read_cards:HelperCards; write_cards:HelperCards; run_cards:HelperCards; }
 table HelperTask {
   name:string;
   instruction:string;
@@ -125,7 +124,9 @@ enum ChatRowState:ubyte { none, queued, running, completed, failed, recovered, i
 table ChatRow {
   id:string; kind:ChatRowKind; role:Role; text:string; name:string;
   arguments:string; result:string; state:ChatRowState; archived:bool;
-  summary_ja:string; summary_en:string; scope_ja:string; scope_en:string;
+  summary_ja:string; summary_en:string;
+  // A helper row's Cards; each UI writes the scope from them.
+  scope:HelperScope;
   instruction:string; failed:uint; recovered:uint;
   links:[ChatLink]; children:[ChatRow];
 }
@@ -139,7 +140,7 @@ table Conversation {
 enum OperationKind:ubyte { unspecified, preparing, model, tool, compact }
 table InterruptedOperation { kind:OperationKind; id:string; name:string; arguments_json:string; }
 // The resolved model of the latest accepted turn, without credentials.
-table ModelBinding { provider_id:string; model:string; effort:string; fast:bool; }
+table ModelBinding { provider_id:Tsugumi.Service.ProviderId; model:string; effort:string; fast:bool; }
 table ConversationResult { conversation:Conversation (required); busy:bool; resumable:bool; continuable:bool; project_id:string; event_seq:ulong; interrupted_operation:InterruptedOperation; model_binding:ModelBinding; run_wake:bool; }
 table ConversationEntry { id:string; project_id:string; title:string; updated_at:long; busy:bool; }
 table ConversationList { conversations:[ConversationEntry]; }

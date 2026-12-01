@@ -1327,7 +1327,7 @@ TEST_F(AgentProjectFixture,
   model.Queue(AnthropicTool("inspect-large-result", "project_inspect", "{}"));
   model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
   model.Queue(AnthropicText("The smaller context was accepted."));
-  Configure(model, "fixture", 80000);
+  Configure(model, 80000);
   // Exercise generic context fitting with a large inspect result: bounded
   // model-facing file pages intentionally no longer fill this much context.
   Write(directory.path / "project/definitions/long/_card.json",
@@ -1422,7 +1422,7 @@ TEST_F(AgentProjectFixture,
                     R"({"call_id":"1","offset":"0","limit_bytes":100})"));
   model.Queue(AnthropicText("Both records inspected."));
   model.Queue(AnthropicText("The helper finished."));
-  Configure(model, "fixture", 100000);
+  Configure(model, 100000);
   Write(directory.path / "project/definitions/a/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   const auto one = "FIRST_HELPER_RECORD " + std::string(48000, 'a');
@@ -2166,7 +2166,7 @@ TEST_F(AgentProjectFixture, ActsOnRunDataAndVersionsRunWithoutADecision) {
 TEST_F(AgentProjectFixture,
        AnnotationReferencesAreReservedAcrossClientsAndRestarts) {
   StartProject();
-  auto second = ConnectHost(true);
+  auto second = ConnectHost();
   const auto reserve = [&](client::Connection& connection,
                            H::IdentifierKind kind, const std::string& scope,
                            const std::vector<std::string>& occupied) {

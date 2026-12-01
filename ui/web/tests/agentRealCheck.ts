@@ -10,6 +10,7 @@ import { act, create } from 'react-test-renderer'
 import { createElement } from 'react'
 import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
 import { SignInAction, SignInState } from '../shared/gen/tsugumi/host'
+import { ProviderId } from '../shared/gen/tsugumi/service/provider-id'
 
 // The HTTP adapter must scope lists/search and adopt host edits and the
 // accepted turn's model. No socket, model or environment is used here.
@@ -31,7 +32,7 @@ const events: any[] = []
 let host: CoreHost | undefined
 const conversations = new Map<string, string>()
 const snapshots = (id: string) => ({ conversation: { id, messages: [], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 } },
-  busy, modelBinding: { providerId: 'chatgpt', model: 'gpt-6.1-terra', effort: 'high', fast: false }, event_seq: 0n })
+  busy, modelBinding: { providerId: ProviderId.chatgpt, model: 'gpt-6.1-terra', effort: 'high', fast: false }, event_seq: 0n })
 try {
   CoreHost.prototype.project = async function(folder) { return folder === folders[0] ? 'project-a' : 'project-b' }
   CoreHost.prototype.getSettings = async function() {
@@ -51,7 +52,7 @@ try {
         return {} as T
       }
       if (method === 'DecisionResolveRequest') return {} as T
-      if (method === 'ModelSelectionRequest') return { provider: { providerId: 'chatgpt', model: 'gpt-6.1-luna' } } as T
+      if (method === 'ModelSelectionRequest') return { provider: { providerId: ProviderId.chatgpt, model: 'gpt-6.1-luna' } } as T
       if (method === 'ModelsListRequest') return [] as T
       if (method === 'ConversationListRequest') return (fields.project_id === 'project-a' ? [{ id: 'a', title: 'Only A' }] : []) as T
       if (method === 'ConversationCreateRequest') {

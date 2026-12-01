@@ -253,7 +253,6 @@ auto Readiness(ChildProcess& process, const std::filesystem::path& path,
       return json::Encode(json::Members{
           {"endpoint", json::Quote(host->endpoint)},
           {"unix_socket", json::Quote(host->unix_socket)},
-          {"host_endpoint", json::Quote(host->host_endpoint)},
           {"host_socket", json::Quote(host->host_socket)},
           {"execution_broker", json::Quote(host->execution_broker)},
           {"user_token", json::Quote(host->user_token)},

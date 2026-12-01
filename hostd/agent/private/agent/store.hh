@@ -63,7 +63,7 @@ struct StoredDelegation {
   std::string digest;
 };
 struct ModelBinding {
-  std::string provider;
+  Tsugumi::Service::ProviderId provider{};
   std::string model;
   std::string effort;
   bool fast = false;

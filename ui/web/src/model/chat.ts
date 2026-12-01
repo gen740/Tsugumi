@@ -18,7 +18,7 @@ import { Thoughts, type ThoughtReply } from './thoughts'
 import { CardKey, path } from './documentValues'
 import { ProjectSession } from './session'
 import { L, language, modelErrorMessage } from '../i18n'
-import { cardRequest } from '../../shared/agentShared'
+import { cardRequest, type ProviderName } from '../../shared/agentShared'
 
 /** A chat item's role: who wrote a text row, or the kind of the other rows. */
 export type ItemRole = 'user' | 'assistant' | 'tool' | 'step' | 'helper' | 'note'
@@ -61,7 +61,7 @@ export interface Skill {
 export interface ProviderInfo {
   name: string
   model: string
-  api: 'anthropicMessages' | 'openAIResponses'
+  provider: ProviderName
   /** A real provider (with a model choice), not the local fixture. */
   remote: boolean
   /** Requests use the user's ChatGPT plan (Sign in with ChatGPT). */
@@ -163,7 +163,7 @@ export class ChatController extends Observable {
    *  (attached_folder_read) only, read only. */
   folders: string[] = []
   available: boolean
-  provider: ProviderInfo = { name: 'Anthropic', model: 'claude-sonnet-5-5', api: 'anthropicMessages', remote: true, plan: false, modelNames: {} }
+  provider: ProviderInfo = { name: 'Anthropic', model: 'claude-sonnet-5-5', provider: 'anthropic', remote: true, plan: false, modelNames: {} }
 
   private readonly offEvents: () => void
   private readonly offHost: () => void

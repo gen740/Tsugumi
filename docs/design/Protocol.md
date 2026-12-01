@@ -639,8 +639,8 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `HostTerminalRequest` | `project: string`, `action: TerminalAction`, `session: ulong`, `rows: uint`, `cols: uint`, `data: [ubyte]` |
 | `SettingsGetRequest` | `profile: string` (required) |
 | `SettingsUpdateRequest` | `profile: string` (required), `revision: string` (required), `changes: [Setting]`, `chatgpt_account: ExpectedAccount` |
-| `ProviderSetRequest` | `profile: string` (required), `id: string` (required), `provider: ProviderInput`, `remove: bool` |
-| `ProviderStatusRequest` | `profile: string` (required), `id: string` (required) |
+| `ProviderSetRequest` | `profile: string` (required), `id: Tsugumi.Service.ProviderId`, `provider: ProviderInput`, `remove: bool` |
+| `ProviderStatusRequest` | `profile: string` (required), `id: Tsugumi.Service.ProviderId` |
 | `SignInBeginRequest` | `profile: string` (required), `client_id: string`, `consent: bool`, `issuer: string`, `resource: string`, `replace_pending: bool` |
 | `SignInActionRequest` | `profile: string` (required), `attempt_id: string`, `action: SignInAction`, `client_id: string` |
 | `SignInStatusRequest` | `profile: string` (required), `attempt_id: string` |
@@ -654,7 +654,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `AttachFoldersRequest` | `project: string` (required), `folders: [string]` |
 | `SkillsListRequest` | `project_path: string`, `folders: [string]`, `conversation_id: string` |
 | `ProjectTrustRequest` | `path: string` (required), `decision: ProjectTrustDecision` |
-| `ModelsListRequest` | `provider_id: string` (required), `refresh: bool`, `profile: string`, `account_profile: string` |
+| `ModelsListRequest` | `provider_id: Tsugumi.Service.ProviderId`, `refresh: bool`, `profile: string`, `account_profile: string` |
 | `HostProjectDefaultsRequest` | None |
 | `HostProjectInfoRequest` | `path: string` (required) |
 | `HostProjectCreateRequest` | `parent: string` (required), `name: string` (required) |
@@ -668,7 +668,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `VersionCanvasRequest` | `layout: [ubyte]` (required), `cards: [VersionCanvasCard]`, `wires: [VersionCanvasWire]` |
 | `FileFormatRequest` | `path: string` (required), `text: string` (required) |
 | `HostVersionGraphRequest` | `project: string` (required), `language: Language`, `limit: uint` |
-| `PermissionKindsRequest` | `language: Language` |
+| `PermissionKindsRequest` | None |
 | `ProjectOperateRequest` | `project_id: string` (required), `op_id: string` (required), `body: ProjectOperationBody` |
 | `ModelSelectionRequest` | `profile: string` (required), `purpose: Tsugumi.Service.ModelPurpose` |
 | `DemoListRequest` | None |

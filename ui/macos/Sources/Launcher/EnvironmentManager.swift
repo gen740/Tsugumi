@@ -179,9 +179,10 @@ public actor EnvironmentManager {
     return VMSize(defaults: size(reply.vmDefaultResources),
                   limits: size(reply.vmLimits), storeDiskGiB: Int(reply.storeDiskGib))
   }
-  public func resetConfirmation(english: Bool) async throws -> String {
-    let reply = try await runtime()
-    return (english ? reply.resetConfirmationEn : reply.resetConfirmationJa) ?? ""
+  /// The reset policy hostd sends to the VM helper: whether a reset also
+  /// deletes the other files of the VM folder.
+  public func resetDeletesVMFolder() async throws -> Bool {
+    try await runtime().resetDeletesVmFolder
   }
   public struct ResetReport: Sendable { public var environments = 0; public var vmRemoved = false; public init() {} }
   public func resetAll() async throws -> ResetReport {

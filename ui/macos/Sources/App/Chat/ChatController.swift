@@ -200,7 +200,7 @@ final class ChatController {
   /// Idle controls describe the next turn; running controls describe the accepted turn.
   var displayedProvider: ProviderConfig {
     guard busy, let b = modelBinding else { return provider }
-    var c = b.providerId == "chatgpt" ? ProviderConfig.chatGPT : b.providerId == "openai" ? .openAI : b.providerId == "fixture" ? .fixture : .anthropic
+    var c = ProviderConfig.of(b.providerId)
     c.model = b.model ?? c.model
     c.effort = b.effort.flatMap { $0.isEmpty ? nil : $0 }
     c.fast = b.fast
@@ -501,7 +501,7 @@ final class ChatController {
   func send(_ text: String, selection: [CardKey] = [], scopedSkill: String? = nil) {
     guard !loading, !attaching, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     // No model connection: Tsugumi answers from its script (a connection of this chat's own, as in tests, is used).
-    if GuideController.shared.scripted, provider.auth != .none, !busy {
+    if GuideController.shared.scripted, provider.isRemote, !busy {
       GuideController.shared.answerScripted(text, chat: self)
       return
     }
@@ -979,23 +979,21 @@ final class ChatController {
 @MainActor
 enum AgentSettings {
   static func selected(_ value: Tsugumi_Service_ProviderSelectionT) -> ProviderConfig {
-    var config = config(for: value.providerId ?? "anthropic")
+    var config = ProviderConfig.of(value.providerId)
     config.model = value.model ?? ""
     config.purpose = value.purpose
     return config
   }
 
-  static func guide() async -> ProviderConfig {
-    do { return selected(try await CoreHostClient.shared.modelSelection(.guide)) }
-    catch {
-      var config = current()
-      config.purpose = .guide
-      return config
-    }
+  /// The guide's provider and model, which hostd chooses from its settings.
+  static func guide() async throws -> ProviderConfig {
+    selected(try await CoreHostClient.shared.modelSelection(.guide))
   }
 
-  /// The connection chosen in Settings > API ("anthropic", "openai", "chatgpt" or "fixture").
-  static var provider: String { CorePreferences.shared.string(forKey: "agent.provider") ?? "anthropic" }
+  /// The connection chosen in Settings > API (agent.provider).
+  static var provider: ProviderId {
+    CorePreferences.shared.string(forKey: "agent.provider").flatMap(ProviderId.init(name:)) ?? .anthropic
+  }
 
   static func current() -> ProviderConfig { config(for: provider) }
 
@@ -1012,25 +1010,12 @@ enum AgentSettings {
   /// The one model Fast mode was turned on for.
   static let fastModelKey = "agent.fastModel"
 
-  /// A connection with its chosen model (each keeps its own).
-  static func config(for provider: String) -> ProviderConfig {
-    let d = CorePreferences.shared
-    switch provider {
-    case "fixture":
-      return .fixture
-    case "chatgpt":
-      var c = ProviderConfig.chatGPT
-      if let m = d.string(forKey: "agent.model.chatgpt"), !m.isEmpty { c.model = m }
-      return c
-    case "openai":
-      var c = ProviderConfig.openAI
-      if let m = d.string(forKey: "agent.model.openai"), !m.isEmpty { c.model = m }
-      return c
-    default:
-      var c = ProviderConfig.anthropic
-      if let m = d.string(forKey: "agent.model"), !m.isEmpty { c.model = m }
-      return c
-    }
+  /// A connection with its chosen model (each keeps its own; the local
+  /// fixture serves one).
+  static func config(for provider: ProviderId) -> ProviderConfig {
+    var c = ProviderConfig.of(provider)
+    if provider != .fixture, let m = CorePreferences.shared.string(forKey: modelKey(provider)), !m.isEmpty { c.model = m }
+    return c
   }
 
   /// The chat's Agent may search the web through the provider (Settings > API;
@@ -1038,8 +1023,12 @@ enum AgentSettings {
   static let webSearchKey = "agent.webSearch"
 
   /// Where a connection keeps its chosen model.
-  static func modelKey(_ provider: String) -> String {
-    provider == "chatgpt" ? "agent.model.chatgpt" : provider == "openai" ? "agent.model.openai" : "agent.model"
+  static func modelKey(_ provider: ProviderId) -> String {
+    switch provider {
+    case .chatgpt: return "agent.model.chatgpt"
+    case .openai: return "agent.model.openai"
+    default: return "agent.model"
+    }
   }
 
 }

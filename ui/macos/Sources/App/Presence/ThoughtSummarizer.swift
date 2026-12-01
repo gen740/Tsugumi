@@ -51,7 +51,7 @@ final class ThoughtSummarizer {
   /// local fixture has none: plain lines only; on the ChatGPT plan, the
   /// small speech model).
   static func config() -> ProviderConfig? {
-    guard let selected = CorePreferences.shared.summarySelection, selected.providerId != "fixture" else { return nil }
+    guard let selected = CorePreferences.shared.summarySelection, selected.providerId != .fixture else { return nil }
     return AgentSettings.selected(selected)
   }
 

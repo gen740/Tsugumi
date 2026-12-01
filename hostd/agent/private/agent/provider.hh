@@ -20,17 +20,37 @@ namespace tsugumi::agent {
 enum class ProviderAPI { AnthropicMessages, OpenAIResponses };
 enum class ProviderAuth { None, ApiKey, ChatGPT };
 
+// The wire protocol and the authorization of each provider Tsugumi
+// implements. The local fixture speaks Messages without a credential.
+constexpr auto Api(Tsugumi::Service::ProviderId provider) -> ProviderAPI {
+  using enum Tsugumi::Service::ProviderId;
+  return provider == openai || provider == chatgpt
+             ? ProviderAPI::OpenAIResponses
+             : ProviderAPI::AnthropicMessages;
+}
+constexpr auto Auth(Tsugumi::Service::ProviderId provider) -> ProviderAuth {
+  using enum Tsugumi::Service::ProviderId;
+  return provider == chatgpt   ? ProviderAuth::ChatGPT
+         : provider == fixture ? ProviderAuth::None
+                               : ProviderAuth::ApiKey;
+}
+
 struct ProviderConfig {
+  // The provider the configuration was resolved for; none for a request to
+  // an account endpoint (token refresh) rather than to a model provider.
+  Tsugumi::Service::ProviderId provider = Tsugumi::Service::ProviderId::none;
   ProviderAPI api = ProviderAPI::AnthropicMessages;
   ProviderAuth auth = ProviderAuth::ApiKey;
-  std::string base_url = "https://api.anthropic.com";
+  std::string base_url;
   std::string model;
   std::string credential;
   // A credential refresh is owned by the core host, never by a UI transport.
   // The argument is the refused token, or empty for the initial request.
   std::function<std::string(std::string_view)> access_token;
   std::string effort;
-  uint32_t max_tokens = 16384;
+  // The one reply token limit; Max effort raises it to the catalog's
+  // largeOutputTokens.
+  uint32_t max_tokens = 32768;
   // Maximum input tokens, after reserving reply tokens and a safety margin.
   uint32_t context_limit_tokens = 100000;
   bool web_search = false;
@@ -40,6 +60,12 @@ struct ProviderConfig {
   std::vector<std::string> search_blocked_domains;
   bool fast = false;
 };
+// A configuration of `provider` with its API and authorization; throws for
+// ProviderId::none.
+auto ForProvider(Tsugumi::Service::ProviderId provider) -> ProviderConfig;
+// The provider a setting or a stored record names; throws for any other text,
+// "none" included.
+auto ProviderNamed(std::string_view name) -> Tsugumi::Service::ProviderId;
 
 struct Image {
   std::string media_type;

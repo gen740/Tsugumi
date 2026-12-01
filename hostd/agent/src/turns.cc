@@ -440,11 +440,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
   if (approval_digest) Human(human);
   ConversationStore::Batch tx(*conversations, id);
   conversations->SetBinding(
-      id, {config.auth == ProviderAuth::ChatGPT         ? "chatgpt"
-           : config.auth == ProviderAuth::None          ? "fixture"
-           : config.api == ProviderAPI::OpenAIResponses ? "openai"
-                                                        : "anthropic",
-           config.model, config.effort, config.fast});
+      id, {config.provider, config.model, config.effort, config.fast});
   conversations->SaveMessages(id, messages);
   if (turn.empty() && !active_turn.empty()) {
     auto resumed = *conversations->State(id).Turn(active_turn);

@@ -47,11 +47,7 @@ auto ReadRole(const std::string& role) -> ModelRole {
 
 auto Encode(const ProviderConfig& c) -> std::string {
   return json::Encode(json::Members{
-      {"api", Quote(c.api == ProviderAPI::OpenAIResponses ? "openai"
-                                                           : "anthropic")},
-      {"auth", Quote(c.auth == ProviderAuth::None      ? "none"
-                     : c.auth == ProviderAuth::ChatGPT ? "chatgpt"
-                                                       : "api_key")},
+      {"provider", Quote(S::EnumNameProviderId(c.provider))},
       {"baseUrl", Quote(c.base_url)},
       {"model", Quote(c.model)},
       {"credential", Quote(c.credential)},
@@ -65,13 +61,7 @@ auto Encode(const ProviderConfig& c) -> std::string {
 }
 auto DecodeProviderConfig(std::string_view raw) -> ProviderConfig {
   const auto in = json::Object(raw);
-  ProviderConfig c;
-  c.api = json::Text(in, "api") == "openai" ? ProviderAPI::OpenAIResponses
-                                            : ProviderAPI::AnthropicMessages;
-  const auto auth = json::Text(in, "auth");
-  c.auth = auth == "none"      ? ProviderAuth::None
-           : auth == "chatgpt" ? ProviderAuth::ChatGPT
-                               : ProviderAuth::ApiKey;
+  auto c = ForProvider(ProviderNamed(json::Text(in, "provider")));
   c.base_url = json::Text(in, "baseUrl");
   c.model = json::Text(in, "model");
   c.credential = json::Text(in, "credential");

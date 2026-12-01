@@ -6,6 +6,7 @@ import path from 'node:path'
 import { Thoughts, type ThoughtReply } from '../src/model/thoughts'
 import { chatRoutes } from '../src/host/chat'
 import { CoreHost } from '../src/host/coreHost'
+import { ProviderId } from '../shared/gen/tsugumi/service/provider-id'
 
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -137,7 +138,7 @@ host.user.call = async (method, fields) => {
   return reply('working') as any
 }
 assert.deepEqual(await host.summarize('conversation', {
-  name: 'ChatGPT', model: 'small', api: 'openAIResponses', auth: 'chatgpt',
+  name: 'ChatGPT', model: 'small', provider: 'chatgpt',
 }), reply('working'))
 assert.equal(forwarded.conversation_id, 'conversation')
 assert.equal(forwarded.provider.provider_id, 'chatgpt')
@@ -156,7 +157,7 @@ try {
     this.user.call = async (method, fields) => {
       // Keys stay in hostd: a summary never provisions one.
       assert.notEqual(method, 'ProviderSetRequest')
-      if (method === 'ModelSelectionRequest') return { provider: { providerId: 'anthropic', model: 'host-summary-model' } } as any
+      if (method === 'ModelSelectionRequest') return { provider: { providerId: ProviderId.anthropic, model: 'host-summary-model' } } as any
       assert.equal(method, 'ConversationSummarizeRequest')
       forwarded = fields
       return reply('reading') as any

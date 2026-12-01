@@ -17,7 +17,6 @@ class Settings;
 struct Models {
   Models(sql::Db& db, Settings& settings, std::stop_token stop,
          std::function<std::vector<std::string>()> redaction_strings);
-  static auto StoredChatGPTModels(sql::Db& db) -> std::vector<std::string>;
   static auto ContextWindowTokens(sql::Db& db, std::string_view provider,
                                   std::string_view model,
                                   std::string_view profile = "desktop",

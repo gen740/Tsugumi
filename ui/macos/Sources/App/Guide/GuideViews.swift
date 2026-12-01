@@ -1141,7 +1141,7 @@ struct GuideSetupView: View {
     guard !k.isEmpty, !working, chatGPT.signingIn == nil else { return }
     Task {
     do {
-      try await ProviderCredentials.save(k, account: config.name)
+      try await ProviderCredentials.save(k, provider: config.provider)
     } catch {
       message = String(localized: "キーを保存できませんでした: \(String(describing: error))")
       return

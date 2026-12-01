@@ -45,8 +45,6 @@ auto HostSchema(sql::Db& db) -> void {
       "INSERT INTO settings_revision SELECT 0,lower(hex(randomblob(16))) "
       "WHERE NOT EXISTS "
       "(SELECT 1 FROM settings_revision);"
-      "CREATE TABLE IF NOT EXISTS provider_connections(profile TEXT,id TEXT,"
-      "record BLOB NOT NULL,PRIMARY KEY(profile,id));"
       "CREATE TABLE IF NOT EXISTS accounts(profile TEXT,id TEXT,record BLOB "
       "NOT NULL,PRIMARY KEY(profile,id));"
       "CREATE TABLE IF NOT EXISTS oauth_hosts(profile TEXT PRIMARY KEY,id "

@@ -83,14 +83,14 @@ enum ServiceWire {
       case "ProviderSetRequest":
         let v = Tsugumi_Host_ProviderSetRequestT()
         v.profile = fields["profile"] as? String ?? "desktop"
-        v.id = fields["id"] as? String ?? ""
+        v.id = fields["id"] as? Tsugumi_Service_ProviderId ?? .none_
         v.provider = fields["provider"] as? Tsugumi_Host_ProviderInputT
         v.remove = fields["remove"] as? Bool ?? false
         return (Tsugumi_Host_RequestPayload.providersetrequest.rawValue, v)
       case "ProviderStatusRequest":
         let v = Tsugumi_Host_ProviderStatusRequestT()
         v.profile = fields["profile"] as? String ?? "desktop"
-        v.id = fields["id"] as? String ?? ""
+        v.id = fields["id"] as? Tsugumi_Service_ProviderId ?? .none_
         return (Tsugumi_Host_RequestPayload.providerstatusrequest.rawValue, v)
       case "SignInBeginRequest":
         let v = Tsugumi_Host_SignInBeginRequestT()
@@ -615,7 +615,6 @@ enum ServiceWire {
       out["configured"] = v.configured
       out["source"] = v.source
       out["message"] = v.message
-      out["endpoint"] = v.endpoint
       return out
     case let v as Tsugumi_Host_SignInBeginT:
       var out: [String: Any] = [:]

@@ -52,12 +52,12 @@ import TsugumiTestSupport
     let client = CoreHostClient()
     let p = Tsugumi_Host_ProviderInputT()
     p.apiKey = "NATIVE_SECRET_SENTINEL"
-    let reply = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": "anthropic",
+    let reply = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": Tsugumi_Service_ProviderId.anthropic,
       "provider": p])
     #expect(reply["configured"] as? Bool == true)
     #expect(reply["source"] as? Tsugumi_Host_ProviderSource == .hostd)
     #expect(!String(describing: reply).contains(p.apiKey!))
-    let removed = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": "anthropic",
+    let removed = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": Tsugumi_Service_ProviderId.anthropic,
       "remove": true])
     #expect(removed["configured"] as? Bool == false)
   }

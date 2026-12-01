@@ -13,16 +13,46 @@ public struct Usage: Codable, Equatable, Sendable {
 
 }
 
-public struct ProviderConfig: Codable, Equatable, Sendable {
-  /// Wire protocol of the endpoint.
-  public enum API: String, Codable, Sendable { case anthropicMessages, openAIResponses }
-  /// How requests are authorized: none (the local fixture), an API key held by hostd, or the user's ChatGPT plan (Sign in with ChatGPT).
-  public enum Auth: String, Codable, Sendable { case none, apiKey, chatGPT }
+public typealias ProviderId = Tsugumi_Service_ProviderId
 
+extension Tsugumi_Service_ProviderId {
+  /// The provider's name in settings (agent.provider) and in the catalogs.
+  public var name: String {
+    switch self {
+    case .anthropic: return "anthropic"
+    case .openai: return "openai"
+    case .chatgpt: return "chatgpt"
+    case .fixture: return "fixture"
+    case .none_: return ""
+    }
+  }
+
+  /// The provider a setting names; nil for any other text.
+  public init?(name: String) {
+    guard let id = Self.allProviders.first(where: { $0.name == name }) else { return nil }
+    self = id
+  }
+
+  /// The provider a setting names; throws for any other text.
+  public static func named(_ name: String) throws -> Tsugumi_Service_ProviderId {
+    guard let id = Self(name: name) else { throw UnknownProvider(name: name) }
+    return id
+  }
+
+  public static let allProviders: [Tsugumi_Service_ProviderId] = [.anthropic, .openai, .chatgpt, .fixture]
+}
+
+public struct UnknownProvider: Error, CustomStringConvertible {
+  public let name: String
+  public var description: String { "Unknown provider \(name)" }
+}
+
+public struct ProviderConfig: Codable, Equatable, Sendable {
   public var name: String
   public var model: String
-  public var auth: Auth
-  public var api: API = .anthropicMessages
+  /// The provider: an API key held by hostd (anthropic, openai), the user's
+  /// ChatGPT plan (Sign in with ChatGPT) or the local fixture.
+  public var provider: ProviderId
   /// The chat's choices in the model menu, already checked against the model
   /// (`choosing`). None for the requests that are not the Agent's work.
   public var effort: String?
@@ -30,37 +60,46 @@ public struct ProviderConfig: Codable, Equatable, Sendable {
   public var usesChoices = false
   public var purpose: ModelPurpose = .none_
 
-  public init(name: String, model: String, auth: Auth, api: API = .anthropicMessages) {
+  public init(name: String, model: String, provider: ProviderId) {
     self.name = name
     self.model = model
-    self.auth = auth
-    self.api = api
+    self.provider = provider
   }
 
   /// A real provider (not the local fixture).
-  public var isRemote: Bool { auth != .none }
+  public var isRemote: Bool { provider != .fixture }
 
   public static let anthropic = ProviderConfig(name: "Anthropic",
-                                               model: "claude-sonnet-5-5", auth: .apiKey)
+                                               model: "claude-sonnet-5-5", provider: .anthropic)
   /// OpenAI with an API key (Responses API).
   public static let openAI = ProviderConfig(name: "OpenAI",
-                                            model: "gpt-6.1-sol", auth: .apiKey, api: .openAIResponses)
+                                            model: "gpt-6.1-sol", provider: .openai)
   /// OpenAI with the user's ChatGPT plan (Sign in with ChatGPT, open-source flow).
   public static let chatGPT = ProviderConfig(name: "ChatGPT",
-                                             model: "gpt-6.1-sol", auth: .chatGPT, api: .openAIResponses)
-  public static let fixture = ProviderConfig(name: "Local fixture", model: "fixture", auth: .none)
+                                             model: "gpt-6.1-sol", provider: .chatgpt)
+  public static let fixture = ProviderConfig(name: "Local fixture", model: "fixture", provider: .fixture)
+
+  /// The configuration of a provider, before its model is chosen.
+  public static func of(_ provider: ProviderId) -> ProviderConfig {
+    switch provider {
+    case .openai: return .openAI
+    case .chatgpt: return .chatGPT
+    case .fixture: return .fixture
+    case .anthropic, .none_: return .anthropic
+    }
+  }
 
 }
 
 /// API keys are stored by hostd (on every platform); the app saves and
 /// removes them there and never keeps a copy.
 public enum ProviderCredentials {
-  public static func exists(account: String) -> Bool { ModelCatalogSnapshot.shared.usable(account == "OpenAI" ? "openai" : "anthropic") }
-  public static func save(_ secret: String, account: String) async throws {
-    try await CoreHostClient.shared.saveKey(secret, id: account == "OpenAI" ? "openai" : "anthropic")
+  public static func exists(_ provider: ProviderId) -> Bool { ModelCatalogSnapshot.shared.usable(provider.name) }
+  public static func save(_ secret: String, provider: ProviderId) async throws {
+    try await CoreHostClient.shared.saveKey(secret, id: provider)
   }
-  public static func delete(account: String) async throws {
-    try await CoreHostClient.shared.saveKey(nil, id: account == "OpenAI" ? "openai" : "anthropic")
+  public static func delete(_ provider: ProviderId) async throws {
+    try await CoreHostClient.shared.saveKey(nil, id: provider)
   }
 }
 

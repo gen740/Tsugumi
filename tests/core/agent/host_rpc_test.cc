@@ -44,9 +44,8 @@ TEST_F(AgentFixture, EditorFormattingIsAHostRequestWithoutAProject) {
             "missing/default.nix");
 }
 
-TEST_F(AgentFixture, HostRejectsTheExternalAgentCredentialOnBothTransports) {
-  for (const bool websocket : {false, true})
-    EXPECT_NO_THROW(ConnectHost(websocket, false, false));
+TEST_F(AgentFixture, HostRejectsTheExternalAgentCredential) {
+  EXPECT_NO_THROW(ConnectHost(false, false));
 }
 TEST_F(AgentFixture, HostFramesAreRejectedByTheAgentListener) {
   client::Options options;

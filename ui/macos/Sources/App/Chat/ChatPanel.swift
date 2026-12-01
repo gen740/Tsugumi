@@ -72,10 +72,7 @@ struct ChatPanel: View {
   @Binding var showList: Bool
   @State private var input = ""
   private var model: String { chat.displayedProvider.model }
-  private var displayedProviderID: String {
-    let c = chat.displayedProvider
-    return c.auth == .chatGPT ? "chatgpt" : c.auth == .none ? "fixture" : c.api == .openAIResponses ? "openai" : "anthropic"
-  }
+  private var displayedProviderID: String { chat.displayedProvider.provider.name }
   /// The connection chosen in Settings > API: the model menu follows it when it changes.
   @HostStorage("agent.provider") private var providerSetting = "anthropic"
   /// The connections set up (keys stored, ChatGPT signed in) with their models.
@@ -91,7 +88,7 @@ struct ChatPanel: View {
   @State private var modelMenu = ModelMenu()
   @State private var modelLists = ModelListRefresher(fetch: { id in
     // A connection that fails keeps its saved list.
-    try await MessagesProvider(config: AgentSettings.config(for: id)).modelChoices()
+    try await MessagesProvider(config: AgentSettings.config(for: try ProviderId.named(id))).modelChoices()
   })
   /// "Draw thoughts": the Agent's thinking summarized for the canvas (extra tokens).
   @HostStorage(ThoughtSummarizer.defaultsKey) private var drawThoughts = false
@@ -557,7 +554,7 @@ struct ChatPanel: View {
   private func loadModels() async {
     await CorePreferences.shared.reload()
     let accounts = await ChatGPTAuth.shared().accounts()
-    for id in ["anthropic", "openai", "chatgpt"] {
+    for id in [ProviderId.anthropic, .openai, .chatgpt] {
       _ = try? await CoreHostClient.shared.storedModels(id)
     }
     showConnections(chatGPT: accounts.contains { $0.active && $0.signedIn && $0.planEnabled })
@@ -569,15 +566,16 @@ struct ChatPanel: View {
     let current = model
     let names = Dictionary(ModelCatalogSnapshot.shared.models("chatgpt").map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
     var out: [Connection] = []
-    func add(_ id: String, _ name: String) {
-      let chosen = AgentSettings.config(for: id).model
+    func add(_ provider: ProviderId, _ name: String) {
+      let id = provider.name
+      let chosen = AgentSettings.config(for: provider).model
       let listed = ModelCatalogSnapshot.shared.models(id).map(\.id)
       out.append(Connection(id: id, name: name, models: Array(Set(listed + [chosen] + (id == displayedProviderID ? [current] : []))).sorted()))
     }
-    if ProviderCredentials.exists(account: ProviderConfig.anthropic.name) { add("anthropic", "Anthropic API") }
-    if ProviderCredentials.exists(account: ProviderConfig.openAI.name) { add("openai", "OpenAI API") }
-    if chatGPT || (chat.busy && displayedProviderID == "chatgpt") { add("chatgpt", String(localized: "ChatGPT プラン")) }
-    if providerSetting == "fixture" { add("fixture", "Local fixture") }
+    if ProviderCredentials.exists(.anthropic) { add(.anthropic, "Anthropic API") }
+    if ProviderCredentials.exists(.openai) { add(.openai, "OpenAI API") }
+    if chatGPT || (chat.busy && chat.displayedProvider.provider == .chatgpt) { add(.chatgpt, String(localized: "ChatGPT プラン")) }
+    if providerSetting == "fixture" { add(.fixture, "Local fixture") }
     modelNames = names
     connections = out
     modelMenu.setContents(connections: out, provider: displayedProviderID, model: current, names: names)
@@ -605,7 +603,7 @@ struct ChatPanel: View {
     let lists = modelLists
     let show = showConnections
     Task.detached {
-      for id in ["anthropic", "openai", "chatgpt"] {
+      for id in [ProviderId.anthropic, .openai, .chatgpt] {
         _ = try? await CoreHostClient.shared.storedModels(id)
       }
       for config in [ProviderConfig.anthropic, .openAI, .chatGPT] {
@@ -616,7 +614,7 @@ struct ChatPanel: View {
       let chatGPT = accounts.map { $0.contains { $0.active && $0.signedIn && $0.planEnabled } } ?? wasOn
       onMainWhileMenuTracks {
         show(chatGPT)
-        var ids = ["anthropic", "openai"].filter { ProviderCredentials.exists(account: AgentSettings.config(for: $0).name) }
+        var ids = [ProviderId.anthropic, .openai].filter { ProviderCredentials.exists($0) }.map(\.name)
         if chatGPT { ids.append("chatgpt") }
         lists.refresh(ids) { id, outcome in
           UIScript.shared.say("model list \(id): \(outcome)")
@@ -628,7 +626,8 @@ struct ChatPanel: View {
 
   /// A model of a connection chosen in the menu: that connection is used from now on.
   private func choose(_ provider: String, _ m: String) {
-    CorePreferences.shared.set(m, forKey: AgentSettings.modelKey(provider))
+    guard let id = ProviderId(name: provider) else { return }
+    CorePreferences.shared.set(m, forKey: AgentSettings.modelKey(id))
     providerSetting = provider
     showConnections(chatGPT: connections.contains { $0.id == "chatgpt" })
     GuideController.shared.refreshAvailability()
@@ -757,7 +756,7 @@ private struct StructuredChatRow: View {
           else { Text(row.name + " · " + state + (english ? row.summaryEn : row.summaryJa)).font(.caption.weight(.semibold)).foregroundStyle(row.failed > 0 ? .red : .primary) }
         }
         if row.kind == .helper {
-          Text(english ? row.scopeEn : row.scopeJa).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Text(helperScope(row.scope)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           if !row.text.isEmpty { ChatMarkdown(text: row.text).modifier(EvidenceMarkup(text: row.text, session: session, tab: tab)) }
         }
         // Unresolved failures remain visible even when the step is folded.
@@ -968,4 +967,15 @@ struct ChatCodeBlock: View {
     }
     .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
   }
+}
+
+/// The Cards a helper may read, change and run.
+func helperScope(_ scope: ChatRow.Scope?) -> String {
+  func list(_ cards: [String]?) -> String {
+    guard let cards else { return String(localized: "制限なし") }
+    return cards.isEmpty ? String(localized: "なし") : cards.joined(separator: ", ")
+  }
+  return [String(localized: "読む Card: \(list(scope?.read))"),
+          String(localized: "変更する Card: \(list(scope?.write))"),
+          String(localized: "実行する Card: \(list(scope?.run))")].joined(separator: ", ")
 }

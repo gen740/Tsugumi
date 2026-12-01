@@ -19,9 +19,4 @@ auto Providers::Resolve(const S::ProviderSelectionT& selection)
 auto Providers::ForConversation(const std::string& id) -> ProviderConfig {
   return Resolve(Selection(id));
 }
-auto Providers::Profile(const std::string& conversation) -> std::string {
-  std::lock_guard lock(gate.mutex);
-  const auto profile = Selection(conversation).profile;
-  return profile.empty() ? "desktop" : profile;
-}
 }  // namespace tsugumi::agent

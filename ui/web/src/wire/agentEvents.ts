@@ -49,11 +49,16 @@ const readEvents: Read = async (id, seq, limit) => {
   return (await agent)(id, seq, limit)
 }
 
+function cards(list: A.HelperCardsT | null): string[] | undefined {
+  return list ? list.cards.map(s) : undefined
+}
+
 function chatRow(row: A.ChatRowT): ChatRow {
   return {
     id: s(row.id), kind: row.kind, role: row.role, text: s(row.text), name: s(row.name),
     arguments: s(row.arguments_), result: s(row.result), state: row.state, archived: row.archived,
-    summaryJa: s(row.summaryJa), summaryEn: s(row.summaryEn), scopeJa: s(row.scopeJa), scopeEn: s(row.scopeEn),
+    summaryJa: s(row.summaryJa), summaryEn: s(row.summaryEn),
+    scope: row.scope ? { read: cards(row.scope.readCards), write: cards(row.scope.writeCards), run: cards(row.scope.runCards) } : undefined,
     instruction: s(row.instruction), failed: row.failed, recovered: row.recovered,
     links: row.links.map(l => ({ title: s(l.title), url: s(l.url) })), children: row.children.map(chatRow),
   }

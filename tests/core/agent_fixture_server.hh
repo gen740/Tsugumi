@@ -55,6 +55,7 @@ class ModelServer {
   auto operator=(const ModelServer&) -> ModelServer& = delete;
 
   auto URL() const -> std::string;
+  auto Port() const -> uint16_t { return port_; }
   auto Queue(std::string stream, bool hold = false, bool fragment = false)
       -> void;
   auto QueueHTTP(std::string body, int status = 200) -> void;

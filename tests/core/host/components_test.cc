@@ -48,7 +48,7 @@ TEST(HostComponents, HostStoreKeepsOnePrivateWalDatabaseForHostTransactions) {
        {"projects", "folders", "decisions", "providers", "credentials", "environment_projects", "project_paths",
         "skill_catalogs", "model_lists",
         "setting_values", "settings_revision", "accounts",
-        "provider_connections", "oauth_hosts"}) {
+        "oauth_hosts"}) {
     auto query = store.db.prepare(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
     query.bind(1, table);
@@ -81,7 +81,8 @@ TEST(HostComponents, RetiringTheSettingsDatabaseLeavesOnlyNewKeysUsable) {
   host::Credentials credentials(gate, store.db, {});
   host::Settings settings(directory.path, credentials, nullptr);
   const auto resolve = [&] {
-    return settings.Resolve({.provider_id = "anthropic"});
+    return settings.Resolve(
+        {.provider_id = Tsugumi::Service::ProviderId::anthropic});
   };
   EXPECT_THROW(resolve(), std::runtime_error);
   ASSERT_TRUE(std::filesystem::remove(retired_path));
@@ -275,10 +276,12 @@ class CredentialRefreshTest : public testing::Test {
     value.token_endpoint = endpoint.URL();
     credentials.Save("account", value);
     store.db.prepare("INSERT INTO accounts VALUES('desktop','account',?)")
-        .bind_blob(1, flat::encode<HS::Account>({.signed_in = true,
+        .bind_blob(1, flat::encode<HS::Account>({.resource = "https://api.openai.com/v1",
+                                                .signed_in = true,
                                                 .plan_enabled = true, .active = true})).run();
     access_token =
-        settings.Resolve({.provider_id = "chatgpt"}).access_token;
+        settings.Resolve({.provider_id = Tsugumi::Service::ProviderId::chatgpt})
+            .access_token;
   }
   auto Account() -> HS::AccountT {
     auto q =
@@ -289,8 +292,8 @@ class CredentialRefreshTest : public testing::Test {
   auto Status() -> std::unique_ptr<Tsugumi::Host::ProviderStatusT> {
     namespace H = Tsugumi::Host;
     flatbuffers::FlatBufferBuilder b;
-    auto value = H::CreateProviderStatusRequest(b, b.CreateString("desktop"),
-                                                b.CreateString("chatgpt"));
+    auto value = H::CreateProviderStatusRequest(
+        b, b.CreateString("desktop"), Tsugumi::Service::ProviderId::chatgpt);
     auto request = H::CreateRequest(b, H::RequestPayload::ProviderStatusRequest,
                                     value.Union());
     H::FinishMessageBuffer(
@@ -468,16 +471,17 @@ TEST(HostComponents, ProvidersKeepConversationSelectionsAndHelperProfiles) {
   agent::Providers providers(gate, host::ProviderHostFor(store.db, settings));
   std::lock_guard lock(gate.mutex);
   EXPECT_TRUE(providers.Selection("absent").profile.empty());
-  EXPECT_EQ(providers.Profile("absent"), "desktop");
-  const Tsugumi::Service::ProviderSelectionT selection{.profile = "alternate", .provider_id = "fixture", .model = "selected"};
+  const Tsugumi::Service::ProviderSelectionT selection{.profile = "alternate",
+      .provider_id = Tsugumi::Service::ProviderId::fixture,
+      .model = "selected"};
   providers.Configure("conversation", selection);
   EXPECT_EQ(providers.Selection("conversation"), selection);
-  EXPECT_EQ(providers.Profile("conversation"), "alternate");
   const auto config = providers.ForConversation("conversation");
   EXPECT_EQ(config.auth, agent::ProviderAuth::None);
   EXPECT_EQ(config.model, "selected");
-  providers.Configure("other", {.provider_id = "fixture"});
-  EXPECT_EQ(providers.Profile("other"), "desktop");
+  providers.Configure(
+      "other", {.provider_id = Tsugumi::Service::ProviderId::fixture});
+  EXPECT_TRUE(providers.Selection("other").profile.empty());
   EXPECT_EQ(providers.ForConversation("other").model, "fixture");
   EXPECT_EQ(providers.Selection("conversation"), selection);
 }

@@ -195,7 +195,7 @@ auto Apply(SessionState& s, const json::Members& record) -> void {
     Upsert(s.receipts, std::move(receipt),
            [&](const StoredReceipt& row) { return row.id == id; });
   } else if (type == "binding") {
-    s.binding = ModelBinding{json::Text(record, "provider"),
+    s.binding = ModelBinding{ProviderNamed(json::Text(record, "provider")),
                              json::Text(record, "model"),
                              json::Text(record, "effort"),
                              json::Bool(json::Get(record, "fast"))};
@@ -740,7 +740,9 @@ auto ConversationStore::PutReceipt(const std::string& id,
 auto ConversationStore::SetBinding(const std::string& id,
                                    const ModelBinding& binding) -> void {
   Change(id, json::Encode(json::Members{{"type", Quote("binding")},
-                                        {"provider", Quote(binding.provider)},
+                                        {"provider",
+                                         Quote(Tsugumi::Service::EnumNameProviderId(
+                                             binding.provider))},
                                         {"model", Quote(binding.model)},
                                         {"effort", Quote(binding.effort)},
                                         {"fast", Boolean(binding.fast)}}));

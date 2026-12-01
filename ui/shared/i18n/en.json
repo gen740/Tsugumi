@@ -1902,5 +1902,22 @@
   "届いた時刻": "Reached At",
   "チェックポイント 通知 旗": "checkpoint notification flag",
   "ビューの要求を受け付けませんでした": "The view's request was refused",
-  "最小化（Esc）": "Minimize (Esc)"
+  "最小化（Esc）": "Minimize (Esc)",
+  "ネットワークへのアクセス": "Access the network",
+  "ファイルシステムの隔離を解除": "Disable filesystem isolation",
+  "プロセスの隔離や上限を緩和": "Relax process isolation or resource limits",
+  "GUI へのアクセス": "Access the GUI",
+  "このマシンのフォルダを読む": "Read folders on this machine",
+  "このマシンのフォルダに書く": "Write to folders on this machine",
+  "外部の Nix ソースを読む": "Read an external Nix source",
+  "ホストが保管するシークレットを受け取る": "Receive a secret the host keeps",
+  "読む Card: {0}": {"text": "Cards to read: {0}", "mac": ["@"]},
+  "変更する Card: {0}": {"text": "Cards to change: {0}", "mac": ["@"]},
+  "実行する Card: {0}": {"text": "Cards to run: {0}", "mac": ["@"]},
+  "開いているプロジェクトの実行と VM を停止します。": "Stop running projects and the VM.",
+  "VM フォルダのすべて（共有 Nix store、展開した VM イメージ、ログなど）を削除します。": "Delete everything in the VM folder (the shared Nix store, extracted VM image, logs and other files).",
+  "各プロジェクトの実行環境フォルダ（control フォルダなど）も削除します。プロジェクトの文書・成果物・保存した実行履歴（.tsugumi/runs.sqlite）とホストの /nix/store は保持します。削除した実行環境は次に開くときに作り直します。": "Delete each project's environment folder (including its control folder) as well. Keep project documents, artifacts, saved run history (.tsugumi/runs.sqlite) and the host's /nix/store. Recreate deleted environments when next opened.",
+  "ガイドのモデル": "Guide model",
+  "要約のモデル": "Summary model",
+  "ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。": "The guide bird uses the guide model. Summaries of the Agent's work in the Canvas speech bubbles use the summary model."
 }

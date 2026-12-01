@@ -263,16 +263,14 @@ console.log('Separate Host/Agent contracts: shared goldens and routes passed')
   const { HostRuntimeT } = await import('../shared/gen/tsugumi/host/host-runtime')
   const runtime = new HostRuntimeT()
   runtime.vmState = H.VMState.stopped
-  runtime.resetConfirmationJa = '履歴を保持'
-  runtime.resetConfirmationEn = 'Keep history'
+  runtime.resetDeletesVmFolder = true
   const b = new fb.Builder()
   const offset = runtime.pack(b)
   const reply = HostReply.createReply(b, HostReplyPayload.HostRuntime, offset)
   HostMessage.finishMessageBuffer(b, HostMessage.createMessage(b, 1n, HostPayload.Reply, reply))
   const decoded = decodeReply(b.asUint8Array(), true).value
   assert.equal(decoded.vmState, H.VMState.stopped)
-  assert.equal(decoded.resetConfirmationJa, '履歴を保持')
-  assert.equal(decoded.resetConfirmationEn, 'Keep history')
+  assert.equal(decoded.resetDeletesVmFolder, true)
 }
 
 const { ExecutionServiceT } = await import('../shared/gen/tsugumi/host/execution-service')

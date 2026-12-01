@@ -283,7 +283,7 @@ TEST_F(GuideFixture,
   EXPECT_FALSE(Observe("r5", "succeeded", false, lang).present);
 }
 TEST_F(GuideFixture, LateRunDuplicateRunAndTwoWindowsDoNotAdvanceTwice) {
-  auto window = ConnectHost(true);
+  auto window = ConnectHost();
   auto s = Start("report");
   Observe("late", "running", true);
   Observe("current", "running", true);

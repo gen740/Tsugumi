@@ -19,7 +19,7 @@ const raw = JSON.stringify({ reply: 'Failure', value: { kind: 'not_found', args:
 const failure: ChatRow = {
   id: 'call', kind: ChatRowKind.tool, role: Role.none, text: '', name: 'project_file_read',
   arguments: '{"path":"definitions/share/_outputs.fbs"}', result: raw, state: ChatRowState.failed, archived: false,
-  summaryJa: 'HOST_SUMMARY_JA', summaryEn: 'HOST_SUMMARY_EN', scopeJa: '', scopeEn: '',
+  summaryJa: 'HOST_SUMMARY_JA', summaryEn: 'HOST_SUMMARY_EN',
   instruction: '', failed: 0, recovered: 0, links: [], children: [],
 }
 const step: ChatRow = { ...failure, id: 'step', kind: ChatRowKind.step, name: '', arguments: '', result: '', failed: 1, children: [failure] }

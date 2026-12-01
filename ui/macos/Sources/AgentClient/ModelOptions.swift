@@ -31,20 +31,10 @@ public struct ModelOptions: Equatable, Sendable {
 }
 
 extension ProviderConfig {
-  /// The connection's id in the table and the settings ("anthropic", "openai",
-  /// "chatgpt"; "fixture" offers nothing).
-  public var connection: String {
-    switch auth {
-    case .none: return "fixture"
-    case .chatGPT: return "chatgpt"
-    case .apiKey: return api == .openAIResponses ? "openai" : "anthropic"
-    }
-  }
-
   /// With what the chat's model menu chose: the level if the model takes it,
   /// and Fast mode for the model it was turned on for.
   public func choosing(effort: String, fastModel: String) -> ProviderConfig {
-    let o = ModelOptions(connection: connection, model: model)
+    let o = ModelOptions(connection: provider.name, model: model)
     var c = self
     c.usesChoices = true
     c.effort = o.efforts.contains(effort) ? effort : nil

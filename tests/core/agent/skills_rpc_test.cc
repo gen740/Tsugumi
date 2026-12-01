@@ -43,7 +43,7 @@ class SkillsFixture : public AgentProjectFixture {
   auto Trust(const std::filesystem::path& path, bool web = false,
              H::ProjectTrustDecision decision =
                  H::ProjectTrustDecision::Unknown) -> H::ProjectTrustDecision {
-    auto connection = web ? ConnectHost(true) : nullptr;
+    auto connection = web ? ConnectHost() : nullptr;
     const auto reply =
         Call(connection ? *connection : *host,
              H::RequestPayload::ProjectTrustRequest, [&](Builder& b) {
@@ -62,7 +62,7 @@ class SkillsFixture : public AgentProjectFixture {
   auto List(const std::vector<std::string>& folders = {}, bool project = true,
             bool websocket = false, const std::string& conversation = {})
       -> Reply {
-    auto connection = websocket ? ConnectHost(true) : nullptr;
+    auto connection = websocket ? ConnectHost() : nullptr;
     return Call(
         connection ? *connection : *host, H::RequestPayload::SkillsListRequest,
         [&](Builder& b) {

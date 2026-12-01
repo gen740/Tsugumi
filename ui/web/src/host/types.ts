@@ -3,6 +3,7 @@ import type { HelperState } from '../../shared/gen/tsugumi/agent/helper-state'
 import type { Role } from '../../shared/gen/tsugumi/agent/role'
 import type { ToolState } from '../../shared/gen/tsugumi/agent/tool-state'
 import type { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import type { ProviderName } from '../../shared/agentShared'
 // Presentation DTOs of the Agent the page's host adapter assembles.
 type ContentBlock =
   | { type: 'text'; text: string }
@@ -57,11 +58,9 @@ export interface ProviderConfig {
   purpose?: ModelPurpose
   name: string
   model: string
-  /** Wire protocol of the endpoint. */
-  api: 'anthropicMessages' | 'openAIResponses'
-  /** How requests are authorized: none (the local fixture), an API key, or
-   *  the user's ChatGPT plan (Sign in with ChatGPT). */
-  auth: 'none' | 'apiKey' | 'chatgpt'
+  /** The provider: an API key (anthropic, openai), the user's ChatGPT plan
+   *  (Sign in with ChatGPT) or the local fixture. */
+  provider: ProviderName
   /** Opaque references to settings, accounts in hostd. */
   profile?: string
   accountProfile?: string

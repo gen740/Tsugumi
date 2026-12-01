@@ -15,8 +15,10 @@ export function choiceSuffix(selected: boolean | undefined, ready: boolean | und
 
 /** Shared Settings/first-start presentation. Tokens and the welcome record
  *  stay in the host service. */
-export function ChatGPTSettings({ model = '', setModel, inUse, onboarding = false, onConnected, onChanged, controller }: {
-  model?: string; setModel?: (m: string) => void; inUse?: boolean; onboarding?: boolean
+export function ChatGPTSettings({ model = '', setModel, guideModel = '', setGuideModel, summaryModel = '', setSummaryModel, inUse, onboarding = false, onConnected, onChanged, controller }: {
+  model?: string; setModel?: (m: string) => void
+  guideModel?: string; setGuideModel?: (m: string) => void; summaryModel?: string; setSummaryModel?: (m: string) => void
+  inUse?: boolean; onboarding?: boolean
   onConnected: (clientId: string) => void | Promise<void>; onChanged?: () => void; controller?: ChatGPTSignInModel
 }) {
   const [connection] = useState(() => controller ?? new ChatGPTSignInModel())
@@ -76,6 +78,9 @@ export function ChatGPTSettings({ model = '', setModel, inUse, onboarding = fals
           })}>{L('モデル一覧を取得')}</Button>
         </Row>
         {models.length > 0 && <Row label={L('一覧から選択')}><Select value={model} onChange={setModel ?? (() => {})} options={models.map((m) => ({ value: m.id, label: m.label }))} /></Row>}
+        <Row label={L('ガイドのモデル')}><TextField value={guideModel} onChange={setGuideModel ?? (() => {})} /></Row>
+        <Row label={L('要約のモデル')}><TextField value={summaryModel} onChange={setSummaryModel ?? (() => {})} /></Row>
+        <Row><span className="caption">{L('ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。')}</span></Row>
       </Section>}
       {connection.message && <div className="caption selectable">{connection.message}</div>}
       {!st.outcome?.welcome && retry}

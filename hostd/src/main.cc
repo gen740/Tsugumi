@@ -268,7 +268,8 @@ auto RunHost(int argc, char** argv) -> int {
     auto host_listener = listener;
     HostEndpoint(host_listener);
     host_listener.unix_path += ".host";
-    if (host_listener.tcp_port >= 0) host_listener.tcp_port = 0;
+    // Host RPC is reached only through its Unix socket (HostReady.host_socket).
+    host_listener.tcp_port = -1;
     HostContract host_contract(host);
     TransportServer host_server(host_listener, &host_contract);
     host.Attach(&server, &host_server);
@@ -293,11 +294,6 @@ auto RunHost(int argc, char** argv) -> int {
     ready.unix_socket = listener.unix_path;
     ready.host_socket = host_listener.unix_path;
     ready.execution_broker = "unix:" + options.broker_socket;
-    ready.host_endpoint =
-        host_listener.tcp_port < 0
-            ? ""
-            : "ws://" + host_listener.tcp_host + ":" +
-                  std::to_string(host_server.bound_tcp_port()) + "/rpc";
     ready.user_token = options.user_token;
     ready.external_token = options.external_token;
     ready.server_id = options.server_id;

@@ -3,15 +3,15 @@ import Observation
 import TsugumiAgentClient
 import TsugumiRPC
 
-/// Presentation catalog supplied by the host, read when the host connects.
-/// Missing entries use their id.
+/// The permissions hostd asks about, read when the host connects. Each is
+/// named and drawn here; ids outside the list show as they are.
 @MainActor @Observable final class PermissionCatalog {
   static let shared = PermissionCatalog()
-  private(set) var entries: [Tsugumi_Service_PermissionKindT] = []
+  private(set) var kinds: [Tsugumi_Service_PermissionKind] = []
   private init() {
     Task {
-      for await session in await CoreHostClient.shared.hostConnectionChanges() where session != nil && entries.isEmpty {
-        entries = (try? await CoreHostClient.shared.permissionKinds(language: AppPreferences.Language.running.host)) ?? []
+      for await session in await CoreHostClient.shared.hostConnectionChanges() where session != nil && kinds.isEmpty {
+        kinds = (try? await CoreHostClient.shared.permissionKinds()) ?? []
       }
     }
   }
@@ -23,9 +23,45 @@ struct CardPermission: RawRepresentable, Hashable {
     guard !rawValue.isEmpty else { return nil }
     self.rawValue = rawValue
   }
-  @MainActor var known: Bool { PermissionCatalog.shared.entries.contains { $0.id == rawValue } }
-  @MainActor var label: String { PermissionCatalog.shared.entries.first { $0.id == rawValue }?.label ?? rawValue }
-  @MainActor var symbol: String { PermissionCatalog.shared.entries.first { $0.id == rawValue }?.icon ?? "hand.raised" }
+  private var kind: Tsugumi_Service_PermissionKind? {
+    switch rawValue {
+    case "network": return .network
+    case "sandbox_off": return .sandboxOff
+    case "sandbox_options": return .sandboxOptions
+    case "gui": return .gui
+    case "host_folder_read": return .hostFolderRead
+    case "host_folder_write": return .hostFolderWrite
+    case "nix_source": return .nixSource
+    case "secret": return .secret
+    default: return nil
+    }
+  }
+  @MainActor var known: Bool { kind.map(PermissionCatalog.shared.kinds.contains) ?? false }
+  var label: String {
+    switch kind {
+    case .network?: return String(localized: "ネットワークへのアクセス")
+    case .sandboxOff?: return String(localized: "ファイルシステムの隔離を解除")
+    case .sandboxOptions?: return String(localized: "プロセスの隔離や上限を緩和")
+    case .gui?: return String(localized: "GUI へのアクセス")
+    case .hostFolderRead?: return String(localized: "このマシンのフォルダを読む")
+    case .hostFolderWrite?: return String(localized: "このマシンのフォルダに書く")
+    case .nixSource?: return String(localized: "外部の Nix ソースを読む")
+    case .secret?: return String(localized: "ホストが保管するシークレットを受け取る")
+    default: return rawValue
+    }
+  }
+  var symbol: String {
+    switch kind {
+    case .network?: return "network"
+    case .sandboxOff?, .sandboxOptions?: return "shield.slash"
+    case .gui?: return "macwindow"
+    case .hostFolderRead?: return "folder"
+    case .hostFolderWrite?: return "folder.badge.plus"
+    case .nixSource?: return "shippingbox"
+    case .secret?: return "key"
+    default: return "hand.raised"
+    }
+  }
 
   // These are only the properties shown as badges on a Card, not a catalog.
   static let network = CardPermission(rawValue: "network")!

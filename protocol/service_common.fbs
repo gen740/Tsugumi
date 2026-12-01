@@ -101,15 +101,20 @@ table Failure { code:FailureCode; message:string (required); request_id:string; 
 table SavedStateRequest { database:string; discard:[string]; }
 table SavedState { database:string; tables:[string]; }
 table Acknowledgement { accepted:bool; }
+/// The model providers Tsugumi implements; none when a request names none.
+/// Settings (agent.provider) and stored records keep the name.
+enum ProviderId:ubyte { none, anthropic, openai, chatgpt, fixture }
 // Ordinary calls identify a stored provider and a conversation's model choice.
 /// What the host chooses a provider and model for from its settings.
 enum ModelPurpose:ubyte { none, guide, summary }
 // purpose: guide/summary asks the host to choose provider/model from settings;
-// model and use_choices are then ignored.
-table ProviderSelection { profile:string (required); provider_id:string; account_profile:string; model:string; use_choices:bool; purpose:ModelPurpose; }
+// provider_id, model and use_choices are then ignored.
+table ProviderSelection { profile:string (required); provider_id:ProviderId; account_profile:string; model:string; use_choices:bool; purpose:ModelPurpose; }
 
 table Usage { input_tokens:ulong; output_tokens:ulong; cache_read_tokens:ulong; cache_write_tokens:ulong; }
 
 table TextResult { text:string; usage:Usage; }
 
-table PermissionKind { id:string (required); label:string (required); icon:string (required); }
+/// What a Card's grants or sandbox options ask for, the first word of a
+/// permission request ("network <card>"). Each UI names and draws them.
+enum PermissionKind:ubyte { unspecified, network, sandbox_off, sandbox_options, gui, host_folder_read, host_folder_write, nix_source, secret }

@@ -19,8 +19,7 @@ table HostReady {
   /// Agent RPC: ws://host:port/rpc, empty without TCP, and the Unix socket.
   endpoint:string;
   unix_socket:string;
-  /// Host RPC, the same way.
-  host_endpoint:string;
+  /// Host RPC's Unix socket.
   host_socket:string;
   /// unix:<path> of the execution broker the project daemons reach.
   execution_broker:string;
@@ -55,9 +54,7 @@ table EnsureReply {
 }
 
 // Secret input is accepted only by the human-only Host ProviderSet request.
-// context_limit is an optional input-token budget (0 selects the model budget).
-// The host reserves max_tokens and a margin from the model context window.
-table ProviderInput { endpoint:string (trace_secret); api_key:string (trace_secret); model:string; max_tokens:uint = 16384; context_limit:uint = 0; }
+table ProviderInput { api_key:string (trace_secret); }
 
 // Host settings are patched against a revision, never overwritten blindly.
 // Human-owned pull caches; validation and persistence belong to hostd. A
@@ -115,7 +112,7 @@ table SettingsUpdateRequest { profile:string (required); revision:string (requir
 table Settings { revision:string (required); values:[Setting]; }
 // hostd stores API keys itself on every platform; clients save and read them
 // only through it.
-table ProviderSetRequest { profile:string (required); id:string (required); provider:ProviderInput; remove:bool; }
+table ProviderSetRequest { profile:string (required); id:Tsugumi.Service.ProviderId; provider:ProviderInput; remove:bool; }
 // Card secrets are a second kind of entry in the same hostd secret store as
 // API keys: one value per project id and name, delivered only to the Card
 // invocations of that project that declare the name (`secrets` in
@@ -140,7 +137,7 @@ table HostPathSetRequest {
 }
 table HostPathBindings { bindings:[HostPathBinding]; }
 // Availability uses exactly the same key policy as model requests.
-table ProviderStatusRequest { profile:string (required); id:string (required); }
+table ProviderStatusRequest { profile:string (required); id:Tsugumi.Service.ProviderId; }
 // Model choices for guide/summary are read from host settings and catalogs.
 // purpose is guide or summary. The reply contains no credentials.
 table ModelSelectionRequest { profile:string (required); purpose:Tsugumi.Service.ModelPurpose; }
@@ -148,7 +145,7 @@ table ModelSelection { provider:Tsugumi.Service.ProviderSelection (required); }
 /// Where a configured provider's credential comes from: hostd (a stored key)
 /// or oauth (a signed-in ChatGPT plan); none when it is not configured.
 enum ProviderSource:ubyte { none, hostd, oauth }
-table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:ProviderSource; message:string; code:Tsugumi.Service.FailureCode; }
+table ProviderStatus { id:Tsugumi.Service.ProviderId; configured:bool; source:ProviderSource; message:string; code:Tsugumi.Service.FailureCode; }
 table SignInBeginRequest { profile:string (required); client_id:string; consent:bool; issuer:string; resource:string; replace_pending:bool; }
 table SignInBegin { attempt_id:string (required); url:string (required, trace_secret); }
 /// cancel: stop the attempt; select: make client_id the active account;
@@ -261,11 +258,12 @@ table HostRuntime { vm_state:VMState; store_path:string; store_exists:bool;
   virtualization_supported:bool; image_available:bool; image_version:string;
   stage:VMStage; message:string; console:[string];
   environments:uint; vm_removed:bool;
-  // Host-authored confirmation of the same policy sent to the VM helper.
-  reset_confirmation_ja:string; reset_confirmation_en:string;
-  // The shared VM's size: what its next start uses (Settings, else the
-  // defaults), the defaults and the largest values for this Mac. Set by hostd.
-  vm_resources:VMResources; vm_default_resources:VMResources; vm_limits:VMResources;
+  // The reset policy hostd sends to the VM helper: a reset also deletes the
+  // other files of the VM folder (the shared Nix store, the extracted image,
+  // logs). The UIs write the confirmation from it.
+  reset_deletes_vm_folder:bool;
+  // The shared VM's defaults and largest size for this Mac. Set by hostd.
+  vm_default_resources:VMResources; vm_limits:VMResources;
   // The store disk file now, in GiB (0 before it exists). Set by the helper.
   store_disk_gib:uint;
   build_cache:Tsugumi.RPC.ProjectCacheClearResult;
@@ -377,7 +375,7 @@ table SkillFolder { path:string (required); status:SkillStatus; }
 table SkillsList { skills:[Skill]; folders:[SkillFolder]; }
 // provider_id keeps the existing per-connection catalogs. Only refresh needs
 // a provider configuration; ordinary reads never need credentials.
-table ModelsListRequest { provider_id:string (required); refresh:bool; profile:string; account_profile:string; }
+table ModelsListRequest { provider_id:Tsugumi.Service.ProviderId; refresh:bool; profile:string; account_profile:string; }
 table HostProjectDefaultsRequest {}
 // Binary file payload used by guarded operation inverses.
 table ProjectFile { path:string (required); bytes:[ubyte]; }
@@ -521,9 +519,10 @@ table RunCategoryDeleteRequest {
   op_id:string (required);
 }
 
-// Host policy owns the permission catalog. Unknown ids must still be displayed
-// verbatim by clients, and cannot become standing approvals implicitly.
-table PermissionKindsRequest { language:Language; }
+// Host policy owns which permissions it asks about; each UI names them.
+// Unknown ids must still be displayed verbatim by clients, and cannot become
+// standing approvals implicitly.
+table PermissionKindsRequest {}
 table PermissionKinds { kinds:[Tsugumi.Service.PermissionKind]; }
 
 // One app-wide native session ("desktop") or one session per Web host

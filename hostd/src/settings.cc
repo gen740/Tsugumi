@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <condition_variable>
@@ -285,12 +286,14 @@ auto HasSettingShape(const H::StructuredValueT& value, bool member = false)
     return child && HasSettingShape(*child, value.kind == Object);
   });
 }
-auto TextSetting(const SettingValues& values, const std::string& key,
-                 std::string fallback = {}) -> std::string {
-  const auto found = values.find(key);
-  return found != values.end() && found->second.kind == H::ValueKind::String
-             ? found->second.text
-             : fallback;
+// A text setting of Values(): Defaults() holds every key, and updates keep
+// each key's kind.
+auto TextSetting(const SettingValues& values, const std::string& key)
+    -> std::string {
+  const auto& value = values.at(key);
+  if (value.kind != H::ValueKind::String)
+    throw std::runtime_error("Expected a text setting");
+  return value.text;
 }
 auto UIntSetting(const H::StructuredValueT& value, uint64_t fallback = 0)
     -> uint64_t {
@@ -306,6 +309,15 @@ auto Defaults() -> const SettingValues& {
       {"agent.model", Setting(H::ValueKind::String, "claude-sonnet-5-5")},
       {"agent.model.openai", Setting(H::ValueKind::String, "gpt-6.1-sol")},
       {"agent.model.chatgpt", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.guideModel", Setting(H::ValueKind::String, "claude-haiku-5-5")},
+      {"agent.guideModel.openai", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.guideModel.chatgpt",
+       Setting(H::ValueKind::String, "gpt-6.1-luna")},
+      {"agent.summaryModel", Setting(H::ValueKind::String, "claude-haiku-5-5")},
+      {"agent.summaryModel.openai",
+       Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.summaryModel.chatgpt",
+       Setting(H::ValueKind::String, "gpt-6.1-luna")},
       {"agent.fixturePort", Setting(H::ValueKind::Number, "8765")},
       {"agent.effort", Setting(H::ValueKind::String, "")},
       {"agent.fastModel", Setting(H::ValueKind::String, "")},
@@ -321,6 +333,54 @@ auto Defaults() -> const SettingValues& {
       {"vm.storeGiB", Setting(H::ValueKind::Number, "0")},
       {"app.language", Setting(H::ValueKind::String, "ja")}};
   return defaults;
+}
+// The settings that choose each provider's models, by purpose. The local
+// fixture serves one model, "fixture", for every purpose.
+struct ProviderModelKeys {
+  S::ProviderId provider;
+  const char* chat;
+  const char* guide;
+  const char* summary;
+};
+constexpr std::array kProviderModelKeys{
+    ProviderModelKeys{S::ProviderId::anthropic, "agent.model",
+                      "agent.guideModel", "agent.summaryModel"},
+    ProviderModelKeys{S::ProviderId::openai, "agent.model.openai",
+                      "agent.guideModel.openai", "agent.summaryModel.openai"},
+    ProviderModelKeys{S::ProviderId::chatgpt, "agent.model.chatgpt",
+                      "agent.guideModel.chatgpt", "agent.summaryModel.chatgpt"},
+};
+auto IsModelSetting(std::string_view key) -> bool {
+  return std::ranges::any_of(kProviderModelKeys, [&](const auto& keys) {
+    return key == keys.chat || key == keys.guide || key == keys.summary;
+  });
+}
+auto ModelSetting(const SettingValues& values, S::ProviderId provider,
+                  S::ModelPurpose purpose) -> std::string {
+  if (provider == S::ProviderId::fixture) return "fixture";
+  const auto* keys = std::ranges::find(kProviderModelKeys, provider,
+                                       &ProviderModelKeys::provider);
+  if (keys == kProviderModelKeys.end())
+    throw std::runtime_error("Unknown provider");
+  switch (purpose) {
+    case S::ModelPurpose::none: return TextSetting(values, keys->chat);
+    case S::ModelPurpose::guide: return TextSetting(values, keys->guide);
+    case S::ModelPurpose::summary: return TextSetting(values, keys->summary);
+  }
+  throw std::runtime_error("Unknown model purpose");
+}
+// The API base of a provider that has a fixed one: ChatGPT uses the account's
+// resource, the fixture the agent.fixturePort on this machine.
+auto ProviderBaseURL(S::ProviderId provider) -> std::string {
+  switch (provider) {
+    case S::ProviderId::anthropic: return "https://api.anthropic.com";
+    case S::ProviderId::openai: return "https://api.openai.com";
+    default: throw std::runtime_error("The provider has no fixed endpoint");
+  }
+}
+auto SecretKey(const std::string& profile, S::ProviderId provider)
+    -> std::string {
+  return profile + ":" + S::EnumNameProviderId(provider);
 }
 constexpr std::string_view kCardSecret = "card-secret/";
 constexpr char kCachePushTarget[] = "cache.pushTarget";
@@ -418,8 +478,7 @@ auto ValidHostPathScope(std::string_view scope) -> bool {
 }
 auto IsSetting(const SettingValues& defaults, const std::string& key) -> bool {
   return defaults.contains(key) || key == "agent.drawThoughts" ||
-         key == "agent.drawThoughtsAsked" || key == "agent.thoughtModel" ||
-         key == "agent.thoughtModel.openai" || key == "agent.speechModel.chatgpt";
+         key == "agent.drawThoughtsAsked";
 }
 }  // namespace
 struct Settings::State {
@@ -444,20 +503,18 @@ struct Settings::State {
   std::map<std::string, std::unique_ptr<Attempt>> active_attempts;
   std::map<std::string, AttemptResult> attempt_results;
   std::map<std::string, std::string> latest;
-  Models models;
   std::function<void(std::string)> publish;
   std::condition_variable_any attempt_finished;
   bool stopping = false;
   std::jthread reaper;
   State(const std::filesystem::path& dir, Credentials& credential_store,
-        std::unique_ptr<SecretStore> store, Models model_list,
+        std::unique_ptr<SecretStore> store,
         std::function<void(std::string)> event_sink)
       : directory(dir),
         credentials(credential_store),
         db(credentials.db),
         mutex(credentials.gate.mutex),
         secrets(std::move(store)),
-        models(std::move(model_list)),
         publish(std::move(event_sink)) {
     if (!secrets) secrets = std::make_unique<SqlSecrets>(db);
   }
@@ -607,11 +664,15 @@ struct Settings::State {
     q.bind(1, profile).bind(2, id).bind_blob(3, encoded).run();
     Publish<H::ProviderChangedT>(profile);
   }
-  auto ProviderStatus(const std::string& profile, const std::string& id)
+  auto ProviderStatus(const std::string& profile, S::ProviderId id)
       -> H::ProviderStatusT {
     H::ProviderStatusT out;
     out.id = id;
-    if (id == "chatgpt") {
+    if (id == S::ProviderId::fixture) {
+      out.configured = true;
+      return out;
+    }
+    if (id == S::ProviderId::chatgpt) {
       auto q = db.prepare("SELECT record FROM accounts WHERE profile=?");
       q.bind(1, profile);
       while (q.step()) {
@@ -639,9 +700,10 @@ struct Settings::State {
       }
       return out;
     }
-    out.configured = !secrets->Get(profile + ":" + id).empty();
+    if (id != S::ProviderId::anthropic && id != S::ProviderId::openai)
+      throw std::runtime_error("Unknown provider");
+    out.configured = !secrets->Get(SecretKey(profile, id)).empty();
     if (out.configured) out.source = H::ProviderSource::hostd;
-    if (id == "fixture") out.configured = true;
     if (!out.configured) out.message = "No API key configured";
     return out;
   }
@@ -981,11 +1043,10 @@ struct Settings::State {
   }
 };
 Settings::Settings(const std::filesystem::path& d, Credentials& credentials,
-                   std::unique_ptr<SecretStore> store, Models models,
+                   std::unique_ptr<SecretStore> store,
                    std::function<void(std::string)> publish)
-    : state_(std::make_unique<State>(
-          d, credentials, std::move(store), std::move(models),
-          std::move(publish))) {}
+    : state_(std::make_unique<State>(d, credentials, std::move(store),
+                                     std::move(publish))) {}
 Settings::~Settings() = default;
 auto Settings::Handles(H::RequestPayload type) -> bool {
   if (HandlesMcpOAuth(type)) return true;
@@ -1071,7 +1132,6 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             // also applies to settings with an open-ended value.
             const auto encoded = StructuredText(value);
             if (encoded.size() > 65536 || !text::valid_utf8(encoded) ||
-                key == "agent.oauthHostID" ||
                 !(key.starts_with("agent.") || key.starts_with("vm.") ||
                   key == "app.language"))
               throw std::runtime_error("Invalid setting");
@@ -1144,15 +1204,13 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                 value.kind != H::ValueKind::BooleanTrue &&
                 value.kind != H::ValueKind::BooleanFalse)
               throw std::runtime_error("Expected a boolean setting");
-            if ((key == "agent.provider" || key.starts_with("agent.model") ||
+            if ((key == "agent.provider" || IsModelSetting(key) ||
                  key == "agent.effort" || key == "agent.fastModel") &&
                 value.kind != H::ValueKind::String)
               throw std::runtime_error("Expected a text setting");
-
-            if (key == "agent.provider" && value.text != "anthropic" &&
-                value.text != "openai" && value.text != "chatgpt" &&
-                value.text != "fixture")
-              throw std::runtime_error("Unknown provider");
+            if (IsModelSetting(key) && value.text.empty())
+              throw std::runtime_error("Choose a model");
+            if (key == "agent.provider") (void)agent::ProviderNamed(value.text);
             if (key == "agent.fixturePort" &&
                 (UIntSetting(value) < 1 || UIntSetting(value) > 65535))
               throw std::runtime_error("Invalid fixture port");
@@ -1174,49 +1232,27 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       }
       case H::RequestPayload::ProviderSetRequest: {
         const auto& p = *request.value_as_ProviderSetRequest();
-        const auto profile = p.profile()->str(), provider = p.id()->str(),
-                   key = profile + ":" + provider;
-        if (p.provider() && p.provider()->api_key()) {
-          const auto secret = p.provider()->api_key()->str();
-          if (secret.empty() || secret.find_first_of("\r\n") != secret.npos ||
-              secret.find('\0') != secret.npos)
-            throw std::runtime_error("Invalid API key");
-        }
-        if (provider != "anthropic" && provider != "openai" &&
-            provider != "fixture")
+        const auto profile = p.profile()->str();
+        const auto provider = p.id();
+        if (provider != S::ProviderId::anthropic &&
+            provider != S::ProviderId::openai)
           throw std::runtime_error("Unknown keyed provider");
+        const auto key = SecretKey(profile, provider);
         const auto before = s.ProviderStatus(profile, provider);
         if (p.remove()) {
           s.secrets->Erase(key);
-          auto q =
-              s.db.prepare("DELETE FROM provider_connections WHERE profile=? AND id=?");
-          q.bind(1, profile).bind(2, provider).run();
-        } else if (p.provider()) {
-          HS::ProviderConnectionT value;
-          const auto endpoint = flatbuffers::GetString(p.provider()->endpoint());
-          value.endpoint = endpoint;
-          value.model = flatbuffers::GetString(p.provider()->model());
-          if (endpoint.empty() && value.model.empty()) {
-            auto old = s.db.prepare(
-                "SELECT record FROM provider_connections WHERE profile=? AND id=?");
-            old.bind(1, profile).bind(2, provider);
-            if (old.step()) value = flat::decode<HS::ProviderConnection>(old.blob(0)).value();
-          } else {
-            value.context_limit = p.provider()->context_limit();
-            value.max_tokens = p.provider()->max_tokens();
-          }
-          if (!endpoint.empty() && !URLAllowed(endpoint))
-            throw std::runtime_error("Provider requires HTTPS or loopback");
-          const auto secret = flatbuffers::GetString(p.provider()->api_key());
-          if (!secret.empty()) s.secrets->Put(key, secret);
-          s.db.prepare("INSERT OR REPLACE INTO provider_connections VALUES(?,?,?)")
-              .bind(1, profile).bind(2, provider)
-              .bind_blob(3, flat::encode<HS::ProviderConnection>(value)).run();
+        } else {
+          const auto secret = p.provider()
+                                  ? flatbuffers::GetString(p.provider()->api_key())
+                                  : std::string{};
+          if (secret.empty() || secret.find_first_of("\r\n") != secret.npos ||
+              secret.find('\0') != secret.npos)
+            throw std::runtime_error("Invalid API key");
+          s.secrets->Put(key, secret);
         }
         const auto after = s.ProviderStatus(profile, provider);
         if (before.configured != after.configured ||
-            before.message != after.message ||
-            before.endpoint != after.endpoint || before.source != after.source)
+            before.message != after.message || before.source != after.source)
           s.Publish<H::ProviderChangedT>(profile);
         return agent::wire::HostReply(id, after);
       }
@@ -1288,7 +1324,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       case H::RequestPayload::ProviderStatusRequest: {
         const auto& p = *request.value_as_ProviderStatusRequest();
         return agent::wire::HostReply(
-            id, s.ProviderStatus(p.profile()->str(), p.id()->str()));
+            id, s.ProviderStatus(p.profile()->str(), p.id()));
       }
       case H::RequestPayload::SignInBeginRequest:
         return agent::wire::HostReply(
@@ -1367,9 +1403,14 @@ auto Settings::RedactionStrings() -> std::vector<std::string> {
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
   std::vector<std::string> secrets;
-  auto rows = s.db.prepare("SELECT profile,id FROM provider_connections");
-  while (rows.step()) {
-    auto secret = s.secrets->Get(rows.text(0) + ":" + rows.text(1));
+  // API keys are "<profile>:<provider>"; Card and cache secrets have no ':'.
+  for (const auto& key : s.secrets->Keys("")) {
+    const auto colon = key.rfind(':');
+    if (colon == key.npos ||
+        !std::ranges::contains(std::array{"anthropic", "openai"},
+                               std::string_view(key).substr(colon + 1)))
+      continue;
+    auto secret = s.secrets->Get(key);
     if (secret.empty()) continue;
     const auto encoded = j::Quote(secret);
     auto escaped = encoded.substr(1, encoded.size() - 2);
@@ -1502,7 +1543,7 @@ auto Settings::VMResources() -> H::VMResourcesT {
 }
 auto Settings::Language() -> std::string {
   std::lock_guard lock(state_->mutex);
-  return TextSetting(state_->Values(), "app.language", "ja");
+  return TextSetting(state_->Values(), "app.language");
 }
 
 auto Settings::ModelSelection(const std::string& profile,
@@ -1516,53 +1557,8 @@ auto Settings::ModelSelection(const std::string& profile,
   S::ProviderSelectionT out;
   out.profile = profile;
   out.purpose = purpose;
-  out.provider_id = TextSetting(values, "agent.provider", "anthropic");
-  const auto& id = out.provider_id;
-  out.model = TextSetting(values, id == "chatgpt"  ? "agent.model.chatgpt"
-                                  : id == "openai" ? "agent.model.openai"
-                                                   : "agent.model");
-  if (id == "fixture")
-    out.model = "fixture";
-  else if (id == "chatgpt") {
-    const auto override = TextSetting(values, "agent.speechModel.chatgpt");
-    if (!override.empty())
-      out.model = override;
-    else {
-      const auto offered =
-          s.models ? s.models() : host::Models::StoredChatGPTModels(s.db);
-      const auto version = [](const std::string& model) {
-        std::vector<int> parts;
-        int n = -1;
-        for (const auto c : model) {
-          if (c >= '0' && c <= '9')
-            n = (n < 0 ? 0 : n) * 10 + c - '0';
-          else if (n >= 0) {
-            parts.push_back(n);
-            n = -1;
-          }
-        }
-        if (n >= 0) parts.push_back(n);
-        return parts;
-      };
-      std::string newest;
-      for (const auto& model : offered)
-        if (model.find("luna") != model.npos &&
-            (newest.empty() || version(newest) < version(model)))
-          newest = model;
-      if (std::ranges::contains(offered, "gpt-6.1-luna"))
-        out.model = "gpt-6.1-luna";
-      else if (!newest.empty())
-        out.model = newest;
-    }
-  } else {
-    if (id == "anthropic") out.model = "claude-haiku-5-5";
-    if (purpose == S::ModelPurpose::summary) {
-      const auto model =
-          TextSetting(values, id == "openai" ? "agent.thoughtModel.openai"
-                                             : "agent.thoughtModel");
-      if (!model.empty()) out.model = model;
-    }
-  }
+  out.provider_id = agent::ProviderNamed(TextSetting(values, "agent.provider"));
+  out.model = ModelSetting(values, out.provider_id, purpose);
   return out;
 }
 
@@ -1583,45 +1579,23 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
   auto profile = selection.profile;
   if (profile.empty()) profile = "desktop";
   const auto values = s.Values();
-  auto id = selection.provider_id;
-  if (id.empty()) id = TextSetting(values, "agent.provider", "anthropic");
-  if (id != "anthropic" && id != "openai" && id != "chatgpt" && id != "fixture")
-    throw std::runtime_error("Unknown provider");
-  agent::ProviderConfig c;
-  c.api = id == "openai" || id == "chatgpt"
-              ? agent::ProviderAPI::OpenAIResponses
-              : agent::ProviderAPI::AnthropicMessages;
-  c.auth = id == "chatgpt"   ? agent::ProviderAuth::ChatGPT
-           : id == "fixture" ? agent::ProviderAuth::None
-                             : agent::ProviderAuth::ApiKey;
-  c.base_url = id == "anthropic" ? "https://api.anthropic.com"
-                                 : "https://api.openai.com";
-  c.model = TextSetting(values, id == "openai"    ? "agent.model.openai"
-                                : id == "chatgpt" ? "agent.model.chatgpt"
-                                                  : "agent.model");
-  if (c.model.empty())
-    c.model = TextSetting(Defaults(), id == "openai"    ? "agent.model.openai"
-                                      : id == "chatgpt" ? "agent.model.chatgpt"
-                                                        : "agent.model");
-  c.max_tokens = 32768;
-  uint32_t input_limit_tokens = 0;
-  if (id == "fixture") {
-    c.base_url =
-        "http://127.0.0.1:" +
-        std::to_string(UIntSetting(values.at("agent.fixturePort"), 8765));
-    c.model = "fixture";
+  // A conversation nobody configured uses the chosen provider (agent.provider).
+  const auto id =
+      selection.provider_id == S::ProviderId::none
+          ? agent::ProviderNamed(TextSetting(values, "agent.provider"))
+          : selection.provider_id;
+  auto c = agent::ForProvider(id);
+  if (id == S::ProviderId::fixture) {
+    const auto port = UIntSetting(values.at("agent.fixturePort"));
+    if (port < 1 || port > 65535)
+      throw std::runtime_error("Invalid fixture port");
+    c.base_url = "http://127.0.0.1:" + std::to_string(port);
+  } else if (id != S::ProviderId::chatgpt) {
+    c.base_url = ProviderBaseURL(id);
   }
-  auto q = s.db.prepare("SELECT record FROM provider_connections WHERE profile=? AND id=?");
-  q.bind(1, profile).bind(2, id);
-  if (q.step()) {
-    const auto v = flat::decode<HS::ProviderConnection>(q.blob(0)).value();
-    if (!v.endpoint.empty()) c.base_url = v.endpoint;
-    if (!v.model.empty()) c.model = v.model;
-    input_limit_tokens = v.context_limit;
-    c.max_tokens = v.max_tokens;
-  }
-  if (!selection.model.empty())
-    c.model = selection.model;
+  c.model = selection.model.empty()
+                ? ModelSetting(values, id, S::ModelPurpose::none)
+                : selection.model;
   c.web_search = values.at("agent.webSearch").kind == H::ValueKind::BooleanTrue;
   for (const auto& domain :
        values.at("agent.webSearch.allowedDomains").children)
@@ -1639,7 +1613,7 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
     const Tsugumi::AgentCatalog::Connection* connection = nullptr;
     if (options->connections())
       for (const auto* candidate : *options->connections())
-        if (candidate->name()->string_view() == id) connection = candidate;
+        if (candidate->provider() == id) connection = candidate;
     if (connection) {
       const auto selected = TextSetting(values, "agent.effort");
       if (connection->effort())
@@ -1662,7 +1636,7 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
   if (c.auth == agent::ProviderAuth::ApiKey) {
     const auto status = s.ProviderStatus(profile, id);
     if (!status.configured) throw std::runtime_error(status.message);
-    c.credential = s.secrets->Get(profile + ":" + id);
+    c.credential = s.secrets->Get(SecretKey(profile, id));
   }
   if (c.auth == agent::ProviderAuth::ChatGPT) {
     auto account_profile = selection.account_profile;
@@ -1672,14 +1646,20 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
     for (const auto& a : status.accounts)
       if (a->active && a->signed_in && a->plan_enabled) client = a->client_id;
     if (client.empty()) {
-      const auto status = s.ProviderStatus(account_profile, "chatgpt");
+      const auto status = s.ProviderStatus(account_profile, id);
       agent::ProviderError failure(status.message);
       if (status.code != S::FailureCode::unspecified)
         failure.code = S::EnumNameFailureCode(status.code);
       throw failure;
     }
     c.base_url = s.Account(account_profile, client).resource;
-    if (c.base_url.empty()) c.base_url = "https://api.openai.com/v1";
+    // Sign-in records the account's API resource.
+    if (c.base_url.empty()) {
+      agent::ProviderError failure("Sign in to ChatGPT again");
+      failure.code = S::EnumNameFailureCode(
+          S::FailureCode::chatgpt_sign_in_required);
+      throw failure;
+    }
     c.access_token = [state = state_.get(), client](std::string_view stale) {
       return state->credentials.AccessToken(
           client, stale, [state](const std::string& profile) {
@@ -1688,17 +1668,14 @@ auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::Provide
     };
   }
   const auto window = host::Models::ContextWindowTokens(
-      s.db, id, c.model, profile, selection.account_profile);
+      s.db, S::EnumNameProviderId(id), c.model, profile,
+      selection.account_profile);
   const auto margin =
       window / 20;  // Reserve 5% for estimation/protocol overhead.
   if (c.max_tokens >= window - margin)
     throw std::runtime_error(
         "The reply token limit leaves no model input room");
   c.context_limit_tokens = window - c.max_tokens - margin;
-  // An explicit input budget may lower the model budget, never enlarge it.
-  if (input_limit_tokens)
-    c.context_limit_tokens =
-        std::min(c.context_limit_tokens, input_limit_tokens);
   return c;
 }
 }  // namespace tsugumi::host

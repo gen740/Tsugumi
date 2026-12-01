@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <map>
 
 #include "oauth_fixture.hh"
 #include "settings_values.hh"
@@ -25,7 +26,7 @@ TEST_F(AgentFixture, HelperSettingsAreValidatedSharedAndPersisted) {
       SettingsPatch(*host, "desktop", {{"agent.allowUnscopedHelpers", "true"}})
           .Code()
           .empty());
-  auto web = ConnectHost(true);
+  auto web = ConnectHost();
   EXPECT_EQ(value(SettingsGet(*web), "agent.allowUnscopedHelpers"), "true");
   web.reset();
   host.reset();
@@ -34,6 +35,44 @@ TEST_F(AgentFixture, HelperSettingsAreValidatedSharedAndPersisted) {
   service.Stop();
   StartHost();
   EXPECT_EQ(value(SettingsGet(*host), "agent.allowUnscopedHelpers"), "true");
+}
+
+// The provider is a ProviderId, and its setting keeps the enum's name: the
+// settings' JSON reads as it always has.
+TEST_F(AgentFixture, ProviderSettingsKeepTheProviderNamesInTheirJSON) {
+  const auto value = [&](const std::string& key) {
+    for (const auto* entry :
+         *SettingsGet(*host).HostValue()->value_as_Settings()->values())
+      if (entry->key()->str() == key)
+        return SettingText({entry->value()->data(), entry->value()->size()});
+    return std::string{};
+  };
+  EXPECT_EQ(value("agent.provider"), R"("anthropic")");
+  for (const auto& [key, model] :
+       std::map<std::string, std::string>{
+           {"agent.model", "claude-sonnet-5-5"},
+           {"agent.model.openai", "gpt-6.1-sol"},
+           {"agent.model.chatgpt", "gpt-6.1-sol"},
+           {"agent.guideModel", "claude-haiku-5-5"},
+           {"agent.guideModel.openai", "gpt-6.1-sol"},
+           {"agent.guideModel.chatgpt", "gpt-6.1-luna"},
+           {"agent.summaryModel", "claude-haiku-5-5"},
+           {"agent.summaryModel.openai", "gpt-6.1-sol"},
+           {"agent.summaryModel.chatgpt", "gpt-6.1-luna"}})
+    EXPECT_EQ(value(key), Quote(model)) << key;
+  for (const auto* name : {"openai", "chatgpt", "fixture", "anthropic"}) {
+    ASSERT_TRUE(SettingsPatch(*host, "desktop", {{"agent.provider", Quote(name)}})
+                    .Code()
+                    .empty())
+        << name;
+    EXPECT_EQ(value("agent.provider"), Quote(name));
+  }
+  for (const auto* name : {"none", "Anthropic", ""})
+    EXPECT_EQ(SettingsPatch(*host, "desktop", {{"agent.provider", Quote(name)}})
+                  .Code(),
+              "invalid_request")
+        << name;
+  EXPECT_EQ(value("agent.provider"), R"("anthropic")");
 }
 
 TEST_F(AgentFixture, RetiredPermissionSettingCannotBeReadOrWritten) {
@@ -66,7 +105,7 @@ TEST_F(AgentFixture,
   const auto before = SettingsGet(*host);
   const auto revision =
       before.HostValue()->value_as_Settings()->revision()->str();
-  auto websocket = ConnectHost(true);
+  auto websocket = ConnectHost();
   auto update = [&](client::Connection& c, const std::string& key,
                     const std::string& value) {
     return Call(c, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
@@ -134,7 +173,8 @@ TEST_F(AgentFixture,
         Tsugumi::Host::ProviderInputT p;
         p.api_key = key;
         return H::CreateProviderSetRequest(
-                   b, b.CreateString("desktop"), b.CreateString("anthropic"),
+                   b, b.CreateString("desktop"),
+                   Tsugumi::Service::ProviderId::anthropic,
                    Tsugumi::Host::ProviderInput::Pack(b, &p))
             .Union();
       });
@@ -149,8 +189,9 @@ TEST_F(AgentFixture,
   StartHost();
   const auto status =
       Call(*host, H::RequestPayload::ProviderStatusRequest, [](Builder& b) {
-        return H::CreateProviderStatusRequest(b, b.CreateString("desktop"),
-                                              b.CreateString("anthropic"))
+        return H::CreateProviderStatusRequest(
+                   b, b.CreateString("desktop"),
+                   Tsugumi::Service::ProviderId::anthropic)
             .Union();
       });
   EXPECT_TRUE(status.HostValue()->value_as_ProviderStatus()->configured());

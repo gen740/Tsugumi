@@ -65,7 +65,7 @@ def marked_service_process(pid, root):
 # The index of pid in Tsugumi.Host.HostReady (protocol/host.fbs) and
 # Tsugumi.State.ServerReady (protocol/runtime_state.fbs). Update these with
 # the schemas: a stale index reads no pid, and the services stay running.
-HOST_READY_PID = 8
+HOST_READY_PID = 7
 SERVER_READY_PID = 4
 
 
