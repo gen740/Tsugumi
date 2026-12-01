@@ -1,6 +1,7 @@
 // A view whose run ended stays in its place as a picture: this page freezes a
 // Dawn view it can capture and sends the picture for the run's record, takes a
 // recorded picture for an html view, and a new run's live view replaces it.
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
 import { D, R, RPCClient, RequestPayload, cardPath, type Transport } from '../src/wire/rpc'
@@ -62,11 +63,11 @@ const notify = (type: R.NotificationPayload, value: R.NotificationT['value']) =>
   loop.shift()?.()
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
-const open = (id: string, name: string, type: string) =>
+const open = (id: string, name: string, type: ViewType) =>
   notify(R.NotificationPayload.ViewOpened, new R.ViewOpenedT(id, card, name, type, 1, 640, 480))
 
-open(dawn, 'chart', 'dawn')
-open(html, 'table', 'html')
+open(dawn, 'chart', ViewType.dawn)
+open(html, 'table', ViewType.html)
 let disposed = false
 session.liveViews.get(dawn)!.attachRenderer({
   setRecipient() {}, sendInput: async () => {}, snapshot: async () => captured.slice(),
@@ -92,7 +93,7 @@ assert.ok(recorded.picture && recorded.recorded && !recorded.live)
 assert.deepEqual(lists, [run])
 
 // A Card that does not record its views still freezes them, sending nothing.
-open(next, 'other', 'dawn')
+open(next, 'other', ViewType.dawn)
 session.liveViews.get(next)!.attachRenderer({
   setRecipient() {}, sendInput: async () => {}, snapshot: async () => captured.slice(), dispose() {},
 })
@@ -103,7 +104,7 @@ assert.equal(sent.length, 1)
 
 // A new run that opens the same view replaces the picture with the live view.
 const again = '00000000-0000-4000-8000-0000000000d4'
-open(again, 'chart', 'dawn')
+open(again, 'chart', ViewType.dawn)
 assert.equal(session.liveViews.get(dawn), undefined)
 assert.ok(session.liveViews.get(again)?.live)
 

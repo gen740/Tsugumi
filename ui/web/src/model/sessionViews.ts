@@ -5,6 +5,7 @@ import { LiveView, LiveViews } from './liveViews'
 import { onHostOpen, sharedHost, type HostConnection } from '../wire/host'
 import { decodeViewInput } from '../wire/hostViews'
 import { cardPath, R, RPCClient, s, segs } from '../wire/rpc'
+import { ViewType } from '../../shared/gen/tsugumi/data/view-type'
 import { key, path } from './documentValues'
 
 // The Card views of a ProjectSession: live views reported to hostd as this
@@ -66,7 +67,7 @@ export abstract class SessionViews extends SessionOperations {
     if ([...this.liveViews.values()].some(view => view.live && view.card === card && view.name === name)) return
     const png = await c.readRunViewPicture(runId, session).catch(() => undefined)
     if (!png || this.client !== c || this.pictureRun !== runId || this.liveViews.has(session)) return
-    const view = new LiveView(session, card, name, 'picture', picture.mode, picture.width, picture.height)
+    const view = new LiveView(session, card, name, ViewType.unspecified, picture.mode, picture.width, picture.height)
     view.recorded = true
     view.freeze(png, runId)
     this.liveViews.open(view)
@@ -81,7 +82,7 @@ export abstract class SessionViews extends SessionOperations {
     const run = this.currentRunId
     this.reportLiveView(view, true)
     // An html view's page cannot be captured reliably: it has no picture here.
-    const png = view.type === 'dawn' ? await view.snapshot().catch(() => undefined) : undefined
+    const png = view.type === ViewType.dawn ? await view.snapshot().catch(() => undefined) : undefined
     if (this.liveViews.get(session) !== view) return
     if (!png) {
       this.liveViews.close(session)

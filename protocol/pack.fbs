@@ -6,6 +6,8 @@
 //   - an exported app's Contents/Resources/pack.bin (App), which the app's
 //     launcher reads.
 
+include "view_type.fbs";
+
 namespace Tsugumi.Pack;
 
 enum Mode:ubyte { Resident, Fast }
@@ -34,7 +36,7 @@ table ExportPlan {
 table View {
   blob:string (required);
   name:string (required);
-  type:string (required);
+  type:Tsugumi.Data.ViewType;
 }
 
 table PackedCard {

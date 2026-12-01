@@ -9,7 +9,7 @@ if(APPLE)
   file(WRITE "${TSUGUMI_GEN_DIR}/python/tsugumi.py"
     "from os.path import dirname, join\n__path__ = [join(dirname(__file__), 'tsugumi')]\n")
 endif()
-set(TSUGUMI_SCHEMAS card_parameters artifact card_enums tsugumi_enums rpc_trace rpc_trace_file worker_types data card worker local_worker remote_worker tsugumi service_common agent host agent_link vm_host vm_guest vm_project runtime_state nix_evaluator version_state worker_settings worker_dashboard pack binary_caches host_state save_plan shortcuts web_preferences guide_script agent_catalog)
+set(TSUGUMI_SCHEMAS card_parameters artifact card_enums tsugumi_enums view_type rpc_trace rpc_trace_file worker_types data card worker local_worker remote_worker tsugumi service_common agent host agent_link vm_host vm_guest vm_project runtime_state nix_evaluator version_state worker_settings worker_dashboard pack binary_caches host_state save_plan shortcuts web_preferences guide_script agent_catalog)
 # Hand-written document schemas. Their fields keep the documents' camelCase keys
 # (as agent_catalog does), which flatc warns about.
 set(TSUGUMI_DOCUMENT_SCHEMAS project_document project_lock card_document comments_document layout_document demo_index)

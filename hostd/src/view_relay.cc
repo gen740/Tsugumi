@@ -89,8 +89,8 @@ auto ViewRelay::Report(ConnId owner, const H::ViewPresentationRequest& report)
       existing->second.owners.push_back(owner);
     return;
   }
-  if ((info.type()->string_view() != "dawn" &&
-       info.type()->string_view() != "html") ||
+  if ((info.type() != Tsugumi::Data::ViewType::dawn &&
+       info.type() != Tsugumi::Data::ViewType::html) ||
       info.mode() > 2 || info.flags() > 3)
     throw Failure(FailureCode::invalid_request, "Invalid Card view window");
   auto window = std::unique_ptr<H::ViewWindowT>(info.UnPack());
@@ -157,7 +157,7 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
   const auto window = windows_.find(address);
   if (window == windows_.end())
     throw Failure(FailureCode::not_found, "The Card view is no longer open");
-  if (!snapshot && window->second.info.type != "dawn")
+  if (!snapshot && window->second.info.type != Tsugumi::Data::ViewType::dawn)
     throw Failure(FailureCode::invalid_request,
                   "Only Dawn views receive synthetic input");
   if (window->second.pending >= kMaxPendingPerView)

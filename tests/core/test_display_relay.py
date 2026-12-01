@@ -16,6 +16,7 @@ from harness.views import (EMPTY_OUTPUTS, MESSAGE_MAX, NATIVE_VIEW_SETTINGS,
 from projects import set_max_concurrency, wait_run, wait_run_notification
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.Data.ViewType import ViewType
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC import ViewSendRequest
 from Tsugumi.Trace.Client import Client
@@ -324,7 +325,7 @@ def test_routes_are_private_to_the_window_and_close_once(project, tmp_path, core
     left, right = text(left_note.session), text(right_note.session)
     assert left != right
     assert left_note.card.segments == [b"work"]
-    assert (text(left_note.name), text(left_note.type)) == ("page", "html")
+    assert (text(left_note.name), left_note.type) == ("page", ViewType.html)
     assert (left_note.mode, left_note.width, left_note.height) == (1, 800, 600)
     assert left_note.flags == 3
     assert (right_note.mode, right_note.width, right_note.height) == (2, 0, 0)

@@ -17,6 +17,7 @@ include "card_document.fbs";
 include "comments_document.fbs";
 
 include "rpc_trace.fbs";
+include "view_type.fbs";
 namespace Tsugumi.RPC;
 attribute "trace_secret";
 
@@ -1403,7 +1404,7 @@ table ViewOpened {
   session:string (required);
   card:Tsugumi.Data.CardPath (required);
   name:string (required);
-  type:string (required);
+  type:Tsugumi.Data.ViewType;
   mode:uint32;
   width:uint32;
   height:uint32;

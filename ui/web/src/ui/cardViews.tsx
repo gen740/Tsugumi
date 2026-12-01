@@ -1,4 +1,5 @@
 import { rpcErrorText } from '../wire/rpc'
+import { ViewType } from '../../shared/gen/tsugumi/data/view-type'
 // Card views in in-page windows. Every view of a project stays in one place in
 // this document: docking it as a panel, detaching it into a window, filling
 // the page or minimizing it only changes its position, size and visibility, so
@@ -250,7 +251,7 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
         return true
       case 'notify': {
         // Dawn views are held to the budget in their worker already.
-        if (view.type === 'html' && !frame.budget.allow()) return false
+        if (view.type === ViewType.html && !frame.budget.allow()) return false
         const client = project.rpc, rev = project.rev
         announceCheckpoint({
           checkpoint: { run: project.currentRunId ?? '', card: view.card, invocation: 0n, reachedAt: Date.now(),
@@ -339,7 +340,7 @@ export function CardViewSurface({ view, read, readBytes, send, hidden = false, r
   request?: (request: ViewRequest) => boolean
 }) {
   useEffect(() => {
-    if (view.type !== 'html' && view.type !== 'dawn')
+    if (view.type !== ViewType.html && view.type !== ViewType.dawn)
       return view.listen(message => message.complete?.())
   }, [view])
   if (view.picture)
@@ -347,8 +348,8 @@ export function CardViewSurface({ view, read, readBytes, send, hidden = false, r
       <img src={view.picture} alt={L('{0} の実行終了時の画像', view.name)} draggable={false} />
     </section>
   return <section className="card-view">
-    {view.type === 'html' ? <HtmlViewFrame view={view} read={read} send={send} request={request} />
-      : view.type === 'dawn' ? <DawnViewCanvas view={view} read={readBytes} send={send} hidden={hidden} request={request} />
-      : <p className="caption" role="alert">{L('未対応のビュー形式: {0}', view.type)}</p>}
+    {view.type === ViewType.html ? <HtmlViewFrame view={view} read={read} send={send} request={request} />
+      : view.type === ViewType.dawn ? <DawnViewCanvas view={view} read={readBytes} send={send} hidden={hidden} request={request} />
+      : <p className="caption" role="alert">{L('未対応のビュー形式: {0}', ViewType[view.type] ?? String(view.type))}</p>}
   </section>
 }

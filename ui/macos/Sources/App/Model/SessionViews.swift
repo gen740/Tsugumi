@@ -55,11 +55,19 @@ extension ProjectSession {
     for opening in released { Task { await reportView(opening, project: projectId, closed: true) } }
   }
 
+  private static func viewType(_ type: CardViewType) -> Tsugumi_Data_ViewType {
+    switch type {
+    case .html: return .html
+    case .dawn: return .dawn
+    case .picture: return .unspecified
+    }
+  }
+
   private func reportView(_ opening: CardViewOpening, project: String, closed: Bool = false) async {
     let window = Tsugumi_Host_ViewWindowT()
     window.session = opening.id.uuidString.lowercased()
     window.card.segments = opening.card.map(Optional.some)
-    window.name = opening.name; window.type = opening.type; window.mode = opening.mode.rawValue
+    window.name = opening.name; window.type = Self.viewType(opening.type); window.mode = opening.mode.rawValue
     window.width = opening.width; window.height = opening.height; window.flags = opening.flags
     window.x = opening.x; window.y = opening.y
     let host = CoreHostClient.shared
@@ -103,7 +111,13 @@ extension ProjectSession {
     case .viewopened:
       guard let u = payload.value as? Tsugumi_RPC_ViewOpenedT,
             let id = UUID(uuidString: u.session), let mode = CardViewMode(rawValue: u.mode) else { return }
-      let opening = CardViewOpening(id: id, card: u.card.path, name: u.name, type: u.type,
+      let type: CardViewType
+      switch u.type {
+      case .html: type = .html
+      case .dawn: type = .dawn
+      case .unspecified: return
+      }
+      let opening = CardViewOpening(id: id, card: u.card.path, name: u.name, type: type,
                                     mode: mode, width: u.width, height: u.height, flags: u.flags,
                                     x: u.x, y: u.y)
       installViewRequests()
@@ -177,7 +191,7 @@ extension ProjectSession {
     guard pictureRun == run, let id = UUID(uuidString: picture.session), !cardViews.isPicture(id),
           let png = try? await client.readRunViewPicture(runId: run, session: picture.session),
           pictureRun == run, self.client === client else { return }
-    let opening = CardViewOpening(id: id, card: picture.card.path, name: picture.name, type: "picture",
+    let opening = CardViewOpening(id: id, card: picture.card.path, name: picture.name, type: .picture,
                                   mode: CardViewMode(rawValue: picture.mode) ?? .panel,
                                   width: picture.width, height: picture.height)
     cardViews.showPicture(opening, png: png, run: run)

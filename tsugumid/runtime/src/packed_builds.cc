@@ -65,7 +65,8 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
     schema::CardView& added = plan.common.views.emplace_back();
     *added.blob = view->blob;
     *added.name = view->name;
-    *added.type = view->type;
+    // The build plan's text names the type.
+    *added.type = Tsugumi::Data::EnumNameViewType(view->type);
   }
   enforce_implementation_limit(plan.implementations.size(),
                                kMaxExecutionBatchSize);

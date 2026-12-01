@@ -5,7 +5,7 @@ import WebKit
 @testable import TsugumiApp
 @testable import TsugumiViewPresentation
 
-private func windowOpening(type: String = "html", flags: UInt32 = 0, x: Float = 0, y: Float = 0,
+private func windowOpening(type: CardViewType = .html, flags: UInt32 = 0, x: Float = 0, y: Float = 0,
                            width: UInt32 = 320, height: UInt32 = 200, mode: CardViewMode = .window) -> CardViewOpening {
   CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: type, mode: mode,
                   width: width, height: height, flags: flags, x: x, y: y)

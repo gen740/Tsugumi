@@ -311,7 +311,7 @@ table ViewWindow {
   session:string (required);
   card:Tsugumi.Data.CardPath (required);
   name:string (required);
-  type:string (required);
+  type:Tsugumi.Data.ViewType;
   mode:uint;
   width:uint;
   height:uint;

@@ -113,7 +113,11 @@ struct NativeExportPlan {
           let packedView = Tsugumi_Pack_ViewT()
           packedView.blob = try relocated(view.blob)
           packedView.name = view.name
-          packedView.type = view.type
+          switch view.type {
+          case "html": packedView.type = .html
+          case "dawn": packedView.type = .dawn
+          default: throw PackError("Unsupported view type \(view.type)")
+          }
           return packedView
         }
         packed.reuseWorker = card.reuseWorker

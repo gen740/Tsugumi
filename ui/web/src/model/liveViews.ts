@@ -1,4 +1,5 @@
 import type { ViewInput } from '../dawn/workerProtocol'
+import { ViewType } from '../../shared/gen/tsugumi/data/view-type'
 import type { CardKey } from './documentValues'
 
 export const ViewMode = { panel: 0, window: 1, fullscreen: 2 } as const
@@ -27,7 +28,8 @@ export class LiveView {
 
   constructor(
     readonly session: string, readonly card: CardKey, readonly name: string,
-    readonly type: string, readonly mode: number, readonly width: number, readonly height: number,
+    /** unspecified for a run's recorded picture, which nothing renders live. */
+    readonly type: ViewType, readonly mode: number, readonly width: number, readonly height: number,
     readonly flags = 0,
     /** WINDOW with PLACE: fractions 0..1 of the page. */
     readonly x = 0, readonly y = 0,

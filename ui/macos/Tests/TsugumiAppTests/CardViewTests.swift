@@ -8,7 +8,7 @@ import WebKit
 @testable import TsugumiApp
 @testable import TsugumiViewPresentation
 
-private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpening {
+private func opening(_ id: UUID = UUID(), type: CardViewType = .html) -> CardViewOpening {
   CardViewOpening(id: id, card: ["plot"], name: "chart", type: type, mode: .panel, width: 0, height: 0)
 }
 
@@ -52,7 +52,7 @@ private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpen
 @MainActor @Test func aCardViewWindowsCloseButtonKeepsTheSession() throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()
-  let view = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: "html",
+  let view = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: .html,
                              mode: .window, width: 320, height: 200)
   presentation.open(view, files: .unavailable, send: { _, _ in })
   defer { presentation.closeAll() }
@@ -164,7 +164,7 @@ private func viewDocument(_ out: Outside) -> String {
 
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
   let presentation = CardViewPresentation()
-  let view = opening(type: "dawn")
+  let view = opening(type: .dawn)
   var requested = false
   let files = CardViewFiles { id, offset in
     #expect(id == view.id && offset == 0)
@@ -185,8 +185,8 @@ private func viewDocument(_ out: Outside) -> String {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()
   let markdown = CardViewOpening(id: UUID(), card: ["report"], name: UUID().uuidString,
-                                 type: "html", mode: .panel, width: 400, height: 300)
-  let dawn = opening(type: "dawn")
+                                 type: .html, mode: .panel, width: 400, height: 300)
+  let dawn = opening(type: .dawn)
   for panel in [markdown, dawn] {
     presentation.open(panel, files: .unavailable, send: { _, _ in })
   }
@@ -218,8 +218,8 @@ private func onePixelPNG() throws -> Data {
   let presentation = CardViewPresentation()
   defer { presentation.closeAll() }
   let png = try onePixelPNG()
-  let panel = opening(type: "picture")
-  let window = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: "picture",
+  let panel = opening(type: .picture)
+  let window = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: .picture,
                                mode: .window, width: 320, height: 200)
   presentation.showPicture(panel, png: png, run: "run-1")
   presentation.showPicture(window, png: png, run: "run-1")
@@ -231,7 +231,7 @@ private func onePixelPNG() throws -> Data {
   await #expect(throws: (any Error).self) { _ = try await presentation.snapshot(session: panel.id) }
 
   // A new run that opens the same view replaces its picture with the live view.
-  let live = opening(type: "html")
+  let live = opening(type: .html)
   presentation.open(live, files: .unavailable, send: { _, _ in })
   #expect(!presentation.isPicture(panel.id))
   #expect(presentation.panelOpenings.map(\.id) == [live.id])
@@ -245,7 +245,7 @@ private func onePixelPNG() throws -> Data {
 
 @MainActor @Test func aViewThatCannotBeCapturedAtRunEndGoesAway() async {
   let presentation = CardViewPresentation()
-  let view = opening(type: "html")
+  let view = opening(type: .html)
   presentation.open(view, files: .unavailable, send: { _, _ in })
   // The html page never loaded, so there is nothing to capture.
   #expect(await presentation.freeze(view.id, run: "run-1") == nil)
@@ -369,7 +369,7 @@ private func onePixelPNG() throws -> Data {
   let presentation = CardViewPresentation()
   // One panel per view, however often the Card is called: one link each.
   let chart = opening(), table = opening()
-  let elsewhere = CardViewOpening(id: UUID(), card: ["outer", "inner"], name: "log", type: "html",
+  let elsewhere = CardViewOpening(id: UUID(), card: ["outer", "inner"], name: "log", type: .html,
                                   mode: .panel, width: 0, height: 0)
   for view in [chart, table, elsewhere] {
     presentation.open(view, files: .unavailable, send: { _, _ in })
@@ -403,9 +403,9 @@ private func onePixelPNG() throws -> Data {
 @MainActor @Test func foldingAPanelHidesItAndUnfoldingRestoresIt() async throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()
-  let placed = CardViewOpening(id: UUID(), card: ["collect"], name: "markdown", type: "html",
+  let placed = CardViewOpening(id: UUID(), card: ["collect"], name: "markdown", type: .html,
                                mode: .panel, width: 0, height: 0)
-  let never = CardViewOpening(id: UUID(), card: ["collect"], name: "plot", type: "html",
+  let never = CardViewOpening(id: UUID(), card: ["collect"], name: "plot", type: .html,
                               mode: .panel, width: 0, height: 0)
   // The view's file arrives only when the test lets it: until then its data waits for it.
   var release: CheckedContinuation<Void, Never>?
@@ -462,9 +462,9 @@ private func onePixelPNG() throws -> Data {
 // A panel belongs to the canvas that shows its Card: a Card inside a Card in
 // Card has its panel on the inner canvas, and on no other.
 @MainActor @Test func cardViewPanelsGoOnTheCanvasOfTheirCard() {
-  let inner = CardViewOpening(id: UUID(), card: ["outer", "inner", "collect"], name: "markdown", type: "html",
+  let inner = CardViewOpening(id: UUID(), card: ["outer", "inner", "collect"], name: "markdown", type: .html,
                               mode: .panel, width: 0, height: 0)
-  let top = CardViewOpening(id: UUID(), card: ["report"], name: "markdown", type: "html",
+  let top = CardViewOpening(id: UUID(), card: ["report"], name: "markdown", type: .html,
                             mode: .panel, width: 0, height: 0)
   #expect(CardViewPanelPlacer.scope(of: inner.card) == "outer/inner")
   #expect(CardViewPanelPlacer.scope(of: top.card) == "")
@@ -487,9 +487,9 @@ private func onePixelPNG() throws -> Data {
 
 @MainActor @Test func aNewCardViewPanelCoversNeitherItsCardNorAnotherPanel() throws {
   let card = CGRect(x: 0, y: 0, width: 200, height: 100)
-  let a = CardViewOpening(id: UUID(), card: ["s", "collect"], name: "markdown", type: "html",
+  let a = CardViewOpening(id: UUID(), card: ["s", "collect"], name: "markdown", type: .html,
                           mode: .panel, width: 0, height: 0)
-  let b = CardViewOpening(id: UUID(), card: ["s", "collect"], name: "plot", type: "html",
+  let b = CardViewOpening(id: UUID(), card: ["s", "collect"], name: "plot", type: .html,
                           mode: .panel, width: 900, height: 700)
   // Another Card to its right, and a wire leaving it downward.
   let other = CGRect(x: 300, y: -40, width: 200, height: 160)
@@ -517,7 +517,7 @@ private func onePixelPNG() throws -> Data {
 @MainActor @Test func closingADetachedPanelsWindowDocksItBesideItsCard() throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()
-  let view = CardViewOpening(id: UUID(), card: ["outer", "collect"], name: UUID().uuidString, type: "html",
+  let view = CardViewOpening(id: UUID(), card: ["outer", "collect"], name: UUID().uuidString, type: .html,
                              mode: .panel, width: 0, height: 0)
   presentation.open(view, files: .unavailable, send: { _, _ in })
   defer { presentation.closeAll() }
@@ -551,7 +551,7 @@ private func onePixelPNG() throws -> Data {
 }
 
 @MainActor @Test func aMovedCardViewPanelKeepsItsPlace() {
-  let view = CardViewOpening(id: UUID(), card: ["collect"], name: "markdown", type: "html",
+  let view = CardViewOpening(id: UUID(), card: ["collect"], name: "markdown", type: .html,
                              mode: .panel, width: 0, height: 0)
   let moved = CGRect(x: -900, y: 800, width: 520, height: 300)
   let placed = CardViewPanelPlacer.placeNew(

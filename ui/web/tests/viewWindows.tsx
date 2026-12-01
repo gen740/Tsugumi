@@ -2,6 +2,7 @@
 // page: PLACE, UNDECORATED, the edge handles, requestSize, drag regions, the
 // notification budget, the frame's permissions and paste into a dawn view.
 // The Mac app checks the same in ViewWindowingTests.
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -39,15 +40,15 @@ const area = { x: 0, y: 0, width: 1000, height: 800 }
 }
 {
   // An undecorated placed WINDOW: no title line in its size, at its place.
-  const placed = new LiveView('s', 'card', 'view', 'html', ViewMode.window, 400, 300, 4 | 8, 1, 1)
+  const placed = new LiveView('s', 'card', 'view', ViewType.html, ViewMode.window, 400, 300, 4 | 8, 1, 1)
   assert.ok(placed.undecorated && placed.placed)
   assert.equal(windowChrome(placed, 'window'), 0)
   assert.equal(windowChrome(placed, 'panel'), 30)
   assert.deepEqual(new ViewFrame('window', placed, 0, area).rect, { x: 600, y: 500, width: 400, height: 300 })
-  const decorated = new LiveView('t', 'card', 'view', 'html', ViewMode.window, 400, 300, 8, 0.5, 0)
+  const decorated = new LiveView('t', 'card', 'view', ViewType.html, ViewMode.window, 400, 300, 8, 0.5, 0)
   assert.deepEqual(new ViewFrame('window', decorated, 0, area).rect, { x: 300, y: 0, width: 400, height: 330 })
   // A panel ignores them.
-  const panel = new LiveView('u', 'card', 'view', 'html', ViewMode.panel, 0, 0, 4 | 8, 1, 1)
+  const panel = new LiveView('u', 'card', 'view', ViewType.html, ViewMode.panel, 0, 0, 4 | 8, 1, 1)
   assert.ok(!panel.undecorated && !panel.placed)
 }
 {
@@ -69,7 +70,7 @@ const area = { x: 0, y: 0, width: 1000, height: 800 }
 {
   // The view's frames may write the clipboard and read gamepads.
   assert.equal(viewFrameAllow, 'clipboard-write *; gamepad *')
-  const view = new LiveView('h', 'card', 'view', 'html', ViewMode.window, 0, 0)
+  const view = new LiveView('h', 'card', 'view', ViewType.html, ViewMode.window, 0, 0)
   const html = renderToStaticMarkup(<HtmlViewFrame view={view} read={async () => ''} send={async () => {}} />)
   assert.match(html, /<iframe sandbox="allow-scripts" allow="clipboard-write \*; gamepad \*"/)
   const viewer = readFileSync(join(process.argv[2], 'ui/web/src/viewer/viewer.js'), 'utf8')

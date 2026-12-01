@@ -1,3 +1,4 @@
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import { createRoot } from 'react-dom/client'
 import { LiveView } from '../src/model/liveViews'
 import { DawnViewCanvas } from '../src/ui/dawnViewCanvas'
@@ -49,7 +50,7 @@ async function test() {
   host.style.cssText = 'width: 320px; height: 240px; display: flex; flex-direction: column'
   doc.body.append(host)
   const root = createRoot(host)
-  const view = new LiveView('dawn', 'card', 'dawn', 'dawn', 1, 320, 240)
+  const view = new LiveView('dawn', 'card', 'dawn', ViewType.dawn, 1, 320, 240)
   view.setRecipient('card', true)
   const messages: number[] = []
   // Changing either callback would remount the Worker while testing minimize and restore.

@@ -6,11 +6,17 @@ public enum CardViewMode: UInt32 {
   case panel, window, fullscreen
 }
 
+/// What renders a view: html and dawn as Tsugumi.Data.ViewType names them;
+/// picture, a run's recorded picture of a view, which nothing renders live.
+public enum CardViewType: String, Sendable {
+  case html, dawn, picture
+}
+
 public struct CardViewOpening: Identifiable {
   public let id: UUID
   public let card: [String]
   public let name: String
-  public let type: String
+  public let type: CardViewType
   public let mode: CardViewMode
   public let width: UInt32
   public let height: UInt32
@@ -24,7 +30,7 @@ public struct CardViewOpening: Identifiable {
   public static let undecorated: UInt32 = 1 << 2
   public static let place: UInt32 = 1 << 3
 
-  public init(id: UUID, card: [String], name: String, type: String, mode: CardViewMode,
+  public init(id: UUID, card: [String], name: String, type: CardViewType, mode: CardViewMode,
               width: UInt32, height: UInt32, flags: UInt32 = 0, x: Float = 0, y: Float = 0) {
     self.id = id
     self.card = card
@@ -180,15 +186,10 @@ enum CardViewFileError: LocalizedError {
     self.opening = opening
     load = Task { [weak self] in
       do {
-        guard opening.type == "html" || opening.type == "dawn" else {
-          self?.error = String(localized: "表示の種類「\(opening.type)」には対応していません")
-          self?.outbox.discard()
-          return
-        }
         let file = try await files.read(session: opening.id)
         try Task.checkCancellation()
         guard let self else { return }
-        if opening.type == "dawn" {
+        if opening.type == .dawn {
           dawn = DawnViewHost(wasm: file, flags: opening.flags, recipients: recipients,
                               testClock: testClock, windowed: opening.mode == .window,
                               sendToCard: send, request: request)
@@ -356,7 +357,7 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     guard let view = views[id], view.live else { return false }
     switch request {
     case .notify(let title, let body, let sound):
-      guard view.opening.type == "dawn" || view.budget.allow() else { return false }
+      guard view.opening.type == .dawn || view.budget.allow() else { return false }
       return notify?(view.opening, title, body, sound) ?? false
     case .dragRegions(let rects):
       view.dragRegions = DragRegions(rects: Array(rects.prefix(DragRegions.maxCount)))

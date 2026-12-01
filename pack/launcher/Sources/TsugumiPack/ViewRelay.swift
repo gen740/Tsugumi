@@ -114,7 +114,8 @@ import TsugumiViewPresentation
     lastSequence = payload.seq
     switch payload.valueType {
     case "ViewOpened":
-      guard let id = value.session, let name = value.name, let type = value.type,
+      // The packed core's JSON names the view type as the schema does.
+      guard let id = value.session, let name = value.name, let type = value.type.flatMap(CardViewType.init(rawValue:)),
             let mode = CardViewMode(rawValue: value.mode ?? 0) else { return }
       // Initialize AppKit only when the packed Workflow opens a window.
       if !appKitStarted {

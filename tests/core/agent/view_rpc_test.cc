@@ -25,7 +25,7 @@ class ViewRpcFixture : public AgentProjectFixture {
               b, b.CreateVector(std::vector{b.CreateString("plot")}));
           const auto window = H::CreateViewWindow(
               b, b.CreateString(kViewSession), card, b.CreateString("preview"),
-              b.CreateString("dawn"), 1, 640, 480, 2);
+              Tsugumi::Data::ViewType::dawn, 1, 640, 480, 2);
           return H::CreateViewPresentationRequest(b, b.CreateString(project_id),
                                                   window, closed)
               .Union();

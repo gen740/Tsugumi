@@ -124,7 +124,7 @@ export class ProjectSession extends SessionVersions {
       }
       case R.NotificationPayload.ViewOpened: {
         const { session, card, name, type, mode, width, height, flags, x, y } = e.value as R.ViewOpenedT
-        const view = new LiveView(s(session), key(segs(card)), s(name), s(type), mode, width, height, flags, x, y)
+        const view = new LiveView(s(session), key(segs(card)), s(name), type, mode, width, height, flags, x, y)
         for (const picture of this.liveViews.pictures(view.card, view.name)) this.liveViews.close(picture.session)
         this.liveViews.open(view)
         this.reportLiveView(view, false)

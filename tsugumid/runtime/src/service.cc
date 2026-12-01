@@ -2556,21 +2556,20 @@ auto view_text(const ViewUuid& uuid) -> std::string {
 }
 
 auto view_opened_note(std::string session, CardPath card, std::string name,
-                      std::string type, uint32_t mode, uint32_t width,
+                      D::ViewType type, uint32_t mode, uint32_t width,
                       uint32_t height, uint32_t flags, float x, float y)
     -> Note {
   Note note;
   note.kind = Note::Kind::ViewControl;
-  note.approx_bytes +=
-      path_key(card).size() + name.size() + type.size() + session.size();
+  note.approx_bytes += path_key(card).size() + name.size() + session.size();
   note.build = std::make_shared<const Note::Build>(
       [session = std::move(session), card = std::move(card),
-       name = std::move(name), type = std::move(type), mode, width, height,
-       flags, x, y](FBB& b) {
+       name = std::move(name), type, mode, width, height, flags, x,
+       y](FBB& b) {
         const auto value =
             R::CreateViewOpened(b, b.CreateString(session), wire::path(b, card),
-                                b.CreateString(name), b.CreateString(type),
-                                mode, width, height, flags, x, y);
+                                b.CreateString(name), type, mode, width,
+                                height, flags, x, y);
         return std::make_pair(R::NotificationPayload::ViewOpened,
                               value.Union());
       });
@@ -2725,8 +2724,9 @@ auto Service::view_control(
           open_views_.end(),
           std::move(blob),
           view_opened_note(view_text(reply.session), origin.card, request.view,
-                           *found->type, request.mode, width, height, flags,
-                           x, y),
+                           *found->type == "dawn" ? D::ViewType::dawn
+                                                  : D::ViewType::html,
+                           request.mode, width, height, flags, x, y),
           {},
           {}};
       opening.mode = request.mode;

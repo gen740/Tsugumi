@@ -1,3 +1,4 @@
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
 import { D, R, RPCClient, RequestPayload, cardPath, type Transport } from '../src/wire/rpc'
@@ -64,7 +65,7 @@ const second = '00000000-0000-4000-8000-000000000002'
 const unknown = '00000000-0000-4000-8000-000000000003'
 const card = cardPath(['outer', 'a'])
 const open = (session: string, w = 0, h = 0) =>
-  notify(R.NotificationPayload.ViewOpened, new R.ViewOpenedT(session, card, 'same-view', 'html', w ? 1 : 0, w, h))
+  notify(R.NotificationPayload.ViewOpened, new R.ViewOpenedT(session, card, 'same-view', ViewType.html, w ? 1 : 0, w, h))
 const send = (session: string, bytes: number[], creditId: bigint | null = null) =>
   notify(R.NotificationPayload.DisplayUpdated, new R.DisplayUpdatedT(new D.DisplayT(session, bytes, creditId)))
 

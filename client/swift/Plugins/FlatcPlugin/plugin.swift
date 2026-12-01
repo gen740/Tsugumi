@@ -12,7 +12,7 @@ struct FlatcPlugin: BuildToolPlugin {
     // TsugumiFiles: the machine-written files outside the RPC protocol, for
     // packages that do not link the client.
     if target.name == "TsugumiFiles" {
-      let files = ["vm_image", "pack", "shortcuts"]
+      let files = ["vm_image", "view_type", "pack", "shortcuts"]
       let inputs = files.map { protocolDir.appending(path: "\($0).fbs") }
       return [.buildCommand(
         displayName: "flatc Swift file bindings",
@@ -21,7 +21,7 @@ struct FlatcPlugin: BuildToolPlugin {
         inputFiles: inputs,
         outputFiles: files.map { out.appending(path: "\($0)_generated.swift") })]
     }
-    let schemas = ["project_lock", "card_parameters", "artifact", "card_enums", "tsugumi_enums", "rpc_trace", "rpc_trace_file", "worker_types", "data", "card", "worker", "local_worker", "remote_worker", "tsugumi", "service_common", "agent", "guide_script", "host", "vm_guest", "vm_host", "runtime_state"]
+    let schemas = ["project_lock", "card_parameters", "artifact", "card_enums", "tsugumi_enums", "view_type", "rpc_trace", "rpc_trace_file", "worker_types", "data", "card", "worker", "local_worker", "remote_worker", "tsugumi", "service_common", "agent", "guide_script", "host", "vm_guest", "vm_host", "runtime_state"]
     let inputs = schemas.map { protocolDir.appending(path: "\($0).fbs") }
     // The layout a project keeps (layout.bin); its fields keep the documents'
     // camelCase names, which flatc warns about.
