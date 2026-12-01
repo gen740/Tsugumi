@@ -126,6 +126,8 @@ struct Turns {
   std::set<std::string> running;
   std::map<std::string, std::shared_ptr<ContextUsage>> context_usage;
   std::map<std::string, std::shared_ptr<ThoughtSchedule>> thoughts;
+  std::map<std::string, std::shared_ptr<std::jthread>> test_thoughts;
+  auto StartTestThoughts(const std::string& id) -> void;
 
  private:
   struct PreparationState {

@@ -3,6 +3,10 @@
 #include <flatbuffers/flatbuffers.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <thread>
 
 #include "agent/helpers.hh"
 #include "agent/providers.hh"
@@ -64,6 +68,46 @@ auto Turns::ThoughtsFor(const std::string& id)
   auto& schedule = thoughts[id];
   if (!schedule) schedule = std::make_shared<ThoughtSchedule>();
   return schedule;
+}
+
+// Test-only measurement: with TSUGUMI_AGENT_TEST_THOUGHTS set, ask for a
+// thought every second while a turn runs, as the Mac app's ThoughtSummarizer
+// does, so a headless run measures the summaries' tokens too.
+auto Turns::StartTestThoughts(const std::string& id) -> void {
+  const char* on = std::getenv("TSUGUMI_AGENT_TEST_THOUGHTS");
+  if (!on || !*on || test_thoughts.contains(id)) return;
+  test_thoughts[id] = std::make_shared<std::jthread>([this, id](std::stop_token stop) {
+    A::MessageT message;
+    A::RequestT request;
+    A::ConversationSummarizeRequestT summarize;
+    summarize.conversation_id = id;
+    request.value.Set(std::move(summarize));
+    message.payload.Set(std::move(request));
+    flatbuffers::FlatBufferBuilder builder;
+    A::FinishMessageBuffer(builder, A::Message::Pack(builder, &message));
+    RequestIn in;
+    in.frame = std::make_shared<const std::string>(
+        reinterpret_cast<const char*>(builder.GetBufferPointer()), builder.GetSize());
+    while (!stop.stop_requested()) {
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      std::unique_lock lock(mutex);
+      if (stopping) return;
+      if (!running.contains(id)) continue;
+      try {
+        const auto reply = Handle(in, true, lock);
+        const auto* text = A::GetMessage(reply.data())
+                               ->payload_as_Reply()
+                               ->value_as_TextResult();
+        if (const char* path = std::getenv("TSUGUMI_AGENT_USAGE_LOG");
+            path && *path && text && text->text() && text->text()->size())
+          std::ofstream(path, std::ios::app)
+              << json::Encode(json::Members{{"thought", json::Quote(text->text()->str())}})
+              << '\n';
+      } catch (const std::exception& e) {
+        log::warn(std::string("test thought failed: ") + e.what());
+      }
+    }
+  });
 }
 
 auto Turns::ScrubSend(const std::string& frame) -> std::string {
@@ -441,6 +485,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
   if (!context) context = std::make_shared<ContextUsage>();
   running.insert(id);
   ThoughtsFor(id)->TurnStarted();
+  StartTestThoughts(id);
   jobs[id] = {
       c.project,
       std::make_shared<std::jthread>(
