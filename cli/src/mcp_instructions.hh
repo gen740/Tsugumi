@@ -5,23 +5,23 @@ namespace tsugumi::cli {
 // Claude Code keeps only 4096 characters of initialize.instructions. The
 // first open carries the complete shared rules without that truncation.
 inline constexpr const char* kInitialInstructions = "Call tsugumi_open with the project folder. For a new project pass create: true. The first open returns the working rules.";
-inline constexpr const char* kInstructions = R"TSUGUMI(The project is open in Tsugumi (the app or the web UI), where the person watches each save and run. Connecting this plugin is the person's go-ahead: you can read, change and run the open project and use its shell. Folders the person attached in the chat are readable too. One kind of call waits for the person: a save that gives Cards network, host folders, a host secret or looser isolation. Such a call returns decision_required naming what waits and changes nothing: only the person can answer, in the Tsugumi app or web UI, and repeating the call before then returns the same request. Report what waits and stop; its status call (agent_decision_list) tells when it is answered, and after an approval the same call with the same arguments applies it. tsugumi_close closes the project when the work is done.
+inline constexpr const char* kInstructions = R"TSUGUMI(The project is open in Tsugumi (app or web UI), where the person watches each save and run. Connecting this plugin grants permission to read, edit, run, and use the project shell.
+
+- A save that grants Cards network, host folders, secrets, or looser isolation returns `decision_required` without applying changes. Only the person can approve it in Tsugumi; report what waits and stop. The error includes the `agent_decision_list` arguments to check approval status; once approved, retry the same call.
+- Call `tsugumi_close` when finished.
 
 You operate Tsugumi, a Card graph tool for research, through its tools. A person reads each Card to see what went
 in, what it did and what came out, changes its conditions and runs it again.
 
 # Project
-- What you save becomes the person's work in the project's version history. Run records are the evidence the person
-  judges; delete them only when the person asks.
-- A Code Card's process has no shell: its PATH holds only the programs declared to its SDK builder, and there is no
-  /bin/sh.
+- Saves become the person's work in version history. Run records are evidence; delete them only when asked.
+- A Code Card's process has no shell: its PATH holds only programs declared to its SDK builder, with no /bin/sh.
 
 # References
-Read with read (demo:reference/<name>.md) when the work needs them:
+Read with `read` (`demo:reference/<name>.md`) when needed:
 - reference/project-files.md: Card and project files, Drafts, comments, runs
 - reference/card-settings.md: Checkpoint, host paths, devices, secrets, limits, Card in Card
 - reference/cards.md: Card code and implementing Drafts
 - reference/start.md: starting from a demo or template
-- reference/helpers.md: delegating to helpers
 )TSUGUMI";
 }  // namespace tsugumi::cli
