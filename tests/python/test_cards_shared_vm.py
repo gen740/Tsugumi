@@ -246,6 +246,16 @@ def run(input):
 """
 
 
+# Says it is running, then waits: its worker and cgroup stay while the run lasts.
+HOLD_MAIN = """import time
+
+def run(input):
+    print("limited-ready", flush=True)
+    while True:
+        time.sleep(60)
+"""
+
+
 def test_card_limits_are_delegated_and_released(env):
     terminal_probe = (
         'root=/sys/fs/cgroup/tsugumi/$TSUGUMI_PROJECT_ID; found=0; '
@@ -255,17 +265,22 @@ def test_card_limits_are_delegated_and_released(env):
         'found=1; done; [ "$found" = 1 ] || echo no-card-cgroup'
     )
     limits = {"limits": {"cpu": 0.5, "memoryMiB": 32}}
-    resident = python_card(ONE_MAIN, sandbox=limits, reuseWorker=True)
+    # A resident worker belongs to one run and ends with it: the limits are
+    # read while the Card still runs, and the run's end releases its cgroup.
+    resident = python_card(HOLD_MAIN, sandbox=limits, reuseWorker=True)
     connection = load(env, {"limited": resident}, [card("limited", "limited")], [])
-    _, status = run_and_wait(connection, "limited")
-    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
-    assert "card-limits 500000 1000000 / 33554432" in env.exec(terminal_probe)
-
-    oom = python_card(OOM_MAIN, sandbox=limits, reuseWorker=True, timeoutSeconds=60)
-    # The resident ended with its run, so its cgroup is gone. Keep reuse
-    # enabled so no unused standby worker can hide a leaked cgroup.
-    connection = load(env, {"limited": oom}, [card("limited", "limited")], [])
+    run_id = start_run(connection, "limited")
+    try:
+        wait_for_log(connection, run_id, "limited", 1, lambda log: "limited-ready" in text(log.text or b""))
+        assert "card-limits 500000 1000000 / 33554432" in env.exec(terminal_probe)
+    finally:
+        connection.call("RunCancelRequest", runId=run_id)
+    assert wait_run(connection, run_id).state in (RunState.cancelled, RunState.failed)
     assert "no-card-cgroup" in env.exec(terminal_probe).splitlines()
+
+    # Keep reuse enabled so no unused standby worker can hide a leaked cgroup.
+    oom = python_card(OOM_MAIN, sandbox=limits, reuseWorker=True, timeoutSeconds=60)
+    connection = load(env, {"limited": oom}, [card("limited", "limited")], [])
     run_id, status = run_and_wait(connection, "limited")
     assert status.state == RunState.failed
     invocation, = connection.call("RunInvocationsRequest", runId=run_id, card=path("limited")).records
