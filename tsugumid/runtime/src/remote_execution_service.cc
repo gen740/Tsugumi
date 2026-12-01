@@ -15,7 +15,11 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
+#include "tsugumi/workerd/cache_publish.hh"
+#include "tsugumi/workerd/cache_relay_store.hh"
+#include "tsugumi/workerd/cache_transfer.hh"
 #include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/invocation.hh"
 #include "tsugumi/workerd/protocol.hh"
@@ -35,6 +39,27 @@ auto remote_execution_state(std::string_view state) -> RemoteExecutionState {
   if (state == "cancelled") return RemoteExecutionState::cancelled;
   if (state == "interrupted") return RemoteExecutionState::interrupted;
   throw BrokerDisconnected("execution gateway returned an unknown job state");
+}
+
+auto execution_activity(const RemoteJobState& reply) -> ExecutionActivity {
+  using A = Tsugumi::RemoteWorker::JobActivity;
+  if (reply.state != "running") return ExecutionActivity::unspecified;
+  switch (reply.activity) {
+    case A::StoreWait:
+      return ExecutionActivity::waiting_store;
+    case A::Preparing:
+      return ExecutionActivity::preparing;
+    case A::Building:
+      return ExecutionActivity::building;
+    case A::Substituting:
+      return ExecutionActivity::substituting;
+    case A::Card:
+      return ExecutionActivity::running;
+    case A::Pushing:
+      return ExecutionActivity::pushing;
+    default:
+      return ExecutionActivity::unspecified;
+  }
 }
 
 // Records a remote job's log while it runs. The cursor counts the bytes
@@ -216,6 +241,9 @@ auto poll_remote_job(const RemoteJobClient& client, RemoteJobRecord& job,
                 "the execution service lost a previously accepted job"};
       reply = client.submit(s.execution_service, job.instance,
                             s.execution_job_id, job.spec, stop);
+    } else if (reply.state == "queued" && reply.cache_settings_wanted) {
+      reply = client.submit(s.execution_service, job.instance,
+                            s.execution_job_id, job.spec, stop);
     }
   }
   if (reply.fingerprint != fingerprint)
@@ -240,29 +268,98 @@ auto remote_failure(const RemoteJobState& result) -> FailureData {
                                      : result.error);
 }
 
-// An activation whose derivation is exported to `archive` for the target
-// `target` (instance `instance`) to build for `system`.
+auto external_cache_kind(Tsugumi::RemoteWorker::CacheTargetKind target)
+    -> ExternalCacheKind {
+  using Kind = Tsugumi::RemoteWorker::CacheTargetKind;
+  switch (target) {
+    case Kind::Attic:
+      return ExternalCacheKind::attic;
+    case Kind::Cachix:
+      return ExternalCacheKind::cachix;
+    case Kind::NixCopy:
+      return ExternalCacheKind::nix_copy;
+    case Kind::Own:
+      break;
+  }
+  throw std::runtime_error("missing built-in binary cache connection");
+}
+
+// Publishes the part of `path`'s closure that no pull cache serves (and, for
+// the built-in cache, that it lacks), references first.
+auto publish_closure(const RemoteJobClient& client, const std::string& service,
+                     const Tsugumi::RemoteWorker::CachePushSettingsT& push,
+                     const std::string& store, const std::string& path,
+                     std::stop_token stop,
+                     const CacheTransferReport& report = {}) -> void {
+  if (push.kind == Tsugumi::RemoteWorker::CacheTargetKind::Own)
+    return publish_to_relay_cache(
+        store, path,
+        [&](auto method, const auto& name, auto size, auto upload,
+            auto download) {
+          return client.cache_file(service, method, name, size,
+                                   std::move(upload), std::move(download),
+                                   stop);
+        },
+        report);
+  const ExternalCacheTarget target{external_cache_kind(push.kind),
+                                   push.endpoint, push.cache_name, push.user,
+                                   push.secret};
+  // Nix copy takes the whole closure; it skips what the target holds.
+  if (target.kind == ExternalCacheKind::nix_copy) {
+    publish_to_external_cache(target, stdfs::temp_directory_path(),
+                              {.store = store}, {path}, stop);
+    return;
+  }
+  auto plan = plan_store_push(store, path);
+  if (!report) {
+    publish_to_external_cache(target, stdfs::temp_directory_path(),
+                              {.store = store}, plan.paths, stop);
+    return;
+  }
+  // One upload per path, so the status can count.
+  CacheTransferProgress progress{0, plan.paths.size(), 0, plan.bytes, {}};
+  for (const auto& entry : plan.paths) {
+    progress.path = entry;
+    report(progress);
+    publish_to_external_cache(target, stdfs::temp_directory_path(),
+                              {.store = store}, {entry}, stop);
+    ++progress.done;
+  }
+  progress.path.clear();
+  progress.bytes_done = plan.bytes;
+  report(progress);
+}
+
+auto publish_remote_derivation(const RemoteJobClient& client,
+                               const std::string& service,
+                               const std::string& store,
+                               const std::string& path, std::stop_token stop)
+    -> std::string {
+  auto settings = client.cache_settings(service, stop);
+  publish_closure(client, service, *settings.push, store, path, stop);
+  return settings.revision;
+}
+
+// The scheduler selected this worker before evaluating its derivation.
 class PreparedRemoteExecution final : public PreparedExecution {
  public:
   PreparedRemoteExecution(Service& service, const RemoteJobClient& client,
                           std::string target, std::string system,
-                          std::string instance, stdfs::path archive,
+                          std::string instance, std::stop_token stop,
                           DocumentPtr doc)
       : service_(service),
         client_(client),
         target_(std::move(target)),
         system_(std::move(system)),
         instance_(std::move(instance)),
-        archive_(std::move(archive)),
-        transport_(archive_),
+        transport_([this, stop](const auto& store, const auto& path) {
+          cache_revision_ =
+              publish_remote_derivation(client_, target_, store, path, stop);
+        }),
         doc_(std::move(doc)) {}
   PreparedRemoteExecution(const PreparedRemoteExecution&) = delete;
   auto operator=(const PreparedRemoteExecution&)
       -> PreparedRemoteExecution& = delete;
-  ~PreparedRemoteExecution() override {
-    std::error_code ec;
-    stdfs::remove(archive_, ec);
-  }
 
   auto transport() const -> const DerivationClosureTransport& {
     return transport_;
@@ -280,8 +377,8 @@ class PreparedRemoteExecution final : public PreparedExecution {
   std::string target_;
   std::string system_;
   std::string instance_;
-  stdfs::path archive_;
-  ArchiveDerivationTransport transport_;
+  std::string cache_revision_;
+  BinaryCacheDerivationTransport transport_;
   DocumentPtr doc_;
 };
 
@@ -292,10 +389,10 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   auto& s = request.summary;
   stdfs::create_directories(request.directory);
   // A Card secret that is not set fails here, before anything moves to the
-  // worker. The values are not kept: the worker asks for them once only the
-  // Card's process remains to start.
+  // worker. The worker asks for the run's values once only the Card's process
+  // remains to start.
   if (!settings.secrets.empty()) {
-    auto check = service_.card_secrets(node, request.stop);
+    auto check = request.secrets.card(node);
     for (auto& secret : check) workerd::clear_secret(secret.second);
   }
   const bool probe = request.build.card_probe;
@@ -305,22 +402,14 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
             : crypto::sha256_hex(service_.project_id() + "\n" + s.run_id +
                                  "\n" + path_key(node.path) + "\n" +
                                  std::to_string(s.invocation));
-  const auto archive_digest = stage_remote_archive(
-      client_, target_, instance_, s.execution_job_id, archive_, request.stop,
-      [&](uint64_t done, uint64_t total) {
-        if (request.transfer) request.transfer("upload", "Nix", done, total);
-      });
-  auto spec = stage_remote_invocation(
-      client_, target_, instance_, s.execution_job_id, archive_digest, request);
+  auto spec =
+      stage_remote_invocation(client_, target_, instance_, s.execution_job_id,
+                              cache_revision_, request);
   if (request.stop.stop_requested())
     throw Failed(FailureKind::cancelled,
                  "run cancelled before external submission");
 
-  s.execution_system = system_;
-  if (settings.sandbox.limits.limited())
-    s.execution_resources = settings.sandbox.limits;
   s.execution_state = RemoteExecutionState::queued;
-  s.worker_reused = false;
   RemoteJobRecord job{s, instance_, std::move(spec)};
   // Cancellation identity is durable before submission; results are never
   // recovered after restart.
@@ -377,7 +466,6 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   std::optional<WorkerViewReply> last_view_reply;
   bool view_reply_pending = false;
   std::optional<std::vector<schema::CardView>> views;
-  auto& history = service_.history();
   ExecutionResult output;
   LiveRemoteLog live_log(
       probe ? kProbeTransportBytes : kRemoteLogTransportBytes, request.log);
@@ -386,6 +474,10 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   std::condition_variable_any next_status;
   while (!request.detach.stop_requested()) {
     const auto before = s.execution_state;
+    const auto activity_before = s.execution_activity;
+    const auto detail_before = s.execution_activity_detail;
+    const auto cpu_before = s.cpu_ms;
+    const auto building_before = s.building.size();
     job.cancel_requested |= request.cancel_requested();
     const auto stop = job.cancel_requested ? request.detach : request.stop;
     std::optional<RemoteJobState> reply;
@@ -452,8 +544,31 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
                                 service_.resolve_artifact(*id), stop);
       }
       s.execution_state = remote_execution_state(reply->state);
+      s.execution_activity = execution_activity(*reply);
+      s.execution_activity_detail =
+          s.execution_activity == ExecutionActivity::unspecified
+              ? std::string{}
+              : reply->activity_detail.substr(0, 256);
+      if (s.execution_activity != ExecutionActivity::unspecified)
+        s.execution_last_activity = s.execution_activity;
+      if (reply->state == "running") {
+        s.cpu_ms = reply->cpu_ms;
+        // Keep when each derivation started, as the core saw it start.
+        std::vector<BuildActivityData> building;
+        for (const auto& name : reply->building) {
+          if (building.size() == 64) break;
+          const auto found =
+              std::ranges::find(s.building, name, &BuildActivityData::derivation);
+          building.push_back(found != s.building.end()
+                                 ? *found
+                                 : BuildActivityData{name.substr(0, 256), now_ms()});
+        }
+        s.building = std::move(building);
+      } else {
+        s.building.clear();
+      }
       if (request.transfer && !reply->transfer_name.empty())
-        request.transfer("copy", reply->transfer_name, reply->transfer_done,
+        request.transfer(TransferDirection::copy, reply->transfer_name, reply->transfer_done,
                          reply->transfer_total);
     } catch (const BrokerInstanceChanged& error) {
       s.execution_state = RemoteExecutionState::interrupted;
@@ -479,7 +594,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
         !job.cancel_requested) {
       secrets_sent = true;
       try {
-        auto secrets = service_.card_secrets(node, request.stop);
+        auto secrets = request.secrets.card(node);
         s.secrets.clear();
         for (const auto& secret : secrets) s.secrets.push_back(secret.first);
         client_.deliver_secrets(
@@ -492,7 +607,11 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
       } catch (const std::exception&) {
       }
     }
-    if (s.execution_state != before) request.publish();
+    if (s.execution_state != before ||
+        s.execution_activity != activity_before ||
+        s.execution_activity_detail != detail_before || s.cpu_ms != cpu_before ||
+        s.building.size() != building_before)
+      request.publish();
     if (reply && reply->state == "succeeded") {
       // A stopped job keeps its workspace until release: collect the rest
       // of its log first. Each poll is a bounded exchange that advances the
@@ -528,15 +647,13 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
             node.outputs, live_log.recorded(), request.log, request.stop,
             [&](std::string_view name, uint64_t done, uint64_t total) {
               if (request.transfer)
-                request.transfer("download", name, done, total);
+                request.transfer(TransferDirection::download, name, done, total);
             },
             request.on_remote_validation);
-        if (!probe && !result.environment.paths.empty()) {
+        if (!probe && result.realized) {
           s.build_cached = !result.built;
-          history.write_sync([&](sql::Db& db) {
-            s.environment_id =
-                History::put_environment(db, s.run_id, result.environment);
-          });
+          if (!result.push_error.empty() && request.journal)
+            request.journal("push_failed", kPushFailedNote + result.push_error);
         }
         if (!probe) service_.record_artifacts(s, result.created);
         output.outputs = std::move(result.outputs);
@@ -577,6 +694,61 @@ RemoteExecutionService::RemoteExecutionService(Service& service,
                                                RemoteJobClient& client)
     : service_(service), client_(client) {}
 
+auto RemoteExecutionService::publish_local_build(
+    const WorkerDerivation& derivation, bool push_outputs,
+    InvocationSummaryData& s, const std::function<void()>& publish,
+    std::stop_token stop) -> std::string {
+  if (!client_.enabled()) return {};
+  const auto report = [&](const CacheTransferProgress& progress) {
+    s.execution_activity = ExecutionActivity::pushing;
+    s.execution_activity_detail =
+        text::progress(progress.done, progress.total, progress.bytes_done,
+                       progress.bytes_total);
+    // /nix/store/<hash>-<name> -> "<name> (progress)"
+    if (const auto dash = progress.path.find('-', progress.path.rfind('/') + 1);
+        !progress.path.empty() && dash != std::string::npos)
+      s.execution_activity_detail = progress.path.substr(dash + 1) + " (" +
+                                    s.execution_activity_detail + ")";
+    if (publish) publish();
+  };
+  std::string push_error;
+  try {
+    const auto settings = client_.cache_settings(kLocalExecutionService, stop);
+    const auto& push = *settings.push;
+    const auto key = std::to_string(static_cast<int>(push.kind)) + "|" +
+                     push.endpoint + "|" + push.cache_name + "|" + push.user +
+                     "|" + derivation.path + "|" +
+                     (push_outputs ? derivation.output : std::string());
+    {
+      std::lock_guard lock(published_mutex_);
+      if (published_.contains(key)) return {};
+    }
+    bool derivation_published = true;
+    try {
+      publish_closure(client_, kLocalExecutionService, push, {},
+                      derivation.path, stop);
+    } catch (const std::exception&) {
+      derivation_published = false;
+      log::warn(
+          "Could not publish the local Nix derivation to the binary cache");
+    }
+    if (push_outputs)
+      publish_closure(client_, kLocalExecutionService, push, {},
+                      derivation.output, stop, report);
+    if (derivation_published) {
+      std::lock_guard lock(published_mutex_);
+      published_.insert(key);
+    }
+  } catch (const std::exception& error) {
+    if (push_outputs)
+      push_error = text::replace_invalid_utf8(
+          text::strip_terminal_controls(error.what()).substr(0, 512));
+  }
+  s.execution_activity = ExecutionActivity::unspecified;
+  s.execution_activity_detail.clear();
+  return push_error;
+}
+
 auto RemoteExecutionService::prepare(const RemoteTarget& target,
                                      const Node& node,
                                      const stdfs::path& directory,
@@ -599,15 +771,18 @@ auto RemoteExecutionService::prepare(const RemoteTarget& target,
   if (settings.sandbox.limits.limited() && !probe.resource_limits)
     throw Failed(FailureKind::unsupported,
                  "the remote execution daemon cannot enforce resource limits");
-  if (std::ranges::find(probe.systems, system) == probe.systems.end())
+  if (node.settings.sandbox.limits.limited() &&
+      !node.settings.sandbox.limits.fits(probe.capacity))
+    throw Failed(FailureKind::unsupported,
+                 "sandbox limits exceed worker capacity");
+  if (!std::ranges::contains(probe.systems, system))
     throw Failed(
         FailureKind::unsupported,
         "external execution service no longer supports system " + system);
   stdfs::create_directories(directory);
   auto prepared = std::make_unique<PreparedRemoteExecution>(
-      service_, client_, target.id, system,
-      std::move(probe.instance),
-      directory / (".derivation-" + crypto::uuid4()), build.doc);
+      service_, client_, target.id, system, std::move(probe.instance),
+      build.cancel, build.doc);
   build.target = {WorkerKind::remote, prepared->system()};
   build.transport = &prepared->transport();
   return prepared;
@@ -616,25 +791,25 @@ auto RemoteExecutionService::prepare(const RemoteTarget& target,
 auto RemoteExecutionService::release_completed() -> void {
   struct Release {
     std::string job, service, instance, fingerprint;
-    bool delete_data;
   };
   const auto releases = service_.history().read([](sql::Db& db) {
     std::vector<Release> result;
     auto rows = db.prepare(
-        "SELECT job_id,service,instance,fingerprint,delete_data FROM "
-        "remote_releases");
+        "SELECT job_id,service,instance,fingerprint FROM remote_releases");
+    const auto hex = [](const std::string& bytes) {
+      return crypto::hex(bytes.data(), bytes.size());
+    };
     while (rows.step())
-      result.push_back({rows.text(0), rows.text(1), rows.text(2), rows.text(3),
-                        rows.i64(4) != 0});
+      result.push_back({hex(rows.blob(0)), rows.text(1), rows.text(2),
+                        hex(rows.blob(3))});
     return result;
   });
   for (const auto& r : releases) {
     try {
       client_.cancel(r.service, r.instance, r.job, r.fingerprint);
-      // Cancellation relinquishes execution. Only acknowledged, collected data
-      // may use the separate payload-deleting release; interruption keeps it.
-      if (r.delete_data)
-        client_.release(r.service, r.instance, r.job, r.fingerprint);
+      // Cancellation relinquishes execution; release erases the job's scratch
+      // once the job is terminal. Until then it is refused and retried.
+      client_.release(r.service, r.instance, r.job, r.fingerprint);
     } catch (const BrokerInstanceChanged&) { /* The original journal no longer
                                                 exists at this endpoint. */
     } catch (const std::exception&) {
@@ -642,7 +817,7 @@ auto RemoteExecutionService::release_completed() -> void {
     }
     service_.history().write_sync([&](sql::Db& db) {
       db.prepare("DELETE FROM remote_releases WHERE job_id=?")
-          .bind(1, r.job)
+          .bind_blob(1, History::digest_blob(r.job))
           .run();
     });
   }

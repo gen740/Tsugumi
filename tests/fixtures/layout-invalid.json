@@ -28,35 +28,51 @@
     "json": "{\"\":{}}"
   },
   {
-    "name": "truncated-flow",
-    "json": "{\"flo\":\"leftToRight\"}"
+    "name": "truncated-cards",
+    "json": "{\"card\":{}}"
   },
   {
-    "name": "plural-flow",
-    "json": "{\"flows\":\"leftToRight\"}"
+    "name": "plural-cards",
+    "json": "{\"cardss\":{}}"
   },
   {
-    "name": "uppercase-flow",
-    "json": "{\"Flow\":\"leftToRight\"}"
+    "name": "uppercase-cards",
+    "json": "{\"Cards\":{}}"
   },
   {
     "name": "leading-space",
-    "json": "{\" flow\":\"leftToRight\"}"
+    "json": "{\" cards\":{}}"
   },
   {
     "name": "trailing-space",
-    "json": "{\"flow \":\"leftToRight\"}"
+    "json": "{\"cards \":{}}"
   },
   {
-    "name": "accented-flow",
-    "json": "{\"flöw\":\"leftToRight\"}"
+    "name": "accented-cards",
+    "json": "{\"cärds\":{}}"
   },
   {
-    "name": "translated-flow",
-    "json": "{\"フロー\":\"leftToRight\"}"
+    "name": "translated-cards",
+    "json": "{\"カード\":{}}"
   },
   {
     "name": "overflowing-coordinate",
     "json": "{\"boundary\":{\"inputs\":{\"x\":1e999,\"y\":0}}}"
+  },
+  {
+    "name": "junction-without-position",
+    "json": "{\"cards\":{\"a\":{\"x\":0,\"y\":0,\"junctions\":[{\"port\":\"out\"}]}}}"
+  },
+  {
+    "name": "junction-half-position",
+    "json": "{\"cards\":{\"a\":{\"x\":0,\"y\":0,\"junctions\":[{\"port\":\"out\",\"x\":1}]}}}"
+  },
+  {
+    "name": "duplicate-junction-port",
+    "json": "{\"cards\":{\"a\":{\"x\":0,\"y\":0,\"junctions\":[{\"port\":\"out\",\"x\":1,\"y\":2},{\"port\":\"out\",\"x\":3,\"y\":4}]}}}"
+  },
+  {
+    "name": "junction-invalid-port",
+    "json": "{\"cards\":{\"a\":{\"x\":0,\"y\":0,\"junctions\":[{\"port\":\"no space\",\"x\":1,\"y\":2}]}}}"
   }
 ]

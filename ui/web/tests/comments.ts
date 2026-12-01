@@ -13,7 +13,8 @@ page.document = { documentElement: { dataset: {}, style: {} }, addEventListener(
 page.window = globalThis
 page.matchMedia = () => ({ matches: false, addEventListener() {} })
 page.EventSource = class { addEventListener() {} close() {} }
-const { cardComments, commentChange, ProjectSession } = await import('../src/model/session')
+const { cardComments, commentChange } = await import('../src/model/cardComments')
+const { ProjectSession } = await import('../src/model/session')
 
 const session = () => {
   const s = cardIds(new ProjectSession('/p', 'k', 'p'))

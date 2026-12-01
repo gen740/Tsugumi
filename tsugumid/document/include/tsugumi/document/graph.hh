@@ -13,6 +13,7 @@
 
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/types.hh"
+#include "tsugumi/protocol/card_parameters_generated.h"
 #include "tsugumi/util/system.hh"
 
 namespace tsugumi {
@@ -23,30 +24,21 @@ enum class CardType {
   Merge,
   Collect,
   Subgraph,
-  Draft
+  Draft,
+  Checkpoint
 };
 // The _card.json "type" value of each kind.
 const char* card_type_name(CardType t);
 // The type a parsed definition states (parse_card_json has checked it).
 CardType card_type_of(const DefinitionDoc& def);
-enum class ParamType {
-  Bool,
-  Int64,
-  Double,
-  String,
-  BoolArray,
-  Int64Array,
-  DoubleArray,
-  StringArray,
-};
-std::optional<ParamType> parse_param_type(const std::string& s);
-const char* param_type_name(ParamType t);
-
 struct ParamDef {
-  std::string name;
-  ParamType type = ParamType::String;
-  std::string data;  // value as canonical JSON
+  Tsugumi::RPC::CardParameterT parameter;
+  std::string recorded_value;  // Text kept in the invocation record.
 };
+
+auto parameter_type(Tsugumi::RPC::ParameterValue type) -> std::string_view;
+auto parameter_text(const Tsugumi::RPC::CardParameterT& parameter)
+    -> std::string;
 
 struct HostFolder {
   std::string name;  // /host/<name> in the worker
@@ -61,6 +53,14 @@ struct CardGrants {
 
 inline constexpr char kLocalExecutionService[] = "local";
 
+// What a checkpoint Card sends when a run reaches it, as written: the core
+// expands the body when it is reached.
+struct CheckpointNotice {
+  std::string title;  // "" uses the Card's title
+  std::string body;
+  std::string sound;  // "", a preset sound name or a path under sounds/
+};
+
 struct Settings {
   std::string name;  // the Card id
   uint64_t max_runs = 1;
@@ -71,6 +71,8 @@ struct Settings {
   uint64_t output_limit_bytes = 0;
   uint64_t output_limit_entries = 0;
   bool record_io = false;
+  bool push_outputs = true;
+  bool record_views = true;  // keep a picture of each view at run end
   SandboxOptions sandbox;
   CardGrants grants;
   bool reuse_worker = false;
@@ -81,6 +83,8 @@ struct Settings {
   // name of the environment variable that carries its value.
   std::vector<std::string> secrets;
   std::vector<ParamDef> params;  // with their values in data
+  CheckpointNotice notice;       // checkpoint Cards
+  std::string title;             // the README title, or "" without one
 };
 
 // The system a worker builds and runs the Card as: its own native system when
@@ -142,7 +146,8 @@ struct Resolution {
   auto endpoint(const CardPath& card, const std::string& port,
                 bool output) const
       -> std::optional<std::pair<size_t, std::string>>;
-  // Concrete producer types reachable through a Merge output, by schema ID.
+  // Concrete producer types reachable through a Merge or checkpoint output
+  // (a checkpoint passes on what reaches it), by schema ID.
   auto merge_candidates(size_t node, const std::string& port) const
       -> std::map<std::string, types::TypeRef>;
 
@@ -152,8 +157,8 @@ struct Resolution {
 
 using SourceReader =
     std::function<std::optional<std::string>(const std::string& rel)>;
-using ParamsReader = std::function<std::string(const std::string& def_dir,
-                                               std::string_view text)>;
+using ParamsReader = std::function<std::vector<ParamDef>(
+    const std::string& def_dir, std::string_view text)>;
 
 std::shared_ptr<const Resolution> resolve(const Document& doc,
                                           const SourceReader& read,

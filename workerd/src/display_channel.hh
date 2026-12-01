@@ -47,7 +47,9 @@ inline auto view_request(const W::WorkerViewRequest& request)
           request.width(),
           request.height(),
           view_uuid(request.session()),
-          view_uuid(request.route())};
+          view_uuid(request.route()),
+          request.x(),
+          request.y()};
 }
 
 inline auto view_reply(const W::WorkerViewReply& reply) -> WorkerViewReply {
@@ -122,7 +124,8 @@ inline auto build_view_request(flatbuffers::FlatBufferBuilder& b,
           b, request.request_id, static_cast<W::ViewControlKind>(request.kind),
           name, request.mode, request.width, request.height,
           request.session == ViewUuid{} ? nullptr : &session,
-          request.route == ViewUuid{} ? nullptr : &route, request.flags)
+          request.route == ViewUuid{} ? nullptr : &route, request.flags,
+          request.x, request.y)
           .Union());
 }
 

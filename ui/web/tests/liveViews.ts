@@ -1,3 +1,4 @@
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
 import { D, R, RPCClient, RequestPayload, cardPath, type Transport } from '../src/wire/rpc'
@@ -12,7 +13,7 @@ const { ProjectSession } = await import('../src/model/session')
 
 function frame(message: R.MessageT): Uint8Array {
   const builder = new Builder(256)
-  builder.finish(message.pack(builder), 'TSG1')
+  builder.finish(message.pack(builder), 'TSG0')
   return builder.asUint8Array().slice()
 }
 
@@ -22,7 +23,6 @@ inner.subscription = 'sub'
 const reads: R.CardViewReadRequestT[] = []
 const credits: R.ViewCreditRequestT[] = []
 const reverse: R.ViewSendRequestT[] = []
-const closes: R.ViewCloseRequestT[] = []
 const source = new TextEncoder().encode('<!doctype html><p>海</p>')
 const wire: Transport = { close() {}, async call(bytes) {
   const request = R.Message.getRootAsMessage(new ByteBuffer(bytes)).unpack()
@@ -32,7 +32,6 @@ const wire: Transport = { close() {}, async call(bytes) {
   switch (valueType) {
     case RequestPayload.ViewCreditRequest: credits.push(value as R.ViewCreditRequestT); break
     case RequestPayload.ViewSendRequest: reverse.push(value as R.ViewSendRequestT); break
-    case RequestPayload.ViewCloseRequest: closes.push(value as R.ViewCloseRequestT); break
     case RequestPayload.CardViewReadRequest: {
       const read = value as R.CardViewReadRequestT
       reads.push(read)
@@ -66,7 +65,7 @@ const second = '00000000-0000-4000-8000-000000000002'
 const unknown = '00000000-0000-4000-8000-000000000003'
 const card = cardPath(['outer', 'a'])
 const open = (session: string, w = 0, h = 0) =>
-  notify(R.NotificationPayload.ViewOpened, new R.ViewOpenedT(session, card, 'same-view', 'html', w ? 1 : 0, w, h))
+  notify(R.NotificationPayload.ViewOpened, new R.ViewOpenedT(session, card, 'same-view', ViewType.html, w ? 1 : 0, w, h))
 const send = (session: string, bytes: number[], creditId: bigint | null = null) =>
   notify(R.NotificationPayload.DisplayUpdated, new R.DisplayUpdatedT(new D.DisplayT(session, bytes, creditId)))
 
@@ -123,9 +122,10 @@ assert.deepEqual(reverse.map(r => [r.session, r.to, r.bytes]), [
   [first, recipient, [0, 255]],
   [second, '*', []],
 ])
-live.closeLiveView(first)
-live.closeLiveView(first)
-assert.deepEqual(closes.map(r => r.session), [first])
+// Only a Card closes a session; the UI learns it from ViewClosed.
+notify(R.NotificationPayload.ViewClosed, new R.ViewClosedT(first))
+flush()
+assert.equal(live.liveViews.get(first), undefined)
 send(first, [42], 4n)
 flush()
 assert.equal(credits.at(-1)?.creditId, 4n, 'in-flight data returns credit after a close')
@@ -147,8 +147,7 @@ notify(R.NotificationPayload.ViewClosed, new R.ViewClosedT(unknown))
 flush()
 assert.equal(live.liveViews.get(unknown), undefined)
 assert.equal(live.liveViews.get(second), b)
-assert.deepEqual(closes.map(r => r.session), [first], 'a Card close needs no close request from the UI')
 live.liveViews.reset()
 assert.equal(live.liveViews.size, 0)
 assert.equal(credits.at(-1)?.creditId, 5n)
-console.log('live views: session presentation, FIFO, routes, credits, close and paged reads passed')
+console.log('live views: session presentation, FIFO, routes, credits, Card close and paged reads passed')

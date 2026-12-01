@@ -22,8 +22,15 @@ def edit_json(file, edit):
     file.write_text(json.dumps(value))
 
 
-def completed_definition(client, card="work", *, start=None):
-    """Return a fresh run's output, actual definition identity and invocation."""
+def local_plans(project, card="work"):
+    """The realized plan outputs rooted by this fixture's local Card."""
+    roots = project / ".tsugumi/cache/gcroots"
+    return {root.resolve(strict=True) for root in roots.glob(
+        f"{card.replace('/', '_')}-*--*-tsugumi-card-plan.json")}
+
+
+def completed_definition(client, project, card="work", *, start=None):
+    """Return the Card's output, its project's rooted plans and the invocation."""
     run_id = run(client, start or card)
     status = wait_run(client, run_id)
     card_path = path(*card.split("/"))
@@ -34,13 +41,7 @@ def completed_definition(client, card="work", *, start=None):
 
     assert status.state == RunState.succeeded, (status.failure and text(status.failure.diagnostic), log(2))
     invocation, = client.call("RunInvocationsRequest", runId=run_id, card=card_path).records
-    number = text(invocation.environmentId)
-    environments = client.call("RunEnvironmentsRequest", runId=run_id).environments
-    environment = next(e for e in environments if text(e.id) == number)
-    # An environment's ID is a number within its run. What a run was built from
-    # is the recorded derivation, manifest and system.
-    identity = (text(environment.derivation), text(environment.manifest), text(environment.system))
-    return log(1), identity, invocation
+    return log(1), local_plans(project, card), invocation
 
 
 def _result_literal(outputs):
@@ -80,5 +81,5 @@ def synthetic_run(value=None, *, header=None, name="synthetic-card"):
             "  " + header + "\n"
             "  cp ${./card_abi.h} card_abi.h\n"
             "  cp ${./card.c} card.c\n"
-            '  $CC -shared -fPIC -o "$out/lib/main.so" card.c\n'
+            '  $CC -shared -fPIC -o "$out/lib/card.so" card.c\n'
             "'')")

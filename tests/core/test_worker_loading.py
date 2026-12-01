@@ -53,7 +53,7 @@ def c_bytes(value):
     return ", ".join(str(byte) for byte in value)
 
 
-def library(tmp_path, source, name="main", *, result=None, include_abi=True):
+def library(tmp_path, source, name="card", *, result=None, include_abi=True):
     if not shutil.which("cc"):
         pytest.skip("needs a C compiler")
     lib = tmp_path / "lib"
@@ -123,7 +123,7 @@ def send_call(data, tmp_path, call_id=1, *, deadline=None, inputs=(), outputs=()
 
 
 def send_message(data, message):
-    frame = packed(message, identifier=b"TSW1")
+    frame = packed(message, identifier=b"TSW0")
     data.sendall(struct.pack("<I", len(frame)) + frame)
 
 
@@ -314,6 +314,30 @@ def test_v8_card_reports_failure_cleanly(tmp_path):
             assert b"returned 8" in result.value.failure.diagnostic
 
 
+def test_a_build_without_card_library_states_the_missing_library(tmp_path):
+    # A run package without lib/card.so. Another library is not loaded in its
+    # place, and the failure states only the missing file.
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/main.so").write_bytes(b"not loaded")
+    with worker(tmp_path) as (_, data, _):
+        for call_id in (1, 2):
+            send_call(data, tmp_path, call_id)
+            message = receive(data)
+            assert message.callId == call_id
+            assert message.valueType == WorkerPayload.WorkerFailure
+            failure = message.value.failure
+            assert failure.kind == FailureKind.unsupported
+            assert failure.diagnostic == (
+                b"the Card's build output " + str(tmp_path).encode()
+                + b" has no lib/card.so, which the Card ABI requires")
+            for word in (b"tsugumi-kit", b"Update", b"update", b"older", b"pin"):
+                assert word not in failure.diagnostic
+            assert b"cannot open" not in failure.diagnostic
+            args = {arg.key: arg.value for arg in failure.args}
+            assert args[b"library"] == b"lib/card.so"
+            assert args[b"package"] == str(tmp_path).encode()
+
+
 @pytest.mark.parametrize("kind", [FailureKind.validation_failed, 60000])
 def test_encoded_failure_preserves_source(tmp_path, kind):
     library(tmp_path, '''
@@ -446,9 +470,9 @@ def test_post_return_open_and_send_keep_opaque_bytes_and_session(tmp_path):
           extern const tsugumi_effects* effects;
           tsugumi_route route;
           tsugumi_view_session session;
-          if (!effects->view_open(host, "notes", TSUGUMI_VIEW_PANEL, 0, 1, 2, &route, &session))
+          if (!effects->view_open(host, "notes", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 1, 0, 0, 0}, &route, &session))
             return (void*)1;
-          if (effects->view_open(host, "notes", TSUGUMI_VIEW_WINDOW, 0, 480, 320, &route, &session))
+          if (effects->view_open(host, "notes", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 480, 320, 0, 0}, &route, &session))
             return (void*)2;
           if (route.bytes[0] != 2 || session.bytes[0] != 1) return (void*)3;
           return (void*)(intptr_t)effects->send(host, &session, bytes, sizeof(bytes));
@@ -478,7 +502,7 @@ def test_post_return_open_and_send_keep_opaque_bytes_and_session(tmp_path):
         assert request.value.requestId == 1
         assert request.value.kind == ViewControlKind.Open and request.value.view == b"notes"
         # The relay decides whether opening options need validation.
-        assert (request.value.mode, request.value.width, request.value.height) == (0, 1, 2)
+        assert (request.value.mode, request.value.width, request.value.height) == (1, 1, 0)
         send_message(control, WorkerMessageT(
             callId=0, valueType=WorkerPayload.WorkerViewReply,
             value=WorkerViewReplyT(requestId=1, status=-1),
@@ -589,8 +613,7 @@ def test_one_shot_result_waits_for_queued_view_data(tmp_path):
           static uint8_t payload[TSUGUMI_MESSAGE_MAX];
           tsugumi_route route;
           tsugumi_view_session session;
-          if (call->effects->view_open(call->host, "plot", TSUGUMI_VIEW_PANEL,
-                                      0, 0, 0, &route, &session)) return 1;
+          if (call->effects->view_open(call->host, "plot", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &route, &session)) return 1;
           for (uint8_t i = 1; i <= 3; ++i) {
             payload[0] = i;
             if (call->effects->send(call->host, &session, payload, sizeof(payload)))
@@ -634,8 +657,9 @@ NUM = 'table Num { value:ulong; } table Outputs { out:Num (required); } root_typ
 DIRECTORY = 'include "tsugumi/artifact.fbs"; table Outputs { doc:tsugumi.Artifact (required); } root_type Outputs;'
 
 
-def card_package(body, *, declarations=""):
-    """Build a tiny native Card without an SDK dependency."""
+def card_package(body, *, declarations="", build_script=""):
+    """Build a tiny native Card without an SDK dependency. `build_script` runs
+    in its build before the compiler."""
     import json
 
     def literal(value):
@@ -667,9 +691,10 @@ in pkgs.runCommandCC "native-card" {{
   cp ${{card_enums}} card_enums.fbs
   cp ${{artifact}} artifact.fbs
   cp ${{source}} card.cc
+  {build_script}
   flatc --cpp --scoped-enums card.fbs card_enums.fbs artifact.fbs
   mkdir -p "$out/lib"
-  $CXX -std=c++20 -fPIC -shared -pthread card.cc -o "$out/lib/main.so"
+  $CXX -std=c++26 -fPIC -shared -pthread card.cc -o "$out/lib/card.so"
 ''
 """
 
@@ -682,6 +707,24 @@ def native_card(body, *, inputs=(), outputs=NUM, declarations="", views="[]", **
         card_package(body, declarations=declarations) +
         f";\n  views = {views};\n}}",
     }
+
+
+def run_list_card(body, count, *, outputs=NUM, declarations=""):
+    """A source whose run list runs one package `count` times in one run. A
+    Card wired to it is called once per entry, in that run: the way to call a
+    resident Card more than once while its worker lives."""
+    return {
+        "type": "code", "_outputs": outputs,
+        "_nix": "{ params, inputs }: let pkgs = import <nixpkgs> { }; card = " +
+        card_package(body, declarations=declarations) +
+        f"; in {{\n  run = map (i: {{ label = toString i; run = card; }}) (pkgs.lib.range 1 {count});\n"
+        "  views = [];\n}",
+    }
+
+
+def pulse_card(count):
+    """`count` pulses (out = 1) in one run."""
+    return run_list_card("out.number(1);", count)
 
 
 _CARD_PREAMBLE = r"""

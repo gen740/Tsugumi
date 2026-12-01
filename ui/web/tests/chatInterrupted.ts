@@ -1,9 +1,11 @@
 // Reading an interrupted conversation never starts work.
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
+import { OperationKind, Role } from '../shared/gen/tsugumi/agent'
 import { L } from '../src/i18n'
 
-const operation = { kind: 'tool', id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' }
-const conversation = { id: 's', rows: [], messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 }, updatedAt: 0 }
+const operation = { kind: OperationKind.tool, id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' }
+const conversation = { id: 's', rows: [], messages: [{ role: Role.user, content: [{ type: 'text', text: 'hello' }] }], archive: [], tools: [], usage: { inputTokens: 0, outputTokens: 0 }, updatedAt: 0 }
 const snapshot = { conversation, busy: false, resumable: true, continuable: true, interruptedOperation: operation, event_seq: 7n }
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -54,7 +56,7 @@ console.log('Interrupted chat: opening/refresh/reconnect only read; Resume and n
 const lockMessage = L('{0}（PID {1}）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。', 'Tsugumi Dev', 2345)
 let locked = true
 globalThis.fetch = (async (url: string) => {
-  if (locked) return { ok: false, json: async () => ({ code: 'busy', error: lockMessage }) } as Response
+  if (locked) return { ok: false, json: async () => ({ code: FailureCode.busy, error: lockMessage }) } as Response
   if (url === '/api/chat/sessions')
     return { ok: true, json: async () => [{ id: 's' }] } as Response
   assert.equal(url, '/api/chat/conversation')

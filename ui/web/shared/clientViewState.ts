@@ -4,7 +4,7 @@ import { ClientView, ClientViewT } from './gen/tsugumi/rpc/client-view'
 import { ViewCameraT } from './gen/tsugumi/rpc/view-camera'
 
 // The project core checks the buffer. The clients own presentation semantics.
-export interface ViewCamera { scope: string[]; x: number; y: number; zoom: number }
+interface ViewCamera { scope: string[]; x: number; y: number; zoom: number }
 export interface ClientViewState { scope: string[]; cameras: ViewCamera[]; selected_cards: string[][] }
 const valid = (c: ViewCamera) => Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.zoom) && c.zoom > 0
 

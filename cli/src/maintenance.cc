@@ -1,17 +1,18 @@
 #include "maintenance.hh"
 
+#include <curl/curl.h>
 #include <sys/wait.h>
-#include <unistd.h>
 
 #include <algorithm>
-#include <array>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <regex>
 #include <sstream>
+
+#include "tsugumi/util/process.hh"
 
 namespace tsugumi::cli {
 namespace f = std::filesystem;
@@ -26,33 +27,35 @@ auto ReadText(const f::path& file) -> std::string {
   return text;
 }
 
-auto Run(std::vector<std::string> argv, std::string* out = nullptr) -> int {
-  int pipe_fds[2] = {-1, -1};
-  if (out && ::pipe(pipe_fds) != 0) return 70;
-  const pid_t pid = ::fork();
-  if (pid < 0) return 70;
-  if (pid == 0) {
-    if (out) {
-      ::dup2(pipe_fds[1], 1);
-      ::close(pipe_fds[0]);
-      ::close(pipe_fds[1]);
-    }
-    std::vector<char*> args;
-    for (auto& a : argv) args.push_back(a.data());
-    args.push_back(nullptr);
-    ::execvp(args[0], args.data());
-    _exit(127);
-  }
-  if (out) {
-    ::close(pipe_fds[1]);
-    std::array<char, 4096> buffer;
-    ssize_t n;
-    while ((n = ::read(pipe_fds[0], buffer.data(), buffer.size())) > 0) out->append(buffer.data(), static_cast<size_t>(n));
-    ::close(pipe_fds[0]);
-  }
-  int status = 0;
-  ::waitpid(pid, &status, 0);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 70;
+struct Fetched {
+  std::string body;
+  std::string redirect;  // where the server sends the request, unfollowed
+};
+
+// One HTTP(S) or file: request through libcurl. `follow` follows redirects
+// and returns the final body; otherwise only the redirect target is read.
+auto Fetch(const std::string& url, bool follow) -> std::optional<Fetched> {
+  static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
+  if (initialized != CURLE_OK) return std::nullopt;
+  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+  if (!curl) return std::nullopt;
+  Fetched out;
+  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L);
+  curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
+  curl_easy_setopt(curl.get(), CURLOPT_NOBODY, follow ? 0L : 1L);
+  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &out.body);
+  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION,
+                   +[](char* data, size_t size, size_t count, void* body) -> size_t {
+                     static_cast<std::string*>(body)->append(data, size * count);
+                     return size * count;
+                   });
+  if (curl_easy_perform(curl.get()) != CURLE_OK) return std::nullopt;
+  char* redirect = nullptr;
+  if (curl_easy_getinfo(curl.get(), CURLINFO_REDIRECT_URL, &redirect) == CURLE_OK && redirect)
+    out.redirect = redirect;
+  return out;
 }
 
 auto Stat(const f::path& p) -> std::optional<f::file_status> {
@@ -73,21 +76,28 @@ auto Update(const f::path& root) -> int {
   if (!current.empty() && !base_env && !std::getenv("TSUGUMI_VERSION")) {
     // The latest release, from where GitHub sends releases/latest (no
     // download when this is it).
-    std::string redirect;
-    Run({"curl", "-fsSI", "-o", "/dev/null", "-w", "%{redirect_url}", "https://github.com/gen740/Tsugumi/releases/latest"},
-        &redirect);
+    const auto latest = Fetch("https://github.com/gen740/Tsugumi/releases/latest", false);
+    const auto redirect = latest ? latest->redirect : std::string();
     std::smatch m;
     if (std::regex_search(redirect, m, std::regex(R"(/tag/v([^/\s]+)\s*$)")) && m[1] == current) {
       std::cout << "tsugumi " << current << " is up to date.\n";
       return 0;
     }
   }
-  const auto status = Run({"/bin/sh", "-c",
-                           "script=\"$(curl -fsSL \"$1/install.sh\")\" || { echo \"Could not download $1/install.sh.\" >&2; exit 1; }\n"
-                           "printf '%s\\n' \"$script\" | /bin/sh",
-                           "sh", base});
-  if (status == 0) std::cout << "A Tsugumi host that runs keeps the old version until it stops.\n";
-  return status == 1 ? 69 : status;
+  const auto script = Fetch(base + "/install.sh", true);
+  if (!script) {
+    std::cerr << "Could not download " << base << "/install.sh.\n";
+    return 69;
+  }
+  // The script runs with this command's environment and terminal output.
+  proc::Spec spec;
+  spec.argv = {"/bin/sh", "-c", script->body, "sh"};
+  spec.env = proc::inherited_env();
+  spec.stdout_fd = 1;
+  spec.stderr_fd = 2;
+  const auto status = proc::wait(proc::spawn(spec));
+  if (proc::exited_ok(status)) std::cout << "A Tsugumi host that runs keeps the old version until it stops.\n";
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 70;
 }
 
 // Remove only files owned by cli/install.sh; user data and Nix stay in place.
@@ -140,7 +150,8 @@ auto Uninstall(const std::vector<std::string>& args) -> int {
     if (Stat(data))
       for (const auto& entry : f::directory_iterator(data)) {
         const auto name = entry.path().filename().string();
-        if (std::find(targets.begin(), targets.end(), entry.path()) == targets.end() && owned(entry.path(), name))
+        if (!std::ranges::contains(targets, entry.path()) &&
+            owned(entry.path(), name))
           targets.push_back(entry.path());
       }
     if (launcher) targets.push_back(command);

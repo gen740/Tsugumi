@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "launch.hh"
+#include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::cli {
 
@@ -41,12 +42,20 @@ class AgentTools {
   auto Catalog() -> std::vector<ToolInfo>;
 
   struct Shown {
-    std::string path, project_id, url;
+    std::string path, project_id;
     bool shown = false, opened = false;
+    bool app = false;  // opened in the Mac app (the command bundled in it)
   };
   /** ShowRequest: makes the folder the project tools work on. */
   auto Show(const std::string& path, bool create, bool browser) -> Shown;
   auto Current() -> std::optional<Shown>;
+  struct Closed {
+    std::string path;
+    bool stopped = false;
+    Tsugumi::Service::Holder held_by{};  // what keeps it running
+  };
+  /** CloseRequest on the current project: the tools no longer work on it. */
+  auto Close() -> std::optional<Closed>;
 
   /** A project tool (on the current project) or an agent_* operation. */
   auto Call(const std::string& name, const std::string& arguments, const Track& track = {}) -> Content;

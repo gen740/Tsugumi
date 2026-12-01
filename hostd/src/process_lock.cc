@@ -9,7 +9,8 @@
 #include <cerrno>
 #include <utility>
 
-#include "tsugumi/util/json_object.hh"
+#include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
 
@@ -58,30 +59,24 @@ auto ReadHolder(const std::filesystem::path& path)
   if (count <= 0 || static_cast<size_t>(count) == buffer.size())
     return std::nullopt;
   const auto machine = Hostname();
-  try {
-    const auto record = json::Object(
-        std::string_view(buffer.data(), static_cast<size_t>(count)));
-    if (machine.empty() || json::Text(record, "hostname") != machine ||
-        json::UInt(json::Get(record, "pid", "0")) !=
-            static_cast<uint64_t>(writer.l_pid) ||
-        (::kill(writer.l_pid, 0) != 0 && errno != EPERM))
-      return std::nullopt;
-    auto application = json::Text(record, "application");
-    if (ValidApplication(application))
-      return LockHolder{writer.l_pid, std::move(application)};
-  } catch (const std::exception&) {
-    // A missing, incomplete or malformed record cannot identify a holder.
-  }
-  return std::nullopt;
+  // A missing, incomplete or malformed record cannot identify a holder.
+  auto record = flat::decode<Tsugumi::Host::LockOwner>(
+      std::string_view(buffer.data(), static_cast<size_t>(count)));
+  if (!record || machine.empty() || record->hostname != machine ||
+      record->pid != writer.l_pid ||
+      (::kill(writer.l_pid, 0) != 0 && errno != EPERM) ||
+      !ValidApplication(record->application))
+    return std::nullopt;
+  return LockHolder{writer.l_pid, std::move(record->application)};
 }
 
 auto Publish(int fd, std::string_view application) -> bool {
-  const auto record =
-      json::Encode({{"pid", std::to_string(::getpid())},
-                    {"application", json::Quote(ValidApplication(application)
-                                                    ? application
-                                                    : kDefaultApplication)},
-                    {"hostname", json::Quote(Hostname())}});
+  Tsugumi::Host::LockOwnerT owner;
+  owner.pid = ::getpid();
+  owner.application = ValidApplication(application) ? application
+                                                    : kDefaultApplication;
+  owner.hostname = Hostname();
+  const auto record = flat::encode<Tsugumi::Host::LockOwner>(owner);
   if (::ftruncate(fd, 0) != 0 ||
       ::pwrite(fd, record.data(), record.size(), 0) !=
           static_cast<ssize_t>(record.size()))

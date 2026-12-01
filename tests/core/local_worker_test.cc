@@ -27,10 +27,10 @@ struct SocketPair {
   }
 };
 
-TEST(LocalWorker, HandsOverFourChannelsWithoutRelayingTheirBytes) {
+TEST(LocalWorker, HandsOverThreeChannelsWithoutRelayingTheirBytes) {
   SocketPair broker;
-  std::array<SocketPair, 4> channels;
-  std::array<int, 4> descriptors;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
   for (size_t i = 0; i < channels.size(); ++i)
     descriptors[i] = channels[i].fd[0];
   Tsugumi::LocalWorker::MessageT message;
@@ -67,12 +67,12 @@ TEST(LocalWorker, EmptyControlMessagesNeedNoDescriptors) {
   LocalPacket packet;
   ASSERT_TRUE(receive_local(broker.fd[1], packet));
   EXPECT_EQ(packet.message->action, Tsugumi::LocalWorker::Action::Clear);
-  EXPECT_EQ(packet.descriptors, (std::array<int, 4>{-1, -1, -1, -1}));
+  EXPECT_EQ(packet.descriptors, (WorkerProc::Descriptors{-1, -1, -1}));
 }
 
 TEST(LocalWorker, ExceptionalBorrowerExitReturnsTheLeaseAfterClosingChannels) {
-  std::array<SocketPair, 4> channels;
-  std::array<int, 4> descriptors;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
   for (size_t i = 0; i < channels.size(); ++i) {
     descriptors[i] = ::dup(channels[i].fd[0]);
     ASSERT_GE(descriptors[i], 0);
@@ -99,8 +99,8 @@ TEST(LocalWorker, ExceptionalBorrowerExitReturnsTheLeaseAfterClosingChannels) {
 }
 
 TEST(LocalWorker, DisconnectPreservesTheOutcomeWhenTerminationFails) {
-  std::array<SocketPair, 4> channels;
-  std::array<int, 4> descriptors;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
   for (size_t i = 0; i < channels.size(); ++i) {
     descriptors[i] = ::dup(channels[i].fd[0]);
     ASSERT_GE(descriptors[i], 0);
@@ -134,8 +134,8 @@ TEST(LocalWorker, DisconnectPreservesTheOutcomeWhenTerminationFails) {
 
 TEST(LocalWorker, StopRequestWakesACallWithoutADeadline) {
   namespace W = Tsugumi::Worker;
-  std::array<SocketPair, 4> channels;
-  std::array<int, 4> descriptors;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
   for (size_t i = 0; i < channels.size(); ++i) {
     descriptors[i] = ::dup(channels[i].fd[0]);
     ASSERT_GE(descriptors[i], 0);
@@ -184,8 +184,8 @@ TEST(LocalWorker, StopRequestWakesACallWithoutADeadline) {
 
 TEST(LocalWorker, DiscardsStaleRepliesAndRelaysViewsWhileIdle) {
   namespace W = Tsugumi::Worker;
-  std::array<SocketPair, 4> channels;
-  std::array<int, 4> descriptors;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
   for (size_t i = 0; i < channels.size(); ++i) {
     descriptors[i] = ::dup(channels[i].fd[0]);
     ASSERT_GE(descriptors[i], 0);
@@ -305,14 +305,116 @@ TEST(LocalWorker, AnInvalidatedLeaseCannotReturnItsResident) {
   WorkerSpawn spawn;
   spawn.worker_binary = TSUGUMI_WORKER_BINARY;
   spawn.sandbox.filesystem = false;
-  auto first = pool.acquire("card|1", "version", spawn, true);
-  EXPECT_THROW(pool.acquire("card|1", "version", spawn, true), Failed);
+  auto first = pool.acquire("run", "card|1", "version", spawn, true);
+  EXPECT_THROW(pool.acquire("run", "card|1", "version", spawn, true), Failed);
   pool.invalidate("card", "definition changed");
-  pool.release("card|1", first.generation, std::move(first.worker), true);
-  auto next = pool.acquire("card|1", "version", spawn, true);
+  pool.release("run", "card|1", first.generation, std::move(first.worker), true);
+  auto next = pool.acquire("run", "card|1", "version", spawn, true);
   EXPECT_FALSE(next.reused);
   EXPECT_EQ(next.replaced, "definition changed");
-  pool.release("card|1", next.generation, std::move(next.worker), false);
+  pool.release("run", "card|1", next.generation, std::move(next.worker), false);
+}
+
+namespace {
+auto worker_folders(const std::filesystem::path& root) -> size_t {
+  size_t count = 0;
+  std::error_code error;
+  for (const auto& entry : std::filesystem::directory_iterator(root, error))
+    count += entry.path().filename().string().starts_with("w");
+  return count;
+}
+auto wait_for_folders(const std::filesystem::path& root, size_t count)
+    -> bool {
+  using namespace std::chrono_literals;
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  while (worker_folders(root) != count) {
+    if (std::chrono::steady_clock::now() > deadline) return false;
+    std::this_thread::sleep_for(10ms);
+  }
+  return true;
+}
+}  // namespace
+
+// Two runs of the same Card never share a resident, and the end of one run
+// ends its resident with its working directory without touching the other's.
+TEST(LocalWorker, ResidentsBelongToOneRun) {
+  const auto scratch = std::filesystem::temp_directory_path() /
+                       ("tsugumi-resident-" + crypto::uuid4());
+  WorkerPool pool(scratch);
+  WorkerSpawn spawn;
+  spawn.worker_binary = TSUGUMI_WORKER_BINARY;
+  spawn.sandbox.filesystem = false;
+  auto first = pool.acquire("run-a", "card|1", "version", spawn, true);
+  auto other = pool.acquire("run-b", "card|1", "version", spawn, true);
+  EXPECT_FALSE(other.reused);
+  EXPECT_NE(first.worker->process_id(), other.worker->process_id());
+  const std::filesystem::path home = first.worker->work_dir();
+  ASSERT_NE(home, std::filesystem::path(other.worker->work_dir()));
+  fs::write_atomic(home / "state", "left by run-a");
+  const auto pid = first.worker->process_id();
+  const auto other_pid = other.worker->process_id();
+  pool.release("run-a", "card|1", first.generation, std::move(first.worker),
+               true);
+  pool.release("run-b", "card|1", other.generation, std::move(other.worker),
+               true);
+
+  auto again = pool.acquire("run-a", "card|1", "version", spawn, true);
+  EXPECT_TRUE(again.reused);
+  EXPECT_EQ(again.worker->process_id(), pid);
+  pool.release("run-a", "card|1", again.generation, std::move(again.worker),
+               true);
+
+  pool.end_run("run-a");
+  EXPECT_FALSE(std::filesystem::exists(home));
+  auto next = pool.acquire("run-c", "card|1", "version", spawn, true);
+  EXPECT_FALSE(next.reused);
+  EXPECT_TRUE(next.replaced.empty());
+  EXPECT_NE(next.worker->process_id(), pid);
+  pool.release("run-c", "card|1", next.generation, std::move(next.worker),
+               true);
+  auto kept = pool.acquire("run-b", "card|1", "version", spawn, true);
+  EXPECT_TRUE(kept.reused);
+  EXPECT_EQ(kept.worker->process_id(), other_pid);
+  pool.release("run-b", "card|1", kept.generation, std::move(kept.worker),
+               true);
+  pool.end_run("run-b");
+  pool.end_run("run-c");
+  EXPECT_TRUE(wait_for_folders(scratch, 0));
+}
+
+TEST(LocalWorker, AnEndedRunsLeaseCannotReturnItsResident) {
+  const auto scratch = std::filesystem::temp_directory_path() /
+                       ("tsugumi-resident-" + crypto::uuid4());
+  WorkerPool pool(scratch);
+  WorkerSpawn spawn;
+  spawn.worker_binary = TSUGUMI_WORKER_BINARY;
+  spawn.sandbox.filesystem = false;
+  auto lease = pool.acquire("run", "card|1", "version", spawn, true);
+  const std::filesystem::path home = lease.worker->work_dir();
+  pool.end_run("run");
+  pool.release("run", "card|1", lease.generation, std::move(lease.worker),
+               true);
+  EXPECT_FALSE(std::filesystem::exists(home));
+  EXPECT_TRUE(wait_for_folders(scratch, 0));
+}
+
+// Fresh workers started ahead for a run end with it too; a call outside any
+// run (a worker probe) starts none and cannot take a resident.
+TEST(LocalWorker, EndingARunEndsItsStandbyWorkers) {
+  const auto scratch = std::filesystem::temp_directory_path() /
+                       ("tsugumi-standby-" + crypto::uuid4());
+  WorkerPool pool(scratch);
+  WorkerSpawn spawn;
+  spawn.worker_binary = TSUGUMI_WORKER_BINARY;
+  spawn.sandbox.filesystem = false;
+  EXPECT_THROW(pool.acquire("", "card|1", "version", spawn, true), Failed);
+  pool.acquire("", "card|1", "version", spawn, false).worker.reset();
+  EXPECT_TRUE(wait_for_folders(scratch, 0));
+  pool.acquire("run", "card|1", "version", spawn, false).worker.reset();
+  // The standby started ahead for the run's next call.
+  EXPECT_TRUE(wait_for_folders(scratch, 1));
+  pool.end_run("run");
+  EXPECT_TRUE(wait_for_folders(scratch, 0));
 }
 
 TEST(LocalWorker, CoreConnectionCloseEndsAnUnusedPool) {
@@ -338,12 +440,12 @@ TEST(LocalWorker, OversizedAcquirePreservesTheConnection) {
   WorkerSpawn spawn;
   spawn.worker_binary = TSUGUMI_WORKER_BINARY;
   spawn.sandbox.filesystem = false;
-  auto resident = workers.acquire("card", "version", spawn, true);
+  auto resident = workers.acquire("run", "card", "version", spawn, true);
   workers.release(std::move(resident.worker), true, {});
   spawn.closure.emplace_back(1 << 20, 'x');
-  EXPECT_THROW(workers.acquire("card", "version", spawn, true), Failed);
+  EXPECT_THROW(workers.acquire("run", "card", "version", spawn, true), Failed);
   spawn.closure.clear();
-  auto next = workers.acquire("card", "version", spawn, true);
+  auto next = workers.acquire("run", "card", "version", spawn, true);
   EXPECT_TRUE(next.reused);
   workers.release(std::move(next.worker), false, {});
 }
@@ -386,7 +488,7 @@ TEST(LocalWorker, ABlockedFreshStartDoesNotDelayAnotherAcquire) {
   // The launcher's gate holds back reads of the synthetic startup frame.
   slow.secrets->values.emplace_back("fixture", std::string(900 << 10, 'x'));
   auto first = std::async(std::launch::async, [&] {
-    return workers.acquire("slow", "slow", slow, false);
+    return workers.acquire("run", "slow", "slow", slow, false);
   });
   const auto deadline = std::chrono::steady_clock::now() + 3s;
   while (!std::filesystem::exists(entered) &&
@@ -394,7 +496,7 @@ TEST(LocalWorker, ABlockedFreshStartDoesNotDelayAnotherAcquire) {
     std::this_thread::sleep_for(10ms);
   const bool entered_gate = std::filesystem::exists(entered);
   auto second = std::async(std::launch::async, [&] {
-    return workers.acquire("fast", "fast", fast, false);
+    return workers.acquire("run", "fast", "fast", fast, false);
   });
   const auto fast_status = second.wait_for(3s);
   const auto slow_status = first.wait_for(0ms);

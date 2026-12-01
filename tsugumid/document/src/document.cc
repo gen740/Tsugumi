@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <format>
+#include <ranges>
 #include <set>
+#include <string_view>
 
+#include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/document/readme.hh"
 #include "tsugumi/util/crypto.hh"
@@ -181,7 +185,7 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
   if (!fs::valid_relative_path(rel)) return SourcePath::Invalid;
   if (is_document_file(rel) || is_lock_file(rel) ||
       rel.starts_with(".tsugumi/") || rel == ".tsugumi" ||
-      rel.find(".tsugumi-tmp-") != std::string::npos)
+      rel.contains(".tsugumi-tmp-"))
     return SourcePath::Protected;
   if (rel.starts_with("definitions/")) {
     auto rest = rel.substr(12);
@@ -191,11 +195,11 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
       return SourcePath::Source;
   }
   // Nested projects are sources, excluding their runtime state.
-  if (rel.starts_with("externals/") &&
-      rel.find("/.tsugumi/") == std::string::npos &&
+  if (rel.starts_with("externals/") && !rel.contains("/.tsugumi/") &&
       !rel.ends_with("/.tsugumi"))
     return SourcePath::Source;
-  if (rel.starts_with("templates/") && valid_version_path(rel))
+  if ((rel.starts_with("templates/") || rel.starts_with("sounds/")) &&
+      valid_version_path(rel))
     return SourcePath::Source;
   if (is_note_file(rel)) return SourcePath::Source;
   return rel.starts_with("skills/") ? SourcePath::Source
@@ -205,9 +209,7 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
 auto Document::valid_version_path(const std::string& rel) -> bool {
   if (!fs::valid_relative_path(rel)) return false;
   for (const auto& part : stdfs::path(rel)) {
-    auto name = part.string();
-    for (auto& c : name)
-      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    const auto name = text::lowercase(part.string());
     if (name == ".git" || name == ".tsugumi") return false;
   }
   return true;
@@ -217,7 +219,6 @@ namespace {
 
 namespace D = Tsugumi::Document;
 using document_text::Schema;
-using document_text::str;
 
 [[noreturn]] void invalid(const std::string& message,
                           std::map<std::string, std::string> args = {}) {
@@ -236,6 +237,22 @@ auto require_field(bool present, const std::string& where,
   if (!present)
     invalid(where + ": " + std::string(field) + " is required",
             {{"path", where}});
+}
+
+auto apply_card_defaults(json::Members& fields, const json::Members& defaults,
+                         const std::string& path) -> void {
+  for (const auto& [name, value] : defaults) {
+    auto [entry, inserted] = fields.try_emplace(name, value);
+    if (inserted) continue;
+    const auto field = path + "." + name;
+    if (entry->second == "null")
+      throw json::DecodeFailure(field, "a non-null value", "found null");
+    if (value.starts_with('{')) {
+      auto object = json::Object(entry->second, field);
+      apply_card_defaults(object, json::Object(value), field);
+      entry->second = json::Encode(object);
+    }
+  }
 }
 
 auto check_name(std::string_view name, const std::string& where) -> void {
@@ -286,8 +303,7 @@ auto check_nix_path(const Entries* entries, const std::string& path) -> void {
       invalid(path + ": duplicate nixPath name " + name);
     const auto url = entry->url()->string_view();
     if (url.empty() || url.find_first_of(" \t\r\n") != std::string_view::npos ||
-        url.find('\0') != std::string_view::npos ||
-        url.find(':') == std::string_view::npos)
+        url.contains('\0') || !url.contains(':'))
       invalid(path + ": nixPath \"" + name + "\" needs a fetchTree URL");
   }
 }
@@ -300,10 +316,38 @@ auto check_tracked_paths(const D::Project& p, const std::string& where) -> void 
               {{"path", path->str()}});
 }
 
-auto check_log_limit(const D::Project& p, const std::string& where) -> void {
+auto check_limits(const D::Project& p, const std::string& where) -> void {
   if (const auto limit = p.logLimitBytes(); limit && *limit > kMaxLogLimitBytes)
     invalid(where + ": logLimitBytes must be between 0 and 1073741824",
             {{"path", where}});
+  if (const auto limit = p.maxConcurrency();
+      limit && (*limit < 1 || *limit > kMaxMaxConcurrency))
+    invalid(where + ": maxConcurrency must be between 1 and 64",
+            {{"path", where}});
+}
+
+// Checked after everything else, so that a file reported as missing run
+// settings opens once they are written.
+auto require_run_settings(const D::Project& p, const std::string& where)
+    -> void {
+  const std::array present{p.runWorkerLimit().has_value(),
+                           p.maxConcurrency().has_value(),
+                           p.nixJobs().has_value(), p.nixCores().has_value()};
+  static_assert(present.size() == kRunSettings.size());
+  std::vector<std::string_view> missing;
+  for (size_t i = 0; i < present.size(); ++i)
+    if (!present[i]) missing.push_back(kRunSettings[i].name);
+  if (missing.empty()) return;
+  const auto names = [&](std::string_view separator) {
+    std::string out;
+    for (const auto name : missing)
+      out += (out.empty() ? "" : std::string(separator)) + std::string(name);
+    return out;
+  };
+  invalid(where + ": " + names(", ") +
+              (missing.size() == 1 ? " is required" : " are required"),
+          {{"path", where},
+           {std::string(kMissingRunSettingsArgument), names(",")}});
 }
 
 }  // namespace
@@ -311,20 +355,19 @@ auto check_log_limit(const D::Project& p, const std::string& where) -> void {
 auto initial_project_json(const std::string& name,
                           const std::vector<std::string>& agent_exclude)
     -> std::string {
-  std::string exclude;
-  for (const auto& path : agent_exclude)
-    exclude += (exclude.empty() ? "" : ",") + json::Quote(path);
-  return parse_project_json(
-             "{\"formatVersion\":" + std::to_string(kProjectFormatVersion) +
-             ",\"name\":" + json::Quote(name) +
-             R"(,"nixPath":[],"trackedPaths":[],"agentExclude":[)" + exclude +
-             R"(],"recordLogs":true,"recordIO":false,"logLimitBytes":)" +
-             std::to_string(kDefaultLogLimitBytes) +
-             ",\"outputLimitBytes\":" +
-             std::to_string(kDefaultOutputLimitBytes) +
-             ",\"outputLimitEntries\":" +
-             std::to_string(kDefaultOutputLimitEntries) +
-             R"(,"canvas":{"cards":[],"connections":[]}})")
+  std::string run_settings;
+  for (const auto& [setting, value] : kRunSettings)
+    run_settings += std::format(R"("{}":{},)", setting, value);
+  return parse_project_json(std::format(
+             R"({{"name":{},"nixPath":[],"trackedPaths":[],"agentExclude":{},)"
+             R"("recordLogs":true,"recordIO":false,"recordViews":true,)"
+             R"("pushOutputs":true,"logLimitBytes":{},"outputLimitBytes":{},)"
+             R"("outputLimitEntries":{},{})"
+             R"("canvas":{{"cards":[],"connections":[]}}}})",
+             json::Quote(name),
+             json::Encode(agent_exclude | std::views::transform(json::Quote)),
+             kDefaultLogLimitBytes, kDefaultOutputLimitBytes,
+             kDefaultOutputLimitEntries, run_settings))
       .text;
 }
 
@@ -363,18 +406,6 @@ auto parse_external_project(const std::string& rel, const std::string& text)
     -> ParsedDocument {
   auto doc = parsed(Schema::Project, rel, text);
   const auto& p = document_text::root<D::Project>(doc.buffer);
-  require_field(p.formatVersion().has_value(), rel, "formatVersion");
-  // The check is on the file format, not on the Tsugumi version that wrote the
-  // project. Tsugumi is designed so that the same project gives the same
-  // processing on any version, so the app version that ran it does not
-  // matter; only the format of the files does. Checking the app version would
-  // also force rewriting every demo, template and fixture on each release.
-  if (*p.formatVersion() != kProjectFormatVersion)
-    invalid(rel + " has project format " +
-                std::to_string(*p.formatVersion()) + "; this Tsugumi reads " +
-                "format " + std::to_string(kProjectFormatVersion) +
-                "; there is no migration before v1.0",
-            {{"path", rel}});
   require_field(p.recordLogs().has_value(), rel, "recordLogs");
   require_field(p.recordIO().has_value(), rel, "recordIO");
   require_field(p.logLimitBytes().has_value(), rel, "logLimitBytes");
@@ -391,10 +422,28 @@ auto parse_external_project(const std::string& rel, const std::string& text)
   }
   check_nix_path(p.nixPath(), rel);
   check_tracked_paths(p, rel);
-  check_log_limit(p, rel);
+  check_limits(p, rel);
   check_graph_shape(*p.canvas(), rel + " canvas");
   check_boundary(p, rel);
+  require_run_settings(p, rel);
   return doc;
+}
+
+auto add_run_settings(const std::string& rel, const std::string& text)
+    -> AddedRunSettings {
+  json::Members fields;
+  try {
+    fields = json::Object(text, rel);
+  } catch (const json::DecodeFailure& error) {
+    invalid(rel + ": " + error.what(), {{"path", rel}});
+  }
+  std::vector<std::string> added;
+  for (const auto& [name, value] : kRunSettings)
+    if (fields.try_emplace(std::string(name), std::to_string(value)).second)
+      added.emplace_back(name);
+  return {parse_external_project(rel, added.empty() ? text
+                                                    : json::Encode(fields)),
+          std::move(added)};
 }
 
 auto parse_card_json(const std::string& id, const std::string& text,
@@ -410,22 +459,48 @@ auto parse_card_json(const std::string& id, const std::string& text,
   const auto type = json::Text(fields, "type");
   const bool executable = type == "code";
   const bool inputs = executable || type == "merge";
-  const bool runs = inputs || type == "collect";
-  std::set<std::string_view> required{"type", "symbol"};
-  if (inputs) required.insert("inputs");
-  if (runs) {
-    required.insert("maxRuns");
-    required.insert("recordIO");
-  }
-  if (executable)
-    required.insert({"reuseWorker", "timeoutSeconds", "buildTimeoutSeconds",
-                     "recordLogs", "sandbox", "grants", "systems"});
-  for (const auto field : required)
-    require_field(json::Get(fields, field) != "null", rel, field);
-  for (const auto& [field, _] : fields)
-    if (!required.contains(field) && !(executable && field == "secrets"))
+  const bool is_checkpoint = type == "checkpoint";
+  const bool runs = inputs || type == "collect" || is_checkpoint;
+  static const json::Members kCommonDefaults{{"symbol", R"("none")"}};
+  static const json::Members kRunDefaults{{"maxRuns", "1"},
+                                          {"recordIO", R"("project")"}};
+  static const json::Members kCodeDefaults{
+      {"inputs", "[]"},
+      {"reuseWorker", "false"},
+      {"timeoutSeconds", "0"},
+      {"buildTimeoutSeconds", "0"},
+      {"recordLogs", R"("project")"},
+      {"sandbox",
+       R"({"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0,"memoryMiB":0}})"},
+      {"grants", R"({"network":false,"gui":false})"},
+      {"systems", R"(["aarch64-linux","x86_64-linux","aarch64-darwin"])"},
+  };
+  static const json::Members kCheckpointDefaults{
+      {"notification", R"({"title":"","body":"","sound":"dekita"})"}};
+  require_field(json::Get(fields, "type") != "null", rel, "type");
+  if (type == "merge")
+    require_field(json::Get(fields, "inputs") != "null", rel, "inputs");
+  for (const auto& [field, _] : fields) {
+    if (field != "type" && !kCommonDefaults.contains(field) &&
+        !(runs && kRunDefaults.contains(field)) &&
+        !(type == "merge" && field == "inputs") &&
+        !(executable && kCodeDefaults.contains(field)) &&
+        !(is_checkpoint && kCheckpointDefaults.contains(field)) &&
+        !(executable && (field == "secrets" || field == "pushOutputs" ||
+                          field == "recordViews")))
       invalid(rel + ": " + field + " is not allowed on type " + type,
               {{"path", rel}});
+  }
+  // Fill the canonical document once so runtime settings and clients read the
+  // same values, including when a Card was opened from a short file on disk.
+  try {
+    apply_card_defaults(fields, kCommonDefaults, rel);
+    if (runs) apply_card_defaults(fields, kRunDefaults, rel);
+    if (executable) apply_card_defaults(fields, kCodeDefaults, rel);
+    if (is_checkpoint) apply_card_defaults(fields, kCheckpointDefaults, rel);
+  } catch (const json::DecodeFailure& error) {
+    invalid(error.what(), {{"path", rel}});
+  }
 
   const auto check_record = [&](const char* name) {
     const auto setting = json::Text(fields, name);
@@ -448,14 +523,34 @@ auto parse_card_json(const std::string& id, const std::string& text,
     check_uint("timeoutSeconds");
     check_uint("buildTimeoutSeconds");
     check_record("recordLogs");
+    if (fields.contains("pushOutputs")) check_record("pushOutputs");
+    if (fields.contains("recordViews")) check_record("recordViews");
   }
 
-  auto doc = parsed(Schema::Card, rel, text);
+  auto doc = parsed(Schema::Card, rel, json::Encode(fields));
   const auto& card = document_text::root<D::Card>(doc.buffer);
-  if (type != D::EnumNameCardType(*card.type()))
+  if (*card.type() == D::CardType::unspecified ||
+      type != D::EnumNameCardType(*card.type()))
     invalid(rel + ": type must be a Card type name");
   if (runs && *card.maxRuns() == 0)
     invalid(rel + ": maxRuns must be at least 1");
+  if (is_checkpoint) {
+    const auto& notice = *card.notification();
+    if (notice.title()->size() > checkpoint::kTitleMax)
+      invalid(rel + ": notification.title exceeds " +
+                  std::to_string(checkpoint::kTitleMax) + " bytes",
+              {{"path", rel}});
+    if (notice.body()->size() > checkpoint::kBodyMax)
+      invalid(rel + ": notification.body exceeds " +
+                  std::to_string(checkpoint::kBodyMax) + " bytes",
+              {{"path", rel}});
+    if (const auto sound = notice.sound()->string_view();
+        !sound.empty() && !checkpoint::preset_sound(sound) &&
+        !checkpoint::sound_path(sound))
+      invalid(rel + ": notification.sound must be empty, a preset sound or "
+                    "a project-relative path of a sound file",
+              {{"path", rel}});
+  }
   if (inputs) {
     if (type == "merge" && card.inputs()->size() == 0)
       invalid(rel + ": merge inputs must contain at least one port");
@@ -469,23 +564,13 @@ auto parse_card_json(const std::string& id, const std::string& text,
   }
   if (executable) {
     const auto& sandbox = *card.sandbox();
-    require_field(sandbox.filesystem().has_value(), rel, "sandbox.filesystem");
-    require_field(sandbox.pid().has_value(), rel, "sandbox.pid");
-    require_field(sandbox.ipc().has_value(), rel, "sandbox.ipc");
-    require_field(sandbox.identity().has_value(), rel, "sandbox.identity");
-    require_field(sandbox.limits(), rel, "sandbox.limits");
     const auto& limits = *sandbox.limits();
-    require_field(limits.cpu().has_value(), rel, "sandbox.limits.cpu");
-    require_field(limits.memoryMiB().has_value(), rel,
-                  "sandbox.limits.memoryMiB");
     if (!std::isfinite(*limits.cpu()) || *limits.cpu() < 0 ||
         *limits.cpu() > 256)
       invalid(rel + ": sandbox.limits.cpu must be finite and in [0, 256]");
     if (*limits.memoryMiB() > 1048576)
       invalid(rel + ": sandbox.limits.memoryMiB must be in [0, 1048576]");
     const auto& grants = *card.grants();
-    require_field(grants.network().has_value(), rel, "grants.network");
-    require_field(grants.gui().has_value(), rel, "grants.gui");
     if (const auto* paths = grants.hostPaths()) {
       std::set<std::string> variables;
       for (const auto* folder : *paths) {
@@ -541,14 +626,13 @@ void check_readme(const std::string& rel, const std::string& text) {
   if (text.size() > (1u << 20)) invalid(rel + " exceeds 1 MiB", {{"path", rel}});
   if (!text::valid_utf8(text))
     invalid(rel + ": expected UTF-8 text", {{"path", rel}});
-  std::string error;
-  if (!readme::parse(text, &error))
-    invalid(rel + ": " + error, {{"path", rel}});
+  if (const auto readme = readme::parse(text); !readme)
+    invalid(rel + ": " + readme.error(), {{"path", rel}});
 }
 
 void check_layout(const std::string& rel, const std::string& bytes) {
-  if (!bytes.empty() &&
-      !document_text::verify(Schema::Layout, bytes))
+  // The verifier also checks the file identifier.
+  if (!bytes.empty() && !document_text::verify(Schema::Layout, bytes))
     invalid(rel + ": not a layout FlatBuffer", {{"path", rel}});
 }
 
@@ -713,9 +797,10 @@ std::string execution_fingerprint(const Document& doc) {
   for (const auto& [path, src] : doc.sources) {
     const auto relative = local_document_path(path);
     // Presentation never identifies a run: an external project's layout,
-    // notes and Card READMEs and comments.
+    // notes, sounds and Card READMEs and comments.
     if (path.starts_with("skills/") || path.starts_with("templates/") ||
         relative.starts_with("templates/") ||
+        relative.starts_with("sounds/") ||
         Document::is_card_note_file(path) || Document::is_note_file(path) ||
         relative == "layout.bin" || Document::is_generated_input_file(path))
       continue;
@@ -817,16 +902,17 @@ std::shared_ptr<Document> load_from_disk(const stdfs::path& root) {
       }
       if (auto comments = fs::read_file(entry.path() / "_comments.json")) {
         consume(prefix + "_comments.json", comments->size());
-        d.comments_json =
-            parse_comments_json(prefix + "_comments.json", *comments).text;
+        auto parsed = parse_comments_json(prefix + "_comments.json", *comments);
+        d.comments_json = std::move(parsed.text);
+        d.comments_buffer = std::move(parsed.buffer);
         doc->disk_hashes[prefix + "_comments.json"] =
             crypto::sha256_hex(*comments);
       }
       doc->definitions.emplace(id, std::move(d));
     }
   }
-  for (const char* area :
-       {"definitions", "skills", "externals", "templates", "notes"}) {
+  for (const char* area : {"definitions", "skills", "externals", "templates",
+                           "sounds", "notes"}) {
     auto listing = fs::list_tree(root / area);
     if (!listing.links.empty())
       throw DocumentError(

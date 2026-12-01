@@ -85,7 +85,8 @@ def page_cookie(port: int, key: str) -> str:
 def host_token(port: int, cookie: str) -> str:
     r, data = request(port, "POST", "/api/host/connect", {"Cookie": cookie, "x-tsugumi": "1"})
     assert r.status == 200, data
-    return json.loads(data)["token"]
+    from Tsugumi.Host.PageConnection import PageConnection
+    return PageConnection.GetRootAs(data).UserToken().decode()
 
 
 def page_host(port, cookie):
@@ -93,7 +94,7 @@ def page_host(port, cookie):
     from harness.transport import ws_connect
 
     token = host_token(port, cookie)
-    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.host.v1",
+    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.host.v0",
                                     path="/rpc/host", headers=[("Cookie", cookie)])
     if status.split()[1] != "101":
         connection.close()
@@ -110,6 +111,7 @@ def next_event(host, kind: str):
             return event.value
 
 
+@pytest.mark.package_smoke
 def test_only_the_page_with_the_key_gets_the_host_token(http_server):
     _, port, key = http_server
     assert request(port, "POST", "/api/host/connect", {"x-tsugumi": "1"})[0].status == 401
@@ -151,6 +153,7 @@ def test_other_host_names_and_files_outside_the_page_are_refused(http_server):
     assert home.getheader("x-frame-options") == "DENY"
 
 
+@pytest.mark.package_smoke
 def test_the_shared_wasm_client_is_served_and_allowed_by_the_page_policy(http_server):
     _, port, _ = http_server
     response, _ = request(port, "GET", "/")
@@ -191,7 +194,7 @@ def test_host_rpc_requires_the_page_cookie_and_origin(web):
         (None, [("Cookie", cookie)]),
         ("http://another.example", [("Cookie", cookie)]),
     ]:
-        connection, status = ws_connect(port, origin, "tsugumi.host.v1", path="/rpc/host", headers=headers)
+        connection, status = ws_connect(port, origin, "tsugumi.host.v0", path="/rpc/host", headers=headers)
         with connection:
             assert status.split()[1] == "403"
     with closing(page_host(port, cookie)) as host:
@@ -206,7 +209,7 @@ def test_agent_rpc_reaches_the_authenticated_agent_listener(web, tmp_path):
     _, port, key = web
     cookie = page_cookie(port, key)
     token = host_token(port, cookie)
-    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.agent.v1",
+    connection, status = ws_connect(port, f"http://127.0.0.1:{port}", "tsugumi.agent.v0",
                                     path="/rpc/agent", headers=[("Cookie", cookie)])
     with connection:
         assert status.split()[1] == "101"

@@ -17,15 +17,21 @@
 #include <set>
 #include <stdexcept>
 
+#include "tsugumi/protocol/binary_caches_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::host {
 namespace {
-namespace j = tsugumi::json;
+namespace B = Tsugumi::BinaryCaches;
+namespace H = Tsugumi::Host;
+constexpr auto kFile = "binary-caches.bin";
+constexpr auto kUnreadable = "binary-caches.bin cannot be read";
+// A stored entry with the URL parts its checks and the netrc use.
 struct Cache {
-  std::string id, name, url, key, username, password, host, scheme;
+  B::CacheT stored;
+  std::string host, scheme;
 };
 struct CacheInvalid : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -70,37 +76,27 @@ auto NameValid(const std::string& name) -> bool {
 #endif
   return nonempty && count <= 80;
 }
-auto Parse(std::string_view json) -> std::vector<Cache> {
+// Every check of one list; a failure names the rule, never a value.
+auto Check(std::vector<B::CacheT> entries) -> std::vector<Cache> {
   std::vector<Cache> caches;
   std::set<std::string> ids, urls;
   std::map<std::string, std::string> credentials;
-  const auto entries = j::Array(json);
   if (entries.size() > 32)
     Invalid("At most 32 binary caches may be configured.");
-  for (const auto& entry : entries) {
-    const auto fields = j::Object(entry);
-    auto field = [&](const char* key) {
-      schema::v::String value;
-      if (schema::decode(j::Get(fields, key), value))
-        throw std::runtime_error("binary-caches.json cannot be read");
-      return value.value();
-    };
-    Cache cache{
-        field("id"),       field("name"),     field("url"), field("publicKey"),
-        field("username"), field("password"), {},           {}};
-    std::transform(cache.id.begin(), cache.id.end(), cache.id.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
-    if (cache.id.size() != 36 ||
-        !std::all_of(cache.id.begin(), cache.id.end(), [&](char c) {
+  for (auto& entry : entries) {
+    Cache cache{std::move(entry), {}, {}};
+    auto& stored = cache.stored;
+    stored.id = text::lowercase(std::move(stored.id));
+    if (stored.id.size() != 36 || !std::ranges::all_of(stored.id, [](char c) {
           return c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         }))
-      Invalid("binary-caches.json cannot be read");
-    if (!ids.insert(cache.id).second)
+      Invalid("Each cache needs a UUID as its identity.");
+    if (!ids.insert(stored.id).second)
       Invalid("Each cache must have a distinct identity.");
-    if (!NameValid(cache.name))
+    if (!NameValid(stored.name))
       Invalid("Each cache needs a name of at most 80 characters.");
     auto* url = curl_url();
-    bool valid = url && curl_url_set(url, CURLUPART_URL, cache.url.c_str(),
+    bool valid = url && curl_url_set(url, CURLUPART_URL, stored.url.c_str(),
                                      0) == CURLUE_OK;
     auto part = [&](CURLUPart which) {
       char* value = nullptr;
@@ -111,48 +107,50 @@ auto Parse(std::string_view json) -> std::vector<Cache> {
     };
     cache.host = part(CURLUPART_HOST);
     cache.scheme = part(CURLUPART_SCHEME);
-    valid = valid && !cache.host.empty() &&
-            (cache.scheme == "https" || cache.scheme == "http") &&
-            part(CURLUPART_USER).empty() && part(CURLUPART_PASSWORD).empty() &&
-            cache.url.find_first_of("?#") == std::string::npos &&
-            std::all_of(cache.url.begin(), cache.url.end(),
-                        [](unsigned char c) { return c > 32 && c != 127; }) &&
-            urls.insert(cache.url).second;
+    valid =
+        valid && !cache.host.empty() &&
+        (cache.scheme == "https" || cache.scheme == "http") &&
+        part(CURLUPART_USER).empty() && part(CURLUPART_PASSWORD).empty() &&
+        stored.url.find_first_of("?#") == std::string::npos &&
+        std::ranges::all_of(
+            stored.url, [](unsigned char c) { return c > 32 && c != 127; }) &&
+        urls.insert(stored.url).second;
     curl_url_cleanup(url);
     if (!valid)
       Invalid(
           "Use distinct HTTP(S) cache endpoints without credentials, query "
           "strings or whitespace.");
-    const auto colon = cache.key.find(':');
+    const auto& key = stored.public_key;
+    const auto colon = key.find(':');
     std::string decoded;
-    if (colon == 0 || colon == cache.key.npos ||
-        !std::all_of(cache.key.begin(), cache.key.begin() + colon,
+    if (colon == 0 || colon == key.npos ||
+        !std::all_of(key.begin(), key.begin() + colon,
                      [](unsigned char c) {
                        return c < 128 && (std::isalnum(c) ||
                                           std::string_view("._+-").find(c) !=
                                               std::string_view::npos);
                      }) ||
-        !crypto::base64_decode(cache.key.substr(colon + 1), decoded) ||
+        !crypto::base64_decode(key.substr(colon + 1), decoded) ||
         decoded.size() != 32)
       Invalid(
           "Each cache needs its complete Nix signing public key "
           "(name:base64).");
-    if (cache.username.empty() != cache.password.empty())
+    if (stored.username.empty() != stored.password.empty())
       Invalid(
           "Provide both an authentication username and password, or leave "
           "both empty.");
-    if (!cache.password.empty()) {
+    if (!stored.password.empty()) {
       auto printable = [](const std::string& text) {
-        return std::all_of(text.begin(), text.end(), [](unsigned char c) {
+        return std::ranges::all_of(text, [](unsigned char c) {
           return c > 32 && c < 127 && c != 34 && c != 92 && c != 35;
         });
       };
-      if (cache.scheme != "https" || !printable(cache.username) ||
-          !printable(cache.password) || !printable(cache.host))
+      if (cache.scheme != "https" || !printable(stored.username) ||
+          !printable(stored.password) || !printable(cache.host))
         Invalid(
             "Cache credentials require HTTPS and printable values without "
             "whitespace, quotes or backslashes.");
-      const auto secret = cache.username + '\n' + cache.password;
+      const auto secret = stored.username + '\n' + stored.password;
       if (credentials.contains(cache.host) &&
           credentials.at(cache.host) != secret)
         Invalid(
@@ -164,51 +162,117 @@ auto Parse(std::string_view json) -> std::vector<Cache> {
   }
   return caches;
 }
-auto ReadBinaryCaches(const std::filesystem::path& support) -> std::string {
-  return fs::read_file(support / "binary-caches.json").value_or("[]");
+// The stored list, checked; no file is an empty list.
+auto Read(const std::filesystem::path& support) -> std::vector<Cache> {
+  const auto bytes = fs::read_file(support / kFile);
+  if (!bytes) return {};
+  flatbuffers::Verifier verifier(
+      reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size());
+  if (!B::VerifyCachesBuffer(verifier)) throw std::runtime_error(kUnreadable);
+  B::CachesT file;
+  B::GetCaches(bytes->data())->UnPackTo(&file);
+  std::vector<B::CacheT> entries;
+  for (auto& entry : file.caches) entries.push_back(std::move(*entry));
+  return Check(std::move(entries));
+}
+auto Presented(const std::vector<Cache>& caches) -> H::BinaryCachesT {
+  H::BinaryCachesT out;
+  for (const auto& cache : caches) {
+    auto entry = std::make_unique<H::BinaryCacheT>();
+    entry->id = cache.stored.id;
+    entry->name = cache.stored.name;
+    entry->url = cache.stored.url;
+    entry->public_key = cache.stored.public_key;
+    entry->username = cache.stored.username;
+    entry->has_password = !cache.stored.password.empty();
+    out.caches.push_back(std::move(entry));
+  }
+  return out;
 }
 }  // namespace
-auto LoadBinaryCaches(const std::filesystem::path& support) -> std::string {
-  const auto raw = ReadBinaryCaches(support);
-  Parse(raw);
-  return raw;
+auto LoadBinaryCaches(const std::filesystem::path& support)
+    -> H::BinaryCachesT {
+  return Presented(Read(support));
+}
+auto LoadBinaryCachePulls(const std::filesystem::path& support)
+    -> std::vector<BinaryCachePull> {
+  std::vector<BinaryCachePull> out;
+  for (auto& cache : Read(support))
+    out.push_back({std::move(cache.stored.url),
+                   std::move(cache.stored.public_key), std::move(cache.host),
+                   std::move(cache.stored.username),
+                   std::move(cache.stored.password)});
+  return out;
 }
 auto SaveBinaryCaches(const std::filesystem::path& support,
-                      std::string_view json) -> void {
-  Parse(json);
+                      const H::BinaryCachesPutRequestT& request)
+    -> H::BinaryCachesT {
+  // Passwords the screens do not resend stay as stored, by entry identity. A
+  // file that cannot be read keeps none: they must be entered again.
+  std::map<std::string, std::string> passwords;
+  try {
+    for (auto& cache : Read(support))
+      passwords[cache.stored.id] = std::move(cache.stored.password);
+  } catch (const std::exception&) {
+  }
+  std::vector<B::CacheT> entries;
+  for (const auto& edit : request.caches) {
+    B::CacheT entry;
+    entry.id = text::lowercase(edit->id);
+    entry.name = edit->name;
+    entry.url = edit->url;
+    entry.public_key = edit->public_key;
+    entry.username = edit->username;
+    entry.password = edit->password;
+    if (!entry.username.empty() && entry.password.empty())
+      if (auto kept = passwords.find(entry.id); kept != passwords.end())
+        entry.password = kept->second;
+    entries.push_back(std::move(entry));
+  }
+  auto caches = Check(std::move(entries));
+  B::CachesT file;
+  for (const auto& cache : caches)
+    file.caches.push_back(std::make_unique<B::CacheT>(cache.stored));
+  flatbuffers::FlatBufferBuilder builder;
+  B::FinishCachesBuffer(builder, B::Caches::Pack(builder, &file));
   std::filesystem::create_directories(support);
   ::chmod(support.c_str(), 0700);
-  fs::write_atomic(support / "binary-caches.json", json, 0600);
+  fs::write_atomic(support / kFile,
+                   {reinterpret_cast<const char*>(builder.GetBufferPointer()),
+                    builder.GetSize()},
+                   0600);
+  return Presented(caches);
 }
 auto PrepareBinaryCaches(const std::filesystem::path& support)
     -> BinaryCacheSnapshot {
   BinaryCacheSnapshot result;
   std::vector<Cache> caches;
   try {
-    caches = Parse(ReadBinaryCaches(support));
+    caches = Read(support);
   } catch (const std::exception& error) {
     // Parsing/validation diagnostics never include the submitted credentials.
-    result.problem =
-        std::string("The binary cache settings were not applied: ") +
-        (dynamic_cast<const CacheInvalid*>(&error)
-             ? error.what()
-             : "binary-caches.json cannot be read") +
-        std::string(
-            " Only the default caches are used until they are saved "
-            "again in Settings.");
+    // The VM helper fails the start with it (no fallback to other caches).
+    result.problem = std::string("The binary cache settings cannot be read: ") +
+                     (dynamic_cast<const CacheInvalid*>(&error)
+                          ? std::string(error.what())
+                          : std::string(kUnreadable) + ".") +
+                     " Save them again in Settings.";
     return result;
   }
   if (caches.empty()) return result;
   result.configuration = "extra-substituters =";
-  for (const auto& cache : caches) result.configuration += ' ' + cache.url;
+  for (const auto& cache : caches)
+    result.configuration += ' ' + cache.stored.url;
   result.configuration += "\nextra-trusted-public-keys =";
-  for (const auto& cache : caches) result.configuration += ' ' + cache.key;
+  for (const auto& cache : caches)
+    result.configuration += ' ' + cache.stored.public_key;
   result.configuration += "\nnetrc-file = /run/tsugumi/binary-caches/netrc\n";
   std::set<std::string> hosts;
   for (const auto& cache : caches)
-    if (!cache.password.empty() && hosts.insert(cache.host).second)
-      result.netrc += "machine " + cache.host + " login " + cache.username +
-                      " password " + cache.password + '\n';
+    if (!cache.stored.password.empty() && hosts.insert(cache.host).second)
+      result.netrc += "machine " + cache.host + " login " +
+                      cache.stored.username + " password " +
+                      cache.stored.password + '\n';
   return result;
 }
 }  // namespace tsugumi::host

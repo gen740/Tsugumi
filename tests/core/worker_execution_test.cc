@@ -64,7 +64,7 @@ TEST(WorkerPoolOwnership, FailedConstructionRemovesScratch) {
   WorkerSpawn spawn;
   spawn.artifact_staging = project / "blocked";
   fs::write_atomic(spawn.artifact_staging, "not a directory");
-  EXPECT_THROW(pool.acquire("card", "version", spawn, false),
+  EXPECT_THROW(pool.acquire("run", "card", "version", spawn, false),
                stdfs::filesystem_error);
   EXPECT_FALSE(stdfs::exists(project / "w1"));
 }

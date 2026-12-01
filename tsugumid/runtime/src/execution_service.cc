@@ -4,15 +4,22 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <algorithm>
 #include <mutex>
+#include <optional>
+#include <stop_token>
+#include <thread>
 
-#include "history.hh"
+#include "remote_execution_service.hh"
 #include "run_scratch.hh"
 #include "service.hh"
 #include "store.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/process.hh"
 #include "tsugumi/util/system.hh"
+#include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/protocol.hh"
 #include "tsugumi/workerd/store.hh"
 #include "tsugumi/workerd/worker_execution.hh"
@@ -25,6 +32,65 @@ namespace {
 #ifdef __linux__
 constexpr uid_t kCardUid = 65534;
 #endif
+
+// Every few seconds while the Card's call runs, the CPU time its worker's
+// process tree used since the call began, added to what the summary already
+// holds (its Nix build's) and published with the invocation's summary as a
+// remote worker's job progress is. stop() takes a last sample, so a short
+// call counts too. The sampler owns cpu_ms only while it runs: stop() returns
+// once it no longer touches the summary, and the caller stops it before
+// anything else changes the summary again.
+class CpuSampler {
+ public:
+  CpuSampler(pid_t worker, InvocationSummaryData& summary,
+             std::function<void()> publish)
+      : worker_(worker),
+        base_(summary.cpu_ms.value_or(0)),
+        start_(proc::tree_cpu_ms(worker)),
+        summary_(summary) {
+    if (!start_) return;
+    thread_ = std::jthread(
+        [this, publish = std::move(publish)](std::stop_token stop) {
+          std::mutex mutex;
+          std::condition_variable_any tick;
+          for (;;) {
+            {
+              std::unique_lock lock(mutex);
+              tick.wait_for(lock, stop, std::chrono::seconds(2),
+                            [] { return false; });
+            }
+            if (stop.stop_requested()) return;
+            if (sample()) publish();
+          }
+        });
+  }
+  auto stop() -> void {
+    if (!thread_.joinable()) return;
+    thread_.request_stop();
+    thread_.join();
+    sample();
+  }
+  ~CpuSampler() { stop(); }
+  CpuSampler(const CpuSampler&) = delete;
+
+ private:
+  // A process tree only gains CPU time. Less means the worker is gone (its
+  // id may already name another process): keep the last value.
+  auto sample() -> bool {
+    const auto now = proc::tree_cpu_ms(worker_);
+    if (!now || *now < *start_) return false;
+    const auto used = base_ + (*now - *start_);
+    if (summary_.cpu_ms && used <= *summary_.cpu_ms) return false;
+    summary_.cpu_ms = used;
+    return true;
+  }
+
+  pid_t worker_;
+  uint64_t base_;
+  std::optional<uint64_t> start_;
+  InvocationSummaryData& summary_;
+  std::jthread thread_;
+};
 
 class PreparedLocalExecution final : public PreparedExecution {
  public:
@@ -65,6 +131,21 @@ auto LocalExecutionService::invalidate(const std::string& card,
   }
 }
 
+auto LocalExecutionService::end_run(const std::string& run_id) -> void {
+  {
+    std::lock_guard lock(secrets_mutex_);
+    std::erase_if(secret_versions_, [&](const auto& entry) {
+      return entry.first.starts_with(run_id + "\n");
+    });
+  }
+  try {
+    workers_.end_run(run_id);
+  } catch (const Failed& error) {
+    // The workerd connection is gone, and with it every worker it started.
+    log::warn("cannot end the workers of run " + run_id + ": " + error.what());
+  }
+}
+
 auto LocalExecutionService::prepare(const Node& node,
                                     const std::filesystem::path& /*directory*/,
                                     BuildRequest& build)
@@ -72,6 +153,10 @@ auto LocalExecutionService::prepare(const Node& node,
   if (node.settings.sandbox.limits.limited() && !worker_limits_available())
     throw Failed(FailureKind::unsupported,
                  "sandbox.limits requires a delegated cgroup v2 subtree");
+  if (node.settings.sandbox.limits.limited() &&
+      !node.settings.sandbox.limits.fits(local_worker_capacity()))
+    throw Failed(FailureKind::unsupported,
+                 "sandbox limits exceed worker capacity");
   if (node.settings.grants.gui &&
       (!service_.options().gcroots_dir.empty() || !worker_gui_available()))
     throw Failed(FailureKind::unsupported,
@@ -84,6 +169,36 @@ auto LocalExecutionService::prepare(const Node& node,
                       : run_system(node.settings, native_system())};
   build.transport = &transport;
   return std::make_unique<PreparedLocalExecution>(*this);
+}
+
+RunSecrets::~RunSecrets() {
+  for (auto& secret : values_) workerd::clear_secret(secret.second);
+}
+
+auto RunSecrets::card(const Node& node) const
+    -> std::vector<std::pair<std::string, std::string>> {
+  const auto& names = node.settings.secrets;
+  if (names.empty()) return {};
+  if (unavailable_) throw Failed(*unavailable_);
+  std::vector<std::pair<std::string, std::string>> ordered;
+  ordered.reserve(names.size());
+  std::string missing;
+  for (const auto& name : names) {
+    const auto found = std::ranges::find_if(
+        values_, [&](const auto& value) { return value.first == name; });
+    if (found == values_.end() || found->second.empty())
+      missing += (missing.empty() ? "" : ", ") + name;
+    else
+      ordered.push_back(*found);
+  }
+  if (!missing.empty()) {
+    for (auto& secret : ordered) workerd::clear_secret(secret.second);
+    throw Failed(FailureKind::not_found,
+                 "Card secret not set: " + missing +
+                     ". Set it in Settings > Card secrets, then run again",
+                 {{"secrets", missing}});
+  }
+  return ordered;
 }
 
 auto LocalExecutionService::run(const ExecutionRequest& request)
@@ -99,12 +214,16 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
       path_key(node.path) + (build.card_probe ? "|probe" : "");
   auto secrets = std::make_shared<WorkerSecrets>();
   try {
-    secrets->values = service_.card_secrets(node, request.stop);
+    secrets->values = request.secrets.card(node);
   } catch (const Failed& error) {
     if (error.failure.kind == FailureKind::not_found)
       invalidate(card_key, "a Card secret is no longer available");
     throw;
   }
+  // A resident worker belongs to one run, and the run's secret values are
+  // fixed when it starts; the salted digest ties the worker to the values it
+  // was started with.
+  const auto secret_slot = s.run_id + "\n" + card_key;
   std::string secret_version;
   if (node.settings.reuse_worker && !secrets->values.empty()) {
     crypto::Sha256 digest;
@@ -123,7 +242,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
     bool changed = false;
     {
       std::lock_guard lock(secrets_mutex_);
-      if (auto prior = secret_versions_.find(card_key);
+      if (auto prior = secret_versions_.find(secret_slot);
           prior != secret_versions_.end()) {
         changed = prior->second != secret_version;
         if (secret_version.empty())
@@ -131,7 +250,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
         else
           prior->second = secret_version;
       } else if (!secret_version.empty()) {
-        secret_versions_.emplace(card_key, secret_version);
+        secret_versions_.emplace(secret_slot, secret_version);
       }
     }
     if (changed) invalidate(card_key, "a Card secret changed");
@@ -140,17 +259,10 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   for (const auto& secret : secrets->values) s.secrets.push_back(secret.first);
 
   s.build_cached = build.cached;
-  s.emulator = build.emulator;
   s.execution_service = kLocalExecutionService;
-  // The environment and its invocation association must survive a crash
-  // before the worker can execute any code, including a reused build.
   try {
-    request.start([&](sql::Db& db) {
-      s.environment_id =
-          History::put_environment(db, s.run_id, build.environment);
-    });
+    request.start({});
   } catch (...) {
-    s.environment_id.clear();
     s.execution_service.clear();
     throw;
   }
@@ -174,17 +286,21 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   sp.packed_debug = service_.packed_debug();
   sp.sandbox = node.settings.sandbox;
   sp.shared_vm = !service_.options().gcroots_dir.empty();
-  sp.closure = build.environment.paths;
+  sp.closure = build.closure;
 #ifdef __linux__
   if (sp.sandbox.filesystem && sp.worker_binary.starts_with("/nix/store/")) {
     const auto end =
         sp.worker_binary.find('/', std::string_view("/nix/store/").size());
     const auto root = sp.worker_binary.substr(0, end);
-    if (std::ranges::find(sp.closure, root) == sp.closure.end()) {
-      std::lock_guard lock(closure_mutex_);
+    if (!std::ranges::contains(sp.closure, root)) {
+      std::unique_lock lock(closure_mutex_);
       auto found = worker_closures_.find(root);
-      if (found == worker_closures_.end())
-        found = worker_closures_.emplace(root, NixStore::closure(root)).first;
+      if (found == worker_closures_.end()) {
+        lock.unlock();
+        auto closure = NixStore::closure(root);
+        lock.lock();
+        found = worker_closures_.try_emplace(root, std::move(closure)).first;
+      }
       sp.closure.insert(sp.closure.end(), found->second.begin(),
                         found->second.end());
     }
@@ -215,8 +331,8 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
     std::filesystem::create_directories(sp.artifact_store);
   }
 
-  // The resident worker of this Card, if it runs the same build under the same
-  // conditions.
+  // The resident worker of this Card in this run, if it runs the same build
+  // under the same conditions. No worker serves more than one run.
   std::string key =
       build.package + "|" + std::to_string(sp.sandbox.filesystem) +
       std::to_string(sp.sandbox.pid) + std::to_string(sp.sandbox.ipc) +
@@ -232,13 +348,11 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
   const bool reuse = node.settings.reuse_worker;
   const auto worker_card =
       card_key + "|" + std::to_string(build.implementation_index);
-  auto lease = workers_.acquire(worker_card, key, sp, reuse);
+  auto lease = workers_.acquire(s.run_id, worker_card, key, sp, reuse);
   sp.secrets.reset();
-  s.worker_reused = lease.reused;
-  if (!lease.replaced.empty() && request.log)
-    request.log(
-        LogStream::standard_error,
-        "Resident worker state started fresh: " + lease.replaced + ".\n");
+  if (!lease.replaced.empty() && request.journal)
+    request.journal("fresh_state",
+                    "resident worker state started fresh: " + lease.replaced);
 
   workerd::Invocation invocation;
   invocation.inputs = request.inputs;
@@ -262,16 +376,33 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
           const WorkerViewRequest& control) {
         return service->view_control(origin, views, endpoint, control);
       };
+  CpuSampler cpu(lease.worker->process_id(), s, request.publish);
+  // The call has answered when its timing arrives; validation changes the
+  // summary next.
   invocation.on_timing = [&](int64_t begin, int64_t end) {
+    cpu.stop();
     request.on_timing(begin, end);
   };
-  invocation.validate = request.validate;
+  invocation.validate = [&](workerd::InvocationResult& result) {
+    cpu.stop();
+    if (request.validate) request.validate(result);
+  };
   auto completed = workerd::run_invocation(
       [&](auto worker, bool keep, const auto& reason) {
+        cpu.stop();
         workers_.release(std::move(worker), keep, reason);
       },
       lease, reuse, invocation);
-  if (!build.card_probe) service_.record_artifacts(s, completed.created);
+  cpu.stop();
+  if (!build.card_probe) {
+    service_.record_artifacts(s, completed.created);
+    // The Card has run: publishing never delays its start.
+    const auto error = service_.remote_execution().publish_local_build(
+        build.derivation, node.settings.push_outputs, s, request.publish,
+        request.stop);
+    if (!error.empty() && request.journal)
+      request.journal("push_failed", kPushFailedNote + error);
+  }
   return {std::move(completed.outputs), std::move(completed.failure)};
 }
 

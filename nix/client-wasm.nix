@@ -16,6 +16,7 @@ stdenvNoCC.mkDerivation {
       ../VERSION
       ../CMakeLists.txt
       ../client/CMakeLists.txt
+      ../protocol/include/tsugumi/protocol/parameter_float.hh
       ../client/include
       ../client/src/client.cc
       ../client/src/client_c.cc

@@ -8,7 +8,7 @@ set(TSUGUMI_CACERT "$ENV{TSUGUMI_CACERT}" CACHE FILEPATH "CA bundle from the Nix
 # One implementation of worker ownership and invocation, shared by the core and
 # remote launcher. Embed these objects in the core archive for installed users;
 # the engine does not link back to the core's scheduling or service layer.
-add_library(tsugumi_worker_runtime OBJECT src/worker_proc.cc src/worker_pool.cc src/worker_execution.cc src/local_transport.cc src/local_client.cc)
+add_library(tsugumi_worker_runtime OBJECT src/worker_proc.cc src/worker_host.cc src/worker_sandbox.cc src/worker_wire.cc src/worker_view.cc src/worker_call.cc src/worker_pool.cc src/worker_execution.cc src/local_transport.cc src/local_client.cc)
 target_include_directories(tsugumi_worker_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_link_libraries(tsugumi_worker_runtime PUBLIC tsugumi_trace_codec tsugumi_workerd_support tsugumi_worker_values Threads::Threads)

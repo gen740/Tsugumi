@@ -46,7 +46,7 @@ try {
     const { checkCardViewsInChromium, checkDawnWorkerInChromium } = await import('../tests/cardViewsBrowser.mjs')
     await checkLogInChromium(process.env.TSUGUMI_CHROMIUM, web, dir)
     await checkCardViewsInChromium(process.env.TSUGUMI_CHROMIUM, web, dir)
-    if (process.env.TSUGUMI_CHROMIUM_WEBGPU === '1')
+    if (process.platform === 'linux' || process.env.TSUGUMI_CHROMIUM_WEBGPU === '1')
       await checkDawnWorkerInChromium(process.env.TSUGUMI_CHROMIUM, web, dir)
   }
 } finally {

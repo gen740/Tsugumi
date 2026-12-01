@@ -10,11 +10,11 @@ folder there, a write succeeds and is gone with the sandbox."""
 
 from __future__ import annotations
 
-import json
 import os
 import socket
 
 from projects import card, conn, run_and_wait, start_run, write_nix_project as write
+from harness.control import write_host_path_bindings
 from harness.real_cards import TXT, accept_in_background, python_card, txt_main
 from tsugumi_client import RpcFailure, path, text
 from Tsugumi.Data.RunState import RunState
@@ -66,7 +66,7 @@ def test_a_sandboxed_card_reaches_no_port_and_no_file_of_this_host(core_factory,
         log = log_of(c, run_id, "probe")
         record = c.call("RunRecordRequest", runId=run_id, card=path("probe")).status
         why = record.failure and text(record.failure.diagnostic)
-        assert st.state == RunState.succeeded, (why, log, log_of(c, run_id, "probe", stream=2))
+        assert st.state == RunState.succeeded, (why, log, log_of(c, run_id, "probe", stream=1))
         assert "loopback: refused" in log and not accepted, log
         assert "read: no" in log and "of this host" not in log, log
         assert "project read: no" in log, log
@@ -131,10 +131,10 @@ def test_linux_switches_and_named_grants(core_factory, tmp_path):
         start_run(client, "enabled")
     assert failure.value.args_map["host_path_name"] == "sample_data"
     assert not client.call("RunHistoryRequest").runs
-    (daemon.control / "host-path-bindings.json").write_text(json.dumps({
+    write_host_path_bindings(daemon.control, {
         "sample_data": {"path": str(shared.resolve()), "write": True},
         "result": {"path": str(writable.resolve()), "write": True},
-    }))
+    })
     for name in scripts:
         run_id, status = run_and_wait(client, name)
         assert status.state == RunState.succeeded, log_of(client, run_id, name, 2)

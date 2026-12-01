@@ -2,8 +2,7 @@
 // preview in Settings and the preview in Card settings: Card data, geometry
 // and wire routing (world units; drawing multiplies by the zoom).
 import { D } from '../wire/rpc'
-import type { FlowDirection } from './prefs'
-import type { CardKind } from './session'
+import type { CardKind } from './cardDefinition'
 import type { PermissionKind } from './permissions'
 import { L } from '../i18n'
 
@@ -13,15 +12,16 @@ export type Rect = { x: number; y: number; width: number; height: number }
 /** One execution stage of an invocation, in the order the core runs them. */
 export enum Stage { waiting, prepare, evaluate, build, execute, validate, save, done }
 
-export const STAGE_INFO: Record<Stage, { label: string; active: string; icon: string; activeIcon: string; stream: D.LogStream }> = {
-  [Stage.waiting]: { label: L('入力待ち'), active: L('入力待ち'), icon: 'tray.and.arrow.down', activeIcon: 'tray.and.arrow.down', stream: D.LogStream.journal },
-  [Stage.prepare]: { label: L('スキーマ生成'), active: L('スキーマ生成中'), icon: 'shippingbox', activeIcon: 'shippingbox', stream: D.LogStream.build },
-  [Stage.evaluate]: { label: L('Nix 評価'), active: L('Nix 評価中'), icon: 'snowflake', activeIcon: 'snowflake', stream: D.LogStream.build },
-  [Stage.build]: { label: 'build', active: L('build 中'), icon: 'hammer', activeIcon: 'hammer', stream: D.LogStream.build },
-  [Stage.execute]: { label: 'run', active: L('実行中'), icon: 'play', activeIcon: 'play.fill', stream: D.LogStream.standard_output },
-  [Stage.validate]: { label: 'validate', active: L('出力を検証中'), icon: 'checkmark.shield', activeIcon: 'checkmark.shield', stream: D.LogStream.journal },
-  [Stage.save]: { label: L('保存'), active: L('保存中'), icon: 'externaldrive', activeIcon: 'externaldrive', stream: D.LogStream.journal },
-  [Stage.done]: { label: L('完了'), active: L('完了'), icon: 'flag.checkered', activeIcon: 'flag.checkered', stream: D.LogStream.journal },
+export const STAGE_INFO: Record<Stage, { label: string; name: string; active: string; icon: string; activeIcon: string; stream: D.LogStream }> = {
+  [Stage.waiting]: { label: L('入力待ち'), name: L('入力待ち'), active: L('入力待ち'), icon: 'tray.and.arrow.down', activeIcon: 'tray.and.arrow.down', stream: D.LogStream.journal },
+  [Stage.prepare]: { label: L('スキーマ生成'), name: L('準備'), active: L('スキーマ生成中'), icon: 'shippingbox', activeIcon: 'shippingbox', stream: D.LogStream.build },
+  [Stage.evaluate]: { label: L('Nix 評価'), name: L('Nix 評価'), active: L('Nix 評価中'), icon: 'snowflake', activeIcon: 'snowflake', stream: D.LogStream.build },
+  // `name` is the stage in words on a Card's face (the gist of a failure).
+  [Stage.build]: { label: 'build', name: 'build', active: L('build 中'), icon: 'hammer', activeIcon: 'hammer', stream: D.LogStream.build },
+  [Stage.execute]: { label: 'run', name: 'run', active: L('実行中'), icon: 'play', activeIcon: 'play.fill', stream: D.LogStream.output },
+  [Stage.validate]: { label: 'validate', name: 'validate', active: L('出力を検証中'), icon: 'checkmark.shield', activeIcon: 'checkmark.shield', stream: D.LogStream.journal },
+  [Stage.save]: { label: L('保存'), name: L('保存'), active: L('保存中'), icon: 'externaldrive', activeIcon: 'externaldrive', stream: D.LogStream.journal },
+  [Stage.done]: { label: L('完了'), name: L('完了'), active: L('完了'), icon: 'flag.checkered', activeIcon: 'flag.checkered', stream: D.LogStream.journal },
 }
 
 export function stageOfPhase(p: D.Phase): Stage | undefined {
@@ -47,31 +47,56 @@ export function stageParts(s: Stage): Stage[] {
   return [s]
 }
 
-export type StageStatus = 'pending' | 'running' | 'done' | 'cached' | 'reused' | 'failed' | 'cancelled' | 'notRun'
+/** `skipped`: the Card never received its inputs (a branch not taken);
+ *  `blocked`: it never ran because a Card upstream failed or stopped. */
+export type StageStatus = 'pending' | 'running' | 'done' | 'cached' | 'reused' | 'failed' | 'cancelled' | 'notRun' | 'skipped' | 'blocked'
 export const STAGE_STATUS_LABEL: Record<StageStatus, string> = {
   pending: L('未開始'), running: L('進行中'), done: L('完了'), cached: L('キャッシュを利用（処理なし）'),
   reused: L('この Run で準備済みのものを再利用'), failed: L('失敗'), cancelled: L('停止'), notRun: L('実行されませんでした'),
+  skipped: L('スキップ'), blocked: L('ブロック'),
+}
+
+/** Not reached: the stage did not run (yet). */
+export const unreachedStage = (s: StageStatus) => s === 'pending' || s === 'notRun' || s === 'skipped' || s === 'blocked'
+
+/** How a Card's stages that never ran look when the Card was skipped or blocked. */
+export function unreachedMark(state: D.CardState | undefined): StageStatus | undefined {
+  return state === D.CardState.skipped ? 'skipped' : state === D.CardState.blocked ? 'blocked' : undefined
+}
+
+/** A skipped or blocked Card's stages that never ran say so. */
+export function markedStages(p: StageProgress, state: D.CardState | undefined): StageProgress {
+  const mark = unreachedMark(state)
+  return mark ? { ...p, items: p.items.map((i) => (unreachedStage(i.status) ? { ...i, status: mark } : i)) } : p
 }
 
 export interface StageItem {
   stage: Stage
   status: StageStatus
   seconds?: number
+  /** Running, but waiting (for a free worker slot or its Nix store). */
+  waiting?: boolean
 }
 
 export interface StageProgress {
   items: StageItem[]
-  workerReused: boolean
+  /** The core's own stage that failed or stopped (a shown stage covers several). */
+  failedPart?: Stage
 }
 
 export const currentStage = (p: StageProgress | undefined) => p?.items.find((i) => i.status === 'running')
+export const failedStage = (p: StageProgress | undefined) => p?.items.find((i) => i.status === 'failed' || i.status === 'cancelled')
+
+/** A Card's stages before it ran in this run: all of them still to come. */
+export const notRunStages = (code: boolean): StageProgress =>
+  ({ items: applicableStages(code).map((stage) => ({ stage, status: 'pending' })) })
 
 /** The status of a shown stage from the core's stages it covers. */
 export function mergeStageStatus(parts: StageStatus[], ended: boolean): StageStatus {
   if (parts.includes('failed')) return 'failed'
   if (parts.includes('cancelled')) return 'cancelled'
   if (parts.includes('running')) return 'running'
-  const reached = parts.filter((p) => p !== 'pending' && p !== 'notRun')
+  const reached = parts.filter((p) => !unreachedStage(p))
   if (!reached.length) return parts[0] ?? 'pending'
   // Part of it done, the rest still to come: in progress while the call runs.
   if (reached.length < parts.length) return ended ? (reached.includes('done') ? 'done' : reached[0]) : 'running'
@@ -107,12 +132,17 @@ export interface CardNodeData {
   title: string
   kind: CardKind
   symbol?: string
-  /** Short description (one line on the Card, a Draft's content in a few;
-   *  the whole text on hover). */
+  /** Description (on hover; a Draft's content on its Card, a few lines; the
+   *  diagnostic of a Card whose definition cannot be read). */
   summary?: string
   inputs: PortData[]
   outputs: PortData[]
+  /** Why the Card does not run (it waits on a Draft): said in its status line. */
   result?: string
+  /** What the invocation is doing outside its stages (a file transfer, the
+   *  execution service's queue): told in the status line, which every Card
+   *  has, so the Card keeps its size and its wires stay where they are. */
+  activity?: string
   state?: D.CardState
   executionList?: boolean
   stage?: StageProgress
@@ -121,9 +151,14 @@ export interface CardNodeData {
   /** The run is still going on (a succeeded Card may run again). */
   runContinues: boolean
   failure?: string
+  /** Each worker's reason, when the Card failed because no worker could be
+   *  chosen and so never started (its face says so, the reasons on hover). */
+  notStarted?: string
+  /** When the latest invocation ended (ms since 1970, this machine's clock), and how long it took. */
+  endedAt?: number
+  seconds?: number
   errors: string[]
   warnings: string[]
-  collapsed: boolean
   /** What it may do beyond computing (network, no sandbox, host folders). */
   permissions?: PermissionKind[]
   /** A Draft being written on the canvas: the Card opens up for it. */
@@ -134,12 +169,22 @@ export interface CardNodeData {
   portGrid?: number
   /** Comments on the Card not resolved yet. */
   openComments?: number
+  /** Whether a running invocation is working (CPU time, last output), on hover. */
+  liveness?: string
+  /** What a remote execution waits for or does, in full (on hover; the
+   *  status line has the short form in `activity`). */
+  activityDetail?: string
+  /** Where the invocation runs (its execution service), on hover. */
+  worker?: string
 }
 
 export const isRouting = (d: CardNodeData) => d.kind === 'merge' || d.kind === 'collect'
 
-export type CardShape = 'card' | 'merge' | 'collect' | 'start'
-export const shapeOf = (k: CardKind): CardShape => (k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' ? k : 'card')
+export type CardShape = 'card' | 'merge' | 'collect' | 'start' | 'checkpoint'
+const shapeOf = (k: CardKind): CardShape =>
+  k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' || k === 'checkpoint' ? k : 'card'
+/** The round pills: the start Card and checkpoints. */
+const isPill = (shape: CardShape) => shape === 'start' || shape === 'checkpoint'
 
 /** Whether a wire is drawn dotted: either end is a Draft, with no code behind
  *  it yet (no `to` at the bar of a Card in Card's outputs or inputs). */
@@ -167,10 +212,11 @@ const gridLengthAtLeast = (length: number, grid: number) => 2 * grid * Math.ceil
 export class CardGeometry {
   static readonly width = 220
   static readonly header = 32
+  /** An ordinary Card's face: its name (up to two lines) and status line
+   *  beside the stage circles. Fixed: nothing about a run changes it. */
+  static readonly face = 46
   static readonly summaryRow = 15
   static readonly portRow = 15
-  static readonly resultRow = 18
-  static readonly stageRow = 22
   /** A Draft's content on the Card (three lines), and while it is being written. */
   static readonly draftRow = 50
   static readonly draftEditRow = 120
@@ -187,9 +233,9 @@ export class CardGeometry {
 
   readonly inputs: string[]
   readonly outputs: string[]
-  readonly collapsed: boolean
+  /** The name, status line and stage circles (code and Card in Card Cards). */
+  readonly face: boolean
   readonly summary: boolean
-  readonly result: boolean
   readonly stages: boolean
   readonly shape: CardShape
   readonly draft: boolean
@@ -197,19 +243,19 @@ export class CardGeometry {
   readonly untitled: boolean
   readonly grid?: number
 
-  constructor(d: CardNodeData, readonly flow: FlowDirection) {
+  constructor(d: CardNodeData) {
     // A Draft and a Card whose definition cannot be read have no ports.
     const portless = d.kind === 'draft' || d.kind === 'invalid'
     this.inputs = portless ? [] : d.inputs.map((p) => p.name)
     this.outputs = portless ? [] : d.outputs.map((p) => p.name)
-    this.collapsed = d.collapsed
     this.draft = d.kind === 'draft'
     this.draftEditing = this.draft && !!d.draftEditing
-    this.untitled = this.draft && !!d.untitled && !this.draftEditing && !d.collapsed
-    // The small ones keep their shape: their summary is on hover.
-    this.summary = d.summary !== undefined && !isRouting(d) && d.kind !== 'trigger' && !this.draft
-    // Rows are reserved by kind, so a run never makes a Card grow or shrink.
-    this.result = d.result !== undefined
+    this.untitled = this.draft && !!d.untitled && !this.draftEditing
+    this.face = d.kind === 'code' || d.kind === 'subgraph'
+    // A description is on hover; a Card whose definition cannot be read says
+    // why on a row of its own.
+    this.summary = d.summary !== undefined && d.kind === 'invalid'
+    // The face is the same for every state, so a run never makes a Card grow or shrink.
     this.stages = d.kind === 'code'
     this.shape = shapeOf(d.kind)
     this.grid = d.portGrid
@@ -223,7 +269,11 @@ export class CardGeometry {
       // The start Card: its name and a run button, nothing more.
       case 'start':
         if (!this.grid) return { width: 116, height: 34 }
-        return { width: gridLengthNear(116, this.grid), height: this.flow === 'leftToRight' ? 2 * CardGeometry.rowPitch(this.grid) : 34 }
+        return { width: gridLengthNear(116, this.grid), height: 34 }
+      // A checkpoint: its flag, its name and when the last run reached it.
+      case 'checkpoint':
+        if (!this.grid) return { width: 168, height: 34 }
+        return { width: gridLengthNear(168, this.grid), height: 34 }
       default: return { width: 0, height: 0 }
     }
   }
@@ -280,10 +330,8 @@ export class CardGeometry {
   get cardWidth() {
     if (!this.grid) return CardGeometry.width
     let w = gridLengthNear(CardGeometry.width, this.grid)
-    if (this.flow === 'topToBottom') {
-      for (const count of [this.inputs.length, this.outputs.length]) {
-        if (count > 1) w = Math.max(w, gridLengthAtLeast((count - 1) * this.edgePitch(count, this.grid) + 2 * CardGeometry.portMargin, this.grid))
-      }
+    for (const count of [this.inputs.length, this.outputs.length]) {
+      if (count > 1) w = Math.max(w, gridLengthAtLeast((count - 1) * this.edgePitch(count, this.grid) + 2 * CardGeometry.portMargin, this.grid))
     }
     return w
   }
@@ -299,33 +347,12 @@ export class CardGeometry {
   }
 
   private get bandIn() {
-    return this.shape !== 'card' && this.flow === 'topToBottom' && this.showLabels(true) ? CardGeometry.portRow : 0
+    return this.shape !== 'card' && this.showLabels(true) ? CardGeometry.portRow : 0
   }
   private get bandOut() {
-    return this.shape !== 'card' && this.flow === 'topToBottom' && this.showLabels(false) ? CardGeometry.portRow : 0
+    return this.shape !== 'card' && this.showLabels(false) ? CardGeometry.portRow : 0
   }
 
-  get portBand() {
-    if (this.flow !== 'leftToRight' || this.shape !== 'card') return 0
-    const count = Math.max(this.inputs.length, this.outputs.length, 1)
-    if (this.draft) {
-      // A Draft's wire anchors sit at the middle of its sides, with no port rows.
-      // On the grid they do not close up, so it makes room.
-      if (!this.grid) return 0
-      return Math.max(0, count * CardGeometry.rowPitch(this.grid) + 8 - this.contentHeight)
-    }
-    if (!this.grid) return count * CardGeometry.portRow
-    const p = CardGeometry.rowPitch(this.grid)
-    return this.firstRow(p) - this.rowsTop + (count - 1) * p + CardGeometry.portRow / 2
-  }
-  /** Where the rows of a left-to-right Card begin, under its header and summary. */
-  private get rowsTop() {
-    return CardGeometry.header + (this.summary ? CardGeometry.summaryRow : 0)
-  }
-  /** The first grid line a port's row fits under them. */
-  private firstRow(pitch: number) {
-    return Math.ceil((this.rowsTop + CardGeometry.portRow / 2) / pitch) * pitch
-  }
   /** The header, or what is left of it over the content of a Draft without a name. */
   get headerRow() {
     return this.untitled ? CardGeometry.untitledTop : CardGeometry.header
@@ -335,25 +362,24 @@ export class CardGeometry {
     return !this.draft ? 0 : this.draftEditing ? CardGeometry.draftEditRow : CardGeometry.draftRow
   }
   get topLabels() {
-    return this.shape === 'card' && this.flow === 'topToBottom' && this.showLabels(true) ? CardGeometry.portRow : 0
+    return this.shape === 'card' && this.showLabels(true) ? CardGeometry.portRow : 0
   }
   get bottomLabels() {
-    return this.shape === 'card' && this.flow === 'topToBottom' && this.showLabels(false) ? CardGeometry.portRow : 0
+    return this.shape === 'card' && this.showLabels(false) ? CardGeometry.portRow : 0
   }
 
   get size() {
-    if (this.shape === 'start') return this.routingSize
+    if (isPill(this.shape)) return this.routingSize
     if (this.shape !== 'card') {
       const r = this.routingSize
-      return this.flow === 'topToBottom' ? { width: r.width, height: this.bandIn + r.height + this.bandOut } : { width: r.height + 60, height: r.width }
+      return { width: r.width, height: this.bandIn + r.height + this.bandOut }
     }
-    if (this.collapsed) return { width: this.cardWidth, height: CardGeometry.header }
-    return { width: this.cardWidth, height: this.contentHeight + this.portBand }
+    return { width: this.cardWidth, height: this.contentHeight }
   }
   /** A Card's height without its port rows. */
   private get contentHeight() {
-    return this.topLabels + this.headerRow + (this.summary ? CardGeometry.summaryRow : 0) + this.draftRow +
-      (this.result ? CardGeometry.resultRow : 0) + (this.stages ? CardGeometry.stageRow : 0) + this.bottomLabels + 4
+    if (this.face) return this.topLabels + CardGeometry.face + this.bottomLabels
+    return this.topLabels + this.headerRow + (this.summary ? CardGeometry.summaryRow : 0) + this.draftRow + this.bottomLabels + 4
   }
   get height() {
     return this.size.height
@@ -362,9 +388,8 @@ export class CardGeometry {
   /** The outline's frame inside the Card's box. */
   get outlineRect(): Rect {
     const s = this.size
-    if (this.shape === 'card' || this.shape === 'start') return { x: 0, y: 0, ...s }
-    if (this.flow === 'topToBottom') return { x: 0, y: this.bandIn, width: s.width, height: s.height - this.bandIn - this.bandOut }
-    return { x: 30, y: 0, width: s.width - 60, height: s.height }
+    if (this.shape === 'card' || isPill(this.shape)) return { x: 0, y: 0, ...s }
+    return { x: 0, y: this.bandIn, width: s.width, height: s.height - this.bandIn - this.bandOut }
   }
 
   /** The outline (Card box, triangle, funnel) inside `r`, as SVG path data.
@@ -376,11 +401,10 @@ export class CardGeometry {
       case 'card':
         return roundedRect(r, 9 * cornerScale)
       case 'start':
+      case 'checkpoint':
         return roundedRect(r, r.height / 2)
       case 'collect': {
-        const point = (across: number, along: number) => this.flow === 'topToBottom'
-          ? P(r.x + r.width * across, r.y + r.height * along)
-          : P(r.x + r.width * along, r.y + r.height * across)
+        const point = (across: number, along: number) => P(r.x + r.width * across, r.y + r.height * along)
         return roundedPolygon([
           point(0, 0), point(1, 0), point(0.65, 0.57), point(0.65, 1), point(0.35, 1), point(0.35, 0.57),
         ], 3 * cornerScale)
@@ -389,14 +413,9 @@ export class CardGeometry {
         // Triangle: downstream apex. The apex is listed
         // twice so it stays sharp: the ports of that side are on its very tip.
         // Its corners shrink with the zoom, as `r` does.
-        const radius = (7 * (this.flow === 'topToBottom' ? r.height : r.width)) / this.routingSize.height
-        const right = r.x + r.width, bottom = r.y + r.height
-        if (this.flow === 'topToBottom') {
-          const apex = P(r.x + r.width / 2, bottom)
-          return roundedPolygon([P(r.x, r.y), P(right, r.y), apex, apex], radius)
-        }
-        const apex = P(right, r.y + r.height / 2)
-        return roundedPolygon([P(r.x, r.y), apex, apex, P(r.x, bottom)], radius)
+        const radius = (7 * r.height) / this.routingSize.height
+        const apex = P(r.x + r.width / 2, r.y + r.height)
+        return roundedPolygon([P(r.x, r.y), P(r.x + r.width, r.y), apex, apex], radius)
       }
     }
   }
@@ -405,12 +424,12 @@ export class CardGeometry {
    *  flow, and in a triangle toward the wide edge, where it has room. */
   iconCenter(r: Rect): Pt {
     const along = this.shape === 'merge' || this.shape === 'collect' ? 0.38 : 0.5
-    return this.flow === 'topToBottom' ? { x: r.x + r.width / 2, y: r.y + r.height * along } : { x: r.x + r.width * along, y: r.y + r.height / 2 }
+    return { x: r.x + r.width / 2, y: r.y + r.height * along }
   }
 
   /** The segment ports of one side are spread along (top-to-bottom: an x range). */
   private edgeSpan(input: boolean) {
-    if (this.shape === 'card' || this.shape === 'start') {
+    if (this.shape === 'card' || isPill(this.shape)) {
       const w = this.shape === 'card' ? this.cardWidth : this.routingSize.width
       return { start: 0, width: w }
     }
@@ -436,19 +455,16 @@ export class CardGeometry {
     if (!list.length) return false
     // Draft attachment points have no labels.
     if (this.draft) return false
-    if (this.shape === 'card' && this.collapsed) return false
-    if (this.shape === 'start') return false
+    if (isPill(this.shape)) return false
     if (this.shape === 'merge' || this.shape === 'collect') return false
     return this.spacing(input) >= CardGeometry.minLabel
   }
 
   /** Where wires attach directly to a Draft: the middle of either side. */
   newPort(output: boolean): Pt | undefined {
-    if (!this.draft || this.collapsed || (output ? this.outputs : this.inputs).length) return undefined
+    if (!this.draft || (output ? this.outputs : this.inputs).length) return undefined
     const r = this.outlineRect
-    return this.flow === 'topToBottom'
-      ? { x: this.cardWidth / 2, y: output ? r.y + r.height : r.y }
-      : { x: output ? this.cardWidth : 0, y: this.grid ? snapToGrid(r.y + r.height / 2, CardGeometry.rowPitch(this.grid)) : r.y + r.height / 2 }
+    return { x: this.cardWidth / 2, y: output ? r.y + r.height : r.y }
   }
 
   /** Routing bodies retain room for moving at every zoom. */
@@ -465,29 +481,15 @@ export class CardGeometry {
     const index = Math.max(0, list.indexOf(name))
     const n = Math.max(list.length, 1)
     const r = this.outlineRect
-    if (this.shape === 'start') {
-      // Its one output, in the middle of the downstream edge.
-      return this.flow === 'topToBottom' ? { x: r.x + r.width / 2, y: r.y + r.height } : { x: r.x + r.width, y: r.y + r.height / 2 }
+    if (isPill(this.shape)) {
+      // Its one output (and a checkpoint's one input), in the middle of its edge.
+      return { x: r.x + r.width / 2, y: output ? r.y + r.height : r.y }
     }
     const along = this.alongGrid(index, list.length, output)
-    if (this.flow === 'topToBottom') {
-      const y = output ? r.y + r.height : r.y
-      if (along !== undefined) return { x: along, y }
-      const span = this.edgeSpan(!output)
-      return { x: span.start + (span.width * (index + 1)) / (n + 1), y }
-    }
-    if (this.shape !== 'card') {
-      if (along !== undefined) return { x: output ? r.x + r.width : r.x, y: r.y + along }
-      const h = output ? 0 : r.height
-      return { x: output ? r.x + r.width : r.x, y: r.y + r.height / 2 - h / 2 + (h * (index + 1)) / (n + 1) }
-    }
-    const x = output ? this.cardWidth : 0
-    if (this.collapsed) return { x, y: this.grid ? snapToGrid(CardGeometry.header / 2, CardGeometry.rowPitch(this.grid)) : CardGeometry.header / 2 }
-    if (this.grid) {
-      const p = CardGeometry.rowPitch(this.grid)
-      return { x, y: this.firstRow(p) + index * p }
-    }
-    return { x, y: this.rowsTop + index * CardGeometry.portRow + CardGeometry.portRow / 2 }
+    const y = output ? r.y + r.height : r.y
+    if (along !== undefined) return { x: along, y }
+    const span = this.edgeSpan(!output)
+    return { x: span.start + (span.width * (index + 1)) / (n + 1), y }
   }
 }
 
@@ -499,7 +501,7 @@ function roundedRect(r: Rect, rad: number): string {
 
 /** A closed polygon with rounded corners (SVG path data): each corner is cut
  *  `radius` along its sides (at most half of them; a side of no length leaves it sharp). */
-export function roundedPolygon(pts: Pt[], radius: number): string {
+function roundedPolygon(pts: Pt[], radius: number): string {
   const n = pts.length
   if (n < 3) return ''
   const mid = (a: Pt, b: Pt) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
@@ -549,24 +551,15 @@ export type WireRoute = { d: string; pts: Pt[]; curved: boolean }
  *  crossings of other wires, leaving and entering its ports along the flow.
  *  The same path draws and hit-tests a wire. */
 export class WireRouter {
-  /** The Cards as the search sees them: computed top-to-bottom (left-to-right swaps x and y). */
-  private readonly frame: Rect[]
   private cardLines?: { xs: number[]; ys: number[] }
-  /** The wires routed so far, for the search to keep off them (in the search's frame). */
+  /** The wires routed so far, for the search to keep off them. */
   private routed: RoutedRun[] = []
 
-  constructor(readonly flow: FlowDirection, readonly obstacles: Rect[]) {
-    this.frame = flow === 'leftToRight' ? obstacles.map((r) => ({ x: r.y, y: r.x, width: r.height, height: r.width })) : obstacles
-  }
-
-  private toFrame(p: Pt): Pt {
-    return this.flow === 'leftToRight' ? { x: p.y, y: p.x } : p
-  }
+  constructor(readonly obstacles: Rect[]) {}
 
   /** A wire that goes along the flow, however little, and crosses no Card on the short way. */
   isForward(a: Pt, b: Pt) {
-    const along = this.flow === 'topToBottom' ? b.y - a.y : b.x - a.x
-    return along >= 0 && !this.crossesCard(a, b)
+    return b.y - a.y >= 0 && !this.crossesCard(a, b)
   }
 
   /** The cheap first check: most wires end here, and only Cards near the curve are looked at. */
@@ -598,12 +591,8 @@ export class WireRouter {
   /** Leaves and enters along the flow: by half the distance, and by more only
    *  as far as the ports are apart across it, so close ports are joined straight. */
   private controls(a: Pt, b: Pt): [Pt, Pt] {
-    if (this.flow === 'topToBottom') {
-      const dy = Math.max(Math.abs(b.y - a.y) / 2, Math.min(30, Math.abs(b.x - a.x) / 2))
-      return [{ x: a.x, y: a.y + dy }, { x: b.x, y: b.y - dy }]
-    }
-    const dx = Math.max(Math.abs(b.x - a.x) / 2, Math.min(30, Math.abs(b.y - a.y) / 2))
-    return [{ x: a.x + dx, y: a.y }, { x: b.x - dx, y: b.y }]
+    const dy = Math.max(Math.abs(b.y - a.y) / 2, Math.min(30, Math.abs(b.x - a.x) / 2))
+    return [{ x: a.x, y: a.y + dy }, { x: b.x, y: b.y - dy }]
   }
 
   /** One wire, keeping off those already routed. */
@@ -627,24 +616,22 @@ export class WireRouter {
     })
     for (const i of order) {
       const { a, b } = wires[i]
-      const pts = this.search(this.toFrame(a), this.toFrame(b))
+      const pts = this.search(a, b)
       if (!pts) {
         // Shut in by Cards touching all around: nothing is free to take.
         out[i] = this.curve(a, b)
         continue
       }
       this.remember(a, pts, false)
-      const world = pts.map((p) => this.toFrame(p))
-      out[i] = { d: orthogonal(world, 10), pts: world, curved: false }
+      out[i] = { d: orthogonal(pts, 10), pts, curved: false }
     }
     return out as WireRoute[]
   }
 
   private remember(a: Pt, pts: Pt[], curved: boolean) {
-    const frame = curved ? pts.map((p) => this.toFrame(p)) : pts
-    const xs = frame.map((p) => p.x), ys = frame.map((p) => p.y)
+    const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y)
     const x = Math.min(...xs), y = Math.min(...ys)
-    this.routed.push({ a, pts: frame, box: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }, curved })
+    this.routed.push({ a, pts, box: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }, curved })
   }
 
   /** How far along the flow a port's wire has to run to get out of a Card's box (0: not in it). */
@@ -693,19 +680,19 @@ export class WireRouter {
       })
       return out
     }
-    const xe = this.frame.flatMap((o) => [o.x, o.x + o.width]), ye = this.frame.flatMap((o) => [o.y, o.y + o.height])
+    const xe = this.obstacles.flatMap((o) => [o.x, o.x + o.width]), ye = this.obstacles.flatMap((o) => [o.y, o.y + o.height])
     this.cardLines = {
-      xs: [...this.frame.flatMap((o) => [o.x - WIRE.clearance, o.x + o.width + WIRE.clearance]), ...lines(xe)],
-      ys: [...this.frame.flatMap((o) => [o.y - WIRE.clearance, o.y + o.height + WIRE.clearance]), ...lines(ye)],
+      xs: [...this.obstacles.flatMap((o) => [o.x - WIRE.clearance, o.x + o.width + WIRE.clearance]), ...lines(xe)],
+      ys: [...this.obstacles.flatMap((o) => [o.y - WIRE.clearance, o.y + o.height + WIRE.clearance]), ...lines(ye)],
     }
     return this.cardLines
   }
 
-  /** The cheapest path from port to port (A* over grid node and direction of travel),
-   *  in the search's frame. Ties go to the lowest state, so nothing depends on chance. */
+  /** The cheapest path from port to port (A* over grid node and direction of travel).
+   *  Ties go to the lowest state, so nothing depends on chance. */
   private search(a: Pt, b: Pt): Pt[] | null {
     // A Card laid over a port is no wall for its wire: the wire runs under it.
-    const obstacles = this.frame.filter((o) => this.depth(o, a, 1) <= WIRE.portDepth && this.depth(o, b, -1) <= WIRE.portDepth)
+    const obstacles = this.obstacles.filter((o) => this.depth(o, a, 1) <= WIRE.portDepth && this.depth(o, b, -1) <= WIRE.portDepth)
     const out = this.clear(a, 1, obstacles), into = this.clear(b, -1, obstacles)
     const along = into.y - out.y
     const first = { x: out.x, y: out.y + this.stub(out, 1, along, obstacles) }
@@ -806,7 +793,9 @@ export class WireRouter {
       const vlo = horizontal ? o.y : o.x, vhi = vlo + (horizontal ? o.height : o.width)
       if (u0 < hi && u1 > lo && v > vlo && v < vhi) return Infinity
       const c = WIRE.clearance
-      cost += WIRE.near * Math.max(0, Math.min(u1, hi + c) - Math.max(u0, lo - c))
+      // Closer costs more: along a Card's edge a wire pays the most.
+      const gap = Math.max(0, vlo - v, v - vhi)
+      cost += WIRE.near * (c - gap) * Math.max(0, Math.min(u1, hi + c) - Math.max(u0, lo - c))
     }
     for (const w of near.wires) {
       const lo = horizontal ? w.box.x : w.box.y, hi = lo + (horizontal ? w.box.width : w.box.height)
@@ -930,7 +919,7 @@ function orthogonal(pts: Pt[], radius: number): string {
   return d
 }
 
-export function bezier(a: Pt, c1: Pt, c2: Pt, b: Pt, t: number): Pt {
+function bezier(a: Pt, c1: Pt, c2: Pt, b: Pt, t: number): Pt {
   const u = 1 - t
   return {
     x: u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x,

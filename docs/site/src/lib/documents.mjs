@@ -33,16 +33,21 @@ const STORY = [
   {
     out: 'pages/philosophy.html', source: 'docs/Philosophy.md', know: true,
     figures: [
-      ['I would like to call research done this way', 'driven', 'People ask the questions. AI runs the trials. People give them meaning, again.'],
-      ['Can the speed at which people understand', 'outpace', 'How fast AI tries, and how fast people understand. The gap keeps widening.'],
+      ['research that is both more enjoyable and more creative', 'driven', 'People ask the questions. AI runs the trials. People give them meaning, again.'],
+      ['Can human understanding and judgment keep pace', 'outpace', 'How fast AI tries, and how fast people understand. The gap keeps widening.'],
+      ['becomes the wire connecting Card to Card', 'name', 'A single thread drawn from the temari becomes the wire between Card and Card.'],
+      ['A winter visitor to Japan about 24 cm long', 'walk', 'A few hops, a stop, and it stands up straight to look around.'],
+      ['In an age that tells results with ever more words', 'hush', 'Saying little, it offers the accumulated attempts.'],
+      ['Started by a PhD student at the University of Tokyo', 'author', 'Yasuda Auditorium, the University of Tokyo. Research that reads the universe with AI, like joining up the stars.'],
+    ],
+  },
+  {
+    out: 'pages/background.html', source: 'docs/Background.md', know: true,
+    figures: [
       ['A person who has been away from driving', 'driver', 'Someone who had handed over the wheel is suddenly asked to take it back.'],
       ['I feel that using AI in research has exactly', 'grasp', 'Being within reach is not the same as understanding. In driving, and in research.'],
       ['Check how the samples were chosen', 'curve', 'A beautiful line through the chosen points only, and the line with the excluded points put back.'],
       ['That is why I want the process of trial and error', 'partial', 'Change the conditions of the Card you were curious about, and run again from there.'],
-      ['a single thread drawn from the temari becomes the wire', 'name', 'A single thread drawn from the temari becomes the wire between Card and Card.'],
-      ['It comes to Japan as a winter bird', 'walk', 'A few hops, a stop, and it stands up straight to look around.'],
-      ['In an age that tells results with ever more words', 'hush', 'Saying little, it offers the accumulated attempts.'],
-      ['A first-year PhD student at the University of Tokyo', 'author', 'Yasuda Auditorium, the University of Tokyo. Research that reads the universe with AI, like joining up the stars.'],
     ],
   },
   {

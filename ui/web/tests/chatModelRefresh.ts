@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { ChatRowKind, ChatRowState, EventKind, Role } from '../shared/gen/tsugumi/agent'
 import { Observable } from '../src/model/observable'
 import { LiveCodePlayer } from '../src/model/liveCode'
 
@@ -12,7 +13,7 @@ page.EventSource = class { constructor() { stream = this } }
 const originalFetch = globalThis.fetch, originalInterval = globalThis.setInterval
 let intervals = 0, reads = 0
 let selected = 'gpt-6.1-sol', accepted: string | undefined
-const provider = () => ({ name: 'ChatGPT', model: accepted ?? selected, api: 'openAIResponses', plan: true, remote: true, modelNames: {} })
+const provider = () => ({ name: 'ChatGPT', model: accepted ?? selected, provider: 'chatgpt' as const, plan: true, remote: true, modelNames: {} })
 const settings = () => ({ provider: 'chatgpt', chatGPTModel: selected, chatProvider: provider(), revision: 'host:1' })
 const flush = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
 globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => { intervals++; return originalInterval(...args) }) as typeof setInterval
@@ -81,7 +82,7 @@ try {
   await flush()
   assert.equal(chat.provider.model, accepted, 'edits during a turn preserve the accepted model')
   accepted = undefined
-  controller.handle({ kind: 'finished' })
+  controller.handle({ kind: EventKind.finished })
   await flush()
   assert.equal(chat.provider.model, 'next-turn-model', 'turn end shows the next selection')
   leave()
@@ -128,8 +129,8 @@ console.log('chat model refresh: presentation, settings stream, local writes and
 {
   const original = globalThis.fetch
   const pending: { path: string; resolve(value: any): void; reject(error: Error): void }[] = []
-  const textRow = (text: string) => ({ id: text, kind: 'text', role: 'assistant', text, name: '', arguments: '', result: '', state: '', archived: false, summaryJa: '', summaryEn: '', scopeJa: '', scopeEn: '', instruction: '', failed: 0, recovered: 0, links: [], children: [] })
-  const snapshot = (id: string, text: string) => ({ conversation: { id, rows: text ? [textRow(text)] : [], messages: text ? [{ role: 'assistant', content: [{ type: 'text', text }] }] : [], archive: [], usage: {} }, provider: {}, busy: false })
+  const textRow = (text: string) => ({ id: text, kind: ChatRowKind.text, role: Role.assistant, text, name: '', arguments: '', result: '', state: ChatRowState.none, archived: false, summaryJa: '', summaryEn: '', instruction: '', failed: 0, recovered: 0, links: [], children: [] })
+  const snapshot = (id: string, text: string) => ({ conversation: { id, rows: text ? [textRow(text)] : [], messages: text ? [{ role: Role.assistant, content: [{ type: 'text', text }] }] : [], archive: [], usage: {} }, provider: {}, busy: false })
   globalThis.fetch = ((path: string) => new Promise((resolve, reject) => pending.push({ path, resolve: value => resolve({ ok: true, json: async () => value } as Response), reject }))) as typeof fetch
   const c = Object.create(ChatController.prototype) as any
   Object.assign(c, { session: { dir: '/preserved' }, items: [{ id: 'original', role: 'assistant', text: 'original' }], currentId: 'old', displayedId: 'old', available: true, folders: [], turn: 0, reload: 0, contentRevision: 0, changed() {}, noteWriting() { return false } })

@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+import sys
 
 import flatbuffers
 import pytest
@@ -52,5 +53,19 @@ def native_card(package, source, outputs=()):
     fixture.write_text(card_source(source, outputs))
     subprocess.run([compiler, "-shared", "-fPIC", "-pthread", "-I",
                     str(ROOT / "protocol/include"), str(fixture), "-o",
-                    str(library / "main.so")], check=True, capture_output=True, text=True, timeout=30)
+                    str(library / "card.so")], check=True, capture_output=True, text=True, timeout=30)
     return str(package)
+
+
+def static_result_card(directory, outputs=()):
+    package = directory / "package"
+    native_card(package, STATIC_RESULT_ENTRY, outputs)
+    if sys.platform != "darwin":
+        return str(package)
+    # Seatbelt's identity isolation reads native packages from the store.
+    # Keep the result rooted for as long as pytest owns the fixture directory.
+    result = directory / "result"
+    subprocess.run(["nix", "--extra-experimental-features", "nix-command", "build",
+                    "--offline", "--impure", "--expr", 'builtins.path { path = ./.; name = "tsugumi-test-card"; }',
+                    "--out-link", str(result)], cwd=package, check=True, timeout=30)
+    return str(result.resolve(strict=True))

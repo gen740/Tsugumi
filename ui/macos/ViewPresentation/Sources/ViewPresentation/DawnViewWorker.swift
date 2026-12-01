@@ -35,18 +35,22 @@ final class DawnViewWorker: @unchecked Sendable {
   private let onWaiting: @MainActor (Bool) -> Void
   private let onSend: @MainActor (String, Data, @escaping () -> Void) -> Void
   private let onAudioFailure: @MainActor (String?) -> Void
+  /// Answers a request on the view thread; the window acts on it later.
+  private let onRequest: @Sendable (CardViewRequest) -> Int32
   private(set) var native: OpaquePointer?
   var audio: DawnAudioRing?
 
   init?(recipients: Set<String>, onWaiting: @escaping @MainActor (Bool) -> Void,
         onSend: @escaping @MainActor (String, Data, @escaping () -> Void) -> Void,
-        onAudioFailure: @escaping @MainActor (String?) -> Void) {
+        onAudioFailure: @escaping @MainActor (String?) -> Void,
+        onRequest: @escaping @Sendable (CardViewRequest) -> Int32 = { _ in -1 }) {
     guard let stop = tsugumi_view_stop_create() else { return nil }
     self.stop = stop
     self.recipients = recipients
     self.onWaiting = onWaiting
     self.onSend = onSend
     self.onAudioFailure = onAudioFailure
+    self.onRequest = onRequest
     let thread = Thread { [self] in run() }
     thread.name = "Tsugumi Dawn view"
     thread.qualityOfService = .userInteractive
@@ -114,6 +118,32 @@ final class DawnViewWorker: @unchecked Sendable {
       .send(to, bytes: bytes, size: Int(size))
   }
 
+  /// The tsugumi_view_* requests, already checked by the host.
+  private static let request: tsugumi_view_host_request_fn = { context, kind, texts, numbers, count in
+    guard let context else { return -1 }
+    let worker = Unmanaged<DawnViewWorker>.fromOpaque(context).takeUnretainedValue()
+    func text(_ i: Int) -> String? { texts?[i].flatMap { String(validatingCString: $0) } }
+    func number(_ i: Int) -> CGFloat { CGFloat(numbers?[i] ?? 0) }
+    let request: CardViewRequest
+    switch Int(kind) {
+    case Int(TSUGUMI_HOST_REQUEST_NOTIFY):
+      guard let title = text(0), let body = text(1), let sound = text(2) else { return -1 }
+      request = .notify(title: title, body: body, sound: sound)
+    case Int(TSUGUMI_HOST_REQUEST_DRAG):
+      request = .dragRegions((0..<Int(count)).map {
+        CGRect(x: number($0 * 4), y: number($0 * 4 + 1), width: number($0 * 4 + 2), height: number($0 * 4 + 3))
+      })
+    case Int(TSUGUMI_HOST_REQUEST_SIZE):
+      request = .size(width: number(0), height: number(1))
+    case Int(TSUGUMI_HOST_REQUEST_COPY):
+      guard let copied = text(0) else { return -1 }
+      request = .copy(copied)
+    default:
+      return -1
+    }
+    return worker.onRequest(request)
+  }
+
   private static let waiting: tsugumi_view_host_waiting_fn = { context, waiting in
     guard let context else { return }
     let worker = Unmanaged<DawnViewWorker>.fromOpaque(context).takeUnretainedValue()
@@ -127,7 +157,8 @@ final class DawnViewWorker: @unchecked Sendable {
       wasm.withUnsafeBytes { bytes in
         tsugumi_view_host_create(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
           Unmanaged.passUnretained(layer).toOpaque(), width, height, scale, timeOrigin, stop,
-          Self.send, Self.waiting, Unmanaged.passUnretained(self).toOpaque(), error.baseAddress, error.count)
+          Self.send, Self.waiting, Self.request, Unmanaged.passUnretained(self).toOpaque(),
+          error.baseAddress, error.count)
       }
     }
     native = created

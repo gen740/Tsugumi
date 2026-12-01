@@ -13,6 +13,8 @@ struct LayoutFailure : std::runtime_error {
 };
 auto ValidateLayout(const std::string& text,
                     const std::set<std::string>& removed = {}) -> std::string;
+auto CompletePositions(const Tsugumi::Host::LayoutCompleteRequest& request)
+    -> Tsugumi::Host::LayoutCompletedT;
 auto LayoutHandles(Tsugumi::Host::RequestPayload type) -> bool;
 auto LayoutHandle(const Tsugumi::Host::Request& request, uint64_t id)
     -> std::string;

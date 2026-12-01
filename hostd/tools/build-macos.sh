@@ -26,6 +26,7 @@ run() {
   env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" \
     TSUGUMI_FLATBUFFERS_SOURCE="${TSUGUMI_FLATBUFFERS_SOURCE:?}" \
     HOSQ_INCLUDE_DIR="$HOSQ_INCLUDE_DIR" \
+    TSUGUMI_BOOST_HEADERS="${TSUGUMI_BOOST_HEADERS:?}" \
     TSUGUMI_CACERT="${TSUGUMI_CACERT:?}" \
     TSUGUMI_CARD_NIXPKGS_REV="${TSUGUMI_CARD_NIXPKGS_REV:?}" \
     TSUGUMI_CARD_NIXPKGS_NARHASH="${TSUGUMI_CARD_NIXPKGS_NARHASH:?}" \
@@ -42,11 +43,12 @@ run "$cmake_path" --fresh -S "$repo" -B "$repo/build-host" -G Ninja \
   -DPython3_EXECUTABLE="$(command -v python3)" \
   -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DCMAKE_OSX_SYSROOT="$sdk_path" \
   -Dflatbuffers_DIR="$flatbuffers_root/lib/cmake/flatbuffers" \
+  -DTSUGUMI_BOOST_HEADERS="$TSUGUMI_BOOST_HEADERS" \
   -DTSUGUMI_CLIENT_CURL_LIBRARY="$sdk_path/usr/lib/libcurl.tbd" \
   -DCURL_LIBRARY="$sdk_path/usr/lib/libcurl.tbd" -DCURL_LIBRARY_RELEASE="$sdk_path/usr/lib/libcurl.tbd" \
   -DCURL_LIBRARY_DEBUG="$sdk_path/usr/lib/libcurl.tbd" -DCURL_INCLUDE_DIR="$sdk_path/usr/include" \
   -DTSUGUMI_HOST_SQLITE_LIBRARY="$sdk_path/usr/lib/libsqlite3.tbd"
-run "$cmake_path" --build "$repo/build-host" --target tsugumi-hostd tsugumi tsugumi-view-host
+run "$cmake_path" --build "$repo/build-host" --target tsugumi-hostd tsugumi-agentd tsugumi tsugumi-view-host
 
 view_licenses="$repo/build-host/Resources/view-licenses"
 install -d "$view_licenses/dawn" "$view_licenses/wasmtime"
@@ -57,6 +59,11 @@ install -m 644 "${TSUGUMI_WASMTIME_LICENSE:?}" "$view_licenses/wasmtime/LICENSE"
 # Apple's tools from Xcode: the shell's older SDK strip rejects these dylibs.
 env -u DEVELOPER_DIR -u SDKROOT python3 "$repo/ui/macos/tools/bundle-formatters.py" "$repo/build-host/Resources/formatters" \
   "${TSUGUMI_FORMAT_NIX:?}"
+
+# The cache server links Nix independently of hostd.
+cache_out="$(cd "$repo" && nix build --no-link --print-out-paths '.#tsugumid^out')"
+env -u DEVELOPER_DIR -u SDKROOT python3 "$repo/ui/macos/tools/bundle-formatters.py" "$repo/build-host/Resources/cache" \
+  "$cache_out/bin/tsugumi-cached" tsugumi-cached
 
 # Build the two commands used by template import against Apple's system libs.
 # The /usr/bin/git shim depends on developer tools on the user's Mac.
@@ -93,17 +100,17 @@ cp -L "$crypto_library" "$frameworks/libcrypto.3.dylib"
 chmod u+w "$frameworks/"*.dylib
 /usr/bin/install_name_tool -id @rpath/libssl.3.dylib -change "$crypto_id" @loader_path/libcrypto.3.dylib "$frameworks/libssl.3.dylib"
 /usr/bin/install_name_tool -id @rpath/libcrypto.3.dylib "$frameworks/libcrypto.3.dylib"
-for executable in "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/cli/tsugumi"; do
+for executable in "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/hostd/tsugumi-agentd" "$repo/build-host/cli/tsugumi"; do
   /usr/bin/install_name_tool -change "$ssl_id" @executable_path/../Frameworks/libssl.3.dylib \
     -change "$crypto_id" @executable_path/../Frameworks/libcrypto.3.dylib "$executable"
 done
 # install_name_tool invalidates the linker-created ad-hoc signature. The app
 # build signs these again with the selected development identity.
-for binary in "$frameworks/"*.dylib "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/cli/tsugumi"; do
+for binary in "$frameworks/"*.dylib "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/hostd/tsugumi-agentd" "$repo/build-host/cli/tsugumi"; do
   /usr/bin/codesign --force --sign - "$binary"
 done
 
-for binary in "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/cli/tsugumi" "$frameworks/"*.dylib; do
+for binary in "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/hostd/tsugumi-agentd" "$repo/build-host/cli/tsugumi" "$frameworks/"*.dylib; do
   if /usr/bin/otool -L "$binary" | /usr/bin/grep -q '/nix/store/'; then
     echo "The distributable binary still depends on the Nix store: $binary" >&2
     exit 1

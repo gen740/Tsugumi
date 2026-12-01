@@ -1,7 +1,7 @@
 {
-  "_comment": "Model-free guidance, interpreted by tsugumi-hostd for both clients. Japanese and English share step ids and transitions. 'show' presents a location, text and controls; optional 'text' supplies the panel reply. 'next' maps choices to steps, relative to the tour unless qualified by '/'. 'finished' names the next step after a successful run; other terminal states go to the tour's 'failed' step. Only steps with 'finished' react to run endings. Home interest keywords select a tour's 'pick', falling back to the first tour. Opening a copy or $demo starts at 'start'; resume keeps the live step or returns to 'start'. The guide points to results without reading or interpreting them.",
-  "tours": {
-    "report": {
+  "tours": [
+    {
+      "id": "report",
       "keywords": [
         "aggregate",
         "report",
@@ -11,8 +11,9 @@
         "Python",
         "C++"
       ],
-      "home": {
-        "pick": {
+      "home": [
+        {
+          "id": "pick",
           "show": {
             "highlight": "demo:report",
             "say": "\"Data to report\" is the classic demo that connects, with Cards, making a table, aggregating it and keeping a report.",
@@ -28,11 +29,15 @@
             ]
           },
           "text": "\"Data to report\" is the classic demo that connects, with Cards, making a table, aggregating it and keeping a report.\n\nFor now I can only give the fixed guides (no communication, no charge). Connect Claude (an Anthropic API key) or Codex (an OpenAI API key or ChatGPT sign-in) on first start or under \"API\" in the settings, and I can choose to suit your interests and answer any question.",
-          "next": {
-            "Tell me more": "about"
-          }
+          "next": [
+            {
+              "choice": "Tell me more",
+              "step": "about"
+            }
+          ]
         },
-        "about": {
+        {
+          "id": "about",
           "show": {
             "highlight": "demo:report",
             "say": "It aggregates a sales CSV made from a seed by region with Python, and keeps Markdown and JSON reports as artifacts.",
@@ -46,9 +51,10 @@
           },
           "text": "It aggregates a sales CSV made from a seed by region with Python, and keeps Markdown and JSON reports as artifacts. It files them with a Card in Card (a Card whose child Workflow lives at externals/<id>/), and has a switch to make it fail on purpose."
         }
-      },
-      "steps": {
-        "start": {
+      ],
+      "steps": [
+        {
+          "id": "start",
           "show": {
             "highlight": "run",
             "say": "This demo connects sales CSV generation, aggregation and a report. Run it, then open render for the table and report artifacts.",
@@ -61,7 +67,8 @@
           },
           "finished": "result"
         },
-        "result": {
+        {
+          "id": "result",
           "show": {
             "highlight": "card:render",
             "say": "Open render for the table and the report.md and summary.json artifacts. You can run again with the same settings to compare, or try a different seed.",
@@ -76,13 +83,20 @@
               "Finish"
             ]
           },
-          "next": {
-            "Try another parameter": "change",
-            "Finish": "farewell"
-          },
+          "next": [
+            {
+              "choice": "Try another parameter",
+              "step": "change"
+            },
+            {
+              "choice": "Finish",
+              "step": "farewell"
+            }
+          ],
           "finished": "result"
         },
-        "change": {
+        {
+          "id": "change",
           "show": {
             "open": "card:generate",
             "highlight": "param:seed",
@@ -96,7 +110,8 @@
           },
           "finished": "result"
         },
-        "failed": {
+        {
+          "id": "failed",
           "show": {
             "highlight": "logs",
             "say": "The run ended without success. Open the logs for the reason; you can fix the cause and retry.",
@@ -110,12 +125,16 @@
               "Finish"
             ]
           },
-          "next": {
-            "Finish": "farewell"
-          },
+          "next": [
+            {
+              "choice": "Finish",
+              "step": "farewell"
+            }
+          ],
           "finished": "result"
         },
-        "farewell": {
+        {
+          "id": "farewell",
           "show": {
             "highlight": "chat",
             "say": "You can edit this copy freely. Call me any time with $demo. To reuse Cards and their wiring in another workflow, choose Add Card → From Template… in that workflow.",
@@ -129,13 +148,14 @@
                 "label": "New Project"
               }
             ],
-            "endTour": true
+            "end_tour": true
           }
         }
-      }
+      ]
     }
-  },
-  "noConnection": {
+  ],
+  "no_connection": {
+    "id": "noConnection",
     "show": {
       "say": "Sorry, I can't answer free questions right now. Connect Claude (an Anthropic API key) or Codex (an OpenAI API key or ChatGPT sign-in) on first start or under \"API\" in the settings and I can. In a demo's copy, sending $demo in the chat starts the guide.",
       "actions": [
@@ -151,7 +171,8 @@
       ]
     }
   },
-  "otherProject": {
+  "other_project": {
+    "id": "otherProject",
     "show": {
       "say": "Data to report has a fixed guide. Open a copy to start.",
       "actions": [

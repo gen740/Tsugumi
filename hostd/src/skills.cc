@@ -6,11 +6,13 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <sstream>
 
 #include "agent/helper_scope.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
@@ -218,11 +220,11 @@ auto Trim(std::string s, std::string_view chars) -> std::string {
 auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
   auto source = std::make_unique<H::SkillFolderT>();
   source->path = folder.string();
-  source->status = "ready";
+  source->status = H::SkillStatus::ready;
   std::error_code error;
   fs::directory_iterator it(folder, error);
   if (error) {
-    source->status = "unreadable";
+    source->status = H::SkillStatus::unreadable;
     out.folders.push_back(std::move(source));
     return;
   }
@@ -231,7 +233,7 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
     if (error) break;
     entries.push_back(*it);
   }
-  if (error) source->status = "unreadable";
+  if (error) source->status = H::SkillStatus::unreadable;
   out.folders.push_back(std::move(source));
   std::stable_sort(entries.begin(), entries.end(),
                    [](const auto& a, const auto& b) {
@@ -246,16 +248,13 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
       name = file.filename().string();
       file /= "SKILL.md";
     } else {
-      auto extension = file.extension().string();
-      std::transform(extension.begin(), extension.end(), extension.begin(),
-                     [](unsigned char c) { return std::tolower(c); });
-      if (extension != ".md") continue;
+      if (text::lowercase(file.extension().string()) != ".md") continue;
     }
     auto skill = std::make_unique<H::SkillT>();
     skill->name = Normalize(CleanName(RepairUTF8(name)));
     skill->path = file.string();
     skill->source_folder = folder.string();
-    skill->status = "unreadable";
+    skill->status = H::SkillStatus::unreadable;
     // Bound the read itself, including a file that grows after stat().
     if (fs::is_regular_file(file, error)) {
       std::ifstream input(file, std::ios::binary);
@@ -264,9 +263,9 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
         input.read(text.data(), text.size());
         text.resize(input.gcount());
         if (text.size() == kSkillLimit)
-          skill->status = "too_large";
+          skill->status = H::SkillStatus::too_large;
         else if (!input.bad()) {
-          skill->status = "ready";
+          skill->status = H::SkillStatus::ready;
           std::vector<std::string> lines;
           std::istringstream stream(RepairUTF8(text));
           for (std::string line, part; std::getline(stream, part);) {
@@ -285,7 +284,7 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
               skill->scope = *scope;
             }
           } catch (const std::exception& error) {
-            skill->status = "invalid_scope";
+            skill->status = H::SkillStatus::invalid_scope;
             scope_error = error.what();
           }
           size_t body = 0;
@@ -318,6 +317,17 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
     out.skills.push_back(std::move(skill));
   }
 }
+
+// The description: line of a bundled Skill's front matter, or empty.
+auto FrontmatterDescription(std::string_view text) -> std::string {
+  std::istringstream input{std::string(text)};
+  std::string line;
+  if (!std::getline(input, line) || line != "---") return {};
+  while (std::getline(input, line) && line != "---")
+    if (line.starts_with("description:"))
+      return TrimWhitespace(line.substr(12));
+  return {};
+}
 }  // namespace
 
 auto SkillScope(std::string_view text)
@@ -349,13 +359,14 @@ auto SkillScope(std::string_view text)
       throw std::runtime_error("Skill scope must be an inline access list");
     result.emplace();
     std::set<std::string> seen;
-    std::istringstream values(value.substr(1, value.size() - 2));
-    while (std::getline(values, value, ',')) {
-      value = Trim(value, " \t");
-      if ((value != "read" && value != "write" && value != "run") ||
-          !seen.insert(value).second)
+    for (const auto part :
+         std::string_view(value).substr(1, value.size() - 2) |
+             std::views::split(',')) {
+      auto access = Trim(std::string(std::string_view(part)), " \t");
+      if ((access != "read" && access != "write" && access != "run") ||
+          !seen.insert(access).second)
         throw std::runtime_error("Invalid Skill scope access");
-      result->push_back(value);
+      result->push_back(std::move(access));
     }
   }
   throw std::runtime_error("Unclosed Skill front matter");
@@ -364,23 +375,22 @@ auto SkillScope(std::string_view text)
 auto ScopedSkillTask(std::string_view text, const std::string& name,
                      const std::vector<std::string>& cards,
                      const std::string& instruction)
-    -> ::tsugumi::json::Members {
+    -> Tsugumi::Agent::HelperTaskT {
   const auto scope = SkillScope(text);
   if (!scope || cards.empty())
     throw std::runtime_error(
         "A scoped helper requires a declared Skill and selected Cards");
-  std::vector<std::string> selected;
-  for (const auto& card : cards)
-    selected.push_back(::tsugumi::json::Quote(card));
-  ::tsugumi::json::Members task{
-      {"name", ::tsugumi::json::Quote(name)},
-      {"instruction",
-       ::tsugumi::json::Quote(instruction + "\n" + std::string(text))}};
-  for (const auto* access : {"read", "write", "run"})
-    task[std::string(access) + "_cards"] =
-        std::find(scope->begin(), scope->end(), access) == scope->end()
-            ? "[]"
-            : ::tsugumi::json::Encode(selected);
+  Tsugumi::Agent::HelperTaskT task;
+  task.name = name;
+  task.instruction = instruction + "\n" + std::string(text);
+  auto access = [&](const char* mode) {
+    auto list = std::make_unique<Tsugumi::Agent::HelperCardsT>();
+    if (std::ranges::find(*scope, mode) != scope->end()) list->cards = cards;
+    return list;
+  };
+  task.read_cards = access("read");
+  task.write_cards = access("write");
+  task.run_cards = access("run");
   agent::HelperScope::Validate(task, false);
   return task;
 }
@@ -390,7 +400,7 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
                        const std::string& explicit_name,
                        const std::vector<std::string>& cards,
                        const std::string& instruction)
-    -> std::optional<::tsugumi::json::Members> {
+    -> std::optional<Tsugumi::Agent::HelperTaskT> {
   std::set<std::string> selected;
   for (const auto& name : names) selected.insert(SkillNameKey(name));
   std::vector<const H::SkillT*> matches;
@@ -400,7 +410,7 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
       matches.push_back(skill.get());
   if (matches.empty() && explicit_name.empty()) return std::nullopt;
   if (matches.size() != 1 || selected.size() > 1 ||
-      matches.front()->status != "ready" || !matches.front()->scoped)
+      matches.front()->status != H::SkillStatus::ready || !matches.front()->scoped)
     throw std::runtime_error(
         "Select exactly one unambiguous Skill with a valid scope declaration");
   const auto& skill = *matches.front();
@@ -408,7 +418,7 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
                          ? BundledSkill(skill.path)
                          : ReadSkill(skill.source_folder, skill.path);
   auto task = ScopedSkillTask(bytes, skill.name, cards, instruction);
-  task["skill_path"] = ::tsugumi::json::Quote(skill.path);
+  task.skill_path = skill.path;
   return task;
 }
 
@@ -551,23 +561,24 @@ auto ListSkills(const fs::path& project,
     auto demo = std::make_unique<H::SkillT>();
     demo->name = "demo";
     demo->path = "builtin:demo";
-    demo->status = "ready";
+    demo->status = H::SkillStatus::ready;
     out.skills.push_back(std::move(demo));
     for (const auto* name : {"review", "rerun-compare"}) {
       auto skill = std::make_unique<H::SkillT>();
       skill->name = name;
       skill->path = std::string("builtin:") + name;
-      skill->status = "ready";
+      skill->status = H::SkillStatus::ready;
       skill->scoped = true;
       skill->scope = *SkillScope(BundledSkill(skill->path));
-      skill->description = name;
+      skill->description = FrontmatterDescription(BundledSkill(skill->path));
+      if (skill->description.empty()) skill->description = name;
       out.skills.push_back(std::move(skill));
     }
     auto helpers = std::make_unique<H::SkillT>();
     helpers->name = "helpers";
     helpers->path = "builtin:helpers";
     helpers->description = "How to delegate when the person asks";
-    helpers->status = "ready";
+    helpers->status = H::SkillStatus::ready;
     helpers->always = true;
     out.skills.push_back(std::move(helpers));
   }
@@ -609,7 +620,7 @@ auto ListSkills(const fs::path& project,
     if (skill->name == "helpers" && (!in_project || trusted))
       skill->always = true;
     if (skill->always && skill->scoped) {
-      skill->status = "invalid_scope";
+      skill->status = H::SkillStatus::invalid_scope;
       skill->description =
           "An automatically applied Skill cannot declare scope; select target "
           "Cards to run a scoped Skill";

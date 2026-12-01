@@ -1,7 +1,5 @@
 #include "nix.hh"
 
-#include "packed_builds.hh"
-
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -9,6 +7,8 @@
 #include <sstream>
 
 #include "nix_eval.hh"
+#include "packed_builds.hh"
+#include "remote_execution_service.hh"
 #include "service.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -100,7 +100,7 @@ auto project_pins(const Document& doc, const Store& store, const Node& node)
     for (const auto* entry : *object.entries())
       entries.emplace(entry->name()->str(),
                       NixSource{entry->url()->str(),
-                                document_text::str(entry->rev()),
+                                flatbuffers::GetString(entry->rev()),
                                 entry->narHash()->str()});
   }
 
@@ -208,6 +208,17 @@ NixEvaluator& NixRunner::evaluator() {
   return *evaluator_;
 }
 
+auto NixRunner::keep_evaluator() -> std::shared_ptr<void> {
+  // Exported apps and prepared builds never start an evaluator.
+  if (svc_.packed_builds() || prepared_) return nullptr;
+  try {
+    return evaluator().busy();
+  } catch (const std::exception&) {
+    // Without the Card evaluator a run's Code Cards fail on their own.
+    return nullptr;
+  }
+}
+
 stdfs::path NixRunner::cache_dir() const {
   return svc_.store().state_dir() / "cache";
 }
@@ -255,45 +266,108 @@ auto NixRunner::declared_views(const BuildRequest& req)
   return build_plan(view_request, !prepared_).common.views;
 }
 
+namespace {
+auto definition_metadata(std::string_view name) -> bool {
+  return name == "_card.json" || name == "README.md" ||
+         name == "_comments.json";
+}
+
+auto verify_definitions(const stdfs::path& project, const Document& doc,
+                        const NixCall& call) -> void {
+  const auto changed = [](const std::string& path) {
+    throw Failed(FailureKind::external_change,
+                 path + " differs from the confirmed document",
+                 {{"path", path}});
+  };
+  const auto root = stdfs::canonical(project);
+  for (const auto& definition : call.definitions) {
+    const auto directory = stdfs::path(definition.directory);
+    const auto relative = directory.lexically_relative(root);
+    std::set<std::string> expected(definition.files.begin(),
+                                   definition.files.end());
+    try {
+      const auto listing = fs::list_beneath(root, relative);
+      for (const auto& name : listing.links)
+        changed((relative / name).generic_string());
+      for (const auto& name : listing.special)
+        changed((relative / name).generic_string());
+      for (const auto& name : listing.files) {
+        // The evaluator supplies the confirmed generated schema itself.
+        // Metadata stays outside the evaluator and the evaluation key: the
+        // run's document holds it, and a later revision may change it on
+        // disk while this run evaluates its own.
+        if (name == "_inputs.fbs" || definition_metadata(name)) continue;
+        const auto path = (relative / name).generic_string();
+        if (!expected.erase(name)) changed(path);
+        crypto::Sha256 hash;
+        fs::stream_beneath(root, path, UINT64_MAX,
+                           [&](std::string_view bytes) { hash.update(bytes); });
+        const auto source = doc.sources.find(path);
+        const auto disk = doc.disk_hashes.find(path);
+        if (hash.finish_hex() != (disk != doc.disk_hashes.end()
+                                      ? disk->second
+                                      : source->second.hash))
+          changed(path);
+      }
+    } catch (const fs::Error&) {
+      changed(relative.generic_string());
+    }
+    if (!expected.empty())
+      changed((relative / *expected.begin()).generic_string());
+  }
+}
+
+template <class Evaluate>
+auto checked_evaluation(const stdfs::path& project, const Document& doc,
+                        const NixCall& call, Evaluate evaluate) {
+  verify_definitions(project, doc, call);
+  auto result = [&] {
+    try {
+      return evaluate();
+    } catch (...) {
+      verify_definitions(project, doc, call);
+      throw;
+    }
+  }();
+  verify_definitions(project, doc, call);
+  return result;
+}
+}  // namespace
+
 auto NixRunner::configure_call(NixCall& call, const Document& doc,
                                const Node& node, bool expression_only) -> void {
   const auto& graph = *doc.resolution;
   auto [entries, project_key] = project_pins(doc, svc_.store(), node);
   call.locked_nix_path = std::move(entries);
 
+  const auto root = stdfs::canonical(svc_.store().root());
   crypto::Sha256 key;
   const auto prepare = [&](const Node& owner) -> json::Members {
     const auto card = path_key(owner.path);
-    auto& store = svc_.store();
     crypto::Sha256 source_hash;
     source_hash.update(json::Quote(card));
     source_hash.update(json::Quote(owner.project_dir));
     source_hash.update(json::Quote(owner.def_dir));
     source_hash.update(project_key);
+    std::vector<std::string> sources;
     for (auto it = doc.sources.lower_bound(owner.def_dir);
          it != doc.sources.end() && it->first.starts_with(owner.def_dir);
          ++it) {
       const auto rel = it->first.substr(owner.def_dir.size());
-      if (rel == "_card.json" || rel == "README.md" ||
-          rel == "_comments.json" || rel == "_inputs.fbs")
-        continue;
+      if (definition_metadata(rel) || rel == "_inputs.fbs") continue;
+      sources.push_back(rel);
       source_hash.update(json::Quote(rel));
       source_hash.update(it->second.hash);
     }
     for (const auto& diagnostic : owner.diags)
-      if (diagnostic.code == "invalid_param")
+      if (diagnostic.code == Tsugumi::Data::DiagnosticCode::invalid_param)
         throw std::runtime_error(diagnostic.message);
     for (const auto& diagnostic : owner.exec_diags)
-      if (diagnostic.code == "invalid_inputs")
+      if (diagnostic.code == Tsugumi::Data::DiagnosticCode::invalid_inputs)
         throw std::runtime_error(diagnostic.message);
     if (owner.generated_inputs) source_hash.update(*owner.generated_inputs);
     const auto digest = source_hash.finish_hex();
-    const auto project = stdfs::canonical(store.root());
-    const auto relative = stdfs::path(owner.def_dir).parent_path();
-    const auto definition = stdfs::canonical(project / relative);
-    if (definition != project / relative || !stdfs::is_directory(definition))
-      throw std::runtime_error("invalid Card definition directory: " +
-                               owner.def_dir);
+    const auto definition = root / stdfs::path(owner.def_dir).parent_path();
 
     // inputs.<name>: the exports of one or more Cards, merged.
     std::map<std::string, std::vector<std::string>> merged;
@@ -303,7 +377,8 @@ auto NixRunner::configure_call(NixCall& call, const Document& doc,
     for (const auto& [name, keys] : merged)
       deps.push_back(json::Encode(json::Members{
           {"name", json::Quote(name)}, {"keys", json::Encode(keys)}}));
-    call.definitions.push_back({definition.string(), card});
+    call.definitions.push_back({definition.string(), card, std::move(sources),
+                                owner.generated_inputs.value_or(""), digest});
     key.update(digest);
     key.update(json::Encode(deps));
     return {{"key", json::Quote(card)},
@@ -362,7 +437,103 @@ auto NixRunner::evaluate_expression(const ExpressionRequest& req)
   call.deadline = req.deadline;
   call.log = req.log;
   configure_call(call, *req.doc, *node, true);
-  return evaluator().expression(call, req.expression, req.build);
+  // The build of an expression's result follows its evaluation.
+  const auto busy = evaluator().busy();
+  return checked_evaluation(svc_.store().root(), *req.doc, call, [&] {
+    return evaluator().expression(call, req.expression, req.build);
+  });
+}
+
+auto NixRunner::configure_plan(NixCall& call, const BuildRequest& req) -> void {
+  const auto& node = *req.node;
+  call.system = req.target.system;
+  call.cancel = req.cancel;
+  if (req.timeout_seconds) {
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    const auto remaining = std::chrono::duration_cast<std::chrono::seconds>(
+        Clock::time_point::max() - now);
+    call.deadline =
+        *req.timeout_seconds > static_cast<uint64_t>(remaining.count())
+            ? Clock::time_point::max()
+            : now + std::chrono::seconds(*req.timeout_seconds);
+  }
+  call.needs_worker =
+      !call.views_only && req.target.needs_worker(native_system());
+  try {
+    configure_call(call, *req.doc, node);
+  } catch (const Failed&) {
+    throw;
+  } catch (const std::exception& error) {
+    throw Failed(FailureKind::nix_failed, error.what(),
+                 {{"card", path_key(node.path)}, {"system", call.system}});
+  }
+}
+
+auto NixRunner::evaluate_plan(const Document& doc, const NixCall& call,
+                              bool allow_unbuilt) -> NixResult {
+  const auto key = call.evaluation_key();
+  const auto card = std::tuple{call.card, call.system, call.probe_only};
+  std::optional<NixResult> earlier;
+  {
+    std::lock_guard l(evaluations_mu_);
+    std::erase_if(evaluations_, [&](const auto& item) {
+      return !doc.resolution->index.contains(std::get<0>(item.first));
+    });
+    auto found = evaluations_.find(card);
+    if (!call.views_only && found != evaluations_.end() &&
+        found->second.first == key)
+      earlier = found->second.second;
+  }
+  if (call.on_phase) call.on_phase(false);
+  auto res = checked_evaluation(svc_.store().root(), doc, call, [&] {
+    if (earlier && evaluator().reuse(call, *earlier, allow_unbuilt)) {
+      enforce_implementation_limit(earlier->implementation_count,
+                                   call.max_implementations);
+      earlier->built = false;
+      return std::move(*earlier);
+    }
+    uint64_t count;
+    {
+      std::lock_guard l(evaluations_mu_);
+      if (!call.views_only) evaluations_.erase(card);
+      count = ++full_evaluations_;
+    }
+    log::info("Card full evaluation " + std::to_string(count));
+    return evaluator().evaluate(call);
+  });
+  if (!call.views_only && res.evaluation_epoch) {
+    std::lock_guard lock(evaluations_mu_);
+    if (evaluations_.size() >= 256 && !evaluations_.contains(card))
+      evaluations_.erase(evaluations_.begin());
+    evaluations_[card] = {key, res};
+  }
+  return res;
+}
+
+auto NixRunner::dependencies(const BuildRequest& req) -> CardDependencies {
+  if (svc_.packed_builds())
+    throw Failed(FailureKind::unsupported,
+                 "The packed app has no Nix evaluator");
+  NixCall call;
+  configure_plan(call, req);
+  try {
+    const auto busy = evaluator().busy();
+    auto result = evaluate_plan(*req.doc, call, true);
+    auto closure = evaluator().realised_closure(call, result);
+    return {std::move(result.derivation), std::move(closure)};
+  } catch (const Failed&) {
+    throw;
+  } catch (const NixInterrupted& error) {
+    throw Failed(
+        error.timed_out ? FailureKind::timeout : FailureKind::cancelled,
+        error.what());
+  } catch (const NixImplementationLimit& error) {
+    throw Failed(FailureKind::execution_limit, error.what());
+  } catch (const std::exception& error) {
+    throw Failed(FailureKind::nix_failed, error.what(),
+                 {{"card", call.card}, {"system", call.system}});
+  }
 }
 
 auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
@@ -388,22 +559,17 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
           {{"system", req.target.system}});
   }
   NixCall call;
-  call.system = req.target.system;
   call.jobs = req.jobs;
   call.cores = req.cores;
   call.max_implementations = req.max_implementations;
   call.views_only = views_only;
   call.probe_only = req.probe_only;
-  const bool needs_worker = req.target.kind == WorkerKind::remote ||
-                            req.target.system != native_system();
-  call.needs_worker = needs_worker && !views_only;
-  call.cancel = req.cancel;
+  call.on_probe_declared = req.on_probe_declared;
   const auto budget_start = std::chrono::steady_clock::now();
   std::chrono::steady_clock::duration transfer_time{};
-  if (req.timeout_seconds)
-    call.deadline = budget_start + std::chrono::seconds(*req.timeout_seconds);
   call.log = req.log;
   call.on_build = req.on_build;
+  call.on_build_cpu = req.on_build_cpu;
   call.on_phase = [&](bool building) {
     if (req.on_phase) req.on_phase(building ? Phase::build : Phase::evaluate);
   };
@@ -411,64 +577,24 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
       (views_only ? "views-" : (req.probe_only ? "probe-" : "")) +
       root_prefix(node.path);
   NixResult res;
-  try {
-    configure_call(call, *req.doc, node);
-  } catch (const Failed&) {
-    throw;
-  } catch (const std::exception& error) {
-    throw Failed(FailureKind::nix_failed, error.what(),
-                 {{"card", path_key(node.path)}, {"system", call.system}});
-  }
+  configure_plan(call, req);
   const auto key = call.evaluation_key();
   const auto key_text = std::get<0>(key) + "\n" + std::get<1>(key);
   if (prepared_) {
     if (req.on_phase) req.on_phase(Phase::evaluate);
-    res = prepared(path_key(node.path), key_text, call.max_implementations);
+    res = checked_evaluation(svc_.store().root(), *req.doc, call, [&] {
+      return prepared(path_key(node.path), key_text, call.max_implementations);
+    });
     if (req.on_plan) req.on_plan(res.implementation_count);
   } else {
     try {
+      // Through evaluation, transfer and build.
+      const auto busy = evaluator().busy();
       call.root_dir = gcroots_dir();
       call.root_prefix = prefix;
-      // Paths in args name content-addressed sources of the selected Card
-      // and its guaranteed upstream Cards.
-      // The evaluator validates its settings epoch and observed filesystem
-      // reads.
-      const auto card = std::tuple{call.card, call.system, call.probe_only};
-      std::optional<NixResult> earlier;
-      {
-        std::lock_guard l(evaluations_mu_);
-        std::erase_if(evaluations_, [&](const auto& item) {
-          return !req.doc->resolution->index.contains(std::get<0>(item.first));
-        });
-        auto found = evaluations_.find(card);
-        if (!views_only && found != evaluations_.end() &&
-            found->second.first == key)
-          earlier = found->second.second;
-      }
-      if (call.on_phase) call.on_phase(false);
-      if (earlier && evaluator().reuse(call, *earlier)) {
-        res = std::move(*earlier);
-        enforce_implementation_limit(res.implementation_count,
-                                     call.max_implementations);
-        res.built = false;
-      } else {
-        uint64_t count = 0;
-        {
-          std::lock_guard l(evaluations_mu_);
-          if (!views_only) evaluations_.erase(card);
-          count = ++full_evaluations_;
-        }
-        log::info("Card full evaluation " + std::to_string(count));
-        res = evaluator().evaluate(call);
-      }
+      res = evaluate_plan(*req.doc, call, req.probe_only);
       if (req.on_plan) req.on_plan(res.implementation_count);
       if (req.probe_only) {
-        if (res.evaluation_epoch) {
-          std::lock_guard lock(evaluations_mu_);
-          if (evaluations_.size() >= 256 && !evaluations_.contains(card))
-            evaluations_.erase(evaluations_.begin());
-          evaluations_[card] = {key, res};
-        }
         if (res.implementation_count == 0 ||
             (req.needs_probe_build &&
              !req.needs_probe_build(res.derivation.output)))
@@ -482,15 +608,15 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
       call.deadline.reset();
       evaluator().make_available(call, *req.transport, res.derivation);
       transfer_time = std::chrono::steady_clock::now() - transfer_start;
-      if (build_deadline) call.deadline = *build_deadline + transfer_time;
+      if (build_deadline)
+        call.deadline = *build_deadline +
+                        std::min(transfer_time,
+                                 std::chrono::steady_clock::time_point::max() -
+                                     *build_deadline);
       if (req.target.kind == WorkerKind::native)
         res = evaluator().realise_native(call, std::move(res));
-      std::lock_guard l(evaluations_mu_);
-      if (!views_only && res.evaluation_epoch) {
-        if (evaluations_.size() >= 256 && !evaluations_.contains(card))
-          evaluations_.erase(evaluations_.begin());
-        evaluations_[card] = {key, res};
-      }
+    } catch (const Failed&) {
+      throw;
     } catch (const NixInterrupted& e) {
       if (e.timed_out)
         throw Failed(FailureKind::timeout, e.what(),
@@ -518,9 +644,6 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
           std::chrono::steady_clock::now() - budget_start - transfer_time)
           .count();
   build.derivation = std::move(res.derivation);
-  build.environment.derivation = build.derivation.path;
-  build.environment.manifest = build.derivation.output;
-  build.environment.system = build.derivation.system;
   if (req.target.kind == WorkerKind::remote) {
     plan.implementations.resize(res.implementation_count);
     return plan;
@@ -536,11 +659,11 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
   build.views = std::move(product.views->value());
   build.emulator = emulator;
   if (const auto* worker = schema::get(product.worker)) build.worker = *worker;
-  if (!views_only && needs_worker && build.worker.empty())
+  if (call.needs_worker && build.worker.empty())
     throw Failed(FailureKind::nix_failed,
                  "the Card build plan lacks its target worker");
-  build.environment.paths = std::move(res.closure);
-  build.key = build.environment.manifest;
+  build.closure = std::move(res.closure);
+  build.key = build.derivation.output;
   build.cached = !res.built;
   return plan;
 }

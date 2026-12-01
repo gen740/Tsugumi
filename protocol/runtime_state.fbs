@@ -15,27 +15,66 @@ table ServerReady {
   /// ws://host:port/rpc as seen inside the environment; empty without TCP.
   endpoint:string;
   token:string;
-  protocol:uint;
   project_id:string;
   unix_socket:string;
   pid:long;
+  moved_state:string;
 }
+
+/// Why a project daemon could not open its project. Host StartupError uses it too.
+/// missing_run_settings: the tsugumi.json at `path` is valid except that it
+/// leaves out the run settings named in missing_run_settings.
+enum StartupErrorKind:ubyte { unspecified, invalid_document, stale_project_state, resource_limit, project_open_failed, missing_run_settings }
 
 /// control/server.startup-error: why the daemon could not open the project.
 table StartupError {
-  /// incompatible_history, incompatible_state, invalid_document, resource_limit or project_open_failed.
-  kind:string;
-  found:string;
-  expected:string;
-  source:string;
+  kind:StartupErrorKind;
   message:string;
-  /// Project-relative for invalid_document. State mismatches carry a database path.
+  /// Project-relative for invalid_document and missing_run_settings.
   path:string;
+  /// For missing_run_settings: the setting names, in tsugumi.json's order.
+  missing_run_settings:[string];
 }
 
 /// control/origins: the Web origins the host currently allows.
 table Origins {
   origins:[string];
+}
+
+/// control/attached.bin: the folders attached to the project's chats. hostd
+/// writes it and reads it back after it restarts; mode 0600.
+table Attached {
+  folders:[string];
+}
+
+/// A folder shared into the project's environment under a name.
+table MountedFolder {
+  name:string;
+  path:string;
+  read_only:bool;
+}
+/// control/mounted-folders.bin: the folders shared into the environment the
+/// daemon was started in. hostd writes it before the launch and restores the
+/// shares from it after it restarts; mode 0600.
+table MountedFolders {
+  mounts:[MountedFolder];
+}
+
+/// The folder bound to one host path name of the project.
+table HostPathBinding {
+  /// The Card folder's project-relative scope followed by the name.
+  key:string;
+  /// The absolute folder; in the shared VM, the 16 hexadecimal digits of
+  /// its share (empty until the environment shares the folder).
+  path:string;
+  /// Shared writable.
+  write:bool;
+}
+/// control/host-path-bindings.bin: the host paths a run may bind, written by
+/// hostd and read by the daemon when it starts a Card. Mode 0600, or 0644 in
+/// the shared VM, whose daemon runs as another user.
+table HostPathBindings {
+  bindings:[HostPathBinding];
 }
 
 // ---- --prepare-cards ----------------------------------------------------------
@@ -74,68 +113,113 @@ table Views {
 }
 
 // ---- Run history values ---------------------------------------------------------
+//
+// A per-invocation value names a Card by its index in the run's run_cards
+// list and a port by its index in that Card's declared input or output order,
+// followed by RunCard.inputs or RunCard.outputs. Times are milliseconds after the
+// invocation's started_at.
 
-table Upstream {
-  card:string;
-  port:string;
+/// run_cards.definition: what the run's invocations learned at run time. The
+/// definition itself (declared port names, parameters, secret names, the
+/// _card.json path) is read from the run's commit.
+table RunCard {
+  /// Ports a record names that the Card does not declare, after the declared
+  /// ones.
+  inputs:[string];
+  outputs:[string];
+  /// The remote execution service its invocations used.
+  execution_service:string;
+  /// Run list entry labels by implementation index - 1 ("" for none), from
+  /// the Card's evaluation.
+  implementation_labels:[string];
+}
+
+/// An upstream output: the Card's index in the run and its output port index.
+struct UpstreamPort {
+  card:uint;
+  port:uint;
 }
 table WaitingInput {
-  port:string;
-  upstream:[Upstream];
+  /// Input port index.
+  port:uint;
+  upstream:[UpstreamPort];
 }
-/// invocations.waiting and statuses.waiting.
+/// invocations.waiting.
 table WaitingInputs {
   inputs:[WaitingInput];
 }
 
-table Stage {
-  phase:int;
-  outcome:int;
+struct Stage {
+  phase:Tsugumi.Data.Phase;
+  outcome:Tsugumi.Data.StageOutcome;
+  /// Still running; `end` is then 0.
+  open:bool;
   start:long;
-  end:long = null;
+  end:long;
+}
+
+struct ArtifactKey {
+  bytes:[ubyte:16];
 }
 table InvocationArtifactOutput {
-  artifact_id:[ubyte] (required);
-  port:string (required);
-  value_path:string (required);
+  artifact_id:ArtifactKey (required);
+  /// Output port index.
+  port:uint;
+  /// Where the ID sits in the output value ("" at its root). Kept because the
+  /// value's bytes are recorded only with recordIO.
+  value_path:string;
 }
 
-/// invocations.detail and statuses.detail: stage times, reuse and delivered
-/// outputs of an invocation.
-table InvocationDetail {
-  stages:[Stage];
-  worker_reused:bool = null;
-  outputs_sent:[string];
-  ready_at:long = null;
-  emulator:string;
-  environment_id:string;
-  params:Tsugumi.Data.InvocationParams;
-  execution_service:string;
-  execution_job_id:string;
-  execution_system:string;
-  execution_cpu_millis:ulong;
-  execution_memory_bytes:ulong;
-  execution_state:int = -1;
-  batch_activation:ulong;
-  batch_index:ulong;
-  batch_size:ulong;
-  implementation_index:ulong;
-  implementation_label:string;
-  secrets:[string];
-  /// Artifact references are retained independently of recording value bytes.
-  artifact_outputs:[InvocationArtifactOutput];
-  worker_probes:[Tsugumi.Data.WorkerProbeResult];
-}
-
-table InputSource {
-  port:string;
-  card:string;
+/// An input's source: the input port index, the upstream Card's index in the
+/// run and its invocation.
+struct InputSource {
+  port:uint;
+  card:uint;
   invocation:ulong;
 }
-/// invocations.input_sources.
-table InputSources {
-  sources:[InputSource];
+
+/// Where the invocation was executed: none for a built-in Card.
+enum ExecutionKind : ubyte { none = 0, local = 1, remote = 2 }
+
+/// invocations.detail: stage times, reuse and delivered outputs. A field equal
+/// to the Card's RunCard, or to the value its comment names, is left out.
+table InvocationDetail {
+  stages:[Stage];
+  /// Prepare, evaluate and build were reused at this time: three 0 ms stages
+  /// before `stages`.
+  reused_build_at:long = null;
+  /// Output port indexes.
+  outputs_sent:[uint];
+  /// When the inputs were ready; absent: the first stage's start.
+  ready_at:long = null;
+  no_ready_at:bool;
+  execution:ExecutionKind;
+  /// A remote service other than RunCard.execution_service.
+  execution_service:string;
+  /// 0 for none; the defaults are those of a plain activation.
+  batch_index:uint = 1;
+  batch_size:uint = 1;
+  implementation_index:uint = 1;
+  /// The Card's declared secrets were handed to its process.
+  secrets_handed:bool;
+  /// Overrides the RunCard label.
+  implementation_label:string;
+  has_implementation_label:bool;
+  /// Artifact references are retained independently of recording value bytes.
+  artifact_outputs:[InvocationArtifactOutput];
+  /// The invocation's last CPU time (InvocationSummary.cpu_ms).
+  cpu_ms:ulong = null;
+  /// Where each input came from, once the invocation finished.
+  input_sources:[InputSource];
 }
+
+/// Failure fields, and the SHA-256 of a diagnostic over the inline budget,
+/// kept in the run's diagnostics/ file named by it.
+table RecordedFailure {
+  fields:[ubyte] (required);
+  diagnostic:[ubyte];
+}
+
 
 table SavedInput {
   schema:string;
@@ -149,15 +233,15 @@ table SavedInputGroup {
   values:[SavedInput];
   partial_result:bool;
 }
-/// last_inputs.inputs.
+/// A generation under .tsugumi/last-inputs/.
 table SavedInputs {
   groups:[SavedInputGroup];
 }
 
-table BatchOutput {
-  port:string;
-  count:ulong;
-  execution_list:bool;
+/// An output port index and how many values the activation sent on it.
+struct BatchOutput {
+  port:uint;
+  count:uint;
 }
 /// run_batches.outputs.
 table BatchOutputs {

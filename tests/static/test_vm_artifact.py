@@ -2,7 +2,6 @@
 import argparse
 import importlib.util
 import io
-import json
 import shutil
 import subprocess
 import tarfile
@@ -30,8 +29,8 @@ def fixture(directory):
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
     value = {"identity": "definition", "system": "aarch64-linux", "revision": "commit",
-             "files": {p.name: artifact.digest(p) for p in directory.iterdir()}}
-    (directory / "vm-manifest.json").write_text(json.dumps(value))
+             "files": [{"name": p.name, "sha256": artifact.digest(p)} for p in directory.iterdir()]}
+    artifact.write_manifest(directory / artifact.MANIFEST, value)
     return value
 
 
@@ -55,6 +54,24 @@ def test_exact_identity_revision_and_checksums(tmp_path):
 def test_wrong_archive_stamp_fails_even_with_updated_archive_checksum(tmp_path):
     value = fixture(tmp_path)
     value["identity"] = "another-definition"
-    (tmp_path / "vm-manifest.json").write_text(json.dumps(value))
+    artifact.write_manifest(tmp_path / artifact.MANIFEST, value)
     with pytest.raises(ValueError):
         artifact.verify(tmp_path, "another-definition")
+
+
+def test_manifest_requires_payload_checksum(tmp_path):
+    value = fixture(tmp_path)
+    value["files"] = []
+    artifact.write_manifest(tmp_path / artifact.MANIFEST, value)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        artifact.verify(tmp_path, "definition")
+
+
+def test_manifest_is_the_schema_binary(tmp_path):
+    fixture(tmp_path)
+    data = (tmp_path / artifact.MANIFEST).read_bytes()
+    assert data[4:8] == b"TSVI"
+    assert artifact.read_manifest(tmp_path / artifact.MANIFEST)["identity"] == "definition"
+    (tmp_path / artifact.MANIFEST).write_bytes(data[:8])
+    with pytest.raises(ValueError, match="vm_image.fbs"):
+        artifact.verify(tmp_path, "definition")

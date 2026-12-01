@@ -1,12 +1,12 @@
 """Workers in the real environment (TSUGUMI_TEST_SHARED_VM=1, the shared VM):
-a resident worker serves later runs and keeps its state, a Card with Path
+a resident worker keeps its state across the calls of one run and ends with
+it, a Card with Path
 inputs keeps its worker while its inputs stay read-only, reuseWorker = false
 gets a fresh worker per call, the evaluator's errors leave tsugumid working,
 the network grant and granted Mac folders reach the Card as configured."""
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from contextlib import closing
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.control import read_host_ready
 from harness.host import HostConnection
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import NUM, ONE_MAIN, TXT, log, python_card, txt_main
@@ -27,20 +28,6 @@ from Tsugumi.Data.RunState import RunState
 
 pytestmark = pytest.mark.skipif(os.environ.get("TSUGUMI_TEST_SHARED_VM") != "1",
                                 reason="needs the shared VM (TSUGUMI_TEST_SHARED_VM=1)")
-
-# Identifies the process (PIDs repeat across sandboxes: each has its own PID namespace).
-COUNT_MAIN = """import random
-from card import Output
-from t.Txt import TxtT
-
-WORKER = random.getrandbits(32)
-calls = 0
-
-def run(input):
-    global calls
-    calls += 1
-    return Output(out=TxtT(value=f"worker {WORKER} calls {calls}"))
-"""
 
 # Without reuseWorker (the default): a new process per call, each starting with calls = 1.
 FRESH_MAIN = """import random
@@ -74,41 +61,54 @@ def invocations(c, run_id, card_id):
     return c.call("RunInvocationsRequest", runId=run_id, card=path(card_id)).records
 
 
-def test_resident_worker_serves_later_runs(env):
-    c = load(env, {"trigger": {"type": "trigger"},
-                   "count": python_card(COUNT_MAIN, outputs=TXT, reuseWorker=True, recordIO="on")},
-             [card("start", "trigger"), card("count", "count")], [])
-    first, st = run_and_wait(c, "start")
-    assert st.state == RunState.succeeded, log(c, first, "count", 2)
-    second, st = run_and_wait(c, "start")
-    assert st.state == RunState.succeeded, log(c, second, "count", 2)
-    a, b = shown(c, first, "count"), shown(c, second, "count")
-    pa, pb = re.search(r"worker (\d+)", a).group(1), re.search(r"worker (\d+)", b).group(1)
-    # The same process, and its state carries across the runs.
-    assert pa == pb and a.endswith("calls 1") and b.endswith("calls 2"), (a, b)
-    assert not invocations(c, first, "count")[0].workerReused
-    assert invocations(c, second, "count")[0].workerReused
+def loop_project(env, *, reuse):
+    """seed (3) -> loop -> step, fed back while the value stays above zero:
+    four calls of step in one run."""
+    out = "namespace t; table Num { value:ulong; } table Outputs { again:Num; } root_type Outputs;"
+    return load(env, {"trigger": {"type": "trigger"}, "seed": python_card(SEED_MAIN),
+                      "loop": {"type": "merge", "inputs": [{"name": "init"}, {"name": "again"}], "maxRuns": 10},
+                      "step": python_card(FRESH_MAIN, inputs=["x"], outputs=out, maxRuns=10, reuseWorker=reuse)},
+                [card("start", "trigger"), card("seed", "seed"), card("loop", "loop"), card("fresh", "step")],
+                [conn("seed", "out", "loop", "init"), conn("loop", "out", "fresh", "x"),
+                 conn("fresh", "again", "loop", "again")])
+
+
+def calls_of(c, run_id):
+    """(worker, calls) seen by each of the four calls, in order."""
+    seen = []
+    for inv in range(1, 5):
+        line = log(c, run_id, "fresh", 1, inv)
+        m = re.search(r"worker (\d+) calls (\d+)", line)
+        assert m, line
+        seen.append((m.group(1), int(m.group(2))))
+    return seen
+
+
+def test_resident_worker_lives_for_one_run(env):
+    """One process serves the calls of a run and keeps its state between
+    them; the next run starts from a new process."""
+    c = loop_project(env, reuse=True)
+    workers = []
+    for _ in range(2):
+        run_id, st = run_and_wait(c, "start")
+        assert st.state == RunState.succeeded, log(c, run_id, "fresh", 2)
+        seen = calls_of(c, run_id)
+        assert [calls for _, calls in seen] == [1, 2, 3, 4], seen
+        assert len({worker for worker, _ in seen}) == 1, seen
+        workers.append(seen[0][0])
+    assert workers[0] != workers[1]
 
 
 def test_fresh_worker_per_call(env):
-    out = "namespace t; table Num { value:ulong; } table Outputs { again:Num; } root_type Outputs;"
-    c = load(env, {"trigger": {"type": "trigger"}, "seed": python_card(SEED_MAIN),
-                   "loop": {"type": "merge", "inputs": [{"name": "init"}, {"name": "again"}], "maxRuns": 10},
-                   # No reuseWorker: the default.
-                   "fresh": python_card(FRESH_MAIN, inputs=["x"], outputs=out, maxRuns=10)},
-             [card("start", "trigger"), card("seed", "seed"), card("loop", "loop"), card("fresh", "fresh")],
-             [conn("seed", "out", "loop", "init"), conn("loop", "out", "fresh", "x"), conn("fresh", "again", "loop", "again")])
+    # No reuseWorker: the default.
+    c = loop_project(env, reuse=False)
     run_id, st = run_and_wait(c, "start")
     assert st.state == RunState.succeeded, log(c, run_id, "fresh", 2)
     recs = invocations(c, run_id, "fresh")
     assert len(recs) == 4
-    workers = set()
-    for inv in range(1, 5):
-        line = log(c, run_id, "fresh", 1, inv)
-        m = re.search(r"worker (\d+) calls (\d+)", line)
-        assert m and m.group(2) == "1", line
-        workers.add(m.group(1))
-    assert len(workers) == 4 and not any(r.workerReused for r in recs)
+    seen = calls_of(c, run_id)
+    assert [calls for _, calls in seen] == [1, 1, 1, 1], seen
+    assert len({worker for worker, _ in seen}) == 4
 
 
 def test_evaluator_errors_and_timeouts_leave_tsugumid_working(env):
@@ -215,7 +215,7 @@ def test_mac_folders_are_read_only_unless_written(env, tmp_path):
     project = text(c.call("ProjectInspectRequest").projectId)
     c.close()
     host_ready = Path(env.vm.directory.name) / "host-core/host.ready"
-    with closing(HostConnection(json.loads(host_ready.read_text()))) as host:
+    with closing(HostConnection(read_host_ready(host_ready))) as host:
         for name in ("data", "out"):
             host.call("HostPathSetRequest", projectId=project, name=name, path=str(shared))
     env.start()

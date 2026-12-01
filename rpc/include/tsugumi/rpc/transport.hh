@@ -42,8 +42,20 @@ struct FrameInfo {
   const char* peer = nullptr;
   bool trace = true;
   bool control = false;
+  size_t reply_budget = 0;  // Estimated bytes for bulk requests.
 };
-enum class AdmissionFailure { AlreadyHello, Unauthenticated, Busy };
+// Failure replies the transport writes itself. ReplyTooLarge replaces a reply
+// over max_frame_bytes, so that a peer never has to reject a frame and lose
+// the connection over one request.
+enum class AdmissionFailure {
+  AlreadyHello,
+  Unauthenticated,
+  Busy,
+  ReplyTooLarge,
+  HandlerFailed
+};
+
+class Lane;
 struct FrameCodec {
   std::function<std::optional<FrameInfo>(std::string_view, uint32_t)> inspect;
   std::function<uint64_t(std::string_view)> completed;
@@ -57,6 +69,11 @@ struct RequestIn {
   bool websocket = false;
   std::shared_ptr<std::atomic<bool>> cancelled = {};
   std::stop_token connection_stop = {};
+  std::function<void()> handler_failed = {};
+
+  // Preserve the request identity across the handoff, including exceptions
+  // thrown while the handler is constructing its normal failure reply.
+  auto submit(Lane& lane, std::function<void()> task) const -> bool;
 };
 
 class RequestSink {
@@ -123,6 +140,7 @@ class TransportServer {
   void on_writable(Conn& c);
   void handle_frame(Conn& c, std::string frame);
   bool handle_ws_handshake(Conn& c);
+  void parse_input(Conn& c);
   void parse_ws(Conn& c);
   void enqueue_raw(Conn& c, std::string bytes, bool is_reply,
                    bool trace = true);

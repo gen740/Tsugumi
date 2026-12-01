@@ -1,5 +1,8 @@
 // The browser projects core replies; it has no script or transition fixtures.
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
+import { GuideInputKind, GuideNote } from '../shared/gen/tsugumi/host'
 import assert from 'node:assert/strict'
+import { ProviderId } from '../shared/gen/tsugumi/service/provider-id'
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
 page.window ??= globalThis
@@ -21,10 +24,10 @@ globalThis.fetch = (async (url: string, init: RequestInit) => {
     throw new Error('Host restarting')
   }
   const state = { revision: calls.length, answerRevision: calls.length, setupDone: true, demoAnswered: true,
-    step: 'server-step', text: 'Server reply', say: 'Server bubble', present: true, tour }
+    step: 'server-step', text: 'Server reply', say: 'Server bubble', present: true, note: GuideNote.none, tour }
   const value = String(url) === '/api/guide' ? { ...state, available, connectionMessage, busy: false, conversation: null }
     : String(url) === '/api/guide/send' ? (sent?.(), {})
-    : body.event.kind === 'action_finished' ? { ...state, present: false } : state
+    : body.event.kind === GuideInputKind.action_finished ? { ...state, present: false } : state
   return { ok: true, status: 200, json: async () => value }
 }) as typeof fetch
 try {
@@ -37,7 +40,7 @@ try {
   assert.deepEqual(guide.bubble?.choices, [])
   assert.deepEqual(guide.bubble?.actions, [])
   assert.equal(calls.at(-1)?.body.event.expected_step, 'server-step')
-  assert.equal(calls.at(-1)?.body.event.kind, 'message')
+  assert.equal(calls.at(-1)?.body.event.kind, GuideInputKind.message)
   assert.equal(calls.at(-1)?.body.event.scripted, true)
   const shown: unknown[] = []
   const chat = { session: { dir: '/copy', scopeName: () => 'Report', connected: true, runActive: false },
@@ -114,13 +117,13 @@ console.log('Guide UI: core events and presentation, absent lists, no model or l
     for (const language of ['ja', 'en']) {
       CoreHost.prototype.getSettings = async function () {
         this.user.call = async <T = any>(method: string): Promise<T> => {
-          if (method === 'ModelSelectionRequest') return { provider: { providerId: 'chatgpt', profile: 'desktop', model: 'fixture' } } as T
-          if (method === 'ProviderStatusRequest') return { configured: false, code: 'chatgpt_sign_in_required' } as T
+          if (method === 'ModelSelectionRequest') return { provider: { providerId: ProviderId.chatgpt, profile: 'desktop', model: 'fixture' } } as T
+          if (method === 'ProviderStatusRequest') return { configured: false, code: FailureCode.chatgpt_sign_in_required } as T
           if (method === 'GuideAdvanceRequest') return {} as T
           throw new Error(`Unexpected request: ${method}`)
         }
         return { revision: 'host:0', values: Object.entries({ 'agent.provider': 'chatgpt', 'agent.model.chatgpt': 'fixture', 'app.language': language })
-          .map(([key, value]) => ({ key, value_json: JSON.stringify(value) })) }
+          .map(([key, value]) => ({ key, value })) }
       }
       const routes = chatRoutes({ envs: {} as never, projectDir: String,
         broadcast: () => {}, httpError: (status, message) => Object.assign(new Error(message), { status }) })

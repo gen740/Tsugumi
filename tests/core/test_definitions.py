@@ -9,25 +9,28 @@ from pathlib import Path
 
 import pytest
 
+from harness.document import (
+    card_document, card_readme, card_table, document_fields, layout_bytes, params_nix, project_document, project_table, write_layout,
+)
 from harness.values import recorded_input_json
 from projects import MSG_FBS, MSG_SOURCE_NIX, SINK, builtin_project, card, conn, put, run_and_wait
-from tsugumi_client import RpcFailure, change, new_id, path, text
+from tsugumi_client import RpcFailure, change, enum_name, new_id, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.RunState import RunState
 from harness.daemon import StartupFailure
-from harness.document import card_document, card_readme, layout_bytes, params_nix, project_document, write_layout
 from harness.nix_path import declarations, test_lock_entries as fixture_locks, write_lock
 
 
 def project_json(c) -> tuple[int, dict]:
     snap = c.call("ProjectInspectRequest")
-    return snap.rev, json.loads(text(snap.projectJson))
+    return snap.rev, document_fields(snap.project)
 
 
 def diagnostics(c, card: list[str]) -> list[str]:
     snap = c.call("ProjectInspectRequest")
     for r in snap.resolution:
         if [text(s) for s in r.card.segments] == card:
-            return [text(d.code) for d in r.diagnostics]
+            return [enum_name(DiagnosticCode, d.code) for d in r.diagnostics]
     raise KeyError(card)
 
 
@@ -53,7 +56,7 @@ def edit_description(c, card_id, description, prefix=""):
     readme = card_readme(card_id, description)
     if not prefix:
         d = next(d for d in snap.definitions if text(d.id) == card_id)
-        changes = [change("PutDefinition", id=card_id, cardJson=text(d.cardJson),
+        changes = [change("PutDefinition", id=card_id, card=d.card,
                           readme=readme, keepComments=True)]
     else:
         filename = prefix + "definitions/" + card_id + "/README.md"
@@ -85,7 +88,7 @@ def test_description_edit_preserves_every_past_record_and_saved_input(tmp_path, 
     assert result.executionRev == snap.executionRev
     assert recorded_invocations(c, run_id, "src") == before
     assert recorded_input_json(c, tmp_path / "after", run_id, "out") == saved_input
-    assert json.loads(text(c.call("ProjectInspectRequest").projectJson)) == json.loads(text(snap.projectJson))
+    assert document_fields(c.call("ProjectInspectRequest").project) == document_fields(snap.project)
     assert bytes(c.call("ProjectFileReadRequest", path="definitions/src/notes.txt").bytes) == b"kept"
     assert c.call("RunRecordRequest", runId=run_id, card=path("src")).record
     assert c.call("RunInvocationsRequest", runId=run_id, card=path("src")).records
@@ -110,11 +113,11 @@ def test_new_ids_are_unique_with_shared_descriptions(tmp_path, core_factory):
     assert first == "a" * 64 and second == "a" * 62 + "_2"
     assert all(re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value) for value in [*ids, first, second])
     snap = c.call("ProjectInspectRequest")
-    doc = json.loads(text(snap.projectJson))
+    doc = document_fields(snap.project)
     doc["canvas"]["cards"] += [{"id": x} for x in ids[:2]]
     c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test", changes=[
-        change("SetProject", json=json.dumps(doc)), *[
-            change("PutDefinition", id=x, cardJson=json.dumps(card_document({"type": "draft"})), readme=card_readme("Aggregate", "Aggregate")) for x in ids[:2]]])
+        change("SetProject", project=project_table(doc)), *[
+            change("PutDefinition", id=x, card=card_table(card_document({"type": "draft"})), readme=card_readme("Aggregate", "Aggregate")) for x in ids[:2]]])
     snap = c.call("ProjectInspectRequest")
     assert sum("description: Aggregate" in (text(x.readme) or "") for x in snap.definitions) == 2
     assert "src" in [text(x.id) for x in snap.definitions]  # existing ids are unchanged
@@ -129,8 +132,7 @@ def test_new_ids_are_unique_with_shared_descriptions(tmp_path, core_factory):
 
 
 LAID_OUT = {
-    "flow": "topToBottom",
-    "cards": {"start": {"x": 0, "y": 0}, "src": {"x": 10.5, "y": 20, "collapsed": True}, "out": {"x": 30, "y": 40},
+    "cards": {"start": {"x": 0, "y": 0}, "src": {"x": 10.5, "y": 20}, "out": {"x": 30, "y": 40},
               "src/inner": {"x": 1, "y": 2}, "src2": {"x": 5, "y": 6}},
     "notes": [{"id": "n", "scope": "", "text": "メモ \"src\"\n改行", "x": 1, "y": 2}],
     "groups": [{"id": "g", "scope": "", "name": "src", "color": "blue", "cards": ["src", "out"],
@@ -178,22 +180,22 @@ def test_the_saving_client_supplies_deleted_card_layout_cleanup(tmp_path, core_f
     kept["groups"][0]["cards"] = ["out"]
     kept["groups"][0]["outputs"] = [{"card": "out", "port": "x"}]
     c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="agent", changes=[
-        change("SetProject", json=json.dumps(without_card(doc, "src"))), change("RemoveDefinition", id="src"), change("SetLayout", layout=layout_bytes(kept))])
+        change("SetProject", project=project_table(without_card(doc, "src"))), change("RemoveDefinition", id="src"), change("SetLayout", layout=layout_bytes(kept))])
     assert bytes(c.call("ProjectInspectRequest").layout) == layout_bytes(kept)
 
     # Removing a second Card also removes its definition.
     rev, doc = project_json(c)
     del kept["cards"]["src2"]
     c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="agent", changes=[
-        change("SetProject", json=json.dumps(without_card(doc, "src2"))), change("RemoveDefinition", id="src2"), change("SetLayout", layout=layout_bytes(kept))])
+        change("SetProject", project=project_table(without_card(doc, "src2"))), change("RemoveDefinition", id="src2"), change("SetLayout", layout=layout_bytes(kept))])
     assert bytes(c.call("ProjectInspectRequest").layout) == layout_bytes(kept)
 
     # A Card of the same name starts without the prior layout.
     rev, doc = project_json(c)
     doc["canvas"]["cards"].append({"id": "src"})
     res = c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="agent", changes=[
-        change("PutDefinition", id="src", cardJson=json.dumps(card_document(SINK)), readme=card_readme("Source")),
-        change("SetProject", json=json.dumps(doc))])
+        change("PutDefinition", id="src", card=card_table(card_document(SINK)), readme=card_readme("Source")),
+        change("SetProject", project=project_table(doc))])
     assert res.delta.layoutChanged is False
     assert bytes(c.call("ProjectInspectRequest").layout) == layout_bytes(kept)
 
@@ -204,7 +206,7 @@ def test_the_saving_client_supplies_deleted_card_layout_cleanup(tmp_path, core_f
         change("SetLayout", layout=compact)])
     rev, doc = project_json(c)
     res = c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="agent", changes=[
-        change("SetProject", json=json.dumps(without_card(doc, "src"))), change("RemoveDefinition", id="src")])
+        change("SetProject", project=project_table(without_card(doc, "src"))), change("RemoveDefinition", id="src")])
     assert res.delta.layoutChanged is False
     assert bytes(c.call("ProjectInspectRequest").layout) == compact
 
@@ -213,8 +215,8 @@ def test_the_saving_client_supplies_deleted_card_layout_cleanup(tmp_path, core_f
     doc["canvas"]["cards"].append({"id": "src"})
     back = layout_bytes({"cards": {"src": {"x": 5, "y": 6}, "out": {"x": 1, "y": 2}}})
     c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="ui:x", changes=[
-        change("PutDefinition", id="src", cardJson=json.dumps(card_document(SINK)), readme=card_readme("Source")),
-        change("SetProject", json=json.dumps(doc)),
+        change("PutDefinition", id="src", card=card_table(card_document(SINK)), readme=card_readme("Source")),
+        change("SetProject", project=project_table(doc)),
         change("SetLayout", layout=back)])
     assert bytes(c.call("ProjectInspectRequest").layout) == back
 
@@ -229,12 +231,12 @@ def test_every_card_needs_its_own_definition(tmp_path, core_factory):
     doc["canvas"]["cards"].append({"id": "nobody"})
     with pytest.raises(RpcFailure) as err:
         c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="t",
-               changes=[change("SetProject", json=json.dumps(doc))])
+               changes=[change("SetProject", project=project_table(doc))])
     assert err.value.kind == "invalid_document"
-    doc["canvas"]["cards"][-1] = {"id": "x", "definition": "src"}  # sharing is gone
+    doc["canvas"]["cards"][-1] = {"id": "x", "definition": "src"}
+    (root / "tsugumi.json").write_text(json.dumps(doc))
     with pytest.raises(RpcFailure) as err:
-        c.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="t",
-               changes=[change("SetProject", json=json.dumps(doc))])
+        c.call("ProjectReloadRequest", baseRev=rev, opId=new_id(), origin="t")
     assert err.value.kind == "invalid_document"
 
 
@@ -290,15 +292,15 @@ def test_external_documents_share_the_snapshot_and_delta_revision(tmp_path, core
     assert "invalid_document" not in accepted
     put(root / card_path, draft)
     layout = c.call("ProjectSaveRequest", baseRev=saved.rev, opId=new_id(), origin="t",
-                    changes=[change("SetLayout", layout=layout_bytes({"flow": "topToBottom"}))])
+                    changes=[change("SetLayout", layout=layout_bytes({"cards": {}}))])
     assert layout.executionRev == saved.executionRev
     assert diagnostics(c, nested_card) == accepted
-    before = json.loads(text(c.call("ProjectInspectRequest").projectJson))
+    before = document_fields(c.call("ProjectInspectRequest").project)
     before["canvas"]["cards"].append({"id": "unrelated"})
     changed = c.call("ProjectSaveRequest", baseRev=layout.rev, opId=new_id(), origin="t",
-                     changes=[change("SetProject", json=json.dumps(before)),
+                     changes=[change("SetProject", project=project_table(before)),
                               change("PutDefinition", id="unrelated",
-                                     cardJson=draft, readme=card_readme("Unrelated"))])
+                                     card=card_table(json.loads(draft)), readme=card_readme("Unrelated"))])
     assert diagnostics(c, nested_card) == accepted
     inspected = c.call("ProjectInspectRequest")
     assert inspected.rev == changed.rev
@@ -337,8 +339,8 @@ def test_card_in_card_is_an_external_project(tmp_path, core_factory):
     snap = c.call("ProjectInspectRequest")
     cards = {"/".join(text(s) for s in r.card.segments) for r in snap.resolution}
     assert {"greet", "greet/say"} <= cards
-    assert any(text(x.id) == "greet" and json.loads(text(x.cardJson))["type"] == "subgraph" for x in snap.definitions)
-    first = c.call("VersionInitRequest", opId=new_id(), origin="test")
+    assert any(text(x.id) == "greet" and document_fields(x.card)["type"] == "subgraph" for x in snap.definitions)
+    first = c.call("VersionGraphRequest").head
     source = "externals/greet/definitions/say/params.nix"
     edited = params_nix({"text": "changed on disk", "value": True})
     put(root / source, edited)
@@ -346,7 +348,7 @@ def test_card_in_card_is_an_external_project(tmp_path, core_factory):
         c.call("RunRequest", baseRev=snap.rev, opId=new_id(), origin="test", card=path("greet"))
     assert error.value.kind == "external_change"
     assert c.call("RunStatusRequest").runId is None
-    assert subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() == text(first.commit)
+    assert subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip() == text(first)
     reloaded = c.call("ProjectReloadRequest", baseRev=snap.rev,
                       opId=new_id(), origin="test")
     run_id, st = run_and_wait(c, "greet")
@@ -384,7 +386,7 @@ def test_card_in_card_definition_rejects_execution_settings(tmp_path, core_facto
     c = core_factory(project_root=root).connect()
     before = c.call("ProjectInspectRequest")
     invalid = json.dumps(card_document({"type": "subgraph", **settings}))
-    for write in (change("PutDefinition", id="nested", cardJson=invalid),
+    for write in (change("PutDefinition", id="nested", card=card_table(json.loads(invalid))),
                   change("PutSource", path="externals/inner/definitions/nested/_card.json",
                          bytes=list(invalid.encode()))):
         with pytest.raises(RpcFailure) as error:

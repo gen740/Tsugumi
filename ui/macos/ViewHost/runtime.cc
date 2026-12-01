@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <cstring>
 #include <exception>
 #include <initializer_list>
@@ -204,6 +205,9 @@ using enum ValType;
 constexpr std::array kResult{I32};
 constexpr std::array kReadParams{I32, I32};
 constexpr std::array kSendParams{I32, I32, I32};
+constexpr std::array kNotifyParams{I32, I32, I32};
+constexpr std::array kPairParams{I32, I32};
+constexpr std::array kCopyParams{I32};
 const Export kAbi{"tsugumi_view_abi", {}};
 const Export kStart{"tsugumi_view_start", {I32, I32, I32, I32, I32, F32}};
 const Export kResize{"tsugumi_view_resize", {I32, I32, F32, I64}};
@@ -414,8 +418,11 @@ struct tsugumi_view_host {
   uint32_t width = 0, height = 0;
   std::optional<std::span<const uint8_t>> current_message;
   tsugumi_view_host_send_fn send = nullptr;
+  tsugumi_view_host_request_fn request = nullptr;
   void* send_context = nullptr;
   std::string dropped;
+  // When this instance notified, for its rate limit.
+  std::deque<double> notified;
 
   ~tsugumi_view_host();
 
@@ -530,6 +537,77 @@ auto message_import(void*, wasmtime_caller_t* caller,
   }
 }
 
+// A NUL-terminated string in the module's memory of at most `max` bytes.
+auto memory_text(Memory memory, uint32_t address, size_t max)
+    -> std::optional<std::string> {
+  if (!address || address >= memory.size) return std::nullopt;
+  const auto* start = reinterpret_cast<const char*>(memory.base + address);
+  const auto limit = std::min<uint64_t>(max + 1, memory.size - address);
+  const auto* end = static_cast<const char*>(std::memchr(start, 0, limit));
+  if (!end) return std::nullopt;
+  return std::string(start, end);
+}
+
+constexpr size_t kTitleMax = 256, kBodyMax = 4096, kSoundMax = 1024;
+constexpr size_t kCopyMax = size_t{1} << 20;
+constexpr uint32_t kDragRegionsMax = 64;
+
+// tsugumi_view_notify, _drag_regions, _request_size and _copy: checked here,
+// answered by the window through the host's request callback.
+template <uint32_t Kind>
+auto request_import(void*, wasmtime_caller_t* caller,
+                    const wasmtime_val_t* args, size_t, wasmtime_val_t* results,
+                    size_t) -> wasm_trap_t* {
+  try {
+    auto& host = caller_host(caller);
+    const auto memory = caller_memory(caller);
+    results[0] = i32(-1);
+    if (!host.request) return nullptr;
+    const auto arg = [&](size_t i) { return static_cast<uint32_t>(args[i].of.i32); };
+    if constexpr (Kind == TSUGUMI_HOST_REQUEST_NOTIFY) {
+      const auto title = memory_text(memory, arg(0), kTitleMax);
+      const auto body = memory_text(memory, arg(1), kBodyMax);
+      const auto sound = memory_text(memory, arg(2), kSoundMax);
+      if (!title || !body || !sound || title->empty()) return nullptr;
+      const auto now = uptime();
+      while (!host.notified.empty() &&
+             now - host.notified.front() >= TSUGUMI_VIEW_HOST_NOTIFY_WINDOW)
+        host.notified.pop_front();
+      if (host.notified.size() >= TSUGUMI_VIEW_HOST_NOTIFY_BURST) {
+        results[0] = i32(-2);
+        return nullptr;
+      }
+      const char* texts[] = {title->c_str(), body->c_str(), sound->c_str()};
+      const auto status = host.request(host.send_context, Kind, texts, nullptr, 0);
+      if (status == 0) host.notified.push_back(now);
+      results[0] = i32(status);
+    } else if constexpr (Kind == TSUGUMI_HOST_REQUEST_DRAG) {
+      const auto count = arg(1);
+      if (count > kDragRegionsMax) return nullptr;
+      std::vector<float> rects(size_t{count} * 4);
+      const auto bytes = static_cast<uint32_t>(rects.size() * sizeof(float));
+      if (count && (!arg(0) || !in_bounds(memory, arg(0), bytes))) return nullptr;
+      if (count) std::memcpy(rects.data(), memory.base + arg(0), bytes);
+      for (size_t i = 0; i < rects.size(); ++i)
+        if (!std::isfinite(rects[i]) || (i % 4 >= 2 && rects[i] < 0)) return nullptr;
+      results[0] = i32(host.request(host.send_context, Kind, nullptr,
+                                    rects.data(), count));
+    } else if constexpr (Kind == TSUGUMI_HOST_REQUEST_SIZE) {
+      if (!arg(0) || !arg(1)) return nullptr;
+      const float size[] = {static_cast<float>(arg(0)), static_cast<float>(arg(1))};
+      results[0] = i32(host.request(host.send_context, Kind, nullptr, size, 2));
+    } else {
+      const auto text = memory_text(memory, arg(0), kCopyMax);
+      if (!text) return nullptr;
+      const char* texts[] = {text->c_str()};
+      results[0] = i32(host.request(host.send_context, Kind, texts, nullptr, 0));
+    }
+    return nullptr;
+  } catch (const std::exception& error) {
+    return wasmtime_trap_new(error.what(), std::strlen(error.what()));
+  }
+}
+
 auto define_import(wasmtime_linker_t* linker, std::string_view module,
                    std::string_view name, std::span<const ValType> params,
                    std::span<const ValType> results,
@@ -584,6 +662,14 @@ auto tsugumi_view_host::load(const uint8_t* wasm, size_t size) -> void {
                 kResult, message_import<true>);
   define_import(linker.get(), "tsugumi", "tsugumi_view_send", kSendParams,
                 kResult, message_import<false>);
+  define_import(linker.get(), "tsugumi", "tsugumi_view_notify", kNotifyParams,
+                kResult, request_import<TSUGUMI_HOST_REQUEST_NOTIFY>);
+  define_import(linker.get(), "tsugumi", "tsugumi_view_drag_regions",
+                kPairParams, kResult, request_import<TSUGUMI_HOST_REQUEST_DRAG>);
+  define_import(linker.get(), "tsugumi", "tsugumi_view_request_size",
+                kPairParams, kResult, request_import<TSUGUMI_HOST_REQUEST_SIZE>);
+  define_import(linker.get(), "tsugumi", "tsugumi_view_copy", kCopyParams,
+                kResult, request_import<TSUGUMI_HOST_REQUEST_COPY>);
   for (const auto& import : tsugumi::view::imports()) {
     define_import(linker.get(), "webgpu", import.name, import.params,
                   import.results, gpu_import, const_cast<Import*>(&import));
@@ -697,7 +783,7 @@ auto tsugumi_view_host::call(const char* name, const wasmtime_func_t& func,
 }
 
 auto tsugumi_view_host::release_handles() -> void {
-  for (const auto& [id, entry] : handles.drain()) {
+  for (const auto& [_, entry] : handles.drain()) {
     switch (entry.kind) {
       // Device and queue are owned by Gpu.
       case Kind::Device:
@@ -789,11 +875,13 @@ auto tsugumi_view_host_create(
     const uint8_t* wasm, size_t size, void* metal_layer, uint32_t width,
     uint32_t height, float scale, double time_origin, tsugumi_view_stop* stop,
     tsugumi_view_host_send_fn send, tsugumi_view_host_waiting_fn waiting,
-    void* send_context, char* error, size_t error_size) -> tsugumi_view_host* {
+    tsugumi_view_host_request_fn request, void* send_context, char* error,
+    size_t error_size) -> tsugumi_view_host* {
   try {
     auto host = std::make_unique<tsugumi_view_host>();
     host->stop = stop;
     host->send = send;
+    host->request = request;
     host->waiting = waiting;
     host->send_context = send_context;
     host->load(wasm, size);

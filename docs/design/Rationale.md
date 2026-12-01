@@ -64,11 +64,11 @@ Analysis software can require complex environments. Tsugumi uses Nix to pin each
 
 - Each Card's environment (its language toolchain and libraries) is built by Nix from that Card's `default.nix`. The definition stays with the project's version, so the same environment can be built on another machine.
 - A heavy computation (a long simulation, say) can be a Nix build with its seed and conditions written in. While the definition and the dependencies do not change, its output is reused from the Nix store, so the later analysis or plotting can be tried any number of times.
-- The same environment does not by itself guarantee the same result. If a result depends on random numbers, external data, arrival order (a Merge Card) or state kept by a resident worker (only a Card that sets `reuseWorker: true` has one; by default every invocation starts fresh), the Card has to decide that condition: make the seed a parameter, reset kept state from what arrives on its inputs, and so on.
+- The same environment does not by itself guarantee the same result. If a result depends on random numbers, external data, arrival order (a Merge Card) or state kept by a resident worker across the invocations of a run (only a Card that sets `reuseWorker: true` has one; by default every invocation starts fresh, and the worker is part of its run), the Card has to decide that condition: make the seed a parameter, say in its inputs when a loop starts over, and so on.
 
 ## What is recorded, and where
 
-**Tsugumi versions the code and the Workflow's definition with git and ties each run to its version.** Keeping the code, reading the results and trying the next condition become one line of research. [Version operations](../Versions.md) · [What to retain and inspect](../RunHistory.md) · [Who decides what is kept](../Philosophy.md#a-laboratory-notebook-and-who-decides-what-is-kept)
+**Tsugumi versions the code and the Workflow's definition with git and ties each run to its version.** Keeping the code, reading the results and trying the next condition become one line of research. [Version operations](../Versions.md) · [What to retain and inspect](../RunHistory.md) · [Records](../Philosophy.md#principles)
 
 ## Rerunning from the middle
 
@@ -76,7 +76,7 @@ Analysis software can require complex environments. Tsugumi uses Nix to pin each
 
 While you build an analysis, you often want to fix just this Card's processing or change just the conditions of a plot. Running everything from upstream each time makes the back-and-forth slow.
 
-In Tsugumi you can run only the Cards you choose, or from there downstream, with the latest saved inputs. [Run from a Card](../Usage.md#run-from-a-card) explains the operations and the need to run the whole Workflow after changing upstream conditions.
+In Tsugumi you can run only the Cards you choose, or from there downstream, with the latest saved inputs. [Run from a Card](../Usage.md#run-from-a-card) explains the operations and the need to run the whole Workflow after changing upstream conditions: a partial run is for checking and exploring, and only a whole run settles a result.
 
 ## Unpublished data
 
@@ -100,9 +100,9 @@ The layout on screen is kept apart from the computation's definition, too: a sav
 
 If a computation of a few lines split into a Card started the Nix evaluator or a language runtime every time, preparation would take longer than the computation.
 
-Tsugumi reuses [validated Nix evaluations](Nix.md#evaluation-reuse) and the daemon connection. Every Code Card is a shared library, `lib/main.so`, called by a worker that loads it, whatever its language. By default each invocation gets a fresh worker, so that a Card keeps no hidden state, and the next worker is started and its library loaded ahead of time; a Card that sets `reuseWorker: true` keeps one resident worker, with its interpreter and module state, across invocations.
+Tsugumi reuses [validated Nix evaluations](Nix.md#evaluation-reuse) and the daemon connection. Every Code Card is a shared library, `lib/card.so`, called by a worker that loads it, whatever its language. By default each invocation gets a fresh worker, so that a Card keeps no hidden state, and the next worker is started and its library loaded ahead of time; a Card that sets `reuseWorker: true` keeps one resident worker, with its interpreter and module state, across its invocations within a run.
 
-A reused worker's state carries across runs; there is no run-start hook, so a Card that keeps state resets it from its inputs. On failure, cancellation, a deadline or a memory limit, the worker is ended. **The cost of starting is lowered, while computations that keep state, and when they initialise, stay explicit.**
+A resident worker is part of the run it serves and ends with it; the next run starts from its definition and inputs. On failure, cancellation, a deadline or a memory limit, the worker is ended. **The cost of starting is lowered, while computations that keep state, and when they initialise, stay explicit.**
 
 ### Partial runs without gathering inputs again
 

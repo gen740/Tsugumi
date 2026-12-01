@@ -1,6 +1,8 @@
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import { createRoot } from 'react-dom/client'
 import { LiveView } from '../src/model/liveViews'
 import { DawnViewCanvas } from '../src/ui/dawnViewCanvas'
+import type { SendHtmlView } from '../src/ui/htmlViewFrame'
 import { encodeView, i32, i64 } from './dawnFixture'
 
 const constant = (value: number) => [0x41, value]
@@ -48,14 +50,16 @@ async function test() {
   host.style.cssText = 'width: 320px; height: 240px; display: flex; flex-direction: column'
   doc.body.append(host)
   const root = createRoot(host)
-  const view = new LiveView('dawn', 'card', 'dawn', 'dawn', 1, 320, 240)
+  const view = new LiveView('dawn', 'card', 'dawn', ViewType.dawn, 1, 320, 240)
   view.setRecipient('card', true)
   const messages: number[] = []
-  const show = (hidden: boolean) => root.render(<DawnViewCanvas view={view} read={async () => bytes.slice()}
-    send={async (_, data, to) => {
-      if (to !== '*') throw new Error('Unexpected Dawn address')
-      messages.push(data[0])
-    }} hidden={hidden} />)
+  // Changing either callback would remount the Worker while testing minimize and restore.
+  const read = async () => bytes.slice()
+  const send: SendHtmlView = async (_, data, to) => {
+    if (to !== '*') throw new Error('Unexpected Dawn address')
+    messages.push(data[0])
+  }
+  const show = (hidden: boolean) => root.render(<DawnViewCanvas view={view} read={read} send={send} hidden={hidden} />)
   const draws = () => messages.filter(value => value === 1).length
   try {
     show(false)

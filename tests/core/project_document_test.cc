@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 
 #include <set>
 
 #include "test_document.hh"
 #include "tsugumi/document/graph.hh"
+#include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "worker_selection.hh"
@@ -18,47 +20,170 @@ auto Invalid(const std::function<void()>& load, std::string_view message,
     ADD_FAILURE() << "accepted invalid document";
   } catch (const DocumentError& error) {
     EXPECT_EQ(error.code, "invalid_document");
-    EXPECT_NE(std::string_view(error.what()).find(message),
-              std::string_view::npos)
+    EXPECT_TRUE(std::string_view(error.what()).contains(message))
         << error.what();
-    EXPECT_NE(std::string_view(error.what()).find(file), std::string_view::npos)
-        << error.what();
+    EXPECT_TRUE(std::string_view(error.what()).contains(file)) << error.what();
   }
+}
+
+TEST(ProjectDocument, EmbeddedNulReportsItsOwnError) {
+  using document_text::Schema;
+  const auto parse = [](std::string_view bytes) {
+    return document_text::parse(Schema::Project, "tsugumi.json", bytes);
+  };
+  EXPECT_THROW(parse("{"), DocumentError);
+  Invalid([&] { parse(std::string_view("{}\x00{}", 5)); }, "contains a NUL");
+}
+
+TEST(ProjectDocument, AtomicWriteWithBareFilename) {
+  const auto original = std::filesystem::current_path();
+  const auto directory = std::filesystem::temp_directory_path() /
+                         ("atomic-write-" + crypto::uuid4());
+  std::filesystem::create_directory(directory);
+  struct Restore {
+    std::filesystem::path original, directory;
+    ~Restore() {
+      std::filesystem::current_path(original);
+      std::filesystem::remove_all(directory);
+    }
+  } restore{original, directory};
+  std::filesystem::current_path(directory);
+  ASSERT_NO_THROW(fs::write_atomic("bare-name", "confirmed"));
+  EXPECT_EQ(fs::read_file("bare-name"), "confirmed");
+}
+
+TEST(ProjectDocument, SpecialFileNamesAreSorted) {
+  const auto directory = std::filesystem::temp_directory_path() /
+                         ("special-entries-" + crypto::uuid4());
+  std::filesystem::create_directory(directory);
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() { std::filesystem::remove_all(path); }
+  } cleanup{directory};
+  ASSERT_EQ(::mkfifo((directory / "z").c_str(), 0600), 0);
+  ASSERT_EQ(::mkfifo((directory / "a").c_str(), 0600), 0);
+  EXPECT_EQ(fs::list_beneath(directory, "").special,
+            (std::vector<std::string>{"a", "z"}));
 }
 
 TEST(ProjectDocument, DirectorySyncRejectsInvalidTarget) {
   EXPECT_THROW(fs::fsync_dir("/dev/null"), fs::Error);
 }
 
-TEST(ProjectDocument, RequiresEveryProjectFieldAndChecksItsFormat) {
+// The run settings have no built-in values either: a project without one is
+// an error, not a project that runs with a value nobody wrote.
+TEST(ProjectDocument, RequiresMandatoryFields) {
   const auto complete = json::Object(test::project_json());
-  for (const auto& [field, _] : complete) {
+  for (const auto* field :
+       {"name", "nixPath", "trackedPaths", "agentExclude", "recordLogs",
+        "recordIO", "logLimitBytes", "outputLimitBytes", "outputLimitEntries",
+        "runWorkerLimit", "maxConcurrency", "nixJobs", "nixCores", "canvas"}) {
     SCOPED_TRACE(field);
     auto project = complete;
     project.erase(field);
     Invalid([&] { parse_project_json(json::Encode(project)); }, field,
             "tsugumi.json");
   }
-  auto project = complete;
-  project["formatVersion"] = std::to_string(kProjectFormatVersion + 1);
-  for (const std::string path :
-       {"tsugumi.json", "externals/child/tsugumi.json"})
-    Invalid([&] { parse_external_project(path, json::Encode(project)); },
-            path + " has project format " +
-                std::to_string(kProjectFormatVersion + 1) +
-                "; this Tsugumi reads format " +
-                std::to_string(kProjectFormatVersion) +
-                "; there is no migration before v1.0");
+}
+
+// A file that leaves out run settings names them all in a typed argument, and
+// adding them writes exactly those at a new project's values.
+TEST(ProjectDocument, AddsOnlyTheMissingRunSettingsAtNewProjectValues) {
+  const auto initial = json::Object(initial_project_json("new", {}));
+  auto project = json::Object(test::project_json());
+  project["maxConcurrency"] = "7";
+  project.erase("runWorkerLimit");
+  project.erase("nixCores");
+  const auto text = json::Encode(project);
+  const std::string rel = "externals/inner/tsugumi.json";
+  try {
+    parse_external_project(rel, text);
+    ADD_FAILURE() << "accepted a project without run settings";
+  } catch (const DocumentError& error) {
+    EXPECT_EQ(error.code, "invalid_document");
+    EXPECT_STREQ(error.what(), (rel + ": runWorkerLimit, nixCores are required").c_str());
+    EXPECT_EQ(error.args.at("path"), rel);
+    EXPECT_EQ(error.args.at(std::string(kMissingRunSettingsArgument)),
+              "runWorkerLimit,nixCores");
+  }
+
+  const auto added = add_run_settings(rel, text);
+  EXPECT_EQ(added.added, (std::vector<std::string>{"runWorkerLimit", "nixCores"}));
+  const auto written = json::Object(added.document.text);
+  EXPECT_EQ(written.at("runWorkerLimit"), initial.at("runWorkerLimit"));
+  EXPECT_EQ(written.at("nixCores"), initial.at("nixCores"));
+  EXPECT_EQ(written.at("maxConcurrency"), "7");
+  EXPECT_EQ(written.at("nixJobs"), project.at("nixJobs"));
+  EXPECT_EQ(written.size(), project.size() + 2);
+  EXPECT_EQ(added.document.text, parse_external_project(rel, added.document.text).text);
+
+  const auto complete = add_run_settings(rel, added.document.text);
+  EXPECT_TRUE(complete.added.empty());
+  EXPECT_EQ(complete.document.text, added.document.text);
+}
+
+// Another problem in the file is reported as itself: the run settings are
+// named only when they are all that is wrong, and nothing is added.
+TEST(ProjectDocument, OtherProblemsComeBeforeMissingRunSettings) {
+  auto project = json::Object(test::project_json());
+  project.erase("nixJobs");
+  project["maxConcurrency"] = "65";
+  try {
+    parse_project_json(json::Encode(project));
+    ADD_FAILURE() << "accepted an invalid project";
+  } catch (const DocumentError& error) {
+    EXPECT_FALSE(error.args.contains(std::string(kMissingRunSettingsArgument)));
+  }
+  Invalid([&] { add_run_settings("tsugumi.json", json::Encode(project)); },
+          "maxConcurrency must be between 1 and 64", "tsugumi.json");
+}
+
+TEST(ProjectDocument, MaxConcurrencyIsOneToSixtyFour) {
+  auto project = json::Object(test::project_json());
+  EXPECT_EQ(json::UInt(project.at("maxConcurrency")), kDefaultMaxConcurrency);
+  for (const auto* valid : {"1", "64"}) {
+    project["maxConcurrency"] = valid;
+    EXPECT_NO_THROW(parse_project_json(json::Encode(project))) << valid;
+  }
+  for (const auto* invalid : {"0", "65"}) {
+    project["maxConcurrency"] = invalid;
+    Invalid([&] { parse_project_json(json::Encode(project)); },
+            "maxConcurrency must be between 1 and 64", "tsugumi.json");
+  }
+}
+
+TEST(ProjectDocument, RefusesALayoutWithAnotherIdentifier) {
+  Tsugumi::Layout::LayoutT layout;
+  auto card = std::make_unique<Tsugumi::Layout::CardPlaceT>();
+  card->key = "a";
+  card->x = 1;
+  card->y = 2;
+  layout.cards.push_back(std::move(card));
+  auto bytes = document_text::pack<Tsugumi::Layout::Layout>(layout);
+  EXPECT_EQ(bytes.substr(4, 4), "TSGL");
+  check_layout("layout.bin", bytes);
+  // A FlatBuffer with another file identifier is not a layout.
+  bytes.replace(4, 4, "TSGP");
+  for (const std::string path : {"layout.bin", "externals/child/layout.bin"})
+    Invalid([&] { check_layout(path, bytes); },
+            path + ": not a layout FlatBuffer");
+  Invalid([&] { check_layout("layout.bin", "abc"); },
+          "layout.bin: not a layout FlatBuffer");
 }
 
 TEST(ProjectDocument, EnforcesRequiredAndEffectiveFieldsForEveryCardType) {
   for (const std::string kind :
        {"code", "merge", "collect", "draft", "trigger", "subgraph"}) {
     SCOPED_TRACE(kind);
-    auto fields = json::Object(test::card_json(
-        kind == "merge" ? R"({"type":"merge","inputs":[{"name":"in"}]})"
-                        : "{\"type\":" + json::Quote(kind) + "}"));
-    ASSERT_NO_THROW(parse_card_json("card", json::Encode(fields)));
+    json::Members fields{{"type", json::Quote(kind)}};
+    if (kind == "merge") fields["inputs"] = R"([{"name":"in"}])";
+    const auto defaults =
+        json::Object(parse_card_json("card", json::Encode(fields)).text);
+    EXPECT_EQ(json::Text(defaults, "symbol"), "none");
+    if (kind == "code" || kind == "merge" || kind == "collect") {
+      EXPECT_EQ(defaults.at("maxRuns"), "1");
+      EXPECT_EQ(json::Text(defaults, "recordIO"), "project");
+    }
     for (const auto& [field, _] : fields) {
       auto without = fields;
       without.erase(field);
@@ -66,7 +191,7 @@ TEST(ProjectDocument, EnforcesRequiredAndEffectiveFieldsForEveryCardType) {
               "definitions/card/_card.json");
     }
     const std::string forbidden =
-        fields.contains("maxRuns") ? "boundary" : "maxRuns";
+        defaults.contains("maxRuns") ? "boundary" : "maxRuns";
     fields[forbidden] = "null";
     Invalid([&] { parse_card_json("card", json::Encode(fields)); },
             forbidden + " is not allowed on type " + kind);
@@ -97,16 +222,14 @@ TEST(ProjectDocument, RejectsInvalidValuesAndNames) {
           CardCase{R"({"type":"code","secrets":["Secret"]})", "secrets"},
           CardCase{R"({"type":"code","secrets":["secret","secret"]})",
                    "duplicate"},
-          CardCase{R"({"type":"code","sandbox":{"filesystem":true}})",
-                   "sandbox.pid"},
+          CardCase{R"({"type":"code","sandbox":{"pid":null}})", "sandbox.pid"},
           CardCase{
               R"({"type":"code","sandbox":{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":257,"memoryMiB":0}}})",
               "sandbox.limits.cpu"},
           CardCase{
               R"({"type":"code","sandbox":{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0,"memoryMiB":1048577}}})",
               "sandbox.limits.memoryMiB"},
-          CardCase{R"({"type":"code","grants":{"network":false}})",
-                   "grants.gui"},
+          CardCase{R"({"type":"code","grants":{"gui":null}})", "grants.gui"},
           CardCase{
               R"({"type":"code","grants":{"network":false,"gui":false,"hostPaths":[{"name":"data"}]}})",
               "grants.hostPaths.write"},
@@ -154,7 +277,7 @@ TEST(ProjectDocument, RejectsInvalidValuesAndNames) {
       "table Val {} table Outputs { Out:Val; } root_type Outputs;",
       "_outputs.fbs");
   ASSERT_EQ(catalog.errors.size(), 1u);
-  EXPECT_NE(catalog.errors.front().find("output port Out"), std::string::npos);
+  EXPECT_TRUE(catalog.errors.front().contains("output port Out"));
 }
 
 class ProjectStructure : public ::testing::Test {
@@ -195,6 +318,16 @@ TEST_F(ProjectStructure, EnforcesDefinitionAndExternalOwnershipAtEveryLevel) {
   Invalid(load, "externals/child/definitions/leaf/README.md");
   Put("externals/child/definitions/leaf/README.md", "---\ndescription:\n---\n");
   Invalid(load, "front matter needs title");
+  Put("externals/child/definitions/leaf/README.md",
+      "---\ntitle: Leaf\n description:\n---\n");
+  Invalid(load,
+          "front matter line 3: key \" description\" has leading whitespace; "
+          "write \"description:\" at the start of the line");
+  Put("externals/child/definitions/leaf/README.md",
+      "---\ntitle: Leaf\nsummary: x\n---\n");
+  Invalid(load,
+          "front matter line 3: unknown key \"summary\" (expected \"title\" "
+          "or \"description\")");
   Put("externals/child/definitions/leaf/README.md", test::readme("Leaf"));
   std::filesystem::create_directories(root /
                                       "externals/child/definitions/extra");
@@ -217,7 +350,8 @@ TEST_F(ProjectStructure, ResolvesRecordSettingsAgainstTheCardProject) {
   Put("tsugumi.json",
       test::project_json(
           R"({"recordLogs":false,"recordIO":true,"canvas":{"cards":[{"id":"inherit"},{"id":"override"}],"connections":[]}})"));
-  Define("", "inherit", R"({"type":"code"})");
+  test::write_card(root / "definitions/inherit/_card.json",
+                   R"({"type":"code"})");
   Define(
       "", "override",
       R"({"type":"code","recordLogs":"on","recordIO":"off","timeoutSeconds":13,"buildTimeoutSeconds":17})");
@@ -229,12 +363,51 @@ TEST_F(ProjectStructure, ResolvesRecordSettingsAgainstTheCardProject) {
   EXPECT_TRUE(a.record_io);
   EXPECT_FALSE(a.timeout_seconds);
   EXPECT_FALSE(a.build_timeout_seconds);
+  EXPECT_EQ(a.max_runs, 1);
+  EXPECT_FALSE(a.reuse_worker);
+  EXPECT_TRUE(a.sandbox.filesystem);
+  EXPECT_TRUE(a.sandbox.pid);
+  EXPECT_TRUE(a.sandbox.ipc);
+  EXPECT_TRUE(a.sandbox.identity);
   EXPECT_FALSE(a.sandbox.limits.limited());
+  EXPECT_FALSE(a.grants.network);
+  EXPECT_FALSE(a.grants.gui);
+  EXPECT_TRUE(a.grants.host_paths.empty());
+  EXPECT_TRUE(a.secrets.empty());
+  EXPECT_EQ(a.systems, (std::vector<std::string>{
+                           "aarch64-linux", "x86_64-linux", "aarch64-darwin"}));
   const auto& b = graph->find({"override"})->settings;
   EXPECT_TRUE(b.record_logs);
   EXPECT_FALSE(b.record_io);
   EXPECT_EQ(b.timeout_seconds, 13);
   EXPECT_EQ(b.build_timeout_seconds, 17);
+}
+
+TEST_F(ProjectStructure, ResolvesBuildOutputPushForEachCodeCard) {
+  const auto project = [](std::string_view fields) {
+    return test::project_json(
+        "{\"canvas\":{\"cards\":[{\"id\":\"inherit\"},{\"id\":\"enable\"},"
+        "{\"id\":\"disable\"}],\"connections\":[]}" +
+        std::string(fields) + "}");
+  };
+  Put("tsugumi.json", project(""));
+  Define("", "inherit", R"({"type":"code","pushOutputs":"project"})");
+  Define("", "enable", R"({"type":"code","pushOutputs":"on"})");
+  Define("", "disable", R"({"type":"code","pushOutputs":"off"})");
+  const auto graph = [this] {
+    return resolve(*load_from_disk(root), [](const std::string&) {
+      return std::optional<std::string>{};
+    });
+  };
+  auto resolved = graph();
+  EXPECT_TRUE(resolved->find({"inherit"})->settings.push_outputs);
+  EXPECT_TRUE(resolved->find({"enable"})->settings.push_outputs);
+  EXPECT_FALSE(resolved->find({"disable"})->settings.push_outputs);
+  Put("tsugumi.json", project(R"(,"pushOutputs":false)"));
+  resolved = graph();
+  EXPECT_FALSE(resolved->find({"inherit"})->settings.push_outputs);
+  EXPECT_TRUE(resolved->find({"enable"})->settings.push_outputs);
+  EXPECT_FALSE(resolved->find({"disable"})->settings.push_outputs);
 }
 
 auto References(const Resolution& graph, const CardPath& card)

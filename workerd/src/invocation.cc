@@ -3,7 +3,9 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -19,15 +21,19 @@
 #include <span>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "display_channel.hh"
 #include "nix_store.hh"
+#include "supervisor.hh"
 #include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/rpc/frame.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/system.hh"
+#include "tsugumi/util/process.hh"
+#include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
+#include "tsugumi/workerd/cache_transfer.hh"
 #include "tsugumi/workerd/card_plan.hh"
 #include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/log.hh"
@@ -50,6 +56,224 @@ constexpr uint64_t kWorkerLimit = workerd::kMaxWorkerFrameBytes;
 constexpr auto kSecretWait = std::chrono::minutes(5);
 
 using Secrets = std::shared_ptr<WorkerSecrets>;
+
+auto read_cache_settings() -> workerd::R::CacheSettingsT {
+  const int fd = workerd::kCacheSettingsFd;
+  struct Close {
+    int fd;
+    ~Close() { ::close(fd); }
+  } close{fd};
+  struct stat stat{};
+  if (::fstat(fd, &stat) != 0 || stat.st_size <= 0 ||
+      stat.st_size > workerd::kMaxFrame)
+    throw std::runtime_error("missing job cache settings");
+  std::string bytes(static_cast<size_t>(stat.st_size), '\0');
+  size_t offset = 0;
+  while (offset < bytes.size()) {
+    const auto count = ::read(fd, bytes.data() + offset, bytes.size() - offset);
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) throw std::runtime_error("incomplete job cache settings");
+    offset += static_cast<size_t>(count);
+  }
+  auto decoded = workerd::decode(bytes);
+  workerd::clear_secret(bytes);
+  auto* reply = decoded->payload.AsReply();
+  auto* settings = reply ? reply->body.AsCacheSettings() : nullptr;
+  if (!settings || !settings->push)
+    throw std::runtime_error("invalid job cache settings");
+  return std::move(*settings);
+}
+
+auto exchange_cache_file(CacheRelay::Method method, const std::string& path,
+                         uint64_t size, const CacheRelay::Source& upload,
+                         const CacheRelay::Sink& download) -> bool {
+  namespace R = workerd::R;
+  namespace frame = rpc::frame;
+  using workerd::kCacheRelayFd;
+  R::CacheFileRequestT body;
+  switch (method) {
+    case CacheRelay::Method::head:
+      body.method = R::CacheMethod::Head;
+      break;
+    case CacheRelay::Method::get:
+      body.method = R::CacheMethod::Get;
+      break;
+    case CacheRelay::Method::put:
+      body.method = R::CacheMethod::Put;
+      break;
+  }
+  body.path = path;
+  body.size = size;
+  R::RequestT request;
+  request.body.Set(std::move(body));
+  R::MessageT message;
+  message.payload.Set(std::move(request));
+  frame::Write(kCacheRelayFd, workerd::encode(std::move(message)),
+               workerd::kMaxFrame);
+  const auto read_reply = [&] {
+    const auto data = frame::Read(kCacheRelayFd, workerd::kMaxFrame);
+    if (!data) throw std::runtime_error("built-in binary cache relay closed");
+    const auto reply = workerd::decode(*data);
+    const auto* envelope = reply->payload.AsReply();
+    const auto* file = envelope ? envelope->body.AsCacheFile() : nullptr;
+    if (!file) throw std::runtime_error("invalid binary cache reply");
+    return *file;
+  };
+  auto reply = read_reply();
+  std::vector<char> chunk;
+  if (upload && reply.status == 100) {
+    chunk.resize(std::min<uint64_t>(size, workerd::kChunkBytes));
+    for (auto remaining = size; remaining > 0;) {
+      const auto want = std::min<uint64_t>(remaining, chunk.size());
+      const auto n = upload(std::span(chunk).first(want));
+      if (n == 0 || n > want)
+        throw std::runtime_error("invalid binary cache upload length");
+      frame::WriteAll(kCacheRelayFd, chunk.data(), n);
+      remaining -= n;
+    }
+    reply = read_reply();
+  }
+  if (reply.status == 404) return false;
+  if (reply.status != 200)
+    throw std::runtime_error("built-in binary cache request failed");
+  if (download) {
+    chunk.resize(std::min<uint64_t>(reply.size, workerd::kChunkBytes));
+    for (auto remaining = reply.size; remaining > 0;) {
+      const auto want = std::min<uint64_t>(remaining, chunk.size());
+      if (frame::ReadExact(kCacheRelayFd, chunk.data(), want) != want)
+        throw std::runtime_error("incomplete binary cache download");
+      download(std::string_view(chunk.data(), want));
+      remaining -= want;
+    }
+  }
+  return true;
+}
+
+// CPU time of this process and every process below it, in milliseconds:
+// the Nix builds and the Card's process included. Reaped children count
+// through RUSAGE_CHILDREN; running ones and what they reaped through /proc
+// (libproc on macOS).
+auto tree_cpu_ms() -> uint64_t {
+  const auto ms = [](const timeval& t) {
+    return static_cast<uint64_t>(t.tv_sec) * 1000 +
+           static_cast<uint64_t>(t.tv_usec) / 1000;
+  };
+  rusage self{}, children{};
+  ::getrusage(RUSAGE_SELF, &self);
+  ::getrusage(RUSAGE_CHILDREN, &children);
+  return ms(self.ru_utime) + ms(self.ru_stime) + ms(children.ru_utime) +
+         ms(children.ru_stime) + proc::descendants_cpu_ms(::getpid());
+}
+
+// Writes what the job is doing to work/activity for its status replies, and
+// every few seconds the CPU time its process tree has used. Builds may
+// overlap: the latest one still running names the activity.
+class JobActivityFile {
+ public:
+  explicit JobActivityFile(stdfs::path path) : path_(std::move(path)) {
+    sampler_ = std::jthread([this](std::stop_token stop) {
+      std::mutex wait;
+      std::condition_variable_any tick;
+      while (!stop.stop_requested()) {
+        const auto cpu = tree_cpu_ms();
+        {
+          std::lock_guard lock(mutex_);
+          cpu_ms_ = cpu;
+          write();
+        }
+        std::unique_lock lock(wait);
+        tick.wait_for(lock, stop, std::chrono::seconds(2), [] { return false; });
+      }
+    });
+  }
+
+  auto set(remote::RW::JobActivity activity, std::string detail = {})
+      -> void {
+    std::lock_guard lock(mutex_);
+    activity_ = activity;
+    detail_ = std::move(detail);
+    write();
+  }
+  auto build(const std::string& drv, bool active) -> void {
+    std::lock_guard lock(mutex_);
+    const auto name = store_name(drv);
+    if (active) {
+      builds_.push_back(name);
+    } else if (const auto found = std::ranges::find(builds_, name);
+               found != builds_.end()) {
+      builds_.erase(found);
+    }
+    activity_ = builds_.empty() ? remote::RW::JobActivity::Preparing
+                                : remote::RW::JobActivity::Building;
+    detail_ = builds_.empty() ? std::string{} : builds_.back();
+    write();
+  }
+  auto substitute(const std::string& path) -> void {
+    std::lock_guard lock(mutex_);
+    if (!builds_.empty()) return;
+    activity_ = remote::RW::JobActivity::Substituting;
+    detail_ = store_name(path);
+    // Within a fetch of a whole closure, count the paths Nix starts.
+    if (transfer_.total) {
+      transfer_.done = std::min(transfer_.done + 1, transfer_.total);
+      detail_ += " (" + std::to_string(transfer_.done) + "/" +
+                 std::to_string(transfer_.total) + ")";
+    }
+    write();
+  }
+  // Fetching (Substituting) or uploading (Pushing) a closure path by path.
+  auto transfer(remote::RW::JobActivity activity,
+                const CacheTransferProgress& progress) -> void {
+    std::lock_guard lock(mutex_);
+    activity_ = activity;
+    detail_ = text::progress(progress.done, progress.total,
+                             progress.bytes_done, progress.bytes_total);
+    if (!progress.path.empty())
+      detail_ = store_name(progress.path) + " (" + detail_ + ")";
+    transfer_ = progress;
+    // A fetch that has finished no longer counts Nix's substitutions.
+    if (progress.done >= progress.total) transfer_ = {};
+    write();
+  }
+
+ private:
+  // /nix/store/<hash>-<name>[.drv] -> <name>
+  static auto store_name(std::string_view path) -> std::string {
+    if (const auto slash = path.rfind('/'); slash != path.npos)
+      path.remove_prefix(slash + 1);
+    if (const auto dash = path.find('-'); dash != path.npos)
+      path.remove_prefix(dash + 1);
+    if (path.ends_with(".drv")) path.remove_suffix(4);
+    return std::string(path.substr(0, 256));
+  }
+  // Status only, replaced in place: no fsync, and a failure leaves the
+  // previous state.
+  auto write() -> void {
+    remote::RW::JobProgressT progress;
+    progress.activity = activity_;
+    progress.detail = detail_;
+    progress.building = builds_;
+    progress.cpu_ms = cpu_ms_;
+    const auto bytes = remote::encode<remote::RW::JobProgress>(progress);
+    auto temporary = path_;
+    temporary += ".next";
+    {
+      std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+      file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      if (!file) return;
+    }
+    std::error_code ec;
+    stdfs::rename(temporary, path_, ec);
+  }
+  stdfs::path path_;
+  std::mutex mutex_;
+  remote::RW::JobActivity activity_ = remote::RW::JobActivity::Unspecified;
+  std::string detail_;
+  std::vector<std::string> builds_;
+  CacheTransferProgress transfer_;
+  std::optional<uint64_t> cpu_ms_;
+  std::jthread sampler_;
+};
 
 // Reads the job's Card secrets from the listener's pipe once the environment
 // is built and nothing but the Card's process remains to start. The values
@@ -342,9 +566,9 @@ class InvocationDisplay {
     lock.unlock();
     if (request_id)
       if (auto worker = target_.lock()) worker->reply({request_id, false});
-    for (auto& [name, view] : in_flight)
-      for (auto& [cost, complete] : view) complete();
-    for (auto& [display, complete] : pending) complete();
+    for (auto& [_, view] : in_flight)
+      for (auto& [_, complete] : view) complete();
+    for (auto& [_, complete] : pending) complete();
   }
 
   std::weak_ptr<WorkerProc::ViewReceiver> target_;
@@ -500,7 +724,8 @@ auto run_worker(const W::WorkerCall& call, const workerd::R::JobSpecT& job,
 
 namespace workerd {
 auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
-            const stdfs::path& store, const stdfs::path& group) -> void {
+            const stdfs::path& store, const stdfs::path& group,
+            const NixBuildLimits& limits) -> void {
   const auto job = parse_spec(read(directory / "spec.fb", kMaxSpec));
   if (::fcntl(kDisplayChannelFd, F_SETFD, FD_CLOEXEC) != 0)
     throw std::runtime_error("the job's live display channel is missing");
@@ -512,7 +737,7 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
   const auto& output = job->output;
   const auto accepted = parse_input_blobs(*job);
   const auto blob = [&](const Sha256Hex& digest) -> stdfs::path {
-    if (std::ranges::find(accepted, digest) == accepted.end())
+    if (!std::ranges::contains(accepted, digest))
       throw std::runtime_error("remote input blob was not submitted");
     return blobs / digest.view();
   };
@@ -549,23 +774,82 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
       if (fd >= 0) ::close(fd);
     }
   };
+  JobActivityFile activity(directory / workerd::kActivity);
   WorkerStoreResult environment;
+  std::string push_error;
   InvocationResult outcome;
   // Only definition data enter this persistent private Nix store. Invocation
   // inputs and results remain in job scratch, outside the store.
   try {
-    environment = RemoteWorkerStore::realise(
-        ArchiveDerivationTransport(blob(require_sha256_hex(
-            invocation.archive_sha256, "input blob digest"))),
-        store, WorkerDerivation{derivation, output, job->system},
-        [&](const std::string& line) {
-          if (!job->card_probe) log(LogStream::build, line);
-        },
-        job->build_timeout_ms);
-    auto secrets =
-        job->secrets.empty() ? Secrets{} : receive_secrets(directory, *job);
-    outcome = run_worker(*call, *job, invocation, blobs, directory, store,
-                         group, environment, log, std::move(secrets));
+    {
+      // What the Card and the push use stays rooted here from the end of
+      // realise until this invocation ends; a person's store cleanup keeps it.
+      // A root left by a crash goes with the job's scratch.
+      const auto root = directory / "nix-root";
+      struct Unroot {
+        const stdfs::path& root;
+        ~Unroot() { ::unlink(root.c_str()); }
+      } unroot{root};
+      const auto caches = read_cache_settings();
+      CacheRelay::Exchange relay;
+      struct CloseRelay {
+        int fd = -1;
+        ~CloseRelay() {
+          if (fd >= 0) ::close(fd);
+        }
+      } close_relay;
+      if (caches.push->kind == R::CacheTargetKind::Own) {
+        if (caches.own_signing_key.empty() ||
+            ::fcntl(kCacheRelayFd, F_SETFD, FD_CLOEXEC) != 0)
+          throw std::runtime_error("missing built-in binary cache relay");
+        close_relay.fd = kCacheRelayFd;
+        relay = exchange_cache_file;
+      }
+      environment = RemoteWorkerStore::realise(
+          BinaryCacheDerivationTransport{}, caches, relay, store, root, limits,
+          WorkerDerivation{derivation, output, job->system},
+          [&](const std::string& line) {
+            if (!job->card_probe) log(LogStream::build, line);
+          },
+          job->build_timeout_ms,
+          {[&] { activity.set(remote::RW::JobActivity::StoreWait); },
+           [&] { activity.set(remote::RW::JobActivity::Preparing); },
+           [&](const std::string& drv, bool active) {
+             activity.build(drv, active);
+           },
+           [&](const std::string& path) { activity.substitute(path); },
+           [&](const CacheTransferProgress& progress) {
+             activity.transfer(remote::RW::JobActivity::Substituting, progress);
+           }});
+      try {
+        auto secrets =
+            job->secrets.empty() ? Secrets{} : receive_secrets(directory, *job);
+        activity.set(remote::RW::JobActivity::Card);
+        outcome = run_worker(*call, *job, invocation, blobs, directory, store,
+                             group, environment, log, std::move(secrets));
+      } catch (const Failed& error) {
+        outcome.failure = error.failure;
+      } catch (const std::exception& error) {
+        outcome.failure =
+            FailureData::make(FailureKind::worker_failed, error.what());
+      }
+      // The Card has run: publishing its build outputs never delays its
+      // start, and a failed upload never fails it.
+      if (job->push_outputs) {
+        activity.set(remote::RW::JobActivity::Pushing);
+        push_error = RemoteWorkerStore::push(
+            caches, std::move(relay), store,
+            WorkerDerivation{derivation, output, job->system},
+            [&](const CacheTransferProgress& progress) {
+              activity.transfer(remote::RW::JobActivity::Pushing, progress);
+            });
+        if (!push_error.empty())
+          log(LogStream::build,
+              "Could not publish the Nix build outputs to the configured "
+              "cache: " +
+                  push_error + "\n");
+      }
+    }
   } catch (const Failed& error) {
     outcome.failure = error.failure;
   } catch (const std::exception& error) {
@@ -575,9 +859,9 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
                                         error.what());
   }
   remote::RW::ResultEnvironmentT info;
-  info.paths = std::move(environment.closure);
+  info.realized = !environment.closure.empty();
   info.built = environment.built;
-  info.log_truncated = invocation_log.truncated();
+  info.push_error = std::move(push_error);
   const auto files = result_dir / "files";
   if (stdfs::is_directory(files)) {
     for (const auto& entry : stdfs::recursive_directory_iterator(files))

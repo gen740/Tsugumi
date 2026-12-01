@@ -64,7 +64,8 @@ auto Listing(const std::filesystem::path& dir) -> H::FolderListingT {
   std::error_code error;
   const auto real = f::canonical(dir, error);
   if (error || !f::is_directory(real))
-    throw Failure("invalid_request", "Not a folder: " + dir.string());
+    throw Failure(FailureCode::invalid_request,
+                  "Not a folder: " + dir.string());
   H::FolderListingT out;
   out.path = real.string();
   if (real.has_parent_path() && real.parent_path() != real)
@@ -122,7 +123,7 @@ auto WebPages::Serve(const std::filesystem::path& root, int port,
   struct stat st{};
   if (root.empty() || ::stat((root / "index.html").c_str(), &st) != 0 ||
       !S_ISREG(st.st_mode))
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "The Web UI folder has no index.html: " + root.string());
   WebEdgeOptions options;
   options.root = root;
@@ -189,6 +190,24 @@ auto WebPages::Show(const std::string& project, const std::string& card,
     }
   }
   return {false, browser && OpenBrowser(project)};
+}
+
+auto WebPages::Shows(const std::string& project) -> bool {
+  std::error_code error;
+  const auto folder = std::filesystem::weakly_canonical(project, error);
+  std::lock_guard lock(mutex_);
+  for (const auto& [_, page] : pages_)
+    if (!page.project.empty() &&
+        std::filesystem::weakly_canonical(page.project, error) == folder)
+      return true;
+  return false;
+}
+
+auto WebPages::OpenExcept(const std::set<ConnId>& except) -> bool {
+  std::lock_guard lock(mutex_);
+  return std::ranges::any_of(pages_, [&](const auto& entry) {
+    return !except.contains(entry.first.first);
+  });
 }
 
 auto WebPages::PageUrl(const std::string& project) -> std::string {
@@ -259,11 +278,11 @@ auto WebPages::Handle(const RequestIn& request, const H::Request& r)
     std::replace(name.begin(), name.end(), '/', '-');
     std::replace(name.begin(), name.end(), '\\', '-');
     if (name.empty() || name == "." || name == "..")
-      throw Failure("invalid_request", "Invalid folder name");
+      throw Failure(FailureCode::invalid_request, "Invalid folder name");
     const auto dir = f::path(create->parent()->str()) / name;
     std::error_code error;
     if (!f::create_directory(dir, error))
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "Cannot create " + dir.string() +
                         (error ? ": " + error.message() : ": it exists"));
     return wire::HostReply(request.request_id, Listing(dir));
@@ -287,7 +306,7 @@ auto WebPages::Handle(const RequestIn& request, const H::Request& r)
       page.detached = report->detached();
     }
     if (!closed.empty())
-      for (const auto& [other_id, other] : pages_)
+      for (const auto& [_, other] : pages_)
         if (!other.detached && other.project == closed) closed.clear();
   }
   // A child workflow's page closes with its project.

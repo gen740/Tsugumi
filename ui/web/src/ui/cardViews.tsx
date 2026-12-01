@@ -1,19 +1,25 @@
+import { rpcErrorText } from '../wire/rpc'
+import { ViewType } from '../../shared/gen/tsugumi/data/view-type'
 // Card views in in-page windows. Every view of a project stays in one place in
 // this document: docking it as a panel, detaching it into a window, filling
 // the page or minimizing it only changes its position, size and visibility, so
-// an html view's frame and a dawn view's Worker keep running untouched.
+// an html view's frame and a dawn view's Worker keep running untouched. The
+// page never closes a view; its Card does. When the view's run ends, its
+// picture takes its place, not interactive, until a new run opens the view.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { ViewMode, type LiveView } from '../model/liveViews'
 import { Observable, useObserve } from '../model/observable'
-import { errorText, type ProjectSession } from '../model/session'
+import { type ProjectSession } from '../model/session'
 import { raiseWindow, topWindow } from '../model/windowOrder'
 import { DawnViewCanvas, type ReadDawnView } from './dawnViewCanvas'
+import { announceCheckpoint } from '../model/checkpoints'
+import { edgeResized, insideRects, NotificationBudget, placedRect, sizedRect, type ViewRequest } from '../model/viewRequests'
 import { HtmlViewFrame, type ReadHtmlView, type SendHtmlView } from './htmlViewFrame'
 import { Icon } from './icons'
 
 /** Where a view window is: docked over the canvas, floating, or filling the page. */
-export type ViewPlacement = 'panel' | 'window' | 'page'
+type ViewPlacement = 'panel' | 'window' | 'page'
 type Rect = { x: number; y: number; width: number; height: number }
 
 const titleHeight = 30
@@ -25,17 +31,33 @@ export class ViewFrame {
   /** The floating rectangle, kept while the view is docked or fills the page. */
   rect: Rect
 
-  constructor(public placement: ViewPlacement, view: LiveView, index: number) {
-    const width = Math.min(view.width || defaultSize.width, window.innerWidth - 24)
-    const height = Math.min((view.height || defaultSize.height) + titleHeight, window.innerHeight - 24)
+  /** The view's drag regions (its logical pixels): a pointer down there moves the window. */
+  dragRegions: Rect[] = []
+  /** At most 3 notifications in 30 seconds for this view. */
+  readonly budget = new NotificationBudget()
+
+  constructor(public placement: ViewPlacement, view: LiveView, index: number,
+    page = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }) {
+    const chrome = view.undecorated ? 0 : titleHeight
+    if (view.placed) {
+      this.rect = placedRect({ width: view.width || defaultSize.width, height: (view.height || defaultSize.height) + chrome },
+        view.x, view.y, page)
+      return
+    }
+    const width = Math.min(view.width || defaultSize.width, page.width - 24)
+    const height = Math.min((view.height || defaultSize.height) + chrome, page.height - 24)
     const offset = (index % 6) * 24
     this.rect = {
-      x: Math.max(12, (window.innerWidth - width) / 2 + offset),
-      y: Math.max(12, (window.innerHeight - height) / 2 + offset),
+      x: Math.max(12, (page.width - width) / 2 + offset),
+      y: Math.max(12, (page.height - height) / 2 + offset),
       width, height,
     }
   }
 }
+
+/** A floating window's title line, gone when the Card asked for none. */
+export const windowChrome = (view: LiveView, placement: ViewPlacement) =>
+  view.undecorated && placement === 'window' ? 0 : titleHeight
 
 /** The presentation of every open view; the views themselves live in their project. */
 class ViewFrames extends Observable {
@@ -46,12 +68,15 @@ class ViewFrames extends Observable {
     if (!frame) {
       const placement = view.mode === ViewMode.window ? 'window' : view.mode === ViewMode.fullscreen ? 'page' : 'panel'
       frame = new ViewFrame(placement, view, index)
+      // A run's pictures shown on opening the project or choosing the run
+      // wait in the strip, except panels.
+      if (view.recorded && placement !== 'panel') frame.minimized = true
       this.frames.set(view, frame)
     }
     return frame
   }
 
-  update(frame: ViewFrame, change: Partial<Pick<ViewFrame, 'placement' | 'minimized' | 'rect'>>) {
+  update(frame: ViewFrame, change: Partial<Pick<ViewFrame, 'placement' | 'minimized' | 'rect' | 'dragRegions'>>) {
     Object.assign(frame, change)
     if (change.minimized === false || change.placement) frame.z = raiseWindow()
     this.changed()
@@ -155,7 +180,6 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
   const [fullscreen, setFullscreen] = useState(false)
   const [error, setError] = useState('')
   const title = viewTitle(project, view)
-  const close = useCallback(() => project.closeLiveView(view.session), [project, view])
 
   useEffect(() => {
     const refresh = () => setFullscreen(!!element.current && document.fullscreenElement === element.current)
@@ -179,22 +203,23 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
       setError(L('このブラウザーではフルスクリーンを利用できません。'))
       return
     }
-    void target.requestFullscreen().catch(cause => setError(errorText(cause)))
+    void target.requestFullscreen().catch(cause => setError(rpcErrorText(cause)))
   }
 
-  const drag = (event: React.PointerEvent, resize: boolean) => {
+  /** Moves the window, or resizes it from the edges `edges` (n, s, e, w). */
+  const drag = (event: React.PointerEvent, edges = '') => {
     if (event.button !== 0 || frame.placement !== 'window') return
     event.preventDefault()
     const x0 = event.clientX, y0 = event.clientY
     const start = frame.rect
     const move = (m: PointerEvent) => {
       const dx = m.clientX - x0, dy = m.clientY - y0
-      viewFrames.update(frame, { rect: resize
-        ? { ...start, width: Math.max(240, start.width + dx), height: Math.max(160, start.height + dy) }
+      viewFrames.update(frame, { rect: edges
+        ? edgeResized(start, edges, dx, dy)
         : {
           ...start,
           x: Math.max(80 - start.width, Math.min(window.innerWidth - 80, start.x + dx)),
-          y: Math.max(0, Math.min(window.innerHeight - titleHeight, start.y + dy)),
+          y: Math.max(0, Math.min(window.innerHeight - Math.max(chrome, 24), start.y + dy)),
         } })
     }
     const up = () => {
@@ -207,6 +232,46 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
     window.addEventListener('pointerup', up)
   }
 
+  const chrome = windowChrome(view, frame.placement)
+  const undecorated = chrome === 0
+  // What the view asks of its window.
+  const request = (asked: ViewRequest): boolean => {
+    switch (asked.kind) {
+      case 'drag':
+        viewFrames.update(frame, { dragRegions: asked.rects })
+        return true
+      case 'size': {
+        if (frame.placement !== 'window' || view.mode !== ViewMode.window) return false
+        const page = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
+        viewFrames.update(frame, { rect: sizedRect(frame.rect, asked, chrome, page) })
+        return true
+      }
+      case 'copy':
+        void navigator.clipboard?.writeText(asked.text).catch(() => {})
+        return true
+      case 'notify': {
+        // Dawn views are held to the budget in their worker already.
+        if (view.type === ViewType.html && !frame.budget.allow()) return false
+        const client = project.rpc, rev = project.rev
+        announceCheckpoint({
+          checkpoint: { run: project.currentRunId ?? '', card: view.card, invocation: 0n, reachedAt: Date.now(),
+            title: asked.title, body: asked.body, sound: asked.sound },
+          dir: project.dir, project: project.scopeName([]), cardName: project.displayName(view.card),
+          readProjectFile: client ? p => client.readFile(p, rev) : undefined, view: view.session,
+        })
+        return true
+      }
+    }
+  }
+  // Esc minimizes an undecorated window (it has no minimize button showing),
+  // unless the browser holds the pointer for the view.
+  const escape = (event: React.KeyboardEvent) => {
+    if (undecorated && event.key === 'Escape' && !document.pointerLockElement) minimize()
+  }
+  const startDrag = (event: React.PointerEvent) => {
+    const body = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    if (insideRects(frame.dragRegions, event.clientX - body.left, event.clientY - body.top)) drag(event)
+  }
   const rect = frame.placement === 'window' ? frame.rect : frame.placement === 'panel' ? dock ?? frame.rect : undefined
   const front = topWindow() === frame.z
   const button = (label: string, icon: string, action: () => void) =>
@@ -215,18 +280,21 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
 
   return <section ref={element} data-view-window={view.session} role="dialog" aria-label={title}
     aria-hidden={frame.minimized || undefined}
-    className={`float-window view-window view-window-${frame.placement}${front ? ' front' : ''}${frame.minimized ? ' minimized' : ''}`}
+    className={`float-window view-window view-window-${frame.placement}${front ? ' front' : ''}${frame.minimized ? ' minimized' : ''}${undecorated ? ' undecorated' : ''}`}
     style={{ zIndex: frame.z, ...(rect && { left: rect.x, top: rect.y, width: rect.width, height: rect.height }) }}
-    onPointerDownCapture={() => viewFrames.focus(frame)} onFocusCapture={() => viewFrames.focus(frame)}>
-    <header className="float-title" onPointerDown={event => drag(event, false)}
+    onPointerDownCapture={() => viewFrames.focus(frame)} onFocusCapture={() => viewFrames.focus(frame)}
+    onKeyDownCapture={escape}>
+    {undecorated && <button type="button" className="view-window-corner-minimize" aria-label={L('最小化')} title={L('最小化（Esc）')}
+      onPointerDown={event => event.stopPropagation()} onClick={minimize}><Icon name="minus" size={8} /></button>}
+    {!undecorated && <header className="float-title" onPointerDown={event => drag(event)}
       onDoubleClick={() => frame.placement !== 'panel' && place(frame.placement === 'page' ? 'window' : 'page')}>
+      {/* Only a Card closes its view: this page can minimize it, never end it. */}
       <div className="traffic">
-        <button type="button" className="traffic-close" aria-label={L('閉じる')} title={L('閉じる')}
-          onPointerDown={event => event.stopPropagation()} onClick={close}><Icon name="xmark" size={8} /></button>
         <button type="button" className="traffic-minimize" aria-label={L('最小化')} title={L('最小化')}
           onPointerDown={event => event.stopPropagation()} onClick={minimize}><Icon name="minus" size={8} /></button>
       </div>
       <span className="float-title-text">{title}</span>
+      {view.picture && <span className="caption view-window-picture">{L('実行終了時の画像')}</span>}
       <div className="view-window-buttons">
         {frame.placement === 'panel' && button(L('ウィンドウで表示'), 'square.on.square', () => place('window'))}
         {frame.placement === 'window' && button(L('パネルで表示'), 'sidebar.right', () => place('panel'))}
@@ -234,14 +302,23 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
         {frame.placement === 'page' && button(L('ウィンドウで表示'), 'arrow.down.right.and.arrow.up.left', () => place('window'))}
         {frame.placement === 'page' && !fullscreen && button(L('フルスクリーンにする'), 'viewfinder', enterFullscreen)}
       </div>
-    </header>
+    </header>}
     {error && <p className="caption view-window-error" role="alert">{error}</p>}
-    <div className="float-body"><CardViewContent view={view} project={project} hidden={frame.minimized} /></div>
-    {frame.placement === 'window' && <div className="float-resize" onPointerDown={event => drag(event, true)} />}
+    <div className="float-body">
+      <CardViewContent view={view} project={project} hidden={frame.minimized} request={request} />
+      {/* Hit-tested here, so a drag starts even while the view is busy. */}
+      {frame.placement === 'window' && frame.dragRegions.map((r, i) => <div key={i} className="view-drag-region"
+        style={{ left: r.x, top: r.y, width: r.width, height: r.height }} onPointerDown={startDrag} />)}
+    </div>
+    {frame.placement === 'window' && !undecorated && <div className="float-resize" onPointerDown={event => drag(event, 'se')} />}
+    {frame.placement === 'window' && undecorated && ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map(edges =>
+      <div key={edges} className={`view-edge view-edge-${edges}`} onPointerDown={event => drag(event, edges)} />)}
   </section>
 }
 
-function CardViewContent({ view, project, hidden }: { view: LiveView; project: ProjectSession; hidden: boolean }) {
+function CardViewContent({ view, project, hidden, request }: {
+  view: LiveView; project: ProjectSession; hidden: boolean; request?: (request: ViewRequest) => boolean
+}) {
   const client = project.rpc
   const read: ReadHtmlView = useCallback(async (target, signal) => {
     if (!client) throw new Error(L('接続していません'))
@@ -255,19 +332,24 @@ function CardViewContent({ view, project, hidden }: { view: LiveView; project: P
     if (!client) throw new Error(L('接続していません'))
     return await client.sendView(target.session, to, bytes)
   }, [client])
-  return <CardViewSurface view={view} read={read} readBytes={readBytes} send={send} hidden={hidden} />
+  return <CardViewSurface view={view} read={read} readBytes={readBytes} send={send} hidden={hidden} request={request} />
 }
 
-export function CardViewSurface({ view, read, readBytes, send, hidden = false }: {
+export function CardViewSurface({ view, read, readBytes, send, hidden = false, request }: {
   view: LiveView; read: ReadHtmlView; readBytes: ReadDawnView; send: SendHtmlView; hidden?: boolean
+  request?: (request: ViewRequest) => boolean
 }) {
   useEffect(() => {
-    if (view.type !== 'html' && view.type !== 'dawn')
+    if (view.type !== ViewType.html && view.type !== ViewType.dawn)
       return view.listen(message => message.complete?.())
   }, [view])
+  if (view.picture)
+    return <section className="card-view card-view-picture">
+      <img src={view.picture} alt={L('{0} の実行終了時の画像', view.name)} draggable={false} />
+    </section>
   return <section className="card-view">
-    {view.type === 'html' ? <HtmlViewFrame view={view} read={read} send={send} />
-      : view.type === 'dawn' ? <DawnViewCanvas view={view} read={readBytes} send={send} hidden={hidden} />
-      : <p className="caption" role="alert">{L('未対応のビュー形式: {0}', view.type)}</p>}
+    {view.type === ViewType.html ? <HtmlViewFrame view={view} read={read} send={send} request={request} />
+      : view.type === ViewType.dawn ? <DawnViewCanvas view={view} read={readBytes} send={send} hidden={hidden} request={request} />
+      : <p className="caption" role="alert">{L('未対応のビュー形式: {0}', ViewType[view.type] ?? String(view.type))}</p>}
   </section>
 }

@@ -5,8 +5,15 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <utility>
 
 namespace tsugumi::layout {
+auto sorted_unique(std::vector<double> list) -> std::vector<double> {
+  std::sort(list.begin(), list.end());
+  list.erase(std::unique(list.begin(), list.end()), list.end());
+  return list;
+}
+
 namespace {
 auto card_of(std::vector<Card>& cards, const std::string& id) -> Card* {
   auto i = std::find_if(cards.begin(), cards.end(),
@@ -71,8 +78,8 @@ auto with_bars(const Scene& scene, std::vector<Card>& cards,
     cards.push_back(std::move(c));
   }
 }
-auto orders(bool vertical, std::vector<Card> cards,
-            const std::vector<Wire>& wires) -> std::vector<PortOrder> {
+auto orders(std::vector<Card> cards, const std::vector<Wire>& wires)
+    -> std::vector<PortOrder> {
   const auto original = cards;
   auto score = [&](std::vector<Card>& cs) {
     std::vector<WireEnds> ends;
@@ -87,7 +94,7 @@ auto orders(bool vertical, std::vector<Card> cards,
     }
     std::vector<Rect> obstacles;
     for (const auto& c : cs) obstacles.push_back({c.x, c.y, c.width, c.height});
-    return crossing_pairs(route_wires(vertical, obstacles, ends), ends);
+    return crossing_pairs(route_wires(obstacles, ends), ends);
   };
   int best = score(cards), trials = 0;
   bool done = false;
@@ -119,7 +126,7 @@ auto orders(bool vertical, std::vector<Card> cards,
                                 output ? w.to_port : w.from_port)
                       : nullptr;
             if (port) {
-              sum += vertical ? other->x + port->x : other->y + port->y;
+              sum += other->x + port->x;
               ++count;
             }
           }
@@ -185,7 +192,7 @@ auto untangle(const Scene& scene, const std::vector<std::string>& around)
       c.reorderable = c.reorderable && neighbors.contains(c.id);
   }
   Proposal out;
-  out.port_orders = orders(scene.top_to_bottom, std::move(cards), wires);
+  out.port_orders = orders(std::move(cards), wires);
   return out;
 }
 auto arrange(const Scene& scene) -> Proposal {
@@ -204,7 +211,7 @@ auto arrange(const Scene& scene) -> Proposal {
     }
   }
   with_bars(scene, cards, wires, false);
-  auto reordered = orders(scene.top_to_bottom, std::move(cards), wires);
+  auto reordered = orders(std::move(cards), wires);
   if (!reordered.empty()) {
     auto input = scene;
     for (const auto& o : reordered) {
@@ -218,5 +225,116 @@ auto arrange(const Scene& scene) -> Proposal {
   }
   placed.port_orders = std::move(reordered);
   return placed;
+}
+auto junctions(const Scene& scene, const Proposal& arranged,
+               const std::set<OutputKey>& kept) -> std::vector<Junction> {
+  const double grid = scene.grid > 0 ? scene.grid : 20;
+  auto cards = scene.cards;
+  for (auto& c : cards) {
+    for (const auto& p : arranged.cards)
+      if (p.id == c.id) {
+        c.x = p.x;
+        c.y = p.y;
+      }
+    for (const auto& o : arranged.port_orders)
+      if (o.id == c.id) {
+        for (size_t i = 0; i < c.inputs.size() && i < o.inputs.size(); ++i)
+          c.inputs[i].name = o.inputs[i];
+        for (size_t i = 0; i < c.outputs.size() && i < o.outputs.size(); ++i)
+          c.outputs[i].name = o.outputs[i];
+      }
+  }
+  auto at = [&](const std::string& id, const std::string& name,
+                bool output) -> std::optional<Point> {
+    auto* c = card_of(cards, id);
+    if (!c) return std::nullopt;
+    const auto* p = port_of(output ? c->outputs : c->inputs, name);
+    if (!p) return std::nullopt;
+    return Point{c->x + p->x, c->y + p->y};
+  };
+  std::vector<Junction> out;
+  std::set<std::pair<std::string, std::string>> done;
+  for (const auto& first : scene.wires) {
+    // A Draft's unnamed anchor is no output of its own.
+    if (first.from_port.empty() ||
+        !done.insert({first.from, first.from_port}).second)
+      continue;
+    const auto source = at(first.from, first.from_port, true);
+    if (!source) continue;
+    std::set<std::pair<std::string, std::string>> seen;
+    std::vector<Point> inputs;
+    for (const auto& w : scene.wires)
+      if (w.from == first.from && w.from_port == first.from_port &&
+          seen.insert({w.to, w.to_port}).second)
+        if (const auto p = at(w.to, w.to_port, false)) inputs.push_back(*p);
+    if (inputs.size() < (kept.contains({first.from, first.from_port})
+                             ? junction_inputs
+                             : junction_fan))
+      continue;
+    const double along = source->y;
+    const double across = source->x;
+    double nearest = std::numeric_limits<double>::infinity();
+    double low = across, high = across;
+    std::vector<double> sides;
+    for (const auto& p : inputs) {
+      nearest = std::min(nearest, p.y);
+      low = std::min(low, p.x);
+      high = std::max(high, p.x);
+      sides.push_back(p.x);
+    }
+    // Along the flow: in the middle of the free lane between the output and
+    // its nearest input, past the Cards between them that reach into it.
+    // An input level with or before the output: two grids past it.
+    double lane_low = along, lane_high = nearest;
+    if (nearest > along) {
+      for (bool moved = true; moved;) {
+        moved = false;
+        for (const auto& card : cards) {
+          if (card.x >= high || card.x + card.width <= low) continue;
+          const double bottom = card.y + card.height;
+          if (card.y <= lane_low && bottom > lane_low && bottom < lane_high) {
+            lane_low = bottom;
+            moved = true;
+          }
+          if (card.y < lane_high && bottom >= lane_high && card.y > lane_low) {
+            lane_high = card.y;
+            moved = true;
+          }
+        }
+      }
+    }
+    double j_along = nearest > along ? lane_low + (lane_high - lane_low) / 2
+                                     : along + 2 * grid;
+    // On the grid along the flow only (across it the trunk follows the
+    // inputs), when that keeps it inside the lane.
+    if (scene.snap) {
+      const double snapped = std::floor(j_along / grid + 0.5) * grid;
+      if (snapped > lane_low && (nearest <= along || snapped < lane_high))
+        j_along = snapped;
+    }
+    // Across the flow: at the median of the inputs, so the trunk carries the
+    // wire to them and the branches are short; then clear of the Cards.
+    std::sort(sides.begin(), sides.end());
+    const size_t middle = sides.size() / 2;
+    double j_across = sides.size() % 2
+                          ? sides[middle]
+                          : (sides[middle - 1] + sides[middle]) / 2;
+    const double margin = grid / 2;
+    for (size_t pass = 0; pass <= cards.size(); ++pass) {
+      bool moved = false;
+      for (const auto& card : cards) {
+        const double left = card.x - margin;
+        const double right = card.x + card.width + margin;
+        if (j_along <= card.y || j_along >= card.y + card.height ||
+            j_across <= left || j_across >= right)
+          continue;
+        j_across = j_across - left <= right - j_across ? left : right;
+        moved = true;
+      }
+      if (!moved) break;
+    }
+    out.push_back({first.from, first.from_port, j_across, j_along});
+  }
+  return out;
 }
 }  // namespace tsugumi::layout

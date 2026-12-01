@@ -1,3 +1,4 @@
+import { errorMessage } from '../errorMessage'
 import { cardStem } from '../model/names'
 // Typed project operations. The shared C++ client owns transport, validation,
 // request correlation, deadlines and disconnect handling (Wasm in the browser).
@@ -30,9 +31,7 @@ export class RPCFailure extends Error {
   readonly retryAfterMs?: number
 
   constructor(f: { kind: D.FailureKind; args?: D.KeyValueT[]; diagnostic?: string | Uint8Array | null; currentRev?: bigint | null; retryAfterMs?: number | null }) {
-    super(f.kind === D.FailureKind.project_in_use
-      ? L('別の画面でこのプロジェクトを開いています。')
-      : `${D.FailureKind[f.kind] ?? f.kind}: ${s(f.diagnostic)}`)
+    super(`${D.FailureKind[f.kind] ?? f.kind}: ${s(f.diagnostic)}`)
     this.kind = f.kind
     this.permissions = (f.args ?? []).filter(kv => s(kv.key) === 'permission').map(kv => s(kv.value))
     this.args = {}
@@ -47,13 +46,18 @@ export class RPCFailure extends Error {
   }
 }
 
+export const rpcErrorText = (e: unknown): string => {
+  if (e instanceof RPCFailure) return `${e.kindName}: ${e.diagnostic ?? ''}`
+  return errorMessage(e)
+}
+
 export class RPCError extends Error {
   constructor(readonly code: 'disconnected' | 'protocol' | 'timeout' | 'unexpected', message: string) {
     super(message)
   }
 }
 
-export const disconnected = () => new RPCError('disconnected', L('tsugumid との接続が切れました'))
+const disconnected = () => new RPCError('disconnected', L('tsugumid との接続が切れました'))
 
 export interface Transport {
   /** Resolves with the verified reply matched to the request ID. */
@@ -169,7 +173,7 @@ export class RPCClient {
     const id = this.nextId++
     const msg = new MessageT(id, Payload.Request, new RequestT(type, value))
     const b = new Builder(1024)
-    b.finish(msg.pack(b), 'TSG1')
+    b.finish(msg.pack(b), 'TSG0')
     const reply = await this.dispatch(b.asUint8Array().slice(), timeoutMs)
     if (reply.valueType === R.ReplyPayload.Failure) throw new RPCFailure(reply.value as D.FailureT)
     return reply.value as T
@@ -189,6 +193,10 @@ export class RPCClient {
   }
   save(baseRev: bigint, opId: string, origin: string, changes: R.DocumentChangeT[], checkPermissions = false, approvedPermissions: string[] = []) {
     return this.call<R.SaveResultT>(RequestPayload.ProjectSaveRequest, Object.assign(new R.ProjectSaveRequestT(), { baseRev, opId, origin, changes, checkPermissions, approvedPermissions }))
+  }
+  cardDependencies(card: string[], atRev: bigint | null = null) {
+    return this.call<R.CardDependenciesResultT>(RequestPayload.CardDependenciesRequest,
+      Object.assign(new R.CardDependenciesRequestT(), { card: cardPath(card), atRev }))
   }
   evaluateNix(card: string[], expression: string, { build = false, atRev = null }: {
     build?: boolean; atRev?: bigint | null
@@ -231,10 +239,10 @@ export class RPCClient {
     return out
   }
 
-  run(baseRev: bigint, opId: string, card: string[], propagate: boolean, maxConcurrency = 4, origin = 'ui') {
+  run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui') {
     return this.call<R.RunAcceptedT>(
       RequestPayload.RunRequest,
-      Object.assign(new R.RunRequestT(), { baseRev, opId, origin, card: cardPath(card), propagate, maxConcurrency }),
+      Object.assign(new R.RunRequestT(), { baseRev, opId, origin, card: cardPath(card), propagate }),
     )
   }
   cancel(runId: string) {
@@ -287,12 +295,17 @@ export class RPCClient {
     }
     return out
   }
-  async readArtifact(artifactId: string, member: string | null): Promise<Uint8Array> {
+  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false): Promise<Uint8Array> {
     const parts: Uint8Array[] = []
     let offset = 0n
+    let hash: string | undefined
     for (;;) {
-      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, offset })
+      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, openAnyway, offset, limitBytes: prefixBytes ?? null })
       const c = await this.call<R.FileContentT>(RequestPayload.ArtifactReadRequest, r)
+      if (prefixBytes !== undefined) return Uint8Array.from(c.bytes)
+      if (hash !== undefined && hash !== s(c.hash))
+        throw new RPCFailure({ kind: D.FailureKind.integrity_error, diagnostic: L('読み込み中に成果物が変更されました。') })
+      hash = s(c.hash)
       parts.push(Uint8Array.from(c.bytes))
       offset = c.nextOffset ?? offset
       if (c.eof) break
@@ -330,13 +343,38 @@ export class RPCClient {
     return this.call<R.AckT>(RequestPayload.ViewSendRequest, value)
   }
 
+  /** The picture of a view whose run ended, for the run's record. */
+  sendViewPicture(subscriptionId: string, session: string, png: Uint8Array) {
+    const value = new R.ViewPictureRequestT(subscriptionId, session)
+    value.pack = builder => R.ViewPictureRequest.createViewPictureRequest(
+      builder, builder.createString(subscriptionId), builder.createString(session),
+      R.ViewPictureRequest.createPngVector(builder, png),
+    )
+    return this.call<R.AckT>(RequestPayload.ViewPictureRequest, value)
+  }
+
+  /** The checkpoints a run reached, in the order reached. */
+  async checkpoints(runId: string): Promise<R.CheckpointReachedT[]> {
+    const reply = await this.call<R.RunCheckpointsT>(RequestPayload.RunCheckpointsRequest, new R.RunCheckpointsRequestT(runId))
+    return reply.checkpoints
+  }
+
+  /** The pictures a run kept of its views. */
+  async runViewPictures(runId: string): Promise<R.RunViewPictureT[]> {
+    const reply = await this.call<R.RunViewPicturesT>(RequestPayload.RunViewPicturesRequest, new R.RunViewPicturesRequestT(runId))
+    return reply.pictures
+  }
+
+  async readRunViewPicture(runId: string, session: string): Promise<Uint8Array<ArrayBuffer>> {
+    const content = await this.call<R.RunViewPictureContentT>(RequestPayload.RunViewPictureReadRequest,
+      new R.RunViewPictureReadRequestT(runId, session))
+    return Uint8Array.from(content.png)
+  }
+
   viewCredit(subscriptionId: string, session: string, bytes: number, creditId: bigint) {
     return this.call<R.AckT>(RequestPayload.ViewCreditRequest, new R.ViewCreditRequestT(subscriptionId, session, bytes, creditId))
   }
 
-  closeView(session: string) {
-    return this.call<R.AckT>(RequestPayload.ViewCloseRequest, new R.ViewCloseRequestT(session))
-  }
 
   saveView(viewId: string, baseViewRev: bigint, view: number[]) {
     return this.call<R.ViewSaveResultT>(RequestPayload.ViewSaveRequest, Object.assign(new R.ViewSaveRequestT(), { viewId, baseViewRev, view }))
@@ -349,9 +387,6 @@ export class RPCClient {
   clearCache(opId: string) {
     return this.call<R.ProjectCacheClearResultT>(RequestPayload.ProjectCacheClearRequest, Object.assign(new R.ProjectCacheClearRequestT(), { opId }))
   }
-  deleteRunScratch(opId: string, paths: string[]) {
-    return this.call<R.RunScratchDeleteResultT>(RequestPayload.RunScratchDeleteRequest, new R.RunScratchDeleteRequestT(opId, paths))
-  }
   cacheUsage() {
     return this.call<R.ProjectCacheUsageResultT>(RequestPayload.ProjectCacheUsageRequest, new R.ProjectCacheUsageRequestT())
   }
@@ -363,9 +398,6 @@ export class RPCClient {
     return this.call<R.VersionCanvasT>(RequestPayload.VersionCanvasRequest, Object.assign(new R.VersionCanvasRequestT(), { commit }))
   }
 
-  versionInit(opId: string, origin: string) {
-    return this.call<R.VersionResultT>(RequestPayload.VersionInitRequest, Object.assign(new R.VersionInitRequestT(), { opId, origin }))
-  }
   versionMark(opId: string, origin: string, name: string, message: string) {
     return this.call<R.VersionResultT>(RequestPayload.VersionMarkRequest, Object.assign(new R.VersionMarkRequestT(), { opId, origin, name, message }))
   }
@@ -380,7 +412,7 @@ export const cardPath = (segments: string[]) => new D.CardPathT([...segments])
 export const segs = (p: D.CardPathT | null | undefined): string[] => (p?.segments ?? []).map((x) => s(x))
 
 /** DocumentChange builders. */
-export function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const n = parts.reduce((a, p) => a + p.length, 0)
   const out = new Uint8Array(n)
   let o = 0

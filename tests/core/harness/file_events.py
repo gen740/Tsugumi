@@ -5,7 +5,21 @@ from __future__ import annotations
 import ctypes
 import os
 import select
+import time
 from contextlib import closing, contextmanager, nullcontext
+
+# The bound callers pass to a wait when nothing shorter is meaningful. Every wait
+# takes an explicit timeout, so a fixture that never answers fails the test with
+# what it was waiting for instead of hanging the suite.
+TIMEOUT = 300
+
+
+def remaining(deadline, what):
+    """Seconds left before deadline, or TimeoutError naming what was awaited."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError(f"timed out waiting for {what}")
+    return left
 
 
 @contextmanager
@@ -56,24 +70,34 @@ def process_exit(pid):
             os.close(descriptor)
 
 
-def wait_for_exit(pid):
+def wait_for_exit(pid, *, timeout):
+    deadline = time.monotonic() + timeout
     try:
         with process_exit(pid) as exited:
-            select.select([exited], [], [])
+            while not select.select([exited], [], [], remaining(deadline, f"process {pid} to exit"))[0]:
+                pass
     except ProcessLookupError:
         pass  # The process exited before the subscription.
 
 
-def terminate_process(pid, grace=5):
-    """Let a fixture shut down gracefully before escalating to KILL."""
+def terminate_process(pid, *, timeout, grace=5):
+    """Let a fixture shut down gracefully before escalating to KILL.
+
+    grace=None never escalates: the process must exit on TERM within timeout."""
     import signal
 
+    deadline = time.monotonic() + timeout
     try:
         with process_exit(pid) as exited:
             os.kill(pid, signal.SIGTERM)
-            if not select.select([exited], [], [], grace)[0]:
+            if grace is None:
+                while not select.select([exited], [], [], remaining(deadline, f"process {pid} to exit on SIGTERM"))[0]:
+                    pass
+                return
+            if not select.select([exited], [], [], min(grace, remaining(deadline, f"process {pid} to exit on SIGTERM")))[0]:
                 os.kill(pid, signal.SIGKILL)
-                select.select([exited], [], [])
+                while not select.select([exited], [], [], remaining(deadline, f"process {pid} to exit after SIGKILL"))[0]:
+                    pass
     except ProcessLookupError:
         pass
 
@@ -84,8 +108,22 @@ def watchable(path):
     return path
 
 
-def wait_for_file(path, read=None, *, exited=None):
-    """Wait for appearance, or for a reader to accept the file contents."""
+def wait_for_file(path, read=None, *, timeout, exited=None):
+    """Wait for appearance, or for a reader to accept the file contents.
+
+    Past timeout seconds, raise TimeoutError naming the path and the nearest
+    existing folder with its entries, so the failure shows how far it got."""
+    deadline = time.monotonic() + timeout
+
+    def expired():
+        parent = watchable(path.parent)
+        try:
+            entries = sorted(entry.name for entry in parent.iterdir())[:40]
+        except OSError as error:
+            entries = [f"<{error}>"]
+        state = "exists, but its reader has not accepted it" if path.exists() else "does not exist"
+        return f"{path} ({state}; {parent} holds {entries})"
+
     if read is None:
         read = lambda: path if path.exists() else None
     result = read()
@@ -105,17 +143,22 @@ def wait_for_file(path, read=None, *, exited=None):
                     if watchable(path.parent) != parent or path.exists() != (file is not None):
                         continue
                     descriptors = [fd for fd in (directory, file, exited) if fd is not None]
-                    readable, _, _ = select.select(descriptors, [], [])
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError(f"timed out after {timeout}s waiting for {expired()}")
+                    readable, _, _ = select.select(descriptors, [], [], left)
                     if exited is not None and exited in readable:
                         return read()
         except FileNotFoundError:
             if exited is not None and select.select([exited], [], [], 0)[0]:
                 return read()
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"timed out after {timeout}s waiting for {expired()}")
 
 
-def process_file(process, path, read=None):
+def process_file(process, path, read=None, *, timeout):
     try:
         with process_exit(process.pid) as exited:
-            return wait_for_file(path, read, exited=exited)
+            return wait_for_file(path, read, timeout=timeout, exited=exited)
     except ProcessLookupError:
         return read() if read is not None else path if path.exists() else None

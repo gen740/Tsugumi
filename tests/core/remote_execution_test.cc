@@ -17,6 +17,7 @@ TEST(RemoteExecutionCapabilities, FiltersUnsupportedLimits) {
   target.available = true;
   EXPECT_TRUE(Service::execution_diagnostic(node, {target}));
   target.resource_limits = true;
+  target.capacity = node.settings.sandbox.limits;
   EXPECT_FALSE(Service::execution_diagnostic(node, {target}));
 }
 TEST(RemoteExecutionCapabilities,
@@ -65,6 +66,12 @@ TEST(RemoteExecutionLifetime,
   const auto local_run = crypto::uuid4(), remote_run = crypto::uuid4(),
              stopped_run = crypto::uuid4();
   const std::string fingerprint = crypto::sha256_hex("spec");
+  const auto started_at = now_ms() - 2000;
+  const auto stopped_at = started_at + 1000;
+  const auto original_failure =
+      FailureData::make(FailureKind::worker_failed, "original worker failure");
+  const auto interrupted = FailureData::make(
+      FailureKind::interrupted, "tsugumid restarted while the run was active");
   {
     Service previous(options);
     previous.open();
@@ -74,13 +81,18 @@ TEST(RemoteExecutionLifetime,
         run.status.run_id = id;
         run.status.state =
             id == stopped_run ? RunState::failed : RunState::running;
-        History::insert_run(db, run, crypto::uuid4());
+        History::insert_run(db, run);
+        if (id == stopped_run) {
+          run.status.ended_at = stopped_at;
+          run.status.failure = original_failure;
+          History::update_run(db, run.status);
+        }
         InvocationSummaryData invocation;
         invocation.run_id = id;
         invocation.card = {"work"};
         invocation.invocation = 1;
         invocation.state = CardState::running;
-        invocation.started_at = now_ms() - 1000;
+        invocation.started_at = started_at;
         invocation.stages.push_back({Phase::execute, StageOutcome::running,
                                      *invocation.started_at, std::nullopt});
         if (id != local_run) {
@@ -99,41 +111,42 @@ TEST(RemoteExecutionLifetime,
       .open();  // No RPC server, broker or worker is needed to settle history.
   current.history().read([&](sql::Db& db) {
     for (const auto& id : {local_run, remote_run, stopped_run}) {
+      SCOPED_TRACE(id);
       const auto run = History::run(db, id);
       ASSERT_TRUE(run);
       EXPECT_EQ(run->status.state, RunState::failed);
       ASSERT_TRUE(run->status.failure);
-      EXPECT_EQ(run->status.failure->kind, FailureKind::interrupted);
-      EXPECT_EQ(run->status.failure->diagnostic,
-                "tsugumid restarted while the run was active");
+      const auto& expected_failure =
+          id == stopped_run ? original_failure : interrupted;
+      EXPECT_EQ(run->status.failure->to_bytes(), expected_failure.to_bytes());
       const auto record = History::invocation(db, id, {"work"}, 1);
       ASSERT_TRUE(record);
       EXPECT_EQ(record->summary.state, CardState::failed);
       ASSERT_TRUE(record->summary.started_at);
       ASSERT_TRUE(record->summary.ended_at);
-      EXPECT_EQ(record->summary.ended_at, run->status.ended_at);
+      if (id == stopped_run) {
+        EXPECT_EQ(run->status.ended_at, stopped_at);
+        EXPECT_GT(*record->summary.ended_at, stopped_at);
+      } else {
+        EXPECT_EQ(record->summary.ended_at, run->status.ended_at);
+      }
       EXPECT_EQ(record->summary.duration_ms,
                 *record->summary.ended_at - *record->summary.started_at);
       ASSERT_EQ(record->summary.stages.size(), 1);
       EXPECT_EQ(record->summary.stages.back().outcome, StageOutcome::failed);
       EXPECT_TRUE(record->summary.stages.back().end);
       ASSERT_TRUE(record->summary.failure);
-      EXPECT_EQ(record->summary.failure->to_bytes(),
-                run->status.failure->to_bytes());
+      EXPECT_EQ(record->summary.failure->to_bytes(), interrupted.to_bytes());
       EXPECT_TRUE(record->outputs.empty());
-      if (id != local_run)
-        EXPECT_EQ(record->summary.execution_state,
-                  RemoteExecutionState::interrupted);
-      else
-        EXPECT_FALSE(record->summary.execution_state);
+      // A finished record keeps no remote job state.
+      EXPECT_FALSE(record->summary.execution_state);
     }
     EXPECT_FALSE(History::has_remote_jobs(db));
     auto releases =
-        db.prepare("SELECT fingerprint,delete_data FROM remote_releases");
+        db.prepare("SELECT fingerprint FROM remote_releases");
     int count = 0;
     while (releases.step()) {
-      EXPECT_EQ(releases.text(0), fingerprint);
-      EXPECT_EQ(releases.i64(1), 0);
+      EXPECT_EQ(releases.blob(0), History::digest_blob(fingerprint));
       ++count;
     }
     EXPECT_EQ(count, 2);

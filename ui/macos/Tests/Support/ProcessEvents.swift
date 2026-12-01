@@ -60,6 +60,46 @@ public func finishFixtureProcess(_ pid: pid_t, signal: Int32) throws {
   }
 }
 
+/// The children of pid whose executable is named `name`.
+public func fixtureChildren(of pid: pid_t, named name: String) -> [pid_t] {
+  var children = [pid_t](repeating: 0, count: 64)
+  // libproc returns the number of pids it wrote.
+  let count = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.size))
+  guard count > 0 else { return [] }
+  return children.prefix(Int(count)).filter { child in
+    // proc_name fails unless the buffer holds the full name field.
+    var buffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+    guard child > 0, proc_name(child, &buffer, UInt32(buffer.count)) > 0 else { return false }
+    let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+    return String(decoding: bytes, as: UTF8.self) == name
+  }
+}
+
+/// Subscribe to the exit of pids, run action, then wait until all of them
+/// exited. Past timeout seconds, throw ETIMEDOUT.
+public func awaitFixtureExits(_ pids: [pid_t], timeout: Int, during action: () throws -> Void) throws {
+  let queue = kqueue()
+  guard queue >= 0 else { throw systemError() }
+  defer { close(queue) }
+  var pending = 0
+  for pid in pids {
+    var change = exitEvent(pid)
+    if kevent(queue, &change, 1, nil, 0, nil) == 0 { pending += 1 }
+    else if errno != ESRCH { throw systemError() }
+  }
+  try action()
+  let deadline = Date().addingTimeInterval(TimeInterval(timeout))
+  while pending > 0 {
+    let left = deadline.timeIntervalSinceNow
+    guard left > 0 else { throw POSIXError(.ETIMEDOUT) }
+    var wait = timespec(tv_sec: Int(left.rounded(.up)), tv_nsec: 0)
+    var event = kevent()
+    let count = kevent(queue, nil, 0, &event, 1, &wait)
+    if count < 0, errno != EINTR { throw systemError() }
+    if count > 0 { pending -= 1 }
+  }
+}
+
 private func exitEvent(_ pid: pid_t) -> kevent {
   kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
          fflags: UInt32(NOTE_EXIT), data: 0, udata: nil)

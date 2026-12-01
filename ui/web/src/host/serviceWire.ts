@@ -1,4 +1,5 @@
-import { L } from '../i18n'
+import { settingBytes, settingValue } from '../../shared/structuredValue'
+import { hostLanguage, L } from '../i18n'
 import * as H from '../../shared/gen/tsugumi/host'
 import { ModelSelectionRequestT } from '../../shared/gen/tsugumi/host/model-selection-request'
 import { RuntimeAction } from '../../shared/gen/tsugumi/host/runtime-action'
@@ -38,7 +39,6 @@ import { ProviderSelectionT } from '../../shared/gen/tsugumi/service/provider-se
 import { ProviderInputT } from '../../shared/gen/tsugumi/host/provider-input'
 import { SkillsListRequestT as HSkillsListRequest } from '../../shared/gen/tsugumi/host/skills-list-request'
 import { Action } from '../../shared/gen/tsugumi/agent/action'
-import { Access } from '../../shared/gen/tsugumi/service/access'
 import { HelloRequestT as AHelloRequest } from '../../shared/gen/tsugumi/service/hello-request'
 import { ConfigureRequestT as AConfigureRequest } from '../../shared/gen/tsugumi/agent/configure-request'
 import { ConversationCreateRequestT as AConversationCreateRequest } from '../../shared/gen/tsugumi/agent/conversation-create-request'
@@ -48,15 +48,13 @@ import { ConversationDeleteRequestT as AConversationDeleteRequest } from '../../
 import { ConversationSendRequestT as AConversationSendRequest } from '../../shared/gen/tsugumi/agent/conversation-send-request'
 import { ConversationActionRequestT as AConversationActionRequest } from '../../shared/gen/tsugumi/agent/conversation-action-request'
 import { ConversationCancelRequestT as AConversationCancelRequest } from '../../shared/gen/tsugumi/agent/conversation-cancel-request'
+import { ConversationRunWakeRequestT as AConversationRunWakeRequest } from '../../shared/gen/tsugumi/agent/conversation-run-wake-request'
 import { EventsRequestT as AEventsRequest } from '../../shared/gen/tsugumi/agent/events-request'
 import { ToolCallRequestT as AToolCallRequest } from '../../shared/gen/tsugumi/agent/tool-call-request'
 import { ToolCallCancelRequestT as AToolCallCancelRequest } from '../../shared/gen/tsugumi/agent/tool-call-cancel-request'
-import { AccessRequestT as AAccessRequest } from '../../shared/gen/tsugumi/agent/access-request'
-import { AccessResolveRequestT as AAccessResolveRequest } from '../../shared/gen/tsugumi/agent/access-resolve-request'
-import { AccessRevokeRequestT as AAccessRevokeRequest } from '../../shared/gen/tsugumi/agent/access-revoke-request'
-import { AccessListRequestT as AAccessListRequest } from '../../shared/gen/tsugumi/agent/access-list-request'
+import { DecisionResolveRequestT as ADecisionResolveRequest } from '../../shared/gen/tsugumi/agent/decision-resolve-request'
+import { DecisionListRequestT as ADecisionListRequest } from '../../shared/gen/tsugumi/agent/decision-list-request'
 import { DemoReadRequestT as HDemoReadRequest } from '../../shared/gen/tsugumi/host/demo-read-request'
-import { VersionNoteRequestT as HVersionNoteRequest } from '../../shared/gen/tsugumi/host/version-note-request'
 import { ConversationSummarizeRequestT as AConversationSummarizeRequest } from '../../shared/gen/tsugumi/agent/conversation-summarize-request'
 import { HelloRequestT as HHelloRequest } from '../../shared/gen/tsugumi/service/hello-request'
 import { RegisterProjectRequestT as HRegisterProjectRequest } from '../../shared/gen/tsugumi/host/register-project-request'
@@ -71,11 +69,17 @@ import { HostRecentRememberRequestT as HHostRecentRememberRequest } from '../../
 import { HostRecentForgetRequestT as HHostRecentForgetRequest } from '../../shared/gen/tsugumi/host/host-recent-forget-request'
 
 import { GuideGetRequestT } from '../../shared/gen/tsugumi/host/guide-get-request'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
+import { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import { ProviderId } from '../../shared/gen/tsugumi/service/provider-id'
+import { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
 import { GuideAdvanceRequestT } from '../../shared/gen/tsugumi/host/guide-advance-request'
 import { GuideInputT } from '../../shared/gen/tsugumi/host/guide-input'
 
 export class CoreHostError extends Error {
-  constructor(readonly code: string, message: string, readonly requestId?: string, readonly path?: string) { super(message) }
+  /** providerCode: the model provider's own code when code is provider_error. */
+  constructor(readonly code: FailureCode, message: string, readonly requestId?: string, readonly path?: string,
+    readonly providerCode?: string) { super(message) }
 }
 
 function enumValue(e: any, value: unknown): number {
@@ -85,10 +89,10 @@ function enumValue(e: any, value: unknown): number {
 }
 function provider(v: any): ProviderSelectionT | null {
   if (!v) return null
-  return new ProviderSelectionT(v.profile, v.provider_id, v.account_profile, v.model, v.use_choices, v.purpose)
+  return new ProviderSelectionT(v.profile, enumValue(ProviderId, v.provider_id), v.account_profile, v.model, v.use_choices, enumValue(ModelPurpose, v.purpose))
 }
 function providerInput(v: any): ProviderInputT | null {
-  return v ? new ProviderInputT(v.endpoint, v.api_key, v.model, v.max_tokens, v.context_limit) : null
+  return v ? new ProviderInputT(v.api_key) : null
 }
 export function hostMethod(method: string): boolean {
   return method !== 'HelloRequest' && method !== 'ConfigureRequest' &&
@@ -98,25 +102,24 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
   if (host) switch (method) {
     case 'DemoListRequest': return new HDemoListRequest()
     case 'DemoReadRequest': return new HDemoReadRequest(v.path)
-    case 'VersionNoteRequest': return new HVersionNoteRequest(v.project_id, v.commit, v.language)
-    case 'ModelSelectionRequest': return new ModelSelectionRequestT(v.profile, v.purpose)
-    case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, v.language)
+    case 'ModelSelectionRequest': return new ModelSelectionRequestT(v.profile, enumValue(ModelPurpose, v.purpose))
+    case 'GuideGetRequest': return new GuideGetRequestT(v.session_id, hostLanguage(v.language))
     case 'GuideAdvanceRequest': {
       const e = v.event ?? {}
-      return new GuideAdvanceRequestT(v.session_id, v.language, new GuideInputT(e.kind, e.text, e.project, e.demo, e.title,
-        e.connected, e.active, e.run, e.state, e.scripted ?? true, e.expected_step))
+      return new GuideAdvanceRequestT(v.session_id, hostLanguage(v.language), new GuideInputT(e.kind ?? 0, e.text, e.project, e.demo, e.title,
+        e.connected, e.active, e.run, e.state ?? 0, e.scripted ?? true, e.expected_step))
     }
     case 'AttachFoldersRequest': return new AttachFoldersRequestT(v.project, v.folders ?? [])
-    case 'EnvironmentRequest': return new EnvironmentRequestT(v.project, enumValue(EnvironmentAction, v.action), v.origins ?? [], v.folders ?? [], v.stale_store ?? null)
-    case 'HostRuntimeRequest': return new HostRuntimeRequestT(enumValue(RuntimeAction, v.action), v.project_id, v.project, v.command)
+    case 'EnvironmentRequest': return new EnvironmentRequestT(v.project, enumValue(EnvironmentAction, v.action), v.origins ?? [], v.folders ?? [])
+    case 'HostRuntimeRequest': return new HostRuntimeRequestT(enumValue(RuntimeAction, v.action), v.project_id, v.project, v.command ?? 0)
     case 'SettingsGetRequest': return new HSettingsGetRequest(v.profile)
     case 'SettingsUpdateRequest': return new HSettingsUpdateRequest(v.profile, v.revision ?? '',
-      (v.changes ?? []).map((s: any) => new SettingT(s.key, s.value_json)),
+      (v.changes ?? []).map((s: any) => new SettingT(s.key, settingBytes(s.value))),
       v.chatgpt_account ? new ExpectedAccountT(v.chatgpt_account.profile, v.chatgpt_account.client_id) : null)
-    case 'ProviderSetRequest': return new HProviderSetRequest(v.profile, v.id, providerInput(v.provider), v.remove)
-    case 'ProviderStatusRequest': return new HProviderStatusRequest(v.profile, v.id)
+    case 'ProviderSetRequest': return new HProviderSetRequest(v.profile, enumValue(ProviderId, v.id), providerInput(v.provider), v.remove)
+    case 'ProviderStatusRequest': return new HProviderStatusRequest(v.profile, enumValue(ProviderId, v.id))
     case 'SignInBeginRequest': return new HSignInBeginRequest(v.profile, v.client_id, v.consent, v.issuer, v.resource)
-    case 'SignInActionRequest': return new HSignInActionRequest(v.profile, v.attempt_id, v.action, v.client_id)
+    case 'SignInActionRequest': return new HSignInActionRequest(v.profile, v.attempt_id, v.action ?? 0, v.client_id)
     case 'SignInStatusRequest': return new HSignInStatusRequest(v.profile, v.attempt_id)
     case 'ExecutionServicesRequest': return new H.ExecutionServicesRequestT()
     case 'ExecutionServicePutRequest': return new H.ExecutionServicePutRequestT(v.id, v.name, v.endpoint, v.workerPublicKey, v.verify)
@@ -131,12 +134,12 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'RegisterProjectRequest': return new HRegisterProjectRequest(v.project_id, v.endpoint, v.token, v.title, v.path)
     case 'RegisterFolderRequest': return new HRegisterFolderRequest(v.project_id, v.resource_id, v.folder, v.title)
     case 'SkillsListRequest': return new HSkillsListRequest(v.project_path, v.folders, v.conversation_id)
-    case 'ModelsListRequest': return new HModelsListRequest(v.provider_id, v.refresh, v.profile, v.account_profile)
+    case 'ModelsListRequest': return new HModelsListRequest(enumValue(ProviderId, v.provider_id), v.refresh, v.profile, v.account_profile)
     case 'HostProjectInfoRequest': return new HHostProjectInfoRequest(v.path)
-    case 'HostProjectCreateRequest': return new HHostProjectCreateRequest(v.parent, v.name, v.flow)
+    case 'HostProjectCreateRequest': return new HHostProjectCreateRequest(v.parent, v.name)
     case 'HostProjectDuplicateRequest': return new HHostProjectDuplicateRequest(v.path, v.parent, v.name)
-    case 'HostDemoListRequest': return new HHostDemoListRequest(v.language)
-    case 'HostDemoCopyRequest': return new HHostDemoCopyRequest(v.id, v.parent, v.language)
+    case 'HostDemoListRequest': return new HHostDemoListRequest(hostLanguage(v.language))
+    case 'HostDemoCopyRequest': return new HHostDemoCopyRequest(v.id, v.parent, hostLanguage(v.language))
     case 'HostRecentRememberRequest': return new HHostRecentRememberRequest(v.path)
     case 'HostRecentForgetRequest': return new HHostRecentForgetRequest(v.paths)
     case 'HostHomeRequest': return new H.HostHomeRequestT()
@@ -151,20 +154,19 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'ToolCatalogRequest': return new AToolCatalogRequest()
     case 'HelloRequest': return new AHelloRequest(v.token)
     case 'ConfigureRequest': return new AConfigureRequest(provider(v.provider), v.conversation_id)
-    case 'ConversationCreateRequest': return new AConversationCreateRequest(v.conversation_id, v.project_id, v.role)
+    case 'ConversationCreateRequest': return new AConversationCreateRequest(v.conversation_id, v.project_id, enumValue(ConversationRole, v.role))
     case 'ConversationListRequest': return new AConversationListRequest(v.project_id)
     case 'ConversationGetRequest': return new AConversationGetRequest(v.conversation_id)
     case 'ConversationDeleteRequest': return new AConversationDeleteRequest(v.conversation_id)
     case 'ConversationSendRequest': return new AConversationSendRequest(v.conversation_id, v.turn_id, v.text, v.selected_cards, v.selected_displays, v.skill_names, v.intent, v.attached_resources, v.display, v.scoped_skill)
     case 'ConversationActionRequest': return new AConversationActionRequest(v.conversation_id, enumValue(Action, v.action))
     case 'ConversationCancelRequest': return new AConversationCancelRequest(v.conversation_id)
+    case 'ConversationRunWakeRequest': return new AConversationRunWakeRequest(v.conversation_id, !!v.run_wake)
     case 'EventsRequest': return new AEventsRequest(v.conversation_id, BigInt(v.after_seq ?? 0), v.limit)
     case 'ToolCallRequest': return new AToolCallRequest(v.conversation_id, v.project_id, v.name, v.arguments_json, v.op_id)
     case 'ToolCallCancelRequest': return new AToolCallCancelRequest(BigInt(v.request_id))
-    case 'AccessRequest': return new AAccessRequest(v.project_id, v.conversation_id, enumValue(Access, v.access), v.reason)
-    case 'AccessResolveRequest': return new AAccessResolveRequest(v.request_id, v.allow, v.selected ?? [])
-    case 'AccessRevokeRequest': return new AAccessRevokeRequest(v.grant_id)
-    case 'AccessListRequest': return new AAccessListRequest(v.conversation_id, v.request_id, v.project_id, v.pending_only ?? false, BigInt(v.cursor ?? 0))
+    case 'DecisionResolveRequest': return new ADecisionResolveRequest(v.request_id, v.allow)
+    case 'DecisionListRequest': return new ADecisionListRequest(v.conversation_id, v.request_id, v.project_id, v.pending_only ?? false, BigInt(v.cursor ?? 0))
     case 'ConversationSummarizeRequest': return new AConversationSummarizeRequest(v.conversation_id, provider(v.provider))
   }
   throw new Error(`Unknown ${host ? 'Host' : 'Agent'} request: ${method}`)
@@ -188,6 +190,7 @@ export function encodeRequest(method: string, value: unknown, id: bigint, host: 
 // This walks typed fields; it does not parse or generate a JSON envelope.
 function view(value: any): any {
   if (value === null || value === undefined) return undefined
+  if (value instanceof SettingT) return { key: value.key, value: settingValue(value.value) }
   if (Array.isArray(value)) return value.map(view)
   if (typeof value === 'bigint') {
     const n = Number(value)
@@ -198,7 +201,7 @@ function view(value: any): any {
   const names: Record<string, string> = { projectId: 'project_id', resourceId: 'resource_id', conversationId: 'conversation_id', projectPath: 'project_path',
     trustedFolder: 'trusted_folder', sourceFolder: 'source_folder', attachmentFolder: 'attachment_folder', eventSeq: 'event_seq', nextSeq: 'next_seq', callId: 'call_id', contextSummary: 'contextSummary',
     inputJson: 'input', argumentsJson: 'arguments', resultJson: 'result', inputSchemaJson: 'inputSchema',
-    contentJson: 'content', providerContentJson: 'providerContent', providerApi: 'providerApi', mediaType: 'media_type', clientId: 'client_id', attemptId: 'attempt_id', valueJson: 'value_json', capabilityFile: 'capability_file' }
+    contentJson: 'content', providerApi: 'providerApi', mediaType: 'media_type', clientId: 'client_id', attemptId: 'attempt_id', capabilityFile: 'capability_file' }
   for (const [key, v] of Object.entries(value)) {
     const name = key === 'clientId' && 'signedIn' in value ? 'clientId' : names[key] ?? key
     if (v === null || v === undefined) {
@@ -208,8 +211,7 @@ function view(value: any): any {
     }
     if (key === 'resultJson' && 'callId' in value) { out[name] = JSON.parse(String(v)); continue }
     if (key === 'nextCursor') { out.next_cursor = String(v); continue }
-    if (key === 'access') { out[name] = Access[v as number]; continue }
-    out[name] = ['seq', 'eventSeq', 'nextSeq'].includes(key) ? v : ['contentJson', 'providerContentJson', 'inputSchemaJson'].includes(key) ? JSON.parse(String(v)) : view(v)
+    out[name] = ['seq', 'eventSeq', 'nextSeq'].includes(key) ? v : ['contentJson', 'inputSchemaJson'].includes(key) ? JSON.parse(String(v)) : view(v)
   }
   return out
 }
@@ -223,14 +225,14 @@ export function decodeReply(bytes: Uint8Array, host: boolean): { id: bigint; val
   const reply = message.payload as any
   if (reply.valueType === (host ? H.ReplyPayload.Failure : AgentReplyPayload.Failure)) {
     const failure = reply.value
-    const lock = failure.code === 'busy' ? failure.conversationLock : undefined
+    const lock = failure.code === FailureCode.busy ? failure.conversationLock : undefined
     const text = lock
       ? lock.application && lock.pid > 1
         ? L('{0}（PID {1}）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。', lock.application, lock.pid)
         : L('別の Tsugumi のホストサービスがこのプロジェクトの会話を開いています。そのホストサービスを終了してから再読込してください。')
       : failure.message
     return { id: message.requestId, value: undefined,
-      error: new CoreHostError(failure.code, text, failure.requestId ?? undefined) }
+      error: new CoreHostError(failure.code, text, failure.requestId ?? undefined, undefined, failure.providerCode ?? undefined) }
   }
   let value = view(reply.value)
   if (host) {

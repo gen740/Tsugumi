@@ -2,11 +2,12 @@
 import { useEffect, useState } from 'react'
 import { L } from '../i18n'
 import { useObserve } from '../model/observable'
-import { errorText, formatMillis, path, ProjectSession } from '../model/session'
-import { R, s } from '../wire/rpc'
-import type { CardEditorModel } from './cardSettings'
-import { Button, Empty, Spinner } from './controls'
-import { EnvironmentView } from './environments'
+import { ProjectSession } from '../model/session'
+import { path } from '../model/documentValues'
+import { formatMillis } from '../model/format'
+import { D, R, RPCFailure, s, rpcErrorText as errorText } from '../wire/rpc'
+import type { CardEditorModel } from '../model/cardEditor'
+import { Button, copyText, Disclosure, Empty, Spinner, TextField, Value } from './controls'
 import { Icon } from './icons'
 import { StageLogView } from './logs'
 
@@ -58,35 +59,8 @@ export function CardLogView({ session, model }: { session: ProjectSession; model
   )
 }
 
-/** What a Card depends on is part of its definition: default.nix chooses the
- *  SDK, the nixpkgs packages and the other Cards it takes outputs from. The
- *  packages are shown as the last invocation recorded them; the current
- *  definition is not evaluated for this. */
 export function DependenciesCategory({ model }: { model: CardEditorModel }) {
-  const session = model.session
-  useObserve(session, model)
-  const [latest, setLatest] = useState<{ runId: string; acceptedAt: bigint | null; invocation: bigint; environmentId: string }>()
-  const [loaded, setLoaded] = useState(false)
-  useEffect(() => {
-    const rpc = session.rpc
-    if (!rpc) return setLoaded(true)
-    let alive = true
-    void (async () => {
-      const runs = (await rpc.history(path(model.cardKey), false, 10).catch(() => undefined))?.runs ?? []
-      for (const run of runs) {
-        const runId = s(run.status!.runId)
-        const record = await rpc.record(runId, path(model.cardKey), null, true).catch(() => undefined)
-        if (!alive) return
-        const id = s(record?.record?.summary?.environmentId)
-        if (id) {
-          setLatest({ runId, acceptedAt: run.status!.acceptedAt, invocation: record?.selectedInvocation ?? 0n, environmentId: id })
-          return
-        }
-      }
-      setLatest(undefined)
-    })().finally(() => alive && setLoaded(true))
-    return () => { alive = false }
-  }, [session.rpc, session.lastFinished, model.cardKey])
+  useObserve(model)
   const hasDefinition = model.files.some((f) => f.endsWith('/default.nix'))
   return (
     <div className="scroll pad12 col gap12">
@@ -95,11 +69,47 @@ export function DependenciesCategory({ model }: { model: CardEditorModel }) {
         {hasDefinition ? <Button onClick={() => model.openDefinition()}>{L('default.nix を開く')}</Button>
           : model.kind === 'code' && <span className="secondary">{L('default.nix がありません')}</span>}
       </div>
-      <h3>{L('最後に記録された環境')}</h3>
-      {!loaded ? <Spinner /> : latest ? <>
-        <div className="caption secondary">{L('実行 {0} の {1} 回目で使われた環境です。default.nix を変えた後は、次に実行したときに変わります。', formatMillis(latest.acceptedAt), String(latest.invocation))}</div>
-        <EnvironmentView key={`${latest.runId}:${latest.environmentId}`} session={session} runId={latest.runId} environmentId={latest.environmentId} />
-      </> : <div className="secondary">{L('まだ記録された環境はありません。実行すると、使った環境がここに出ます。')}</div>}
+      {model.session.kind(model.cardKey) === 'code' && <Disclosure key={model.cardKey} label={L('依存を表示')}>
+        <CardDependencyView model={model} />
+      </Disclosure>}
     </div>
   )
+}
+
+function CardDependencyView({ model }: { model: CardEditorModel }) {
+  const [result, setResult] = useState<R.CardDependenciesResultT>()
+  const [error, setError] = useState<{ message: string; unsupported?: boolean }>()
+  const [query, setQuery] = useState('')
+  useEffect(() => {
+    const rpc = model.session.rpc
+    if (!rpc) { setError({ message: L('実行環境に接続していません') }); return }
+    let open = true
+    void rpc.cardDependencies(path(model.cardKey)).then(reply => {
+      if (open) setResult(reply)
+    }).catch(e => {
+      if (!open) return
+      setError(e instanceof RPCFailure && e.kind === D.FailureKind.unsupported
+        ? { unsupported: true, message: e.diagnostic || errorText(e) } : { message: errorText(e) })
+    })
+    return () => { open = false }
+  }, [model])
+
+  if (error) return <div role="alert">{error.unsupported && <strong>{L('この Card の依存を照会できません')}</strong>}
+    <div className="selectable">{error.message}</div></div>
+  if (!result) return <Spinner small />
+  const needle = query.toLowerCase()
+  const matches = result.paths.map(s).filter(p => p.toLowerCase().includes(needle))
+  return <div className="col gap8" style={{ overflowWrap: 'anywhere' }}>
+    <Value label={L('システム')} value={s(result.system)} />
+    <Value label={L('Derivation パス')} value={s(result.derivation)} />
+    <Value label={L('出力パス')} value={s(result.output)} />
+    {result.built ? <>
+      <TextField value={query} onChange={setQuery} placeholder={L('依存パスを検索')} />
+      {matches.length === 0 && <span className="secondary">{L('一致するパスがありません')}</span>}
+      {matches.map(p => <div className="row gap8 center" key={p}>
+        <code className="flex1 selectable">{p}</code>
+        <Button small onClick={() => void copyText(p)}>{L('パスをコピー')}</Button>
+      </div>)}
+    </> : <span>{L('この Card はまだビルドされていません。ビルド後に依存一覧を表示できます。')}</span>}
+  </div>
 }

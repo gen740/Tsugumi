@@ -50,12 +50,12 @@ struct RunParams {
     Value value;
   };
   std::string op_id;
-  std::string
-      commit;  // the project's version it starts from ("" when not versioned)
   std::string digest;
   CardPath card;
   bool propagate = true;
-  uint32_t max_concurrency = 4;
+  // The root project's settings as of the run's revision.
+  uint32_t max_concurrency = 0;
+  // None keeps the environment's Nix configuration.
   std::optional<uint32_t> nix_jobs;
   std::optional<uint32_t> nix_cores;
   std::optional<std::vector<InjectedInput>> injected_inputs;
@@ -76,10 +76,17 @@ class Scheduler {
   // OperationReceipt bytes of the RunAccepted result.
   std::string accept(DocumentPtr doc, const RunParams& p);
   std::optional<RunStatusData> active_status();
+  // Files of the project folder the active run may still read: each Card is
+  // evaluated from its definition folder when the run reaches it, with its
+  // project's lock file. Everything else the run uses is in its document.
+  struct ActiveReads {
+    std::string run_id;
+    std::map<std::string, CardPath> definitions;  // def_dir -> Card
+    std::set<std::string> locks;
+  };
+  std::optional<ActiveReads> active_reads();
   auto live_log(const std::string& run_id, const std::function<LogRead(sql::Db&)>& read) -> LogRead;
   RunStatusData cancel(const std::string& run_id);
-  // Invalidate resident workers whose Card definitions changed.
-  void document_changed(const Document& before, const Document& after);
   void shutdown();
 
   // Called by RunExec.
@@ -92,6 +99,9 @@ class Scheduler {
   std::mutex mu_;
   std::condition_variable finished_;
   std::shared_ptr<RunExec> active_;
+  std::optional<ActiveReads> active_reads_;
+  // Keeps the Nix evaluator process running while a run is active.
+  std::shared_ptr<void> evaluator_hold_;
   struct Completion {
     std::shared_ptr<RunExec> run;
     RunStatusData status;
@@ -100,7 +110,7 @@ class Scheduler {
   auto reap_completed() -> void;
   std::deque<Completion> completions_;
   std::atomic<bool> stopping_{false};
-  std::thread remote_cleanup_;
+  std::jthread remote_cleanup_;
   std::thread reaper_;
 };
 

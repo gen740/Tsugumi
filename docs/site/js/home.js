@@ -166,7 +166,7 @@ async function gallery() {
   } catch {
     return  // the tiles still read as a list
   }
-  const dataUrl = (id) => new URL(`../player-data/${id}.json`, import.meta.url).href
+  const dataUrl = (id) => new URL(`../player-data/en-${id}.json`, import.meta.url).href
   const seen = new IntersectionObserver((entries) => {
     for (const e of entries) {
       if (!e.isIntersecting) continue

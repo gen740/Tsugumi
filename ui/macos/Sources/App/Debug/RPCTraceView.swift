@@ -1,3 +1,4 @@
+import FlatBuffers
 import Foundation
 import SwiftUI
 import TsugumiAgentClient
@@ -22,26 +23,51 @@ private struct TraceRow: Identifiable {
   }
   var result: String { entry.failure ?? (entry.direction == .reply ? "OK" : "") }
 
-  var exportObject: [String: Any] {
-    var value: [String: Any] = [
-      "recorder": source.isEmpty ? "hostd" : source,
-      "sequence": entry.sequence, "unix_micros": entry.unixMicros,
-      "from": entry.from, "to": entry.to, "direction": String(describing: entry.direction),
-      "message_type": entry.messageType, "bytes": entry.bytes,
-    ]
-    value["request_id"] = entry.requestId
-    value["elapsed_micros"] = entry.elapsedMicros
-    value["status"] = entry.direction == .reply ? entry.failure ?? "ok" : nil
-    value["content_omission"] = entry.contentOmission
-    if let json = entry.contentJson {
-      value["content"] = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) ?? json
-    }
+  var recorded: Tsugumi_Trace_RecordedT {
+    let value = Tsugumi_Trace_RecordedT()
+    value.recorder = source.isEmpty ? "hostd" : source
+    value.entry = entry
     return value
+  }
+
+  /// rpc-trace.bin (protocol/rpc_trace_file.fbs), which `tsugumi trace` prints.
+  static func file(_ rows: [TraceRow]) -> Data {
+    var file = Tsugumi_Trace_FileT()
+    file.entries = rows.map(\.recorded)
+    var builder = FlatBufferBuilder(initialSize: 4096)
+    let root = Tsugumi_Trace_File.pack(&builder, obj: &file)
+    builder.finish(offset: root, fileId: "TSTF")
+    return Data(builder.sizedByteArray)
+  }
+}
+
+/// What `tsugumi trace` (the app's Helpers/tsugumi) prints for one entry.
+private func renderTrace(_ data: Data) -> String {
+  let tool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tsugumi")
+  guard FileManager.default.isExecutableFile(atPath: tool.path) else {
+    return String(localized: "本文を表示する tsugumi コマンドがこのアプリにありません。")
+  }
+  let process = Process()
+  process.executableURL = tool
+  process.arguments = ["trace", "-"]
+  let input = Pipe(), output = Pipe()
+  process.standardInput = input
+  process.standardOutput = output
+  process.standardError = output
+  do {
+    try process.run()
+    try input.fileHandleForWriting.write(contentsOf: data)
+    try input.fileHandleForWriting.close()
+    let text = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: text, as: UTF8.self)
+  } catch {
+    return error.localizedDescription
   }
 }
 
 private struct TraceExport: FileDocument {
-  static var readableContentTypes: [UTType] { [.json] }
+  static var readableContentTypes: [UTType] { [.data] }
   let data: Data
 
   init(data: Data) { self.data = data }
@@ -78,6 +104,7 @@ struct RPCTraceView: View {
   @State private var selection: TraceRow.ID?
   @State private var export: TraceExport?
   @State private var exporting = false
+  @State private var rendered: (id: TraceRow.ID, text: String)?
 
   private var filtered: [TraceRow] {
     rows.filter { row in
@@ -154,8 +181,9 @@ struct RPCTraceView: View {
     .task(id: hostSession) {
       if let hostSession { await watch(hostSession) }
     }
-    .fileExporter(isPresented: $exporting, document: export, contentType: .json,
-                  defaultFilename: "rpc-trace.json") { result in
+    .task(id: selection) { await render(selection) }
+    .fileExporter(isPresented: $exporting, document: export, contentType: .data,
+                  defaultFilename: "rpc-trace.bin") { result in
       export = nil
       if case .failure(let failure) = result { error = failure.localizedDescription }
     }
@@ -195,15 +223,19 @@ struct RPCTraceView: View {
         if !row.source.isEmpty {
           Text("プロジェクト: \(row.source)").font(.caption).textSelection(.enabled)
         }
-        if let status = row.entry.contentOmission {
-          Text(omission(status)).font(.caption).foregroundStyle(.secondary)
+        if row.entry.contentOmission != .none_ {
+          Text(omission(row.entry.contentOmission)).font(.caption).foregroundStyle(.secondary)
         }
-        if let json = row.entry.contentJson {
-          ScrollView([.horizontal, .vertical]) {
-            Text(json).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
+        if !row.entry.content.isEmpty {
+          if let rendered, rendered.id == row.id {
+            ScrollView([.horizontal, .vertical]) {
+              Text(rendered.text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          } else {
+            ProgressView().controlSize(.small)
           }
-        } else if row.entry.contentOmission == nil {
+        } else if row.entry.contentOmission == .none_ {
           Text("本文の記録はありません。").foregroundStyle(.secondary)
         }
       } else {
@@ -215,22 +247,25 @@ struct RPCTraceView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
-  private func omission(_ reason: String) -> String {
+  private func omission(_ reason: Tsugumi_Trace_ContentOmission) -> String {
     switch reason {
-    case "redacted", "secret": return String(localized: "認証情報を含むフィールドを除外しました。")
-    case "size": return String(localized: "サイズ上限を超えたため、本文を省略しました。")
-    case "evicted": return String(localized: "バッファの上限に達したため、本文を消去しました。")
+    case .redacted, .secret: return String(localized: "認証情報を含むフィールドを除外しました。")
+    case .size: return String(localized: "サイズ上限を超えたため、本文を省略しました。")
+    case .evicted: return String(localized: "バッファの上限に達したため、本文を消去しました。")
     default: return String(localized: "本文をデコードできませんでした。")
     }
   }
 
   private func prepareExport() {
-    do {
-      let data = try JSONSerialization.data(withJSONObject: filtered.map(\.exportObject),
-                                            options: [.prettyPrinted, .sortedKeys])
-      export = TraceExport(data: data)
-      exporting = true
-    } catch { self.error = error.localizedDescription }
+    export = TraceExport(data: TraceRow.file(filtered))
+    exporting = true
+  }
+
+  private func render(_ id: TraceRow.ID?) async {
+    guard let id, let row = rows.first(where: { $0.id == id }), !row.entry.content.isEmpty else { return }
+    let data = TraceRow.file([row])
+    let text = await Task.detached { renderTrace(data) }.value
+    if selection == id { rendered = (id, text) }
   }
 
   private func reset() {
@@ -313,7 +348,7 @@ struct RPCTraceView: View {
       try Task.checkCancellation()
       unavailable.remove(source)
       apply(value.snapshot, source: source, previous: cursor)
-    } catch let failure as CoreHostFailure where !source.isEmpty && failure.code == "unavailable" {
+    } catch let failure as CoreHostFailure where !source.isEmpty && failure.code == .unavailable {
       try Task.checkCancellation()
       unavailable.insert(source)
       cursors.removeValue(forKey: source)
@@ -330,11 +365,11 @@ struct RPCTraceView: View {
     for row in rows where row.source == source {
       let entry = row.entry
       if entry.sequence <= snapshot.clearedThrough {
-        entry.contentJson = nil
-        entry.contentOmission = nil
-      } else if entry.sequence <= snapshot.evictedThrough && entry.contentJson != nil {
-        entry.contentJson = nil
-        entry.contentOmission = "evicted"
+        entry.content = []
+        entry.contentOmission = .none_
+      } else if entry.sequence <= snapshot.evictedThrough && !entry.content.isEmpty {
+        entry.content = []
+        entry.contentOmission = .evicted
       }
     }
     let additions = entries
@@ -361,8 +396,8 @@ struct RPCTraceView: View {
 
   private func clearContent() {
     for row in rows {
-      row.entry.contentJson = nil
-      row.entry.contentOmission = nil
+      row.entry.content = []
+      row.entry.contentOmission = .none_
     }
   }
 }

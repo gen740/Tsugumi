@@ -63,9 +63,9 @@ TEST_F(ShellTest, ChildSetupFailuresReportTheOperationPathAndErrno) {
     EXPECT_THROW(proc::spawn(spec), std::runtime_error);
     ::close(fd);
     const auto text = fs::read_file_or_throw(diagnostic);
-    EXPECT_NE(text.find(missing_cwd ? "chdir " : "execve "), std::string::npos);
-    EXPECT_NE(text.find(missing), std::string::npos);
-    EXPECT_NE(text.find(std::strerror(ENOENT)), std::string::npos);
+    EXPECT_TRUE(text.contains(missing_cwd ? "chdir " : "execve "));
+    EXPECT_TRUE(text.contains(missing));
+    EXPECT_TRUE(text.contains(std::strerror(ENOENT)));
   }
 }
 #ifdef __linux__
@@ -96,9 +96,16 @@ TEST_F(ShellTest, ReportsStartupErrorWithHighMappedDescriptor) {
   spec.fds = {{child_fd, fd}};
   EXPECT_THROW({ proc::wait(proc::spawn(spec)); }, std::runtime_error);
   ::close(fd);
-  EXPECT_NE(fs::read_file_or_throw(diagnostic).find("execve "), std::string::npos);
+  EXPECT_TRUE(fs::read_file_or_throw(diagnostic).contains("execve "));
 }
 #endif
+
+TEST(Process, LostChildHasNoExitStatus) {
+  const auto pid = getpid();  // This process is never its own child.
+  EXPECT_EQ(proc::try_wait(pid), -1);
+  EXPECT_EQ(proc::wait(pid), -1);
+  EXPECT_FALSE(proc::exited_ok(proc::wait(pid)));
+}
 
 TEST(Process, EnforcesDeadlineAfterOutputCloses) {
   using namespace std::chrono_literals;
@@ -113,12 +120,28 @@ TEST(Process, EnforcesDeadlineAfterOutputCloses) {
   EXPECT_EQ(WTERMSIG(result.status), SIGKILL);
 }
 
+TEST(Process, AStoppedChildWithClosedOutputStillHasADeadline) {
+  using namespace std::chrono_literals;
+  proc::Spec spec;
+  // The helper resumes the child eventually so a regression fails the
+  // assertions without leaving a stopped process behind.
+  spec.argv = {"/bin/sh", "-c",
+               "trap '' TERM; "
+               "(/bin/sleep 2; kill -CONT \"$$\") >/dev/null 2>&1 & "
+               "exec 1>&- 2>&-; kill -STOP \"$$\"; exit 42"};
+  const auto result =
+      proc::run(spec, nullptr, std::chrono::steady_clock::now() + 500ms, {},
+                std::nullopt, 50ms);
+  EXPECT_TRUE(result.timed_out);
+  ASSERT_TRUE(WIFSIGNALED(result.status));
+  EXPECT_EQ(WTERMSIG(result.status), SIGKILL);
+}
+
 TEST_F(ShellTest, ReadOnlyIsIndependentOfCredentialHiding) {
   const auto output = Run("cat control/token; cat '" + shared_note.string() +
                               "'; printf changed > note",
                           true);
-  if (output.streams[1].find("sandbox_apply: Operation not permitted") !=
-      std::string::npos)
+  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
     GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
   EXPECT_NE(WEXITSTATUS(output.status), 0);
   EXPECT_EQ(output.streams[0], "secretshared temporary data");
@@ -127,8 +150,7 @@ TEST_F(ShellTest, ReadOnlyIsIndependentOfCredentialHiding) {
 TEST_F(ShellTest, HiddenCredentialsDoNotMakeTheProjectReadOnly) {
   const auto output =
       Run("printf changed > note; cat control/token", false, true);
-  if (output.streams[1].find("sandbox_apply: Operation not permitted") !=
-      std::string::npos)
+  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
     GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
   EXPECT_NE(WEXITSTATUS(output.status), 0);
   EXPECT_EQ(output.streams[0], "");
@@ -137,8 +159,7 @@ TEST_F(ShellTest, HiddenCredentialsDoNotMakeTheProjectReadOnly) {
 TEST_F(ShellTest, SocketRestrictionDoesNotHideCredentialsOrPreventFileEdits) {
   const auto output =
       Run("printf changed > note; cat control/token", false, false, true);
-  if (output.streams[1].find("sandbox_apply: Operation not permitted") !=
-      std::string::npos)
+  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
     GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
   EXPECT_EQ(WEXITSTATUS(output.status), 0);
   EXPECT_EQ(output.streams[0], "secret");
@@ -146,8 +167,7 @@ TEST_F(ShellTest, SocketRestrictionDoesNotHideCredentialsOrPreventFileEdits) {
 }
 TEST_F(ShellTest, AllRestrictionsPreserveDiagnosticReadsAndRejectWrites) {
   const auto output = Run("cat note; printf changed > note", true, true, true);
-  if (output.streams[1].find("sandbox_apply: Operation not permitted") !=
-      std::string::npos)
+  if (output.streams[1].contains("sandbox_apply: Operation not permitted"))
     GTEST_SKIP() << "The outer sandbox disallows starting Seatbelt";
   EXPECT_EQ(output.streams[0], "original");
   EXPECT_NE(WEXITSTATUS(output.status), 0);

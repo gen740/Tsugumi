@@ -6,6 +6,7 @@
 #include <cctype>
 #include <charconv>
 #include <exception>
+#include <format>
 #include <limits>
 #include <map>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "tsugumi/util/log.hh"
 
 namespace tsugumi::agent {
+namespace A = Tsugumi::Agent;
 namespace {
 using json::Encode;
 using json::Quote;
@@ -165,18 +167,12 @@ auto DiagnosticText(std::string text, std::vector<std::string> secrets)
 auto LogFailure(std::string_view operation, const ProviderConfig& config,
                 const ProviderError& error, std::string_view summary = {})
     -> void {
-  log::warn(
-      std::string(operation) + " api=" +
-      (config.api == ProviderAPI::OpenAIResponses ? "responses" : "messages") +
-      " auth=" +
-      (config.auth == ProviderAuth::ChatGPT  ? "chatgpt"
-       : config.auth == ProviderAuth::ApiKey ? "api_key"
-                                             : "none") +
-      " model=" + Quote(config.model) +
-      " http_status=" + std::to_string(error.status) +
-      " curl_code=" + std::to_string(error.curl_code) +
-      " error_code=" + Quote(error.code) + " message=" + Quote(error.what()) +
-      (summary.empty() ? "" : " stream=" + std::string(summary)));
+  log::warn(std::format(
+      "{} provider={} model={} http_status={} curl_code={} error_code={} "
+      "message={}{}{}",
+      operation, Tsugumi::Service::EnumNameProviderId(config.provider),
+      Quote(config.model), error.status, error.curl_code, Quote(error.code),
+      Quote(error.what()), summary.empty() ? "" : " stream=", summary));
 }
 
 auto TextBlock(std::string_view text) -> std::string {
@@ -219,7 +215,7 @@ auto ResolveSearchDomains(const ProviderConfig& config) -> SearchDomains {
   if (!config.web_search || config.auth == ProviderAuth::None) return result;
   const auto& blocked = config.search_blocked_domains;
   for (const auto& domain : config.search_allowed_domains)
-    if (std::find(blocked.begin(), blocked.end(), domain) == blocked.end())
+    if (!std::ranges::contains(blocked, domain))
       result.allowed.push_back(domain);
   if (!config.search_allowed_domains.empty()) {
     result.offered = !result.allowed.empty();
@@ -231,9 +227,7 @@ auto ResolveSearchDomains(const ProviderConfig& config) -> SearchDomains {
 }
 
 auto QuotedList(const std::vector<std::string>& values) -> std::string {
-  std::vector<std::string> quoted;
-  for (const auto& value : values) quoted.push_back(Quote(value));
-  return json::Encode(quoted);
+  return json::Encode(values | std::views::transform(Quote));
 }
 
 auto AnthropicBlock(const ContentBlock& block) -> std::string {
@@ -860,7 +854,7 @@ struct ModelStream {
       block.name = String(json, "/content_block/name");
       if (block.kind == "text") {
         const auto initial = String(json, "/content_block/text");
-        if (!initial.empty()) Emit({"text", initial, {}, {}, index});
+        if (!initial.empty()) Emit({A::EventKind::text, initial, {}, {}, index});
       }
     } else if (type == "content_block_delta") {
       auto it = blocks.find(index);
@@ -871,13 +865,13 @@ struct ModelStream {
       if (kind == "text_delta") {
         const auto delta = String(json, "/delta/text");
         AppendField(block, "text", delta);
-        Emit({"text", delta, {}, {}, index});
+        Emit({A::EventKind::text, delta, {}, {}, index});
       } else if (kind == "input_json_delta") {
         const auto delta = String(json, "/delta/partial_json");
         block.arguments += delta;
         block.has_arguments = true;
         if (block.kind == "tool_use")
-          Emit({"toolInput", delta, {}, block.name, index});
+          Emit({A::EventKind::toolInput, delta, {}, block.name, index});
       } else if (kind == "thinking_delta") {
         AppendField(block, "thinking", String(json, "/delta/thinking"));
       } else if (kind == "signature_delta") {
@@ -891,7 +885,7 @@ struct ModelStream {
               block.citations->push_back(schema::text(item));
         }
         block.citations->push_back(Raw(json, "/delta/citation", "{}"));
-        Emit({"citation",
+        Emit({A::EventKind::citation,
               String(json, "/delta/citation/url"),
               {},
               String(json, "/delta/citation/title"),
@@ -908,11 +902,11 @@ struct ModelStream {
             ValidToolArguments(block.arguments) ? block.arguments : "{}";
       if (block.kind == "server_tool_use") {
         const auto value = Parse(block.Encoded());
-        Emit({"searchStarted", String(value, "/input/query"),
+        Emit({A::EventKind::searchStarted, String(value, "/input/query"),
               String(value, "/id"), "web_search", index});
       } else if (block.kind == "web_search_tool_result") {
         const auto value = Parse(block.Encoded());
-        Emit({"searchFinished", Raw(value, "/content"),
+        Emit({A::EventKind::searchFinished, Raw(value, "/content"),
               String(value, "/tool_use_id"), "web_search", index});
       }
     } else if (type == "message_delta") {
@@ -939,7 +933,7 @@ struct ModelStream {
     if (type == "response.output_text.delta") {
       const auto delta = String(json, "/delta");
       text += delta;
-      Emit({"text", delta, {}, {}, index});
+      Emit({A::EventKind::text, delta, {}, {}, index});
     } else if (type == "response.output_item.added") {
       RecordItem(index, Parse(Raw(json, "/item", "{}")), "added");
       if (String(json, "/item/type") == "function_call") {
@@ -958,7 +952,7 @@ struct ModelStream {
         throw ProviderError("model arguments have no tool call");
       const auto delta = String(json, "/delta");
       it->second.input += delta;
-      Emit({"toolInput", delta, {}, it->second.name, index});
+      Emit({A::EventKind::toolInput, delta, {}, it->second.name, index});
     } else if (type == "response.function_call_arguments.done") {
       auto it = calls.find(index);
       if (it == calls.end())
@@ -971,9 +965,9 @@ struct ModelStream {
       RecordItem(index, Parse(Raw(json, "/item", "{}")), "done");
       output[index] = Raw(json, "/item", "{}");
       if (String(json, "/item/type") == "web_search_call") {
-        Emit({"searchStarted", String(json, "/item/action/query"),
+        Emit({A::EventKind::searchStarted, String(json, "/item/action/query"),
               String(json, "/item/id"), "web_search", index});
-        Emit({"searchFinished", Raw(json, "/item/action/sources", "[]"),
+        Emit({A::EventKind::searchFinished, Raw(json, "/item/action/sources", "[]"),
               String(json, "/item/id"), "web_search", index});
       }
     } else if (type == "response.completed" || type == "response.incomplete") {
@@ -1112,7 +1106,7 @@ struct ModelStream {
               completed_text += String(content, "/text");
             for (const auto& annotation : Items(content, "/annotations")) {
               if (String(annotation, "/type") == "url_citation") {
-                Emit({"citation",
+                Emit({A::EventKind::citation,
                       String(annotation, "/url"),
                       {},
                       String(annotation, "/title"),
@@ -1140,7 +1134,7 @@ struct ModelStream {
       }
       if (text.empty() && !completed_text.empty()) {
         text = completed_text;
-        Emit({"text", text, {}, {}, 0});
+        Emit({A::EventKind::text, text, {}, {}, 0});
       }
       if (!text.empty()) {
         ContentBlock content;
@@ -1202,8 +1196,19 @@ ProviderError::ProviderError(std::string message, bool retryable_value,
       code(std::move(code_value)),
       curl_code(curl_code_value) {}
 
-auto ProviderError::reason_code() const -> std::string {
-  return sign_in_required ? "chatgpt_sign_in_required" : code;
+auto ProviderError::reason_code() const -> Tsugumi::Service::FailureCode {
+  using Tsugumi::Service::FailureCode;
+  if (sign_in_required ||
+      code == EnumNameFailureCode(FailureCode::chatgpt_sign_in_required))
+    return FailureCode::chatgpt_sign_in_required;
+  if (code == EnumNameFailureCode(FailureCode::chatgpt_plan_disabled))
+    return FailureCode::chatgpt_plan_disabled;
+  return FailureCode::provider_error;
+}
+
+auto ProviderError::provider_code() const -> std::string {
+  return reason_code() == Tsugumi::Service::FailureCode::provider_error ? code
+                                                                        : "";
 }
 
 auto ValidToolArguments(std::string_view json) -> bool {
@@ -1213,6 +1218,25 @@ auto ValidToolArguments(std::string_view json) -> bool {
   } catch (...) {
     return false;
   }
+}
+
+auto ForProvider(Tsugumi::Service::ProviderId provider) -> ProviderConfig {
+  if (provider == Tsugumi::Service::ProviderId::none ||
+      !*Tsugumi::Service::EnumNameProviderId(provider))
+    throw std::runtime_error("No model provider");
+  ProviderConfig config;
+  config.provider = provider;
+  config.api = Api(provider);
+  config.auth = Auth(provider);
+  return config;
+}
+
+auto ProviderNamed(std::string_view name) -> Tsugumi::Service::ProviderId {
+  for (const auto provider : Tsugumi::Service::EnumValuesProviderId())
+    if (provider != Tsugumi::Service::ProviderId::none &&
+        name == Tsugumi::Service::EnumNameProviderId(provider))
+      return provider;
+  throw std::runtime_error("Unknown provider");
 }
 
 auto StreamReply(const ProviderConfig& config, std::string_view system,
@@ -1349,7 +1373,7 @@ auto RefreshCredential(const CredentialRefresh& request, std::stop_token stop)
         "ChatGPT token refresh failed: " + std::string(error.what()),
         error.retryable, status.http, error.retry_after, error.code,
         status.curl);
-    config.auth = ProviderAuth::ChatGPT;
+    config.provider = Tsugumi::Service::ProviderId::chatgpt;
     LogFailure("Token refresh failed", config, failure);
     throw failure;
   }
@@ -1419,6 +1443,7 @@ auto SerializeMessages(const std::vector<Message>& messages) -> std::string {
     Object value{{"role", Quote(message.role)},
                  {"content", json::Encode(content)}};
     if (!message.display.empty()) value["display"] = Quote(message.display);
+    if (!message.note.empty()) value["note"] = Quote(message.note);
     if (message.context_summary) value["contextSummary"] = "true";
     if (!message.provider_content.empty()) {
       (void)Items(Parse(message.provider_content));
@@ -1441,6 +1466,7 @@ auto ParseMessages(std::string_view json) -> std::vector<Message> {
     if (message.role != "user" && message.role != "assistant")
       throw std::runtime_error("invalid conversation role");
     message.display = String(item, "/display");
+    message.note = String(item, "/note");
     message.context_summary = Boolean(item, "/contextSummary");
     if (item["/providerContent"].exists()) {
       (void)Items(item, "/providerContent");

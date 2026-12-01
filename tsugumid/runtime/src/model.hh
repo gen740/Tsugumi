@@ -16,6 +16,8 @@
 
 namespace tsugumi {
 
+using TransferDirection = Tsugumi::Data::TransferDirection;
+
 struct RunStatusData {
   std::optional<std::string> run_id;
   RunState state = RunState::idle;
@@ -37,7 +39,6 @@ struct RunStatusData {
 
 struct RunSummaryData {
   RunStatusData status;
-  std::string source_hash;
   CardPath target;
   bool propagate = true;
 };
@@ -65,11 +66,6 @@ struct BuildActivityData {
   int64_t start = 0;
 };
 
-struct BuildEnvironmentData {
-  std::string id, derivation, manifest, system;
-  std::vector<std::string> paths;
-};
-
 struct OutputArtifactData {
   ArtifactKey id;
   std::string port;
@@ -82,7 +78,6 @@ struct InvocationSummaryData {
   CardPath card;
   uint64_t invocation = 0;
   CardState state = CardState::not_started;
-  std::optional<Phase> phase;
   std::optional<int64_t> started_at;
   std::optional<int64_t> ended_at;
   std::optional<uint64_t> duration_ms;
@@ -92,30 +87,50 @@ struct InvocationSummaryData {
   std::optional<uint64_t> log_truncated_at_bytes;
   std::vector<StageTimeData> stages;
   std::vector<BuildActivityData> building;
-  std::optional<bool> worker_reused;
   std::vector<std::string> outputs_sent;
   std::optional<int64_t> ready_at;
-  // The program the kernel ran the Card's binaries with, for a Card built for
-  // another system (binfmt_misc); "" when it ran natively.
-  std::string emulator;
-  std::string environment_id;
   // The invocation's parameters, captured from its immutable document.
   std::optional<std::vector<std::pair<std::string, std::string>>> params;
   std::string execution_service;
-  std::vector<Tsugumi::Data::WorkerProbeResultT> worker_probes;
-  std::string transfer_name, transfer_direction;
+  std::string transfer_name;
+  TransferDirection transfer_direction = TransferDirection::none;
   uint64_t transfer_done = 0, transfer_total = 0;
   std::string execution_job_id;
-  std::string execution_system;
-  std::optional<ExecutionResources> execution_resources;
   std::optional<RemoteExecutionState> execution_state;
+  // What the remote job does now, and the derivation it builds (live only).
+  ExecutionActivity execution_activity = ExecutionActivity::unspecified;
+  std::string execution_activity_detail;
+  // The last activity the remote job reported, kept after it ended.
+  ExecutionActivity execution_last_activity = ExecutionActivity::unspecified;
+  // CPU time it used: the remote job's process tree, or locally its Nix
+  // build (where the core sees its processes) and the Card worker's tree
+  // since its call began. Kept in history with its last value. And when it
+  // last wrote output or build log (core clock, live only).
+  std::optional<uint64_t> cpu_ms;
+  std::optional<int64_t> last_output_at;
   std::optional<uint64_t> batch_activation;
   std::optional<uint32_t> batch_index, batch_size, implementation_index;
   // A run list entry's label; "" for none.
   std::string implementation_label;
   // Card secret names handed to the Card's process; never their values.
+  // History records only that they were handed; the names come from the
+  // definition at the run's commit.
   std::vector<std::string> secrets;
+  bool secrets_handed = false;
   std::vector<OutputArtifactData> artifact_outputs;
+};
+
+// A checkpoint Card a run reached and the notification it sent, with the
+// expanded text.
+struct CheckpointData {
+  std::string run_id;
+  CardPath card;
+  uint64_t invocation = 0;
+  int64_t reached_at = 0;  // Unix milliseconds
+  std::string title;
+  std::string body;
+  // Read from the run's definition: history keeps only the reached text.
+  std::string sound;
 };
 
 struct RunBatchOutputData {
@@ -128,6 +143,8 @@ struct RunBatchData {
   std::string run_id;
   CardPath card;
   uint64_t activation = 0;
+  // The invocation number of its first member (history only).
+  uint64_t first_invocation = 0;
   uint32_t invocation_count = 0;
   bool execution_list = false;
   bool complete = false;
@@ -157,10 +174,7 @@ struct ArtifactData {
   uint64_t counter = 0;
   bool keep = true;
   std::string location;
-  int64_t created_ms = 0;
-  std::optional<int64_t> sealed_ms;
-  std::optional<uint64_t> size_bytes;
-  std::optional<std::string> tree_hash;
+  std::string tree_hash;
 };
 
 }  // namespace tsugumi

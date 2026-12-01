@@ -4,10 +4,18 @@
 
 The full text is in [docs/Philosophy.md](docs/Philosophy.md). In short:
 
-- People ask the questions, give the results meaning and take responsibility. AI moves the trial and error forward (AI-driven science).
-- The hard part is whether people can come back to judging after handing work over. As with Level 3 of automated driving, "a person checks at the end" means nothing if the process has been lost from sight.
-- So keep the process, not a clean result and a long report. Split processing into pieces you can see through (Cards), make it possible to follow what went in, what was done and what came out, and let people change the conditions of a step they are curious about and run it again by their own hand.
-- What a definition fixes (code and its environment) the machine may build once, share and reuse. What a run produced is for people to judge: do not add automation that keeps, reuses or deletes run data on its own. The tool may suggest; a person decides.
+- Purpose: people ask the questions, give the results meaning, and answer for the conclusions; AI drives the trial and error forward (human-led, AI-driven science).
+- Principles:
+  1. A trial (a run) is independent of every other and exerts no action on any other trial.
+  2. A trial starts only from its definition and its inputs.
+  3. A trial's invocations form a graph; each has actions (a pure action closes within the trial; random numbers follow from a seed and belong to the action) and side effects (real-world interactions, including any coupling they create across trials), which the user manages.
+  4. Reproducibility means the same process can be followed and the same action described; whatever a definition fixes builds the same anywhere and may be built once, shared, and reused; a result is settled only by running the whole trial (running part of it from saved inputs is for checking and exploration); reproducing side effects is the user's responsibility.
+  5. Records come after reproducibility: anything that can be rebuilt from the definition needs no record; keep only what is needed—only what matters to the trial.
+  6. A trial's structure, dependencies and transformations are explicit: nothing that matters to its meaning happens implicitly or out of sight; what runs stays readable so a person can trace and check it.
+  7. AI is subordinate to people and implements what a person instructed, as intended; from the side of execution, AI and people are not distinguished.
+  8. This philosophy has no exceptions.
+
+The philosophy has no exceptions, only interpretations. When something seems not to fit, find how a principle applies; never add an exception.
 
 ## Map
 
@@ -39,32 +47,10 @@ Start with the [design index](docs/design/README.md) or [architecture](docs/desi
 
 Instructions for Claude Code, Codex and others (`CLAUDE.md` is a link to this file).
 
-### Language
-
-Write documents, code comments, commit messages and pull requests in English. The UI's text is in Japanese and English: the English strings are in `ui/shared/i18n/en.json`.
-
-### Running the Mac app
-
-Someone is doing other work on the same Mac. Do not take the foreground, and do not show dialogs.
-
-- **Launching:** use [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (it opens the app in the background with `open -g`, and capturing works as it is). To launch directly, use `open -g -n --env TSUGUMI_UI_SCRIPT=<absolute path> <Tsugumi.app>`; never run the executable directly.
-- **Building:** sign with `TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh`. An ad hoc signed build is treated as a different app on every rebuild, and reading the API key shows a password dialog ("Signing development builds" in [RELEASING.md](RELEASING.md)). Where there is no certificate (`security find-identity -v -p codesigning`), build as it is.
-
-### Where commands live
-
-- What is built from a definition (programs, the guest, packages) is built by CMake or Nix.
-- Commands for working on the repository are flake apps: `nix run .#guest-image` (the guest image from its CI artifact; `--build` builds it here), `nix run .#release`, and the documentation's `.#dev-doc` / `.#build-doc` / `.#test-doc`. CI steps call the same commands, so `tests/ci-local.sh` can run them too.
-- Shell scripts remain only where the host is needed: Apple's toolchain, `codesign`, `xcrun` (`ui/macos/build-app.sh`, `hostd/tools/build-macos.sh`, `vm/macos/tools/build-vmctl.sh`, `cli/package-*.sh`, `ui/macos/tools/run-ui.sh`).
-
-### Checks before merging
-
-CI runs on GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml) calls [.github/workflows/ci-platform.yml](.github/workflows/ci-platform.yml)). To run the same checks locally, use [tests/ci-local.sh](tests/ci-local.sh). On a Mac it runs the macOS job as it is, and the Linux job in a Docker (OrbStack) container.
-
-Run [tests/check-fast.sh](tests/check-fast.sh) before every push: it runs the static tests (`tests/static`, which CI runs first, in about a minute) and builds the Web UI checks, including the demo player.
-Use `--no-nix` for only the static tests (seconds). See [tests/README.md](tests/README.md) for suite details and manual tools.
-
-### Compatibility
-
-- **Do not worry about compatibility until v1.0.0.** Project documents (`tsugumi.json`, `layout.bin` and so on), settings, the RPC protocol, storage formats and the contents of the VM and support folders may change without migration code or compatibility layers.
-- Do not add code that reads old formats, migrations or deprecated aliases. When something changes, delete the old one.
-- The version number is in `VERSION`. This policy holds for the versions before v1.0.0 (0.x).
+- **Responsibilities:** decide what each part manages and what it only handles, and keep those responsibilities separate. Don't reach with complex checks for what that separation already guarantees: once a part has handed something off (a process to the OS, a value to the Card), its responsibility ends there.
+- **Language:** documents, code comments, commit messages and pull requests are in English. UI text is Japanese, with the English strings in `ui/shared/i18n/en.json`.
+- **Mac app:** someone else works on the same Mac, so launch the app in the background with [ui/macos/tools/run-ui.sh](ui/macos/tools/run-ui.sh) (`open -g`), and sign builds with `TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh`; an ad hoc signed build is a different app on every rebuild and asks for the keychain password ("Signing development builds" in [RELEASING.md](RELEASING.md)).
+- **Commands:** repository commands are flake apps: `nix run .#guest-image` (the guest image from its CI artifact), `nix run .#dev` (build Tsugumi Dev; agents pass `--no-open` and launch through `run-ui.sh`), `nix run .#release`, `.#dev-doc` / `.#build-doc` / `.#test-doc`.
+- **Branches:** commit straight onto `dev` (rebase onto `origin/dev`, push as a fast-forward). `dev` goes to `main` through one pull request.
+- **Checks:** run [tests/check-fast.sh](tests/check-fast.sh) before every push (`--no-nix` for the static tests only). [tests/ci-local.sh](tests/ci-local.sh) runs CI's jobs locally; suites are in [tests/README.md](tests/README.md).
+- **Compatibility:** until v1.0.0 (`VERSION`), documents, settings, the RPC protocol and storage formats change freely, without migration code; when something changes, delete the old one. Follow the [contract numbering rule](docs/design/README.md).

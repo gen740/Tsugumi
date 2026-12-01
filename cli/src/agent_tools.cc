@@ -3,10 +3,32 @@
 #include "agent_catalog.hh"
 #include "rpc.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/process.hh"
 
 namespace tsugumi::cli {
 namespace A = Tsugumi::Agent;
 namespace C = tsugumi::client;
+
+namespace {
+// `open -g -a <app> <folder>`: the app opens the project in a window of its
+// own (behind the frontmost app) and reaches the same host.
+auto OpenApp(const std::filesystem::path& app, const std::string& folder) -> bool {
+#ifdef __APPLE__
+  proc::Spec spec;
+  spec.argv = {"/usr/bin/open", "-g", "-a", app.string(), folder};
+  spec.env = proc::inherited_env();
+  try {
+    return proc::exited_ok(proc::wait(proc::spawn(spec)));
+  } catch (const std::exception&) {
+    return false;
+  }
+#else
+  (void)app;
+  (void)folder;
+  return false;
+#endif
+}
+}  // namespace
 
 AgentTools::AgentTools(Launch launch) : launch_(std::move(launch)) {
   const auto [schema, size] = AgentSchema();
@@ -30,9 +52,24 @@ auto AgentTools::Agent() -> std::shared_ptr<C::Connection> {
   auto stale = std::make_shared<std::atomic<bool>>(false);
   auto agent = std::shared_ptr<C::Connection>(ConnectAgent(ready, false));
   agent->OnClosed([stale](C::Error) { *stale = true; });
-  std::lock_guard lock(mutex_);
-  agent_ = agent;
-  stale_ = stale;
+  std::optional<Shown> current;
+  {
+    std::lock_guard lock(mutex_);
+    agent_ = agent;
+    stale_ = stale;
+    current = current_;
+  }
+  // A new connection holds nothing: show the current project again, so that
+  // hostd keeps its environment for this session.
+  if (current) {
+    A::ShowRequestT again;
+    again.path = current->path;
+    again.browser = false;
+    try {
+      AgentCall<A::Shown>(*agent, std::move(again));
+    } catch (const std::exception&) {
+    }
+  }
   return agent;
 }
 
@@ -51,11 +88,16 @@ auto AgentTools::Show(const std::string& path, bool create, bool browser) -> Sho
   A::ShowRequestT request;
   request.path = path;
   request.create = create;
-  request.browser = browser;
+  // The Mac app's command shows the project in the app, not in a browser.
+  request.browser = browser && launch_.app.empty();
   const auto reply = AgentCall<A::Shown>(*Agent(), std::move(request));
   const auto* o = reply.view;
   Shown shown{o->path() ? o->path()->str() : "", o->project_id() ? o->project_id()->str() : "",
-              o->url() ? o->url()->str() : "", o->shown(), o->opened()};
+              o->shown(), o->opened()};
+  if (browser && !shown.shown && !launch_.app.empty() && !shown.path.empty()) {
+    shown.opened = OpenApp(launch_.app, shown.path);
+    shown.app = shown.opened;
+  }
   std::lock_guard lock(mutex_);
   if (!shown.project_id.empty()) current_ = shown;
   return shown;
@@ -66,6 +108,17 @@ auto AgentTools::Current() -> std::optional<Shown> {
   return current_;
 }
 
+auto AgentTools::Close() -> std::optional<Closed> {
+  const auto project = Current();
+  if (!project) return std::nullopt;
+  A::CloseRequestT request;
+  request.path = project->path;
+  const auto reply = AgentCall<A::Closed>(*Agent(), std::move(request));
+  std::lock_guard lock(mutex_);
+  if (current_ && current_->path == project->path) current_.reset();
+  return Closed{project->path, reply.view->stopped(), reply.view->held_by()};
+}
+
 auto AgentTools::Call(const std::string& name, const std::string& arguments, const Track& track) -> Content {
   if (name.starts_with("agent_")) {
     for (const auto& op : AgentOperations())
@@ -73,23 +126,17 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
     throw std::runtime_error("Unknown Agent operation: " + name);
   }
   const auto project = Current();
-  if (!project) return {"No Tsugumi project is open: call tsugumi_open with its folder first.", true, {}};
+  if (!project)
+    throw RpcFailure(
+        FailureCode::not_found,
+        "No Tsugumi project is open: call tsugumi_open with its folder first.",
+        "");
   const auto connection = Agent();
   auto& agent = *connection;
   const auto conversation = "external-" + project->project_id;
-  // A moved transcript needs fresh grants. The tool request asks hostd for
-  // its own access without reading that transcript.
-  try {
-    A::ConversationCreateRequestT create;
-    create.conversation_id = conversation;
-    create.project_id = project->project_id;
-    create.role = "external";
-    AgentCall<A::ConversationResult>(agent, std::move(create));
-  } catch (const RpcFailure& e) {
-    if (e.code != "permission_denied") throw;
-  }
   A::CallIdRequestT reserve;
   reserve.conversation_id = conversation;
+  reserve.project_id = project->project_id;
   reserve.name = name;
   reserve.arguments_json = arguments;
   const auto op = AgentCall<A::CallId>(agent, std::move(reserve)).view->id()->str();
@@ -109,12 +156,22 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
         out.images.emplace_back(image->media_type()->str(), image->data()->str());
     return out;
   } catch (const RpcFailure& e) {
-    if (e.code != "grant_required" || e.request_id.empty()) throw;
-    return {json::Encode(json::Members{{"code", json::Quote(e.code)},
-                                       {"message", json::Quote(e.what())},
-                                       {"request_id", json::Quote(e.request_id)}}),
-            true,
-            {}};
+    // A decision waits for the person in the Tsugumi app or Web UI.
+    if (e.code != FailureCode::decision_required || e.request_id.empty()) throw;
+    // The status call tells when the person has answered.
+    const auto status = json::Encode(json::Members{
+        {"tool", json::Quote("agent_decision_list")},
+        {"arguments", json::Encode(json::Members{{"conversation_id", json::Quote(conversation)},
+                                                 {"request_id", json::Quote(e.request_id)}})},
+        {"answered", json::Quote("its state is allowed or denied; after allowed, the same call with the same "
+                                 "arguments applies the change")}});
+    return {
+        json::Encode(json::Members{{"code", json::Quote(FailureName(e.code))},
+                                   {"message", json::Quote(e.what())},
+                                   {"request_id", json::Quote(e.request_id)},
+                                   {"status", status}}),
+        true,
+        {}};
   }
 }
 
@@ -132,12 +189,13 @@ auto AgentTools::Request(const std::string& request, const std::string& argument
     return C::Bytes(begin, begin + encoder_.builder_.GetSize());
   };
   frame(1);  // the arguments are checked before anything is sent
-  auto result = agent
-                    .Call([&](uint64_t id) {
-                      if (track) track(connection, id);
-                      return frame(id);
-                    })
-                    .get();
+  uint64_t request_id = 0;
+  auto pending = agent.Call([&](uint64_t id) {
+    request_id = id;
+    return frame(id);
+  });
+  if (track && request_id) track(connection, request_id);
+  auto result = pending.get();
   if (result.error) throw std::runtime_error("Tsugumi host connection: " + result.error.message);
   std::string text;
   {
@@ -149,7 +207,9 @@ auto AgentTools::Request(const std::string& request, const std::string& argument
   const auto value = json::Get(payload, "value", "{}");
   if (json::Text(payload, "value_type") == "Failure") {
     const auto failure = json::Object(value);
-    throw RpcFailure(json::Text(failure, "code"), json::Text(failure, "message"), json::Text(failure, "request_id"));
+    throw RpcFailure(FailureCodeNamed(json::Text(failure, "code")),
+                     json::Text(failure, "message"),
+                     json::Text(failure, "request_id"));
   }
   return value;
 }

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -28,18 +29,22 @@
 #include <optional>
 #include <regex>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <utility>
 
 #include "agent/wire.hh"
+#include "host/cache_process.hh"
 #include "tsugumi/rpc/peer_tls.hh"
 #include "tsugumi/rpc/unix_binding.hh"
 #include "tsugumi/rpc/unix_socket.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/require.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "tsugumi/util/text.hh"
+#include "tsugumi/util/time.hh"
 #include "tsugumi/workerd/log_limits.hh"
 #include "tsugumi/workerd/protocol.hh"
 
@@ -48,9 +53,12 @@ namespace H = Tsugumi::Host;
 namespace R = Tsugumi::RemoteWorker;
 namespace W = workerd;
 namespace {
+using util::Require;
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
 constexpr auto kExchangeTimeout = std::chrono::seconds(30);
+constexpr auto kCacheTransferTimeout = std::chrono::minutes(10);
+constexpr auto kCacheSessionTimeout = std::chrono::hours(24);
 constexpr size_t kTransferSlots = 8;
 constexpr size_t kPendingTransfers = 64;
 constexpr size_t kPendingBytes = 64u << 20;
@@ -64,9 +72,7 @@ struct Socket {
     if (fd >= 0) ::close(fd);
   }
 };
-auto Require(bool ok, const char* message) -> void {
-  if (!ok) throw std::runtime_error(message);
-}
+
 auto Remaining(Deadline deadline) -> int {
   const auto left =
       std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
@@ -116,6 +122,47 @@ auto Write(int fd, R::MessageT message, Deadline deadline) -> void {
   auto prefix = W::length_prefix(static_cast<uint32_t>(bytes.size()));
   Exact(fd, prefix, true, deadline);
   Exact(fd, bytes, true, deadline);
+}
+
+struct HttpHead {
+  uint16_t status = 0;
+  uint64_t size = 0;
+  std::string body_prefix;
+};
+
+auto ReadCacheHead(peer_tls::Stream& stream) -> HttpHead {
+  std::string bytes;
+  size_t boundary = std::string::npos;
+  while (boundary == std::string::npos && bytes.size() < 8192) {
+    auto chunk = stream.ReadSome(4096);
+    Require(!chunk.empty(), "The binary cache closed its response");
+    bytes += chunk;
+    boundary = bytes.find("\r\n\r\n");
+  }
+  Require(boundary != bytes.npos && boundary < 8192,
+          "Invalid binary cache response");
+  HttpHead out;
+  std::istringstream header(bytes.substr(0, boundary));
+  std::string line, version;
+  Require(static_cast<bool>(header >> version >> out.status) &&
+              version == "HTTP/1.1",
+          "Invalid binary cache status");
+  std::getline(header, line);
+  bool length = false;
+  while (std::getline(header, line)) {
+    if (line.ends_with('\r')) line.pop_back();
+    constexpr std::string_view prefix = "Content-Length: ";
+    if (!line.starts_with(prefix)) continue;
+    const auto* end = line.data() + line.size();
+    const auto value =
+        std::from_chars(line.data() + prefix.size(), end, out.size);
+    Require(!length && value.ec == std::errc{} && value.ptr == end,
+            "Invalid binary cache content length");
+    length = true;
+  }
+  Require(length || out.status == 100, "Missing binary cache content length");
+  out.body_prefix = bytes.substr(boundary + 4);
+  return out;
 }
 auto Configure(int fd) -> void {
   peer_tls::ConfigureSocket(fd);
@@ -202,8 +249,7 @@ auto ReadKey(const std::filesystem::path& path) -> std::string {
 // A filesystem without birth time can still run local Cards; it gets no remote
 // capability. Both clients use this single host-side interpretation.
 auto ProjectIdentity(const std::string& path) -> std::string {
-  Require(!path.empty() && path.front() == '/' &&
-              path.find('\0') == std::string::npos,
+  Require(!path.empty() && path.front() == '/' && !path.contains('\0'),
           "Invalid project path");
   struct stat st{};
   Require(::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode),
@@ -238,7 +284,27 @@ struct Entry {
   // Only transport identity changes invalidate a project's grant. Capabilities
   // are observations of the worker and the name is presentation.
   std::string generation;
+  // Why the stored capabilities cannot be read; capabilities are then empty.
+  std::string record_error;
 };
+// A verified remote worker that speaks another worker contract than this
+// Tsugumi: it was built from another revision. Runs do not use it.
+auto Outdated(const Entry& entry) -> bool {
+  return entry.id != "local" && !entry.capabilities.server_id.empty() &&
+         entry.capabilities.worker_contract != W::kContract;
+}
+// What a person reads about an out-of-date worker: the catalog's reason that
+// a run's worker selection carries, and a refused probe.
+auto OutdatedReason(const Entry& entry) -> std::string {
+  const auto& revision = entry.capabilities.revision;
+  return "Worker " + entry.id + " is out of date (worker contract " +
+         std::to_string(entry.capabilities.worker_contract.value()) +
+         (revision.empty() ? "" : ", revision " + revision) +
+         "; this Tsugumi uses contract " + std::to_string(W::kContract) +
+         "). Rebuild the worker from this Tsugumi revision, restart it and "
+         "verify it again in Settings > Execution service (see \"Update a "
+         "worker\" in docs/RemoteExecution.md).";
+}
 auto Public(const Entry& entry) -> std::unique_ptr<H::ExecutionServiceT> {
   auto value = std::make_unique<H::ExecutionServiceT>();
   value->id = entry.id;
@@ -246,26 +312,80 @@ auto Public(const Entry& entry) -> std::unique_ptr<H::ExecutionServiceT> {
   value->endpoint = entry.endpoint;
   value->worker_public_key = entry.worker_public_key;
   auto& c = value->capabilities = std::make_unique<H::ExecutionCapabilitiesT>();
-  c->isolation = "pid_namespace";
   c->server_id = entry.capabilities.server_id;
   c->native_system = entry.capabilities.native_system;
   c->systems = entry.capabilities.systems;
+  c->cpu_capacity_millis = entry.capabilities.cpu_capacity_millis;
+  c->memory_capacity_bytes = entry.capabilities.memory_capacity_bytes;
   c->resource_limits = entry.capabilities.resource_limits;
   c->max_concurrent_jobs = entry.capabilities.max_jobs;
-  c->worker_contract = entry.capabilities.worker_contract;
+  c->worker_contract = entry.capabilities.worker_contract.value_or(0);
+  c->worker_label = entry.capabilities.label;
+  // The dashboard listens on the worker's address; a host reaches it at the
+  // registered endpoint's host name.
+  std::smatch match;
+  if (entry.capabilities.dashboard_port &&
+      std::regex_match(entry.endpoint, match,
+                       std::regex(R"(tls://(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):[0-9]{1,5})"))) {
+    c->dashboard_url = "https://" + match[1].str() + ":" +
+                       std::to_string(entry.capabilities.dashboard_port) + "/";
+    c->dashboard_certificate_sha256 =
+        entry.capabilities.dashboard_certificate_sha256;
+  }
+  c->revision = entry.capabilities.revision;
+  value->outdated = Outdated(entry);
+  value->record_error = entry.record_error;
   return value;
 }
+// The worker's identity and limits. Its contract is kept as it reported it:
+// a worker built from another revision is recorded as out of date (Outdated),
+// not refused, so settings can say so.
 auto VerifiedCapabilities(const R::ReplyT& reply) -> const R::CapabilitiesT& {
   const auto* capabilities = reply.body.AsCapabilities();
-  if (!capabilities || capabilities->worker_contract != W::kContract ||
-      !crypto::is_sha256_hex(capabilities->server_id) ||
-      !capabilities->max_jobs)
+  if (!capabilities || !crypto::is_sha256_hex(capabilities->server_id) ||
+      !capabilities->worker_contract.has_value() || !capabilities->max_jobs ||
+      capabilities->label.size() > 256 ||
+      !text::valid_utf8(capabilities->label) ||
+      !(capabilities->dashboard_certificate_sha256.empty() ||
+        crypto::is_sha256_hex(capabilities->dashboard_certificate_sha256)))
     throw W::Error(R::ErrorCode::Rejected,
-                   "Rebuild the remote worker with this Tsugumi revision "
-                   "(invalid capabilities)");
+                   "The remote worker sent invalid capabilities. Rebuild it "
+                   "from this Tsugumi revision (see \"Update a worker\" in "
+                   "docs/RemoteExecution.md).");
   return *capabilities;
 }
 }  // namespace
+
+namespace {
+auto ExecutionSchema(sql::Db& db) -> void {
+  db.exec(
+      "CREATE TABLE IF NOT EXISTS services(id TEXT PRIMARY KEY,name TEXT "
+      "NOT "
+      "NULL,"
+      "endpoint TEXT NOT NULL,worker_public_key TEXT NOT NULL,capabilities "
+      "BLOB NOT "
+      "NULL,generation TEXT NOT NULL);"
+      "CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,identity "
+      "TEXT "
+      "NOT NULL,"
+      "scope TEXT NOT NULL,capability TEXT NOT NULL UNIQUE);"
+      "CREATE TABLE IF NOT EXISTS project_services(project TEXT NOT NULL,"
+      "service TEXT NOT NULL,generation TEXT NOT NULL,PRIMARY "
+      "KEY(project,service));"
+      // The hostd project id each authorized core belongs to; Card secrets
+      // are resolved only within it.
+      "CREATE TABLE IF NOT EXISTS project_registry(project TEXT PRIMARY "
+      "KEY,registry TEXT NOT NULL)");
+}
+}  // namespace
+
+auto ExecutionBroker::InitializeStore(const std::filesystem::path& directory,
+                                      const std::vector<std::string>& discard)
+    -> void {
+  sql::Db db((directory / "execution.sqlite").string());
+  ::chmod((directory / "execution.sqlite").c_str(), 0600);
+  db.initialize(ExecutionSchema, discard);
+}
 
 struct ExecutionBroker::State {
   std::filesystem::path state;
@@ -310,45 +430,31 @@ struct ExecutionBroker::State {
     Deadline deadline;
     size_t bytes;
   };
-  std::deque<Transfer> pending;
+  std::deque<Transfer> pending, submissions;
   size_t pending_bytes = 0;
   std::condition_variable transfer_ready;
   std::vector<std::jthread> receivers, transfers;
   CardSecrets card_secrets;
   MeasureProbe measure_probe;
+  CacheSettings cache_settings;
+  std::mutex cache_mutex;
+  CacheProcess cache_process;
   std::mutex remeasure_mutex;
 
   State(std::filesystem::path dir, std::string path, CardSecrets secrets,
-        MeasureProbe measure)
+        MeasureProbe measure, CacheSettings caches,
+        std::filesystem::path cache_executable)
       : state(std::move(dir)),
         socket(std::move(path)),
-        db((state / "execution.sqlite").string(),
-           sql::FormatVersion{kExecutionFormatVersion}),
+        db((state / "execution.sqlite").string()),
         identity(state / "execution-identity.pem"),
         card_secrets(std::move(secrets)),
-        measure_probe(std::move(measure)) {
+        measure_probe(std::move(measure)),
+        cache_settings(std::move(caches)),
+        cache_process(state / "binary-cache", std::move(cache_executable)) {
     ::chmod((state / "execution.sqlite").c_str(), 0600);
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-    db.initialize_format(kExecutionFormatVersion, [&] {
-      db.exec(
-          "CREATE TABLE IF NOT EXISTS services(id TEXT PRIMARY KEY,name TEXT "
-          "NOT "
-          "NULL,"
-          "endpoint TEXT NOT NULL,worker_public_key TEXT NOT NULL,capabilities "
-          "BLOB NOT "
-          "NULL,generation TEXT NOT NULL);"
-          "CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,identity "
-          "TEXT "
-          "NOT NULL,"
-          "scope TEXT NOT NULL,capability TEXT NOT NULL UNIQUE);"
-          "CREATE TABLE IF NOT EXISTS project_services(project TEXT NOT NULL,"
-          "service TEXT NOT NULL,generation TEXT NOT NULL,PRIMARY "
-          "KEY(project,service));"
-          // The hostd project id each authorized core belongs to; Card secrets
-          // are resolved only within it.
-          "CREATE TABLE IF NOT EXISTS project_registry(project TEXT PRIMARY "
-          "KEY,registry TEXT NOT NULL)");
-    });
+    db.initialize(ExecutionSchema);
     const auto file = state / "execution-scope-key";
     key = ReadKey(file);
     if (key.empty()) {
@@ -366,8 +472,10 @@ struct ExecutionBroker::State {
             "Cannot configure execution broker wake pipe");
     // Keep broker-local replies and Cancel independent of worker transfers.
     try {
-      for (size_t i = 0; i < kTransferSlots; ++i)
-        transfers.emplace_back([this] { RunTransfers(); });
+      for (size_t i = 0; i < kTransferSlots; ++i) {
+        transfers.emplace_back([this] { RunTransfers(pending); });
+        transfers.emplace_back([this] { RunTransfers(submissions); });
+      }
       for (int i = 0; i < 2; ++i) {
         receivers.emplace_back([this] { Accept(listener.fd, false); });
         receivers.emplace_back([this] { Accept(cancel_listener.fd, true); });
@@ -427,31 +535,32 @@ struct ExecutionBroker::State {
     if (broker && !cancel_only) {
       const auto& body = broker->request->body;
       if (!body.AsCatalogRequest() && !body.AsCardSecretsRequest() &&
-          !body.AsCardProbeLookup() && !body.AsCardProbePublish() &&
-          !body.AsCancelRequest()) {
+          !body.AsCacheSettingsRequest() && !body.AsCardProbeLookup() &&
+          !body.AsCardProbePublish() && !body.AsCancelRequest()) {
         std::lock_guard lock(mutex);
         // EOF leaves a saturated request unconfirmed, like a transport loss.
-        if (stopping || pending.size() >= kPendingTransfers ||
+        if (stopping ||
+            pending.size() + submissions.size() >= kPendingTransfers ||
             bytes.size() > kPendingBytes - pending_bytes)
           return;
-        pending.emplace_back();
-        pending.back() = {std::move(client), std::move(message), deadline,
-                          bytes.size()};
+        auto& queue = body.AsSubmitRequest() ? submissions : pending;
+        queue.push_back(
+            {std::move(client), std::move(message), deadline, bytes.size()});
         pending_bytes += bytes.size();
-        transfer_ready.notify_one();
+        transfer_ready.notify_all();
         return;
       }
     }
     Forward(fd, cancel_only, *message, deadline);
   }
 
-  auto RunTransfers() -> void {
+  auto RunTransfers(std::deque<Transfer>& queue) -> void {
     for (;;) {
       std::unique_lock lock(mutex);
-      transfer_ready.wait(lock, [&] { return stopping || !pending.empty(); });
+      transfer_ready.wait(lock, [&] { return stopping || !queue.empty(); });
       if (stopping) return;
-      auto transfer = std::move(pending.front());
-      pending.pop_front();
+      auto transfer = std::move(queue.front());
+      queue.pop_front();
       pending_bytes -= transfer.bytes;
       lock.unlock();
       try {
@@ -470,19 +579,27 @@ struct ExecutionBroker::State {
     return {*this, fd};
   }
 
+  // A record whose capabilities cannot be read stays listed with the reason,
+  // unverified, so settings, the catalog and the other services still work;
+  // verifying the service again records it anew.
   auto DecodeEntry(sql::Stmt& q) -> Entry {
-    const auto bytes = q.blob(4);
-    Require(bytes.size() <= W::kMaxFrame, "Invalid stored worker capabilities");
-    auto message = W::decode(bytes);
-    const auto* reply = message->payload.AsReply();
-    Require(reply && reply->body.AsCapabilities(),
-            "Invalid stored worker capabilities");
-    return {q.text(0),
-            q.text(1),
-            q.text(2),
-            q.text(3),
-            *reply->body.AsCapabilities(),
-            q.text(5)};
+    Entry entry{q.text(0), q.text(1), q.text(2), q.text(3), {}, q.text(5), {}};
+    try {
+      const auto bytes = q.blob(4);
+      Require(bytes.size() <= W::kMaxFrame, "frame exceeds 18 MiB");
+      auto message = W::decode(bytes);
+      const auto* reply = message->payload.AsReply();
+      Require(reply && reply->body.AsCapabilities(), "not worker capabilities");
+      const auto& caps = *reply->body.AsCapabilities();
+      Require(caps.server_id.empty() || caps.worker_contract.has_value(),
+              "missing worker contract");
+      entry.capabilities = caps;
+    } catch (const std::exception& error) {
+      entry.record_error =
+          std::string("The stored capabilities of worker ") + entry.id +
+          " cannot be read (" + error.what() + ")";
+    }
+    return entry;
   }
 
   auto LocalEntry() -> Entry {
@@ -518,6 +635,7 @@ struct ExecutionBroker::State {
   auto List() -> H::ExecutionServicesT {
     H::ExecutionServicesT result;
     result.host_public_key = identity.public_key();
+    result.worker_contract = W::kContract;
     for (const auto& entry : Entries()) {
       auto service = Public(entry);
       if (auto cache = probes.find(entry.id); cache != probes.end()) {
@@ -527,8 +645,7 @@ struct ExecutionBroker::State {
           // the invocation record that used it.
           auto summary = std::make_unique<Tsugumi::Data::WorkerProbeResultT>(
               *probe.measurement);
-          summary->stdout_text.clear();
-          summary->stderr_text.clear();
+          summary->output_text.clear();
           service->probes.push_back(std::move(summary));
         }
         std::ranges::sort(
@@ -571,10 +688,7 @@ struct ExecutionBroker::State {
         if (item.probe.measurement)
           result.probe = item.probe.measurement->probe;
         result.failure = std::string(error.what()).substr(0, kProbeOutputBytes);
-        result.measured_at =
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch())
-                .count();
+        result.measured_at = now_ms();
       }
       std::lock_guard lock(mutex);
       const auto cache = probes.find(item.worker);
@@ -588,8 +702,9 @@ struct ExecutionBroker::State {
     return List();
   }
 
-  auto Remote(const Entry& entry, R::RequestT request, Deadline deadline,
-              int client = -1) -> R::MessageT {
+  template <class Exchange>
+  auto WithWorker(const Entry& entry, Deadline deadline, int client,
+                  Exchange exchange) {
     (void)Remaining(deadline);
     if (client >= 0) {
       pollfd downstream{client, POLLIN, 0};
@@ -621,33 +736,175 @@ struct ExecutionBroker::State {
       return key == entry.worker_public_key;
     });
     peer_tls::Stream tls(context, peer.fd, false, client, deadline);
-    const auto* poll = request.body.AsStatusRequest();
-    const bool view_message =
-        request.body.AsViewSendRequest() ||
-        (poll && (poll->view_reply || poll->display_after ||
-                  !poll->display_credits.empty()));
-    R::MessageT message;
-    message.payload.Set(std::move(request));
-    auto bytes = W::encode(std::move(message));
-    tls.Write(W::length_prefix(static_cast<uint32_t>(bytes.size())) + bytes);
-    trace::Link link;
-    if (!view_message)
-      trace::Observe(link, "hostd execution broker", "remote worker service",
-                     true, bytes, &trace::kFlatBufferCodec);
-    const auto length = W::frame_length(tls.Read(4));
-    const auto frame = tls.Read(length);
-    auto reply = W::decode(frame);
-    // Status can carry transient view traffic even in reply to a plain poll.
-    const auto* answer = reply->payload.AsReply();
-    const auto* status = answer ? answer->body.AsJobStatus() : nullptr;
-    if (!view_message &&
-        (!status ||
-         (!status->view_request && !status->display_pending &&
-          status->displays.empty() && status->view_input_credits.empty())))
-      trace::Observe(link, "remote worker service", "hostd execution broker",
-                     false, frame, &trace::kFlatBufferCodec);
-    Require(reply->payload.AsReply(), "Expected remote worker reply");
-    return std::move(*reply);
+    return exchange(tls);
+  }
+
+  auto Remote(const Entry& entry, R::RequestT request, Deadline deadline,
+              int client = -1) -> R::MessageT {
+    return WithWorker(entry, deadline, client, [&](peer_tls::Stream& tls) {
+      const auto* poll = request.body.AsStatusRequest();
+      const bool view_message =
+          request.body.AsViewSendRequest() ||
+          (poll && (poll->view_reply || poll->display_after ||
+                    !poll->display_credits.empty()));
+      R::MessageT message;
+      message.payload.Set(std::move(request));
+      auto bytes = W::encode(std::move(message));
+      tls.Write(W::length_prefix(static_cast<uint32_t>(bytes.size())) + bytes);
+      trace::Link link;
+      if (!view_message)
+        trace::Observe(link, "hostd execution broker", "remote worker service",
+                       true, bytes, &trace::kFlatBufferCodec);
+      const auto length = W::frame_length(tls.Read(4));
+      const auto frame = tls.Read(length);
+      auto reply = W::decode(frame);
+      // Status can carry transient view traffic even in reply to a plain poll.
+      const auto* answer = reply->payload.AsReply();
+      const auto* status = answer ? answer->body.AsJobStatus() : nullptr;
+      if (!view_message &&
+          (!status ||
+           (!status->view_request && !status->display_pending &&
+            status->displays.empty() && status->view_input_credits.empty())))
+        trace::Observe(link, "remote worker service", "hostd execution broker",
+                       false, frame, &trace::kFlatBufferCodec);
+      Require(reply->payload.AsReply(), "Expected remote worker reply");
+      return std::move(*reply);
+    });
+  }
+
+  auto CacheEndpoint() -> CacheProcess::Endpoint {
+    std::lock_guard lock(cache_mutex);
+    // The broker authenticates worker connections before relaying them. Its
+    // own registered key authenticates the inner connection to cached.
+    return cache_process.Start({identity.public_key()});
+  }
+  auto ReadCacheSettings() -> R::CacheSettingsT {
+    Require(cache_settings != nullptr, "Binary caches are unavailable");
+    auto settings = cache_settings();
+    auto bytes = W::encode(W::reply(settings));
+    settings.revision = Tag(key, bytes);
+    W::clear_secret(bytes);
+    return settings;
+  }
+  auto CacheFile(const R::CacheFileRequestT& request, Deadline deadline,
+                 auto send_reply, auto read_raw, auto write_raw) -> void {
+    if (request.path.empty() || request.path.size() > 200 ||
+        !std::ranges::all_of(request.path, [](unsigned char c) {
+          return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
+                 c == '-' || c == '/';
+        }))
+      throw W::Error(R::ErrorCode::Invalid, "Invalid binary cache file path");
+    const auto method = request.method;
+    const bool upload = method == R::CacheMethod::Put;
+    const bool download = method == R::CacheMethod::Get;
+    Require(upload || download || method == R::CacheMethod::Head,
+            "Unknown binary cache method");
+    const auto endpoint = CacheEndpoint();
+    const auto address = ParseEndpoint("tls://127.0.0.1:" + endpoint.port);
+    Socket peer{::socket(AF_INET, SOCK_STREAM, 0)};
+    Require(peer.fd >= 0, "Cannot open binary cache connection");
+    Configure(peer.fd);
+    auto activity = Track(peer.fd);
+    if (::connect(peer.fd, reinterpret_cast<const sockaddr*>(&address.storage),
+                  address.size) != 0) {
+      Require(errno == EINPROGRESS, "Cannot connect to the binary cache");
+      WaitForSocket(peer.fd, POLLOUT, deadline);
+      int error = 0;
+      socklen_t size = sizeof error;
+      Require(::getsockopt(peer.fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 &&
+                  error == 0,
+              "Cannot connect to the binary cache");
+    }
+    peer_tls::Context context(identity, false, [&](std::string_view key) {
+      return key == endpoint.tls_key;
+    });
+    peer_tls::Stream stream(context, peer.fd, false, -1, deadline);
+    auto header = std::string(upload     ? "PUT "
+                              : download ? "GET "
+                                         : "HEAD ") +
+                  "/" + request.path +
+                  " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n";
+    if (upload)
+      header += "Expect: 100-continue\r\nContent-Length: " +
+                std::to_string(request.size) + "\r\n";
+    stream.Write(header + "\r\n");
+    auto response = ReadCacheHead(stream);
+    const auto send_info = [&] {
+      R::CacheFileT reply;
+      reply.status = response.status;
+      if (download && response.status == 200) reply.size = response.size;
+      send_reply(W::reply(std::move(reply)));
+    };
+    if (upload && response.status == 100) {
+      send_info();
+      auto remaining = request.size;
+      std::string chunk;
+      while (remaining) {
+        chunk.resize(std::min<uint64_t>(remaining, W::kChunkBytes));
+        read_raw(chunk);
+        stream.Write(chunk);
+        remaining -= chunk.size();
+      }
+      response = ReadCacheHead(stream);
+    }
+    send_info();
+    if (!download || response.status != 200) return;
+    Require(response.body_prefix.size() <= response.size,
+            "Binary cache sent more data than advertised");
+    write_raw(response.body_prefix);
+    for (auto remaining = response.size - response.body_prefix.size();
+         remaining > 0;) {
+      auto chunk =
+          stream.ReadSome(std::min<uint64_t>(remaining, W::kChunkBytes));
+      Require(!chunk.empty(),
+              "Binary cache file ended before its advertised size");
+      write_raw(chunk);
+      remaining -= chunk.size();
+    }
+  }
+  auto SubmitWithCache(int fd, const Entry& entry, R::RequestT request,
+                       Deadline deadline) -> void {
+    WithWorker(
+        entry, Clock::now() + kCacheSessionTimeout, -1,
+        [&](peer_tls::Stream& tls) {
+          const auto send = [&](R::MessageT message) {
+            const auto bytes = W::encode(std::move(message));
+            tls.Write(W::length_prefix(static_cast<uint32_t>(bytes.size())) +
+                      bytes);
+          };
+          R::MessageT message;
+          message.payload.Set(std::move(request));
+          send(std::move(message));
+          const auto receive = [&] {
+            auto bytes = tls.Read(W::frame_length(tls.Read(4)));
+            auto decoded = W::decode(bytes);
+            W::clear_secret(bytes);
+            return decoded;
+          };
+          auto reply = receive();
+          const auto* envelope = reply->payload.AsReply();
+          const auto* job = envelope ? envelope->body.AsJobStatus() : nullptr;
+          const bool accepted = job && job->state == R::JobState::Queued;
+          try {
+            Write(fd, std::move(*reply), deadline);
+          } catch (const std::exception&) {
+            if (!accepted) throw;
+          }
+          if (!accepted) return;
+          // The caller now polls status over the normal broker pool. The
+          // accepted submission stream stays open exclusively for cache files.
+          for (;;) {
+            auto operation = receive();
+            const auto* envelope = operation->payload.AsRequest();
+            const auto* file =
+                envelope ? envelope->body.AsCacheFileRequest() : nullptr;
+            if (!file) break;
+            CacheFile(
+                *file, Clock::now() + kCacheTransferTimeout, send,
+                [&](auto& bytes) { bytes = tls.Read(bytes.size()); },
+                [&](const auto& bytes) { tls.Write(bytes); });
+          }
+        });
   }
   auto Forward(int fd, bool cancel_only, R::MessageT& message,
                Deadline deadline) -> void {
@@ -699,13 +956,20 @@ struct ExecutionBroker::State {
             const bool approved =
                 e.id == "local" || (authorized != grants.end() &&
                                     authorized->second == e.generation);
-            target->available = e.id == "local" ||
-                                (approved && !e.capabilities.server_id.empty());
+            target->available =
+                e.id == "local" ||
+                (approved && !e.capabilities.server_id.empty() && !Outdated(e));
             if (!target->available)
               target->unavailable_reason =
-                  "Worker " + e.id +
-                  (approved ? " needs its registration verified in settings"
-                            : " needs a person's approval for this project");
+                  !e.record_error.empty()
+                      ? e.record_error +
+                            ". Verify it again in Settings > Execution service."
+                  : !approved ? "Worker " + e.id +
+                                  " needs a person's approval for this project"
+                  : Outdated(e) ? OutdatedReason(e)
+                                : "Worker " + e.id +
+                                      " needs its registration verified in "
+                                      "settings";
             target->capabilities =
                 std::make_unique<R::CapabilitiesT>(e.capabilities);
             if (const auto cache = probes.find(e.id); cache != probes.end())
@@ -717,9 +981,11 @@ struct ExecutionBroker::State {
           const auto* lookup = request->body.AsCardProbeLookup();
           const auto* publish = request->body.AsCardProbePublish();
           auto found = FindEntry(request->service);
-          if (!found ||
-              (found->id == "local" ? !lookup && !publish
-                                    : found->capabilities.server_id.empty()))
+          if (!found || (found->id == "local"
+                             ? !lookup && !publish &&
+                                   !request->body.AsCacheSettingsRequest() &&
+                                   !request->body.AsCacheFileRequest()
+                             : found->capabilities.server_id.empty()))
             throw W::Error(
                 R::ErrorCode::RegistrationChanged,
                 "Verify the execution service registration in settings");
@@ -770,8 +1036,7 @@ struct ExecutionBroker::State {
               Require(measured.worker == entry.id &&
                           measured.probe.size() <= 512 &&
                           measured.failure.size() <= kProbeOutputBytes &&
-                          measured.stdout_text.size() +
-                                  measured.stderr_text.size() <=
+                          measured.output_text.size() <=
                               kProbeOutputBytes &&
                           (measured.score.has_value() !=
                            !measured.failure.empty()) &&
@@ -832,6 +1097,45 @@ struct ExecutionBroker::State {
         Write(fd, W::reply(std::move(secrets)), deadline);
         return;
       }
+      // Read the settings after checking the project's current worker grant
+      // and outside the broker lock. The worker receives hostd's snapshot.
+      if (request->body.AsCacheSettingsRequest()) {
+        auto caches = ReadCacheSettings();
+        caches.pull.clear();
+        Write(fd, W::reply(std::move(caches)), deadline);
+        return;
+      }
+      if (const auto* file = request->body.AsCacheFileRequest()) {
+        const auto expiry = Clock::now() + kCacheTransferTimeout;
+        CacheFile(
+            *file, expiry,
+            [&](auto reply) { Write(fd, std::move(reply), expiry); },
+            [&](auto& bytes) { Exact(fd, bytes, false, expiry); },
+            [&](auto& bytes) { Exact(fd, bytes, true, expiry); });
+        return;
+      }
+      if (auto* submit = request->body.AsSubmitRequest()) {
+        submit->caches =
+            cache_settings
+                ? std::make_unique<R::CacheSettingsT>(ReadCacheSettings())
+                : nullptr;
+        if (submit->caches) {
+          const std::string_view spec(
+              reinterpret_cast<const char*>(submit->spec.data()),
+              submit->spec.size());
+          if (W::parse_spec(spec)->cache_revision != submit->caches->revision)
+            throw W::Error(R::ErrorCode::Rejected,
+                           "The binary cache settings changed during "
+                           "preparation. Run the Card again.");
+        }
+        if (submit->caches && submit->caches->push &&
+            submit->caches->push->kind == R::CacheTargetKind::Own) {
+          submit->caches->own_signing_key = CacheEndpoint().signing_key;
+          forwarding = true;
+          SubmitWithCache(fd, entry, std::move(*request), deadline);
+          return;
+        }
+      }
       forwarding = true;
       const bool probing = request->body.AsProbeRequest() != nullptr;
       auto response = Remote(entry, std::move(*request), deadline, fd);
@@ -848,6 +1152,8 @@ struct ExecutionBroker::State {
                 R::ErrorCode::Rejected,
                 "The remote worker did not identify its project journal");
           cached.instance_id.clear();
+          auto observed = entry;
+          observed.capabilities = cached;
           std::lock_guard lock(mutex);
           if (const auto cache = probes.find(entry.id);
               cache != probes.end() && cache->second.life != cached.probe_life)
@@ -858,6 +1164,9 @@ struct ExecutionBroker::State {
               .bind(2, entry.id)
               .bind(3, entry.generation)
               .run();
+          // Recorded first, so settings and the next catalog say it too.
+          if (Outdated(observed))
+            throw W::Error(R::ErrorCode::Rejected, OutdatedReason(observed));
         }
       }
       Write(fd, std::move(response), deadline);
@@ -885,6 +1194,7 @@ struct ExecutionBroker::State {
     receivers.clear();
     transfers.clear();
     pending.clear();
+    submissions.clear();
     binding.Remove();
     cancel_binding.Remove();
   }
@@ -892,10 +1202,13 @@ struct ExecutionBroker::State {
 
 ExecutionBroker::ExecutionBroker(std::filesystem::path state,
                                  std::string socket, CardSecrets card_secrets,
-                                 MeasureProbe measure_probe)
-    : state_(std::make_unique<State>(std::move(state), std::move(socket),
-                                     std::move(card_secrets),
-                                     std::move(measure_probe))) {}
+                                 MeasureProbe measure_probe,
+                                 CacheSettings cache_settings,
+                                 std::filesystem::path cache_executable)
+    : state_(std::make_unique<State>(
+          std::move(state), std::move(socket), std::move(card_secrets),
+          std::move(measure_probe), std::move(cache_settings),
+          std::move(cache_executable))) {}
 ExecutionBroker::~ExecutionBroker() { Stop(); }
 auto ExecutionBroker::Stop() -> void { state_->Stop(); }
 auto ExecutionBroker::socket_path() const -> const std::string& {
@@ -994,14 +1307,16 @@ auto ExecutionBroker::Handle(const H::Request& request, uint64_t id)
                   p->endpoint()->str(),
                   p->worker_public_key()->str(),
                   {},
-                  crypto::random_token(32)};
+                  crypto::random_token(32),
+                  {}};
       Require(entry.id == "local" || ValidId(entry.id),
               "Invalid execution service ID (local is reserved)");
       Require(
           text::valid_utf8(entry.name) &&
               std::ranges::count_if(
-                  entry.name,
-                  [](unsigned char c) { return (c & 0xc0) != 0x80; }) <= 80 &&
+                  entry.name, [](unsigned char c) {
+                    return !text::is_utf8_continuation(c);
+                  }) <= 80 &&
               entry.name.find_first_not_of(" \t\r\n") != std::string::npos &&
               std::ranges::none_of(
                   entry.name,
@@ -1085,7 +1400,7 @@ auto ExecutionBroker::Handle(const H::Request& request, uint64_t id)
     return agent::wire::HostReply(id, state_->List());
   } catch (const std::exception& e) {
     Tsugumi::Service::FailureT failure;
-    failure.code = "invalid_request";
+    failure.code = Tsugumi::Service::FailureCode::invalid_request;
     failure.message = e.what();
     return agent::wire::HostReply(id, std::move(failure));
   }

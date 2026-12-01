@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <stdexcept>
 #include <string>
 
@@ -30,10 +31,7 @@ inline auto LinkName(const std::string& folder) -> std::string {
     hash ^= byte;
     hash *= 1099511628211ull;
   }
-  char text[17];
-  std::snprintf(text, sizeof text, "%016llx",
-                static_cast<unsigned long long>(hash));
-  return text;
+  return std::format("{:016x}", hash);
 }
 
 [[noreturn]] inline auto Fail(const std::string& path, const std::string& why)

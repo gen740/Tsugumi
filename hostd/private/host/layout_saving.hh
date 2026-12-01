@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "host/save.hh"
+#include "host/save_plan.hh"
 
 namespace Tsugumi::Host {
 struct LayoutSceneT;
@@ -34,6 +35,6 @@ auto MoveProjectLayout(const std::string& project, const std::string& layout,
                        const LayoutRead& read,
                        const Tsugumi::Host::ProjectMoveT& move) -> std::string;
 // Validate authored layouts and prune deleted Cards in the same save.
-auto PrepareLayoutSave(const std::string& arguments, const LayoutRead& read,
-                       const SourcePatches& patches = {}) -> std::string;
+auto PrepareLayoutSave(SavePlan& plan, const LayoutRead& read,
+                       const SourcePatches& patches = {}) -> void;
 }  // namespace tsugumi::host

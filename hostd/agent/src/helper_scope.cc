@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
+#include <ranges>
 #include <stdexcept>
+#include <vector>
 
 #include "host/comments.hh"
 #include "host/document_edits.hh"
@@ -13,10 +16,11 @@
 
 namespace tsugumi::agent {
 namespace {
-auto Deny(const std::string& detail) -> void {
-  throw host::Failure("permission_denied",
-                      "Helper scope denied: " + detail +
-                          ". Ask the parent to delegate the required Cards.");
+auto Deny(const std::string& detail,
+          const std::string& next = "Ask the parent to delegate the required "
+                                    "Cards") -> void {
+  throw host::Failure(FailureCode::permission_denied,
+                      "Helper scope denied: " + detail + ". " + next + ".");
 }
 // A wire list is a set of edges; its order is not an authority boundary.
 // Projection/expansion puts hidden edges first, which must not deny an edit
@@ -83,54 +87,72 @@ auto ValidCard(const std::string& card) -> bool {
     begin = end + 1;
   } while (true);
 }
-auto Set(const json::Members& task, const std::string& field)
+using Task = Tsugumi::Agent::HelperTaskT;
+using Cards = Tsugumi::Agent::HelperCardsT;
+
+auto Set(const std::unique_ptr<Cards>& cards, const std::string& field)
     -> std::set<std::string> {
-  std::set<std::string> result;
-  for (const auto& raw : json::Array(json::Get(task, field, "[]"))) {
-    const auto card = json::String(raw);
+  if (!cards) return {};
+  for (const auto& card : cards->cards)
     if (!ValidCard(card))
       throw std::runtime_error("Invalid helper Card path in " + field);
-    result.insert(card);
-  }
-  return result;
+  return {cards->cards.begin(), cards->cards.end()};
 }
 }  // namespace
 
-HelperScope::HelperScope(const json::Members& task,
-                         std::optional<host::TurnAuthorization> authorization,
-                         std::string scratch_identity)
-    : depth_(json::UInt(json::Get(task, "depth", "0"))),
-      count_(json::UInt(json::Get(task, "count", "0"))),
-      scoped_(task.contains("read_cards") && task.contains("write_cards") &&
-              task.contains("run_cards")),
-      reads_(Set(task, "read_cards")),
-      writes_(Set(task, "write_cards")),
-      runs_(Set(task, "run_cards")),
-      authorization_(std::move(authorization)),
-      scratch_identity_(std::move(scratch_identity)) {}
-
-auto HelperScope::Validate(const json::Members& task, bool allow_unscoped)
-    -> void {
-  if ((task.contains("read_cards") || task.contains("write_cards") ||
-       task.contains("run_cards")) &&
-      !(task.contains("read_cards") && task.contains("write_cards") &&
-        task.contains("run_cards")))
-    throw std::runtime_error(
-        "Supply read_cards, write_cards and run_cards "
-        "(empty arrays are allowed)");
-  if (!task.contains("read_cards") && !allow_unscoped)
-    throw std::runtime_error(
-        "Unscoped helpers are disabled; supply "
-        "read_cards, write_cards and run_cards");
-  for (const auto* key : {"depth", "count"}) {
-    const auto value = json::Get(task, key, "0");
-    if (value != std::to_string(json::UInt(value)))
+auto ReadHelperTask(const json::Members& args) -> Task {
+  Task task;
+  task.name = json::Text(args, "name");
+  task.instruction = json::Text(args, "instruction");
+  task.skill_path = json::Text(args, "skill_path");
+  auto cards = [&](const char* key) -> std::unique_ptr<Cards> {
+    if (!args.contains(key)) return nullptr;
+    auto result = std::make_unique<Cards>();
+    for (const auto& raw : json::Array(args.at(key)))
+      result->cards.push_back(json::String(raw));
+    return result;
+  };
+  auto capability = [&](const char* key) -> std::optional<uint64_t> {
+    if (!args.contains(key)) return std::nullopt;
+    const auto& raw = args.at(key);
+    const auto value = json::UInt(raw);
+    if (std::to_string(value) != raw)
       throw std::runtime_error(
           "Helper capability must be a nonnegative integer");
-  }
-  HelperScope scope(task);
+    return value;
+  };
+  task.read_cards = cards("read_cards");
+  task.write_cards = cards("write_cards");
+  task.run_cards = cards("run_cards");
+  task.depth = capability("depth");
+  task.count = capability("count");
+  return task;
 }
-auto HelperScope::CheckChild(const json::Members& task) const -> void {
+
+HelperScope::HelperScope(const Task& task, bool direct,
+                         std::string scratch_identity)
+    : depth_(task.depth.value_or(0)),
+      count_(task.count.value_or(0)),
+      scoped_(task.read_cards && task.write_cards && task.run_cards),
+      reads_(Set(task.read_cards, "read_cards")),
+      writes_(Set(task.write_cards, "write_cards")),
+      runs_(Set(task.run_cards, "run_cards")),
+      direct_(direct),
+      scratch_identity_(std::move(scratch_identity)) {}
+
+auto HelperScope::Validate(const Task& task, bool allow_unscoped) -> void {
+  const HelperScope scope(task);
+  if ((task.read_cards || task.write_cards || task.run_cards) &&
+      !scope.scoped())
+    throw std::runtime_error(
+        "Supply read_cards, write_cards and run_cards (empty arrays are "
+        "allowed)");
+  if (!scope.scoped() && !allow_unscoped)
+    throw std::runtime_error(
+        "Unscoped helpers are disabled; supply read_cards, write_cards and "
+        "run_cards");
+}
+auto HelperScope::CheckChild(const Task& task) const -> void {
   const HelperScope child(task);
   if (!depth_ || child.depth_ >= depth_)
     Deny("child depth exceeds the parent's capability");
@@ -173,9 +195,124 @@ auto HelperScope::Root(const std::string& card, const Reader& read) const
     begin = end + 1;
   }
 }
-auto HelperScope::File(const std::string& path, bool writing,
-                       const Reader& read) const -> void {
-  if (!fs::valid_relative_path(path)) Deny("invalid file path");
+auto HelperScope::Reading(const Reader& read) const -> HelperScope {
+  auto scope = *this;
+  if (!scoped_ || widened_) return scope;
+  scope.widened_ = true;
+  // Follow wires backwards from every assigned Card: within a project
+  // document, out of a nested project through its boundary inputs and into a
+  // container through its boundary outputs. Downstream Cards stay out.
+  std::vector<std::string> pending;
+  std::set<std::string> seen, upstream;
+  const auto document = [&](const std::string& base) {
+    const auto text = read(base + "tsugumi.json");
+    return text.empty() ? json::Members{} : json::Object(text);
+  };
+  std::function<void(const std::string&, const std::string&,
+                     const std::string&, const std::string&, int)>
+      output = [&](const std::string& base, const std::string& logical,
+                   const std::string& id, const std::string& port,
+                   int depth) {
+        if (!ValidCard(logical + id) || depth > 64) return;
+        if (IsSubgraph(read(base + "definitions/" + id + "/_card.json"))) {
+          const auto nested = base + "externals/" + id + '/';
+          const auto boundary =
+              json::Object(json::Get(document(nested), "boundary", "{}"));
+          for (const auto& raw :
+               json::Array(json::Get(boundary, "outputs", "[]"))) {
+            const auto bound = json::Object(raw);
+            if (json::Text(bound, "name") == port)
+              output(nested, logical + id + '/', json::Text(bound, "card"),
+                     json::Text(bound, "port"), depth + 1);
+          }
+          return;
+        }
+        upstream.insert(logical + id);
+        if (seen.insert(logical + id).second) pending.push_back(logical + id);
+      };
+  std::function<void(const std::string&, const std::string&,
+                     const std::string&, const std::string*, int)>
+      inputs = [&](const std::string& base, const std::string& logical,
+                   const std::string& id, const std::string* port, int depth) {
+        if (depth > 64) return;
+        const auto project = document(base);
+        const auto canvas = json::Object(json::Get(project, "canvas", "{}"));
+        for (const auto& raw :
+             json::Array(json::Get(canvas, "connections", "[]"))) {
+          const auto wire = json::Object(raw);
+          const auto to = json::Object(json::Get(wire, "to", "{}"));
+          if (json::Text(to, "card") != id ||
+              (port && json::Text(to, "port") != *port))
+            continue;
+          const auto from = json::Object(json::Get(wire, "from", "{}"));
+          output(base, logical, json::Text(from, "card"),
+                 json::Text(from, "port"), depth);
+        }
+        if (logical.empty()) return;
+        const auto boundary = json::Object(json::Get(project, "boundary", "{}"));
+        const auto container = logical.substr(0, logical.size() - 1);
+        for (const auto& raw : json::Array(json::Get(boundary, "inputs", "[]"))) {
+          const auto bound = json::Object(raw);
+          if (json::Text(bound, "card") != id ||
+              (port && json::Text(bound, "port") != *port))
+            continue;
+          std::string root;
+          try {
+            root = Root(container, read);
+          } catch (const std::exception&) {
+            return;
+          }
+          const auto at = root.rfind("definitions/");
+          const auto slash = container.rfind('/');
+          const auto name = json::Text(bound, "name");
+          inputs(root.substr(0, at),
+                 slash == std::string::npos ? ""
+                                            : container.substr(0, slash + 1),
+                 root.substr(at + 12), &name, depth + 1);
+        }
+      };
+  for (const auto* cards : {&reads_, &writes_, &runs_})
+    for (const auto& card : *cards)
+      if (seen.insert(card).second) pending.push_back(card);
+  while (!pending.empty()) {
+    const auto card = pending.back();
+    pending.pop_back();
+    std::string root;
+    try {
+      root = Root(card, read);
+    } catch (const std::exception&) {
+      continue;
+    }
+    const auto at = root.rfind("definitions/");
+    const auto slash = card.rfind('/');
+    inputs(root.substr(0, at),
+           slash == std::string::npos ? "" : card.substr(0, slash + 1),
+           root.substr(at + 12), nullptr, 0);
+  }
+  scope.reads_.insert(upstream.begin(), upstream.end());
+  return scope;
+}
+auto HelperScope::CheckFile(const std::string& path, bool writing,
+                            const Reader& read) const -> void {
+  if (!scoped_) return;
+  if (!writing && !widened_) return Reading(read).CheckFile(path, false, read);
+  const auto folders = [&] {
+    std::string list;
+    for (const auto& card : writing ? writes_ : reads_) {
+      try {
+        list += (list.empty() ? "" : ", ") + Root(card, read) + '/';
+      } catch (const std::exception&) {
+      }
+    }
+    return list.empty() ? std::string("none") : list;
+  };
+  if (!fs::valid_relative_path(path))
+    Deny("file path \"" + path +
+             "\" is not a relative project path (no leading or trailing "
+             "slash, no . or .. segments)",
+         std::string("Use a path inside the ") +
+             (writing ? "writable" : "readable") +
+             " Card folders: " + folders());
   if (!writing && (path == "tsugumi.json" || path.ends_with("/tsugumi.json"))) {
     (void)ProjectPrefix(path, read);
     return;
@@ -193,12 +330,16 @@ auto HelperScope::File(const std::string& path, bool writing,
       return;
     }
   }
-  Deny(std::string(writing ? "write of file " : "read of file ") + path);
+  Deny(std::string(writing ? "write of file " : "read of file ") + path +
+           " outside the " + (writing ? "writable" : "readable") +
+           " Card folders (" + folders() + ")",
+       "Use a path inside those folders, or ask the parent to delegate the "
+       "required Cards");
 }
 auto HelperScope::Created(const std::string& id,
                           const std::string& project_path, const Reader& read)
     -> void {
-  if (!scoped_ || !ValidCard(id) || id.find('/') != std::string::npos) return;
+  if (!scoped_ || !ValidCard(id) || id.contains('/')) return;
   std::string parent;
   if (!project_path.empty()) {
     for (const auto& card : writes_) {
@@ -228,6 +369,7 @@ auto HelperScope::Created(const std::string& id,
 }
 auto HelperScope::ProjectPrefix(const std::string& path,
                                 const Reader& read) const -> std::string {
+  if (scoped_ && !widened_) return Reading(read).ProjectPrefix(path, read);
   if (path == "tsugumi.json") return "";
   for (const auto& card : reads_) {
     const auto root = Root(card, read);
@@ -243,6 +385,7 @@ auto HelperScope::ProjectPrefix(const std::string& path,
 auto HelperScope::FailureResult(const std::string& result,
                                 const Reader& read) const -> std::string {
   if (!scoped_) return result;
+  if (!widened_) return Reading(read).FailureResult(result, read);
   std::set<std::string> hidden, documents{"tsugumi.json"};
   for (const auto& card : reads_) {
     const auto root = Root(card, read);
@@ -302,7 +445,7 @@ auto HelperScope::FailureResult(const std::string& result,
           decoded != "_card.json" && decoded != "README.md" &&
           decoded != "_comments.json" &&
           decoded != "_outputs.fbs" && decoded != "tsugumi.json";
-      const bool path = decoded.find('/') != std::string::npos || filename;
+      const bool path = decoded.contains('/') || filename;
       bool visible_pointer = false;
       for (const auto& card : reads_) {
         const auto root = Root(card, read);
@@ -316,7 +459,7 @@ auto HelperScope::FailureResult(const std::string& result,
       }
       if (path && !visible_pointer && !reads_.contains(decoded)) {
         try {
-          File(decoded, false, read);
+          CheckFile(decoded, false, read);
         } catch (const std::exception&) {
           secret = true;
         }
@@ -375,19 +518,15 @@ auto HelperScope::Graph(const std::string& text,
       [&](const auto& id) { return reads_.contains(prefix + id); }));
 }
 
-auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
-    -> json::Members {
-  if (!scoped_) return args;
-  auto changes = json::Array(json::Get(args, "changes", "[]"));
-  for (auto& raw : changes) {
-    auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto path =
-        type == "SetProject" ? "tsugumi.json" : json::Text(value, "path");
-    if (type != "SetProject" &&
-        !(type == "PutSource" && path.ends_with("/tsugumi.json")))
-      continue;
+auto HelperScope::ExpandSave(host::SavePlan plan, const Reader& read) const
+    -> host::SavePlan {
+  if (!scoped_) return plan;
+  if (!widened_) return Reading(read).ExpandSave(std::move(plan), read);
+  for (auto& change : plan.changes) {
+    auto* project = change->value.AsSetProject();
+    auto* put = change->value.AsPutSource();
+    if (!project && !(put && put->path.ends_with("/tsugumi.json"))) continue;
+    const auto path = project ? "tsugumi.json" : put->path;
     std::string logical;
     if (path != "tsugumi.json") {
       bool found = false;
@@ -407,8 +546,9 @@ auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
     auto visible = *this;
     visible.reads_.insert(writes_.begin(), writes_.end());
     auto before = json::Object(visible.Graph(original, logical));
-    const auto bytes = type == "SetProject" ? json::Text(value, "json")
-                                            : json::Text(value, "bytes");
+    const auto bytes = project
+                           ? project->json
+                           : std::string(put->bytes.begin(), put->bytes.end());
     auto after = json::Object(bytes);
     const auto bg = json::Object(json::Get(before, "canvas", "{}"));
     const auto ag = json::Object(json::Get(after, "canvas", "{}"));
@@ -530,75 +670,105 @@ auto HelperScope::ExpandSave(json::Members args, const Reader& read) const
     for (const auto& [id, c] : ac)
       if (!bc.contains(id)) cards.push_back(c);
     for (const auto& w : json::Array(json::Get(graph, "connections", "[]")))
-      if (std::find(bw.begin(), bw.end(), w) == bw.end()) wires.push_back(w);
+      if (!std::ranges::contains(bw, w)) wires.push_back(w);
     wires.insert(wires.end(), aw.begin(), aw.end());
     graph["cards"] = json::Encode(cards);
     graph["connections"] = json::Encode(wires);
     full["canvas"] = json::Encode(graph);
-    value[type == "SetProject" ? "json" : "bytes"] =
-        json::Quote(json::Encode(full));
-    change["value"] = json::Encode(value);
-    raw = json::Encode(change);
+    const auto text = json::Encode(full);
+    if (project)
+      project->json = text;
+    else
+      put->bytes.assign(text.begin(), text.end());
   }
-  args["changes"] = json::Encode(changes);
-  return args;
+  return plan;
 }
 
-auto HelperScope::CheckCurrentSave(const json::Members& args,
+auto HelperScope::CheckCurrentSave(const host::SavePlan& plan,
                                    const Reader& read) const -> void {
   if (!scoped_) return;
+  if (!widened_) return Reading(read).CheckCurrentSave(plan, read);
   auto visible = *this;
   visible.reads_.insert(writes_.begin(), writes_.end());
-  auto projected = args;
-  std::vector<std::string> changes;
+  auto projected = plan;
   std::map<std::string, std::string> complete;
-  for (const auto& raw : json::Array(json::Get(args, "changes", "[]"))) {
-    auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto path =
-        type == "SetProject" ? "tsugumi.json" : json::Text(value, "path");
-    if (type == "SetLayout" ||
-        (type == "PutSource" &&
-         (Document::is_note_file(path) ||
-          (path.ends_with("/layout.bin") &&
-           Document::is_external_document_file(path)))))
-      continue;
-    if (type == "SetProject" ||
-        (type == "PutSource" && path.ends_with("/tsugumi.json"))) {
-      const auto key = type == "SetProject" ? "json" : "bytes";
-      const auto text = json::Text(value, key);
-      complete[path] = text;
-      value[key] =
-          json::Quote(visible.Graph(text, visible.ProjectPrefix(path, read)));
-      change["value"] = json::Encode(value);
-      changes.push_back(json::Encode(change));
-    } else
-      changes.push_back(raw);
+  std::erase_if(projected.changes, [&](auto& change) {
+    const auto& value = change->value;
+    auto* put = value.AsPutSource();
+    return value.AsSetLayout() ||
+           (put && (Document::is_note_file(put->path) ||
+                    (put->path.ends_with("/layout.bin") &&
+                     Document::is_external_document_file(put->path))));
+  });
+  for (auto& change : projected.changes) {
+    auto* project = change->value.AsSetProject();
+    auto* put = change->value.AsPutSource();
+    if (!project && !(put && put->path.ends_with("/tsugumi.json"))) continue;
+    const auto path = project ? "tsugumi.json" : put->path;
+    auto& original = complete[path];
+    original = project ? project->json
+                       : std::string(put->bytes.begin(), put->bytes.end());
+    auto text = visible.Graph(original, visible.ProjectPrefix(path, read));
+    if (project)
+      project->json = std::move(text);
+    else
+      put->bytes.assign(text.begin(), text.end());
   }
-  projected["changes"] = json::Encode(changes);
   const auto expanded = ExpandSave(projected, read);
-  for (const auto& raw : json::Array(json::Get(expanded, "changes", "[]"))) {
-    const auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    const auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto path =
-        type == "SetProject" ? "tsugumi.json" : json::Text(value, "path");
-    if (complete.contains(path)) {
-      const auto field = Difference(
-          complete.at(path),
-          json::Text(value, type == "SetProject" ? "json" : "bytes"));
-      if (!field.empty())
-        Deny("project field " + path + field +
-             " is outside the assigned Cards");
-    }
+  for (const auto& change : expanded.changes) {
+    const auto* project = change->value.AsSetProject();
+    const auto* put = change->value.AsPutSource();
+    if (!project && !(put && complete.contains(put->path))) continue;
+    const auto path = project ? "tsugumi.json" : put->path;
+    const auto text = project
+                          ? project->json
+                          : std::string(put->bytes.begin(), put->bytes.end());
+    const auto field = Difference(complete.at(path), text);
+    if (!field.empty())
+      Deny("project field " + path + field + " is outside the assigned Cards");
   }
-  Check("project_save", projected, read);
+  CheckSave(projected, read);
+}
+
+auto HelperScope::CheckSave(const host::SavePlan& plan,
+                            const Reader& read) const -> void {
+  (void)ExpandSave(plan, read);
+  for (const auto& change : plan.changes) {
+    const auto& v = change->value;
+    if (v.AsSetProject()) continue;
+    if (v.AsPutDefinition() || v.AsRemoveDefinition()) {
+      const auto def = v.AsPutDefinition();
+      const auto& id = def ? def->id : v.AsRemoveDefinition()->id;
+      Require(id, true);
+      if (IsSubgraph(read(Root(id, read) + "/_card.json")))
+        Deny("replacing a container definition");
+      if (def && IsSubgraph(def->card_json)) Deny("changing a container link");
+    } else if (v.AsPutSource() || v.AsPatchSource() || v.AsRemoveSource()) {
+      const auto put = v.AsPutSource();
+      const auto patch = v.AsPatchSource();
+      const auto& path = put     ? put->path
+                         : patch ? patch->path
+                                 : v.AsRemoveSource()->path;
+      if (put && path.ends_with("/tsugumi.json")) continue;
+      CheckFile(path, true, read);
+      if ((put || patch) && path.ends_with("/_card.json") &&
+          comments::is_comments(path.substr(0, path.size() - 10) +
+                                "_comments.json")) {
+        const host::SourcePatches patches;
+        const auto card =
+            put ? std::string(put->bytes.begin(), put->bytes.end())
+                : patches.Project(read(path), *patch);
+        if (IsSubgraph(card)) Deny("changing a container link");
+      }
+    } else
+      Deny("project-wide save (the parent handles canvas and layout changes)");
+  }
 }
 
 auto HelperScope::Check(const std::string& tool, const json::Members& args,
                         const Reader& read) const -> void {
   if (!scoped_) return;
+  if (!widened_) return Reading(read).Check(tool, args, read);
   if (tool == "project_copy" || tool == "project_shell" ||
       tool == "attached_folder_read")
     return;  // Tools::FileOperation checks each materialized
@@ -620,45 +790,11 @@ auto HelperScope::Check(const std::string& tool, const json::Members& args,
   }
   if (tool == "project_file_read" || tool == "project_file_stat" ||
       tool == "project_file_list") {
-    File(json::Text(args, "path"), false, read);
+    CheckFile(json::Text(args, "path"), false, read);
     return;
   }
   if (tool == "project_save") {
-    (void)ExpandSave(args, read);
-    for (const auto& raw : json::Array(json::Get(args, "changes", "[]"))) {
-      const auto change = json::Object(raw);
-      const auto type = json::Text(change, "value_type");
-      const auto value = json::Object(json::Get(change, "value", "{}"));
-      if (type == "SetProject") {
-        continue;
-      } else if (type == "PutDefinition" || type == "RemoveDefinition") {
-        const auto id = json::Text(value, "id");
-        Require(id, true);
-        const auto old_card = read(Root(id, read) + "/_card.json");
-        if (IsSubgraph(old_card)) Deny("replacing a container definition");
-        if (IsSubgraph(json::Text(value, "card_json")))
-          Deny("changing a container link");
-      } else if (type == "PutSource" || type == "PatchSource" ||
-                 type == "RemoveSource") {
-        const auto path = json::Text(value, "path");
-        if (type == "PutSource" && path.ends_with("/tsugumi.json")) continue;
-        File(path, true, read);
-        if (type != "RemoveSource" && path.ends_with("/_card.json") &&
-            comments::is_comments(path.substr(0, path.size() - 10) +
-                                  "_comments.json")) {
-          const host::SourcePatches patches;
-          const auto card =
-              type == "PutSource"
-                  ? host::DecodeSourceBytes(json::Get(value, "bytes"))
-                  : patches.Project(read(path),
-                                    json::Array(json::Get(value, "patches")));
-          if (IsSubgraph(card)) Deny("changing a container link");
-        }
-      } else {
-        Deny(
-            "project-wide save (the parent handles canvas and layout changes)");
-      }
-    }
+    CheckSave(host::ReadSavePlan(args), read);
     return;
   }
   if (tool == "project_validate") {
@@ -679,7 +815,8 @@ auto HelperScope::Check(const std::string& tool, const json::Members& args,
     RequireRun(Card(json::Get(args, "card", "{}")));
     return;
   }
-  if (tool == "evaluate_nix" || tool == "run_plan" || tool == "run_history" ||
+  if (tool == "evaluate_nix" || tool == "card_dependencies" ||
+      tool == "run_plan" || tool == "run_history" ||
       tool == "run_invocations" || tool == "run_record" ||
       tool == "run_value_read" || tool == "artifact_list" ||
       tool == "log_range") {
@@ -715,6 +852,7 @@ auto HelperScope::Restore(const std::string& receipt, const Reader& read)
 auto HelperScope::CheckResult(const std::string& result,
                               const Reader& read) const -> void {
   if (!scoped_) return;
+  if (!widened_) return Reading(read).CheckResult(result, read);
   if (result.empty()) return;
   if (result.front() == '[') {
     for (const auto& item : json::Array(result)) CheckResult(item, read);
@@ -725,7 +863,7 @@ auto HelperScope::CheckResult(const std::string& result,
       if (key == "path") {
         const auto path = json::String(value);
         if (path.starts_with("definitions/") || path.starts_with("externals/"))
-          File(path, false, read);
+          CheckFile(path, false, read);
       }
       CheckResult(value, read);
     }
@@ -748,6 +886,7 @@ auto HelperScope::CheckPlan(const std::string& result, bool executing) const
 }
 auto HelperScope::SaveResult(const std::string& result,
                              const Reader& read) const -> std::string {
+  if (scoped_ && !widened_) return Reading(read).SaveResult(result, read);
   auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "SaveResult") return result;
   auto value = json::Object(json::Get(envelope, "value", "{}"));
@@ -775,7 +914,7 @@ auto HelperScope::SaveResult(const std::string& result,
         const auto id = json::String(raw);
         try {
           if (std::string_view(field) == "sources_removed")
-            File(id, false, read);
+            CheckFile(id, false, read);
           else
             Require(id, false);
           kept.push_back(raw);
@@ -800,6 +939,7 @@ auto HelperScope::SaveResult(const std::string& result,
 auto HelperScope::Inspect(const std::string& result, const Reader& read) const
     -> std::string {
   if (!scoped_) return result;
+  if (!widened_) return Reading(read).Inspect(result, read);
   auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "ProjectSnapshot") return result;
   const auto snapshot = json::Object(json::Get(envelope, "value", "{}"));
@@ -815,7 +955,7 @@ auto HelperScope::Inspect(const std::string& result, const Reader& read) const
       definitions.push_back(raw);
   for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]"))) {
     try {
-      File(json::Text(json::Object(raw), "path"), false, read);
+      CheckFile(json::Text(json::Object(raw), "path"), false, read);
       sources.push_back(raw);
     } catch (const std::exception&) {
     }

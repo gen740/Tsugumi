@@ -1,6 +1,7 @@
 #include <signal.h>
 
 #include <cstdio>
+#include <print>
 #include <string_view>
 
 #include "tsugumi/workerd/local.hh"
@@ -20,7 +21,7 @@ auto main(int argc, char** argv) -> int {
       serve_local(fds, argv[2]);
       return 0;
     } catch (const std::exception& error) {
-      std::fprintf(stderr, "tsugumi-workerd: %s\n", error.what());
+      std::println(stderr, "tsugumi-workerd: {}", error.what());
       return 1;
     }
   }

@@ -434,8 +434,9 @@ auto shell::Execute(const std::string& command, const std::string& cwd,
       proc::kill_group(pid, SIGKILL);
     if (!child.reaped) {
       if (auto status = proc::try_wait(pid)) {
-        result.status = *status;
         child.reaped = true;
+        if (*status < 0) throw std::runtime_error(proc::describe(*status));
+        result.status = *status;
         // Background children do not outlive a command. A pipe inherited by
         // another process cannot keep the RPC waiting indefinitely either.
         proc::kill_group(pid, SIGKILL);
@@ -464,7 +465,6 @@ auto shell::Execute(const std::string& command, const std::string& cwd,
       else if (count > 0) {
         auto& output = result.streams[index];
         const auto length = static_cast<size_t>(count);
-        result.sizes[index] += length;
         if (logs[index].is_open()) {
           logs[index].write(buffer, count);
           if (!logs[index])
@@ -514,8 +514,13 @@ auto Service::dispatch_shell(RequestIn req) -> void {
     }
     shell_cancellations_[key] = cancelled;
   }
-  const bool accepted = shell_lane_->submit([this, req, cancelled,
-                                             key]() mutable {
+  const bool accepted = req.submit(*shell_lane_, [this, req, cancelled,
+                                                  key]() mutable {
+    auto cleanup = [&](void*) {
+      std::lock_guard lock(cancellations_mu_);
+      shell_cancellations_.erase(key);
+    };
+    std::unique_ptr<void, decltype(cleanup)> guard(this, cleanup);
     try {
       if (cancelled->load())
         throw Failed(FailureKind::cancelled,
@@ -526,8 +531,6 @@ auto Service::dispatch_shell(RequestIn req) -> void {
     } catch (const std::exception& error) {
       fail(req, FailureData::make(FailureKind::internal_error, error.what()));
     }
-    std::lock_guard lock(cancellations_mu_);
-    shell_cancellations_.erase(key);
   });
   if (!accepted) {
     std::lock_guard lock(cancellations_mu_);
@@ -553,8 +556,7 @@ auto Service::project_shell(RequestIn& req, const std::atomic<bool>& cancelled)
   if (timeout == 0 || timeout > 30000)
     throw Failed(FailureKind::invalid_request,
                  "timeout_ms must be between 1 and 30000");
-  if (command.empty() || command.size() > 65536 ||
-      command.find('\0') != std::string::npos)
+  if (command.empty() || command.size() > 65536 || command.contains('\0'))
     throw Failed(FailureKind::invalid_request,
                  "command must contain 1 to 65536 bytes without NUL");
   const auto operation = request->op_id()->str();
@@ -649,7 +651,7 @@ auto Service::project_shell(RequestIn& req, const std::atomic<bool>& cancelled)
         WIFEXITED(output.status) ? WEXITSTATUS(output.status) : -1,
         WIFSIGNALED(output.status) ? WTERMSIG(output.status) : 0,
         output.cancelled, output.timed_out, output.truncated[0],
-        output.truncated[1], output.sizes[0], output.sizes[1],
+        output.truncated[1],
         request->output_prefix()
             ? builder.CreateString(request->output_prefix()->str())
             : 0);

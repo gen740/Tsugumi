@@ -10,7 +10,10 @@
 #include <optional>
 
 #include "fixture.hh"
+#include "tsugumi/protocol/runtime_state_generated.h"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/document/document.hh"
+#include "tsugumi/util/sqlite.hh"
 #include "tsugumi/workerd/protocol.hh"
 
 namespace tsugumi::test {
@@ -199,7 +202,7 @@ TEST_F(RealEnvironmentFixture, AuthenticatesTheRealProjectServiceBeforeReady) {
       startup->states.push_back(
           *std::unique_ptr<H::EnvironmentStateT>(state->UnPack()));
     if (const auto* progress = event->value_as_EnvironmentProgress())
-      startup->stage = progress->stage()->str();
+      startup->stage = H::EnumNameEnvironmentStage(progress->stage());
     startup->changed.notify_all();
   });
   // Start owns a 60s startup budget (plus bounded stop/kill cleanup). The
@@ -366,19 +369,49 @@ TEST_F(EnvironmentFixture, FoldersCanBeWithdrawnAndOmittedVectorsMeanEmpty) {
   const auto state = Environment(H::EnvironmentAction::Start);
   ASSERT_EQ(state.phase, H::EnvironmentPhase::Ready);
   const auto attached =
-      std::filesystem::path(state.control_dir) / "attached.json";
-  EXPECT_EQ(JsonString(Read(attached), "/folders/0"), folder.string());
+      std::filesystem::path(state.control_dir) / "attached.bin";
+  const auto saved = tsugumi::flat::decode<Tsugumi::State::Attached>(Read(attached));
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->folders, std::vector{folder.string()});
   const auto withdrawn =
       Environment(H::EnvironmentAction::RemoveFolders, {folder.string()});
   EXPECT_EQ(withdrawn.pid, state.pid);
-  EXPECT_EQ(Read(attached), R"({"folders":[]})");
+  const auto emptied = tsugumi::flat::decode<Tsugumi::State::Attached>(Read(attached));
+  ASSERT_TRUE(emptied);
+  EXPECT_TRUE(emptied->folders.empty());
   EXPECT_EQ(LaunchCount(), 1u);
   const auto runtime =
       Call(*host, H::RequestPayload::HostRuntimeRequest,
            [](Builder& b) { return H::CreateHostRuntimeRequest(b).Union(); });
   ASSERT_NE(runtime.HostValue()->value_as_HostRuntime(), nullptr);
-  EXPECT_EQ(runtime.HostValue()->value_as_HostRuntime()->vm_state()->str(),
-            "unavailable");
+  EXPECT_EQ(runtime.HostValue()->value_as_HostRuntime()->vm_state(),
+            H::VMState::unavailable);
+}
+TEST_F(EnvironmentFixture, AttachingAFolderOffersItToTheAgentUntilRemoved) {
+  const auto folder = directory.path / "reference";
+  std::filesystem::create_directory(folder);
+  const auto reply =
+      Call(*host, H::RequestPayload::AttachFoldersRequest, [&](Builder& b) {
+        H::AttachFoldersRequestT input;
+        input.project = project.string();
+        input.folders = {folder.string()};
+        return H::AttachFoldersRequest::Pack(b, &input).Union();
+      });
+  ASSERT_TRUE(reply.Code().empty()) << reply.Code();
+  const auto* attached = reply.HostValue()->value_as_AttachedFolders();
+  ASSERT_NE(attached, nullptr);
+  ASSERT_EQ(attached->folders()->size(), 1u);
+  const auto resource = attached->folders()->Get(0)->resource()->str();
+  const auto registered = [&] {
+    sql::Db db((directory.path / "state/host.sqlite").string());
+    auto q = db.prepare("SELECT count(*) FROM folders WHERE id=?");
+    q.bind(1, resource);
+    q.step();
+    return q.i64(0);
+  };
+  EXPECT_EQ(registered(), 1);
+  Environment(H::EnvironmentAction::RemoveFolders, {folder.string()});
+  EXPECT_EQ(registered(), 0);
 }
 }  // namespace
 }  // namespace tsugumi::test

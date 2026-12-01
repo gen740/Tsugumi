@@ -1,5 +1,6 @@
 """Exercise session and route isolation through the native Card and project RPC."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import time
 import uuid
@@ -12,9 +13,10 @@ from harness.native_card import STATIC_RESULT_ENTRY, native_card
 from harness.scenario import Project, run
 from harness.views import (EMPTY_OUTPUTS, MESSAGE_MAX, NATIVE_VIEW_SETTINGS,
                            declaration, display, open_view, return_credit)
-from projects import wait_run, wait_run_notification
+from projects import set_max_concurrency, wait_run, wait_run_notification
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.Data.ViewType import ViewType
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC import ViewSendRequest
 from Tsugumi.Trace.Client import Client
@@ -53,6 +55,8 @@ static void *serve(void *unused) {
         } else if (event.data.size == 1 && event.data.data[0] == 3) {
             if (effects->view_close(host, &left) || effects->view_close(host, &left))
                 break;
+        } else if (event.data.size == 1 && event.data.data[0] == 4) {
+            break;
         } else {
             uint8_t response[17];
             memcpy(response, event.route.bytes, 16);
@@ -66,15 +70,13 @@ static void *serve(void *unused) {
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     effects = call->effects;
     host = call->host;
-    if (effects->view_open(host, "missing", 0, 0, 0, 0, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 3, 0, 0, 0, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 0, 0, 800, 600, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 1, 0, 800, 0, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 1, 4, 800, 600, &opener, &left) >= 0 ||
-        effects->view_open(host, "page", 1,
-                           TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER,
-                           800, 600, &opener, &left) ||
-        effects->view_open(host, "other", 2, 0, 0, 0, &right_route, &right) ||
+    if (effects->view_open(host, "missing", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){3, 0, 0, 0, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, TSUGUMI_VIEW_PLACE, 800, 600, 1.5f, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, 0, 800, 0, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, 16, 800, 600, 0, 0}, &opener, &left) >= 0 ||
+        effects->view_open(host, "page", &(tsugumi_view_options){1, TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER, 800, 600, 0, 0}, &opener, &left) ||
+        effects->view_open(host, "other", &(tsugumi_view_options){2, 0, 0, 0, 0, 0}, &right_route, &right) ||
         effects->route_register(host, &left, &dead))
         return 1;
     static const uint8_t oversized[TSUGUMI_MESSAGE_MAX + 1];
@@ -82,9 +84,11 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         effects->send(host, &left, opener.bytes, sizeof(opener.bytes)) ||
         effects->send(host, &right, right_route.bytes, sizeof(right_route.bytes)))
         return 2;
+    // The call waits for its serving thread: the run, and with it the
+    // windows, ends after the thread stops.
     pthread_t thread;
     if (pthread_create(&thread, NULL, serve, NULL)) return 3;
-    pthread_detach(thread);
+    pthread_join(thread, NULL);
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
 """
@@ -142,7 +146,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route opener, second;
     tsugumi_view_session session;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_PANEL, 0, 0, 0,
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0},
                            &opener, &session) ||
         effects->route_register(host, &session, &second) ||
         memcmp(&opener, &second, sizeof(opener)) == 0)
@@ -183,8 +187,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_route first, second, third;
     tsugumi_view_session session, again;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW,
-                           TSUGUMI_VIEW_HIDE_CURSOR, 800, 600, &first, &session) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, TSUGUMI_VIEW_HIDE_CURSOR, 800, 600, 0, 0}, &first, &session) ||
         effects->send(host, &session, (const uint8_t *)"headless", 8))
         return 1;
     FILE *ready = fopen(READY, "w");
@@ -194,9 +197,9 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         usleep(1000);
     }
     if (effects->send(host, &session, (const uint8_t *)"still headless", 14) ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_FULLSCREEN, 0, 0, 0, &second, &again) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_FULLSCREEN, 0, 0, 0, 0, 0}, &second, &again) ||
         memcmp(&session, &again, sizeof(session)) || !memcmp(&first, &second, sizeof(first)) ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_PANEL, 0, 0, 0, &third, &again) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_PANEL, 0, 0, 0, 0, 0}, &third, &again) ||
         memcmp(&session, &again, sizeof(session)) ||
         effects->send(host, &session, (const uint8_t *)"presented", 9))
         return 3;
@@ -251,7 +254,7 @@ def denied(client, name, **fields):
     assert exc.value.kind == "permission_denied"
 
 
-def test_repeated_open_reuses_first_options_and_reopens_after_ui_close(
+def test_repeated_open_reuses_first_options_and_reopens_after_card_close(
         project, tmp_path, core_factory):
     source = r"""
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
@@ -259,14 +262,16 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     void *host = call->host;
     tsugumi_view_session first, again, reopened;
     tsugumi_route routes[2], new_route;
-    if (effects->view_open(host, "page", TSUGUMI_VIEW_WINDOW, TSUGUMI_VIEW_HIDE_CURSOR,
-                           800, 600, &routes[0], &first) ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_FULLSCREEN, UINT32_MAX,
-                           1, 0, &routes[1], &again) ||
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_UNDECORATED | TSUGUMI_VIEW_PLACE, 800, 600, 0.25f, 1}, &routes[0], &first) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_FULLSCREEN, UINT32_MAX, 1, 0, 0, 0}, &routes[1], &again) ||
         memcmp(&first, &again, sizeof(first)) ||
         !memcmp(&routes[0], &routes[1], sizeof(routes[0])) ||
         effects->send(host, &again, (const uint8_t *)"ready", 5))
         return 1;
+    tsugumi_view_event go;
+    if (effects->recv(host, &go, 15000) || go.kind != 0 ||
+        effects->send(host, &first, (const uint8_t *)"last", 4) || effects->view_close(host, &first))
+        return 2;
     unsigned closed = 0;
     for (int i = 0; i < 2; ++i) {
         tsugumi_view_event event;
@@ -277,8 +282,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         if (memcmp(&event.route, &routes[1], sizeof(event.route)) == 0) closed |= 2;
     }
     if (closed != 3 ||
-        effects->view_open(host, "page", TSUGUMI_VIEW_FULLSCREEN, 0,
-                           0, 0, &new_route, &reopened) ||
+        effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_FULLSCREEN, TSUGUMI_VIEW_UNDECORATED | TSUGUMI_VIEW_PLACE | TSUGUMI_VIEW_LOCK_POINTER, 640, 480, 0.5f, 0.5f}, &new_route, &reopened) ||
         !memcmp(&first, &reopened, sizeof(first)) ||
         effects->send(host, &reopened, (const uint8_t *)"reopened", 8))
         return 3;
@@ -289,18 +293,27 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     run_id = run(ui)
     first = open_view(ui)
     session = text(first.session)
-    assert (first.mode, first.flags, first.width, first.height) == (1, 1, 800, 600)
+    assert (first.mode, first.flags, first.width, first.height) == (1, 13, 800, 600)
+    assert (first.x, first.y) == (0.25, 1)
     assert bytes(display(ui, session).bytes) == b"ready"
-    ui.call("ViewCloseRequest", session=session)
+    send(ui, session, payload=b"close")
+    final = ui.wait_notification(lambda n: n.valueType in {
+        NotificationPayload.DisplayUpdated, NotificationPayload.ViewClosed}, timeout=15)
+    assert final.valueType == NotificationPayload.DisplayUpdated
+    assert bytes(final.value.display.bytes) == b"last"
+    ui.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
+                         and text(note.value.session) == session, timeout=15)
     reopened = open_view(ui)
     assert text(reopened.session) != session
-    assert (reopened.mode, reopened.flags, reopened.width, reopened.height) == (2, 0, 0, 0)
+    # FULLSCREEN ignores the size, the place and the decoration.
+    assert (reopened.mode, reopened.flags, reopened.width, reopened.height) == (2, 2, 0, 0)
+    assert (reopened.x, reopened.y) == (0, 0)
     assert bytes(display(ui, text(reopened.session)).bytes) == b"reopened"
     assert wait_run(ui, run_id).state == RunState.succeeded
     assert not any(n.valueType == NotificationPayload.ViewOpened for n in ui.notifications.copy())
 
 
-def test_routes_are_private_to_the_window_and_close_once_after_return(project, tmp_path, core_factory):
+def test_routes_are_private_to_the_window_and_close_once(project, tmp_path, core_factory):
     _, ui, other, subscription = setup(core_factory, project, tmp_path, RESIDENT,
                                        reuse=True, view_names=("page", "other"))
     run_id = run(ui)
@@ -312,7 +325,7 @@ def test_routes_are_private_to_the_window_and_close_once_after_return(project, t
     left, right = text(left_note.session), text(right_note.session)
     assert left != right
     assert left_note.card.segments == [b"work"]
-    assert (text(left_note.name), text(left_note.type)) == ("page", "html")
+    assert (text(left_note.name), left_note.type) == ("page", ViewType.html)
     assert (left_note.mode, left_note.width, left_note.height) == (1, 800, 600)
     assert left_note.flags == 3
     assert (right_note.mode, right_note.width, right_note.height) == (2, 0, 0)
@@ -321,13 +334,8 @@ def test_routes_are_private_to_the_window_and_close_once_after_return(project, t
     opener = route_from(first.bytes)
     other_route = route_from(display(ui, right).bytes)
     assert len({left, right, opener, other_route}) == 4
-    assert wait_run(ui, run_id).state == RunState.succeeded
-    assert wait_run_notification(other, run_id, timeout=15).state == RunState.succeeded
-    assert not any(n.valueType in {NotificationPayload.ViewOpened, NotificationPayload.DisplayUpdated}
-                   for n in other.notifications.copy())
 
     denied(other, "ViewSendRequest", session=left, to="work", bytes=b"x")
-    denied(other, "ViewCloseRequest", session=left)
     denied(other, "ViewCreditRequest", subscriptionId=subscription, session=left,
            bytes=16, creditId=first.creditId)
     with pytest.raises(RpcFailure) as exc:
@@ -358,10 +366,18 @@ def test_routes_are_private_to_the_window_and_close_once_after_return(project, t
         (note.valueType == NotificationPayload.ViewClosed and text(note.value.session) == left)
         or (note.valueType == NotificationPayload.DisplayUpdated and text(note.value.display.session) == left)
         for note in ui.notifications.copy())
-    ui.call("ViewCloseRequest", session=right)
+    send(ui, right, payload=b"\4")  # The serving thread stops and the run ends.
+    ui.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
+                         and text(note.value.session) == right, timeout=15)
+    assert wait_run(ui, run_id).state == RunState.succeeded
+    assert wait_run_notification(other, run_id, timeout=15).state == RunState.succeeded
+    assert not any(n.valueType in {NotificationPayload.ViewOpened, NotificationPayload.DisplayUpdated,
+                                   NotificationPayload.ViewClosed}
+                   for n in other.notifications.copy())
 
 
-def test_display_waits_for_real_byte_credit_without_stalling_other_session(project, tmp_path, core_factory):
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_display_waits_for_real_byte_credit_without_stalling_other_session(project, tmp_path, core_factory, disconnect):
     gate = tmp_path / "release"
     source = "#define RELEASE " + json.dumps(str(gate)) + r"""
 #include <pthread.h>
@@ -386,46 +402,70 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     effects = call->effects;
     host = call->host;
     tsugumi_route route;
-    if (effects->view_open(host, "page", 0, 0, 0, 0, &route, &slow) ||
-        effects->view_open(host, "other", 0, 0, 0, 0, &route, &fast))
+    if (effects->view_open(host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &slow) ||
+        effects->view_open(host, "other", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &fast))
         return 1;
     pthread_t thread;
     if (pthread_create(&thread, NULL, blast, NULL)) return 2;
     while (access(RELEASE, F_OK)) usleep(1000);
     effects->send(host, &fast, (const uint8_t *)"ready", 5);
     pthread_join(thread, NULL);
+    // Keep the views open until the presenters have consumed the burst.
+    while (access(RELEASE, F_OK) == 0) usleep(1000);
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
 """
-    _, ui, _, subscription = setup(core_factory, project, tmp_path, source,
-                                   view_names=("page", "other"))
+    daemon, ui, _, subscription = setup(core_factory, project, tmp_path, source,
+                                        view_names=("page", "other"))
+    peer = daemon.connect(client=Client.MacOS)
+    peer_subscription = text(peer.open().subscriptionId)
     run_id = run(ui)
     slow, fast = (text(open_view(ui).session) for _ in range(2))
+    assert [text(open_view(peer).session) for _ in range(2)] == [slow, fast]
     first, second = display(ui, slow), display(ui, slow)
-    assert len(first.bytes) == len(second.bytes) == MESSAGE_MAX
-    gate.touch()
-    assert bytes(display(ui, fast).bytes) == b"ready"
-    ui.call("ViewCreditRequest", subscriptionId=subscription, session=fast,
-            bytes=len(first.bytes), creditId=first.creditId)
-    ui.call("ViewCreditRequest", subscriptionId=subscription, session=slow,
-            bytes=1, creditId=first.creditId)
-    with pytest.raises(TimeoutError):
-        ui.wait_notification(
-            lambda note: note.valueType == NotificationPayload.DisplayUpdated
-            and text(note.value.display.session) == slow, timeout=0.2)
-    assert first.bytes[0] == 1 and second.bytes[0] == 2
-    return_credit(ui, subscription, first)
-    return_credit(ui, subscription, first)  # A credit ID can only be returned once.
-    return_credit(ui, subscription, second)
-    for expected in range(3, 13):
-        update = display(ui, slow)
-        assert len(update.bytes) == MESSAGE_MAX and update.bytes[0] == expected
+    held = [display(peer, slow), display(peer, slow)]
+    for expected, (update, copy) in enumerate(zip((first, second), held), 1):
+        assert len(update.bytes) == len(copy.bytes) == MESSAGE_MAX
+        assert update.bytes[0] == copy.bytes[0] == expected
         return_credit(ui, subscription, update)
-    assert bytes(display(ui, fast).bytes) == b"drained"
+    return_credit(ui, subscription, first)  # A credit ID can only be returned once.
+    peer.call("ViewCreditRequest", subscriptionId=peer_subscription, session=fast,
+              bytes=MESSAGE_MAX, creditId=held[0].creditId)
+    peer.call("ViewCreditRequest", subscriptionId=peer_subscription, session=slow,
+              bytes=1, creditId=held[0].creditId)
+    # The fast presenter can consume frames already buffered by the relay.
+    # The worker cannot finish its burst while the other presenter holds credit.
+    third = display(ui, slow)
+    assert len(third.bytes) == MESSAGE_MAX and third.bytes[0] == 3
+    return_credit(ui, subscription, third)
+    gate.touch()
+    for presenter in (ui, peer):
+        assert bytes(display(presenter, fast).bytes) == b"ready"
+
+    def drain(presenter, sub, start):
+        for expected in range(start, 13):
+            update = display(presenter, slow)
+            assert len(update.bytes) == MESSAGE_MAX and update.bytes[0] == expected
+            return_credit(presenter, sub, update)
+        assert bytes(display(presenter, fast).bytes) == b"drained"
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        consuming = executor.submit(drain, ui, subscription, 4)
+        with pytest.raises(TimeoutError):
+            peer.wait_notification(lambda n: n.valueType == NotificationPayload.DisplayUpdated
+                                   and text(n.value.display.session) in (slow, fast), timeout=0.5)
+        if disconnect:
+            peer.close()
+        else:
+            for update in held:
+                return_credit(peer, peer_subscription, update)
+            drain(peer, peer_subscription, 3)
+        consuming.result(timeout=30)
+    gate.unlink()
     assert wait_run(ui, run_id).state == RunState.succeeded
 
 
-def test_another_process_can_take_over_a_window_after_its_opener_exits(
+def test_another_process_of_the_run_can_take_over_a_window_after_its_opener_exits(
         project, tmp_path, core_factory):
     store = tmp_path / "store"
     store.mkdir()
@@ -438,14 +478,14 @@ def test_another_process_can_take_over_a_window_after_its_opener_exits(
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_route route;
     tsugumi_view_session session;
-    if (call->effects->view_open(call->host, "page", 0, 0, 0, 0, &route, &session))
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     FILE *file = fopen(CAPABILITY, "wb");
     if (!file || fwrite(&session, sizeof(session), 1, file) != 1 || fclose(file))
         return 2;
     return write_result(call, result, result_bytes, sizeof(result_bytes));
 }
-""")
+""", [("out", b"opened")])
     successor_source = capability + r"""
 #include <stdio.h>
 #include <string.h>
@@ -488,22 +528,23 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     ui = core_factory(mocked_builds=True, env=env).connect(client=Client.Web)
     graph = Project(project)
     settings = NATIVE_VIEW_SETTINGS
-    graph.card("work", settings, outputs=EMPTY_OUTPUTS,
+    graph.card("work", settings, outputs=NUMBER,
                plan=mock_plan([opener], views=[declaration(blob)]))
-    graph.card("next", settings, outputs=EMPTY_OUTPUTS, plan=mock_plan([successor])).save(ui)
+    graph.card("next", {**settings, "inputs": [{"name": "in"}]}, outputs=EMPTY_OUTPUTS,
+               plan=mock_plan([successor]))
+    graph.connect("work", "out", "next", "in").save(ui)
     ui.open()
 
-    first = run(ui)
+    # The opener exits and the next Card of the same run takes the window over.
+    run_id = run(ui, propagate=True)
     session = text(open_view(ui).session)
-    assert wait_run(ui, first).state == RunState.succeeded
     ui.wait_notification(
         lambda note: note.valueType == NotificationPayload.ViewRecipientChanged
         and text(note.value.session) == session and text(note.value.path) == "work"
         and not note.value.registered, timeout=15)
-    with pytest.raises(RpcFailure) as exc:
-        send(ui, session, payload=b"\xff")
-    assert exc.value.kind == "invalid_request"
+    assert bytes(display(ui, session).bytes) == b"registered"
 
+    # Another project's Card cannot use the session.
     foreign_project = tmp_path / "foreign"
     write_project(foreign_project)
     foreign_ui = core_factory(project_root=foreign_project, mocked_builds=True, env=env).connect(client=Client.Web)
@@ -512,14 +553,13 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     foreign_ui.open()
     assert wait_run(foreign_ui, run(foreign_ui)).state == RunState.succeeded
 
-    second = run(ui, "next")
-    assert bytes(display(ui, session).bytes) == b"registered"
     send(ui, session, "next", b"\xfe")
     ui.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
                          and text(note.value.session) == session, timeout=15)
-    assert wait_run(ui, second).state == RunState.succeeded
-    # A subsequent Card can treat a closed session as a clean handoff end.
+    assert wait_run(ui, run_id).state == RunState.succeeded
+    # A later Card can treat a closed session as a clean handoff end.
     assert wait_run(ui, run(ui, "next")).state == RunState.succeeded
+
 
 def test_card_path_and_broadcast_reach_each_registered_process(project, tmp_path, core_factory):
     store = tmp_path / "store"
@@ -552,7 +592,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_view_session session;
     tsugumi_route route;
 #ifdef OPENER
-    if (effects->view_open(host, "page", 0, 0, 0, 0, &route, &session))
+    if (effects->view_open(host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     FILE *file = fopen(SESSION_FILE, "wb");
     if (!file || fwrite(&session, sizeof(session), 1, file) != 1 || fclose(file))
@@ -593,27 +633,28 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         defines = f"#define MARKER '{marker}'\n#define EXPECTED \"{expected}\"\n"
         if opener:
             defines += "#define OPENER\n"
-        return native_card(tmp_path / marker, defines + source)
+        return native_card(tmp_path / marker, defines + source, [("out", b"o")] if opener else ())
 
     daemon = core_factory(mocked_builds=True, env={"TSUGUMI_MOCK_STORE": str(store)})
     ui = daemon.connect(client=Client.Web)
     graph = Project(project)
-    graph.card("owner", {**NATIVE_VIEW_SETTINGS, "reuseWorker": True}, outputs=EMPTY_OUTPUTS,
+    graph.card("owner", {**NATIVE_VIEW_SETTINGS, "reuseWorker": True}, outputs=NUMBER,
                plan=mock_plan([package("o", "*", opener=True)], views=[declaration(blob)]))
-    graph.card("work", NATIVE_VIEW_SETTINGS, outputs=EMPTY_OUTPUTS,
+    graph.card("work", {**NATIVE_VIEW_SETTINGS, "inputs": [{"name": "in"}]}, outputs=EMPTY_OUTPUTS,
                plan=mock_plan([package("a", "p*"), package("b", "p*")], execution_list=True))
-    graph.card("idle", {"type": "trigger"}).save(ui)
+    graph.card("idle", {"type": "trigger"})
+    graph.connect("owner", "out", "work", "in").save(ui)
     ui.open()
 
-    owner_run = run(ui, "owner")
+    # The owner's resident process stays registered after its call returns,
+    # while the run goes on with the Cards that register on its window.
+    set_max_concurrency(ui, 2)
+    batch = run(ui, "owner", propagate=True)
     session = text(open_view(ui).session)
     assert bytes(display(ui, session).bytes) == b"o"
-    assert wait_run(ui, owner_run).state == RunState.succeeded
     with pytest.raises(RpcFailure) as exc:
         send(ui, session, "idle", b"!")
     assert exc.value.kind == "invalid_request"
-
-    batch = run(ui, maxConcurrency=2, propagate=True)
     assert {bytes(display(ui, session).bytes) for _ in range(2)} == {b"a", b"b"}
     send(ui, session, "work", b"p")
     assert {bytes(display(ui, session).bytes) for _ in range(2)} == {b"ap", b"bp"}
@@ -626,7 +667,7 @@ REPORT_OPEN = r"""
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_view_session session;
     tsugumi_route route;
-    if (call->effects->view_open(call->host, "page", 0, 0, 0, 0, &route, &session))
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session))
         return 1;
     uint8_t report[17] = {MARKER};
     memcpy(report + 1, route.bytes, sizeof(route.bytes));
@@ -662,7 +703,8 @@ def test_views_reuse_within_each_card_and_variant_in_a_batch(project, tmp_path, 
     graph.save(ui)
     ui.open()
 
-    run_id = run(ui, "seed", propagate=True, maxConcurrency=8)
+    set_max_concurrency(ui, 8)
+    run_id = run(ui, "seed", propagate=True)
     status = wait_run(ui, run_id)
     assert status.state == RunState.succeeded, status.failure
     sessions = {}
@@ -716,3 +758,93 @@ def test_feedback_loop_reuses_view_until_a_new_run(project, tmp_path, core_facto
         assert not any(n.valueType == NotificationPayload.ViewOpened for n in ui.notifications.copy())
     assert len(sessions) == 2
     assert len(routes) == 4
+
+
+def test_ui_connections_share_a_window_and_a_late_one_joins_at_the_next_open(
+        project, tmp_path, core_factory):
+    ready = tmp_path / "presented"
+    release = tmp_path / "open-again"
+    source = (
+        f"#define READY {json.dumps(str(ready))}\n"
+        f"#define RELEASE {json.dumps(str(release))}\n"
+    ) + r"""
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
+    const tsugumi_effects *effects = call->effects;
+    void *host = call->host;
+    tsugumi_route first, second;
+    tsugumi_view_session session, again;
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 0, 0, 0, 0}, &first, &session) ||
+        effects->send(host, &session, (const uint8_t *)"early", 5))
+        return 1;
+    FILE *ready = fopen(READY, "w");
+    if (!ready || fclose(ready)) return 2;
+    while (access(RELEASE, F_OK)) {
+        if (effects->cancelled(host)) return 2;
+        usleep(1000);
+    }
+    if (effects->view_open(host, "page", &(tsugumi_view_options){TSUGUMI_VIEW_WINDOW, 0, 0, 0, 0, 0}, &second, &again) ||
+        memcmp(&session, &again, sizeof(session)) ||
+        effects->send(host, &session, (const uint8_t *)"late", 4))
+        return 3;
+    tsugumi_view_event event;
+    if (effects->recv(host, &event, 15000) || event.kind != 0 ||
+        event.data.size != 1 || event.data.data[0] != '!' ||
+        effects->send(host, &session, (const uint8_t *)"final", 5))
+        return 4;
+    return write_result(call, result, result_bytes, sizeof(result_bytes));
+}
+"""
+    store = tmp_path / "store"
+    store.mkdir()
+    blob = store / "page.html"
+    blob.write_text("<p>shared</p>")
+    package = native_card(tmp_path / "package", source)
+    daemon = core_factory(mocked_builds=True, env={"TSUGUMI_MOCK_STORE": str(store)})
+    mac = daemon.connect(client=Client.MacOS)
+    web = daemon.connect(websocket=True, client=Client.Web)
+    Project(project).card("work", {**NATIVE_VIEW_SETTINGS, "timeoutSeconds": 45}, outputs=EMPTY_OUTPUTS,
+                          plan=mock_plan([package], views=[declaration(blob)])).save(mac)
+    mac.open()
+    web.open()
+    run_id = run(mac)
+
+    # Every UI connection presents the window and receives its messages.
+    session = text(open_view(mac).session)
+    assert text(open_view(web).session) == session
+    assert bytes(display(mac, session).bytes) == b"early"
+    assert bytes(display(web, session).bytes) == b"early"
+    deadline = time.monotonic() + 15
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ready.exists()
+
+    # A UI that opens the project later sees neither the window nor its
+    # earlier messages until the next view_open, and a UI that leaves ends
+    # nothing.
+    late = daemon.connect(websocket=True, client=Client.Web)
+    late.open()
+    web.close()
+    release.touch()
+    assert text(open_view(late).session) == session
+    assert bytes(display(late, session).bytes) == b"late"
+    assert bytes(display(mac, session).bytes) == b"late"
+    assert not any(n.valueType == NotificationPayload.DisplayUpdated
+                   for n in late.notifications.copy())
+    # Leaving ended nothing; the end of the run closes the window in every UI.
+    assert not any(n.valueType == NotificationPayload.ViewClosed
+                   for n in [*mac.notifications.copy(), *late.notifications.copy()])
+    send(late, session, payload=b"!")
+    for ui in (mac, late):
+        first = ui.wait_notification(lambda note: note.valueType in (NotificationPayload.DisplayUpdated,
+                                                                    NotificationPayload.ViewClosed), timeout=15)
+        assert first.valueType == NotificationPayload.DisplayUpdated
+        assert bytes(first.value.display.bytes) == b"final"
+        ui.wait_notification(lambda note: note.valueType == NotificationPayload.ViewClosed
+                             and text(note.value.session) == session, timeout=15)
+    assert wait_run(mac, run_id).state == RunState.succeeded
+    assert not any(n.valueType == NotificationPayload.ViewOpened
+                   for n in [*mac.notifications.copy(), *late.notifications.copy()])

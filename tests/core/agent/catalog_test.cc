@@ -3,8 +3,9 @@
 
 #include <gtest/gtest.h>
 
-#include "agent/approval.hh"
 #include "host/agent_policy.hh"
+#include "host/failure.hh"
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/json_object.hh"
 
@@ -17,7 +18,7 @@ TEST(AgentCatalog, DraftSaveKeepsPortLessEnds) {
   ASSERT_NE(tool, nullptr);
   const auto request = catalog.Request(
       "project_save",
-      R"({"base_rev":0,"op_id":"save","origin":"agent","changes":[{"value_type":"SetProject","value":{"json":"{\"canvas\":{\"connections\":[{\"from\":{\"card\":\"plan\"},\"to\":{\"card\":\"next\",\"port\":\"in\"}}]}}"}}]})",
+      R"({"base_rev":0,"op_id":"save","origin":"agent","changes":[{"value_type":"SetProject","value":{"json":"{\"name\":\"test\",\"nixPath\":[],\"agentExclude\":[],\"trackedPaths\":[],\"recordLogs\":true,\"recordIO\":false,\"logLimitBytes\":1,\"outputLimitBytes\":1,\"outputLimitEntries\":1,\"runWorkerLimit\":1,\"maxConcurrency\":1,\"nixJobs\":0,\"nixCores\":0,\"canvas\":{\"cards\":[],\"connections\":[{\"from\":{\"card\":\"plan\"},\"to\":{\"card\":\"next\",\"port\":\"in\"}}]}}"}}]})",
       1);
   const auto* save = Tsugumi::RPC::GetMessage(request.data())
                          ->payload_as_Request()
@@ -25,12 +26,182 @@ TEST(AgentCatalog, DraftSaveKeepsPortLessEnds) {
   ASSERT_NE(save, nullptr);
   const auto* project = save->changes()->Get(0)->value_as_SetProject();
   ASSERT_NE(project, nullptr);
-  const auto canvas =
-      json::Object(json::Get(json::Object(project->json()->str()), "canvas"));
-  const auto wire =
-      json::Object(json::Array(json::Get(canvas, "connections")).front());
-  const auto from = json::Object(json::Get(wire, "from"));
-  EXPECT_FALSE(from.contains("port"));
+  const auto* edge = project->project()->canvas()->connections()->Get(0);
+  EXPECT_EQ(edge->from()->port(), nullptr);
+  EXPECT_EQ(edge->to()->port()->str(), "in");
+}
+
+TEST(AgentCatalog, InvalidArgumentsIdentifyTheField) {
+  const auto rejects = [](std::string_view tool, std::string_view args,
+                          std::string_view diagnostic) {
+    try {
+      EncodeProjectRequest(tool, args, 1);
+      ADD_FAILURE() << "Accepted " << args;
+    } catch (const host::Failure& error) {
+      EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::invalid_request);
+      EXPECT_EQ(error.what(), diagnostic);
+    }
+  };
+  rejects("project_file_read", R"({"id":"initial","path":"params.nix"})",
+          "Unknown field: id");
+  rejects("project_file_read", R"({"path":null})",
+          "Missing required field: path");
+  rejects("project_file_read",
+          R"({"offset":"18446744073709551616","path":"p"})",
+          "Invalid scalar for offset");
+  rejects("project_save",
+          R"({"op_id":"s","origin":"agent","changes":[{"value_type":"PutSource"}]})",
+          "Missing union value for value_type");
+  rejects(
+      "project_save",
+      R"({"op_id":"s","origin":"agent","changes":[{"value_type":"PutSource","value":{"path":"p","bytes":{"base64":"!"}}}]})",
+      "bytes: invalid base64");
+}
+
+TEST(AgentCatalog, HostLayoutArgumentsUseTheHostSchema) {
+  namespace H = Tsugumi::Host;
+  const Catalog catalog;
+  const auto frame =
+      catalog.Request("layout_validate",
+                      R"({"json":"{}","removed_cards":["first","last"]})", 42);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(H::VerifyMessageBuffer(verifier));
+  const auto* message = H::GetMessage(frame.data());
+  EXPECT_EQ(message->request_id(), 42u);
+  const auto* layout =
+      message->payload_as_Request()->value_as_LayoutValidateRequest();
+  ASSERT_NE(layout, nullptr);
+  EXPECT_EQ(layout->json()->str(), "{}");
+  ASSERT_EQ(layout->removed_cards()->size(), 2u);
+  EXPECT_EQ(layout->removed_cards()->Get(1)->str(), "last");
+}
+
+TEST(AgentCatalog, EditorArgumentsPreserveAuthoredCardFieldsAndEmptyComments) {
+  const auto frame = EncodeProjectRequest(
+      "project_save",
+      R"({"op_id":"s","origin":"agent","changes":[{"value_type":"PutDefinition","value":{"id":"first","card_json":"{\"type\":\"draft\"}","comments_json":""}}]})",
+      1);
+  namespace R = Tsugumi::RPC;
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(R::VerifyMessageBuffer(verifier));
+  const auto* def = R::GetMessage(frame.data())
+                        ->payload_as_Request()
+                        ->value_as_ProjectSaveRequest()
+                        ->changes()
+                        ->Get(0)
+                        ->value_as_PutDefinition();
+  ASSERT_NE(def, nullptr);
+  EXPECT_EQ(def->card()->symbol(), nullptr);
+  EXPECT_TRUE(def->keep_comments());
+  EXPECT_EQ(def->comments(), nullptr);
+}
+
+TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {
+  try {
+    EncodeProjectRequest(
+        "log_range",
+        R"({"run_id":"r","card":{"segments":["a"]},"stream":"stdout"})", 1);
+    ADD_FAILURE() << "accepted an unknown stream";
+  } catch (const host::Failure& error) {
+    EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::invalid_request);
+    EXPECT_TRUE(std::string(error.what())
+                    .contains("stream must be one of output, journal, build"))
+        << error.what();
+  }
+  EXPECT_NO_THROW(EncodeProjectRequest(
+      "log_range",
+      R"({"run_id":"r","card":{"segments":["a"]},"stream":"output"})",
+      1));
+  // The tool description names the streams and how to find an invocation.
+  const Catalog catalog;
+  EXPECT_TRUE(catalog.Find("log_range")
+                  ->spec.input_schema.contains("output (a Card's "
+                                               "stdout and stderr"));
+  EXPECT_TRUE(catalog.Find("run_value_read")
+                  ->spec.input_schema.contains("invocations"));
+}
+
+TEST(AgentCatalog, MinimalRecordedReadsSupplyEveryRequiredArgument) {
+  const Catalog catalog;
+  for (const auto& [tool, args] : std::map<std::string, std::string>{
+           {"artifact_read", R"({"artifact_id":"a","member":"file"})"},
+           {"run_value_read", R"({"run_id":"1","card":{"segments":["c"]},"invocation":"1","port":"p","side":"output"})"},
+           {"log_range", R"({"run_id":"1","stream":"journal"})"}}) {
+    SCOPED_TRACE(tool);
+    const auto schema = json::Object(catalog.Find(tool)->spec.input_schema);
+    auto fields = json::Object(args);
+    for (const auto& key : json::Array(schema.at("required")))
+      EXPECT_EQ(fields.erase(json::String(key)), 1u);
+    EXPECT_TRUE(fields.empty());
+    const auto properties = json::Object(schema.at("properties"));
+    for (const auto* key : {"stream", "side"}) {
+      if (!properties.contains(key)) continue;
+      const auto names = json::Get(json::Object(properties.at(key)), "enum");
+      EXPECT_EQ(names, std::string_view(key) == "stream" ?
+          R"(["output","journal","build"])" : R"(["input","output"])");
+    }
+    EXPECT_NO_THROW(catalog.Request(tool, args, 1));
+  }
+}
+
+TEST(AgentCatalog, BrokenArtifactReadsExposeTheChoiceAndCurrentIntegrity) {
+  namespace R = Tsugumi::RPC;
+  const Catalog catalog;
+  const auto request = catalog.Request("artifact_read",
+      R"({"artifact_id":"id","member":"report","open_anyway":true})", 1);
+  EXPECT_TRUE(R::GetMessage(request.data())->payload_as_Request()
+                  ->value_as_ArtifactReadRequest()->open_anyway());
+  for (const bool broken : {false, true}) {
+    flatbuffers::FlatBufferBuilder b;
+    const auto file = R::CreateFileContent(
+        b, b.CreateString("report"), b.CreateString("digest"), 0, 0, 0,
+        b.CreateVector(std::vector<uint8_t>{}), true, broken);
+    const auto reply = R::CreateReply(b, R::ReplyPayload::FileContent, file.Union());
+    R::FinishMessageBuffer(b, R::CreateMessage(b, 1, R::Payload::Reply, reply.Union()));
+    const auto result = json::Object(catalog.Reply({
+        reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()}));
+    EXPECT_EQ(json::Get(json::Object(result.at("value")), "broken"), broken ? "true" : "false");
+  }
+}
+
+TEST(AgentCatalog, BinaryArgumentsAndRepliesKeepFullWidthIntegersAndBytes) {
+  namespace R = Tsugumi::RPC;
+  const Catalog catalog;
+  const auto frame = catalog.Request(
+      "project_save",
+      R"({"base_rev":"18446744073709551615","op_id":"save","origin":"agent","changes":[{"value_type":"PutSource","value":{"path":"source","bytes":{"base64":"AP8="}}}]})",
+      9);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(R::VerifyMessageBuffer(verifier));
+  const auto* save = R::GetMessage(frame.data())
+                         ->payload_as_Request()
+                         ->value_as_ProjectSaveRequest();
+  ASSERT_EQ(save->base_rev(), UINT64_MAX);
+  const auto* bytes = save->changes()->Get(0)->value_as_PutSource()->bytes();
+  ASSERT_EQ(bytes->size(), 2u);
+  EXPECT_EQ(bytes->Get(0), 0u);
+  EXPECT_EQ(bytes->Get(1), 255u);
+
+  flatbuffers::FlatBufferBuilder builder;
+  const auto file = R::CreateFileContent(
+      builder, builder.CreateString("source"), builder.CreateString("digest"),
+      UINT64_MAX, 0, flatbuffers::nullopt,
+      builder.CreateVector(bytes->data(), bytes->size()));
+  const auto reply =
+      R::CreateReply(builder, R::ReplyPayload::FileContent, file.Union());
+  R::FinishMessageBuffer(
+      builder, R::CreateMessage(builder, 9, R::Payload::Reply, reply.Union()));
+  const auto model = json::Object(
+      catalog.Reply({reinterpret_cast<const char*>(builder.GetBufferPointer()),
+                     builder.GetSize()}));
+  const auto value = json::Object(model.at("value"));
+  EXPECT_EQ(json::Text(value, "size_bytes"), "18446744073709551615");
+  EXPECT_EQ(json::Text(value, "offset"), "0");
+  EXPECT_EQ(value.at("next_offset"), "null");
+  EXPECT_EQ(value.at("bytes"), R"({"base64":"AP8="})");
 }
 
 TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
@@ -50,16 +221,16 @@ TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
                std::runtime_error);
 }
 
-TEST(AgentCatalog, ExposesPublicToolsWithTheExpectedApprovalPolicy) {
+TEST(AgentCatalog, ExposesThePublicTools) {
   const Catalog catalog;
-  for (const auto* name : {"project_inspect", "project_file_read"}) {
-    const auto* tool = catalog.Find(name);
-    ASSERT_NE(tool, nullptr) << name;
-    EXPECT_FALSE(tool->approval_required) << name;
-  }
-  const auto* guarded = catalog.Find("run_history_delete");
-  ASSERT_NE(guarded, nullptr);
-  EXPECT_TRUE(guarded->approval_required);
+  for (const auto* name :
+       {"project_inspect", "project_file_read", "run_history_delete",
+        "project_cache_clear", "version_checkout", "version_mark",
+        "nix_path_lock_update"})
+    EXPECT_NE(catalog.Find(name), nullptr) << name;
+  // Run scratch is erased when each invocation ends; there is nothing to
+  // delete by hand.
+  EXPECT_EQ(catalog.Find("run_scratch_delete"), nullptr);
   for (const auto* denied :
        {"view_save", "view_set_visible", "project_open", "session_hello"}) {
     EXPECT_EQ(catalog.Find(denied), nullptr);
@@ -77,11 +248,6 @@ TEST(AgentCatalog, ExposesPublicToolsWithTheExpectedApprovalPolicy) {
           "workspace_only", "protected_paths"})
       EXPECT_FALSE(properties.contains(owned));
   }
-  const auto history = json::Object(json::Get(
-      json::Object(catalog.Find("run_history_delete")->spec.input_schema),
-      "properties"));
-  EXPECT_FALSE(history.contains("run_ids"));
-  EXPECT_FALSE(history.contains("restrict_to_run_ids"));
 }
 
 TEST(AgentCatalog, TemplateToolsUseTheExpectedApprovalAndRolePolicy) {
@@ -97,9 +263,6 @@ TEST(AgentCatalog, TemplateToolsUseTheExpectedApprovalAndRolePolicy) {
        {"template_list", "template_copy", "template_add", "template_import"}) {
     const auto* tool = catalog.Find(name);
     ASSERT_NE(tool, nullptr);
-    const auto guarded = std::string_view(name) == "template_add" ||
-                         std::string_view(name) == "template_import";
-    EXPECT_EQ(tool->approval_required, guarded) << name;
     EXPECT_EQ(tool->mutating, std::string_view(name) != "template_list");
   }
 }
@@ -144,117 +307,6 @@ TEST(AgentCatalog, AttachedFoldersHaveNoProjectRPC) {
   EXPECT_NE(catalog.Find("attached_folder_read"), nullptr);
   EXPECT_THROW(EncodeProjectRequest("attached_folder_read",
                                     R"({"folder":"/ungranted","path":""})", 1),
-               std::runtime_error);
-}
-
-TEST(AgentApprovalDescription, HistoryListsEverySelectedRunAcrossPages) {
-  int calls = 0;
-  std::vector<std::string> run_ids;
-  const auto preview = DescribeOperation(
-      "run_history_delete", {{"ended_before", "\"50\""}}, "project",
-      [&](const auto& name, const auto& args) {
-        EXPECT_EQ(name, "run_history");
-        // The public history RPC accepts at most 500 rows per page.
-        EXPECT_EQ(json::Get(args, "limit"), "500");
-        ++calls;
-        if (calls == 1) {
-          EXPECT_FALSE(args.contains("cursor"));
-          return json::Object(
-              R"({"runs":[{"status":{"run_id":"recent","state":"succeeded","ended_at":"60"}},{"status":{"run_id":"active","state":"running"}}],"next_cursor":"page-two"})");
-        }
-        EXPECT_EQ(json::Text(args, "cursor"), "page-two");
-        return json::Object(
-            R"({"runs":[{"status":{"run_id":"old","state":"failed","ended_at":"10"}}]})");
-      },
-      &run_ids);
-  EXPECT_EQ(calls, 2);
-  EXPECT_NE(preview.find("old"), std::string::npos);
-  EXPECT_EQ(preview.find("recent"), std::string::npos);
-  EXPECT_EQ(preview.find("active"), std::string::npos);
-  EXPECT_EQ(json::UInt(json::Get(
-                json::Object(preview.substr(
-                    preview.find('{'),
-                    preview.find('\n', preview.find('{')) - preview.find('{'))),
-                "run_count")),
-            1u);
-  EXPECT_EQ(run_ids, std::vector<std::string>{json::Quote("old")});
-  // A run completing after the final description must not enter the RPC's
-  // deletion set. Only IDs collected from that description go over the wire.
-  const auto bytes = EncodeProjectRequest(
-      "run_history_delete",
-      json::Encode(json::Members{{"op_id", json::Quote("operation")},
-                                 {"run_ids", json::Encode(run_ids)},
-                                 {"restrict_to_run_ids", "true"}}),
-      9);
-  const auto* request = Tsugumi::RPC::GetMessage(bytes.data())
-                            ->payload_as_Request()
-                            ->value_as_RunHistoryDeleteRequest();
-  EXPECT_TRUE(request->restrict_to_run_ids());
-  ASSERT_NE(request->run_ids(), nullptr);
-  ASSERT_EQ(request->run_ids()->size(), 1u);
-  EXPECT_EQ(request->run_ids()->Get(0)->str(), "old");
-}
-
-TEST(AgentApprovalDescription, EmptyHistoryApprovalSendsAnExplicitEmptySet) {
-  std::vector<std::string> run_ids{json::Quote("stale")};
-  DescribeOperation(
-      "run_history_delete", {}, "project",
-      [](const auto&, const auto&) {
-        return json::Object(
-            R"({"runs":[{"status":{"run_id":"active","state":"running"}}]})");
-      },
-      &run_ids);
-  EXPECT_TRUE(run_ids.empty());
-  const auto bytes = EncodeProjectRequest(
-      "run_history_delete",
-      json::Encode(json::Members{{"op_id", json::Quote("operation")},
-                                 {"run_ids", json::Encode(run_ids)},
-                                 {"restrict_to_run_ids", "true"}}),
-      10);
-  const auto* request = Tsugumi::RPC::GetMessage(bytes.data())
-                            ->payload_as_Request()
-                            ->value_as_RunHistoryDeleteRequest();
-  EXPECT_TRUE(request->restrict_to_run_ids());
-  EXPECT_TRUE(!request->run_ids() || request->run_ids()->size() == 0);
-}
-
-TEST(AgentApprovalDescription,
-     CacheAndScratchUseOnlyTheCurrentProjectsMeasurements) {
-  auto read = [](const auto& name, const auto&) {
-    EXPECT_EQ(name, "project_cache_usage");
-    return json::Object(
-        R"({"current_project":"our-cache","projects":[{"project":"other-cache","build_bytes":"9999"},{"project":"our-cache","name":"Our project","build_bytes":"1234","run_scratch":[{"path":"runs/00000000-0000-4000-8000-000000000001","bytes":"75"},{"path":"runs/old","bytes":"80"}]}]})");
-  };
-  const auto cache =
-      DescribeOperation("project_cache_clear", {}, "project", read);
-  EXPECT_NE(cache.find("1234"), std::string::npos);
-  EXPECT_EQ(cache.find("9999"), std::string::npos);
-  const auto scratch = DescribeOperation(
-      "run_scratch_delete",
-      {{"paths", R"(["runs/00000000-0000-4000-8000-000000000001"])"}},
-      "project", read);
-  EXPECT_NE(scratch.find("75"), std::string::npos);
-  EXPECT_EQ(scratch.find("runs/old"), std::string::npos);
-}
-
-TEST(AgentApprovalDescription,
-     VersionsShowCoreIdentityAndRejectMovingReferences) {
-  auto read = [](const auto& name, const auto&) {
-    if (name == "project_inspect")
-      return json::Object(
-          R"({"rev":"7","project_json":"{\"name\":\"Actual project\"}"})");
-    EXPECT_EQ(name, "version_graph");
-    return json::Object(
-        R"({"head":"0123456789abcdef0123456789abcdef01234567","enabled":true,"dirty":false,"commits":[{"id":"0123456789abcdef0123456789abcdef01234567","summary":"Actual version"}]})");
-  };
-  const auto checkout = DescribeOperation(
-      "version_checkout",
-      {{"commit", "\"0123456789abcdef0123456789abcdef01234567\""}}, "project",
-      read);
-  EXPECT_NE(checkout.find("Actual version"), std::string::npos);
-  EXPECT_NE(checkout.find("Actual project"), std::string::npos);
-  EXPECT_THROW(DescribeOperation("version_checkout", {{"commit", "\"HEAD\""}},
-                                 "project", read),
                std::runtime_error);
 }
 

@@ -1,18 +1,23 @@
 // Run history and artifacts.
-import { Fragment, useEffect, useMemo, useState } from 'react'
-import { artifactHTML } from '../model/artifactHTML'
+import { useEffect, useMemo, useState } from 'react'
+import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
 import { useObserve } from '../model/observable'
-import { CardKey, cardState, errorText, formatBytes, formatDuration, formatMillis, path, ProjectSession, remoteExecutionLabel, runState } from '../model/session'
+import { CardKey, key, path } from '../model/documentValues'
+import { ProjectSession } from '../model/session'
+import { cardState, remoteExecutionLabel, runState } from '../model/cardRunState'
+import { formatBytes, formatDuration, formatMillis } from '../model/format'
 import { artifactName, describeNamedValue } from '../wire/flatjson'
-import { D, R, s, segs, sOpt } from '../wire/rpc'
-import { Button, Confirm, download, Empty, Form, HSplit, MenuButton, Row, Section, Segmented, Select, Sheet, Spinner, TextField, Value } from './controls'
-import { RunComparisonView } from './runComparison'
+import { D, R, RPCFailure, s, segs, sOpt, rpcErrorText } from '../wire/rpc'
+import { Button, Confirm, download, Empty, Form, HSplit, MenuButton, Row, Section, Segmented, Select, Spinner, TextField, Value } from './controls'
 import { useBatchHistoryRevision } from './batchInvocations'
+import { BrokenArtifactPrompt } from './brokenArtifact'
 import { ArtifactHTMLPreview } from './artifactHTMLPreview'
 import { Icon } from './icons'
 import type { CardEditorModel } from './cardSettings'
 import { L } from '../i18n'
 import { runMark } from '../model/runMark'
+import { soundLabel } from '../model/checkpoints'
+import { diagnosticText, failureText } from '../model/workerSelection'
 
 export function FailureSourceLink({ failure, onOpenSource }: { failure: D.FailureT; onOpenSource: (source: string, line: number) => void }) {
   const args = new Map(failure.args.map((a) => [s(a.key), s(a.value)]))
@@ -33,7 +38,8 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
     <MenuButton label={L('記録を削除…')} disabled={busy || session.runActive || !session.connected} items={() =>
       ([[R.RunRecordCategory.Logs, L('標準出力と標準エラー')],
         [R.RunRecordCategory.Values, L('値')],
-        [R.RunRecordCategory.Artifacts, L('成果物')]] as const)
+        [R.RunRecordCategory.Artifacts, L('成果物')],
+        [R.RunRecordCategory.Views, L('ビューの画像')]] as const)
         .map(([category, label]) => ({ label, destructive: true, action: () => void prepare(category, label) }))} />
     {pending && <Confirm title={L('実行 {0} の「{1}」を削除しますか？', pending.target, pending.label)}
       message={pending.category === R.RunRecordCategory.Artifacts
@@ -41,7 +47,7 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
         : undefined}
       confirm={L('削除')} onCancel={() => setPending(undefined)} onConfirm={() => {
         setBusy(true)
-        void session.deleteRunCategory(pending.target, pending.category).catch(e => setError(errorText(e)))
+        void session.deleteRunCategory(pending.target, pending.category).catch(e => setError(rpcErrorText(e)))
           .finally(() => setBusy(false))
       }} />}
     {error && <span role="alert" className="callout">{L('削除できませんでした: {0}', error)}</span>}
@@ -49,16 +55,6 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
 }
 
 type Filter = 'all' | 'succeeded' | 'failed'
-
-/** Which call of the Card an invocation is, with its state, list position and time. */
-export function invocationLabel(i: R.InvocationSummaryT): string {
-  return L('{0} 回目', String(i.invocation ?? 0n)) + ` · ${cardState(i.state).label}` +
-    // A call of an execution list says which element it took.
-    (i.batchIndex != null && i.batchSize != null && i.batchSize > 1 ? ' · ' + L('実行リスト {0}/{1}', i.batchIndex, i.batchSize) : '') +
-    // A named implementation (run list label or swept values) says which one it ran.
-    (sOpt(i.implementationLabel) ? ` · ${sOpt(i.implementationLabel)}` : '') +
-    (i.durationMs !== null ? ` · ${formatDuration(Number(i.durationMs) / 1000)}` : '')
-}
 
 const INVOCATION_HELP = () => L('Card は入力がそろうたびに 1 回呼び出されます（実行リストなら要素ごと）。ほかの実行の呼び出しは左の一覧で実行を選びます。')
 
@@ -69,21 +65,12 @@ const INVOCATION_HELP = () => L('Card は入力がそろうたびに 1 回呼び
 export function CardExecutionView({ session, model }: { session: ProjectSession; model: CardEditorModel }) {
   useObserve(session)
   const cardKey = model.cardKey
-  const onOpenSource = (source: string, line: number) => model.openSource(source, line)
   const [runs, setRuns] = useState<R.RunSummaryT[]>([])
   const [filter, setFilter] = useState<Filter>('all')
   const [runId, setRunId] = useState<string>()
-  const [invocations, setInvocations] = useState<R.InvocationSummaryT[]>([])
-  const [batches, setBatches] = useState<R.RunBatchT[]>([])
-  const [cursors, setCursors] = useState<string[]>([])
-  const [nextCursor, setNextCursor] = useState<string>()
-  const [invocation, setInvocation] = useState<bigint>()
-  const [record, setRecord] = useState<R.RecordResultT>()
   const [error, setError] = useState<string>()
   const [loaded, setLoaded] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [comparing, setComparing] = useState(false)
-  const batchRevision = useBatchHistoryRevision(session)
 
   useEffect(() => {
     const rpc = session.rpc
@@ -98,47 +85,11 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
       setRuns(p.runs)
       setRunId((cur) => (cur && p.runs.some((r) => s(r.status!.runId) === cur) ? cur : p.runs[0] ? s(p.runs[0].status!.runId) : undefined))
       setError(undefined)
-    }).catch((e) => alive && setError(L('履歴を読み込めません: {0}', errorText(e)))).finally(() => alive && setLoaded(true))
+    }).catch((e) => alive && setError(L('履歴を読み込めません: {0}', rpcErrorText(e)))).finally(() => alive && setLoaded(true))
     return () => {
       alive = false
     }
   }, [session.lastFinished, session.currentRunId, session.remoteHistoryRevision, session.recordingRevision, session.rpc, cardKey, attempt])
-  // Another run: its own latest call is shown, never the previous run's number.
-  useEffect(() => {
-    setInvocation(undefined)
-    setRecord(undefined)
-    setInvocations([])
-    setBatches([])
-    setCursors([])
-    setNextCursor(undefined)
-  }, [runId, cardKey])
-  const cursor = cursors.at(-1)
-  useEffect(() => {
-    const rpc = session.rpc
-    if (!rpc || !runId) return setInvocations([])
-    let alive = true
-    void rpc.invocations(runId, path(cardKey), cursor ?? null).then((p) => {
-      if (!alive) return
-      setInvocations(p.records)
-      setBatches(p.batches)
-      setNextCursor(sOpt(p.nextCursor))
-      setInvocation((current) => p.records.some((item) => item.invocation === current) ? current : p.records.at(-1)?.invocation ?? undefined)
-    }).catch(() => alive && setInvocations([]))
-    return () => {
-      alive = false
-    }
-  }, [runId, cardKey, cursor, session.rpc, session.remoteHistoryRevision, session.recordingRevision, batchRevision])
-  useEffect(() => {
-    const rpc = session.rpc
-    if (!rpc || !runId) return setRecord(undefined)
-    let alive = true
-    void rpc.record(runId, path(cardKey), invocation ?? null, invocation === undefined)
-      .then((r) => alive && setRecord(r)).catch(() => alive && setRecord(undefined))
-    return () => {
-      alive = false
-    }
-  }, [runId, invocation, cardKey, session.rpc, session.remoteHistoryRevision, session.recordingRevision, batchRevision])
-
   if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('履歴を読み込んでいます…')}</span></div>
   if (!runs.length && error) {
     return (
@@ -153,33 +104,27 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
     const st = r.status!.state
     return filter === 'all' || (filter === 'succeeded' ? st === D.RunState.succeeded : st === D.RunState.failed || st === D.RunState.cancelled)
   })
-  const rec = record?.record
-  const summary = rec?.summary ?? invocations.find((item) => item.invocation === invocation)
-  const batch = summary?.batchActivation != null ? batches.find((item) => item.activation === summary.batchActivation) : batches.at(-1)
-  const executionState = remoteExecutionLabel(summary?.executionState)
-  const interruptedRunId = s(record?.run?.status?.runId)
-  const interruptedRun = !!runId && interruptedRunId === runId && !!summary?.executionJobId &&
-    record?.run?.status?.failure?.kind === D.FailureKind.interrupted
-  const waiting = session.runActive && runId === session.currentRunId && !invocations.length && !rec
   return (
     <div className="execution-history fill">
     <HSplit sizes={[240, null]} min={[220, 380]}>
       {[
         <div key="runs" className="col fill">
-          {runs.length > 1 && <div className="pad6"><Button onClick={() => setComparing(true)}>{L('実行を比較')}</Button></div>}
-          {comparing && <Sheet width={1200} onClose={() => setComparing(false)}><RunComparisonView session={session} runs={runs} initial={runId} onClose={() => setComparing(false)} /></Sheet>}
           <div className="pad6"><Segmented<Filter> small value={filter} onChange={setFilter} options={[{ value: 'all', label: L('すべて') }, { value: 'succeeded', label: L('成功') }, { value: 'failed', label: L('失敗') }]} /></div>
           <div className="list flex1" role="listbox" aria-label={L('実行')}>
             {!filtered.length && <Empty small title={runs.length ? L('条件に合う実行はありません') : L('実行履歴はありません')} icon="clock" />}
             {filtered.map((r) => {
               const id = s(r.status!.runId), rs = runState(r.status!.state)
               return (
-                <div key={id} role="option" aria-selected={id === runId} className={`list-row clickable${id === runId ? ' selected' : ''}`} onClick={() => setRunId(id)}>
+                <div key={id} role="option" aria-selected={id === runId} className={`list-row clickable${id === runId ? ' selected' : ''}`} onClick={() => {
+                  setRunId(id)
+                  // The views show the pictures this run kept of them.
+                  if (!(session.runActive && id === session.currentRunId)) void session.showRunPictures(id)
+                }}>
                   <Icon name={rs.icon} style={{ color: id === runId ? undefined : `var(--${rs.color})` }} />
                   <div className="flex1 min0">
                     <div className="callout">{formatMillis(r.status!.acceptedAt)}</div>
                     {runMark(r) && <div className="caption">{runMark(r)}</div>}
-                    <div className="caption secondary ellipsis">{rs.label} · 対象 {session.displayPath(segs(r.target))}</div>
+                    <div className="caption secondary ellipsis">{rs.label} · {L('対象 {0}', session.displayPath(segs(r.target)))}</div>
                   </div>
                 </div>
               )
@@ -188,105 +133,7 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
         </div>,
         <div key="detail" className="col fill">
           {!runId ? <Empty title={L('実行を選んでください')} icon="list.bullet.rectangle" /> : (
-            <>
-              <div className="history-detail-header row gap8 center pad6 border-bottom">
-                <div className="history-invocation row gap8 center min0" title={INVOCATION_HELP()}>
-                  {waiting ? <span className="ellipsis secondary" title={L('呼び出しの記録を待っています')}>{L('呼び出しの記録を待っています')}</span>
-                    : invocations.length <= 1 && !cursors.length && !nextCursor ? (
-                      <span className="ellipsis"><span className="secondary">{L('呼び出し')} </span>
-                        {invocations[0] ? `${invocationLabel(invocations[0])} · ${L('この実行で 1 回だけ')}` : L('呼び出しなし')}</span>
-                    ) : <>
-                      <Select label={L('呼び出し')} style={{ maxWidth: 320 }} value={invocation === undefined ? '' : String(invocation)}
-                        onChange={(v) => setInvocation(v ? BigInt(v) : undefined)}
-                        options={invocations.map((i) => ({ value: String(i.invocation ?? 0n), label: invocationLabel(i) }))} />
-                      <span className="caption secondary nowrap">{cursors.length || nextCursor ? L('500 回ずつ') : L('全 {0} 回', invocations.length)}</span>
-                    </>}
-                  {batch?.executionList && <span className="caption mono" title={L('実行リストの要素数')}>×{batch.invocationCount}</span>}
-                  {(cursors.length > 0 || nextCursor) && <>
-                    <Button small disabled={!cursors.length} help={L('前の 500 回')} onClick={() => { setNextCursor(undefined); setCursors(cursors.slice(0, -1)) }}>{L('前へ')}</Button>
-                    <Button small disabled={!nextCursor} help={L('次の 500 回')} onClick={() => { if (nextCursor) { setCursors([...cursors, nextCursor]); setNextCursor(undefined) } }}>{L('次へ')}</Button>
-                  </>}
-                </div>
-                <span className="spacer" />
-                <DeleteRunCategory session={session} runId={runId} />
-                <Button small disabled={record?.exists === false} help={L('この呼び出しのログを「ログ」で開きます')} onClick={() => model.openLog(runId, invocation)}>{L('ログ')}</Button>
-              </div>
-              <div className="flex1 col min0">
-                {waiting ? <div className="pad10 secondary ellipsis" title={L('呼び出しが記録されると表示します。')}>{L('呼び出しが記録されると表示します。')}</div>
-                  : record?.exists === false ? <Empty title={L('この実行では呼び出されていません')} icon="circle.dotted" description={L('実行の対象に含まれなかったか、入力がそろう前に実行が終わりました。')} />
-                  : !record ? <div className="center-fill"><Spinner /></div> : (
-                  <div className="scroll">
-                    <Form>
-                      <Section title={L('情報')}>
-                        <Value label={L('状態')} value={cardState(record.status!.state).label} />
-                        {runMark(record.run) && <Value label={L('実行の種類')} value={runMark(record.run)} />}
-                        {summary && (
-                          <>
-                            <Value label={L('呼び出し')} value={(record.aggregate?.calls ?? 0n) > 1n
-                              ? L('{0} 回目（この実行で {1} 回）', String(summary.invocation ?? 0n), String(record.aggregate?.calls ?? 0n))
-                              : L('{0} 回目（この実行で 1 回だけ）', String(summary.invocation ?? 0n))} />
-                            <Value label={L('段階')} value={D.Phase[summary.phase] ?? ''} />
-                            <Value label={L('開始')} value={formatMillis(summary.startedAt)} />
-                            <Value label={L('終了')} value={formatMillis(summary.endedAt)} />
-                            {summary.durationMs !== null && <Value label={L('所要時間')} value={formatDuration(Number(summary.durationMs) / 1000)} />}
-                            {summary.executionService && <Value label={L('実行サービス')} value={s(summary.executionService) === 'local' ? L('プロジェクトの実行環境') : s(summary.executionService)} />}
-                            {record.record?.workerProbes.map((probe) => <Fragment key={s(probe.worker)}>
-                              <Value label={s(probe.worker) === 'local' ? L('プロジェクトの実行環境') : s(probe.worker)}
-                                value={probe.score === null ? s(probe.unavailableReason) || s(probe.failure) || L('計測に失敗しました')
-                                  : !probe.probe ? L('計測なし（同順位）') : L('スコア {0}', String(probe.score))} />
-                              {probe.stdoutText && <Row label={L('計測の標準出力')}><code className="selectable wrap-pre">{s(probe.stdoutText)}</code></Row>}
-                              {probe.stderrText && <Row label={L('計測の標準エラー')}><code className="selectable wrap-pre">{s(probe.stderrText)}</code></Row>}
-                            </Fragment>)}
-                            {executionState && <Value label={L('実行サービスの状態')} value={executionState} />}
-                            {summary.executionSystem && <Value label={L('CPU アーキテクチャ')} value={s(summary.executionSystem)} />}
-                            {summary.executionJobId && <Value label={L('ジョブ ID')} value={s(summary.executionJobId)} />}
-                            {interruptedRun && (
-                              <Row><span className="caption secondary">{L('Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。')}</span></Row>
-                            )}
-                            {summary.executionResources?.cpuMillis != null && <Value label={L('CPU 上限（ミリコア）')} value={String(summary.executionResources.cpuMillis)} />}
-                            {summary.executionResources?.memoryBytes != null && <Value label={L('メモリ上限（バイト）')} value={String(summary.executionResources.memoryBytes)} />}
-                            {/* A Card built for another system (its `system` setting): what ran it. */}
-                            {summary.emulator && <Value label={L('エミュレーター')} value={s(summary.emulator)} />}
-                            {summary.secrets.length > 0 && <Value label={L('渡したシークレット')} value={summary.secrets.map((n) => s(n)).join(', ')} />}
-                            {summary.waitingInputs.length > 0 && <Value label={L('待っていた入力')} value={summary.waitingInputs.map((w) => s(w.port)).join(', ')} />}
-                          </>
-                        )}
-                        {record.status!.failure && (
-                          <>
-                            <Value label={L('失敗の種類')} value={D.FailureKind[record.status!.failure.kind] ?? String(record.status!.failure.kind)} />
-                            <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{s(record.status!.failure.diagnostic)}</span></Row>
-                            <FailureSourceLink failure={record.status!.failure} onOpenSource={onOpenSource} />
-                          </>
-                        )}
-                        <Value label={L('この実行での集計')} value={L('呼び出し {0} · 成功 {1} · 失敗 {2}', record.aggregate?.calls ?? 0n, record.aggregate?.succeeded ?? 0n, record.aggregate?.failed ?? 0n)} />
-                        {rec?.inputSources.map((x, i) => <Value key={i} label={L('入力元 {0}', s(x.port))} value={`${session.displayPath(segs(x.card))} · ${L('{0} 回目', String(x.invocation ?? 0n))}`} />)}
-                        {record.orphaned && <Row><span className="secondary">{L('この Card は文書から削除されています。')}</span></Row>}
-                      </Section>
-                      {/* Not recorded is a setting of this Card, said as such: the section stays, greyed. */}
-                      {(rec?.recordIo === false || record.recordingDisabled) && !rec?.inputs.length && !rec?.outputs.length ? (
-                        <Section title={<span className="history-section-off">{L('入出力（記録していません）')}</span>}>
-                          <div className="history-io-off col gap8 pad10">
-                            <span className="label secondary"><Icon name="nosign" />{L('この Card は入出力を記録しない設定です。値は残っていません。')}</span>
-                            <Row><Button onClick={() => model.update((m) => { m.category = 'ports' })}>{L('入出力の設定を開く')}</Button></Row>
-                          </div>
-                        </Section>
-                      ) : rec ? (
-                        <>
-                          <Section title={L('入力')}>
-                            {!rec.inputs.length && <Row><span className="secondary">{L('なし')}</span></Row>}
-                            {rec.inputs.map((v, i) => <ValueBox key={i} v={v} />)}
-                          </Section>
-                          <Section title={L('出力')}>
-                            {!rec.outputs.length && <Row><span className="secondary">{L('なし')}</span></Row>}
-                            {rec.outputs.map((v, i) => <ValueBox key={i} v={v} />)}
-                          </Section>
-                        </>
-                      ) : <Section title={L('入出力')}><Row><span className="secondary">{L('この呼び出しの記録はまだありません。')}</span></Row></Section>}
-                    </Form>
-                  </div>
-                )}
-              </div>
-            </>
+            <RunInvocationDetail key={JSON.stringify([cardKey, runId])} session={session} model={model} runId={runId} />
           )}
           {error && <div className="caption pad6" style={{ color: 'var(--red)' }}>{error}</div>}
         </div>,
@@ -294,6 +141,177 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
     </HSplit>
     </div>
   )
+}
+
+function RunInvocationDetail({ session, model, runId }: { session: ProjectSession; model: CardEditorModel; runId: string }) {
+  const cardKey = model.cardKey
+  const [latest, setLatest] = useState<{ number: bigint; batches: R.RunBatchT[] }>()
+  const [pinned, setPinned] = useState<bigint>()
+  const [draft, setDraft] = useState<string>()
+  const [rejected, setRejected] = useState(false)
+  const [reply, setReply] = useState<R.RecordResultT>()
+  const [listError, setListError] = useState<string>()
+  const [recordError, setRecordError] = useState<string>()
+  const revision = useBatchHistoryRevision(session)
+  const rpc = session.rpc
+  // The aggregate counts finished records. While the run is active the latest
+  // call number also includes calls that have started but have not finished.
+  const count = reply?.run?.status?.endedAt != null ? reply.aggregate?.calls ?? 0n : latest?.number ?? 0n
+  const invocation = pinned ?? count
+
+  useEffect(() => {
+    if (!rpc) return
+    let alive = true
+    void rpc.latestInvocations(runId).then(page => {
+      if (!alive) return
+      setLatest({
+        number: page.records.find(item => key(segs(item.card)) === cardKey)?.invocation ?? 0n,
+        batches: page.batches.filter(item => key(segs(item.card)) === cardKey),
+      })
+      setListError(undefined)
+    }).catch(error => { if (alive) setListError(rpcErrorText(error)) })
+    return () => { alive = false }
+  }, [rpc, runId, cardKey, session.lastFinished, session.remoteHistoryRevision, session.recordingRevision, revision])
+
+  useEffect(() => {
+    if (!rpc || invocation === 0n) return
+    let alive = true
+    setRecordError(undefined)
+    void rpc.record(runId, path(cardKey), invocation, false).then(result => {
+      if (alive) setReply(result)
+    }).catch(error => { if (alive) setRecordError(rpcErrorText(error)) })
+    return () => { alive = false }
+  }, [rpc, runId, cardKey, invocation, session.lastFinished, session.remoteHistoryRevision, session.recordingRevision, revision])
+
+  function select(value: bigint) {
+    setPinned(value === count ? undefined : value)
+    setDraft(undefined)
+    setRejected(false)
+  }
+  function commit() {
+    if (draft === undefined) return
+    const value = /^[0-9]+$/.test(draft) ? BigInt(draft) : 0n
+    if (value >= 1n && value <= count) select(value)
+    else { setDraft(undefined); setRejected(true) }
+  }
+
+  if (listError) return <Empty title={L('履歴を読み込めませんでした')} description={listError} />
+  if (!latest) return <div className="center-fill"><Spinner /></div>
+  const record = reply?.selectedInvocation === invocation ? reply : undefined
+  const { batches } = latest
+  const rec = record?.record
+  const summary = rec?.summary
+  const batch = summary?.batchActivation != null ? batches.find((item) => item.activation === summary.batchActivation) : batches.at(-1)
+  const executionState = remoteExecutionLabel(summary?.executionState)
+  const interruptedRunId = s(record?.run?.status?.runId)
+  const interruptedRun = !!runId && interruptedRunId === runId && !!summary?.executionService && s(summary.executionService) !== 'local' &&
+    record?.run?.status?.failure?.kind === D.FailureKind.interrupted
+  const waiting = session.runActive && runId === session.currentRunId && count === 0n
+  return <>
+    <div className="history-detail-header row gap8 center pad6 border-bottom">
+      <div className="history-invocation row gap8 center min0" title={INVOCATION_HELP()}>
+        {waiting ? <span className="ellipsis secondary" title={L('呼び出しの記録を待っています')}>{L('呼び出しの記録を待っています')}</span>
+          : count <= 1n ? <span className="ellipsis"><span className="secondary">{L('呼び出し')} </span>
+              {count === 1n ? L('この実行で 1 回だけ') : L('呼び出しなし')}</span>
+          : <>
+            <label className="row gap4 center">{L('呼び出し')}
+              <input className="field field-small" inputMode="numeric" aria-label={L('呼び出し')}
+                value={draft ?? String(invocation)} onChange={e => { setDraft(e.target.value); setRejected(false) }}
+                onBlur={commit} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) commit() }} />
+            </label>
+            <span className="caption secondary nowrap">{L('/ {0} 回', count)}</span>
+            <Button small iconOnly icon="chevron.backward" help={L('前の呼び出し')} disabled={invocation <= 1n}
+              onClick={() => select(invocation - 1n)} />
+            <Button small iconOnly icon="chevron.right" help={L('次の呼び出し')} disabled={invocation >= count}
+              onClick={() => select(invocation + 1n)} />
+          </>}
+        {batch?.executionList && <span className="caption mono" title={L('実行リストの要素数')}>×{batch.invocationCount}</span>}
+      </div>
+      <span className="spacer" />
+      <DeleteRunCategory session={session} runId={runId} />
+      <Button small disabled={!record?.exists} help={L('この呼び出しのログを「ログ」で開きます')} onClick={() => model.openLog(runId, invocation)}>{L('ログ')}</Button>
+    </div>
+    {rejected && <div role="alert" className="caption pad6">{L('1 から {0} までの整数を入力してください。', count)}</div>}
+    <div className="flex1 col min0">
+      {waiting ? <div className="pad10 secondary ellipsis" title={L('呼び出しが記録されると表示します。')}>{L('呼び出しが記録されると表示します。')}</div>
+        : count === 0n || record?.exists === false ? <Empty title={L('この実行では呼び出されていません')} icon="circle.dotted" description={L('実行の対象に含まれなかったか、入力がそろう前に実行が終わりました。')} />
+        : recordError ? <Empty title={L('履歴を読み込めませんでした')} description={recordError} />
+        : !record ? <div className="center-fill"><Spinner /></div> : (
+        <div className="scroll">
+          <Form>
+            {rec?.checkpoint && (
+              <Section title={L('チェックポイント')}>
+                <Value label={L('届いた時刻')} value={formatMillis(rec.checkpoint.reachedAt)} />
+                <Value label={L('タイトル')} value={s(rec.checkpoint.title)} />
+                {s(rec.checkpoint.body) && <Value label={L('本文')} value={s(rec.checkpoint.body)} />}
+                <Value label={L('音')} value={soundLabel(s(rec.checkpoint.sound))} />
+              </Section>
+            )}
+            <Section title={L('情報')}>
+              <Value label={L('状態')} value={cardState(record.status!.state).label} />
+              {runMark(record.run) && <Value label={L('実行の種類')} value={runMark(record.run)} />}
+              {summary && (
+                <>
+                  <Value label={L('呼び出し')} value={count > 1n
+                    ? L('{0} 回目（この実行で {1} 回）', String(summary.invocation ?? 0n), String(count))
+                    : L('{0} 回目（この実行で 1 回だけ）', String(summary.invocation ?? 0n))} />
+                  {summary.batchIndex != null && summary.batchSize != null && summary.batchSize > 1 &&
+                    <Value label={L('実行リスト')} value={`${summary.batchIndex}/${summary.batchSize}`} />}
+                  {sOpt(summary.implementationLabel) && <Value label={L('実装名')} value={s(summary.implementationLabel)} />}
+                  <Value label={L('開始')} value={formatMillis(summary.startedAt)} />
+                  <Value label={L('終了')} value={formatMillis(summary.endedAt)} />
+                  {summary.durationMs !== null && <Value label={L('所要時間')} value={formatDuration(Number(summary.durationMs) / 1000)} />}
+                  {summary.cpuMs !== null && <Value label={L('CPU 時間')} value={formatDuration(Number(summary.cpuMs) / 1000)} />}
+                  {summary.executionService && <Value label={L('実行サービス')} value={s(summary.executionService) === 'local' ? L('プロジェクトの実行環境') : s(summary.executionService)} />}
+                  {executionState && <Value label={L('実行サービスの状態')} value={executionState} />}
+                  {interruptedRun && (
+                    <Row><span className="caption secondary">{L('Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。')}</span></Row>
+                  )}
+                  {summary.secrets.length > 0 && <Value label={L('渡したシークレット')} value={summary.secrets.map((n) => s(n)).join(', ')} />}
+                  {summary.waitingInputs.length > 0 && <Value label={L('待っていた入力')} value={summary.waitingInputs.map((w) => s(w.port)).join(', ')} />}
+                </>
+              )}
+              {record.status!.failure && (
+                <>
+                  <Value label={L('失敗の種類')} value={D.FailureKind[record.status!.failure.kind] ?? String(record.status!.failure.kind)} />
+                  {failureText(record.status!.failure) !== diagnosticText(record.status!.failure)
+                    ? <>
+                      <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{failureText(record.status!.failure)}</span></Row>
+                      <Row><span className="caption secondary selectable wrap-pre">{diagnosticText(record.status!.failure)}</span></Row>
+                    </>
+                    : <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{diagnosticText(record.status!.failure)}</span></Row>}
+                  <FailureSourceLink failure={record.status!.failure} onOpenSource={(source, line) => model.openSource(source, line)} />
+                </>
+              )}
+              <Value label={L('この実行での集計')} value={L('呼び出し {0} · 成功 {1} · 失敗 {2}', record.aggregate?.calls ?? 0n, record.aggregate?.succeeded ?? 0n, record.aggregate?.failed ?? 0n)} />
+              {rec?.inputSources.map((x, i) => <Value key={i} label={L('入力元 {0}', s(x.port))} value={`${session.displayPath(segs(x.card))} · ${L('{0} 回目', String(x.invocation ?? 0n))}`} />)}
+              {record.orphaned && <Row><span className="secondary">{L('この Card は文書から削除されています。')}</span></Row>}
+            </Section>
+            {/* Not recorded is a setting of this Card, said as such: the section stays, greyed. */}
+            {(rec?.recordIo === false || record.recordingDisabled) && !rec?.inputs.length && !rec?.outputs.length ? (
+              <Section title={<span className="history-section-off">{L('入出力（記録していません）')}</span>}>
+                <div className="history-io-off col gap8 pad10">
+                  <span className="label secondary"><Icon name="nosign" />{L('この Card は入出力を記録しない設定です。値は残っていません。')}</span>
+                  <Row><Button onClick={() => model.update((m) => { m.category = 'ports' })}>{L('入出力の設定を開く')}</Button></Row>
+                </div>
+              </Section>
+            ) : rec ? (
+              <>
+                <Section title={L('入力')}>
+                  {!rec.inputs.length && <Row><span className="secondary">{L('なし')}</span></Row>}
+                  {rec.inputs.map((v, i) => <ValueBox key={i} v={v} />)}
+                </Section>
+                <Section title={L('出力')}>
+                  {!rec.outputs.length && <Row><span className="secondary">{L('なし')}</span></Row>}
+                  {rec.outputs.map((v, i) => <ValueBox key={i} v={v} />)}
+                </Section>
+              </>
+            ) : <Section title={L('入出力')}><Row><span className="secondary">{L('この呼び出しの記録はまだありません。')}</span></Row></Section>}
+          </Form>
+        </div>
+      )}
+    </div>
+  </>
 }
 
 /** A recorded input/output value as pretty JSON (decoded with its own BFBS). */
@@ -310,6 +328,7 @@ const IMAGE_TYPES: Record<string, string> = {
 /** Which call made it, then whether it expires, then its size and files. */
 function artifactCaption(a: R.ArtifactInfoT): string {
   const parts = [`#${String(a.invocation ?? 0n)}`]
+  if (a.broken) parts.push(L('壊れています'))
   if (!a.keep) parts.push(L('残さない（実行の終了時に削除）'))
   return [...parts, `${String(a.sizeBytes ?? 0n)} bytes`, L('{0} 件', a.members.length)].join(' · ')
 }
@@ -327,8 +346,22 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
   const [error, setError] = useState<string>()
   const [loaded, setLoaded] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [approved, setApproved] = useState<R.ArtifactInfoT>()
   const selected = artifacts.find((a) => s(a.artifactId) === artifactId)
 
+  const openAnyway = selected !== undefined && selected === approved
+  const needsChoice = selected?.broken === true && !openAnyway
+  function select(a?: R.ArtifactInfoT) {
+    setApproved(undefined)
+    setArtifactId(a && s(a.artifactId))
+    setMember(a?.members[0] ? s(a.members[0].path) : undefined)
+    setError(undefined)
+  }
+  function readFailed(e: unknown, artifact: R.ArtifactInfoT) {
+    if (e instanceof RPCFailure && e.kind === D.FailureKind.integrity_error && !artifact.broken) {
+      setArtifacts(rows => rows.map(a => a === artifact ? Object.assign(new R.ArtifactInfoT(), a, { broken: true }) : a))
+    } else setError(rpcErrorText(e))
+  }
   useEffect(() => {
     const rpc = session.rpc
     if (!rpc) {
@@ -342,7 +375,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
       setRuns(p.runs)
       setRunId((cur) => p.runs.some(r => s(r.status?.runId) === cur) ? cur : sOpt(p.runs[0]?.status?.runId))
       setError(undefined)
-    }).catch((e) => alive && setError(L('成果物を読み込めません: ') + errorText(e))).finally(() => alive && setLoaded(true))
+    }).catch((e) => alive && setError(L('成果物を読み込めません: ') + rpcErrorText(e))).finally(() => alive && setLoaded(true))
     return () => {
       alive = false
     }
@@ -354,24 +387,27 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
     void rpc.artifacts(runId, path(cardKey)).then((a) => {
       if (!alive) return
       setArtifacts(a)
-      setArtifactId(a[0] ? s(a[0].artifactId) : undefined)
-      setMember(a[0]?.members[0] ? s(a[0].members[0].path) : undefined)
+      select(a[0]?.broken ? undefined : a[0])
     }).catch(() => alive && setArtifacts([]))
     return () => {
       alive = false
     }
     // An artifact made without keep is listed while its run runs and is gone when it ends.
-  }, [runId, cardKey, session.recordingRevision, session.lastFinished])
-  const read = (a: R.ArtifactInfoT, m: string) => session.rpc!.readArtifact(s(a.artifactId), m)
+  }, [runId, cardKey, session.recordingRevision, session.lastFinished, attempt])
   useEffect(() => {
     setPreview(undefined)
-    if (!session.rpc || !selected || !member) return
+    if (!session.rpc || !selected || !member || needsChoice) return
     let url: string | undefined
     let alive = true
-    void read(selected, member).then((data) => {
+    const entry = selected.members.find(m => s(m.path) === member)
+    if (!entry) return
+    const size = Number(entry.sizeBytes)
+    const ext = member.split('.').pop()?.toLowerCase() ?? ''
+    const htmlPreview = canPreviewArtifactHTML(member, size)
+    const prefix = 256 * 1024
+    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix, openAnyway).then((data) => {
       if (!alive) return
-      const ext = member.split('.').pop()?.toLowerCase() ?? ''
-      const html = artifactHTML(member, data)
+      const html = htmlPreview ? artifactHTML(member, data) : undefined
       if (html !== undefined) {
         setPreview({ kind: 'html', html })
       } else if (IMAGE_TYPES[ext]) {
@@ -379,20 +415,20 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         setPreview({ kind: 'image', url })
       } else {
         try {
-          const t = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, 256 * 1024))
-          setPreview({ kind: 'text', text: t + (data.length > 256 * 1024 ? L('\n…（先頭 256 KiB を表示）') : '') })
+          const t = new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, prefix), { stream: size > prefix })
+          setPreview({ kind: 'text', text: t + (size > prefix ? L('\n…（先頭 256 KiB を表示）') : '') })
         } catch {
-          setPreview({ kind: 'binary', size: data.length })
+          setPreview({ kind: 'binary', size })
         }
       }
       setError(undefined)
-    }).catch((e) => alive && setError(errorText(e)))
+    }).catch((e) => alive && readFailed(e, selected))
     return () => {
       alive = false
       if (url) URL.revokeObjectURL(url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [artifactId, member])
+  }, [selected, member, openAnyway, needsChoice, session.rpc])
 
   if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('成果物を読み込んでいます…')}</span></div>
   if (!runs.length && error) {
@@ -414,8 +450,8 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
           options={runs.map((r) => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}${runMark(r) ? ` · ${runMark(r)}` : ''}` }))} />
         <span className="spacer" />
         {mark && <span className="caption">{mark}</span>}
-        {selected && member && (
-          <Button onClick={() => void read(selected, member).then((d) => download(member.split('/').pop() ?? 'artifact', d)).catch((e) => setError(errorText(e)))}>{L('書き出す…')}</Button>
+        {selected && member && !needsChoice && (
+          <Button onClick={() => void session.rpc!.readArtifact(s(selected.artifactId), member, undefined, openAnyway).then((d) => download(member.split('/').pop() ?? 'artifact', d)).catch((e) => readFailed(e, selected))}>{L('書き出す…')}</Button>
         )}
       </div>
       <div className="flex1 min0">
@@ -426,7 +462,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
               {artifacts.map((a) => (
                 <div key={s(a.artifactId)} role="option" aria-selected={s(a.artifactId) === artifactId}
                   className={`list-row clickable col-start${s(a.artifactId) === artifactId ? ' selected' : ''}`}
-                  onClick={() => { setArtifactId(s(a.artifactId)); setMember(a.members[0] ? s(a.members[0].path) : undefined) }}>
+                  onClick={() => select(a)}>
                   <b className="callout selectable">{artifactName(s(a.artifactId), sOpt(a.label))}</b>
                   <span className="caption secondary">{artifactCaption(a)}</span>
                 </div>
@@ -443,12 +479,14 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
                 ))}
               </div>
             </div>,
+            needsChoice && selected ? <BrokenArtifactPrompt key={s(selected.artifactId)} session={session} artifact={selected}
+              onOpen={() => setApproved(selected)} onCancel={() => select()} onDeleted={() => { select(); setAttempt(n => n + 1) }} /> :
             <div key="p" className="fill scroll">
               {preview?.kind === 'html' && <ArtifactHTMLPreview html={preview.html} />}
               {preview?.kind === 'text' && <pre className="pad8 mono selectable small-text wrap-pre">{preview.text}</pre>}
               {preview?.kind === 'image' && (/\.pdf$/i.test(member ?? '') ? <iframe title="preview" src={preview.url} className="fill" /> : <img src={preview.url} alt={member} className="preview-image" />)}
               {preview?.kind === 'binary' && <Empty title={L('プレビューできません')} icon="doc.questionmark" description={L('バイナリ {0} bytes。書き出して確認してください。', preview.size)} />}
-              {!preview && <Empty title={member ? L('読み込み中…') : L('ファイルを選んでください')} icon="eye" />}
+              {!preview && <Empty title={selected && !selected.members.length ? L('ファイルはありません') : member ? L('読み込み中…') : L('ファイルを選んでください')} icon="eye" />}
             </div>,
           ]}
         </HSplit>

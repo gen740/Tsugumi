@@ -1,16 +1,20 @@
 #include "agent/catalog.hh"
 
-#include <flatbuffers/idl.h>
-#include <flatbuffers/reflection_generated.h>
+#include <flatbuffers/reflection.h>
+#include <flatbuffers/util.h>
 
 #include <algorithm>
 #include <cctype>
+#include <concepts>
+#include <map>
 #include <optional>
 #include <set>
 
 #include "agent/runtime.hh"
+#include "agent/shared_catalog.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
+#include "tsugumi/document/graph.hh"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/log_range.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
@@ -19,16 +23,15 @@
 #include "tsugumi/util/text.hh"
 
 extern const unsigned char tsugumi_rpc_bfbs[];
-extern const unsigned long tsugumi_rpc_bfbs_size;
 
 extern const unsigned char tsugumi_host_bfbs[];
-extern const unsigned long tsugumi_host_bfbs_size;
 
 extern const unsigned char tsugumi_agent_settings[];
 extern const unsigned long tsugumi_agent_settings_size;
 
 namespace tsugumi::agent {
 namespace {
+namespace C = Tsugumi::AgentCatalog;
 
 thread_local bool host_schema = false;
 struct SchemaScope {
@@ -81,6 +84,31 @@ auto Docs(
   return out;
 }
 
+// A request's documentation without its reply type ("-> RunStatus."), which
+// says nothing to a model, and without the spaces left by "/// " lines.
+auto ToolDescription(std::string docs) -> std::string {
+  const auto trim = [](std::string& s) {
+    s.erase(0, std::min(s.size(), s.find_first_not_of(' ')));
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+  };
+  trim(docs);
+  if (const auto arrow = docs.find("-> ");
+      arrow != std::string::npos && arrow < 40) {
+    if (const auto end = docs.find_first_of(".,", arrow);
+        end != std::string::npos) {
+      docs.erase(0, end + 1);
+      trim(docs);
+      if (!docs.empty())
+        docs[0] = static_cast<char>(
+            std::toupper(static_cast<unsigned char>(docs[0])));
+    }
+  }
+  for (auto at = docs.find("  "); at != std::string::npos;
+       at = docs.find("  ", at))
+    docs.erase(at, 1);
+  return docs;
+}
+
 auto OwnOperationId(const reflection::Object& object) -> bool {
   const auto name = object.name()->str();
   return object.fields()->LookupByKey("op_id") &&
@@ -89,6 +117,18 @@ auto OwnOperationId(const reflection::Object& object) -> bool {
 
 auto ObjectSchema(const reflection::Object& object, int depth, bool top)
     -> std::string;
+
+// The editing tools accept the same document text that a person edits on disk.
+auto EditorField(std::string_view owner, std::string_view field) -> std::string_view {
+  if (owner == "Tsugumi.RPC.SetProject" && field == "project") return "json";
+  if (owner == "Tsugumi.RPC.PutDefinition" || owner == "Tsugumi.RPC.Definition") {
+    if (field == "card") return "card_json";
+    if (field == "comments") return "comments_json";
+  }
+  if ((owner == "Tsugumi.RPC.ProjectSnapshot" || owner == "Tsugumi.RPC.DocumentDelta") &&
+      field == "project") return "project_json";
+  return {};
+}
 
 auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
                 int index, int depth) -> std::string {
@@ -134,10 +174,17 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   json::Members properties;
   std::vector<std::string> required;
   for (const auto* field : *object.fields()) {
-    const auto name = field->name()->str();
+    const auto editor_field = EditorField(object.name()->string_view(), field->name()->string_view());
+    const auto name = editor_field.empty() ? field->name()->str() : std::string(editor_field);
     if (top && host::OwnedFields.contains(name) &&
         (name != "op_id" || OwnOperationId(object)))
       continue;
+    const auto owner = object.name()->string_view();
+    const bool needed_for_read =
+        (owner == "Tsugumi.RPC.ArtifactReadRequest" && name == "member") ||
+        (owner == "Tsugumi.RPC.RunValueReadRequest" &&
+         (name == "invocation" || name == "side")) ||
+        (owner == "Tsugumi.RPC.LogRangeRequest" && name == "stream");
     const auto& type = *field->type();
     if (type.base_type() == reflection::UType) {
       std::vector<std::string> values;
@@ -147,8 +194,14 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
           {"type", json::Quote("string")}, {"enum", json::Encode(values)}});
     } else {
       auto schema = json::Object(
-          TypeSchema(type.base_type(), type.element(), type.index(), depth));
+          editor_field.empty() ? TypeSchema(type.base_type(), type.element(), type.index(), depth) : R"({"type":"string"})");
+      if (needed_for_read && schema.contains("enum")) {
+        auto names = json::Array(schema.at("enum"));
+        std::erase(names, json::Quote("unspecified"));
+        schema["enum"] = json::Encode(names);
+      }
       auto docs = Docs(field->documentation());
+      if (editor_field == "comments_json") docs += " Empty keeps it.";
       if (object.name()->string_view() == "Tsugumi.RPC.LogRangeRequest" &&
           name == "limit_bytes") {
         schema["minimum"] = std::to_string(protocol::kMinLogRangeBytes);
@@ -156,19 +209,31 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
         docs += " Accepted range is " + schema.at("minimum") + " to " +
                 schema.at("maximum") + " bytes.";
       }
+      docs = ToolDescription(docs);
       if (!docs.empty()) schema["description"] = json::Quote(docs);
       properties[name] = json::Encode(schema);
     }
-    if (field->required()) required.push_back(json::Quote(name));
+    if (field->required() || needed_for_read) required.push_back(json::Quote(name));
   }
   if (object.name()->string_view() == "Tsugumi.Data.CardPath")
     properties["segments"] =
         R"({"type":"array","items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"}})";
+  // Direct lock changes are denied to Agents. Keep their published tool input
+  // unchanged; authorized host operations construct the union themselves.
+  if (object.name()->string_view() == "Tsugumi.RPC.SetProjectLock") {
+    properties.erase("content_type");
+    properties.erase("content");
+    properties["json"] = R"({"type":"string"})";
+  }
   // Agent save conveniences belong to hostd, not the project protocol.
   if (object.name()->str() == "Tsugumi.RPC.PutDefinition") {
     properties["fill_description"] =
         R"({"type":"string","description":"Fill an empty README.md description, preserving existing text."})";
   }
+  // How much of the snapshot a model reads (tool_views.hh).
+  if (object.name()->str() == "Tsugumi.RPC.ProjectInspectRequest")
+    properties["detail"] =
+        R"({"type":"boolean","description":"Return the full snapshot instead of the summary."})";
   if (object.name()->str() == "Tsugumi.RPC.CardIdRequest") {
     properties.erase("stem");
     properties["name"] =
@@ -182,116 +247,430 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   return json::Encode(schema);
 }
 
-auto Normalize(const reflection::Object& object, std::string_view raw)
-    -> std::string {
-  auto values = json::Object(raw);
+// The model's JSON dialect represents 64-bit integers as decimal strings
+// and byte vectors as UTF-8 strings or base64. The reflected field supplies
+// the exact wire type at this boundary, including inside nested unions.
+namespace F = flatbuffers;
+using Dom = hosq::json::GenericDom<>;
+
+template <class Shape>
+auto Decode(const Dom& value, std::string_view field) {
+  Shape shape;
+  if (const auto error = schema::decode(value, shape))
+    throw host::Failure(FailureCode::invalid_request,
+                        std::string(field) + ": " + error->message);
+  return std::move(shape.value());
+}
+
+template <class Visit>
+auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
+  switch (type) {
+    case reflection::Bool:
+    case reflection::UType:
+    case reflection::UByte:
+      return visit.template operator()<uint8_t>();
+    case reflection::Byte:
+      return visit.template operator()<int8_t>();
+    case reflection::Short:
+      return visit.template operator()<int16_t>();
+    case reflection::UShort:
+      return visit.template operator()<uint16_t>();
+    case reflection::Int:
+      return visit.template operator()<int32_t>();
+    case reflection::UInt:
+      return visit.template operator()<uint32_t>();
+    case reflection::Long:
+      return visit.template operator()<int64_t>();
+    case reflection::ULong:
+      return visit.template operator()<uint64_t>();
+    case reflection::Float:
+      return visit.template operator()<float>();
+    case reflection::Double:
+      return visit.template operator()<double>();
+    default:
+      throw std::logic_error("Expected a FlatBuffers scalar");
+  }
+}
+
+template <class T>
+auto Number(const Dom& value, reflection::BaseType type, int enum_index,
+            const reflection::Field& field) -> T {
+  const auto raw = value[""].source();
+  const bool quoted = raw.starts_with('"');
+  const auto text =
+      quoted ? Decode<schema::v::String>(value, field.name()->string_view())
+             : std::string(raw);
+  if (enum_index >= 0 && quoted) {
+    std::string choices;
+    for (const auto* entry : *Schema().enums()->Get(enum_index)->values()) {
+      if (!entry->value()) continue;
+      if (entry->name()->string_view() == text)
+        return static_cast<T>(entry->value());
+      if (!choices.empty()) choices += ", ";
+      choices += entry->name()->str();
+    }
+    throw host::Failure(FailureCode::invalid_request,
+                        field.name()->str() + " must be one of " + choices +
+                            " (got \"" + text + "\")");
+  }
+  if (type == reflection::Bool && (text == "true" || text == "false"))
+    return static_cast<T>(text == "true");
+  T number{};
+  if (text.contains('\0') || !F::StringToNumber(text.c_str(), &number))
+    throw host::Failure(FailureCode::invalid_request,
+                        "Invalid scalar for " + field.name()->str());
+  return number;
+}
+
+auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
+                const Dom& input, std::string_view input_name)
+    -> F::Offset<void>;
+
+auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
+                 const Dom& input) -> F::Offset<void> {
+  const auto& type = *field.type();
+  const auto name = field.name()->string_view();
+  if ((type.element() == reflection::UByte ||
+       type.element() == reflection::Byte) &&
+      !input[""].source().starts_with('[')) {
+    std::string bytes;
+    if (input[""].source().starts_with('"'))
+      bytes = Decode<schema::v::String>(input, name);
+    else {
+      schema::v::String encoded;
+      if (input["/base64"].decode_into(encoded) ||
+          !crypto::base64_decode(encoded.value(), bytes))
+        throw host::Failure(FailureCode::invalid_request,
+                            field.name()->str() + ": invalid base64");
+    }
+    return builder
+        .CreateVector(reinterpret_cast<const uint8_t*>(bytes.data()),
+                      bytes.size())
+        .Union();
+  }
+  const auto items = Decode<schema::v::Array<schema::Json>>(input, name);
+  if (type.element() == reflection::String ||
+      type.element() == reflection::Obj) {
+    std::vector<F::Offset<void>> offsets;
+    for (const auto& item : items) {
+      if (type.element() == reflection::String)
+        offsets.push_back(
+            builder.CreateString(Decode<schema::v::String>(item, name))
+                .Union());
+      else
+        offsets.push_back(WriteTable(
+            builder, *Schema().objects()->Get(type.index()), item, name));
+    }
+    return builder.CreateVector(offsets).Union();
+  }
+  return Scalar(type.element(), [&]<class T> {
+    std::vector<T> values;
+    for (const auto& item : items)
+      values.push_back(Number<T>(item, type.element(), type.index(), field));
+    return builder.CreateVector(values).Union();
+  });
+}
+
+// Copy the validated editor document itself. Repacking a native object would
+// collapse present empty vectors, which are significant in document files.
+auto WriteEditorDocument(F::FlatBufferBuilder& builder,
+                         const reflection::Object& object,
+                         std::string_view field, const std::string& text,
+                         const std::string& id) -> F::Offset<void> try {
+  std::string buffer;
+  if (field == "project") {
+    buffer = parse_project_json(text).buffer;
+  } else if (field == "card") {
+    // Validation fills runtime defaults. The edit carries the authored fields.
+    const auto path = "definitions/" + id + "/_card.json";
+    parse_card_json(id, text, path);
+    buffer = document_text::parse(document_text::Schema::Card, path, text);
+  } else {
+    buffer = parse_comments_json("definitions/" + id + "/_comments.json", text)
+                 .buffer;
+  }
+  return F::CopyTable(builder, Schema(), object,
+                      *F::GetRoot<F::Table>(buffer.data()))
+      .Union();
+} catch (const DocumentError& error) {
+  throw host::Failure(host::FailureCodeNamed(error.code), error.what());
+}
+
+auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
+                const Dom& input, std::string_view input_name)
+    -> F::Offset<void> {
+  const auto fields =
+      Decode<schema::v::Mapping<schema::v::String, schema::Json>>(input,
+                                                                  input_name);
+  std::map<std::string, const Dom*> members;
+  const auto owner = object.name()->string_view();
+  for (const auto& [key, value] : fields) {
+    const auto* field = key.contains('\0')
+                            ? nullptr
+                            : object.fields()->LookupByKey(key.c_str());
+    if (field) {
+      const auto editor = EditorField(owner, key);
+      if (!editor.empty())
+        throw host::Failure(FailureCode::invalid_request,
+                            "Expected " + std::string(editor));
+    } else {
+      const auto found =
+          std::ranges::find_if(*object.fields(), [&](const auto* candidate) {
+            return !key.empty() &&
+                   EditorField(owner, candidate->name()->string_view()) == key;
+          });
+      if (found == object.fields()->end())
+        throw host::Failure(FailureCode::invalid_request,
+                            "Unknown field: " + key);
+      field = *found;
+    }
+    if (value[""].source() != "null")
+      members.emplace(field->name()->str(), &value);
+  }
+  bool keep_comments = false;
+  std::vector<std::pair<F::voffset_t, F::Offset<void>>> offsets;
   for (const auto* field : *object.fields()) {
-    auto it = values.find(field->name()->str());
-    if (it == values.end() || it->second == "null") continue;
+    const auto name = field->name()->str();
+    const auto editor = EditorField(owner, name);
+    const auto it = members.find(name);
+    if (it == members.end()) {
+      if (field->required())
+        throw host::Failure(FailureCode::invalid_request,
+                            "Missing required field: " +
+                                (editor.empty() ? name : std::string(editor)));
+      continue;
+    }
     const auto& type = *field->type();
-    if (type.base_type() == reflection::Obj) {
-      it->second =
-          Normalize(*Schema().objects()->Get(type.index()), it->second);
-    } else if (type.base_type() == reflection::Union) {
-      const auto tag = json::Text(values, field->name()->str() + "_type");
-      for (const auto* value : *Schema().enums()->Get(type.index())->values()) {
-        if (value->name()->str() == tag &&
-            value->union_type()->base_type() == reflection::Obj)
-          it->second =
-              Normalize(*Schema().objects()->Get(value->union_type()->index()),
-                        it->second);
+    const auto& value = *it->second;
+    F::Offset<void> offset;
+    switch (type.base_type()) {
+      case reflection::String:
+        offset = builder.CreateString(Decode<schema::v::String>(value, name))
+                     .Union();
+        break;
+      case reflection::Vector:
+        offset = WriteVector(builder, *field, value);
+        break;
+      case reflection::Obj: {
+        const auto& child = *Schema().objects()->Get(type.index());
+        if (editor.empty()) {
+          offset = WriteTable(builder, child, value, name);
+          break;
+        }
+        const auto text = Decode<schema::v::String>(value, editor);
+        if (name == "comments" && text.empty() &&
+            object.fields()->LookupByKey("keep_comments")) {
+          keep_comments = true;
+          continue;
+        }
+        const auto id = members.find("id");
+        offset = WriteEditorDocument(
+            builder, child, name, text,
+            id == members.end() ? ""
+                                : Decode<schema::v::String>(*id->second, "id"));
+        break;
       }
-    } else if (type.base_type() == reflection::Vector &&
-               (type.element() == reflection::UByte ||
-                type.element() == reflection::Byte) &&
-               !it->second.empty() && it->second[0] != '[') {
-      std::string bytes;
-      if (it->second[0] == '"')
-        bytes = json::String(it->second);
-      else {
-        const auto encoded = json::Text(json::Object(it->second), "base64");
-        if (!crypto::base64_decode(encoded, bytes))
-          throw std::runtime_error("invalid base64");
+      case reflection::Union: {
+        const auto key = name + "_type";
+        const auto tag = members.find(key);
+        if (tag == members.end())
+          throw host::Failure(FailureCode::invalid_request, "Missing " + key);
+        const auto n =
+            Number<uint8_t>(*tag->second, reflection::UType, type.index(),
+                            *object.fields()->LookupByKey(key.c_str()));
+        const auto* member =
+            Schema().enums()->Get(type.index())->values()->LookupByKey(n);
+        if (!member || !n)
+          throw host::Failure(FailureCode::invalid_request, "Invalid " + key);
+        offset = WriteTable(
+            builder, *Schema().objects()->Get(member->union_type()->index()),
+            value, name);
+        break;
       }
-      std::vector<std::string> numbers;
-      for (unsigned char c : bytes) numbers.push_back(std::to_string(c));
-      it->second = json::Encode(numbers);
-    } else if (type.base_type() == reflection::Vector &&
-               type.element() == reflection::Obj) {
-      auto elements = json::Array(it->second);
-      for (auto& element : elements)
-        element = Normalize(*Schema().objects()->Get(type.index()), element);
-      it->second = json::Encode(elements);
+      default:
+        continue;
+    }
+    offsets.emplace_back(field->offset(), offset);
+  }
+  const auto start = builder.StartTable();
+  for (const auto& [field, offset] : offsets) builder.AddOffset(field, offset);
+  for (const auto& [name, value] : members) {
+    const auto& field = *object.fields()->LookupByKey(name.c_str());
+    const auto& type = *field.type();
+    if (keep_comments && name == "keep_comments") continue;
+    if (F::IsScalar(type.base_type()))
+      Scalar(type.base_type(), [&]<class T> {
+        const T number =
+            Number<T>(*value, type.base_type(), type.index(), field);
+        if (type.base_type() == reflection::UType && number != 0 &&
+            !members.contains(
+                name.substr(0, name.size() - std::string_view("_type").size())))
+          throw host::Failure(FailureCode::invalid_request,
+                              "Missing union value for " + name);
+        if (field.optional())
+          builder.AddElement(field.offset(), number);
+        else if constexpr (std::floating_point<T>)
+          builder.AddElement(field.offset(), number,
+                             static_cast<T>(field.default_real()));
+        else
+          builder.AddElement(field.offset(), number,
+                             static_cast<T>(field.default_integer()));
+      });
+  }
+  if (keep_comments)
+    builder.AddElement<uint8_t>(
+        object.fields()->LookupByKey("keep_comments")->offset(), 1);
+  return F::Offset<void>(builder.EndTable(start));
+}
+
+template <class T>
+auto ScalarText(T number, reflection::BaseType type, int enum_index)
+    -> std::string {
+  if (type == reflection::Bool) return number ? "true" : "false";
+  if (enum_index >= 0)
+    if (const auto* value = Schema()
+                                .enums()
+                                ->Get(enum_index)
+                                ->values()
+                                ->LookupByKey(static_cast<int64_t>(number)))
+      return json::Quote(value->name()->string_view());
+  const auto text = F::NumToString(number);
+  return type == reflection::Long || type == reflection::ULong
+             ? json::Quote(text)
+             : text;
+}
+
+auto ReadTable(const reflection::Object& object, const F::Table& table)
+    -> std::string;
+
+auto ReadVector(const reflection::Type& type, const F::VectorOfAny& items)
+    -> std::string {
+  if (type.element() == reflection::Byte ||
+      type.element() == reflection::UByte) {
+    const std::string_view bytes(reinterpret_cast<const char*>(items.Data()),
+                                 items.size());
+    return text::valid_utf8(bytes) && !bytes.contains('\0')
+               ? json::Quote(bytes)
+               : json::Encode(json::Members{
+                     {"base64", json::Quote(crypto::base64(bytes))}});
+  }
+  std::vector<std::string> values;
+  for (F::uoffset_t i = 0; i < items.size(); ++i) {
+    if (type.element() == reflection::String)
+      values.push_back(
+          json::Quote(F::GetAnyVectorElemPointer<const F::String>(&items, i)
+                          ->string_view()));
+    else if (type.element() == reflection::Obj)
+      values.push_back(
+          ReadTable(*Schema().objects()->Get(type.index()),
+                    *F::GetAnyVectorElemPointer<const F::Table>(&items, i)));
+    else
+      values.push_back(Scalar(type.element(), [&]<class T> {
+        return ScalarText(F::ReadScalar<T>(items.Data() + i * sizeof(T)),
+                          type.element(), type.index());
+      }));
+  }
+  return json::Encode(values);
+}
+
+auto ReadTable(const reflection::Object& object, const F::Table& table)
+    -> std::string {
+  if (object.name()->string_view() == "Tsugumi.RPC.CardParameter") {
+    Tsugumi::RPC::CardParameterT parameter;
+    reinterpret_cast<const Tsugumi::RPC::CardParameter&>(table).UnPackTo(&parameter);
+    return json::Encode(json::Members{
+        {"name", json::Quote(parameter.name)},
+        {"type", json::Quote(parameter_type(parameter.value.type))},
+        {"value", parameter_text(parameter)}});
+  }
+  json::Members values;
+  for (const auto* field : *object.fields()) {
+    const auto& type = *field->type();
+    const auto key = field->name()->str();
+    const auto present = table.CheckField(field->offset());
+    if (const auto editor_field = EditorField(object.name()->string_view(), key); !editor_field.empty()) {
+      if (!present) continue;
+      const auto* doc = F::GetFieldT(table, *field);
+      namespace D = Tsugumi::Document;
+      auto file_text = key == "card" ? document_text::print(reinterpret_cast<const D::Card&>(*doc))
+                     : key == "comments" ? document_text::print(reinterpret_cast<const D::Comments&>(*doc))
+                                         : document_text::print(reinterpret_cast<const D::Project&>(*doc));
+      values[std::string(editor_field)] = json::Quote(file_text);
+    } else if (F::IsScalar(type.base_type())) {
+      values[key] = !present && field->optional()
+                        ? "null"
+                        : Scalar(type.base_type(), [&]<class T> {
+                            T fallback;
+                            if constexpr (std::floating_point<T>)
+                              fallback = static_cast<T>(field->default_real());
+                            else
+                              fallback =
+                                  static_cast<T>(field->default_integer());
+                            return ScalarText(
+                                table.GetField<T>(field->offset(), fallback),
+                                type.base_type(), type.index());
+                          });
+    } else if (present) {
+      switch (type.base_type()) {
+        case reflection::String:
+          values[key] = json::Quote(F::GetFieldS(table, *field)->string_view());
+          break;
+        case reflection::Vector:
+          values[key] = ReadVector(type, *F::GetFieldAnyV(table, *field));
+          break;
+        case reflection::Obj:
+          values[key] = ReadTable(*Schema().objects()->Get(type.index()),
+                                  *F::GetFieldT(table, *field));
+          break;
+        case reflection::Union: {
+          const auto* tag =
+              object.fields()->LookupByKey((key + "_type").c_str());
+          const auto* member =
+              Schema()
+                  .enums()
+                  ->Get(type.index())
+                  ->values()
+                  ->LookupByKey(F::GetFieldI<uint8_t>(table, *tag));
+          if (!member || !member->union_type() ||
+              member->union_type()->index() < 0)
+            throw std::runtime_error("Unknown RPC union value");
+          values[key] =
+              ReadTable(*Schema().objects()->Get(member->union_type()->index()),
+                        *F::GetFieldT(table, *field));
+          break;
+        }
+        default:
+          throw std::logic_error("Unsupported RPC field type");
+      }
     }
   }
   return json::Encode(values);
 }
 
-auto Output(const reflection::Object& object, std::string_view raw)
-    -> std::string {
-  auto values = json::Object(raw);
-  for (const auto* field : *object.fields()) {
-    auto it = values.find(field->name()->str());
-    if (it == values.end() || it->second == "null") continue;
-    const auto& type = *field->type();
-    if (type.base_type() == reflection::Obj)
-      it->second = Output(*Schema().objects()->Get(type.index()), it->second);
-    else if (type.base_type() == reflection::Union) {
-      const auto tag = json::Text(values, field->name()->str() + "_type");
-      for (const auto* value : *Schema().enums()->Get(type.index())->values())
-        if (value->name()->str() == tag &&
-            value->union_type()->base_type() == reflection::Obj)
-          it->second =
-              Output(*Schema().objects()->Get(value->union_type()->index()),
-                     it->second);
-    } else if (type.base_type() == reflection::Vector) {
-      auto elements = json::Array(it->second);
-      if (type.element() == reflection::UByte ||
-          type.element() == reflection::Byte) {
-        std::string bytes;
-        for (const auto& element : elements)
-          bytes += static_cast<char>(std::stoi(element));
-        it->second =
-            text::valid_utf8(bytes) && bytes.find('\0') == std::string::npos
-                ? json::Quote(bytes)
-                : json::Encode(json::Members{
-                      {"base64", json::Quote(crypto::base64(bytes))}});
-      } else {
-        for (auto& element : elements) {
-          if (type.element() == reflection::Obj)
-            element = Output(*Schema().objects()->Get(type.index()), element);
-          else if (type.element() == reflection::Long ||
-                   type.element() == reflection::ULong)
-            element = json::Quote(element);
-        }
-        it->second = json::Encode(elements);
-      }
-    } else if ((type.base_type() == reflection::Long ||
-                type.base_type() == reflection::ULong) &&
-               type.index() < 0)
-      it->second = json::Quote(it->second);
-  }
-  return json::Encode(values);
-}
-
-auto Parser() -> std::unique_ptr<flatbuffers::Parser> {
-  auto parser = std::make_unique<flatbuffers::Parser>();
-  parser->opts.strict_json = true;
-  parser->opts.output_default_scalars_in_json = true;
-  parser->opts.indent_step = -1;
-  if (!parser->Deserialize(
-          host_schema ? tsugumi_host_bfbs : tsugumi_rpc_bfbs,
-          host_schema ? tsugumi_host_bfbs_size : tsugumi_rpc_bfbs_size))
-    throw std::runtime_error("cannot load project RPC schema");
-  return parser;
-}
-
 }  // namespace
 
-auto Catalog::shared() const -> json::Members {
-  return json::Object(
-      std::string_view(reinterpret_cast<const char*>(tsugumi_agent_settings),
-                       tsugumi_agent_settings_size));
+auto SharedCatalog() -> const C::Catalog& {
+  // Copied once: the embedded bytes carry no alignment.
+  static const std::string bytes = [] {
+    std::string out(reinterpret_cast<const char*>(tsugumi_agent_settings),
+                    tsugumi_agent_settings_size);
+    flatbuffers::Verifier verifier(
+        reinterpret_cast<const uint8_t*>(out.data()), out.size());
+    if (!C::VerifyCatalogBuffer(verifier))
+      throw std::logic_error("the embedded Agent catalog does not verify");
+    return out;
+  }();
+  return *C::GetCatalog(bytes.data());
+}
+
+auto SharedToolSchema(std::string_view name) -> std::string {
+  const auto& schemas = SharedToolSchemas();
+  const auto found = schemas.find(name);
+  if (found == schemas.end())
+    throw std::runtime_error(
+        "missing tool schema: hostd/agent/Shared/tool-schemas/" +
+        std::string(name) + ".json");
+  return std::string(found->second);
 }
 
 Catalog::Catalog() {
@@ -303,16 +682,16 @@ Catalog::Catalog() {
        false,
        false,
        false});
-  const auto settings = json::Object(
-      std::string_view(reinterpret_cast<const char*>(tsugumi_agent_settings),
-                       tsugumi_agent_settings_size));
+  const auto& settings = SharedCatalog();
   std::set<std::string> seen;
-  for (const auto* list : {"requests", "approvalRequests", "hostRequests"}) {
-    SchemaScope scope(std::string_view(list) == "hostRequests");
+  for (const auto host : {false, true}) {
+    SchemaScope scope(host);
     const auto* requests =
         Schema().enums()->LookupByKey((Namespace() + "RequestPayload").c_str());
-    for (const auto& entry : json::Array(json::Get(settings, list, "[]"))) {
-      const auto name = json::String(entry);
+    const auto* list = host ? settings.hostRequests() : settings.requests();
+    if (!list) continue;
+    for (const auto* entry : *list) {
+      const auto name = entry->str();
       const auto found = std::find_if(
           requests->values()->begin(), requests->values()->end(),
           [&](const auto* value) { return value->name()->str() == name; });
@@ -322,73 +701,82 @@ Catalog::Catalog() {
                                  name);
       const auto& object =
           *Schema().objects()->Get((*found)->union_type()->index());
-      CatalogTool tool{{Name(name), Docs(object.documentation()),
+      CatalogTool tool{{Name(name), ToolDescription(Docs(object.documentation())),
                         ObjectSchema(object, 0, true)},
                        name,
                        false};
       tool.host = host_schema;
       // Client-only RPC fields are not model arguments.
-      const auto hidden =
-          json::Object(json::Get(settings, "notForModels", "{}"));
-      if (hidden.contains(name)) {
-        auto schema = json::Object(tool.spec.input_schema);
-        auto properties = json::Object(json::Get(schema, "properties"));
-        for (const auto& field : json::Array(hidden.at(name)))
-          properties.erase(json::String(field));
-        schema["properties"] = json::Encode(properties);
-        tool.spec.input_schema = json::Encode(schema);
-      }
+      if (settings.notForModels())
+        for (const auto* hidden : *settings.notForModels()) {
+          if (hidden->request()->str() != name || !hidden->fields()) continue;
+          auto schema = json::Object(tool.spec.input_schema);
+          auto properties = json::Object(json::Get(schema, "properties"));
+          for (const auto* field : *hidden->fields())
+            properties.erase(field->str());
+          schema["properties"] = json::Encode(properties);
+          tool.spec.input_schema = json::Encode(schema);
+        }
       if (tool.spec.name == "card_id")
         tool.spec.description =
             "Reserve a permanent Card id from name; returns id. project_path "
             "selects an external project; omitted means root.";
+      if (tool.spec.name == "project_inspect")
+        tool.spec.description =
+            "Returns the project's revision, Cards (type, title, ports with "
+            "their types, params, diagnostics), wires, files, settings, notes "
+            "and last run. detail: true returns the full snapshot (_card.json "
+            "and README.md of each Card, source hashes, resolved ports, "
+            "layout, execution services).";
+      if (tool.spec.name == "run_record")
+        tool.spec.description +=
+            " Recorded values are decoded from their schema as JSON (value).";
       if (tool.spec.name == "run_value_read" ||
-          tool.spec.name == "artifact_read" || tool.spec.name == "log_range")
+          tool.spec.name == "artifact_read")
         tool.spec.description +=
             " Agent pages default to 2048 bytes; continue with next_offset.";
+      if (tool.spec.name == "log_range")
+        tool.spec.description += " Agent pages default to 2048 bytes.";
       if (tool.spec.name == "run_history" ||
           tool.spec.name == "run_invocations" ||
-          tool.spec.name == "artifact_list" ||
-          tool.spec.name == "run_environments" ||
-          tool.spec.name == "run_environment_paths")
+          tool.spec.name == "artifact_list")
         tool.spec.description +=
             " Agent pages default to 8; continue with the "
             "returned cursor or next_offset.";
       if (tool.spec.name == "project_save")
-        tool.spec.description += " " + json::Text(settings, "saveNote");
+        tool.spec.description +=
+            " " + (settings.saveNote() ? settings.saveNote()->str() : "");
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
-        const auto wait = json::Object(json::Get(settings, "runWait"));
         auto schema = json::Object(tool.spec.input_schema);
         auto properties = json::Object(json::Get(schema, "properties"));
-        properties["wait_seconds"] = json::Get(wait, "schema");
+        properties["wait_seconds"] = SharedToolSchema("wait_seconds");
         schema["properties"] = json::Encode(properties);
         tool.spec.input_schema = json::Encode(schema);
-        tool.spec.description += " " + json::Text(wait, "description");
+        tool.spec.description +=
+            " " + settings.runWait()->description()->str();
       }
-      tool.approval_required = std::string_view(list) == "approvalRequests";
       tool.mutating = OwnOperationId(object);
       tool.has_origin = object.fields()->LookupByKey("origin") != nullptr;
       tools_.push_back(std::move(tool));
     }
   }
-  for (const auto& raw : json::Array(json::Get(settings, "hostTools", "[]"))) {
-    const auto tool = json::Object(raw);
-    const auto name = json::Text(tool, "name");
-    if (Find(name)) throw std::runtime_error("duplicate host tool: " + name);
-    tools_.push_back(
-        {{name, json::Text(tool, "description"),
-          CompactSchema(json::Get(tool, "inputSchema"))},
-         name,
-         false,
-         json::Bool(json::Get(tool, "mutating", "false")),
-         false,
-         json::Bool(json::Get(tool, "approval_required", "false"))});
-  }
+  if (settings.hostTools())
+    for (const auto* tool : *settings.hostTools()) {
+      const auto name = tool->name()->str();
+      if (Find(name)) throw std::runtime_error("duplicate host tool: " + name);
+      tools_.push_back({{name, tool->description()->str(),
+                         CompactSchema(SharedToolSchema(name))},
+                        name,
+                        false,
+                        tool->mutating(),
+                        false});
+    }
   for (auto& tool : tools_)
     tool.spec.input_schema = CompactSchema(tool.spec.input_schema);
   const std::vector<std::string> editing{
-      "project_edit",   "project_connect", "project_make_subgraph",
-      "project_layout", "project_copy",    "project_save"};
+      "project_edit",         "project_connect", "project_make_subgraph",
+      "project_layout",       "project_delete_cards", "project_copy",
+      "project_save"};
   auto rank = [&](const CatalogTool& tool) {
     return std::find(editing.begin(), editing.end(), tool.spec.name) -
            editing.begin();
@@ -413,59 +801,69 @@ auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
        R"({"type":"object","properties":{},"additionalProperties":false})"});
   specs.push_back(
       {"demo_read",
-       "Read a bundled demo or reference file; path is relative to demos/.",
+       "Read a bundled demo or reference file (reference/cards.md, "
+       "reference/project-files.md); path is relative to demos/.",
        R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
   {
-    const auto definition = json::Object(
-        json::Get(json::Object(json::Get(shared(), "guide")), "showTool"));
-    specs.push_back({json::Text(definition, "name"),
-                     json::Text(definition, "description"),
-                     json::Get(definition, "inputSchema")});
+    const auto* definition = SharedCatalog().guide()->showTool();
+    specs.push_back({definition->name()->str(),
+                     definition->description()->str(),
+                     SharedToolSchema(definition->name()->str())});
   }
   {
-    const auto definition =
-        json::Object(json::Get(shared(), "delegateTool", "{}"));
-    specs.push_back({"delegate", json::Text(definition, "description"),
-                     json::Get(definition, "inputSchema", "{}")});
+    const auto* definition = SharedCatalog().delegateTool();
+    specs.push_back({"delegate", definition->description()->str(),
+                     SharedToolSchema(definition->name()->str())});
   }
   for (auto& spec : specs) spec.input_schema = CompactSchema(spec.input_schema);
   return specs;
 }
 
 namespace {
-auto ContainsName(const std::string& raw, std::string_view name) -> bool {
-  for (const auto& value : json::Array(raw))
-    if (json::String(value) == name) return true;
+auto ContainsName(
+    const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>* names,
+    std::string_view name) -> bool {
+  if (names)
+    for (const auto* value : *names)
+      if (value->string_view() == name) return true;
   return false;
+}
+// The families by name, as the model sees them: sorted, with their actions
+// sorted.
+auto Families() -> std::map<std::string, std::map<std::string, std::string>> {
+  std::map<std::string, std::map<std::string, std::string>> out;
+  if (const auto* families = SharedCatalog().modelTools()->families())
+    for (const auto* family : *families) {
+      auto& actions = out[family->name()->str()];
+      if (family->actions())
+        for (const auto* action : *family->actions())
+          actions[action->name()->str()] = action->tool()->str();
+    }
+  return out;
 }
 }  // namespace
 
 auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
   if (role == ModelRole::Guide) {
-    const auto guide = json::Object(json::Get(shared(), "guide"));
     return name == "guide_show" || name == "demo_list" || name == "demo_read" ||
            name == "tool_result_read" ||
-           ContainsName(json::Get(guide, "tools"), name);
+           ContainsName(SharedCatalog().guide()->tools(), name);
   }
   if (name == "guide_show") return false;
   if (role == ModelRole::ScopedHelper)
-    return ContainsName(
-        json::Get(json::Object(json::Get(shared(), "modelTools")), "scoped"),
-        name);
+    return ContainsName(SharedCatalog().modelTools()->scoped(), name);
   return true;
 }
 
 auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
     -> std::vector<ToolSpec> {
-  const auto settings = json::Object(json::Get(shared(), "modelTools"));
-  const auto families = json::Object(json::Get(settings, "families"));
+  const auto families = Families();
   const auto found = families.find(std::string(family));
   if (found == families.end())
-    throw host::Failure("invalid_request", "Unknown tool family");
+    throw host::Failure(FailureCode::invalid_request, "Unknown tool family");
   const auto all = AllSpecs();
   std::vector<ToolSpec> result;
-  for (const auto& [action, raw] : json::Object(found->second)) {
-    const auto name = json::String(raw);
+  for (const auto& [action, name] : found->second) {
     if (!Allows(name, role)) continue;
     const auto spec =
         std::find_if(all.begin(), all.end(),
@@ -479,12 +877,15 @@ auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
 
 auto Catalog::FamilyTool(std::string_view family, std::string_view action,
                          ModelRole role) const -> std::string {
-  const auto settings = json::Object(json::Get(shared(), "modelTools"));
-  const auto families = json::Object(json::Get(settings, "families"));
-  const auto actions = json::Object(json::Get(families, family, "{}"));
-  const auto name = json::Text(actions, action);
+  const auto families = Families();
+  std::string name;
+  if (const auto actions = families.find(std::string(family));
+      actions != families.end())
+    if (const auto tool = actions->second.find(std::string(action));
+        tool != actions->second.end())
+      name = tool->second;
   if (name.empty() || !Allows(name, role))
-    throw host::Failure("permission_denied",
+    throw host::Failure(FailureCode::permission_denied,
                         "Tool action unavailable for this role");
   return name;
 }
@@ -501,11 +902,10 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
 
 auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     -> std::vector<ToolSpec> {
-  const auto settings = json::Object(json::Get(shared(), "modelTools"));
   const auto all = AllSpecs();
   std::vector<ToolSpec> result;
-  for (const auto& raw : json::Array(json::Get(settings, "core"))) {
-    const auto name = json::String(raw);
+  for (const auto* entry : *SharedCatalog().modelTools()->core()) {
+    const auto name = entry->str();
     if (!Allows(name, role) || (name == "delegate" && !can_delegate)) continue;
     const auto found =
         std::find_if(all.begin(), all.end(),
@@ -515,8 +915,7 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
     result.push_back(*found);
   }
   std::vector<std::string> families;
-  for (const auto& [family, actions] :
-       json::Object(json::Get(settings, "families"))) {
+  for (const auto& [family, actions] : Families()) {
     (void)actions;
     if (!FamilySpecs(family, role).empty())
       families.push_back(json::Quote(family));
@@ -542,7 +941,7 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
   const auto save = std::find_if(
       result.begin(), result.end(),
       [](const auto& tool) { return tool.name == "project_save"; });
-  result.insert(save, index);
+  if (!families.empty()) result.insert(save, index);
   if (role == ModelRole::Guide)
     for (const auto& tool : all)
       if (tool.name == "guide_show") result.push_back(tool);
@@ -564,6 +963,22 @@ auto Catalog::Request(std::string_view name, std::string_view arguments,
                     : EncodeProjectRequest(name, arguments, id);
 }
 
+auto IsReadOnlyProjectRequest(std::string_view name) -> bool {
+  // Some internal requests are absent from the catalog, and some mutations
+  // (such as cancelling a run) do not allocate an operation ID.
+  constexpr std::string_view reads[] = {
+      "project_inspect", "project_validate", "operation_get", "project_file_list",
+      "project_file_stat", "project_file_read", "run_plan", "run_status",
+      "run_history", "run_invocations", "run_record", "run_value_read",
+      "artifact_list", "artifact_read", "log_range", "input_types", "output_types",
+      "version_graph", "version_canvas", "version_diff", "version_comments",
+      "version_note", "nix_path_lock_source", "rewrite_param_literal", "run_latest_invocations",
+      "project_cache_usage", "project_host_requirements", "project_activity",
+      "run_definition_paths", "card_view_read", "run_view_pictures",
+      "run_view_picture_read", "run_checkpoints", "card_dependencies"};
+  return std::ranges::contains(reads, name);
+}
+
 auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
                           uint64_t id) -> std::string {
   const auto* requests =
@@ -575,26 +990,33 @@ auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
       });
   if (found == requests->values()->end())
     throw std::runtime_error("unknown project operation");
-  const auto request_name = (*found)->name()->str();
-  const auto* object =
-      Schema().objects()->LookupByKey((Namespace() + request_name).c_str());
-  auto body = json::Encode(json::Members{
-      {"request_id", std::to_string(id)},
-      {"payload_type", json::Quote("Request")},
-      {"payload",
-       json::Encode(json::Members{{"value_type", json::Quote(request_name)},
-                                  {"value", Normalize(*object, arguments)}})}});
-  auto parser = Parser();
-  if (!parser->ParseJson(body.c_str())) {
-    auto diagnostic = parser->error_;
-    std::replace(diagnostic.begin(), diagnostic.end(), '\n', ' ');
+  const auto tag = (*found)->value();
+  const auto& object =
+      *Schema().objects()->Get((*found)->union_type()->index());
+  F::FlatBufferBuilder builder;
+  Dom input;
+  if (const auto error = input.assign(arguments))
     throw host::Failure(
-        "invalid_request",
-        std::string(name) +
-            ": arguments do not match its schema: " + diagnostic);
+        FailureCode::invalid_request,
+        std::string(name) + ": " + schema::detail::describe(error));
+  const auto value = WriteTable(builder, object, input, name);
+  namespace H = Tsugumi::Host;
+  namespace R = Tsugumi::RPC;
+  if (host_schema) {
+    const auto request =
+        H::CreateRequest(builder, static_cast<H::RequestPayload>(tag), value);
+    H::FinishMessageBuffer(
+        builder,
+        H::CreateMessage(builder, id, H::Payload::Request, request.Union()));
+  } else {
+    const auto request =
+        R::CreateRequest(builder, static_cast<R::RequestPayload>(tag), value);
+    R::FinishMessageBuffer(
+        builder,
+        R::CreateMessage(builder, id, R::Payload::Request, request.Union()));
   }
-  return {reinterpret_cast<const char*>(parser->builder_.GetBufferPointer()),
-          parser->builder_.GetSize()};
+  return {reinterpret_cast<const char*>(builder.GetBufferPointer()),
+          builder.GetSize()};
 }
 
 auto Catalog::HostRequest(std::string_view name, std::string_view arguments,
@@ -607,15 +1029,29 @@ auto Catalog::HostReply(std::string_view bytes) const -> std::string {
   return Reply(bytes);
 }
 auto Catalog::Reply(std::string_view bytes) const -> std::string {
-  auto parser = Parser();
-  std::string raw;
-  if (auto error = flatbuffers::GenerateText(*parser, bytes.data(), &raw))
-    throw std::runtime_error(error);
-  auto envelope = json::Object(Output(*Schema().root_table(), raw));
-  auto payload = json::Object(json::Get(envelope, "payload"));
-  return json::Encode(
-      json::Members{{"reply", json::Get(payload, "value_type")},
-                    {"value", json::Get(payload, "value", "{}")}});
+  namespace H = Tsugumi::Host;
+  namespace R = Tsugumi::RPC;
+  const auto encode = [&](const auto* reply) {
+    if (!reply || !reply->value())
+      throw std::runtime_error("Missing RPC reply");
+    const auto* tags =
+        Schema().enums()->LookupByKey((Namespace() + "ReplyPayload").c_str());
+    const auto* tag =
+        tags->values()->LookupByKey(static_cast<int64_t>(reply->value_type()));
+    if (!tag) throw std::runtime_error("Unknown RPC reply");
+    return json::Encode(json::Members{
+        {"reply", json::Quote(tag->name()->string_view())},
+        {"value",
+         ReadTable(*Schema().objects()->Get(tag->union_type()->index()),
+                   *static_cast<const F::Table*>(reply->value()))}});
+  };
+  F::Verifier verifier(reinterpret_cast<const uint8_t*>(bytes.data()),
+                       bytes.size());
+  if (host_schema && H::VerifyMessageBuffer(verifier))
+    return encode(H::GetMessage(bytes.data())->payload_as_Reply());
+  if (!host_schema && R::VerifyMessageBuffer(verifier))
+    return encode(R::GetMessage(bytes.data())->payload_as_Reply());
+  throw std::runtime_error("Invalid RPC reply");
 }
 
 }  // namespace tsugumi::agent

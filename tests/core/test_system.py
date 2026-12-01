@@ -20,8 +20,9 @@ from harness import remote_worker as R
 from harness.daemon import Daemon, StartupFailure
 from harness.scenario import run
 from projects import MSG_FBS, card, conn, run_and_wait, write
-from tsugumi_client import RpcFailure, path, text
+from tsugumi_client import RpcFailure, enum_name, path, text
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.ExecutionServiceKind import ExecutionServiceKind
@@ -54,11 +55,11 @@ def emulator_registered(system: str) -> bool:
 
 def diagnostics(c, card_id: str) -> list[str]:
     snapshot = c.call("ProjectInspectRequest")
-    service = [text(d.code) for d in snapshot.diagnostics
+    service = [enum_name(DiagnosticCode, d.code) for d in snapshot.diagnostics
                if d.card is not None and [text(s) for s in d.card.segments] == [card_id]]
     for r in snapshot.resolution:
         if [text(s) for s in r.card.segments] == [card_id]:
-            return service + [text(d.code) for d in r.diagnostics]
+            return service + [enum_name(DiagnosticCode, d.code) for d in r.diagnostics]
     raise KeyError(card_id)
 
 
@@ -68,6 +69,7 @@ def registered_remote(monkeypatch, resource_limits):
         def handle(self):
             assert R.read_broker_request(self.rfile).bodyType == R.RequestBody.CatalogRequest
             caps = R.CapabilitiesT(serverId="2" * 64, nativeSystem=FOREIGN, systems=[FOREIGN],
+                                   cpuCapacityMillis=500, memoryCapacityBytes=256 << 20,
                                    resourceLimits=resource_limits, maxJobs=8, workerContract=R.WORKER_CONTRACT)
             self.wfile.write(R.frame(R.reply(R.ReplyBody.Catalog, R.CatalogT(
                 services=[
@@ -103,8 +105,10 @@ def registered_remote(monkeypatch, resource_limits):
     (True, {"systems": [NATIVE.split("-")[0] + "-linux"],
       "sandbox": {"limits": {"cpu": 0.5, "memoryMiB": 256}}}, True),
     (True, {"sandbox": {"limits": {"cpu": 0.5, "memoryMiB": 256}}}, True),
+    (True, {"sandbox": {"limits": {"cpu": 0.501}}}, False),
+    (True, {"sandbox": {"limits": {"memoryMiB": 257}}}, False),
     (False, {"sandbox": {"limits": {"cpu": 0.5, "memoryMiB": 256}}}, False),
-], ids=["unlimited", "gui", "no-filesystem", "no-pid", "isolation-switches", "empty-host-folders", "nonempty-host-folders", "wrong-system", "remote-native", "unsupported-limits"])
+], ids=["unlimited", "gui", "no-filesystem", "no-pid", "isolation-switches", "empty-host-folders", "nonempty-host-folders", "wrong-system", "remote-native", "over-cpu", "over-memory", "unsupported-limits"])
 def test_worker_validation_checks_sandbox_options_and_resources(
         project, core_factory, registered_remote, resource_limits, settings, valid):
     """Placement filters the broker catalog before a run starts."""
@@ -118,6 +122,7 @@ def test_worker_validation_checks_sandbox_options_and_resources(
     assert cluster.kind == ExecutionServiceKind.remote_daemon
     assert text(cluster.nativeSystem) == FOREIGN
     assert cluster.resourceLimits == resource_limits
+    assert cluster.cpuCapacityMillis == 500 and cluster.memoryCapacityBytes == 256 << 20
     assert cluster.maxJobs == 8
     validation = client.call("ProjectValidateRequest")
     if valid:

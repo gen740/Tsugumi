@@ -6,18 +6,32 @@ public enum CardViewMode: UInt32 {
   case panel, window, fullscreen
 }
 
+/// What renders a view: html and dawn as Tsugumi.Data.ViewType names them;
+/// picture, a run's recorded picture of a view, which nothing renders live.
+public enum CardViewType: String, Sendable {
+  case html, dawn, picture
+}
+
 public struct CardViewOpening: Identifiable {
   public let id: UUID
   public let card: [String]
   public let name: String
-  public let type: String
+  public let type: CardViewType
   public let mode: CardViewMode
   public let width: UInt32
   public let height: UInt32
   public let flags: UInt32
+  /// WINDOW with the PLACE flag: fractions 0..1 of the visible area.
+  public let x: Float
+  public let y: Float
 
-  public init(id: UUID, card: [String], name: String, type: String, mode: CardViewMode,
-              width: UInt32, height: UInt32, flags: UInt32 = 0) {
+  public static let hideCursor: UInt32 = 1 << 0
+  public static let lockPointer: UInt32 = 1 << 1
+  public static let undecorated: UInt32 = 1 << 2
+  public static let place: UInt32 = 1 << 3
+
+  public init(id: UUID, card: [String], name: String, type: CardViewType, mode: CardViewMode,
+              width: UInt32, height: UInt32, flags: UInt32 = 0, x: Float = 0, y: Float = 0) {
     self.id = id
     self.card = card
     self.name = name
@@ -26,7 +40,14 @@ public struct CardViewOpening: Identifiable {
     self.width = width
     self.height = height
     self.flags = flags
+    self.x = x
+    self.y = y
   }
+
+  /// A WINDOW the Card opened without a title bar or frame.
+  var undecorated: Bool { mode == .window && flags & Self.undecorated != 0 }
+  /// A WINDOW the Card placed.
+  var placed: Bool { mode == .window && flags & Self.place != 0 }
 }
 
 public enum CardViewInput: Sendable {
@@ -112,13 +133,18 @@ enum CardViewFileError: LocalizedError {
   }
 }
 
-/// Holds the renderer and its queued messages for the lifetime of one open session.
+/// Holds the renderer and its queued messages while this UI shows one session.
 @MainActor @Observable final class OpenCardView {
   let opening: CardViewOpening
-  let requestClose: @MainActor () async throws -> Void
   var html: HTMLViewHost?
   var dawn: DawnViewHost?
   var error: String?
+  /// The view's last state once its run ended. It is no longer live.
+  var picture: NSImage?
+  /// The run whose views this picture shows.
+  @ObservationIgnored var pictureRun: String?
+  /// The picture came from the run's record rather than from this UI's view.
+  @ObservationIgnored var recorded = false
   @ObservationIgnored var recipients: Set<String> = []
   @ObservationIgnored private var outbox = CardViewOutbox()
   @ObservationIgnored private var load: Task<Void, Never>?
@@ -134,28 +160,42 @@ enum CardViewFileError: LocalizedError {
     return view
   }
 
+  /// A picture of a run's view, shown in the view's place.
+  init(_ opening: CardViewOpening, picture: NSImage, run: String?) {
+    self.opening = opening
+    self.picture = picture
+    pictureRun = run
+    recorded = true
+    closed = true
+  }
+
+  /// Where the view's own drag regions are; the host view hit-tests them.
+  var dragRegions: DragRegions {
+    get { dawn?.view.dragRegions ?? html?.dragRegions ?? DragRegions() }
+    set {
+      dawn?.view.dragRegions = newValue
+      html?.dragRegions = newValue
+    }
+  }
+  @ObservationIgnored var budget = NotificationBudget()
+
   init(_ opening: CardViewOpening, files: CardViewFiles,
        testClock: DawnTestClock?,
        send: @escaping @MainActor (String, Data) async throws -> Void,
-       close: @escaping @MainActor () async throws -> Void) {
+       request: @escaping @MainActor (CardViewRequest) -> Bool = { _ in false }) {
     self.opening = opening
-    requestClose = close
     load = Task { [weak self] in
       do {
-        guard opening.type == "html" || opening.type == "dawn" else {
-          self?.error = String(localized: "表示の種類「\(opening.type)」には対応していません")
-          self?.outbox.discard()
-          return
-        }
         let file = try await files.read(session: opening.id)
         try Task.checkCancellation()
         guard let self else { return }
-        if opening.type == "dawn" {
+        if opening.type == .dawn {
           dawn = DawnViewHost(wasm: file, flags: opening.flags, recipients: recipients,
-                              testClock: testClock, sendToCard: send)
+                              testClock: testClock, windowed: opening.mode == .window,
+                              sendToCard: send, request: request)
         } else {
           guard let source = String(data: file, encoding: .utf8) else { throw CardViewFileError.notText }
-          let host = HTMLViewHost(sendToCard: send)
+          let host = HTMLViewHost(sendToCard: send, request: request)
           while let (message, complete) = outbox.take() { host.send(message, complete: complete) }
           html = host
           try await host.mount(source)
@@ -179,13 +219,29 @@ enum CardViewFileError: LocalizedError {
     else { outbox.put(message, complete: complete) }
   }
 
-  func tearDown() {
+  var live: Bool { picture == nil && !closed }
+
+  /// The run ended: the renderer stops and the picture takes its place.
+  func freeze(_ image: NSImage, run: String?) {
+    stopRendering()
+    html = nil
+    dawn = nil
+    error = nil
+    picture = image
+    pictureRun = run
+  }
+
+  private func stopRendering() {
     closed = true
     load?.cancel()
     load = nil
     html?.close()
     dawn?.close()
     outbox.discard()
+  }
+
+  func tearDown() {
+    stopRendering()
     window?.delegate = nil
     window?.contentView = nil
     window = nil
@@ -201,7 +257,14 @@ enum CardViewFileError: LocalizedError {
   var body: some View {
     if let view {
       VStack(spacing: 0) {
-        if let dawn = view.dawn {
+        if let picture = view.picture {
+          Image(nsImage: picture)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel(Text("\(view.opening.name) の実行終了時の画像"))
+            .help("実行終了時の画像")
+        } else if let dawn = view.dawn {
           DawnViewRepresentable(host: dawn)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
@@ -236,9 +299,21 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   func updateNSView(_ view: NSView, context: Context) {}
 }
 
+/// A view's window never ends its session. Its close button docks a detached
+/// panel, or minimizes a view the Card opened as a window (leaving full screen
+/// first).
 @MainActor final class CardViewWindowDelegate: NSObject, NSWindowDelegate {
+  let minimizes: Bool
   let willClose: () -> Void
-  init(willClose: @escaping () -> Void) { self.willClose = willClose }
+  init(minimizes: Bool, willClose: @escaping () -> Void = {}) {
+    self.minimizes = minimizes
+    self.willClose = willClose
+  }
+  func windowShouldClose(_ window: NSWindow) -> Bool {
+    guard minimizes else { return true }
+    if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { window.miniaturize(nil) }
+    return false
+  }
   func windowWillClose(_ notification: Notification) { willClose() }
 }
 
@@ -256,10 +331,11 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
 }
 
 /// Routes each display to the renderer for that session. Route lifetime lives in the project.
+/// Only a Card ends a session: this UI shows a view until the core reports it closed or this
+/// UI lets go of the project.
 @MainActor @Observable public final class CardViewPresentation {
   private var views: [UUID: OpenCardView] = [:]
   private var panelIDs: [UUID] = []
-  private var pendingCloses = 0
   @ObservationIgnored private var packedMainWindow: NSWindow?
   private let packedTitle: String?
   private let testClock: DawnTestClock?
@@ -269,17 +345,76 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     self.testClock = debugClock ? DawnTestClock() : nil
   }
 
+  /// Posts a view's notification (title, body, sound); false when it cannot.
+  @ObservationIgnored public var notify: ((CardViewOpening, String, String, String) -> Bool)?
+  /// The visible area views are placed in: the screen of the project window.
+  @ObservationIgnored public var visibleArea: () -> CGRect? = { NSScreen.main?.visibleFrame }
+  /// Where `tsugumi_view_copy` writes.
+  @ObservationIgnored public var pasteboard: NSPasteboard = .general
+
+  /// A view's request of its window. True when done (or queued).
+  func handle(_ request: CardViewRequest, from id: UUID) -> Bool {
+    guard let view = views[id], view.live else { return false }
+    switch request {
+    case .notify(let title, let body, let sound):
+      guard view.opening.type == .dawn || view.budget.allow() else { return false }
+      return notify?(view.opening, title, body, sound) ?? false
+    case .dragRegions(let rects):
+      view.dragRegions = DragRegions(rects: Array(rects.prefix(DragRegions.maxCount)))
+      return true
+    case .size(let width, let height):
+      return requestSize(id, width: width, height: height)
+    case .copy(let text):
+      pasteboard.clearContents()
+      return pasteboard.setString(text, forType: .string)
+    }
+  }
+
+  /// Resizes a WINDOW's content, clamped to the visible area, top left kept.
+  /// The view hears the size chosen through its ordinary resize.
+  @discardableResult
+  public func requestSize(_ id: UUID, width: CGFloat, height: CGFloat) -> Bool {
+    guard let view = views[id], view.opening.mode == .window, width > 0, height > 0,
+          let window = view.window, !window.styleMask.contains(.fullScreen) else { return false }
+    let visible = window.screen?.visibleFrame ?? visibleArea() ?? window.frame
+    let content = window.contentRect(forFrameRect: window.frame)
+    let chrome = CGSize(width: window.frame.width - content.width, height: window.frame.height - content.height)
+    let frame = ViewPlacement.resized(window.frame, content: CGSize(width: width, height: height),
+                                      chrome: chrome, in: visible)
+    window.setFrame(frame, display: true)
+    return true
+  }
+
+  /// Brings a view forward: its window, or the panel beside its Card.
+  public func show(_ id: UUID) {
+    guard let window = views[id]?.window else { return }
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    NSApp.activate()
+    window.makeKeyAndOrderFront(nil)
+  }
+
   public var hasPanels: Bool { !panelIDs.isEmpty }
+  /// Panels in their places, pictures of ended views included.
   public var panelOpenings: [CardViewOpening] { panels.map(\.opening) }
   public var isEmpty: Bool { views.isEmpty }
-  public var isIdle: Bool { isEmpty && pendingCloses == 0 }
-  public var openings: [CardViewOpening] { views.values.map(\.opening) }
+  /// The live views this UI presents.
+  public var openings: [CardViewOpening] { views.values.filter(\.live).map(\.opening) }
+  /// The sessions shown as pictures of a run's views.
+  public var pictures: [CardViewOpening] { views.values.filter { $0.picture != nil }.map(\.opening) }
+  public func isPicture(_ id: UUID) -> Bool { views[id]?.picture != nil }
 
   public func open(_ opening: CardViewOpening, files: CardViewFiles,
-                   send: @escaping @MainActor (String, Data) async throws -> Void,
-                   close: @escaping @MainActor () async throws -> Void) {
+                   send: @escaping @MainActor (String, Data) async throws -> Void) {
     guard views[opening.id] == nil else { return }
-    let view = OpenCardView(opening, files: files, testClock: testClock, send: send, close: close)
+    // A new run's live view replaces the picture of the same view.
+    for picture in views.values where picture.picture != nil
+      && picture.opening.card == opening.card && picture.opening.name == opening.name {
+      sessionClosed(picture.opening.id)
+    }
+    let id = opening.id
+    let view = OpenCardView(opening, files: files, testClock: testClock, send: send) { [weak self] request in
+      self?.handle(request, from: id) ?? false
+    }
     views[opening.id] = view
     switch opening.mode {
     case .panel:
@@ -320,47 +455,78 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   }
 
   public func snapshot(session: UUID) async throws -> Data {
-    guard let view = views[session] else { throw DawnViewError.unavailable }
+    guard let view = views[session], view.live else { throw DawnViewError.unavailable }
     if let dawn = view.dawn { return try await dawn.snapshot() }
     if let html = view.html { return try await html.snapshot() }
     throw DawnViewError.unavailable
   }
 
-  public func close(_ id: UUID) { close(id, windowIsClosing: false) }
-
-  @discardableResult
-  public func sessionClosed(_ id: UUID) -> CardViewOpening? {
-    close(id, windowIsClosing: false, notifyCore: false)
+  /// The session's run ended: take the view's picture and show it in the
+  /// view's place, or let the view go when it cannot be captured. Returns the
+  /// PNG.
+  public func freeze(_ id: UUID, run: String?) async -> Data? {
+    guard let view = views[id], view.live else { return nil }
+    let png = try? await snapshot(session: id)
+    guard views[id] === view, view.live else { return nil }
+    guard let png, let image = NSImage(data: png) else {
+      sessionClosed(id)
+      return nil
+    }
+    view.freeze(image, run: run)
+    return png
   }
 
+  /// Shows a recorded picture of a run's view in its place: a panel beside
+  /// its Card, a window minimized. A live view of the same view keeps its place.
+  public func showPicture(_ opening: CardViewOpening, png: Data, run: String) {
+    guard views[opening.id] == nil,
+          !views.values.contains(where: { $0.live && $0.opening.card == opening.card && $0.opening.name == opening.name }),
+          let image = NSImage(data: png) else { return }
+    let view = OpenCardView(opening, picture: image, run: run)
+    views[opening.id] = view
+    switch opening.mode {
+    case .panel:
+      panelIDs.append(opening.id)
+    case .window, .fullscreen:
+      showWindow(view, minimized: true)
+    }
+  }
+
+  /// Removes the pictures that `remove` selects by their run.
+  public func removePictures(where remove: (String?) -> Bool) {
+    for view in Array(views.values) where view.picture != nil && remove(view.pictureRun) {
+      sessionClosed(view.opening.id)
+    }
+  }
+
+  /// A Card closed the session.
   @discardableResult
-  private func close(_ id: UUID, windowIsClosing: Bool, notifyCore: Bool = true) -> CardViewOpening? {
+  public func sessionClosed(_ id: UUID) -> CardViewOpening? {
     guard let view = views.removeValue(forKey: id) else { return nil }
     panelIDs.removeAll { $0 == id }
     let window = view.window
     view.tearDown()
-    if !windowIsClosing { window?.close() }
+    window?.close()
     closeEmptyPackedWindow()
-    guard notifyCore else { return view.opening }
-    pendingCloses += 1
-    Task { [request = view.requestClose] in
-      defer { pendingCloses -= 1 }
-      try? await request()
-    }
     return view.opening
   }
 
-  public func closeAll() {
-    for id in Array(views.keys) { close(id) }
+  /// This UI lets go of the project (its connection ended or its window closed).
+  /// The sessions stay for the Cards and the other UIs.
+  @discardableResult
+  public func closeAll() -> [CardViewOpening] {
+    let live = Set(openings.map(\.id))
+    return Array(views.keys).compactMap { sessionClosed($0) }.filter { live.contains($0.id) }
   }
 
-  private func showWindow(_ view: OpenCardView, fullscreen: Bool = false) {
+  private func showWindow(_ view: OpenCardView, fullscreen: Bool = false, minimized: Bool = false) {
     let opening = view.opening
     let width = opening.width == 0 ? 900 : CGFloat(opening.width)
     let height = opening.height == 0 ? 600 : CGFloat(opening.height)
-    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                          backing: .buffered, defer: false)
+    // A detached panel keeps its title bar: it docks back with the close button.
+    let undecorated = opening.undecorated && !panelIDs.contains(opening.id)
+    let window = CardViewWindow(content: CGRect(x: 0, y: 0, width: width, height: height),
+                                undecorated: undecorated)
     window.isReleasedWhenClosed = false
     window.title = opening.name
     window.subtitle = opening.card.joined(separator: "/")
@@ -368,13 +534,21 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     view.content.removeFromSuperview()
     window.contentView = view.content
     window.setContentSize(NSSize(width: width, height: height))
-    let delegate = CardViewWindowDelegate { [weak self] in
-      self?.close(opening.id, windowIsClosing: true)
+    // A panel shown in a window goes back to being a panel; a view the Card opened as a window minimizes.
+    let delegate = CardViewWindowDelegate(minimizes: opening.mode != .panel) { [weak self] in
+      if opening.mode == .panel { self?.dock(opening.id) }
     }
     window.delegate = delegate
     view.windowDelegate = delegate
     view.window = window
-    window.center()
+    if opening.placed, let visible = visibleArea() {
+      // The whole window, title bar included, is placed and kept inside.
+      window.setFrame(ViewPlacement.frame(size: window.frame.size, x: opening.x, y: opening.y, in: visible),
+                      display: false)
+    } else {
+      window.center()
+    }
+    if minimized { window.miniaturize(nil); return }
     if NSApp.isActive { window.makeKeyAndOrderFront(nil) }
     else { window.orderBack(nil) }
     if fullscreen { window.toggleFullScreen(nil) }
@@ -388,12 +562,8 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     window.isReleasedWhenClosed = false
     window.title = title
     window.contentView = NSHostingView(rootView: PackedCardViewPanels(presentation: self))
-    let delegate = CardViewWindowDelegate { [weak self] in
-      guard let self else { return }
-      packedMainWindow = nil
-      packedWindowDelegate = nil
-      for id in panelIDs { close(id) }
-    }
+    // The packed app's panels live in this window; its close button minimizes it.
+    let delegate = CardViewWindowDelegate(minimizes: true)
     window.delegate = delegate
     packedWindowDelegate = delegate
     packedMainWindow = window
@@ -423,31 +593,35 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     showWindow(view)
     closeEmptyPackedWindow()
   }
+
+  /// The window a view is shown in, if any (scripted UI checks press its close button as a person would).
+  public func window(of id: UUID) -> NSWindow? { views[id]?.window }
+
+  /// A detached panel's window closed: the same session is a panel again.
+  private func dock(_ id: UUID) {
+    guard let view = views[id], view.window != nil, !panelIDs.contains(id) else { return }
+    view.window?.delegate = nil
+    view.window?.contentView = nil
+    view.window = nil
+    view.windowDelegate = nil
+    panelIDs.append(id)
+    if let packedTitle, packedMainWindow == nil { openPackedMainWindow(title: packedTitle) }
+  }
 }
 
-/// One live renderer and its controls. The caller supplies the title or drag handle.
-public struct CardViewPanel<Title: View>: View {
+/// One live panel's renderer, without controls: the caller supplies its title and frame.
+public struct CardViewPanelContent: View {
   let presentation: CardViewPresentation
   let id: UUID
-  @ViewBuilder let title: () -> Title
 
-  public init(presentation: CardViewPresentation, id: UUID, @ViewBuilder title: @escaping () -> Title) {
+  public init(presentation: CardViewPresentation, id: UUID) {
     self.presentation = presentation
     self.id = id
-    self.title = title
   }
 
   public var body: some View {
     if let view = presentation.panel(id) {
-      VStack(spacing: 0) {
-        HStack {
-          title()
-          PanelButtons(presentation: presentation, id: id)
-        }
-        .padding(8)
-        PanelContent(view: view)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      PanelContent(view: view).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
 }
@@ -460,9 +634,6 @@ private struct PanelButtons: View {
     Button { presentation.detachPanel(id) } label: { Label("別ウインドウで開く", systemImage: "macwindow") }
       .labelStyle(.iconOnly)
       .help("別ウインドウで開く")
-    Button { presentation.close(id) } label: { Label("閉じる", systemImage: "xmark") }
-      .labelStyle(.iconOnly)
-      .help("閉じる")
   }
 }
 

@@ -50,7 +50,7 @@ def unix_read(connection):
     return exact(connection, size)
 
 
-def ws_connect(port, origin="http://rpc.test", protocol="tsugumi.rpc.v1", *, path="/rpc", headers=()):
+def ws_connect(port, origin="http://rpc.test", protocol="tsugumi.rpc.v0", *, path="/rpc", headers=()):
     connection = socket.create_connection(("127.0.0.1", port), timeout=5)
     try:
         key = base64.b64encode(os.urandom(16)).decode()

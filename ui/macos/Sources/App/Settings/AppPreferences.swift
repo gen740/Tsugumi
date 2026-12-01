@@ -1,14 +1,16 @@
 import AppKit
 import Observation
 import SwiftUI
+import TsugumiFiles
+import TsugumiLauncher
 import TsugumiRPC
 
 /// Commands whose keys can be reassigned in Settings > Shortcuts.
-enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
+enum ShortcutAction: String, CaseIterable, Identifiable {
   // The app and the project
   case newProject, openProject, home, duplicateProject, find, run, stop
   // The canvas, while it has the focus (single keys; never while typing)
-  case openSettings, openArtifacts, openLog, toggleCollapse, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group
+  case openSettings, openArtifacts, openLog, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group
   case addDraft, generateDrafts
   // Panels and the rest
   case toggleChat, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide
@@ -26,7 +28,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case .openSettings: return String(localized: "Card 設定を開く")
     case .openArtifacts: return String(localized: "成果物を開く")
     case .openLog: return String(localized: "実行ログを開く")
-    case .toggleCollapse: return String(localized: "折りたたみを切り替える")
     case .duplicate: return String(localized: "Card を複製")
     case .fitAll: return String(localized: "全体表示")
     case .actualSize: return String(localized: "100% で表示")
@@ -59,7 +60,6 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case .openSettings: return KeyBinding(key: "s")
     case .openArtifacts: return KeyBinding(key: "a")
     case .openLog: return KeyBinding(key: "l")
-    case .toggleCollapse: return KeyBinding(key: "f")
     case .duplicate: return KeyBinding(key: "c")
     case .fitAll: return KeyBinding(key: "0")
     case .actualSize: return KeyBinding(key: "1")
@@ -81,7 +81,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
   }
 }
 
-struct KeyBinding: Codable, Hashable {
+struct KeyBinding: Hashable {
   var key: String
   var command = false
   var option = false
@@ -116,7 +116,50 @@ struct KeyBinding: Codable, Hashable {
   }
 }
 
-struct SkillFolder: Codable, Hashable, Identifiable {
+extension ShortcutAction {
+  /// The action a shortcuts file names; the schema's names are these cases'.
+  init?(_ stored: Tsugumi_Preferences_ShortcutAction) {
+    self.init(rawValue: String(describing: stored))
+  }
+
+  var stored: Tsugumi_Preferences_ShortcutAction {
+    let stored = (Tsugumi_Preferences_ShortcutAction.min.rawValue...Tsugumi_Preferences_ShortcutAction.max.rawValue)
+      .lazy.compactMap(Tsugumi_Preferences_ShortcutAction.init(rawValue:)).first { String(describing: $0) == rawValue }
+    return stored ?? .unspecified
+  }
+}
+
+enum ShortcutFile {
+  static func read(from url: URL) -> [ShortcutAction: KeyBinding] {
+    guard let saved: Tsugumi_Preferences_Shortcuts = readFlatFile(url, fileId: Tsugumi_Preferences_Shortcuts.id) else { return [:] }
+    var result: [ShortcutAction: KeyBinding] = [:]
+    for case let entry? in saved.unpack().bindings {
+      guard let action = ShortcutAction(entry.action) else { continue }
+      result[action] = KeyBinding(key: entry.key, command: entry.command, option: entry.option, shift: entry.shift, control: entry.control)
+    }
+    return result
+  }
+
+  static func write(_ bindings: [ShortcutAction: KeyBinding], to url: URL) throws {
+    var saved = Tsugumi_Preferences_ShortcutsT()
+    saved.bindings = ShortcutAction.allCases.compactMap { action in
+      guard let binding = bindings[action] else { return nil }
+      let entry = Tsugumi_Preferences_ShortcutT()
+      entry.action = action.stored
+      entry.key = binding.key
+      entry.command = binding.command
+      entry.option = binding.option
+      entry.shift = binding.shift
+      entry.control = binding.control
+      return entry
+    }
+    let bytes = flatBytes(fileId: Tsugumi_Preferences_Shortcuts.id) { Tsugumi_Preferences_Shortcuts.pack(&$0, obj: &saved) }
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try bytes.write(to: url, options: .atomic)
+  }
+}
+
+struct SkillFolder: Hashable, Identifiable {
   var id: String { path }
   var path: String
   var enabled = true
@@ -138,6 +181,8 @@ final class AppPreferences {
     case ja, en
     var id: String { rawValue }
     var label: String { self == .ja ? "日本語" : "English" }
+    /// The same language in Host requests.
+    var host: Tsugumi_Host_Language { self == .en ? .en : .ja }
     /// The language this process shows (the one at launch: a change waits
     /// for the next one). The demos are in demos/<it>.
     static var running: Language { Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true ? .en : .ja }
@@ -177,7 +222,6 @@ final class AppPreferences {
     }
   }
   var quitAfterLastWindowClosed: Bool { didSet { d.set(quitAfterLastWindowClosed, forKey: "app.quitAfterLastWindowClosed") } }
-  var maxConcurrency: Int { didSet { d.set(maxConcurrency, forKey: "run.maxConcurrency") } }
   var sendKey: SendKey { didSet { d.set(sendKey.rawValue, forKey: "chat.sendKey") } }
   var theme: Theme { didSet { d.set(theme.rawValue, forKey: "app.theme"); applyTheme() } }
   var showGrid: Bool { didSet { d.set(showGrid, forKey: "canvas.grid") } }
@@ -189,7 +233,6 @@ final class AppPreferences {
   var showIndentGuides: Bool { didSet { d.set(showIndentGuides, forKey: "editor.guides") } }
   var editorFontSize: Double { didSet { d.set(editorFontSize, forKey: "editor.fontSize") } }
   var editorTheme: EditorTheme { didSet { d.set(editorTheme.rawValue, forKey: "editor.theme") } }
-  var flowDirection: FlowDirection { didSet { d.set(flowDirection.rawValue, forKey: "canvas.flow") } }
   var tsugumiMotion: Motion { didSet { d.set(tsugumiMotion.rawValue, forKey: "app.tsugumiMotion") } }
 
   /// The bird stays still: as set here, or by default as macOS "Reduce motion".
@@ -216,7 +259,6 @@ final class AppPreferences {
     language = selectedLanguage
     languageRestart = LanguageRestart(running: selectedLanguage)
     quitAfterLastWindowClosed = d.bool(forKey: "app.quitAfterLastWindowClosed")
-    maxConcurrency = d.object(forKey: "run.maxConcurrency") as? Int ?? 4
     sendKey = SendKey(rawValue: d.string(forKey: "chat.sendKey") ?? "") ?? .returnKey
     theme = Theme(rawValue: d.string(forKey: "app.theme") ?? "") ?? .system
     showGrid = d.object(forKey: "canvas.grid") as? Bool ?? true
@@ -227,18 +269,9 @@ final class AppPreferences {
     showIndentGuides = d.object(forKey: "editor.guides") as? Bool ?? true
     editorFontSize = d.object(forKey: "editor.fontSize") as? Double ?? 12
     editorTheme = EditorTheme(rawValue: d.string(forKey: "editor.theme") ?? "") ?? .standard
-    flowDirection = FlowDirection(rawValue: d.string(forKey: "canvas.flow") ?? "") ?? .topToBottom
     tsugumiMotion = Motion(rawValue: d.string(forKey: "app.tsugumiMotion") ?? "") ?? .system
-    if let data = d.data(forKey: "app.shortcuts"), let s = try? JSONDecoder().decode([String: KeyBinding].self, from: data) {
-      shortcuts = Dictionary(uniqueKeysWithValues: s.compactMap { k, v in ShortcutAction(rawValue: k).map { ($0, v) } })
-    } else {
-      shortcuts = [:]
-    }
-    if let data = CorePreferences.shared.data(forKey: "agent.skillFolders"), let s = try? JSONDecoder().decode([SkillFolder].self, from: data) {
-      skillFolders = s
-    } else {
-      skillFolders = []
-    }
+    shortcuts = ShortcutFile.read(from: Self.shortcutFile)
+    skillFolders = CorePreferences.shared.skillFolders ?? []
     applyLanguage()
     // Do not ask Bundle for a localization before setting AppleLanguages:
     // first launch must retain the app's Japanese default on an English Mac.
@@ -250,7 +283,7 @@ final class AppPreferences {
     let core = CorePreferences.shared
     if launchLanguageOverride == nil, let value = core.string(forKey: "app.language"),
        let next = Language(rawValue: value), language != next { language = next }
-    if let data = core.data(forKey: "agent.skillFolders"), let folders = try? JSONDecoder().decode([SkillFolder].self, from: data), skillFolders != folders { skillFolders = folders }
+    if let folders = core.skillFolders, skillFolders != folders { skillFolders = folders }
   }
 
   func shortcut(_ a: ShortcutAction) -> KeyBinding { shortcuts[a] ?? a.defaultKey }
@@ -260,13 +293,14 @@ final class AppPreferences {
     ShortcutAction.allCases.first { $0 != a && shortcut($0) == binding }
   }
 
+  private static var shortcutFile: URL { AppChannel.current.supportDirectory.appendingPathComponent("shortcuts.bin") }
+
   private func saveShortcuts() {
-    let s = Dictionary(uniqueKeysWithValues: shortcuts.map { ($0.key.rawValue, $0.value) })
-    d.set(try? JSONEncoder().encode(s), forKey: "app.shortcuts")
+    try? ShortcutFile.write(shortcuts, to: Self.shortcutFile)
   }
 
   private func saveSkills() {
-    CorePreferences.shared.set((try? JSONSerialization.jsonObject(with: JSONEncoder().encode(skillFolders))) ?? [], forKey: "agent.skillFolders")
+    CorePreferences.shared.set(skillFolders.map { ["path": $0.path, "enabled": $0.enabled] }, forKey: "agent.skillFolders")
   }
 
   func applyTheme() {
@@ -293,6 +327,12 @@ extension View {
   func shortcut(_ a: ShortcutAction) -> some View {
     let b = AppPreferences.shared.shortcut(a)
     return keyboardShortcut(b.keyEquivalent, modifiers: b.modifiers)
+  }
+
+  /// The shortcut only while `active` (a single key must not take typing elsewhere).
+  func shortcut(_ a: ShortcutAction, when active: Bool) -> some View {
+    let b = AppPreferences.shared.shortcut(a)
+    return keyboardShortcut(active ? KeyboardShortcut(b.keyEquivalent, modifiers: b.modifiers) : nil)
   }
 }
 

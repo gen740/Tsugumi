@@ -1,7 +1,7 @@
-// Tsugumi external RPC. Generation 1.
+// Tsugumi external RPC. Generation 0.
 //
-// Root: Tsugumi.RPC.Message, file identifier "TSG1".
-// WebSocket subprotocol: "tsugumi.rpc.v1" (one binary message = one FlatBuffer).
+// Root: Tsugumi.RPC.Message, file identifier "TSG0".
+// WebSocket subprotocol: "tsugumi.rpc.v0" (one binary message = one FlatBuffer).
 // Unix stream socket: 4 byte little-endian body length + FlatBuffer.
 //
 // Field ids and union tags are explicit. Before v1.0.0, protocol changes
@@ -10,8 +10,14 @@
 // presence is validated. Every request may also be answered with Failure.
 
 include "data.fbs";
+include "card_parameters.fbs";
+include "project_document.fbs";
+include "project_lock.fbs";
+include "card_document.fbs";
+include "comments_document.fbs";
 
 include "rpc_trace.fbs";
+include "view_type.fbs";
 namespace Tsugumi.RPC;
 attribute "trace_secret";
 
@@ -34,9 +40,9 @@ table SourceInfo {
 /// Card), and its optional README.md and _comments.json.
 table Definition {
   id:string (id: 0, required);
-  card_json:string (id: 1, required);
+  card:Tsugumi.Document.Card (id: 1, required);
   readme:string (id: 2);
-  comments_json:string (id: 3);
+  comments:Tsugumi.Document.Comments (id: 3);
 }
 
 /// An authorized Nix input derived from the project wiring. The target path
@@ -44,12 +50,6 @@ table Definition {
 table CardNixReference {
   target:Tsugumi.Data.CardPath (id: 0, required);
   name:string (id: 1, required);
-}
-
-table CardParameter {
-  name:string (id: 0, required);
-  type:string (id: 1, required);
-  value_json:string (id: 2, required);
 }
 
 table ResolvedCard {
@@ -62,8 +62,11 @@ table ResolvedCard {
 }
 
 /// state: idle -> queued -> preparing -> running -> succeeded|failed|cancelled,
-/// cancelling while a cancel is in progress. Anything but idle carries run_id,
-/// rev, execution_rev and accepted_at; terminal states carry ended_at.
+/// cancelling while a cancel is in progress. Anything but idle carries run_id
+/// and accepted_at; terminal states carry ended_at. rev and execution_rev are
+/// the document revisions a run of this process executes. History does not
+/// keep them: a run read from it carries execution_rev only when its
+/// commit's definition is the current one, as the current execution revision.
 table RunStatus {
   run_id:string (id: 0);
   state:Tsugumi.Data.RunState (id: 1);
@@ -73,8 +76,8 @@ table RunStatus {
   started_at:int64 = null (id: 5);
   ended_at:int64 = null (id: 6);
   failure:Tsugumi.Data.Failure (id: 7);
-  /// The project's version (git commit) the run started from; absent when
-  /// the project is not versioned.
+  /// The project's version (git commit) the run started from; absent only
+  /// in a packed app, whose definition is fixed at export.
   commit:string (id: 8);
   /// Debugging run that consumed saved inputs, rather than starting the Workflow.
   partial_run:bool (id: 9);
@@ -89,9 +92,13 @@ table ActiveInvocation {
   card:Tsugumi.Data.CardPath (id: 0, required);
   invocation:uint64 (id: 1);
   stage:Tsugumi.Data.Phase (id: 2);
-  stage_elapsed_ms:uint64 (id: 3);
-  /// Derivations being built now; the Card's own derivation is the last to build, after its dependencies.
-  building:[BuildActivity] (id: 4);
+  /// Derivations being built now, also on a remote worker; the Card's own derivation is the last to build, after its dependencies.
+  building:[BuildActivity] (id: 3);
+  /// What a remote execution does now: waiting for the worker's Nix store, building or substituting a derivation, or running the Card.
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 4);
+  execution_activity_detail:string (id: 5);
+  /// CPU time used so far: on a remote worker the whole job's process tree, Nix builds included; locally its Nix builds, where the core sees the processes that run them, and the Card worker's process tree since its call began.
+  cpu_ms:uint64 = null (id: 6);
 }
 
 table BuildActivity {
@@ -100,11 +107,6 @@ table BuildActivity {
 }
 
 enum ExecutionServiceKind:ubyte { local, remote_daemon }
-
-table ExecutionResources {
-  cpu_millis:uint32 = null (id: 0);
-  memory_bytes:uint64 = null (id: 1);
-}
 
 enum IsolationGuarantee:ubyte { unavailable, partial, enforced }
 
@@ -116,8 +118,6 @@ table SandboxCapabilities {
   network:IsolationGuarantee;
   gui:bool;
   host_paths:bool;
-  requires_filesystem:bool;
-  requires_pid:bool;
 }
 
 /// An execution service registered with this project's host.
@@ -134,13 +134,15 @@ table ExecutionService {
   /// The daemon's concurrent job capacity across its projects, when known.
   max_jobs:uint32 = null (id: 6);
   sandbox:SandboxCapabilities (id: 7);
+  cpu_capacity_millis:uint32 (id: 8);
+  memory_capacity_bytes:uint64 (id: 9);
 }
 
 table ProjectSnapshot {
   project_id:string (id: 0, required);
   rev:uint64 = null (id: 1);
   execution_rev:uint64 = null (id: 2);
-  project_json:string (id: 3, required);
+  project:Tsugumi.Document.Project (id: 3, required);
   /// layout.bin (protocol/layout_document.fbs); empty when there is none.
   layout:[ubyte] (id: 4, required);
   definitions:[Definition] (id: 5, required);
@@ -175,25 +177,26 @@ table ProjectHostRequirementsRequest {}
 
 // ---- Document changes --------------------------------------------------------
 
-table SetProject { json:string (id: 0, required); }
-/// A lock update or an explicit copy of a project's lock document.
-/// Omitted JSON removes the document. Existing locks require base_hash.
+table SetProject { project:Tsugumi.Document.Project (id: 0, required); }
+/// Exact file content when copying a project's existing lock into an external.
+table LockFileCopy { bytes:[ubyte] (required); }
+union LockContent { Update:Tsugumi.Document.ProjectLock, LockFileCopy }
+/// An explicit pin update or file copy. No content removes the document.
 table SetProjectLock {
   path:string (id: 0, required);
-  json:string (id: 1);
-  base_hash:string (id: 2);
+  content:LockContent (id: 2);
+  base_hash:string (id: 3);
 }
 /// The new layout.bin; empty removes it.
 table SetLayout { layout:[ubyte] (id: 0, required); }
 table PutDefinition {
   id:string (id: 0, required);
-  card_json:string (id: 1, required);
+  card:Tsugumi.Document.Card (id: 1, required);
   /// The new README.md; omitted removes it unless keep_readme. Empty keeps it.
   readme:string (id: 2);
   keep_readme:bool = false (id: 3);
-  /// The new _comments.json; omitted removes it unless keep_comments. Empty
-  /// keeps it.
-  comments_json:string (id: 4);
+  /// The new _comments.json; omitted removes it unless keep_comments.
+  comments:Tsugumi.Document.Comments (id: 4);
   keep_comments:bool = false (id: 5);
 }
 table RemoveDefinition { id:string (id: 0, required); }
@@ -236,7 +239,7 @@ table DocumentDelta {
   execution_rev:uint64 = null (id: 2);
   op_id:string (id: 3, required);
   origin:string (id: 4, required);
-  project_json:string (id: 5);
+  project:Tsugumi.Document.Project (id: 5);
   /// The new layout.bin when layout_changed; empty when it was removed.
   layout:[ubyte] (id: 6);
   definitions_upsert:[Definition] (id: 7, required);
@@ -287,6 +290,16 @@ table EvaluateNixResult {
   log:string (id: 5);
 }
 
+table CardDependenciesResult {
+  rev:uint64 = null (id: 0);
+  system:string (id: 1, required);
+  derivation:string (id: 2, required);
+  output:string (id: 3, required);
+  built:bool (id: 4);
+  /// Sorted runtime closure, including the output itself. Empty when unbuilt.
+  paths:[string] (id: 5, required);
+}
+
 table RunAccepted {
   op_id:string (id: 0, required);
   run:RunStatus (id: 1, required);
@@ -301,7 +314,6 @@ union ReceiptValue {
   RunHistoryDeleteResult = 7,
   VersionResult = 8,
   ProjectShellResult = 9,
-  RunScratchDeleteResult = 10,
   RunCategoryDeleteResult = 11,
 }
 
@@ -383,7 +395,7 @@ table ProjectReloadRequest {
   check_permissions:bool (id: 4);
 }
 
-/// -> ProjectValidateResult. targets = [] means everything; mode = executable.
+/// -> ProjectValidateResult. Check the latest revision; targets = [] means everything; mode = executable.
 table ProjectValidateRequest {
   /// Omitted: the latest revision.
   at_rev:uint64 = null (id: 0);
@@ -398,27 +410,7 @@ table ProjectValidateRequest {
 /// -> ProjectCacheClearResult. Clear this project's build cache.
 table ProjectCacheClearRequest { op_id:string (id: 0, required); }
 
-/// -> RunScratchDeleteResult. Delete paths selected from the scratch usage report.
-table RunScratchDeleteRequest {
-  op_id:string (id: 0, required);
-  paths:[string] (id: 1, required);
-}
-table RunScratchDeleteResult {
-  deleted:[string] (id: 0, required);
-  retained:[string] (id: 1, required);
-  /// Sum of successfully measured deleted folders; unknown sizes are excluded.
-  freed_bytes:uint64 (id: 2);
-}
-table RunScratchUsage {
-  /// Relative scratch folder: runs/<project run number> or recovery.
-  path:string (id: 0, required);
-  /// Measured bytes; use only when size_unknown is false.
-  bytes:uint64 (id: 1);
-  /// Measurement failed. The folder remains available for explicit deletion.
-  size_unknown:bool (id: 2);
-}
-
-/// -> ProjectCacheUsageResult. Measure build and scratch usage.
+/// -> ProjectCacheUsageResult. Measure build cache usage.
 table ProjectCacheUsageRequest {}
 
 table ProjectCacheUsage {
@@ -427,23 +419,18 @@ table ProjectCacheUsage {
   /// NAR bytes of the rooted closure, including build dependencies. Shared paths
   /// count once in each project, and only once in the total.
   build_bytes:uint64 = null (id: 2);
-  scratch_bytes:uint64 = null (id: 3);
   /// Latest project start or root use; absent when there are no roots.
-  last_used:int64 = null (id: 4);
-  error:string (id: 5);
-  run_scratch:[RunScratchUsage] (id: 6);
+  last_used:int64 = null (id: 3);
+  error:string (id: 4);
 }
 
 table ProjectCacheUsageResult {
   projects:[ProjectCacheUsage] (id: 0, required);
   build_bytes:uint64 = null (id: 1);
-  store_capacity_bytes:uint64 = null (id: 2);
-  store_available_bytes:uint64 = null (id: 3);
-  measured_at:int64 = null (id: 4);
-  current_project:string (id: 5);
-  error:string (id: 6);
-  /// This project's latest run remains usable; its scratch cannot be deleted here.
-  protected_run:string (id: 7);
+  store_available_bytes:uint64 = null (id: 2);
+  measured_at:int64 = null (id: 3);
+  current_project:string (id: 4);
+  error:string (id: 5);
 }
 
 /// -> NixPathLockedSource. Fetch a source for an explicit Host lock update.
@@ -456,7 +443,8 @@ table RewriteParamLiteralRequest {
   literal:string (id: 2, required);
   at_rev:uint64 = null (id: 3);
 }
-enum RunRecordCategory:ubyte { Unspecified, Logs, Values, Artifacts }
+/// Views: the pictures the UIs took of a run's views when it ended.
+enum RunRecordCategory:ubyte { Unspecified, Logs, Values, Artifacts, Views }
 
 /// -> RunCategoryDeleteResult. Delete one category from a finished run.
 table RunCategoryDeleteRequest {
@@ -465,6 +453,18 @@ table RunCategoryDeleteRequest {
   category:RunRecordCategory (id: 2);
 }
 
+
+/// A recorded view's session and presentation.
+table RunViewPicture {
+  session:string (required);
+  card:Tsugumi.Data.CardPath (required);
+  name:string (required);
+  mode:uint32;
+  width:uint32;
+  height:uint32;
+}
+table RunViewPictures { pictures:[RunViewPicture] (required); }
+table RunViewPictureContent { png:[ubyte] (required); }
 
 table RunCategoryDeleteResult {
   run_id:string (id: 0, required);
@@ -475,14 +475,6 @@ table RunCategoryDeleteResult {
 table RunHistoryDeleteRequest {
   op_id:string (id: 0, required);
   ended_before:int64 = null (id: 1);
-  run_ids:[string] (id: 2);
-  restrict_to_run_ids:bool = false (id: 3);
-}
-
-/// -> VersionResult. Initialize git version history with the saved project.
-table VersionInitRequest {
-  op_id:string (id: 0, required);
-  origin:string (id: 1, required);
 }
 
 /// -> VersionResult. Commit saved changes and tag the version with name and message.
@@ -529,7 +521,7 @@ table VersionCommentsRequest { commit:string (id: 0, required); }
 /// -> OperationResult.
 table OperationGetRequest { op_id:string (id: 0, required); save_intent:string (id: 1); }
 
-/// -> SourcePage. depth = 0 (0..8), include_directories = false, limit = 100.
+/// -> SourcePage. List project files; depth = 0 (0..8), include_directories = false, limit = 100.
 table ProjectFileListRequest {
   /// Relative to the project; "" or "." is the project folder.
   path:string (id: 0, required);
@@ -583,6 +575,12 @@ table OutputTypesRequest {
   type_name:string (id: 2);
 }
 
+/// -> CardDependenciesResult. Inspect the saved Code Card's build plan for its execution system. Return its runtime closure if the output is already realised in the project core's Nix store. An unbuilt output returns built=false and an empty list. If eligible workers would require different plans, the request returns unsupported without running a placement probe.
+table CardDependenciesRequest {
+  card:Tsugumi.Data.CardPath (id: 0, required);
+  at_rev:uint64 = null (id: 1);
+}
+
 /// -> EvaluateNixResult. Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files.
 table EvaluateNixRequest {
   /// Card path segments from the root project.
@@ -601,18 +599,15 @@ table RunPlanRequest {
   propagate:bool = null (id: 2);
 }
 
-/// -> RunAccepted. Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true, max_concurrency to 4 (1..64). Omitted nix_jobs and nix_cores use the environment defaults for local builds.
+/// -> RunAccepted. Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds.
 table RunRequest {
   base_rev:uint64 = null (id: 0);
   op_id:string (id: 1, required);
   origin:string (id: 2, required);
   card:Tsugumi.Data.CardPath (id: 3, required);
   propagate:bool = null (id: 4);
-  max_concurrency:uint32 = null (id: 5);
-  nix_jobs:uint32 = null (id: 6);
-  nix_cores:uint32 = null (id: 7);
   /// Typed starting values for a packed debug run.
-  inputs:[PackedRunInput] (id: 8);
+  inputs:[PackedRunInput] (id: 5);
 }
 
 table PackedRunInput {
@@ -621,10 +616,10 @@ table PackedRunInput {
   bytes:[ubyte] (id: 2, required);
 }
 
-/// -> RunStatus. Cancel run_id.
+/// -> RunStatus. Cancel run_id. A step can be silent for a long time: before cancelling, check with run_status that its CPU time has stopped growing and it is not waiting.
 table RunCancelRequest { run_id:string (id: 0, required); }
 
-/// -> RunStatus. Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage and derivations being built.
+/// -> RunStatus. Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage, what a remote execution waits for or builds, the derivations being built, CPU time and time since their last output.
 table RunStatusRequest { run_id:string (id: 0); }
 
 table ShellMount { path:string (required); name:string (required); project_relative:bool; writable:bool; }
@@ -634,7 +629,7 @@ table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);
   timeout_ms:uint32 = null (id: 2);
-  /// Make the filesystem read-only except private diagnostic scratch.
+  /// Make the filesystem read-only except command scratch, writable_paths and writable mounts.
   read_only:bool (id: 3);
   /// Hide the control directory, home credentials and shared temporary files.
   hide_credentials:bool (id: 4);
@@ -645,7 +640,7 @@ table ProjectShellRequest {
   working_directory:string (id: 6);
   /// Writable subtrees relative to working_directory, with a read-only root.
   writable_paths:[string] (id: 7);
-  /// Read-only mounts at attached/<name>; native paths or VM chat shares.
+  /// Workspace mounts by name. Attached folders are read-only; conversation or helper scratch is writable.
   mounts:[ShellMount] (id: 8);
   /// Persist full stdout/stderr below this project-relative prefix.
   output_prefix:string (id: 9);
@@ -666,12 +661,10 @@ table ProjectShellResult {
   timed_out:bool (id: 5);
   stdout_truncated:bool (id: 6);
   stderr_truncated:bool (id: 7);
-  stdout_size:uint64 (id: 8);
-  stderr_size:uint64 (id: 9);
-  output_prefix:string (id: 10);
+  output_prefix:string (id: 8);
 }
 
-/// -> RunPage, newest accepted first.
+/// -> RunPage. The project's runs, newest accepted first.
 table RunHistoryRequest {
   card:Tsugumi.Data.CardPath (id: 0);
   artifacts_only:bool = null (id: 1);
@@ -679,7 +672,7 @@ table RunHistoryRequest {
   limit:uint32 = null (id: 3);
 }
 
-/// -> InvocationPage, ascending invocation number.
+/// -> InvocationPage. A Card's invocations in a run, ascending by number.
 table RunInvocationsRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1, required);
@@ -698,66 +691,6 @@ table RunDefinitionPathsRequest {
 }
 table RunDefinitionPaths { paths:[string] (required); }
 
-/// -> BuildEnvironmentPage. Read recorded environments in first-use order; no evaluation.
-table RunEnvironmentsRequest {
-  run_id:string (id: 0, required);
-  offset:uint64 = null (id: 1);
-  limit:uint32 = null (id: 2);
-}
-
-/// -> EnvironmentPathPage. Read a recorded runtime closure in store-path order, including its manifest.
-table RunEnvironmentPathsRequest {
-  run_id:string (id: 0, required);
-  environment_id:string (id: 1, required);
-  offset:uint64 = null (id: 2);
-  limit:uint32 = null (id: 3);
-  /// Case-insensitive substring filter; offset and total count matches.
-  query:string (id: 4);
-  /// Together with excluding_environment_id, exclude paths in that recorded environment.
-  excluding_run_id:string (id: 5);
-  excluding_environment_id:string (id: 6);
-}
-
-/// -> EnvironmentUsePage. Recorded users of a shared environment, ordered by Card and invocation.
-table RunEnvironmentUsesRequest {
-  run_id:string (id: 0, required);
-  environment_id:string (id: 1, required);
-  offset:uint64 = null (id: 2);
-  limit:uint32 = null (id: 3);
-}
-table EnvironmentUse {
-  card:string (id: 0, required);
-  invocation:uint64 (id: 1);
-}
-table EnvironmentUsePage {
-  uses:[EnvironmentUse] (id: 0, required);
-  next_offset:uint64 = null (id: 1);
-}
-
-table BuildEnvironment {
-  id:string (id: 0, required);
-  derivation:string (id: 1, required);
-  manifest:string (id: 2, required);
-  system:string (id: 3, required);
-  path_count:uint64 (id: 4);
-}
-
-table BuildEnvironmentPage {
-  environments:[BuildEnvironment] (id: 0, required);
-  next_offset:uint64 = null (id: 1);
-  /// The binary caches (URLs, without credentials) configured for the run's
-  /// builds, on every page. A store path may have been downloaded from any of
-  /// them or built locally: which, is not recorded. Empty for a run recorded
-  /// without this list.
-  substituters:[string] (id: 2);
-}
-
-table EnvironmentPathPage {
-  paths:[string] (id: 0, required);
-  total:uint64 (id: 1);
-  next_offset:uint64 = null (id: 2);
-}
-
 /// -> RecordResult. Read a Card's invocation record; choose invocation or follow_latest=true.
 table RunRecordRequest {
   run_id:string (id: 0, required);
@@ -770,6 +703,7 @@ table RunRecordRequest {
 table RunValueReadRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1, required);
+  /// Required: the invocation number; run_invocations lists a Card's invocations in a run.
   invocation:uint64 = null (id: 2);
   side:Tsugumi.Data.ValueSide (id: 3);
   port:string (id: 4, required);
@@ -778,7 +712,7 @@ table RunValueReadRequest {
 }
 
 /// -> ArtifactPage. List a run's artifacts (invocation requires card), or
-/// look up artifact_ids: unknown ids are left out.
+/// look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken.
 table ArtifactListRequest {
   run_id:string (id: 0);
   card:Tsugumi.Data.CardPath (id: 1);
@@ -789,23 +723,28 @@ table ArtifactListRequest {
   artifact_ids:[string] (id: 5);
 }
 
-/// -> FileContent. Read a member of a sealed artifact by its UUID.
+/// -> FileContent. Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact.
 table ArtifactReadRequest {
   artifact_id:string (id: 0, required);
   member:string (id: 1);
   offset:uint64 = null (id: 2);
   limit_bytes:uint32 = null (id: 3);
+  /// Read the current contents of a broken artifact only when the person chooses Open.
+  open_anyway:bool = false (id: 4);
 }
 
-/// -> LogSlice. Read recorded run logs. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress (tail=true for its latest lines). Use run_record for the failure diagnostic. invocation requires card. tail=true reads the end with offset=0.
+/// -> LogSlice. Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail.
 table LogRangeRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1);
   invocation:uint64 = null (id: 2);
+  /// output (a Card's stdout and stderr, in the order written), journal or
+  /// build.
   stream:Tsugumi.Data.LogStream (id: 3);
   offset:uint64 = null (id: 4);
   tail:bool = null (id: 5);
   /// Maximum number of bytes to read.
+  /// Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice.
   limit_bytes:uint32 = null (id: 6);
   /// Read up to limit_bytes immediately before this exclusive byte offset.
   /// Cannot be combined with tail or a nonzero offset.
@@ -814,14 +753,8 @@ table LogRangeRequest {
   terminal:bool = false (id: 8);
   /// Raw byte size of the previous terminal update. Read the tail if a redraw overwrote cells since then.
   terminal_since:uint64 = null (id: 9);
-  /// Read stdout or stderr from the active run's transient log.
+  /// Read the Card's output from the active run's transient log.
   live:bool = false (id: 10);
-}
-
-/// -> Ack. Close a view owned by this subscription. Each live route receives
-/// one close event. Repeating a completed close has no effect.
-table ViewCloseRequest {
-  session:string (required);
 }
 
 /// -> Ack. Send opaque bytes to live processes of a Card registered on this
@@ -862,13 +795,35 @@ table ViewSaveRequest {
 }
 
 /// -> FileContent. Read a page of the immutable view file pinned by the open
-/// session. Only its presenting subscription may read it. FileContent.name is
+/// session. Only a presenting subscription may read it. FileContent.name is
 /// the declared view name and hash is the Nix store path. offset defaults to 0
 /// and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient.
 table CardViewReadRequest {
   session:string (required);
   offset:uint64 = null;
   limit_bytes:uint32 = null;
+}
+
+/// -> Ack. The picture of a view whose session ended with ViewClosed.record, as
+/// a PNG of at most 12 MiB. Only a subscription that presented the session may
+/// send it, within 10 seconds of the end. The first picture the core receives
+/// is recorded; later ones are acknowledged and ignored.
+table ViewPictureRequest {
+  subscription_id:string (required);
+  session:string (required);
+  png:[ubyte] (required);
+}
+
+/// -> RunViewPictures. The recorded pictures of a run's views.
+table RunViewPicturesRequest { run_id:string (required); }
+
+/// -> RunCheckpoints. The checkpoints a run reached, in the order reached.
+table RunCheckpointsRequest { run_id:string (required); }
+
+/// -> RunViewPictureContent. Read one whole recorded PNG.
+table RunViewPictureReadRequest {
+  run_id:string (required);
+  session:string (required);
 }
 
 /// -> ProjectActivity. Observe active runs and queued/running requests, across
@@ -889,6 +844,7 @@ union RequestPayload {
   ProjectFileStatRequest = 12,
   ProjectFileReadRequest = 13,
   EvaluateNixRequest = 15,
+  CardDependenciesRequest = 70,
   RunPlanRequest = 17,
   RunRequest = 18,
   RunCancelRequest = 19,
@@ -900,11 +856,9 @@ union RequestPayload {
   ArtifactListRequest = 25,
   ArtifactReadRequest = 26,
   LogRangeRequest = 27,
-  ViewCloseRequest = 28,
   ViewSaveRequest = 29,
   RunHistoryDeleteRequest = 30,
   OutputTypesRequest = 31,
-  VersionInitRequest = 33,
   VersionMarkRequest = 34,
   VersionCheckoutRequest = 35,
   VersionGraphRequest = 36,
@@ -912,14 +866,10 @@ union RequestPayload {
   NixPathLockSourceRequest = 40,
   RewriteParamLiteralRequest = 66,
   RunLatestInvocationsRequest = 41,
-  RunEnvironmentsRequest = 42,
-  RunEnvironmentPathsRequest = 43,
   ProjectShellRequest = 44,
   ProjectCacheUsageRequest = 48,
-  RunScratchDeleteRequest = 49,
   CardIdRequest = 50,
   VersionNoteRequest = 51,
-  RunEnvironmentUsesRequest = 52,
   ProjectHostRequirementsRequest = 53,
   InputTypesRequest = 54,
   ProjectActivityRequest = 55,
@@ -932,6 +882,10 @@ union RequestPayload {
   ViewSendRequest = 63,
   ViewCreditRequest = 64,
   WorkerProbeMeasureRequest = 65,
+  ViewPictureRequest = 67,
+  RunViewPicturesRequest = 68,
+  RunViewPictureReadRequest = 69,
+  RunCheckpointsRequest = 71,
 }
 
 /// -> WorkerProbeMeasurement. Replay the identified probe with the Card's current permissions.
@@ -951,9 +905,13 @@ table VersionResult {
 
 /// A run's result as its commit's note records it (refs/notes/tsugumi).
 /// Mechanical version facts; persisted records are private to the project daemon.
-table VersionCommitFacts { kind:string (required); card:string (required); }
+
+/// What made a version commit: the project's creation, a checkout of an
+/// earlier version, or a run.
+enum VersionCommitKind : ubyte { unspecified = 0, create = 1, checkout = 2, run = 3 }
+table VersionCommitFacts { kind:VersionCommitKind; card:string (required); }
 table VersionInvocationCount { card:string (required); count:ulong; }
-table VersionRunFailure { card:string (required); kind:string (required); }
+table VersionRunFailure { card:string (required); kind:Tsugumi.Data.FailureKind; }
 table VersionRunFacts {
   whole:bool;
   card:string (required);
@@ -963,7 +921,11 @@ table VersionRunFacts {
   failures:[VersionRunFailure] (required);
   never:[string] (required);
 }
-table VersionCardChange { card:string (required); kinds:[string] (required); }
+/// What changed in a Card from the first parent: its definition
+/// (_card.json, or its settings in the Workflow), its parameters (params.nix),
+/// its source files, or its wiring.
+enum VersionChangeKind : ubyte { unspecified = 0, definition = 1, parameters = 2, source = 3, wiring = 4 }
+table VersionCardChange { card:string (required); kinds:[VersionChangeKind] (required); }
 table VersionChanges {
   added:[string] (required);
   removed:[string] (required);
@@ -973,7 +935,8 @@ table VersionChanges {
 
 table VersionRun {
   run_id:string (id: 0, required);
-  state:string (id: 1, required);
+  /// succeeded, failed or cancelled.
+  state:Tsugumi.Data.RunState (id: 1);
   ended:string (id: 2);
   seconds:double (id: 3);
   /// Localized by the Host from facts; absent on the project endpoint.
@@ -1002,8 +965,8 @@ table VersionCommit {
 // Raw version definition data. Presentation is interpreted by the host.
 table VersionCanvasCard {
   id:string (id: 0, required);
-  /// The _card.json "type" in that version; empty when it cannot be read.
-  kind:string (id: 1, required);
+  /// The _card.json "type" in that version; unspecified when it cannot be read.
+  kind:Tsugumi.Document.CardType (id: 1);
   fan:uint32 (id: 2);
 }
 table VersionCanvasWire {
@@ -1022,17 +985,19 @@ table VersionNote {
   commit:string (id: 1, required);
 }
 
+/// What a version or a save did to a comment. A comment written and
+/// resolved within one version is resolved.
+enum CommentChange : ubyte { unspecified = 0, added = 1, edited = 2, resolved = 3, reopened = 4, removed = 5 }
+
 /// A comment on a Card that a version or a save changed.
 table VersionComment {
   card:string (id: 0, required);
   text:string (id: 1, required);
-  /// added, edited, resolved, reopened or removed. A comment written and
-  /// resolved within one version is resolved.
-  change:string (id: 2, required);
+  change:CommentChange (id: 2);
   resolution:string (id: 3);
-  /// Who did it, as the comment records it: agent or user. Absent when it is
-  /// not recorded, as for a comment that is gone.
-  by:string (id: 4);
+  /// Who did it, as the comment records it. none when it is not recorded, as
+  /// for a comment that is gone.
+  by:Tsugumi.Document.CommentActor (id: 4);
   /// The Cards the save that resolved it changed.
   cards:[string] (id: 5);
 }
@@ -1041,12 +1006,11 @@ table VersionDiff { text:string (required); truncated:bool; }
 table VersionComments { comments:[VersionComment] (required); }
 
 table VersionGraph {
-  enabled:bool (id: 0);
-  head:string (id: 1);
-  branch:string (id: 2);
+  head:string (id: 0);
+  branch:string (id: 1);
   /// Saved changes not committed yet.
-  dirty:bool (id: 3);
-  commits:[VersionCommit] (id: 4);
+  dirty:bool (id: 2);
+  commits:[VersionCommit] (id: 3);
 }
 
 table HelloResult {
@@ -1059,6 +1023,8 @@ table OpenResult {
   snapshot:ProjectSnapshot (id: 0, required);
   subscription_id:string (id: 1, required);
   seq:uint64 = null (id: 2);
+  /// The first project view opened after a move receives its project-relative path.
+  moved_state:string (id: 3);
 }
 
 table ProjectValidateResult {
@@ -1086,6 +1052,8 @@ table FileContent {
   next_offset:uint64 = null (id: 4);
   bytes:[ubyte] (id: 5, required);
   eof:bool = null (id: 6);
+  /// Present on artifact reads. The hash describes the current member bytes.
+  broken:bool = null (id: 7);
 }
 
 table NixPathLockedSource {
@@ -1116,9 +1084,8 @@ table RunPlanResult {
 
 table RunSummary {
   status:RunStatus (id: 0, required);
-  source_hash:string (id: 1, required);
-  target:Tsugumi.Data.CardPath (id: 2, required);
-  propagate:bool = null (id: 3);
+  target:Tsugumi.Data.CardPath (id: 1, required);
+  propagate:bool = null (id: 2);
 }
 
 table RunPage {
@@ -1141,54 +1108,55 @@ table InvocationSummary {
   card:Tsugumi.Data.CardPath (id: 1, required);
   invocation:uint64 = null (id: 2);
   state:Tsugumi.Data.CardState (id: 3);
-  phase:Tsugumi.Data.Phase (id: 4);  // unspecified means omitted
-  started_at:int64 = null (id: 5);
-  ended_at:int64 = null (id: 6);
-  duration_ms:uint64 = null (id: 7);
-  failure:Tsugumi.Data.Failure (id: 8);
-  waiting_inputs:[WaitingInput] (id: 9, required);
+  started_at:int64 = null (id: 4);
+  ended_at:int64 = null (id: 5);
+  duration_ms:uint64 = null (id: 6);
+  failure:Tsugumi.Data.Failure (id: 7);
+  waiting_inputs:[WaitingInput] (id: 8, required);
   /// true when the build was reused from the cache (no evaluate/build work).
-  build_cached:bool = null (id: 10);
+  build_cached:bool = null (id: 9);
   /// Stages this invocation went through, in order, with their times (core
   /// clock, ms since 1970). Stages that do not apply are absent.
-  stages:[StageTime] (id: 11);
-  /// true when the call ran in a worker kept from an earlier invocation.
-  worker_reused:bool = null (id: 12);
+  stages:[StageTime] (id: 10);
   /// Output ports that carried a value downstream (empty while running).
-  outputs_sent:[string] (id: 13);
+  outputs_sent:[string] (id: 11);
   /// When the inputs were all there; started_at - ready_at is the wait for
   /// a free lane (parallel limit, serial Card).
-  ready_at:int64 = null (id: 14);
-  /// The program the kernel ran the Card's binaries with (binfmt_misc), for a
-  /// Card built for another system (its `system` setting); absent when it ran
-  /// natively.
-  emulator:string (id: 15);
-  /// Recorded Nix environment, queryable through RunEnvironmentsRequest.
-  environment_id:string (id: 16);
+  ready_at:int64 = null (id: 12);
   /// Logical service that started this Card's execution, if any.
-  execution_service:string (id: 17);
-  execution_job_id:string (id: 18);
-  execution_system:string (id: 19);
-  execution_resources:ExecutionResources (id: 20);
-  execution_state:Tsugumi.Data.RemoteExecutionState (id: 21);
-  batch_activation:uint64 = null (id: 22);
-  batch_index:uint32 = null (id: 23);
-  batch_size:uint32 = null (id: 24);
-  implementation_index:uint32 = null (id: 25);
-  transfer_name:string (id: 26);
-  transfer_direction:string (id: 27);
-  transfer_done:uint64 (id: 28);
-  transfer_total:uint64 (id: 29);
+  execution_service:string (id: 13);
+  execution_job_id:string (id: 14);
+  execution_state:Tsugumi.Data.RemoteExecutionState (id: 15);
+  batch_activation:uint64 = null (id: 16);
+  batch_index:uint32 = null (id: 17);
+  batch_size:uint32 = null (id: 18);
+  implementation_index:uint32 = null (id: 19);
+  transfer_name:string (id: 20);
+  transfer_direction:Tsugumi.Data.TransferDirection (id: 21);
+  transfer_done:uint64 (id: 22);
+  transfer_total:uint64 (id: 23);
   /// The invocation omitted log output at this combined limit, in bytes.
-  log_truncated_at_bytes:uint64 = null (id: 30);
+  log_truncated_at_bytes:uint64 = null (id: 24);
   /// Human-readable name of the implementation: a `label` of a Nix run list
   /// entry.
   /// Absent when the implementation has no label; implementation_index still
   /// identifies it.
-  implementation_label:string (id: 31);
+  implementation_label:string (id: 25);
   /// Names of the Card secrets handed to this invocation's process (never
   /// their values), in the order the Card declares them.
-  secrets:[string] (id: 32);
+  secrets:[string] (id: 26);
+  /// What the remote job does now while it runs on the worker (live only).
+  execution_activity:Tsugumi.Data.ExecutionActivity (id: 27);
+  /// The derivation or path name it builds or substitutes, without its hash.
+  execution_activity_detail:string (id: 28);
+  /// CPU time it used, remote or local (see ActiveInvocation.cpu_ms): growing while it runs, then its last value.
+  cpu_ms:uint64 = null (id: 29);
+  /// When it last wrote output or build log (core clock, live only).
+  last_output_at:int64 = null (id: 30);
+  /// The last activity the remote job reported (kept after it ended): one
+  /// that ended while the worker waited for its store, prepared, built or
+  /// fetched never ran the Card.
+  execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 31);
 }
 
 table StageTime {
@@ -1234,9 +1202,25 @@ table InvocationRecord {
   record_io:bool = null (id: 4);
   /// Parameters captured from the run's immutable document; absent if unavailable.
   params:Tsugumi.Data.InvocationParams (id: 5);
-  /// Worker selection measurements retained independently of recording settings.
-  worker_probes:[Tsugumi.Data.WorkerProbeResult] (id: 6);
+  /// A checkpoint Card's invocation: what it sent.
+  checkpoint:CheckpointReached (id: 6);
 }
+
+/// A checkpoint Card a run reached, and the notification it sent. Recorded
+/// with the run; title and body are the expanded text.
+table CheckpointReached {
+  card:Tsugumi.Data.CardPath (required);
+  invocation:uint64;
+  /// Unix milliseconds.
+  reached_at:int64;
+  title:string (required);
+  body:string (required);
+  /// "" for none, a preset sound name or a project-relative path under
+  /// sounds/. History reads it from the run's definition.
+  sound:string (required);
+}
+
+table RunCheckpoints { checkpoints:[CheckpointReached] (required); }
 
 table HistoryState {
   state:Tsugumi.Data.CardState (id: 0);
@@ -1249,7 +1233,6 @@ table Aggregate {
   succeeded:uint64 = null (id: 1);
   failed:uint64 = null (id: 2);
   cancelled:uint64 = null (id: 3);
-  total_duration_ms:uint64 = null (id: 4);
 }
 
 table RecordResult {
@@ -1282,6 +1265,8 @@ table ArtifactInfo {
   run_id:string (id: 1, required);
   card:Tsugumi.Data.CardPath (id: 2, required);
   invocation:uint64 = null (id: 3);
+  /// The sum of the members' sizes, from the tree as it is now; absent when
+  /// it cannot be inspected.
   size_bytes:uint64 = null (id: 4);
   tree_hash:string (id: 5);
   members:[ArtifactMember] (id: 6, required);
@@ -1292,6 +1277,7 @@ table ArtifactInfo {
   outputs:[ArtifactOutput] (id: 9);
   invocation_count:ulong = null (id: 10);
   relative_location:string (id: 11);
+  broken:bool = null (id: 12);
 }
 
 table ArtifactPage {
@@ -1337,6 +1323,7 @@ union ReplyPayload {
   SourceInfo = 11,
   FileContent = 12,
   EvaluateNixResult = 14,
+  CardDependenciesResult = 55,
   RunPlanResult = 15,
   RunAccepted = 16,
   RunStatus = 17,
@@ -1354,14 +1341,10 @@ union ReplyPayload {
   VersionCanvas = 29,
   NixPathLockedSource = 31,
   RewrittenParamLiteral = 53,
-  BuildEnvironmentPage = 32,
-  EnvironmentPathPage = 33,
   ProjectShellResult = 34,
   ProjectCacheUsageResult = 36,
-  RunScratchDeleteResult = 37,
   CardIdResult = 38,
   VersionNote = 39,
-  EnvironmentUsePage = 40,
   ProjectHostRequirements = 41,
   InputTypesResult = 42,
   ProjectActivity = 43,
@@ -1371,6 +1354,9 @@ union ReplyPayload {
   VersionComments = 47,
   RunCategoryDeleteResult = 48,
   WorkerProbeMeasurement = 49,
+  RunViewPictures = 50,
+  RunViewPictureContent = 54,
+  RunCheckpoints = 56,
 }
 
 // ---- Notifications -----------------------------------------------------------
@@ -1391,6 +1377,8 @@ table RunStatusChanged { status:RunStatus (id: 0, required); }
 table RunCardChanged { invocation:InvocationSummary (id: 0, required); }
 table RunBatchChanged { batch:RunBatch (id: 0, required); }
 table RunFinished { summary:RunSummary (id: 0, required); }
+/// The run reached a checkpoint Card; the UIs notify the person.
+table RunCheckpointReached { checkpoint:CheckpointReached (id: 0, required); }
 
 union RunEventValue {
   RunAcceptedEvent = 1,
@@ -1399,6 +1387,7 @@ union RunEventValue {
   RunTimeline = 4,
   RunFinished = 5,
   RunBatchChanged = 6,
+  RunCheckpointReached = 7,
 }
 
 table RunEvent {
@@ -1408,16 +1397,20 @@ table RunEvent {
 
 table DisplayUpdated { display:Tsugumi.Data.Display (id: 0, required); }
 
-/// Sent once to the presenting subscription before any display message.
+/// Sent once to each presenting UI subscription before its first display message.
 table ViewOpened {
   session:string (required);
   card:Tsugumi.Data.CardPath (required);
   name:string (required);
-  type:string (required);
+  type:Tsugumi.Data.ViewType;
   mode:uint32;
   width:uint32;
   height:uint32;
   flags:uint32;
+  /// WINDOW with the PLACE flag: where the window goes, fractions 0..1 of the
+  /// visible area (tsugumi_view_options in card_abi.h).
+  x:float;
+  y:float;
 }
 
 /// The first process registered for a Card on this window, or the last left.
@@ -1426,9 +1419,21 @@ table ViewRecipientChanged {
   path:string (required);
   registered:bool;
 }
+/// Sent to the presenting subscriptions when a Card closes the session or its
+/// run ends. freeze: the run ended, so the UI replaces the view with a picture
+/// of its current state before tearing it down. record: the run records its
+/// views, so the UI sends that picture with ViewPictureRequest.
+table ViewClosed {
+  session:string (required);
+  freeze:bool;
+  record:bool;
+}
 
-/// Sent to the presenting subscription when the session closes.
-table ViewClosed { session:string (required); }
+/// A picture of a run's view was recorded; RunViewPicturesRequest lists it.
+table ViewPictureRecorded {
+  run_id:string (required);
+  session:string (required);
+}
 
 /// An absent end_offset and unspecified stream indicate invocation log
 /// metadata changed without new stream bytes.
@@ -1441,6 +1446,9 @@ table LogAvailable {
   live:bool = false (id: 5);
 }
 
+/// The completed run is now readable in its version graph.
+table VersionRunRecorded { run_id:string (required); }
+
 union NotificationPayload {
   DocPatched = 1,
   RunEvent = 2,
@@ -1451,6 +1459,8 @@ union NotificationPayload {
   ViewOpened = 7,
   ViewRecipientChanged = 8,
   ViewClosed = 9,
+  ViewPictureRecorded = 10,
+  VersionRunRecorded = 11,
 }
 
 // ---- Frame -------------------------------------------------------------------
@@ -1471,4 +1481,4 @@ table Message {
 }
 
 root_type Message;
-file_identifier "TSG1";
+file_identifier "TSG0";

@@ -15,8 +15,8 @@ Two things are checked:
    with it, is refused without its netrc, and its `nix.conf` holds no password.
 
 With `--interactive` the snapshot comes from the caller (the native Host policy
-test): this script prints one JSON line with the private cache's `url`,
-`publicKey`, `username` and `password`, then reads the snapshot folder's path
+test): this script prints one line with the private cache's URL, public key,
+username and password, separated by tabs, then reads the snapshot folder's path
 from standard input. Without it the script writes the two files itself in the
 same format, which checks Nix against that format but not the Host policy.
 
@@ -26,7 +26,6 @@ This does not exercise a provider's API (Attic, Cachix) or the VM's boot.
 import argparse
 import base64
 import http.server
-import json
 import os
 from pathlib import Path
 import shutil
@@ -150,8 +149,7 @@ def main():
             # 2. The VM's snapshot, over the private cache.
             private_url = "https://localhost:" + str(private.server_port)
             if args.interactive:
-                print(json.dumps({"url": private_url, "publicKey": key, "username": USERNAME, "password": PASSWORD}),
-                      flush=True)
+                print("\t".join((private_url, key, USERNAME, PASSWORD)), flush=True)
                 snapshot = Path(sys.stdin.readline().strip())
             else:
                 snapshot = root / "snapshot"

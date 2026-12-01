@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { helperScopeLabel } from '../shared/agentShared'
+import { ChatRowKind, ChatRowState } from '../shared/gen/tsugumi/agent'
 
 const page = globalThis as Record<string, any>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -27,18 +27,13 @@ try {
   assert.deepEqual(send.skillNames, ['review'])
   assert.equal(send.scopedSkill, 'review')
   assert.equal(send.text, '$review', 'The client never inserts a Skill body or manufactures scope sets')
-  const task = { name: 'review', skill_path: 'builtin:review', read_cards: ['outer/a', 'b'], write_cards: [], run_cards: [] }
-  const label = helperScopeLabel('project_access helper_scope\n' + JSON.stringify({ task }))
-  assert.match(label, /read: outer\/a, b/)
-  assert.match(label, /write: —/)
-  assert.match(label, /run: —/)
-  rows = [{ id: 'turn:0', kind: 'helper', name: 'review', state: 'completed', text: 'Read only: finding', instruction: 'Review the selected Cards', scopeJa: '読む: outer/a, b, 変更: なし, 実行: なし', scopeEn: 'Read: outer/a, b, Change: none, Run: none', children: [] }]
+  rows = [{ id: 'turn:0', kind: ChatRowKind.helper, name: 'review', state: ChatRowState.completed, text: 'Read only: finding', instruction: 'Review the selected Cards', scope: { read: ['outer/a', 'b'], write: [], run: [] }, children: [] }]
   chat.select('scope-chat')
   await flush()
   assert.equal(chat.items[0].role, 'helper')
   assert.equal(chat.items[0].helper, 'review')
   assert.match(chat.items[0].text, /Read only: finding/)
-  assert.match(chat.items[0].presentation!.scopeEn, /Run: none/)
+  assert.deepEqual(chat.items[0].presentation!.scope, { read: ['outer/a', 'b'], write: [], run: [] })
   assert.equal(chat.items[0].presentation!.instruction, 'Review the selected Cards')
 } finally { chat.close(); globalThis.fetch = originalFetch }
 console.log('scoped Skills: exact user selection, one scope description and durable helper trace passed')

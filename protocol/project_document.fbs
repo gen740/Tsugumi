@@ -61,9 +61,6 @@ table HostPath {
 }
 
 table Project {
-  /// The project file format. It changes only when the format changes, and
-  /// the core refuses a project whose format differs from its own.
-  formatVersion:uint = null;
   name:string (required);
   nixPath:[NixPathEntry] (required);
   /// Additional literal project-relative files or folders kept in Tsugumi's
@@ -73,6 +70,11 @@ table Project {
   agentExclude:[string] (required);
   recordLogs:bool = null;
   recordIO:bool = null;
+  /// Whether a run keeps a picture of each view its Code Cards showed, taken
+  /// when it ends.
+  recordViews:bool = true;
+  /// Whether Code Cards publish their Nix build outputs by default.
+  pushOutputs:bool = true;
   logLimitBytes:ulong = null;
   outputLimitBytes:ulong = null;
   outputLimitEntries:ulong = null;
@@ -82,6 +84,17 @@ table Project {
   boundary:Boundary;
   /// Optional. The project describes each folder; host settings supply it.
   hostPaths:[HostPath];
+  /// The root project's worker invocation budget for the entire run. Zero
+  /// prevents any worker invocation from starting.
+  runWorkerLimit:ulong = null;
+  /// The root project's limit on invocations running at once in a run,
+  /// 1..64. A run reads it when it starts.
+  maxConcurrency:ulong = null;
+  /// The root project's Nix max-jobs and cores for a run's local builds, at
+  /// most the environment's CPUs. 0 keeps the environment's Nix
+  /// configuration. A run reads them when it starts.
+  nixJobs:ulong = null;
+  nixCores:ulong = null;
 }
 
 root_type Project;

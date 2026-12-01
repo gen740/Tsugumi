@@ -109,9 +109,7 @@ auto detail::Record(uint64_t epoch, Link& link, const char* from,
     if (DecodeMode(epoch) == Mode::Capture) {
       entry.content = bytes.size() <= kMaxFrameToDecode
                           ? codec->decode(bytes)
-                          : Content{.json = {}, .omission = "size"};
-      if (entry.content.json.size() > kMaxDecodedBytes)
-        entry.content = {.json = {}, .omission = "size"};
+                          : Content{.bytes = {}, .omission = Omission::size};
     }
     auto& state = State();
     std::lock_guard lock(state.mutex);
@@ -129,18 +127,18 @@ auto detail::Record(uint64_t epoch, Link& link, const char* from,
             std::chrono::duration_cast<Micros>(now - pending.mapped()).count();
     }
     if (state.entries.size() == kMaxEntries) {
-      state.content_bytes -= state.entries.front().content.json.size();
+      state.content_bytes -= state.entries.front().content.bytes.size();
       state.entries.pop_front();
     }
     for (auto& old : state.entries) {
-      if (state.content_bytes + entry.content.json.size() <= kMaxContentBytes)
+      if (state.content_bytes + entry.content.bytes.size() <= kMaxContentBytes)
         break;
-      if (old.content.json.empty()) continue;
-      state.content_bytes -= old.content.json.size();
-      old.content = {.json = {}, .omission = "evicted"};
+      if (old.content.bytes.empty()) continue;
+      state.content_bytes -= old.content.bytes.size();
+      old.content = {.bytes = {}, .omission = Omission::evicted};
       state.evicted_through = old.sequence;
     }
-    state.content_bytes += entry.content.json.size();
+    state.content_bytes += entry.content.bytes.size();
     entry.sequence = ++state.sequence;
     state.entries.push_back(std::move(entry));
     if (auto notify = std::exchange(state.changed, {})) notify();

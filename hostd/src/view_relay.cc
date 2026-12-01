@@ -1,5 +1,6 @@
 #include "host/view_relay.hh"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <string_view>
@@ -24,7 +25,7 @@ auto IsSession(std::string_view session) -> bool {
 }
 
 auto InvalidAction() -> void {
-  throw Failure("invalid_request", "Invalid Card view input");
+  throw Failure(FailureCode::invalid_request, "Invalid Card view input");
 }
 
 auto Validate(const H::ViewActionUnion& action) -> void {
@@ -76,22 +77,41 @@ auto ViewRelay::Report(ConnId owner, const H::ViewPresentationRequest& report)
   const auto& info = *report.window();
   const Address address{report.project_id()->str(), info.session()->str()};
   if (!IsSession(address.second))
-    throw Failure("invalid_request", "Invalid Card view session");
+    throw Failure(FailureCode::invalid_request, "Invalid Card view session");
   std::lock_guard lock(mutex_);
   const auto existing = windows_.find(address);
-  if (existing != windows_.end() && existing->second.owner != owner)
-    throw Failure("permission_denied", "Another connection presents this view");
   if (report.closed()) {
-    if (existing != windows_.end()) Close(existing);
+    if (existing != windows_.end()) Leave(existing, owner);
     return;
   }
-  if (existing != windows_.end()) return;
-  if ((info.type()->string_view() != "dawn" &&
-       info.type()->string_view() != "html") ||
+  if (existing != windows_.end()) {
+    if (!std::ranges::contains(existing->second.owners, owner))
+      existing->second.owners.push_back(owner);
+    return;
+  }
+  if ((info.type() != Tsugumi::Data::ViewType::dawn &&
+       info.type() != Tsugumi::Data::ViewType::html) ||
       info.mode() > 2 || info.flags() > 3)
-    throw Failure("invalid_request", "Invalid Card view window");
+    throw Failure(FailureCode::invalid_request, "Invalid Card view window");
   auto window = std::unique_ptr<H::ViewWindowT>(info.UnPack());
-  windows_.emplace(address, Window{owner, std::move(*window)});
+  windows_.emplace(address, Window{{owner}, std::move(*window)});
+}
+
+// One presenting connection lets go. Its unfinished requests fail; the window
+// stays while another connection presents it.
+auto ViewRelay::Leave(std::map<Address, Window>::iterator window, ConnId owner)
+    -> void {
+  if (!std::erase(window->second.owners, owner)) return;
+  if (window->second.owners.empty()) return Close(window);
+  for (const auto& [_, request] : pending_) {
+    if (request->address != window->first || request->owner != owner ||
+        request->done)
+      continue;
+    request->error = "The UI presenting the Card view let go of it";
+    request->done = true;
+    --window->second.pending;
+  }
+  changed_.notify_all();
 }
 
 auto ViewRelay::Close(std::map<Address, Window>::iterator window) -> void {
@@ -109,7 +129,7 @@ auto ViewRelay::Disconnect(ConnId owner) -> void {
   std::lock_guard lock(mutex_);
   for (auto window = windows_.begin(); window != windows_.end();) {
     auto current = window++;
-    if (current->second.owner == owner) Close(current);
+    Leave(current, owner);
   }
 }
 
@@ -127,19 +147,21 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
     -> H::ViewActionResultT {
   Validate(request.action);
   if (!IsSession(request.session))
-    throw Failure("invalid_request", "Invalid Card view session");
+    throw Failure(FailureCode::invalid_request, "Invalid Card view session");
   const Address address{request.project_id, request.session};
   const bool snapshot = request.action.type == H::ViewAction::ViewSnapshot;
   std::unique_lock lock(mutex_);
   if (stop.stop_requested())
-    throw Failure("cancelled", "The Card view request was cancelled");
+    throw Failure(FailureCode::cancelled,
+                  "The Card view request was cancelled");
   const auto window = windows_.find(address);
   if (window == windows_.end())
-    throw Failure("not_found", "The Card view is no longer open");
-  if (!snapshot && window->second.info.type != "dawn")
-    throw Failure("invalid_request", "Only Dawn views receive synthetic input");
+    throw Failure(FailureCode::not_found, "The Card view is no longer open");
+  if (!snapshot && window->second.info.type != Tsugumi::Data::ViewType::dawn)
+    throw Failure(FailureCode::invalid_request,
+                  "Only Dawn views receive synthetic input");
   if (window->second.pending >= kMaxPendingPerView)
-    throw Failure("busy", "The Card view request queue is full");
+    throw Failure(FailureCode::busy, "The Card view request queue is full");
 
   H::ViewActionDispatchT delivery;
   delivery.request = crypto::uuid4();
@@ -147,7 +169,7 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
   delivery.session = request.session;
   delivery.action = request.action;
   auto pending = std::make_shared<Pending>(
-      Pending{address, window->second.owner, snapshot, false, {}, {}});
+      Pending{address, window->second.owners.front(), snapshot, false, {}, {}});
   const auto id = delivery.request;
   pending_.emplace(id, pending);
   ++window->second.pending;
@@ -167,11 +189,13 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
   finish();
   if (!pending->done) {
     if (stop.stop_requested())
-      throw Failure("cancelled", "The Card view request was cancelled");
-    throw Failure("timeout", "The Card view did not complete the request");
+      throw Failure(FailureCode::cancelled,
+                    "The Card view request was cancelled");
+    throw Failure(FailureCode::timeout,
+                  "The Card view did not complete the request");
   }
   if (!pending->error.empty())
-    throw Failure("view_error", std::move(pending->error));
+    throw Failure(FailureCode::view_error, std::move(pending->error));
   return std::move(pending->result);
 }
 
@@ -184,7 +208,7 @@ auto ViewRelay::Complete(ConnId owner,
   auto& pending = *it->second;
   if (pending.owner != owner ||
       pending.address.second != reply.session()->string_view())
-    throw Failure("permission_denied",
+    throw Failure(FailureCode::permission_denied,
                   "This connection does not own the view request");
   if (reply.error() && reply.error()->size()) {
     pending.error = reply.error()->str().substr(0, 1024);

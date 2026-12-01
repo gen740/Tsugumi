@@ -1,0 +1,71 @@
+// tsugumi-pack's files (pack/README.md). Each is one FlatBuffer root:
+//   - the export plan: `tsugumid --prepare-native-cards FILE` writes an
+//     ExportPlan, and the exporter installs what it names;
+//   - an exported app's Contents/Resources/native-builds.bin (PackedBuilds),
+//     which `tsugumid-pack --packed-builds` runs from;
+//   - an exported app's Contents/Resources/pack.bin (App), which the app's
+//     launcher reads.
+
+include "view_type.fbs";
+
+namespace Tsugumi.Pack;
+
+enum Mode:ubyte { Resident, InProcess }
+
+/// One Code Card built for the export target.
+table ExportCard {
+  card:string (required);
+  /// The build plan's store path, as the Card's builder wrote it.
+  plan:string (required);
+  /// The store paths the build needs, including the plan.
+  closure:[string];
+  system:string (required);
+  reuse_worker:bool;
+  execution_list:bool;
+  implementation_labels:[string];
+}
+
+table ExportPlan {
+  system:string (required);
+  /// The host path names the Project and its nested Projects declare.
+  host_paths:[string];
+  cards:[ExportCard];
+}
+
+/// A view blob of a packed Card; the blob is relative to Resources.
+table View {
+  blob:string (required);
+  name:string (required);
+  type:Tsugumi.Data.ViewType;
+}
+
+table PackedCard {
+  card:string (required);
+  /// The implementations' packages, relative to Resources.
+  runs:[string];
+  views:[View];
+  reuse_worker:bool;
+  execution_list:bool;
+  implementation_labels:[string];
+}
+
+table PackedBuilds {
+  system:string (required);
+  mode:Mode;
+  debug:bool;
+  cards:[PackedCard];
+  host_paths:[string];
+}
+
+table App {
+  /// The app's name.
+  name:string (required);
+  /// The Project's name.
+  project:string (required);
+  /// Cards a run may start from; the first is the default.
+  triggers:[string];
+  mode:Mode;
+  debug:bool;
+}
+
+root_type PackedBuilds;

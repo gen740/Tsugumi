@@ -1,5 +1,7 @@
 export const sampleRate = 48_000
-export const viewFlags = { hideCursor: 1, lockPointer: 2 } as const
+import type { ViewRequest } from '../model/viewRequests'
+
+export const viewFlags = { hideCursor: 1, lockPointer: 2, undecorated: 4, place: 8 } as const
 
 export type ViewSize = { width: number; height: number; scale: number }
 export type TextArea = { x: number; y: number; width: number; height: number }
@@ -15,7 +17,7 @@ export type AudioRequest = { frame: number; frames: number }
 export type AudioChunk = { frame: number; samples?: Float32Array<ArrayBuffer> }
 
 export type ViewCommand =
-  | { type: 'start'; bytes: Uint8Array<ArrayBuffer>; canvas: OffscreenCanvas; size: ViewSize; recipients: string[]; refreshPeriod: number; visible: boolean }
+  | { type: 'start'; bytes: Uint8Array<ArrayBuffer>; canvas: OffscreenCanvas; size: ViewSize; recipients: string[]; refreshPeriod: number; visible: boolean; windowed: boolean }
   | { type: 'recipient'; card: string; registered: boolean }
   | { type: 'resize'; size: ViewSize; at: number; id: number }
   | { type: 'refresh'; period: number }
@@ -34,3 +36,5 @@ export type ViewNotice =
   | { type: 'send'; id: number; bytes: Uint8Array<ArrayBuffer>; to: string }
   | { type: 'fatal' | 'gpuError' | 'sendError'; message: string }
   | { type: 'textArea'; area: TextArea | null }
+  /** A view's request of its window, already checked by the worker. */
+  | { type: 'request'; request: ViewRequest }

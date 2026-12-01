@@ -1,17 +1,18 @@
-#include "host/project_operations.hh"
-
 #include <gtest/gtest.h>
 
 #include <filesystem>
 #include <fstream>
+#include <tuple>
 
 #include "../agent/document_fixture.hh"
 #include "../agent_fixture_server.hh"
+#include "../host/operation_fixture.hh"
 #include "host/agent_exclude.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"
 #include "host/layout_file.hh"
 #include "host/layout_saving.hh"
+#include "host/project_edit.hh"
 #include "host/save.hh"
 #include "host/templates.hh"
 #include "tsugumi/document/document.hh"
@@ -22,12 +23,83 @@ namespace tsugumi::host {
 namespace {
 namespace H = Tsugumi::Host;
 namespace json = ::tsugumi::json;
+TEST(ProjectOperations, BuildsTheSaveBaselineFromTheWireSnapshotAlone) {
+  namespace R = Tsugumi::RPC;
+  namespace D = Tsugumi::Document;
+  R::ProjectSnapshotT snapshot;
+  snapshot.project_id = "p";
+  constexpr uint64_t kRevision = (uint64_t{1} << 53) + 1;
+  snapshot.rev = kRevision;
+  snapshot.project = std::make_unique<D::ProjectT>();
+  snapshot.project->name = "Inspected";
+  snapshot.project->canvas = std::make_unique<D::GraphT>();
+  snapshot.run = std::make_unique<R::RunStatusT>();
+  auto& definition =
+      snapshot.definitions.emplace_back(std::make_unique<R::DefinitionT>());
+  definition->id = "draft";
+  definition->card = std::make_unique<D::CardT>();
+  definition->card->type = D::CardType::draft;
+  definition->comments = std::make_unique<D::CommentsT>();
+  auto& source =
+      snapshot.sources.emplace_back(std::make_unique<R::SourceInfoT>());
+  source->path = "externals/child/definitions/a/README.md";
+  source->hash = "hash";
+  source->size_bytes = 3;
+  source->document = {'a', 0, 'b'};
+
+  R::ReplyT reply;
+  reply.value.Set(std::move(snapshot));
+  R::MessageT message;
+  message.payload.Set(std::move(reply));
+  flatbuffers::FlatBufferBuilder b;
+  R::FinishMessageBuffer(b, R::Message::Pack(b, &message));
+  H::ProjectOperateRequestT operation;
+  H::ProjectReplaceDocumentsT replacement;
+  replacement.expected_rev = kRevision;
+  operation.body.Set(std::move(replacement));
+  OperationContext context;
+  context.origin = "ui";
+  context.authorize = [&](SavePlan&, const SaveBase& base) {
+    EXPECT_EQ(base.revision, kRevision);
+    EXPECT_EQ(json::Text(json::Object(base.files.at("tsugumi.json")), "name"),
+              "Inspected");
+    EXPECT_EQ(
+        json::Text(json::Object(base.files.at("definitions/draft/_card.json")),
+                   "type"),
+        "draft");
+    EXPECT_TRUE(base.files.contains("definitions/draft/_comments.json"));
+    EXPECT_FALSE(base.files.contains("definitions/draft/README.md"));
+    const auto* path = "externals/child/definitions/a/README.md";
+    EXPECT_EQ(base.files.at(path), std::string("a\0b", 3));
+    EXPECT_EQ(base.sources.at(path).hash, "hash");
+    EXPECT_EQ(base.sources.at(path).size_bytes, 3u);
+  };
+  bool saved = false;
+  ProjectOperations().Execute(
+      operation, context,
+      [&](const auto& method, const auto&) -> OperationReply {
+        if (method == "operation_get")
+          return {R"({"reply":"OperationResult","value":{"state":"unknown"}})",
+                  {}};
+        EXPECT_EQ(method, "project_inspect");
+        return {
+            {},
+            {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()}};
+      },
+      [&](const SavePlan& plan) -> OperationReply {
+        EXPECT_EQ(plan.base_rev, kRevision);
+        saved = true;
+        return {};
+      });
+  EXPECT_TRUE(saved);
+}
+
 TEST(ProjectOperations, CoreRejectsInvalidOperationIdentity) {
   H::ProjectOperateRequestT request;
   request.project_id = "p";
   int calls = 0;
   EXPECT_THROW(
-      ProjectOperations().Execute(
+      ExecuteTestOperation(
           request, {},
           [&](const auto& method, const auto& args) -> OperationReply {
             ++calls;
@@ -107,14 +179,13 @@ TEST(ProjectOperations, RevisionConflictReturnsBeforeAnotherSave) {
                                    {"value", json::Encode(value)}}),
         {}};
   };
-  ProjectOperations operations;
-  const auto rejected = operations.Execute(request, {"ui", {}, {}, {}}, call);
+  const auto rejected = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   const auto reply = json::Object(rejected.json);
   EXPECT_EQ(json::Text(reply, "reply"), "Failure");
   EXPECT_EQ(json::Text(json::Object(reply.at("value")), "kind"),
             "revision_conflict");
   ASSERT_EQ(saves, 1);
-  const auto result = operations.Execute(request, {"ui", {}, {}, {}}, call);
+  const auto result = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   EXPECT_EQ(json::Text(json::Object(result.json), "reply"), "SaveResult");
   EXPECT_EQ(saves, 2);
 }
@@ -125,7 +196,7 @@ namespace tsugumi::host {
 namespace {
 TEST(ProjectOperationUndo, UnrelatedWriterChangesSurviveAndConflictsBlockUndo) {
   SaveBase before;
-  before.snapshot["rev"] = "1";
+  before.revision = 1;
   before.files["tsugumi.json"] =
       R"({"name":"old","canvas":{"cards":[],"connections":[]}})";
   const json::Members forward{
@@ -134,13 +205,14 @@ TEST(ProjectOperationUndo, UnrelatedWriterChangesSurviveAndConflictsBlockUndo) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return std::nullopt;
   };
-  auto inverse = ReverseProjectChanges(forward, before, read);
+  auto inverse = ReverseProjectChanges(ReadSavePlan(forward), before, read);
   ASSERT_EQ(inverse.edits.size(), 1);
   SaveBase current = before;
   current.files["tsugumi.json"] =
       R"({"name":"new","canvas":{"cards":[],"connections":[]},"agentExcludedPaths":["private"]})";
   const auto plan = PrepareProjectEdits(inverse, current, read);
-  const auto change = json::Object(json::Array(plan.at("changes")).front());
+  const auto change =
+      json::Object(json::Array(SaveArguments(plan).at("changes")).front());
   const auto restored =
       json::Object(json::Text(json::Object(change.at("value")), "json"));
   EXPECT_EQ(json::Text(restored, "name"), "old");
@@ -151,7 +223,7 @@ TEST(ProjectOperationUndo, UnrelatedWriterChangesSurviveAndConflictsBlockUndo) {
     PrepareProjectEdits(inverse, current, read);
     FAIL() << "Undo must refuse a conflicting writer";
   } catch (const Failure& failure) {
-    EXPECT_EQ(failure.code, "value_conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::value_conflict);
   }
 }
 
@@ -165,7 +237,7 @@ auto LayoutChange(const std::string& view) -> json::Members {
 
 TEST(ProjectOperationUndo, RenameDoesNotResurrectAnotherWritersDeletedGroup) {
   SaveBase before;
-  before.snapshot["rev"] = "1";
+  before.revision = 1;
   before.files["layout.bin"] = R"({"groups":[{"id":"g","name":"old"}]})";
   const auto forward = LayoutChange(
       R"({"groups":[{"id":"g","name":"new"},{"id":"other"}]})");
@@ -176,12 +248,14 @@ TEST(ProjectOperationUndo, RenameDoesNotResurrectAnotherWritersDeletedGroup) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return std::nullopt;
   };
-  const auto inverse = ReverseProjectChanges(forward, before, read);
+  const auto inverse =
+      ReverseProjectChanges(ReadSavePlan(forward), before, read);
   SaveBase current = before;
   current.files["layout.bin"] = R"({"groups":[{"id":"g","name":"new"}]})";
   const auto plan = PrepareProjectEdits(inverse, current, read);
-  EXPECT_EQ(json::Array(plan.at("changes")).size(), 1);
-  const auto change = json::Object(json::Array(plan.at("changes")).front());
+  EXPECT_EQ(json::Array(SaveArguments(plan).at("changes")).size(), 1);
+  const auto change =
+      json::Object(json::Array(SaveArguments(plan).at("changes")).front());
   const auto layout =
       json::Object(LayoutView(DecodeSourceBytes(json::Object(change.at("value")).at("layout"))));
   const auto groups = json::Array(layout.at("groups"));
@@ -192,7 +266,7 @@ TEST(ProjectOperationUndo, RenameDoesNotResurrectAnotherWritersDeletedGroup) {
 
 TEST(ProjectOperationUndo, MoveUndoPreservesThePreviouslyAcceptedPortOrder) {
   SaveBase before;
-  before.snapshot["rev"] = "1";
+  before.revision = 1;
   before.files["layout.bin"] =
       R"({"cards":{"a":{"x":10,"y":20,"inputOrder":["second","first"]}}})";
   const auto move = LayoutChange(
@@ -200,18 +274,19 @@ TEST(ProjectOperationUndo, MoveUndoPreservesThePreviouslyAcceptedPortOrder) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return std::nullopt;
   };
-  const auto inverse = ReverseProjectChanges(move, before, read);
+  const auto inverse = ReverseProjectChanges(ReadSavePlan(move), before, read);
   SaveBase current = before;
   current.files["layout.bin"] =
       R"({"cards":{"a":{"x":30,"y":20,"inputOrder":["first","second"]}},"notes":[{"id":"other"}]})";
   const auto plan = PrepareProjectEdits(inverse, current, read);
   const auto value = json::Object(
-      json::Object(json::Array(plan.at("changes")).front()).at("value"));
+      json::Object(json::Array(SaveArguments(plan).at("changes")).front())
+          .at("value"));
   const auto raw = LayoutView(DecodeSourceBytes(value.at("layout")));
   const auto place = json::Object(json::Object(json::Object(raw).at("cards")).at("a"));
   EXPECT_EQ(json::Array(place.at("inputOrder")), json::Array(R"(["second","first"])"));
   EXPECT_DOUBLE_EQ(std::stod(place.at("x")), 10);
-  EXPECT_NE(raw.find(R"("id":"other")"), std::string::npos);
+  EXPECT_TRUE(raw.contains(R"("id":"other")"));
 }
 }  // namespace
 }  // namespace tsugumi::host
@@ -271,9 +346,8 @@ TEST(ProjectOperations,
                                        {"value", json::Encode(value)}}),
             {}};
   };
-  ProjectOperations executor;
-  const auto first = executor.Execute(request, {"ui", {}, {}, {}}, call);
-  const auto repeat = executor.Execute(request, {"ui", {}, {}, {}}, call);
+  const auto first = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
+  const auto repeat = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   EXPECT_EQ(first.json, repeat.json);
   EXPECT_EQ(reads, 1);
   EXPECT_EQ(applications, 1);
@@ -288,7 +362,6 @@ TEST(ProjectOperationLayout,
   const std::string project =
       R"({"canvas":{"cards":[{"id":"a"}],"connections":[]}})";
   H::LayoutSceneT scene;
-  scene.flow = "topToBottom";
   auto card = std::make_unique<H::LayoutCardT>();
   card->id = "a";
   card->x = 999;
@@ -308,6 +381,127 @@ TEST(ProjectOperationLayout,
       {}, false, &scene);
   const auto layout = json::Object(arranged);
   EXPECT_FALSE(layout.contains("boundary"));
+}
+
+// One output feeds three inputs, another feeds two.
+auto FanScene() -> H::LayoutSceneT {
+  H::LayoutSceneT scene;
+  scene.grid = 20;
+  auto port = [](const std::string& name, double x, double y) {
+    auto p = std::make_unique<H::LayoutPortT>();
+    p->name = name;
+    p->x = x;
+    p->y = y;
+    return p;
+  };
+  for (const auto* id : {"s", "t1", "t2", "t3"}) {
+    auto card = std::make_unique<H::LayoutCardT>();
+    card->id = id;
+    card->width = 160;
+    card->height = 120;
+    if (std::string(id) == "s") {
+      card->outputs.push_back(port("out", 40, 120));
+      card->outputs.push_back(port("few", 120, 120));
+    } else {
+      card->inputs.push_back(port("in", 40, 0));
+      card->inputs.push_back(port("b", 120, 0));
+    }
+    scene.cards.push_back(std::move(card));
+  }
+  for (const auto& [from_port, to, to_port] :
+       std::vector<std::tuple<std::string, std::string, std::string>>{
+           {"out", "t1", "in"},
+           {"out", "t2", "in"},
+           {"out", "t3", "in"},
+           {"few", "t1", "b"},
+           {"few", "t2", "b"}}) {
+    auto wire = std::make_unique<H::LayoutWireT>();
+    wire->from = "s";
+    wire->from_port = from_port;
+    wire->to = to;
+    wire->to_port = to_port;
+    scene.wires.push_back(std::move(wire));
+  }
+  return scene;
+}
+constexpr auto kFanProject =
+    R"({"canvas":{"cards":[{"id":"s"},{"id":"t1"},{"id":"t2"},{"id":"t3"}],)"
+    R"("connections":[)"
+    R"({"from":{"card":"s","port":"out"},"to":{"card":"t1","port":"in"}},)"
+    R"({"from":{"card":"s","port":"out"},"to":{"card":"t2","port":"in"}},)"
+    R"({"from":{"card":"s","port":"out"},"to":{"card":"t3","port":"in"}},)"
+    R"({"from":{"card":"s","port":"few"},"to":{"card":"t1","port":"b"}},)"
+    R"({"from":{"card":"s","port":"few"},"to":{"card":"t2","port":"b"}}]}})";
+
+TEST(ProjectOperationLayout, ArrangePlacesJunctionsOnOutputsWithThreeInputs) {
+  const auto scene = FanScene();
+  // The output with two inputs gets none of its own.
+  const auto arranged = ArrangeProjectLayout(
+      kFanProject, R"({"cards":{"s":{"x":0,"y":0}}})", {}, false, &scene);
+  const auto cards = json::Object(json::Object(arranged).at("cards"));
+  auto at = [&](const std::string& id, const char* axis) {
+    return std::stod(json::Object(cards.at(id)).at(axis));
+  };
+  const auto source = json::Object(cards.at("s"));
+  ASSERT_TRUE(source.contains("junctions"));
+  const auto list = json::Array(source.at("junctions"));
+  ASSERT_EQ(list.size(), 1U);
+  const auto junction = json::Object(list[0]);
+  EXPECT_EQ(json::Text(junction, "port"), "out");
+  for (const auto* id : {"t1", "t2", "t3"})
+    EXPECT_FALSE(json::Object(cards.at(id)).contains("junctions"));
+  // Below the output, in the middle of the lane to its nearest input; across
+  // the flow at the median of its inputs.
+  const double sy = at("s", "y") + 120;
+  double nearest = 1e9;
+  std::vector<double> xs;
+  for (const auto* id : {"t1", "t2", "t3"}) {
+    nearest = std::min(nearest, at(id, "y"));
+    xs.push_back(at(id, "x") + 40);
+  }
+  std::sort(xs.begin(), xs.end());
+  EXPECT_DOUBLE_EQ(std::stod(junction.at("y")),
+                   sy + (nearest - sy) / 2);
+  EXPECT_DOUBLE_EQ(std::stod(junction.at("x")), xs[1]);
+
+  // A junction goes with its Card when the Card is moved.
+  H::ProjectMoveT move;
+  move.cards = {"s"};
+  move.dx = 30;
+  move.dy = 10;
+  move.scene = std::make_unique<H::LayoutSceneT>(FanScene());
+  const auto moved = json::Object(json::Object(json::Object(
+      MoveProjectLayout(kFanProject, arranged, {}, move)).at("cards")).at("s"));
+  const auto after = json::Object(json::Array(moved.at("junctions"))[0]);
+  EXPECT_DOUBLE_EQ(std::stod(after.at("x")), std::stod(junction.at("x")) + 30);
+  EXPECT_DOUBLE_EQ(std::stod(after.at("y")), std::stod(junction.at("y")) + 10);
+  // Arranged layouts are valid layout.bin views.
+  EXPECT_NO_THROW(SplitLayoutView(arranged));
+
+  // One placed by hand on the output with two inputs stays and moves by the
+  // same rule; one on an output without inputs goes.
+  const auto rearranged = json::Object(json::Object(ArrangeProjectLayout(
+      kFanProject,
+      R"({"cards":{"s":{"x":0,"y":0,"junctions":[{"port":"few","x":5,"y":5}]},)"
+      R"("t1":{"x":0,"y":400,"junctions":[{"port":"gone","x":5,"y":5}]}}})",
+      {}, false, &scene)).at("cards"));
+  EXPECT_FALSE(json::Object(rearranged.at("t1")).contains("junctions"));
+  const auto kept = json::Array(json::Object(rearranged.at("s")).at("junctions"));
+  ASSERT_EQ(kept.size(), 2U);
+  const auto few = json::Object(
+      kept[json::Text(json::Object(kept[0]), "port") == "few" ? 0 : 1]);
+  EXPECT_EQ(json::Text(few, "port"), "few");
+  auto now = [&](const std::string& id, const char* axis) {
+    return std::stod(json::Object(rearranged.at(id)).at(axis));
+  };
+  const double few_y = now("s", "y") + 120;
+  double few_nearest = 1e9;
+  for (const auto* id : {"t1", "t2"})
+    few_nearest = std::min(few_nearest, now(id, "y"));
+  EXPECT_DOUBLE_EQ(std::stod(few.at("y")), few_y + (few_nearest - few_y) / 2);
+  // The median of two inputs: halfway between them.
+  EXPECT_DOUBLE_EQ(std::stod(few.at("x")),
+                   (now("t1", "x") + now("t2", "x")) / 2 + 120);
 }
 }  // namespace
 }  // namespace tsugumi::host
@@ -365,10 +559,10 @@ class TransformationProject {
     request.project_id = "p";
     request.op_id = crypto::uuid4();
     request.body = std::move(body);
-    return ProjectOperations().Execute(
-        request, context, [&](const auto& method, const auto& args) {
-          return Call(method, args);
-        });
+    return ExecuteTestOperation(request, context,
+                                [&](const auto& method, const auto& args) {
+                                  return Call(method, args);
+                                });
   }
   auto Apply(H::ProjectOperationBodyUnion body) -> H::ProjectEditsT {
     const auto reply = Execute(std::move(body));
@@ -496,7 +690,9 @@ class TransformationProject {
     } else {
       EXPECT_EQ(method, "project_save");
       std::map<std::string, std::string> layouts;
-      EXPECT_EQ(json::UInt(args.at("base_rev")), saves);
+      EXPECT_EQ(
+          json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))),
+          saves);
       for (const auto& raw : json::Array(args.at("changes"))) {
         const auto change = json::Object(raw),
                    v = json::Object(change.at("value"));
@@ -748,7 +944,7 @@ TEST(ProjectOperationTransform, AgentCannotDropOrRelocateAnExcludedTree) {
         project.Apply(std::move(body));
         FAIL() << "expected refusal";
       } catch (const Failure& failure) {
-        EXPECT_EQ(failure.code, "not_found");
+        EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::not_found);
       }
       EXPECT_EQ(project.saves, 0);
       EXPECT_EQ(project.files, before);
@@ -862,14 +1058,13 @@ TEST(ProjectOperationTransform, UntangleThenAtomicMoveAndUndoRetainPortOrder) {
       {"tsugumi.json",
        R"({"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"d"}],"connections":[{"from":{"card":"a","port":"out"},"to":{"card":"d","port":"q"}},{"from":{"card":"b","port":"out"},"to":{"card":"d","port":"p"}}]}})"},
       {"layout.bin",
-       R"({"flow":"topToBottom","cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0},"d":{"x":100,"y":300}}})"},
+       R"({"cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0},"d":{"x":100,"y":300}}})"},
       {"definitions/a/_card.json", ::tsugumi::test::FixtureCodeCard()},
       {"definitions/b/_card.json", ::tsugumi::test::FixtureCodeCard()},
       {"definitions/d/_card.json",
        ::tsugumi::test::FixtureCodeCard(
            R"({"inputs":[{"name":"p"},{"name":"q"}]})")}};
   H::LayoutSceneT scene;
-  scene.flow = "topToBottom";
   for (const auto& id : {"a", "b", "d"}) {
     auto card = std::make_unique<H::LayoutCardT>();
     card->id = id;
@@ -914,14 +1109,14 @@ TEST(ProjectOperationTransform, UntangleThenAtomicMoveAndUndoRetainPortOrder) {
   EXPECT_TRUE(DocumentsEqual(project.files.at("layout.bin"), accepted));
 
   const std::string unplaced =
-      R"({"flow":"topToBottom","cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0}}})";
+      R"({"cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0}}})";
   project.files["layout.bin"] = unplaced;
   H::ProjectReplaceDocumentsT update;
   update.expected_rev = project.saves;
   auto layout = std::make_unique<H::ProjectDocumentT>();
   layout->path = "layout.bin";
   layout->json =
-      R"({"flow":"topToBottom","cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0},"d":{"inputOrder":["q","p"]}}})";
+      R"({"cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0},"d":{"inputOrder":["q","p"]}}})";
   update.documents.push_back(std::move(layout));
   project.Apply(std::move(update));
   const auto saved = project.files.at("layout.bin");
@@ -952,7 +1147,8 @@ TEST(ProjectOperationTransform, FirstNotesAndGroupsUseIndependentEntityEdits) {
     step->field = field;
     edit.selector.push_back(std::move(step));
     auto match = std::make_unique<H::ProjectSelectorT>();
-    match->match_json = json::Encode(json::Members{{"id", json::Quote(id)}});
+    match->match = ParseStructuredValue(
+        json::Encode(json::Members{{"id", json::Quote(id)}}));
     edit.selector.push_back(std::move(match));
     edit.old_value = std::make_unique<H::ProjectValueT>();
     edit.new_value = std::make_unique<H::ProjectValueT>();

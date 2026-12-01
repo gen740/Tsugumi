@@ -16,13 +16,15 @@ struct ToolCall;
 auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
                           uint64_t id) -> std::string;
 
+// Reads whose lost reply cannot leave a project operation to reconcile.
+auto IsReadOnlyProjectRequest(std::string_view name) -> bool;
+
 struct CatalogTool {
   ToolSpec spec;
   std::string request_name;
   bool host = false;
   bool mutating = false;
   bool has_origin = false;
-  bool approval_required = false;
 };
 
 enum class ModelRole { Main, Helper, ScopedHelper, Guide };
@@ -30,7 +32,6 @@ enum class ModelRole { Main, Helper, ScopedHelper, Guide };
 class Catalog {
  public:
   Catalog();
-  auto shared() const -> json::Members;
   auto tools() const -> const std::vector<CatalogTool>& { return tools_; }
   auto Find(std::string_view name) const -> const CatalogTool*;
   auto AllSpecs() const -> std::vector<ToolSpec>;

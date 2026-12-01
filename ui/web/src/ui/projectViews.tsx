@@ -4,10 +4,12 @@ import { useEffect, useState } from 'react'
 import { app } from '../model/app'
 import { nixPathLockStatus } from '../model/nixPath'
 import { useObserve } from '../model/observable'
-import { FLOW_LABELS, FlowDirection } from '../model/prefs'
-import { definitionIcon, definitionKind, errorText, formatBytes, key, KIND_LABEL, path, ProjectSession } from '../model/session'
+import { definitionIcon, definitionKind, KIND_LABEL } from '../model/cardDefinition'
+import { ProjectSession } from '../model/session'
+import { key, path } from '../model/documentValues'
+import { formatBytes, localInput } from '../model/format'
 import { arr, bool, clone, get, isObj, J, JNum, numText, obj, parse, serialize, str } from '../../shared/json'
-import { R, s } from '../wire/rpc'
+import { R, s, rpcErrorText } from '../wire/rpc'
 import { DEFINITION_DRAG } from './actions'
 import { Button, Confirm, Empty, Form, HSplit, InfoButton, MenuButton, Row, Section, Select, Spinner, TextField, Toggle, Value } from './controls'
 import { CodeEditor } from './editor'
@@ -68,7 +70,7 @@ export function CardDatabaseView({ session, definition }: { session: ProjectSess
     try {
       card = parse(cardText)
     } catch (e) {
-      setParseError(L('JSON として読めません: {0}', errorText(e)))
+      setParseError(L('JSON として読めません: {0}', rpcErrorText(e)))
       return
     }
     setParseError(undefined)
@@ -154,10 +156,9 @@ export function CardDatabaseView({ session, definition }: { session: ProjectSess
 
 // ---- Project settings --------------------------------------------------------------
 
-export type ProjectSettingsPane = 'general' | 'canvas' | 'history' | 'cache' | 'secrets' | 'hostPaths'
+export type ProjectSettingsPane = 'general' | 'history' | 'cache' | 'secrets' | 'hostPaths'
 export const PROJECT_SETTINGS_PANES: { id: ProjectSettingsPane; title: string; icon: string }[] = [
   { id: 'general', title: L('名前と実行環境'), icon: 'folder.badge.gearshape' },
-  { id: 'canvas', title: 'Canvas', icon: 'rectangle.3.group' },
   { id: 'history', title: L('実行履歴'), icon: 'clock.arrow.circlepath' },
   { id: 'cache', title: L('ビルドキャッシュ'), icon: 'shippingbox' },
   { id: 'hostPaths', title: L('ホストパス'), icon: 'folder' },
@@ -169,7 +170,6 @@ export function ProjectSettingsContent({ pane, session }: { pane: ProjectSetting
   useObserve(session)
   switch (pane) {
     case 'general': return <GeneralProjectSettings key={session.key} session={session} />
-    case 'canvas': return <CanvasProjectSettings session={session} />
     case 'history': return <RunHistorySettings key={session.key} session={session} />
     case 'cache': return <CacheSettings key={session.key} session={session} />
     case 'hostPaths': return <HostPathsSettings key={session.key} session={session} />
@@ -244,7 +244,7 @@ function NixPathRows({ session, prefix }: { session: ProjectSession; prefix: str
     setWorking(true)
     setMessage(undefined)
     try { await session.updateNixPathLock(prefix, name) }
-    catch (e) { setMessage(errorText(e)) }
+    catch (e) { setMessage(rpcErrorText(e)) }
     finally { setWorking(false) }
   }
   const saveDraft = () => {
@@ -302,18 +302,35 @@ function NixPathRows({ session, prefix }: { session: ProjectSession; prefix: str
   </div>
 }
 
-const recordingKeys = ['recordLogs', 'recordIO'] as const
+const recordingKeys = ['recordLogs', 'recordIO', 'recordViews', 'pushOutputs'] as const
 function projectRecording(project: J) {
-  return { recordLogs: bool(get(project, 'recordLogs'))!, recordIO: bool(get(project, 'recordIO'))! }
+  return {
+    recordLogs: bool(get(project, 'recordLogs'))!,
+    recordIO: bool(get(project, 'recordIO'))!,
+    recordViews: bool(get(project, 'recordViews')) ?? true,
+    pushOutputs: bool(get(project, 'pushOutputs')) ?? true,
+  }
 }
+// [key, label, min, max]
 const limitFields = [
-  ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 1073741824n],
-  ['outputLimitBytes', L('出力の保存上限（バイト）'), 18446744073709551615n],
-  ['outputLimitEntries', L('出力の保存件数上限'), 18446744073709551615n],
+  ['logLimitBytes', L('呼び出しごとのログ上限（バイト）'), 0n, 1073741824n],
+  ['outputLimitBytes', L('出力の保存上限（バイト）'), 0n, 18446744073709551615n],
+  ['outputLimitEntries', L('出力の保存件数上限'), 0n, 18446744073709551615n],
+  ['runWorkerLimit', L('実行ごとのワーカー呼び出し上限'), 0n, 18446744073709551615n],
+  ['maxConcurrency', L('並列実行数'), 1n, 64n],
+  ['nixJobs', L('Nix のジョブ数'), 0n, 18446744073709551615n],
+  ['nixCores', L('Nix のコア数'), 0n, 18446744073709551615n],
 ] as const
 type LimitKey = typeof limitFields[number][0]
+const limitHelp: Partial<Record<LimitKey, string>> = {
+  logLimitBytes: L('0〜1073741824。0 の場合もログは実行中に表示されます。'),
+  maxConcurrency: L('同時に動かす呼び出しの上限です。1〜64。実行は開始したときの値を使います。'),
+  nixJobs: L('Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。'),
+  nixCores: L('Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。'),
+}
 const projectLimits = (project: J) => Object.fromEntries(
-  limitFields.map(([key]) => [key, numText(get(project, key)) ?? ''])) as Record<LimitKey, string>
+  limitFields.map(([key]) => [key, numText(get(project, key)) ?? ''])
+) as Record<LimitKey, string>
 
 function GeneralProjectSettings({ session }: { session: ProjectSession }) {
   const [selectedProject, setSelectedProject] = useState(() => clone(session.project))
@@ -328,7 +345,7 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
   const changedRecording = recordingKeys.filter(k => recording[k] !== savedRecording[k])
   const savedLimits = projectLimits(selectedProject)
   const changedLimits = limitFields.filter(([key]) => limits[key] !== savedLimits[key])
-  const validLimits = limitFields.every(([key, , max]) => /^\d+$/.test(limits[key]) && BigInt(limits[key]) <= max)
+  const validLimits = limitFields.every(([key, , min, max]) => /^\d+$/.test(limits[key]) && BigInt(limits[key]) >= min && BigInt(limits[key]) <= max)
   const [message, setMessage] = useState<string>()
   const [revisionEdit] = useState(() => { const e = new RevisionEdit(); e.reload(session.rev); return e })
   useObserve(revisionEdit)
@@ -390,20 +407,22 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
           <Section info={L('信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。')}>
             <Row label={L('このプロジェクトを信頼する')}><Toggle checked={session.projectTrust === 1} disabled={!!session.trustedFolder} onChange={(trusted) => void session.setProjectTrust(trusted)} /></Row>
           </Section>
-          <Section title={L('記録の既定値')}>
+          <Section title={L('実行と記録の設定')}>
             <Row label={L('標準出力と標準エラーを記録')}><Toggle checked={recording.recordLogs} onChange={recordLogs => setRecording({ ...recording, recordLogs })} /></Row>
             <Row label={L('入出力の値を記録')}><Toggle checked={recording.recordIO} onChange={recordIO => setRecording({ ...recording, recordIO })} /></Row>
-            {limitFields.map(([key, label]) => <Row key={key} label={label}
-              help={key === 'logLimitBytes' ? L('0〜1073741824。0 の場合もログは実行中に表示されます。') : undefined}>
+            <Row label={L('実行終了時のビューの画像を記録')}><Toggle checked={recording.recordViews} onChange={recordViews => setRecording({ ...recording, recordViews })} /></Row>
+            {limitFields.map(([key, label]) => <Row key={key} label={label} help={limitHelp[key]}>
               <TextField value={limits[key]} onChange={value => setLimits(current => ({ ...current, [key]: value }))} mono />
             </Row>)}
             <Row><span className="secondary caption">{L('実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。')}</span></Row>
           </Section>
           <TrustedFoldersSettings />
+          <Section title={L('バイナリキャッシュ')}>
+            <Row label={L('ビルド出力をキャッシュに送信')}><Toggle checked={recording.pushOutputs} onChange={pushOutputs => setRecording({ ...recording, pushOutputs })} /></Row>
+          </Section>
           <NixPathSettings session={session} />
           <Section>
             <Value label={L('場所')} value={session.dir} />
-            <Value label={L('ファイル形式')} value={numText(get(session.project, 'formatVersion')) ?? ''} />
           </Section>
         </Form>
       </div>
@@ -417,28 +436,6 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
       </div>
     </div>
   )
-}
-
-/** How the project's Cards are laid out (layout.bin, applied at once). */
-function CanvasProjectSettings({ session }: { session: ProjectSession }) {
-  return (
-    <div className="scroll fill">
-      <Form>
-        <Section footer={<span className="label" style={{ color: 'var(--orange)' }}><Icon name="exclamationmark.triangle" />{L('変えると Card の配置と線が合わなくなることがあります（「整列」で並べ直せます）。')}</span>}>
-          <Row label={L('流れの向き')} help={L('このプロジェクトの Card を並べた向きです（layout.bin に保存され、すぐ反映されます）。線の引き方と「整列」がこの向きに合わせます。')}>
-            <Select<FlowDirection> value={session.flow} onChange={(f) => session.setFlow(f)}
-              options={(Object.keys(FLOW_LABELS) as FlowDirection[]).map((f) => ({ value: f, label: FLOW_LABELS[f] }))} />
-          </Row>
-        </Section>
-      </Form>
-    </div>
-  )
-}
-
-/** A date as the value of a datetime-local field (local time). */
-const localInput = (d: Date) => {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function RunHistorySettings({ session }: { session: ProjectSession }) {
@@ -457,7 +454,7 @@ function RunHistorySettings({ session }: { session: ProjectSession }) {
       setMessage(L('{0} 件の実行を削除し、{1} を解放しました。', r.deletedRuns ?? 0n, formatBytes(r.freedBytes ?? 0n)))
     } catch (e) {
       setFailed(true)
-      setMessage(L('削除できませんでした: {0}', errorText(e)))
+      setMessage(L('削除できませんでした: {0}', rpcErrorText(e)))
     }
     setWorking(false)
   }
@@ -465,7 +462,7 @@ function RunHistorySettings({ session }: { session: ProjectSession }) {
     <div className="col fill">
       <div className="scroll flex1">
         <Form>
-          <Section title={L('削除')} info={L('実行記録、保存した値、ログ、実行が所有する成果物（.tsugumi/artifacts/<run>）と scratch を削除します。実行中は削除できません。')}>
+          <Section title={L('削除')} info={L('実行記録、保存した値、ログ、実行が所有する成果物（.tsugumi/artifacts/<run>）を削除します。実行中は削除できません。')}>
             <Row label={L('対象')}>
               <Select<'before' | 'all'> value={scope} onChange={setScope}
                 options={[{ value: 'before', label: L('指定した日時より前に終わった実行') }, { value: 'all', label: L('すべての実行') }]} />
@@ -490,37 +487,9 @@ function RunHistorySettings({ session }: { session: ProjectSession }) {
   )
 }
 
-/** The same row controls and selected total used by the cache pane. */
-export function ScratchRows({ candidates, selected, onSelect, disabled = false, onDelete }: { candidates: R.RunScratchUsageT[]; selected: Set<string>; onSelect: (path: string, on: boolean) => void; disabled?: boolean; onDelete: (paths: string[]) => void }) {
-  const selection = candidates.filter(p => selected.has(s(p.path)))
-  return <>
-    {candidates.map(p => <div className="row gap8" key={s(p.path)}>
-      <Toggle kind="checkbox" label={s(p.path)} checked={selected.has(s(p.path))} onChange={on => onSelect(s(p.path), on)} />
-      <span>{p.sizeUnknown ? L('不明') : formatBytes(p.bytes)}</span>
-    </div>)}
-    <Value label={L('削除対象の合計')} value={formatBytes(selection.filter(p => !p.sizeUnknown).reduce((n, p) => n + p.bytes, 0n))} />
-    {selection.some(p => p.sizeUnknown) && <div className="caption secondary">{L('合計は容量不明のフォルダを除きます。')}</div>}
-    <Button kind="destructive" disabled={disabled || !selection.length} onClick={() => onDelete(selection.map(p => s(p.path)))}>{L('選択した scratch を削除…')}</Button>
-  </>
-}
-
 function CacheSettings({ session }: { session: ProjectSession }) {
   useObserve(session)
-  const [selectedScratch, setSelectedScratch] = useState<Set<string>>(() => new Set())
-  const [scratchSelection, setScratchSelection] = useState<string[]>()
-  const [scratchResult, setScratchResult] = useState<R.RunScratchDeleteResultT>()
   useEffect(() => { void session.refreshCacheUsage() }, [session])
-  const scratch = session.cacheUsage?.projects.find(p => s(p.project) === s(session.cacheUsage?.currentProject))?.runScratch ?? []
-  const candidates = scratch.filter(p => s(p.path) !== `runs/${s(session.cacheUsage?.protectedRun)}`)
-  const deleteScratch = async () => {
-    setWorking(true)
-    setMessage(undefined)
-    const paths = scratchSelection ?? []
-    setScratchSelection(undefined)
-    try { setScratchResult(await session.deleteRunScratch(paths)); setSelectedScratch(new Set()) }
-    catch (e) { setMessage(L('削除できませんでした: {0}', errorText(e))) }
-    setWorking(false)
-  }
   const [clearTarget, setClearTarget] = useState(session)
   const [result, setResult] = useState<R.ProjectCacheClearResultT>()
   const [working, setWorking] = useState(false)
@@ -533,7 +502,7 @@ function CacheSettings({ session }: { session: ProjectSession }) {
       setResult(await clearTarget.clearBuildCache())
       await session.refreshCacheUsage()
     } catch (e) {
-      setMessage(L('削除できませんでした: {0}', errorText(e)))
+      setMessage(L('削除できませんでした: {0}', rpcErrorText(e)))
     }
     setWorking(false)
   }
@@ -544,7 +513,7 @@ function CacheSettings({ session }: { session: ProjectSession }) {
         <div className="headline">{L('キャッシュ使用量')}</div>
         <Value label={L('合計（共有パスは一度だけ計上）')} value={session.cacheUsage?.buildBytes != null ? formatBytes(session.cacheUsage.buildBytes) : L('計測中または取得できません')} />
         {session.cacheUsage?.storeAvailableBytes != null && <Value label={L('store ディスクの空き')} value={formatBytes(session.cacheUsage.storeAvailableBytes)} />}
-        <div className="row"><InfoButton>{L('ビルドキャッシュは NAR サイズの概算、scratch はリンクをたどらずに合計したファイルサイズです。共有する依存関係は各プロジェクトにも含まれるため、ビルドの内訳の和と合計は異なります。設定を開いたときに計測します。')}</InfoButton></div>
+        <div className="row"><InfoButton>{L('ビルドキャッシュは NAR サイズの概算です。共有する依存関係は各プロジェクトにも含まれるため、ビルドの内訳の和と合計は異なります。設定を開いたときに計測します。')}</InfoButton></div>
         {session.cacheUsage?.measuredAt != null && <Value label={L('計測日時')} value={new Date(Number(session.cacheUsage.measuredAt)).toLocaleString()} />}
         {session.cacheUsage?.error && <div className="caption selectable">{s(session.cacheUsage.error)}</div>}
         {session.cacheUsage?.projects.map(p => {
@@ -553,24 +522,12 @@ function CacheSettings({ session }: { session: ProjectSession }) {
             <div className="row gap8"><span className="headline flex1">{s(p.name)}</span><Button kind="destructive" disabled={!target?.connected || working || !!target?.runActive}
               onClick={() => { if (target) { setClearTarget(target); setConfirm(true) } }}>{L('削除')}</Button></div>
             <Value label={L('ビルドキャッシュ')} value={p.buildBytes !== null ? formatBytes(p.buildBytes) : L('取得できません')} />
-            <Value label={L('実行の scratch（合計）')} value={p.scratchBytes !== null ? formatBytes(p.scratchBytes) : L('取得できません')} />
             <Value label={L('root の最終使用')} value={p.lastUsed !== null ? new Date(Number(p.lastUsed)).toLocaleString() : L('不明')} />
             {!target && <div className="caption secondary">{L('削除するにはこのプロジェクトを開いてください。')}</div>}
             {p.error && <div className="caption selectable">{s(p.error)}</div>}
           </div>
         })}
       </div>
-      <div className="row"><InfoButton>{L('過去の scratch は自動では削除しません。削除するフォルダと容量を確認してください。最新の実行の scratch は再実行のため残します。保持した記録・成果物・最後の入力は別に残ります。')}</InfoButton></div>
-      <div className="groupbox col gap4">
-        <div className="headline">{L('このプロジェクトの過去の scratch')}</div>
-        <ScratchRows candidates={candidates} selected={selectedScratch} disabled={working || session.runActive || !session.connected} onDelete={setScratchSelection} onSelect={(path, on) => setSelectedScratch(before => {
-          const next = new Set(before); if (on) next.add(path); else next.delete(path); return next
-        })} />
-        {scratchResult && <Value label={L('解放')} value={formatBytes(scratchResult.freedBytes)} />}
-        {!!scratchResult?.retained.length && <div>{L('削除できず残ったフォルダ')}: {scratchResult.retained.map(s).join(', ')}</div>}
-      </div>
-      {scratchSelection && <Confirm title={L('選択した過去の scratch を削除しますか？')} confirm={L('削除')}
-        onConfirm={() => void deleteScratch()} onCancel={() => setScratchSelection(undefined)} />}
       {result && (
         <div className="groupbox col gap4">
           <div className="headline">{L('結果')}</div>

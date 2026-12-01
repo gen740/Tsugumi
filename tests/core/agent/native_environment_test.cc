@@ -91,23 +91,21 @@ TEST(NativeEnvironment, StartsWithOnlyRuntimeEnvironmentAndScopedBroker) {
       ASSERT_EQ(::waitpid(static_cast<pid_t>(pid), &status, 0), pid);
       ASSERT_EQ(status, 0);
       const auto output = Read(launch.log);
-      EXPECT_EQ(output.find("host-secret"), std::string::npos);
+      EXPECT_FALSE(output.contains("host-secret"));
       for (const auto& name : storage_names)
-        EXPECT_NE(output.find(name + "=" + directory.path.string() + "\n"),
-                  std::string::npos);
-      EXPECT_NE(output.find("PATH="), std::string::npos);
-      EXPECT_NE(output.find("HOME="), std::string::npos);
-      EXPECT_NE(output.find("LANG=C.UTF-8"), std::string::npos);
-      EXPECT_EQ(output.find("TSUGUMI_EXECUTION_BROKER=unix:project-broker") !=
-                    std::string::npos,
+        EXPECT_TRUE(
+            output.contains(name + "=" + directory.path.string() + "\n"));
+      EXPECT_TRUE(output.contains("PATH="));
+      EXPECT_TRUE(output.contains("HOME="));
+      EXPECT_TRUE(output.contains("LANG=C.UTF-8"));
+      EXPECT_EQ(output.contains("TSUGUMI_EXECUTION_BROKER=unix:project-broker"),
                 authorized);
-      EXPECT_EQ(output.find("TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=/control/"
-                            "project-capability") != std::string::npos,
-                authorized);
+      EXPECT_EQ(
+          output.contains("TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=/control/"
+                          "project-capability"),
+          authorized);
       for (const auto& name : helper_names)
-        EXPECT_EQ(output.find(name + "=runtime-option\n") != std::string::npos,
-                  helper)
-            << name;
+        EXPECT_EQ(output.contains(name + "=runtime-option\n"), helper) << name;
       std::filesystem::remove(launch.log);
     }
   }

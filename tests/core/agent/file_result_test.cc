@@ -3,11 +3,39 @@
 #include "../agent_fixture_server.hh"
 #include "agent/context.hh"
 #include "agent/runtime.hh"
+#include "agent/tool_images.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::test {
 namespace {
+TEST(FileResults, PartialImagePagesExplainHowToReadTheWholeImage) {
+  for (const auto size : {1048576, 1048577}) {
+    const auto page = json::Encode(json::Members{
+        {"reply", Quote("FileContent")},
+        {"value", json::Encode(json::Members{
+                      {"bytes", R"({"base64":"iVBORw0KGgo="})"},
+                      {"size_bytes", Quote(std::to_string(size))},
+                      {"offset", Quote("0")}, {"eof", "false"}})}});
+    const auto result = agent::SplitToolImages(page);
+    EXPECT_TRUE(result.images.empty());
+    EXPECT_TRUE(result.text.contains(size == 1048576
+                                         ? "offset=0 and limit_bytes=1048576"
+                                         : "1 MiB single-read limit"));
+  }
+}
+
+TEST(FileResults, CompleteFileAndShellRepliesKeepAllBytesWithoutAHint) {
+  const auto bytes = Quote(std::string(800, 'a'));
+  for (const auto& [kind, value] : std::map<std::string, json::Members>{
+           {"FileContent", {{"bytes", bytes}, {"eof", "true"}}},
+           {"ProjectShellResult", {{"stdout_bytes", bytes}}}}) {
+    const auto raw = json::Encode(json::Members{
+        {"reply", Quote(kind)}, {"value", json::Encode(value)}});
+    EXPECT_EQ(agent::FileResultForModel(raw, 1024, "saved call"), raw);
+  }
+}
+
 TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   namespace agent = tsugumi::agent;
   namespace json = ::tsugumi::json;
@@ -30,8 +58,6 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
                      json::Encode(json::Members{
                          {"base64", Quote(crypto::base64(binary_output))}})},
                     {"stderr_bytes", Quote(output)},
-                    {"stdout_size", Quote("900000")},
-                    {"stderr_size", Quote("900000")},
                     {"exit_code", "0"},
                     {"stdout_truncated", "true"},
                     {"stderr_truncated", "true"},
@@ -52,7 +78,6 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
              {"eof", "true"}})}});
   };
   agent::RuntimeHooks hooks;
-  hooks.authorize_context = [](const auto&) {};
   hooks.checkpoint = [](const auto&) {};
   hooks.execute_tool = [&](const agent::ToolCall& call, std::stop_token) {
     return agent::ToolResult{
@@ -77,12 +102,11 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
   ASSERT_EQ(requests.size(), 4u);
   const auto model_shell =
       JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(model_shell.size(), agent::kToolResultBytes);
-  EXPECT_EQ(model_shell.find("Omitted bytes"), std::string::npos);
-  EXPECT_NE(JsonString(model_shell, "/value/hint").find("tool_result_read"),
-            std::string::npos);
-  EXPECT_NE(JsonString(model_shell, "/value/hint").find("shell"),
-            std::string::npos);
+  ASSERT_LE(model_shell.size(), agent::kShellResultBytes);
+  EXPECT_FALSE(model_shell.contains("Omitted bytes"));
+  EXPECT_TRUE(
+      JsonString(model_shell, "/value/hint").contains("tool_result_read"));
+  EXPECT_TRUE(JsonString(model_shell, "/value/hint").contains("shell"));
   EXPECT_EQ(messages[2].content[0].text, shell);
   EXPECT_EQ(JsonString(model_shell, "/reply"), "ProjectShellResult");
   EXPECT_EQ(JsonUInt(model_shell, "/value/changed_files_count"), 3000u);
@@ -99,17 +123,17 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
       EXPECT_TRUE(value.starts_with("OUTPUT_HEAD"));
       EXPECT_TRUE(value.ends_with("OUTPUT_TAIL"));
     }
-    EXPECT_EQ(
-        JsonString(model_shell, std::string("/value/") + stream + "_size"),
-        "900000");
+    EXPECT_TRUE(
+        JsonBool(model_shell, std::string("/value/") + stream + "_truncated"));
   }
   // Overflow recovery reshapes the original record once at the smaller cap.
   for (const auto cap : {agent::kToolResultBytes / 2, size_t{1024}}) {
-    const auto view = agent::RequestMessages(messages, 0, cap);
+    const auto view =
+        agent::RequestMessages(messages, 0, {.tool = cap, .shell = cap});
     for (size_t i : {2u, 4u, 6u}) {
       const auto& shaped = view[i].content[0].text;
       ASSERT_LE(shaped.size(), cap);
-      EXPECT_EQ(shaped.find("Omitted bytes"), std::string::npos);
+      EXPECT_FALSE(shaped.contains("Omitted bytes"));
       EXPECT_FALSE(JsonString(shaped, "/reply").empty());
     }
   }
@@ -118,9 +142,8 @@ TEST(FileResults, KeepTheirStructureInActualProviderRequests) {
         JsonString(requests[i + 1], "/messages/" + std::to_string(2 * (i + 1)) +
                                         "/content/0/content");
     ASSERT_LE(page.size(), agent::kToolResultBytes);
-    EXPECT_EQ(page.find("Omitted bytes"), std::string::npos);
-    EXPECT_NE(JsonString(page, "/value/hint").find("next_offset"),
-              std::string::npos);
+    EXPECT_FALSE(page.contains("Omitted bytes"));
+    EXPECT_TRUE(JsonString(page, "/value/hint").contains("next_offset"));
     EXPECT_EQ(JsonString(page, "/reply"), "FileContent");
     const auto value = json::Object(json::Get(json::Object(page), "value"));
     auto data = json::Text(value, "bytes");

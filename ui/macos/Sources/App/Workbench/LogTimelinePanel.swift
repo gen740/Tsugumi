@@ -9,7 +9,6 @@ struct LogTimelinePanel: View {
   let session: ProjectSession
   let tab: WorkflowTab
   @State private var runs: [Tsugumi_RPC_RunSummaryT] = []
-  @State private var comparing = false
   private var runId: String? { workspace.logRunId }
 
   var body: some View {
@@ -43,7 +42,6 @@ struct LogTimelinePanel: View {
           .frame(maxWidth: 240)
         }
         Spacer()
-        Button("実行を比較") { comparing = true }.disabled(runs.count < 2)
         Button { workspace.showBottom = false } label: { Image(systemName: "xmark").font(.caption) }
           .buttonStyle(.borderless).help("閉じる（下部のアイコンでも開閉できます）")
       }
@@ -55,23 +53,22 @@ struct LogTimelinePanel: View {
           StageLogView(session: session, runId: runId, card: path(card), invocation: workspace.logInvocation, focus: workspace.logStage)
         } else if let runId {
           // The whole run: its own journal (Card logs are shown by stage).
-          RunLogView(session: session, runId: runId, card: nil, invocation: nil, stream: $workspace.logStream)
+          RunLogView(session: session, runId: runId)
         } else {
           ContentUnavailableView("実行履歴はありません", systemImage: "text.alignleft", description: Text("実行するとここにログが表示されます。"))
         }
       case .timeline:
-        RunTimelineView(session: session, runId: runId, run: runs.first { $0.status.runId == runId }?.status, onSelect: { k in
+        RunTimelineView(session: session, runId: runId, run: runs.first { $0.status.runId == runId }?.status, onSelect: { k, invocation in
           let scope = Array(path(k).dropLast())
           tab.enter(scope)
           tab.selection = [k]
-          workspace.showLog(for: k)
+          workspace.showLog(for: k, invocation: invocation, runId: invocation != nil ? runId : nil)
         })
       case .terminal:
         EmptyView()
       }
     }
     .task(id: session.lastFinished) { await loadRuns() }
-    .sheet(isPresented: $comparing) { RunComparisonView(session: session, runs: runs, initial: runId) { comparing = false } }
     .onChange(of: session.runStatus?.runId) { _, id in
       if let id {
         selectRun(id)
@@ -93,40 +90,31 @@ struct LogTimelinePanel: View {
   }
 }
 
-/// Log text of a run (or one Card / invocation of it), read incrementally
-/// with LogRange from where it stopped when LogAvailable arrives.
+/// The run's own journal (what happened at each step of the run), read
+/// incrementally with LogRange from where it stopped when LogAvailable
+/// arrives. A Card's log is shown by stage (StageLogView).
 struct RunLogView: View {
   let session: ProjectSession
   let runId: String
-  let card: [String]?
-  let invocation: UInt64?
-  @Binding var stream: Tsugumi_Data_LogStream
-  @State private var reader = LogStreamReader()
-  @State private var resolved: UInt64?
+  @State private var reader = LogStreamReader(form: .journal)
   @State private var exportError: String?
 
   private var source: LogStreamReader.Source {
-    LogStreamReader.Source(runId: runId, card: card, invocation: card == nil ? nil : (invocation ?? resolved), stream: stream,
-                           live: session.runActive && runId == session.currentRunId &&
-                             (stream == .standardOutput || stream == .standardError),
+    LogStreamReader.Source(runId: runId, card: nil, invocation: nil, stream: .journal, live: false,
                            recordingRevision: session.recordingRevision)
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack {
-        Picker("", selection: $stream) {
-          Text("stdout").tag(Tsugumi_Data_LogStream.standardOutput)
-          Text("stderr").tag(Tsugumi_Data_LogStream.standardError)
-          Text("journal").tag(Tsugumi_Data_LogStream.journal)
-        }
-        .pickerStyle(.segmented).frame(width: 240).labelsHidden()
-        Text(card.map { "Card \(session.displayPath($0))" + (invocation.map { " #\($0)" } ?? "") } ?? String(localized: "実行全体"))
-          .font(.caption).foregroundStyle(.secondary)
+        Text("実行全体").font(.caption).foregroundStyle(.secondary)
         Spacer()
         Button("書き出す…") {
-          let source = source, size = reader.size
-          Task { do { try await exportLog(session, source, size: size) } catch { exportError = "\(error)" } }
+          let source = source
+          Task {
+            do { try await exportLog(session, [(String(localized: "実行全体"), source)], name: "\(runId)-journal.log") }
+            catch { exportError = "\(error)" }
+          }
         }
         .disabled(!reader.hasBytes)
       }
@@ -138,14 +126,7 @@ struct RunLogView: View {
       }
       if let error = reader.error ?? exportError { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 6) }
     }
-    .task(id: "\(runId)|\(card?.joined(separator: "/") ?? "")|\(invocation ?? 0)") {
-      // A Card's latest invocation, when none was named.
-      resolved = nil
-      guard let card, invocation == nil else { return }
-      resolved = session.cardStates[key(card)]?.invocation
-      if resolved == nil { resolved = try? await session.rpc?.record(runId: runId, card: card).selectedInvocation }
-    }
-    .onChange(of: source, initial: true) { reader.show(source, session: session) }
+    .onChange(of: source, initial: true) { reader.show(source, form: .journal, session: session) }
     .onChange(of: session.connected) { reader.update() }
   }
 
@@ -153,14 +134,7 @@ struct RunLogView: View {
   private var emptyReason: String {
     if let error = reader.error { return String(localized: "ログを読み込めませんでした: ") + error }
     if !reader.loaded { return String(localized: "読み込んでいます…") }
-    if let card, runId == session.currentRunId, session.cardStates[key(card)] == nil {
-      return String(localized: "この実行では、この Card はまだ動いていません。")
-    }
-    switch stream {
-    case .standardError: return String(localized: "stderr への出力はありません（Nix 評価・build のログもここに出ます）。")
-    case .journal: return String(localized: "記録された段階の出来事はありません。")
-    default: return String(localized: "stdout への出力はありません。")
-    }
+    return String(localized: "記録された段階の出来事はありません。")
   }
 }
 
@@ -173,9 +147,13 @@ struct RunTimelineView: View {
   let runId: String?
   /// Status of the chosen run (past runs); the current run uses the session's.
   var run: Tsugumi_RPC_RunStatusT?
-  let onSelect: (CardKey) -> Void
+  /// A Card, and the invocation when a checkpoint's flag was clicked.
+  let onSelect: (CardKey, UInt64?) -> Void
   @State private var entries: [TimelineEntry] = []
+  /// The checkpoints a past run reached; the current run's are the session's.
+  @State private var reached: [Checkpoint] = []
   @State private var loading = false
+  @State private var readError: String?
   /// Shown time range in ms from the start of the run (nil: the whole run).
   @State private var window: ClosedRange<Double>?
   @State private var dragFrom: CGFloat?
@@ -186,12 +164,12 @@ struct RunTimelineView: View {
   private static let rowHeight: CGFloat = 18
 
   var body: some View {
-    let list = runId == session.currentRunId && !session.timeline.isEmpty ? session.timeline : entries
+    let live = runId == session.currentRunId && session.runActive
+    let list = live ? session.timeline : entries
     let rows = Array(Set(list.map(\.card))).sorted()
     // The axis starts when the run was accepted and ends when it ended (or
     // now, on the core's clock), like the elapsed time of the run control.
     let status = runId == session.currentRunId ? session.runStatus : run
-    let live = runId == session.currentRunId && session.runActive
     let now = session.coreNow()
     let start = status?.acceptedAt ?? list.compactMap(\.startedAt).min() ?? 0
     let lastEnd = list.map { $0.endedAt ?? (live ? now : ($0.startedAt ?? start)) }.max() ?? start
@@ -199,7 +177,8 @@ struct RunTimelineView: View {
     let total = Double(end - start)
     let shown = window ?? 0...total
     Group {
-      if list.isEmpty {
+      if let readError { Text(readError).foregroundStyle(.red) }
+      else if list.isEmpty {
         if loading { ProgressView() } else {
           ContentUnavailableView("実行状況はありません", systemImage: "chart.bar.xaxis", description: Text("実行を選ぶか、実行してください。"))
         }
@@ -230,11 +209,15 @@ struct RunTimelineView: View {
                   .frame(width: Self.labelWidth - 12, height: Self.rowHeight, alignment: .leading)
                   .padding(.leading, 8)
                   .help(k)
-                  .onTapGesture { onSelect(k) }
+                  .onTapGesture { onSelect(k, nil) }
                 }
               }
               GeometryReader { g in
                 chart(list: list, rows: rows, start: start, live: live, now: now, shown: shown, total: total, width: g.size.width)
+                  .overlay(alignment: .topLeading) {
+                    flags(runId == session.currentRunId ? session.checkpoints : reached, start: start, shown: shown,
+                          width: g.size.width, height: CGFloat(rows.count) * Self.rowHeight)
+                  }
               }
               .frame(height: CGFloat(rows.count) * Self.rowHeight)
             }
@@ -242,7 +225,41 @@ struct RunTimelineView: View {
         }
       }
     }
-    .task(id: runId) { window = nil; await load() }
+    .task(id: live ? nil : runId) { window = nil; await load() }
+    .task(id: runId) { await loadCheckpoints() }
+  }
+
+  /// A flag at the time each checkpoint was reached, labelled with its title;
+  /// a click shows the checkpoint and that invocation's log.
+  private func flags(_ points: [Checkpoint], start: Int64, shown: ClosedRange<Double>, width: CGFloat,
+                     height: CGFloat) -> some View {
+    let span = max(1, shown.upperBound - shown.lowerBound)
+    return ZStack(alignment: .topLeading) {
+      ForEach(points, id: \.self) { f in
+        let fx = CGFloat((Double(f.reachedAt - start) - shown.lowerBound) / span) * width
+        if fx >= 0, fx <= width {
+          Button { onSelect(f.card, f.invocation) } label: {
+            HStack(alignment: .top, spacing: 2) {
+              Rectangle().fill(Color.accentColor).frame(width: 1.5, height: height)
+              Label(f.title, systemImage: "flag.fill").labelStyle(.titleAndIcon).font(.caption2)
+                .padding(.horizontal, 3).background(.background, in: RoundedRectangle(cornerRadius: 3))
+            }
+            .foregroundStyle(Color.accentColor)
+          }
+          .buttonStyle(.plain)
+          .help([f.title, f.body].filter { !$0.isEmpty }.joined(separator: "\n"))
+          .accessibilityLabel(String(localized: "チェックポイント \(f.title)"))
+          .offset(x: fx)
+        }
+      }
+    }
+  }
+
+  private func loadCheckpoints() async {
+    reached = []
+    guard let runId, runId != session.currentRunId, let rpc = session.rpc,
+          let points = try? await rpc.checkpoints(runId: runId) else { return }
+    reached = points.map { Checkpoint(run: runId, $0) }
   }
 
   private func chart(list: [TimelineEntry], rows: [CardKey], start: Int64, live: Bool, now: Int64,
@@ -299,7 +316,7 @@ struct RunTimelineView: View {
         dragFrom = nil
         dragTo = nil
       })
-    .onTapGesture { if let h = hovered { onSelect(h.card) } }
+    .onTapGesture { if let h = hovered { onSelect(h.card, nil) } }
     .overlay(HorizontalScrollCatcher { dx in
       // Sideways scroll moves along time (only when zoomed in).
       guard let w = window else { return }
@@ -342,18 +359,30 @@ struct RunTimelineView: View {
   /// A past run's invocations, read per Card with RunInvocations.
   private func load() async {
     entries = []
-    guard let runId, runId != session.currentRunId || session.timeline.isEmpty, let rpc = session.rpc else { return }
+    readError = nil
+    loading = false
+    guard let runId, !(runId == session.currentRunId && session.runActive), let rpc = session.rpc else { return }
     loading = true
-    defer { loading = false }
-    var out: [TimelineEntry] = []
-    for k in session.resolution.keys.sorted().prefix(300) {
-      guard let page = try? await rpc.invocations(runId: runId, card: path(k)) else { continue }
-      for r in page.records.compactMap({ $0 }) {
-        out.append(TimelineEntry(card: k, invocation: r.invocation ?? 0, state: r.state, startedAt: r.startedAt, endedAt: r.endedAt,
-                                 stages: TimelineEntry.stages(r.stages)))
+    defer { if !Task.isCancelled { loading = false } }
+    do {
+      let latest = try await rpc.latestInvocations(runId: runId)
+      for summary in latest.records.compactMap({ $0 }) {
+        let card = summary.card.path
+        var cursor: String?
+        repeat {
+          try Task.checkCancellation()
+          let page = try await rpc.invocations(runId: runId, card: card, cursor: cursor)
+          try Task.checkCancellation()
+          entries += page.records.compactMap { $0 }.map { r in
+            TimelineEntry(card: key(card), invocation: r.invocation ?? 0, state: r.state,
+                          startedAt: r.startedAt, endedAt: r.endedAt, stages: TimelineEntry.stages(r.stages))
+          }
+          cursor = page.nextCursor
+        } while cursor != nil
       }
+    } catch {
+      if !Task.isCancelled { readError = error.localizedDescription }
     }
-    entries = out
   }
 }
 

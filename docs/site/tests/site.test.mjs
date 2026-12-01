@@ -59,11 +59,14 @@ test('the app can detect published stories', () => {
 })
 
 test('published player data points to available images', () => {
-  const index = JSON.parse(read('site/player-data/index.json'))
-  for (const { id } of index.demos) {
-    const demo = JSON.parse(read(`site/player-data/${id}.json`))
-    for (const output of Object.values(demo.outputs)) {
-      if (output.src) assert.ok(fs.existsSync(path.join(site, 'site/player-data', output.src)), `${id}: ${output.src}`)
+  for (const language of ['en', 'ja']) {
+    const index = JSON.parse(read(`site/player-data/${language}-index.json`))
+    for (const { id } of index.demos) {
+      const key = id === 'card-guide' ? id : `${language}-${id}`
+      const demo = JSON.parse(read(`site/player-data/${key}.json`))
+      for (const output of Object.values(demo.outputs)) {
+        if (output.src) assert.ok(fs.existsSync(path.join(site, 'site/player-data', output.src)), `${key}: ${output.src}`)
+      }
     }
   }
 })

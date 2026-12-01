@@ -87,12 +87,13 @@ struct StoreOptions {
 
 class Store {
  public:
+  static void init_schema(sql::Db& db);
   explicit Store(StoreOptions opts);
   Store(const Store&) = delete;
   Store& operator=(const Store&) = delete;
 
   // Recovers pending writes and loads the document. Throws on failure.
-  void open();
+  auto open(const std::function<void()>& recover_checkout = {}) -> void;
 
   DocumentPtr current() const;
   auto allocate_card_id(const std::string& stem,
@@ -101,6 +102,7 @@ class Store {
   std::string project_id() const { return project_id_; }
 
   std::optional<Receipt> receipt(const std::string& op_id) const;
+  auto halt() -> void { halted_ = true; }
   bool halted() const { return halted_; }
 
   // Builds a new document from `changes` (validation only, nothing written).

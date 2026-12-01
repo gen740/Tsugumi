@@ -28,10 +28,14 @@ const playerData = path.join(preparePlayer(), 'player-data')
 const copy = () => {
   fs.copyFileSync(path.join(root, 'src', 'index.html'), path.join(out, 'public', 'index.html'))
   fs.copyFileSync(path.join(root, '../..', 'docs', 'assets', 'tsugumi-icon.svg'), path.join(out, 'public', 'icon.svg'))
+  // The checkpoints' preset sounds (ui/shared/sounds/README.md).
+  fs.mkdirSync(path.join(out, 'public', 'sounds'), { recursive: true })
+  for (const file of fs.readdirSync(path.join(root, '..', 'shared', 'sounds')).filter((f) => f.endsWith('.wav')))
+    fs.copyFileSync(path.join(root, '..', 'shared', 'sounds', file), path.join(out, 'public', 'sounds', file))
   fs.rmSync(path.join(out, 'public', 'player-data'), { recursive: true, force: true })
   fs.cpSync(playerData, path.join(out, 'public', 'player-data'), {
     recursive: true,
-    filter: (from) => !['index.json', 'ports.json'].includes(path.basename(from)) && !from.endsWith('.run.json'),
+    filter: (from) => !from.endsWith('-index.json') && !from.endsWith('-ports.json') && !from.endsWith('.run.json'),
   })
   const client = process.env.TSUGUMI_WASM_CLIENT_DIR ?? path.join(root, '../..', 'build-wasm', 'client')
   fs.mkdirSync(path.join(out, 'public', 'client'), { recursive: true })

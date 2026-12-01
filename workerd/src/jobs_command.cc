@@ -1,20 +1,24 @@
 // `tsugumi-workerd jobs`: what job data is left on this worker, and its
-// removal by the person on this machine. It shows; the person decides.
+// removal by a person, shared by the CLI and the dashboard.
+#include "jobs_command.hh"
+
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <ctime>
+#include <format>
 #include <iostream>
+#include <print>
 #include <span>
 #include <utility>
 
 #include "journal.hh"
 #include "tsugumi/util/json.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::workerd {
 namespace {
@@ -35,7 +39,6 @@ struct JobJson {
   schema::t::Uint64<"bytes"> bytes;
   schema::t::String<"last_written"> last_written;
   schema::t::String<"core_life_id"> core_life_id;
-  schema::t::String<"core_last_seen"> core_last_seen;
   schema::t::String<"reason"> reason;
 };
 struct ListJson {
@@ -129,33 +132,6 @@ auto usage(const stdfs::path& directory) -> Usage {
   return result;
 }
 
-auto lower(std::string_view text) -> std::string {
-  std::string result(text);
-  for (auto& c : result)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return result;
-}
-auto timestamp(std::time_t time) -> std::string {
-  std::tm tm{};
-  ::gmtime_r(&time, &tm);
-  char text[32];
-  std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &tm);
-  return text;
-}
-auto human(uint64_t bytes) -> std::string {
-  constexpr const char* units[]{"B", "KiB", "MiB", "GiB", "TiB"};
-  double value = static_cast<double>(bytes);
-  size_t unit = 0;
-  while (value >= 1024 && unit + 1 < std::size(units)) {
-    value /= 1024;
-    ++unit;
-  }
-  char text[32];
-  std::snprintf(text, sizeof text, unit ? "%.1f %s" : "%.0f %s", value,
-                units[unit]);
-  return text;
-}
-
 auto reason(const Record& record, bool supervised, bool scratch)
     -> std::string {
   switch (record.state) {
@@ -168,9 +144,10 @@ auto reason(const Record& record, bool supervised, bool scratch)
     case R::JobState::Running:
     case R::JobState::Cancelling:
       if (supervised)
-        return lower(R::EnumNameJobState(record.state)) + " (supervisor pid " +
-               std::to_string(record.pid) + ")";
-      return "recorded as " + lower(R::EnumNameJobState(record.state)) +
+        return text::lowercase(R::EnumNameJobState(record.state)) +
+               " (supervisor pid " + std::to_string(record.pid) + ")";
+      return "recorded as " +
+             text::lowercase(R::EnumNameJobState(record.state)) +
              " but no supervisor runs it; a running listener records it as "
              "interrupted";
     case R::JobState::Succeeded:
@@ -188,21 +165,20 @@ auto reason(const Record& record, bool supervised, bool scratch)
   return {};
 }
 
-auto list_jobs(const stdfs::path& root, bool all, bool json) -> int {
+auto list_jobs(const stdfs::path& root, bool all) -> ListJson {
   ListJson output;
   *output.state_dir = root.string();
   for (const auto& [journal, scope, job] : entries(root)) {
     JobJson row;
     *row.project_scope = scope.view();
     *row.job_id = job.view();
-    *row.core_last_seen = "unknown";
     const bool supervised = supervisor_running(*journal, job);
     const auto disk = usage(journal->job_path(job));
     try {
       const auto record = journal->status(job);
       if (record.state == R::JobState::Released && !disk.scratch && !all)
         continue;
-      *row.state = lower(R::EnumNameJobState(record.state));
+      *row.state = text::lowercase(R::EnumNameJobState(record.state));
       *row.core_life_id = record.core_life_id;
       *row.reason = reason(record, supervised, disk.scratch);
     } catch (const std::exception& e) {
@@ -210,31 +186,29 @@ auto list_jobs(const stdfs::path& root, bool all, bool json) -> int {
       *row.reason = std::string("journal record is unreadable: ") + e.what();
     }
     *row.bytes = disk.bytes;
-    *row.last_written = timestamp(disk.written);
+    *row.last_written =
+        text::utc(std::chrono::sys_seconds{std::chrono::seconds{disk.written}});
     output.jobs->push_back(std::move(row));
   }
-  if (json) {
-    std::cout << schema::encode(output) << '\n';
-    return 0;
-  }
+  return output;
+}
+
+auto print_jobs(const stdfs::path& root, const ListJson& output) -> int {
   if (output.jobs->empty()) {
     std::cout << "No job data in " << root.string() << '\n';
     return 0;
   }
   // Prefixes are enough to name a job to `jobs remove`; --json has full IDs.
-  std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %-10s %s\n", "PROJECT",
-              "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE", "CORE SEEN",
-              "WHY");
+  constexpr auto kRow = "{:<13} {:<13} {:<12} {:>10}  {:<20}  {:<13} {}";
+  std::println(kRow, "PROJECT", "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE",
+               "WHY");
   for (const auto& row : *output.jobs) {
     const auto core =
         row.core_life_id->empty() ? "-" : row.core_life_id->substr(0, 12);
-    std::printf("%-13s %-13s %-12s %10s  %-20s  %-13s %-10s %s\n",
-                row.project_scope->substr(0, 12).c_str(),
-                row.job_id->substr(0, 12).c_str(), row.state->c_str(),
-                human(*row.bytes).c_str(), row.last_written->c_str(),
-                core.c_str(), row.core_last_seen->c_str(), row.reason->c_str());
+    std::println(kRow, row.project_scope->substr(0, 12),
+                 row.job_id->substr(0, 12), *row.state, text::bytes(*row.bytes),
+                 *row.last_written, core, *row.reason);
   }
-  std::cout << "The worker does not record when a core was last seen.\n";
   return 0;
 }
 
@@ -268,46 +242,60 @@ auto find_job(const std::vector<Entry>& all, std::string_view name)
   return *found;
 }
 
+auto discard(const Entry& entry, bool active) -> JobRemoval {
+  const auto name =
+      std::string(entry.scope.view()) + "/" + std::string(entry.job.view());
+  try {
+    // Holding the supervisor lock keeps the listener from starting the job.
+    const auto lock = lock_supervisor(*entry.journal, entry.job);
+    if (lock.value < 0)
+      return {name, JobRemovalStatus::Supervised,
+              "a supervisor process is running it; cancel the run first"};
+    const auto disk = usage(entry.journal->job_path(entry.job));
+    Record previous;
+    try {
+      previous = entry.journal->discard(entry.job, active);
+    } catch (const Error& e) {
+      if (e.code != R::ErrorCode::Rejected) throw;
+      return {name, JobRemovalStatus::ActiveConfirmationRequired,
+              std::string(e.what()) +
+                  "; when nothing should run it any more, add --active"};
+    }
+    if (previous.state == R::JobState::Released && !disk.scratch)
+      return {name, JobRemovalStatus::AlreadyReleased, {}};
+    return {name, JobRemovalStatus::Removed,
+            text::lowercase(R::EnumNameJobState(previous.state)) + ", " +
+                text::bytes(disk.bytes)};
+  } catch (const std::exception& e) {
+    return {name, JobRemovalStatus::Failed, e.what()};
+  }
+}
+}  // namespace
+
+auto jobs_json(const stdfs::path& root, bool all) -> std::string {
+  return schema::encode(list_jobs(root, all));
+}
+
+auto job_rows(const stdfs::path& root) -> std::vector<JobRow> {
+  std::vector<JobRow> rows;
+  auto listed = list_jobs(root, false);
+  for (auto& row : *listed.jobs)
+    rows.push_back({std::move(*row.project_scope), std::move(*row.job_id),
+                    std::move(*row.state), std::move(*row.last_written),
+                    std::move(*row.reason), *row.bytes});
+  return rows;
+}
+
 auto remove_jobs(const stdfs::path& root, bool active,
-                 const std::vector<std::string>& names) -> int {
+                 const std::vector<std::string>& names)
+    -> std::vector<JobRemoval> {
   const auto all = entries(root);
   std::vector<const Entry*> chosen;
   for (const auto& name : names) chosen.push_back(&find_job(all, name));
-  int status = 0;
-  for (const auto* entry : chosen) {
-    const auto name =
-        std::string(entry->scope.view()) + "/" + std::string(entry->job.view());
-    try {
-      // Holding the supervisor lock keeps the listener from starting the job.
-      const auto lock = lock_supervisor(*entry->journal, entry->job);
-      if (lock.value < 0)
-        throw std::runtime_error(
-            "a supervisor process is running it; cancel the run first");
-      const auto disk = usage(entry->journal->job_path(entry->job));
-      Record previous;
-      try {
-        previous = entry->journal->discard(entry->job, active);
-      } catch (const Error& e) {
-        if (e.code != R::ErrorCode::Rejected) throw;
-        throw std::runtime_error(
-            std::string(e.what()) +
-            "; when nothing should run it any more, add --active");
-      }
-      if (previous.state == R::JobState::Released && !disk.scratch)
-        std::cout << "already released: " << name << '\n';
-      else
-        std::cout << "removed " << name << " ("
-                  << lower(R::EnumNameJobState(previous.state)) << ", "
-                  << human(disk.bytes) << ")\n";
-    } catch (const std::exception& e) {
-      std::cerr << "tsugumi-workerd: not removed " << name << ": " << e.what()
-                << '\n';
-      status = 1;
-    }
-  }
-  return status;
+  std::vector<JobRemoval> result;
+  for (const auto* entry : chosen) result.push_back(discard(*entry, active));
+  return result;
 }
-}  // namespace
 
 auto jobs_main(stdfs::path root, std::span<char*> args) -> int {
   if (args.empty()) {
@@ -336,9 +324,27 @@ auto jobs_main(stdfs::path root, std::span<char*> args) -> int {
   }
   if (!stdfs::is_directory(root))
     throw std::runtime_error("no remote worker state in " + root.string());
-  if (command == "list") return list_jobs(root, all, json);
-  if (command == "remove" && !names.empty())
-    return remove_jobs(root, active, names);
+  if (command == "list") {
+    if (!json) return print_jobs(root, list_jobs(root, all));
+    std::cout << jobs_json(root, all) << '\n';
+    return 0;
+  }
+  if (command == "remove" && !names.empty()) {
+    int exit_code = 0;
+    for (const auto& [name, status, detail] :
+         remove_jobs(root, active, names)) {
+      if (status == JobRemovalStatus::Removed)
+        std::cout << "removed " << name << " (" << detail << ")\n";
+      else if (status == JobRemovalStatus::AlreadyReleased)
+        std::cout << "already released: " << name << '\n';
+      else {
+        std::cerr << "tsugumi-workerd: not removed " << name << ": " << detail
+                  << '\n';
+        exit_code = 1;
+      }
+    }
+    return exit_code;
+  }
   std::cerr << kUsage;
   return 2;
 }

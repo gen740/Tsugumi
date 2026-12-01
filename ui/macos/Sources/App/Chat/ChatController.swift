@@ -24,7 +24,6 @@ struct Skill: Identifiable, Hashable {
   let description: String
   let path: String
   let source: String
-  let sourceFolder: String
   let attachmentFolder: String
   var always = false
   var scoped = false
@@ -38,14 +37,14 @@ func availableSkills(project: URL? = nil, folders: [String], conversationID: Str
   if let conversationID { fields["conversation_id"] = conversationID }
   if let project { fields["project_path"] = project.standardizedFileURL.path }
   let value = try await CoreHostClient.shared.call("SkillsListRequest", fields)
-  let skills = (value["skills"] as? [[String: Any]] ?? []).filter { ($0["status"] as? String) == "ready" && (project != nil || ($0["path"] as? String) != "builtin:demo") }.map { s in
+  let skills = (value["skills"] as? [[String: Any]] ?? []).filter { ($0["status"] as? Tsugumi_Host_SkillStatus) == .ready && (project != nil || ($0["path"] as? String) != "builtin:demo") }.map { s in
     let path = s["path"] as? String ?? ""
     if path == "builtin:demo" { return ChatController.demoSkill }
     let folder = s["source_folder"] as? String ?? ""
     let source = path.hasPrefix("builtin:") ? "Tsugumi" : folder == project?.appendingPathComponent("skills").path ? String(localized: "プロジェクト") : URL(fileURLWithPath: folder).lastPathComponent
-    return Skill(name: s["name"] as? String ?? "", description: path == "builtin:helpers" ? String(localized: "依頼されたときの手分けの進め方") : s["description"] as? String ?? "", path: path, source: source, sourceFolder: folder, attachmentFolder: s["attachment_folder"] as? String ?? "", always: s["always"] as? Bool ?? false, scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
+    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, attachmentFolder: s["attachment_folder"] as? String ?? "", always: s["always"] as? Bool ?? false, scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
   }
-  let missing = (value["folders"] as? [[String: String]] ?? []).filter { $0["status"] != "ready" }.compactMap { $0["path"] }
+  let missing = (value["folders"] as? [[String: Any]] ?? []).filter { $0["status"] as? Tsugumi_Host_SkillStatus != .ready }.compactMap { $0["path"] as? String }
   return (skills, missing)
 }
 
@@ -60,10 +59,6 @@ final class ChatController {
     var text: String
     var tool: (name: String, ok: Bool?)?
     var archived = false
-    /// A helper's row (role "helper"): its name, its current or last tool
-    /// call (text: the arguments) and how its work ended (nil: working).
-    var helper: String?
-    var ended: String?
     var presentation: ChatRow?
   }
 
@@ -98,6 +93,8 @@ final class ChatController {
   private(set) var items: [Item] = []
   /// A stopped turn can be continued explicitly.
   private(set) var canContinue = false
+  /// A run the Agent started in this conversation brings it back when it ends.
+  private(set) var runWake = true
 
   /// Shows a sample exchange without calling a model (UI script `chatsample`).
   func showSample(question: String, answer: String) {
@@ -108,21 +105,24 @@ final class ChatController {
   /// A step with a failed tool call, as the host presents one (UI scripts).
   func showFailureSample() {
     let result = #"{"reply":"Failure","value":{"kind":"build_failed","args":[{"key":"card","value":"compare"}],"diagnostic":"compare.cc:12:5: error: use of undeclared identifier 'sequnce'\n   12 |     sequnce.push_back(n);\n      |     ^~~~~~~\n1 error generated.\nninja: build stopped: subcommand failed."}}"#
-    func row(_ v: [String: Any]) -> ChatRow? {
-      var all: [String: Any] = ["id": UUID().uuidString, "kind": "", "role": "", "text": "", "name": "", "arguments": "", "result": "",
-                                "state": "", "archived": false, "summaryJa": "", "summaryEn": "", "scopeJa": "", "scopeEn": "",
-                                "instruction": "", "failed": 0, "recovered": 0, "links": [], "children": []]
-      all.merge(v) { $1 }
-      return (try? JSONSerialization.data(withJSONObject: all)).flatMap { try? JSONDecoder().decode(ChatRow.self, from: $0) }
-    }
-    guard let tool = row(["kind": "tool", "name": "run", "state": "failed", "arguments": #"{"card":"compare"}"#, "result": result,
-                          "summaryJa": "run · compare · 失敗（build failed）: compare.cc:12:5: error: use of undeclared identifier 'sequnce'…",
-                          "summaryEn": "run · compare · failed (build failed): compare.cc:12:5: error: use of undeclared identifier 'sequnce'…"]),
-          let toolDict = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(tool)),
-          let step = row(["kind": "step", "state": "failed", "failed": 1, "summaryJa": "1 件の操作・1 件失敗", "summaryEn": "1 operation; 1 failed",
-                          "children": [toolDict]])
-    else { return }
-    items.append(Item(role: "step", text: "", presentation: step))
+    let tool = Tsugumi_Agent_ChatRowT()
+    tool.id = UUID().uuidString
+    tool.kind = .tool
+    tool.name = "run"
+    tool.state = .failed
+    tool.arguments = #"{"card":"compare"}"#
+    tool.result = result
+    tool.summaryJa = "run · compare · 失敗（build failed）: compare.cc:12:5: error: use of undeclared identifier 'sequnce'…"
+    tool.summaryEn = "run · compare · failed (build failed): compare.cc:12:5: error: use of undeclared identifier 'sequnce'…"
+    let step = Tsugumi_Agent_ChatRowT()
+    step.id = UUID().uuidString
+    step.kind = .step
+    step.state = .failed
+    step.failed = 1
+    step.summaryJa = "1 件の操作・1 件失敗"
+    step.summaryEn = "1 operation; 1 failed"
+    step.children = [tool]
+    items.append(Item(role: "step", text: "", presentation: ChatRow(step)))
   }
   private var displayedId = ""
   var ready: Bool { !loading && !currentId.isEmpty && displayedId == currentId }
@@ -174,21 +174,10 @@ final class ChatController {
   func detach(folder path: String) {
     guard !attaching else { return }
     folders.removeAll { $0 == path }
-    let resource = folderResources.removeValue(forKey: path)
+    folderResources.removeValue(forKey: path)
     Task {
-      do {
-        if let resource {
-          var cursor: Int64 = 0
-          repeat {
-            let access = try await CoreHostClient.shared.call("AccessListRequest", ["project_id": session.projectId ?? "", "cursor": cursor])
-            for grant in access["grants"] as? [[String: Any]] ?? [] where grant["project_id"] as? String == resource && grant["active"] as? Bool == true {
-              if let grantID = grant["id"] as? String { _ = try await CoreHostClient.shared.call("AccessRevokeRequest", ["grant_id": grantID]) }
-            }
-            cursor = access["next_cursor"] as? Int64 ?? 0
-          } while cursor != 0
-        }
-        try await session.environments.removeFolders(session.identity, [path])
-      } catch { status = .error(error.localizedDescription) }
+      do { try await session.environments.removeFolders(session.identity, [path]) }
+      catch { status = .error(error.localizedDescription) }
     }
   }
   private(set) var interrupted = false
@@ -197,7 +186,11 @@ final class ChatController {
   @ObservationIgnored private var agent: Agent?
   /// Reads a snapshot and attaches to work that is already running.
   @ObservationIgnored private(set) var opening: Task<Void, Never>?
+  @ObservationIgnored private var hostObservation: Task<UUID, Never>?
   @ObservationIgnored private var stopping: Task<Void, Never>?
+  /// The last load of the conversation list or of a conversation failed; a
+  /// new host connection (a restarted or recovered host) loads it again.
+  @ObservationIgnored private var loadFailed = false
   @ObservationIgnored private let dir: URL
 
   @ObservationIgnored private let connection: @MainActor () -> ProviderConfig
@@ -207,7 +200,7 @@ final class ChatController {
   /// Idle controls describe the next turn; running controls describe the accepted turn.
   var displayedProvider: ProviderConfig {
     guard busy, let b = modelBinding else { return provider }
-    var c = b.providerId == "chatgpt" ? ProviderConfig.chatGPT : b.providerId == "openai" ? .openAI : b.providerId == "fixture" ? .fixture : .anthropic
+    var c = ProviderConfig.of(b.providerId)
     c.model = b.model ?? c.model
     c.effort = b.effort.flatMap { $0.isEmpty ? nil : $0 }
     c.fast = b.fast
@@ -250,6 +243,43 @@ final class ChatController {
     if loadOnInit {
       refreshSessions()
       reloadSkills()
+      // A turn the host starts (a run the Agent started has ended) is observed
+      // like one this window started.
+      hostObservation = Task { [weak self] in
+        await CoreHostClient.shared.observeHost { [weak self] event in
+          if event["type"] as? String == "Connected" {
+            Task { @MainActor [weak self] in
+              if self?.hostObservation != nil { self?.hostConnected() }
+            }
+            return
+          }
+          guard event["type"] as? String == "ConversationChanged", let id = event["conversation"] as? String else { return }
+          Task { @MainActor [weak self] in
+            guard let self, hostObservation != nil else { return }
+            if id.hasPrefix("external-") { showExternalDecisions() } else { observeHostTurn(id) }
+          }
+        }
+      }
+    }
+  }
+
+  /// A failed load's error belongs to the host it came from: once a host is
+  /// connected again (for example after its state was moved aside), the
+  /// error is cleared and the conversation is loaded from the new host.
+  func hostConnected() {
+    guard loadFailed, !loading, !busy else { return }
+    status = nil
+    retryLoad()
+  }
+
+  private func observeHostTurn(_ id: String) {
+    guard id == currentId, !busy, !loading, let agent else { return }
+    let selection = answer
+    Task {
+      guard (try? await agent.refresh()) != nil, self.agent === agent, selection == answer, !busy,
+            await agent.hasUnfinishedWork else { return }
+      let events = begin()
+      await agent.observe(events: events)
     }
   }
 
@@ -261,6 +291,7 @@ final class ChatController {
     Task {
       do {
         guard let project = try await RPCToolTransport(session: session).project() else { return }
+        showExternalDecisions(project.id)
         let value = try await CoreHostClient.shared.call("ConversationListRequest", ["project_id": project.id])
         sessions = (value["value"] as? [[String: Any]] ?? []).compactMap { item in
           guard let id = item["id"] as? String else { return nil }
@@ -272,14 +303,16 @@ final class ChatController {
           if let id = sessions.first?.id { select(id) }
           else { newSession() }
         }
-      } catch let failure as CoreHostFailure where failure.code == "busy" {
+      } catch let failure as CoreHostFailure where failure.code == .busy {
         displayedId = ""
+        loadFailed = true
         status = .error(failure.localizedDescription)
-      } catch { status = .error(error.localizedDescription) }
+      } catch { loadFailed = true; status = .error(error.localizedDescription) }
     }
   }
 
   func retryLoad() {
+    loadFailed = false
     if currentId.isEmpty { refreshSessions() }
     else { select(currentId) }
   }
@@ -296,6 +329,7 @@ final class ChatController {
     failed = false
     usageLimited = false
     status = nil
+    loadFailed = false
     interrupted = false
     interruptedOperation = nil
     canContinue = false
@@ -307,7 +341,7 @@ final class ChatController {
     self.agent = agent
     modelBinding = nil
     // (the approver holds the controller weakly: the Agent outlives no window)
-    let approver: Agent.Approver = { [weak self] asked, groups, callId in await self?.approve(asked, groups: groups, callId: callId) ?? [] }
+    let approver: Agent.Approver = { [weak self] asked, callId in await self?.approve(asked, callId: callId) ?? [] }
     opening = Task {
       await previous?.detach()
       await agent.setApprover(approver)
@@ -315,6 +349,7 @@ final class ChatController {
         guard !Task.isCancelled, self.agent === agent, selection == answer else { return }
         loading = false
         displayedId = ""
+        loadFailed = true
         self.status = .error(error.localizedDescription)
         return
       }
@@ -339,20 +374,22 @@ final class ChatController {
     let interrupted = await agent.resumable
     let operation = await agent.interruptedOperation
     let continuable = await agent.canContinue
+    let wakes = await agent.runWake
     guard self.agent === agent else { return }
     let wasInterrupted = self.interrupted
     self.interrupted = interrupted
     interruptedOperation = operation
     canContinue = !interrupted && continuable
+    runWake = wakes
     if interrupted {
       failed = false
       usageLimited = false
       contextFull = false
       let doing: String
       switch operation?.kind {
-      case "tool": doing = "\(operation?.name ?? "") (\(operation?.id ?? "")) \(operation?.argumentsJson ?? "")"
-      case "compact": doing = String(localized: "会話の圧縮")
-      case "preparing": doing = String(localized: "メッセージの準備")
+      case .tool: doing = "\(operation?.name ?? "") (\(operation?.id ?? "")) \(operation?.argumentsJson ?? "")"
+      case .compact: doing = String(localized: "会話の圧縮")
+      case .preparing: doing = String(localized: "メッセージの準備")
       default: doing = String(localized: "モデルの応答")
       }
       status = .info(String(format: String(localized: "会話は中断しています。中断時の処理: %@。再開するか、新しいメッセージを送れます。"), doing))
@@ -377,10 +414,23 @@ final class ChatController {
   }
 
   static func presentedItem(_ row: ChatRow) -> Item {
-    Item(id: row.id, role: row.kind == "text" ? row.role : row.kind, text: row.kind == "tool" ? row.arguments + (row.result.isEmpty ? "" : "\n→ " + row.result) : row.text,
-      tool: row.kind == "tool" ? (row.name, row.state == "running" ? nil : row.state == "completed") : nil,
-      archived: row.archived, helper: row.kind == "helper" ? row.name : nil,
-      ended: row.kind == "helper" && row.state != "running" ? row.state : nil, presentation: row)
+    Item(id: row.id, role: itemRole(row),
+      text: row.kind == .tool ? row.arguments + (row.result.isEmpty ? "" : "\n→ " + row.result)
+        : row.kind == .note ? (AppPreferences.Language.running == .en ? row.summaryEn : row.summaryJa) : row.text,
+      tool: row.kind == .tool ? (row.name, row.state == .running ? nil : row.state == .completed) : nil,
+      archived: row.archived, presentation: row)
+  }
+
+  /// The chat item's role: the writer of a text row, else the row's kind.
+  static func itemRole(_ row: ChatRow) -> String {
+    switch row.kind {
+    case .text: return row.role == .user ? "user" : "assistant"
+    case .tool: return "tool"
+    case .step: return "step"
+    case .helper: return "helper"
+    case .note: return "note"
+    case .unspecified: return ""
+    }
   }
 
   func newSession() {
@@ -407,7 +457,17 @@ final class ChatController {
 
   /// The built-in $demo: Tsugumi of this chat shows the screen around (it flies only then).
   static let demoSkill = Skill(name: "demo", description: String(localized: "ツグミが画面を飛び回って、デモや画面の使い方を案内します"),
-                               path: "builtin:demo", source: "Tsugumi", sourceFolder: "", attachmentFolder: "")
+                               path: "builtin:demo", source: "Tsugumi", attachmentFolder: "")
+
+  /// The UI's own one-line description of a built-in Skill (hostd's is in English).
+  static func builtinSkillDescription(_ path: String) -> String? {
+    switch path {
+    case "builtin:helpers": return String(localized: "依頼されたときの手分けの進め方")
+    case "builtin:review": return String(localized: "選択した Card と前提を読む")
+    case "builtin:rerun-compare": return String(localized: "選択した Card を再実行して出力の内容を比較する")
+    default: return nil
+    }
+  }
 
   func reloadSkills() {
     Task {
@@ -441,7 +501,7 @@ final class ChatController {
   func send(_ text: String, selection: [CardKey] = [], scopedSkill: String? = nil) {
     guard !loading, !attaching, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     // No model connection: Tsugumi answers from its script (a connection of this chat's own, as in tests, is used).
-    if GuideController.shared.scripted, provider.auth != .none, !busy {
+    if GuideController.shared.scripted, provider.isRemote, !busy {
       GuideController.shared.answerScripted(text, chat: self)
       return
     }
@@ -465,7 +525,7 @@ final class ChatController {
         await CorePreferences.shared.reload()
         await agent.setProvider(provider)
         // Only resource identifiers leave the UI; core reads after authorization.
-        await agent.send(prompt: text, title: text, display: shown,
+        await agent.send(prompt: text, display: shown,
                        selectedCards: refs.compactMap { if case .card(let key) = $0 { return key }; return nil },
                        selectedDisplays: refs.compactMap { if case .display(let key) = $0 { return key }; return nil },
                        skillNames: Array(Set(used.map(\.name))), scopedSkill: scopedSkill,
@@ -500,10 +560,10 @@ final class ChatController {
     // A tour is demo mode: the skill comes with its first note.
     demoMode = true
     if busy {
-      notes.append((display, display))
+      notes.append((prompt, display))
       return
     }
-    sendRequest(display: display, prompt: display)
+    sendRequest(display: display, prompt: prompt)
   }
 
   private func flushNotes() {
@@ -525,7 +585,7 @@ final class ChatController {
       await stopping?.value
       await CorePreferences.shared.reload()
       await agent.setProvider(provider)
-      await agent.send(prompt: prompt, title: display.components(separatedBy: "\n")[0], display: display, skillNames: demoMode ? ["demo"] : [], events: events)
+      await agent.send(prompt: prompt, display: display, skillNames: demoMode ? ["demo"] : [], events: events)
     }
   }
 
@@ -542,28 +602,15 @@ final class ChatController {
 
   // MARK: - Card permissions
 
-  /// A save of the Agent waiting for the user: what it would give Cards.
+  /// A decision waiting for the user: what an Agent's call would do or give Cards.
   struct PermissionPrompt: Identifiable {
     let id = UUID()
     let raw: [String]
-    var groups: [Tsugumi_Agent_AccessGroupT] = []
     var callId: String?
     var requests: [CardPermission.Request] { raw.compactMap(CardPermission.Request.init) }
-    var operation: String? {
-      guard let request = raw.first(where: { $0.hasPrefix("project_access operation_approval\n") }),
-            let marker = request.range(of: "operation_approval\n") else { return nil }
-      return request[marker.upperBound...].components(separatedBy: "\n").map { line in
-        guard let data = line.data(using: .utf8),
-              let value = try? JSONSerialization.jsonObject(with: data),
-              let formatted = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
-              let text = String(data: formatted, encoding: .utf8) else { return line }
-        return text
-      }.joined(separator: "\n")
-    }
-    var access: [String] { raw.filter { $0.hasPrefix("project_access ") } }
+    var operation: OperationApproval? { OperationApproval(raw) }
     @MainActor var defaultSelection: Set<String> {
       Set(raw.filter { value in
-        if value.hasPrefix("project_access ") { return ProjectAccessLabel.neededNow(value) }
         if let request = CardPermission.Request(value) { return request.kind.known }
         return true
       })
@@ -587,9 +634,33 @@ final class ChatController {
 
   /// The widenings the user approves: those of the kinds allowed without
   /// asking at once, the others when asked (nothing when declined).
-  func approve(_ asked: [String], groups: [Tsugumi_Agent_AccessGroupT] = [], callId: String? = nil) async -> Set<String> {
+  func approve(_ asked: [String], callId: String? = nil) async -> Set<String> {
     return await withCheckedContinuation { continuation in
-      permissionQueue.append(PermissionPrompt(raw: asked, groups: groups, callId: callId) { continuation.resume(returning: $0) })
+      permissionQueue.append(PermissionPrompt(raw: asked, callId: callId) { continuation.resume(returning: $0) })
+    }
+  }
+
+  /// Decisions an external agent (MCP) waits for on this project, including
+  /// ones asked while no window was open, are shown here like this chat's.
+  /// Closing the window releases the prompt without answering it.
+  @ObservationIgnored private var externalDecisions: [String: Task<Void, Never>] = [:]
+  func showExternalDecisions(_ projectId: String? = nil) {
+    guard let project = projectId ?? session.projectId else { return }
+    Task { [weak self] in
+      guard let listed = try? await CoreHostClient.shared.call("DecisionListRequest", ["project_id": project, "pending_only": true]) else { return }
+      for entry in listed["decisions"] as? [[String: Any]] ?? [] {
+        guard let self, let id = entry["id"] as? String, entry["state"] as? DecisionState == .pending,
+              (entry["conversation_id"] as? String)?.hasPrefix("external-") == true,
+              self.externalDecisions[id] == nil else { continue }
+        self.externalDecisions[id] = Task { @MainActor [weak self] in
+          guard let self else { return }
+          let answer = await self.approve(entry["asked"] as? [String] ?? [], callId: entry["call_id"] as? String)
+          if !Task.isCancelled {
+            _ = try? await CoreHostClient.shared.call("DecisionResolveRequest", ["request_id": id, "allow": !answer.isEmpty])
+          }
+          self.externalDecisions[id] = nil
+        }
+      }
     }
   }
 
@@ -605,7 +676,10 @@ final class ChatController {
     answer += 1
     let remote = agent
     agent = nil
+    let observer = hostObservation
+    hostObservation = nil
     return Task {
+      if let observer { await CoreHostClient.shared.removeHostObserver(observer.value) }
       await GuideController.shared.detach(from: session)
       await remote?.detach()
       // Both observers are cancelled before releasing a pending UI answer.
@@ -615,6 +689,9 @@ final class ChatController {
   }
 
   private func releasePermissions() {
+    // An external agent's decision stays open for the next window.
+    for task in externalDecisions.values { task.cancel() }
+    externalDecisions.removeAll()
     permissionQueue.release()
   }
 
@@ -657,6 +734,17 @@ final class ChatController {
       await CorePreferences.shared.reload()
       await agent.setProvider(provider)
       await agent.retry(events: events)
+    }
+  }
+
+  func setRunWake(_ on: Bool) {
+    guard let agent else { return }
+    runWake = on
+    Task {
+      do { try await agent.setRunWake(on) } catch {
+        runWake = await agent.runWake
+        status = .error(error.localizedDescription)
+      }
     }
   }
 
@@ -835,10 +923,10 @@ final class ChatController {
       contextFull = false
       status = .info(String(localized: "回答を停止しました（Workflow の実行は止めていません）。"))
       endFailedOrCancelledTurn(.stopped)
-    case .error(let message, let code):
+    case .error(let message, let code, let providerCode):
       failed = true
-      usageLimited = code == "subscription_sharing_usage_limit_exceeded"
-      contextFull = code == "context_full"
+      usageLimited = code == .providerError && providerCode == "subscription_sharing_usage_limit_exceeded"
+      contextFull = code == .contextFull
       status = .error(usageLimited ? String(localized: "Usage limit reached: ChatGPT の設定で、プランかこのアプリの利用上限を確かめてください。")
         : contextFull ? String(localized: "この会話はモデルの文脈に収まらなくなりました。新しい会話を始めてください（この会話は一覧に残ります）。")
         : ChatGPTError.localizedMessage(message, code: code))
@@ -891,23 +979,21 @@ final class ChatController {
 @MainActor
 enum AgentSettings {
   static func selected(_ value: Tsugumi_Service_ProviderSelectionT) -> ProviderConfig {
-    var config = config(for: value.providerId ?? "anthropic")
+    var config = ProviderConfig.of(value.providerId)
     config.model = value.model ?? ""
     config.purpose = value.purpose
     return config
   }
 
-  static func guide() async -> ProviderConfig {
-    do { return selected(try await CoreHostClient.shared.modelSelection("guide")) }
-    catch {
-      var config = current()
-      config.purpose = "guide"
-      return config
-    }
+  /// The guide's provider and model, which hostd chooses from its settings.
+  static func guide() async throws -> ProviderConfig {
+    selected(try await CoreHostClient.shared.modelSelection(.guide))
   }
 
-  /// The connection chosen in Settings > API ("anthropic", "openai", "chatgpt" or "fixture").
-  static var provider: String { CorePreferences.shared.string(forKey: "agent.provider") ?? "anthropic" }
+  /// The connection chosen in Settings > API (agent.provider).
+  static var provider: ProviderId {
+    CorePreferences.shared.string(forKey: "agent.provider").flatMap(ProviderId.init(name:)) ?? .anthropic
+  }
 
   static func current() -> ProviderConfig { config(for: provider) }
 
@@ -924,34 +1010,25 @@ enum AgentSettings {
   /// The one model Fast mode was turned on for.
   static let fastModelKey = "agent.fastModel"
 
-  /// A connection with its chosen model (each keeps its own).
-  static func config(for provider: String) -> ProviderConfig {
-    let d = CorePreferences.shared
-    switch provider {
-    case "fixture":
-      return .fixture
-    case "chatgpt":
-      var c = ProviderConfig.chatGPT
-      if let m = d.string(forKey: "agent.model.chatgpt"), !m.isEmpty { c.model = m }
-      return c
-    case "openai":
-      var c = ProviderConfig.openAI
-      if let m = d.string(forKey: "agent.model.openai"), !m.isEmpty { c.model = m }
-      return c
-    default:
-      var c = ProviderConfig.anthropic
-      if let m = d.string(forKey: "agent.model"), !m.isEmpty { c.model = m }
-      return c
-    }
+  /// A connection with its chosen model (each keeps its own; the local
+  /// fixture serves one).
+  static func config(for provider: ProviderId) -> ProviderConfig {
+    var c = ProviderConfig.of(provider)
+    if provider != .fixture, let m = CorePreferences.shared.string(forKey: modelKey(provider)), !m.isEmpty { c.model = m }
+    return c
   }
 
   /// The chat's Agent may search the web through the provider (Settings > API;
-  /// off until the user turns it on: its queries leave for a search service).
+  /// on until the user turns it off: its queries leave for a search service).
   static let webSearchKey = "agent.webSearch"
 
   /// Where a connection keeps its chosen model.
-  static func modelKey(_ provider: String) -> String {
-    provider == "chatgpt" ? "agent.model.chatgpt" : provider == "openai" ? "agent.model.openai" : "agent.model"
+  static func modelKey(_ provider: ProviderId) -> String {
+    switch provider {
+    case .chatgpt: return "agent.model.chatgpt"
+    case .openai: return "agent.model.openai"
+    default: return "agent.model"
+    }
   }
 
 }

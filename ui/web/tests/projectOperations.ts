@@ -1,4 +1,4 @@
-import { layoutBytes, cardFixture, projectFixture } from './documentFixture'
+import { cardFixture, layoutBytes, projectFixture, wireProjectFixture } from './documentFixture'
 // Run this file alone with esbuild; the transport is advanced explicitly.
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
@@ -22,7 +22,7 @@ function deferred<T>() {
 }
 function delta(baseRev: bigint, opId: string, name: string) {
   return Object.assign(new R.DocumentDeltaT(), { baseRev, rev: baseRev + 1n, opId, origin: 'ui',
-    projectJson: projectFixture({ name }) })
+    project: wireProjectFixture({ name }) })
 }
 function result(d: R.DocumentDeltaT) {
   const inverse = new H.ProjectEditsT([new H.ProjectEditT(H.ProjectEditValue.ProjectFieldEdit,
@@ -39,7 +39,7 @@ for (const echoFirst of [false, true]) {
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
   }))
   const entered = deferred<H.ProjectOperateRequestT>(), reply = deferred<R.SaveResultT>()
   s.operateProject = (request: H.ProjectOperateRequestT) => { entered.resolve(request); return reply.promise }
@@ -112,7 +112,7 @@ for (const echoFirst of [false, true]) {
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: layoutBytes('{"flow":"topToBottom"}'),
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: layoutBytes('{"boundary":{"inputs":{"x":0,"y":0}}}'),
   }))
   const first = deferred<H.ProjectOperateRequestT>(), second = deferred<H.ProjectOperateRequestT>()
   const firstReply = deferred<R.SaveResultT>(), secondReply = deferred<R.SaveResultT>()
@@ -121,21 +121,21 @@ for (const echoFirst of [false, true]) {
     if (calls++ === 0) { first.resolve(request); return firstReply.promise }
     second.resolve(request); return secondReply.promise
   }
-  s.setFlow('leftToRight'); s.setFlow('topToBottom')
+  s.setBoundaryPosition([], 'inputs', { x: 1, y: 1 }); s.setBoundaryPosition([], 'inputs', { x: 2, y: 2 })
   const complete = s.operationTask
   const one = await first.promise
   const field = (r: H.ProjectOperateRequestT) => (r.body as H.ProjectEditsT).edits[0].value as H.ProjectFieldEditT
-  assert.equal(JSON.parse(String(field(one).oldValue!.json)), 'topToBottom')
-  const d1 = delta(0n, String(one.opId), 'old'); d1.layoutChanged = true; d1.layout = layoutBytes('{"flow":"leftToRight"}')
+  assert.deepEqual(JSON.parse(String(field(one).oldValue!.json)), { x: 0, y: 0 })
+  const d1 = delta(0n, String(one.opId), 'old'); d1.layoutChanged = true; d1.layout = layoutBytes('{"boundary":{"inputs":{"x":1,"y":1}}}')
   firstReply.resolve(result(d1))
   const two = await second.promise
-  assert.equal(JSON.parse(String(field(two).oldValue!.json)), 'leftToRight')
-  assert.equal(JSON.parse(String(field(two).newValue!.json)), 'topToBottom')
-  const d2 = delta(1n, String(two.opId), 'old'); d2.layoutChanged = true; d2.layout = layoutBytes('{"flow":"topToBottom"}')
+  assert.deepEqual(JSON.parse(String(field(two).oldValue!.json)), { x: 1, y: 1 })
+  assert.deepEqual(JSON.parse(String(field(two).newValue!.json)), { x: 2, y: 2 })
+  const d2 = delta(1n, String(two.opId), 'old'); d2.layoutChanged = true; d2.layout = layoutBytes('{"boundary":{"inputs":{"x":2,"y":2}}}')
   secondReply.resolve(result(d2))
   await complete
   assert.equal(s.rev, 2n)
-  assert.equal(s.flow, 'topToBottom')
+  assert.deepEqual(s.boundaryPosition([], 'inputs'), { x: 2, y: 2 })
   assert.equal(calls, 2)
 }
 
@@ -147,7 +147,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.refreshDerivedLayout = () => {}
   s.cardIdProvider = async () => 'new_card'
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: layoutBytes('{"cards":{"a":{"x":0,"y":0}}}'),
+    rev: 0n, project: wireProjectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: layoutBytes('{"cards":{"a":{"x":0,"y":0}}}'),
     definitions: [new R.DefinitionT('a', cardFixture('draft'))],
   }))
   const requests: H.ProjectOperateRequestT[] = []
@@ -186,7 +186,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.layoutHost = { ...s.layoutHost, complete: () => placement.promise }
   fake.operateProject = async (request: H.ProjectOperateRequestT) => {
     const d = delta(0n, String(request.opId), 'draft')
-    d.projectJson = projectFixture({"canvas":{"cards":[{"id":"draft"}],"connections":[]},"name":"t"})
+    d.project = wireProjectFixture({"canvas":{"cards":[{"id":"draft"}],"connections":[]},"name":"t"})
     return result(d)
   }
   const canvas = new CanvasController(s, new WorkflowTab([]))
@@ -209,7 +209,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
   }))
   const entered = deferred<H.ProjectOperateRequestT>(), undoEntered = deferred<H.ProjectOperateRequestT>()
   const reply = deferred<R.SaveResultT>(), undoReply = deferred<R.SaveResultT>()
@@ -218,7 +218,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
     if (calls++ === 0) { entered.resolve(request); return reply.promise }
     undoEntered.resolve(request); return undoReply.promise
   }
-  s.setFlow('leftToRight')
+  s.setBoundaryPosition([], 'inputs', { x: 1, y: 1 })
   const undo = s.undo()
   const request = await entered.promise
   assert.equal(s.undoStack.length, 0)
@@ -235,13 +235,13 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
 
 // The remaining editor/form/selection paths share the operation transport.
 {
-  const { CardEditorModel } = await import('../src/ui/cardSettings')
+  const { CardEditorModel } = await import('../src/model/cardEditor')
   const { RevisionEdit } = await import('../src/ui/revisionEdit')
   const s = new ProjectSession('/test', 'cutover', 'test') as any
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), {
-    rev: 0n, projectJson: projectFixture({"name":"old","canvas":{"cards":[{"id":"a"}],"connections":[]}}), layout: [],
+    rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[{"id":"a"}],"connections":[]}}), layout: [],
     definitions: [new R.DefinitionT('a', cardFixture('draft'), '---\ntitle: A\ndescription: old\n---\n')],
   }))
   const requests: H.ProjectOperateRequestT[] = []
@@ -289,7 +289,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   const dir = s.definitionDir(card)!
   await s.operateFields([new H.ProjectEditT(H.ProjectEditValue.ProjectFilePut,
     new H.ProjectFilePutT(dir + 'data.bin', null, true, binary))])
-  const { CardEditorModel } = await import('../src/ui/cardSettings')
+  const { CardEditorModel } = await import('../src/model/cardEditor')
   const editor = new CardEditorModel(s, card)
   const client = (s as any).client, read = client.readFile
   let reads = 0

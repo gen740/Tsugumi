@@ -2,19 +2,19 @@ import AppKit
 import Foundation
 import Observation
 import TsugumiLauncher
+import TsugumiRPC
 import TsugumiAgentClient
 
 struct DemoEntry: Identifiable, Hashable {
   let id: String
   let title: String
   let description: String
-  let url: URL
   var tags: [String] = []
   /// The field the guide lists it under (an implemented demo; nil: a Draft).
   var field: String?
 }
 
-struct RecentProject: Decodable, Identifiable, Hashable {
+struct RecentProject: Identifiable, Hashable {
   var id: String { path }
   let path: String
   let name: String
@@ -33,7 +33,6 @@ final class AppModel {
   private(set) var recents: [RecentProject] = []
   private(set) var homeLoaded = false
   private(set) var demosLoaded = false
-  private(set) var staleHostState: HostStateFormatMismatch?
   private(set) var recentsError: String?
   private(set) var demosError: String?
   @ObservationIgnored private let requestHome: ((String, [String: Any]) async throws -> [String: Any])?
@@ -44,6 +43,8 @@ final class AppModel {
   var mainWindows: [Workspace] = []
   /// What the next new main windows do first.
   @ObservationIgnored var pendingWindowIntents: [MainWindowIntent] = []
+  /// Checkpoint notifications clicked for projects no window showed yet, by project id.
+  @ObservationIgnored var pendingCheckpoints: [String: CheckpointTarget] = [:]
   private(set) var agentExcludeDefaults: [String] = []
   private(set) var setup: EnvironmentManager.SetupStatus?
   private(set) var checkingSetup = false
@@ -54,11 +55,28 @@ final class AppModel {
   /// True once the host check finished and something still needs doing.
   var setupNeeded: Bool { !smokeMode && (setup.map { !$0.ready } ?? false) }
 
+  /// How long the setup check may take before the screen says it has no answer.
+  @ObservationIgnored var setupWait: Duration = .seconds(30)
+  /// The setup check (tests replace it); nil: ask the environments.
+  @ObservationIgnored var checkSetup: (@MainActor () async -> EnvironmentManager.SetupStatus)?
+
+  /// Ends in a definite state: the check's answer or, after `setupWait`, a
+  /// failure saying there is no answer yet (a later answer still replaces it).
   func refreshSetup() async {
     guard !checkingSetup else { return }
     checkingSetup = true
     defer { checkingSetup = false }
-    setup = await environments.setupStatus()
+    let environments = environments
+    let check = checkSetup ?? { await environments.setupStatus() }
+    let wait = setupWait
+    let noAnswer = Task { [weak self] in
+      try? await Task.sleep(for: wait)
+      guard !Task.isCancelled, let self else { return }
+      self.setup = .failed(String(localized: "30 秒待っても応答がありません。応答があれば、ここに表示します。"))
+    }
+    let status = await check()
+    noAnswer.cancel()
+    setup = status
   }
 
   /// First-start preparation of the shared VM happens when the first
@@ -144,9 +162,8 @@ final class AppModel {
 
   private func refreshRecents() async {
     recentsError = nil
-    do { try await loadRecents(); homeLoaded = true; staleHostState = nil }
-    catch let issue as HostStateFormatMismatch { staleHostState = issue }
-    catch { staleHostState = nil; recentsError = "\(error)" }
+    do { try await loadRecents(); homeLoaded = true }
+    catch { recentsError = "\(error)" }
   }
 
   private func refreshDefaults() async {
@@ -154,7 +171,6 @@ final class AppModel {
       let defaults = try await hostRequest("HostProjectDefaultsRequest")
       agentExcludeDefaults = defaults["agentExclude"] as? [String] ?? []
     }
-    catch is HostStateFormatMismatch {}
     catch { self.error = "\(error)" }
   }
 
@@ -163,23 +179,19 @@ final class AppModel {
     do {
       let catalog = try await hostRequest("HostDemoListRequest", ["language": AppPreferences.Language.running.rawValue])
       demos = (catalog["value"] as? [[String: Any]] ?? []).compactMap { d in
-        guard let id = d["id"] as? String, let title = d["title"] as? String, let path = d["path"] as? String else { return nil }
-        return DemoEntry(id: id, title: title, description: d["description"] as? String ?? "", url: URL(fileURLWithPath: path),
+        guard let id = d["id"] as? String, let title = d["title"] as? String else { return nil }
+        return DemoEntry(id: id, title: title, description: d["description"] as? String ?? "",
                          tags: d["tags"] as? [String] ?? [], field: d["field"] as? String)
       }
       demosLoaded = true
     } catch { demosError = "\(error)" }
   }
 
-  static func decodeRecents(_ value: Any) throws -> [RecentProject] {
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .millisecondsSince1970
-    return try decoder.decode([RecentProject].self, from: JSONSerialization.data(withJSONObject: value))
-  }
-
   private func loadRecents() async throws {
     let result = try await hostRequest("HostRecentListRequest")
-    recents = try Self.decodeRecents(result["value"] ?? [])
+    guard let projects = result["value"] as? [Tsugumi_Host_RecentProjectT] else { throw RPCError.disconnected }
+    recents = projects.map { RecentProject(path: $0.path, name: $0.name,
+      openedAt: Date(timeIntervalSince1970: Double($0.openedAt) / 1000)) }
   }
 
   /// Takes projects off the recent list (their folders stay).
@@ -225,21 +237,29 @@ final class AppModel {
     let identity = try ProjectIdentity(url: url)
     if let s = sessions[identity.id] { return s }
     let s = ProjectSession(identity: identity, environments: environments)
-    s.makeRepositoryOnConnect = fresh.remove(identity.url.resolvingSymlinksInPath().path) != nil
     sessions[identity.id] = s
     remember(identity.url)
     s.start()
     return s
   }
 
-  /// Projects made or copied here: they become git repositories when they
-  /// first connect (a demo's history file becomes its versions).
-  private var fresh: Set<String> = []
+  /// Where new projects and demo copies go: ~/Documents/Tsugumi (TSUGUMI_PROJECTS_DIR for checks).
+  nonisolated static func projectsFolder(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+    environment["TSUGUMI_PROJECTS_DIR"].map { URL(fileURLWithPath: $0) }
+      ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Tsugumi")
+  }
+
+  /// The projects folder for a panel to start in, made when it is missing;
+  /// nil when it cannot be made (the panel then starts where it would).
+  nonisolated static func preparedProjectsFolder(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+    let folder = projectsFolder(environment)
+    do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch { return nil }
+    return folder
+  }
 
   /// The destination preference is UI state; the core chooses and copies the folder.
   func copyDemo(_ demo: DemoEntry) async throws -> URL {
-    let docs = ProcessInfo.processInfo.environment["TSUGUMI_PROJECTS_DIR"].map { URL(fileURLWithPath: $0) }
-      ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Tsugumi")
+    let docs = Self.projectsFolder()
     let result = try await hostRequest("HostDemoCopyRequest", ["id": demo.id, "parent": docs.path,
                                                                "language": AppPreferences.Language.running.rawValue])
     return try createdProject(result)
@@ -247,7 +267,7 @@ final class AppModel {
 
   func createProject(at url: URL) async throws {
     let result = try await hostRequest("HostProjectCreateRequest", ["parent": url.deletingLastPathComponent().path,
-      "name": url.lastPathComponent, "flow": AppPreferences.shared.flowDirection.rawValue])
+      "name": url.lastPathComponent])
     _ = try createdProject(result)
   }
 
@@ -258,27 +278,24 @@ final class AppModel {
   }
 
   private func createdProject(_ result: [String: Any]) throws -> URL {
-    guard let path = result["path"] as? String else { throw HostProjectError(code: "protocol") }
-    fresh.insert(path)
+    guard let path = result["path"] as? String else { throw HostProjectError(code: .protocolError) }
     return URL(fileURLWithPath: path)
   }
 }
 
 /// Presentation only: the core chooses the failure code.
 struct HostProjectError: LocalizedError, CustomStringConvertible {
-  let code: String
+  let code: FailureCode
   var errorDescription: String? { description }
   var description: String {
     switch code {
-    case "invalid_project_name": return String(localized: "フォルダ名に使えない文字が含まれているか、名前が空です。")
-    case "project_defaults_unavailable": return String(localized: "このビルドには既定の Nixpkgs が設定されていません。")
-    case "invalid_flow": return String(localized: "フローの方向が正しくありません。")
-    case "folder_not_empty": return String(localized: "作成先は空ではありません。空のフォルダか新しい名前を選んでください。")
-    case "project_too_large": return String(localized: "プロジェクトが大きすぎます（64 MB まで）。")
-    case "invalid_project": return String(localized: "有効なプロジェクトのフォルダを指定してください。複製先は元のフォルダの外にしてください。")
-    case "demo_not_found": return String(localized: "デモが見つかりません。")
-    case "invalid_language": return String(localized: "デモの言語が正しくありません。")
-    case "permission_denied": return String(localized: "この操作にはユーザーの権限が必要です。")
+    case .invalidProjectName: return String(localized: "フォルダ名に使えない文字が含まれているか、名前が空です。")
+    case .folderNotEmpty: return String(localized: "作成先は空ではありません。空のフォルダか新しい名前を選んでください。")
+    case .projectTooLarge: return String(localized: "プロジェクトが大きすぎます（64 MB まで）。")
+    case .invalidProject: return String(localized: "有効なプロジェクトのフォルダを指定してください。複製先は元のフォルダの外にしてください。")
+    case .demoNotFound: return String(localized: "デモが見つかりません。")
+    case .invalidLanguage: return String(localized: "デモの言語が正しくありません。")
+    case .permissionDenied: return String(localized: "この操作にはユーザーの権限が必要です。")
     default: return String(localized: "プロジェクトの操作に失敗しました。")
     }
   }

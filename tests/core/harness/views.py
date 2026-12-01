@@ -32,6 +32,9 @@ def display(client, session):
 
 
 def return_credit(client, subscription, update):
+    # Messages a closing session still delivers carry no credit.
+    if update.creditId is None:
+        return
     client.call("ViewCreditRequest", subscriptionId=subscription,
                 session=text(update.session), bytes=len(update.bytes), creditId=update.creditId)
 

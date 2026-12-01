@@ -5,7 +5,6 @@ another's run."""
 
 from __future__ import annotations
 
-import json
 import os
 from contextlib import closing
 from pathlib import Path
@@ -13,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from conftest import SharedVM, VMEnv, write_project
+from harness.control import read_host_ready
 from harness.host import HostConnection
 from projects import card
 from projects import run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
 from harness.real_cards import ONE_MAIN, log, python_card
 from tsugumi_client import RpcFailure, new_id, path, text
+from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.Host.EventPayload import EventPayload
 from Tsugumi.Trace.CoreTraceRequest import CoreTraceRequestT
@@ -140,6 +141,30 @@ def test_stopping_one_project_keeps_the_other_running(tmp_path):
         other.stop()
 
 
+def test_build_cpu_time_counts_the_shared_daemon(tmp_path):
+    """The project's core cannot see the shared nix-daemon from its PID
+    namespace; vmd answers the build client the CPU time of the daemon
+    processes serving it, so the invocation counts a derivation that computes
+    for four seconds."""
+    root = tmp_path / "build-cpu"
+    main = "import os\nfrom card import Output\nfrom t.Num import NumT\n\ndef run(input):\n" \
+           "    assert os.path.exists(PROBE)\n    return Output(out=NumT(value=1))\n"
+    let = ("  probe = pkgs.runCommand \"tsugumi-vm-build-cpu-" + new_id() + "\" { allowSubstitutes = false; } ''\n"
+           "    end=$((SECONDS + 4))\n    while [ \"$SECONDS\" -lt \"$end\" ]; do :; done\n    touch \"$out\"\n  '';")
+    write(root, {"trigger": {"type": "trigger"},
+                 "step": python_card(main, let=let, values={"PROBE": "\"${probe}\""}, buildTimeoutSeconds=300)},
+          [card("start", "trigger"), card("step", "step")], [])
+    env = VMEnv(root).start()
+    try:
+        c = env.client()
+        run_id, outcome = run_and_wait(c, "start")
+        assert outcome.state == RunState.succeeded, log(c, run_id, "step", LogStream.build)
+        record = c.call("RunRecordRequest", runId=run_id, card=path("step"), invocation=1).record
+        assert record.summary.cpuMs is not None and record.summary.cpuMs >= 2500, record.summary.cpuMs
+    finally:
+        env.stop()
+
+
 def build_outcome(c, run_id, card_id):
     """Outcome of the build stage of the Card's first invocation (2 done: built, 3 cached: in the store)."""
     rec = c.call("RunInvocationsRequest", runId=run_id, card=path(card_id)).records[0]
@@ -236,6 +261,34 @@ def test_closed_projects_give_their_slot_back(tmp_path):
             env.stop()
 
 
+def test_a_reopened_project_keeps_its_repository(tmp_path):
+    """Opening makes the folder a repository; every later opening in the VM
+    uses that repository as it is. Through virtiofs the folder's owner is
+    whoever looked it up last (vmd, root, mounts the slot just before), so an
+    owner check refused the repository and the opening used to remove it."""
+    import subprocess
+    from projects import builtin_project
+    root = tmp_path / "versioned"
+    builtin_project(root)
+    env = VMEnv(root).start()
+    env.stop()
+
+    def log():
+        return subprocess.run(["git", "-C", str(root), "log", "--all", "--format=%H %s"],
+                              capture_output=True, text=True, check=True).stdout
+
+    first = log()
+    assert first.strip()
+    for _ in range(2):
+        env.start()
+        try:
+            head = text(env.client().call("VersionGraphRequest", limit=10).head)
+            assert first.startswith(head)
+        finally:
+            env.stop()
+        assert log() == first
+
+
 def test_a_crashed_tsugumid_is_started_again_with_its_documents(tmp_path):
     """The project's tsugumid killed in the VM: the next start (the app's
     reconnection) starts a new one for the same project, which serves its
@@ -273,7 +326,7 @@ def test_host_launches_guest_core_with_its_trace_grant(tmp_path, rpc_trace):
                 return
 
             ready = Path(vm.directory.name) / "host-core/host.ready"
-            with closing(HostConnection(json.loads(ready.read_text()), trace=True)) as viewer:
+            with closing(HostConnection(read_host_ready(ready), trace=True)) as viewer:
                 project_id = env.ready["project_id"]
                 watched = viewer.call("HostTraceRequest", mode=Mode.Trace)
                 assert {r.id.decode() for r in watched.recorders if r.available} == {project_id}

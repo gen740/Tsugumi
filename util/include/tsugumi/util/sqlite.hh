@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace tsugumi::sql {
 
@@ -18,17 +19,12 @@ class Error : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-class FormatMismatch : public Error {
+class StaleSchema : public Error {
  public:
-  FormatMismatch(std::filesystem::path path, int64_t found, int expected);
-  const std::filesystem::path path;
-  const int64_t found;
-  const int expected;
+  StaleSchema(std::string database, std::vector<std::string> tables);
+  std::string database;
+  std::vector<std::string> tables;
 };
-
-// The caller holds the store's ownership lock and has closed its connections.
-auto move_aside(const FormatMismatch& mismatch,
-                const std::filesystem::path& companion = {}) -> void;
 
 class Stmt {
  public:
@@ -76,27 +72,26 @@ class Stmt {
   sqlite3_stmt* s_ = nullptr;
 };
 
-struct FormatVersion {
-  int value;
-};
-
 class Db {
  public:
   explicit Db(const std::string& path, bool readonly = false);
-  Db(const std::string& path, FormatVersion format);
   Db(const Db&) = delete;
   Db& operator=(const Db&) = delete;
   ~Db();
   sqlite3* get() const { return db_; }
   void exec(std::string_view sql);
-  auto check_format(int expected) -> void;
-  auto initialize_format(int expected, const std::function<void()>& create)
-      -> void;
+  // Compare the existing tables to the same schema built in memory. Only
+  // names from the application schema can be confirmed for discard.
+  using Schema = void (*)(Db&);
+  enum class MissingTables { Create, Report };
+  auto inspect_schema(Schema schema, MissingTables missing)
+      -> std::pair<bool, std::vector<std::string>>;
+  auto initialize(Schema schema, const std::vector<std::string>& discard = {},
+                  MissingTables missing = MissingTables::Create) -> void;
   Stmt prepare(std::string_view sql) { return Stmt(db_, sql); }
   int changes() const { return sqlite3_changes(db_); }
 
  private:
-  auto has_format(int expected) -> bool;
   sqlite3* db_ = nullptr;
 };
 

@@ -22,16 +22,17 @@ SYMBOLS = {
     "code": "chevron.left.forwardslash.chevron.right",
     "trigger": "play.circle", "merge": "arrow.triangle.merge",
     "collect": "line.3.horizontal.decrease", "draft": "pencil.and.outline",
-    "subgraph": "link",
+    "subgraph": "link", "checkpoint": "flag",
 }
 
 
 def project_document(**fields):
     return {
-        "formatVersion": 1, "name": "test", "nixPath": [],
+        "name": "test", "nixPath": [],
         "trackedPaths": [], "agentExclude": [], "recordLogs": True, "recordIO": False,
         "logLimitBytes": 134217728, "outputLimitBytes": 68719476736,
-        "outputLimitEntries": 1000, "canvas": {"cards": [], "connections": []},
+        "outputLimitEntries": 1000, "runWorkerLimit": 4096, "maxConcurrency": 4,
+        "nixJobs": 0, "nixCores": 0, "canvas": {"cards": [], "connections": []},
         **fields,
     }
 
@@ -39,8 +40,10 @@ def project_document(**fields):
 def card_document(fields):
     kind = fields["type"]
     body = {"type": kind, "symbol": SYMBOLS[kind]}
-    if kind in {"code", "merge", "collect"}:
+    if kind in {"code", "merge", "collect", "checkpoint"}:
         body.update(maxRuns=1, recordIO="project")
+    if kind == "checkpoint":
+        body["notification"] = {"title": "", "body": "", "sound": "dekita"}
     if kind == "merge":
         body["inputs"] = [{"name": "a"}, {"name": "b"}]
     if kind == "code":
@@ -126,3 +129,43 @@ def set_param(client, card, name, value):
     client.call("ProjectSaveRequest", baseRev=rev, opId=new_id(), origin="ui:test",
                 changes=[change("PutSource", path=text(rewritten.path),
                                 baseHash=text(rewritten.baseHash), bytes=rewritten.text)])
+
+
+def _document_table(table, schema, fields):
+    data = build_buffer(schema, "Tsugumi.Document." + table.__name__[:-1], fields)
+    return table.InitFromPackedBuf(data, 0)
+
+
+def project_table(fields):
+    from Tsugumi.Document.Project import ProjectT
+    return _document_table(ProjectT, "project_document", fields)
+
+
+def lock_table(fields):
+    from Tsugumi.Document.ProjectLock import ProjectLockT
+    return _document_table(ProjectLockT, "project_lock", fields)
+
+
+def card_table(fields):
+    from Tsugumi.Document.Card import CardT
+    return _document_table(CardT, "card_document", fields)
+
+
+def comments_table(fields):
+    from Tsugumi.Document.Comments import CommentsT
+    return _document_table(CommentsT, "comments_document", fields)
+
+
+def document_fields(table):
+    import flatbuffers
+    builder = flatbuffers.Builder(128)
+    builder.Finish(table.Pack(builder))
+    name = type(table).__name__[:-1].lower()
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "document.bin"
+        source.write_bytes(builder.Output())
+        subprocess.run([os.environ.get("TSUGUMI_FLATC", "flatc"), "--json", "--raw-binary",
+                        "--strict-json", "--no-warnings", "-o", directory,
+                        PROTOCOL / f"{name}_document.fbs", "--", source],
+                       check=True, capture_output=True)
+        return json.loads(source.with_suffix(".json").read_text())

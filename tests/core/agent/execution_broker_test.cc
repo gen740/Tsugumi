@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include "fixture.hh"
@@ -118,6 +119,7 @@ class WorkerPeer {
             c.max_jobs = 4;
             c.resource_limits = resource_limits;
             c.worker_contract = contract;
+            c.revision = revision;
             c.probe_life = probe_life;
             respond(W::reply(std::move(c)));
           } else if (auto* put = q->body.AsPutBlobRequest()) {
@@ -175,6 +177,11 @@ class WorkerPeer {
     std::lock_guard lock(mutex_);
     server = std::move(value);
   }
+  auto SetBuild(std::optional<uint32_t> value, std::string from) -> void {
+    std::lock_guard lock(mutex_);
+    contract = value;
+    revision = std::move(from);
+  }
   auto SetResourceLimits(bool value) -> void {
     std::lock_guard lock(mutex_);
     resource_limits = value;
@@ -186,7 +193,8 @@ class WorkerPeer {
   std::string probe_life = std::string(64, 'd');
   bool resource_limits = true;
   std::string server = std::string(64, 'b');
-  uint32_t contract = W::kContract;
+  std::optional<uint32_t> contract = W::kContract;
+  std::string revision = "0123abcd";
 
  private:
   std::string path_;
@@ -262,9 +270,8 @@ class BrokerFixture : public AgentFixture {
                   ->str(),
               JsonString(ready, "/execution_broker"));
     const auto capability = Read(control / "execution-broker-capability");
-    EXPECT_EQ(std::string(response.bytes.begin(), response.bytes.end())
-                  .find(capability),
-              std::string::npos);
+    EXPECT_FALSE(std::string(response.bytes.begin(), response.bytes.end())
+                     .contains(capability));
     struct stat st{};
     ::stat((control / "execution-broker-capability").c_str(), &st);
     EXPECT_EQ(st.st_mode & 0077, 0);
@@ -325,9 +332,8 @@ TEST_F(BrokerFixture, RegistrationProbesPersistsAndNeverReturnsCredentials) {
   ASSERT_EQ(ListSize(values), 2u);
   EXPECT_EQ(values->Get(1)->capabilities()->server_id()->str(),
             std::string(64, 'b'));
-  EXPECT_EQ(std::string(response.bytes.begin(), response.bytes.end())
-                .find("PRIVATE KEY"),
-            std::string::npos);
+  EXPECT_FALSE(std::string(response.bytes.begin(), response.bytes.end())
+                   .contains("PRIVATE KEY"));
   auto requests = worker->Requests();
   ASSERT_EQ(requests.size(), 1u);
   EXPECT_TRUE(requests[0].project_scope.empty());
@@ -401,7 +407,7 @@ TEST_F(BrokerFixture, SharesProbeResultsAndInvalidatesMeasurements) {
     request.result->worker = "worker";
     request.result->probe = "/nix/store/probe";
     request.result->score = score;
-    request.result->stdout_text = "benchmark output\n";
+    request.result->output_text = "benchmark output\n";
     request.result->measured_at = 42;
     auto reply = Broker(std::move(request), project);
     EXPECT_NE(reply->payload.AsReply()->body.AsAck(), nullptr);
@@ -413,7 +419,7 @@ TEST_F(BrokerFixture, SharesProbeResultsAndInvalidatesMeasurements) {
   auto shared = lookup(other);
   ASSERT_TRUE(shared.result);
   EXPECT_EQ(shared.result->score.value(), 0);
-  EXPECT_EQ(shared.result->stdout_text, "benchmark output\n");
+  EXPECT_EQ(shared.result->output_text, "benchmark output\n");
   EXPECT_EQ(shared.result->measured_at, 42);
 
   worker->RestartProbeLife();
@@ -459,6 +465,65 @@ TEST_F(BrokerFixture, CatalogExplainsProjectApprovalUntilGranted) {
       CatalogService(*granted->payload.AsReply()->body.AsCatalog(), "worker");
   EXPECT_TRUE(approved.available);
   EXPECT_TRUE(approved.unavailable_reason.empty());
+}
+TEST_F(BrokerFixture, VerificationRequiresAnAdvertisedWorkerContract) {
+  worker->SetBuild(std::nullopt, "missing");
+  EXPECT_FALSE(Put().Code().empty());
+  worker->SetBuild(W::kContract, "current");
+  EXPECT_TRUE(Put().Code().empty());
+}
+TEST_F(BrokerFixture, AWorkerWithAnotherContractIsOutOfDateUntilRebuilt) {
+  const auto capability = Authorize("project");
+  const auto service = [](const Reply& reply) {
+    const auto* services = reply.HostValue()->value_as_ExecutionServices();
+    EXPECT_EQ(services->worker_contract(), W::kContract);
+    return services->services()->Get(1);
+  };
+  const auto catalog = [&] {
+    const auto reply = Broker(R::CatalogRequestT{}, capability);
+    const auto& found = CatalogService(
+        *reply->payload.AsReply()->body.AsCatalog(), "worker");
+    return std::pair{found.available, found.unavailable_reason};
+  };
+  const auto sentence = "Worker worker is out of date (worker contract " +
+                        std::to_string(W::kContract + 1) +
+                        ", revision old0rev; this Tsugumi uses contract " +
+                        std::to_string(W::kContract) +
+                        "). Rebuild the worker from this Tsugumi revision";
+
+  // Verification records the worker as it reports itself and says it is out
+  // of date; the catalog keeps it from runs with the same sentence.
+  worker->SetBuild(W::kContract + 1, "old0rev");
+  auto verified = Put();
+  ASSERT_TRUE(verified.Code().empty());
+  EXPECT_TRUE(service(verified)->outdated());
+  EXPECT_EQ(service(verified)->capabilities()->worker_contract(),
+            W::kContract + 1);
+  EXPECT_EQ(service(verified)->capabilities()->revision()->str(), "old0rev");
+  EXPECT_TRUE(service(List())->outdated());
+  Authorize("project");
+  const auto [available, reason] = catalog();
+  EXPECT_FALSE(available);
+  EXPECT_TRUE(reason.starts_with(sentence)) << reason;
+  EXPECT_TRUE(reason.contains("Update a worker"));
+
+  // Rebuilt and verified again, it is usable.
+  worker->SetBuild(W::kContract, "new0rev");
+  ASSERT_TRUE(Put().Code().empty());
+  EXPECT_FALSE(service(List())->outdated());
+  Authorize("project");
+  EXPECT_TRUE(catalog().first);
+
+  // A probe that finds it replaced by an old build is refused with the
+  // sentence and records it, so settings and the next catalog say so too.
+  worker->SetBuild(W::kContract + 1, "old0rev");
+  const auto probe = Broker(R::ProbeRequestT{}, capability);
+  const auto* failure = probe->payload.AsReply()->body.AsFailure();
+  ASSERT_NE(failure, nullptr);
+  EXPECT_EQ(failure->code, R::ErrorCode::Rejected);
+  EXPECT_TRUE(failure->message.starts_with(sentence)) << failure->message;
+  EXPECT_TRUE(service(List())->outdated());
+  EXPECT_FALSE(catalog().first);
 }
 TEST_F(BrokerFixture, RelayOverwritesScopeAndPreservesChunkBytes) {
   ASSERT_TRUE(Put().Code().empty());
@@ -510,7 +575,48 @@ TEST_F(BrokerFixture, RelayAndProbeDoNotDecodeUnrelatedRegistrations) {
   auto cached = Broker(std::move(lookup), capability);
   EXPECT_NE(cached->payload.AsReply()->body.AsCardProbeCached(), nullptr);
   auto catalog = Broker(R::CatalogRequestT{}, capability);
-  EXPECT_NE(catalog->payload.AsReply()->body.AsFailure(), nullptr);
+  const auto* services = catalog->payload.AsReply()->body.AsCatalog();
+  ASSERT_NE(services, nullptr);
+  EXPECT_TRUE(CatalogService(*services, "worker").available);
+  const auto& unrelated = CatalogService(*services, "unrelated");
+  EXPECT_FALSE(unrelated.available);
+  EXPECT_TRUE(unrelated.unavailable_reason.contains("cannot be read"))
+      << unrelated.unavailable_reason;
+}
+TEST_F(BrokerFixture, AnUnreadableRecordStaysOnItsOwnRow) {
+  ASSERT_TRUE(Put().Code().empty());
+  {
+    sql::Db db((directory.path / "state/execution.sqlite").string());
+    db.exec(
+        "INSERT INTO services VALUES "
+        "('broken','Broken','','',X'00','')");
+  }
+  const auto listed = List();
+  ASSERT_TRUE(listed.Code().empty()) << listed.Code();
+  const auto* value = listed.HostValue()->value_as_ExecutionServices();
+  EXPECT_FALSE(value->host_public_key()->str().empty());
+  ASSERT_EQ(ListSize(value->services()), 3u);
+  const auto* worker_row = value->services()->Get(1);
+  EXPECT_EQ(worker_row->id()->str(), "worker");
+  EXPECT_EQ(worker_row->capabilities()->server_id()->str(),
+            std::string(64, 'b'));
+  EXPECT_FALSE(worker_row->record_error());
+  const auto* broken = value->services()->Get(2);
+  EXPECT_EQ(broken->id()->str(), "broken");
+  EXPECT_EQ(broken->name()->str(), "Broken");
+  EXPECT_TRUE(broken->capabilities()->server_id()->str().empty());
+  ASSERT_TRUE(broken->record_error());
+  EXPECT_TRUE(broken->record_error()->str().contains(
+      "invalid remote worker FlatBuffer"))
+      << broken->record_error()->str();
+
+  // Verifying it again records it anew.
+  const auto verified = Put({}, "broken");
+  ASSERT_TRUE(verified.Code().empty()) << verified.Code();
+  const auto* again =
+      verified.HostValue()->value_as_ExecutionServices()->services()->Get(2);
+  EXPECT_FALSE(again->record_error());
+  EXPECT_EQ(again->capabilities()->server_id()->str(), std::string(64, 'b'));
 }
 TEST_F(BrokerFixture, AuthorizationSurvivesRestartAndRevocationIsDurable) {
   ASSERT_TRUE(Put().Code().empty());
@@ -761,14 +867,13 @@ TEST_F(BrokerFixture, CardSecretsAreWriteOnlyAndBoundToTheProject) {
   const auto saved = set("a2b3c4", "database_password", sentinel, false);
   ASSERT_TRUE(saved.Code().empty()) << saved.View();
   EXPECT_EQ(names(saved), std::vector<std::string>{"database_password"});
-  EXPECT_EQ(std::string(saved.bytes.begin(), saved.bytes.end()).find(sentinel),
-            std::string::npos);
+  EXPECT_FALSE(
+      std::string(saved.bytes.begin(), saved.bytes.end()).contains(sentinel));
   ASSERT_TRUE(set("d5e6f7", "database_password", other, false).Code().empty());
   const auto listed = list("a2b3c4");
   EXPECT_EQ(names(listed), std::vector<std::string>{"database_password"});
-  EXPECT_EQ(
-      std::string(listed.bytes.begin(), listed.bytes.end()).find(sentinel),
-      std::string::npos);
+  EXPECT_FALSE(
+      std::string(listed.bytes.begin(), listed.bytes.end()).contains(sentinel));
   EXPECT_TRUE(names(list("z9y8x7")).empty());
   // Names follow the Card definition's rule; a value and a project id are
   // required.

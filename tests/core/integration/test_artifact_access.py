@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 
+from harness.control import write_host_path_bindings
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
 from projects import card, conn, run_and_wait, write_nix_project
@@ -86,9 +87,9 @@ def test_invocation_can_open_a_sealed_artifact_by_uuid(core_factory, project):
                       host_paths=("project",) if sandboxed_grant else ())
     daemon = core_factory(project_root=project)
     if sandboxed_grant:
-        (daemon.control / "host-path-bindings.json").write_text(json.dumps({
+        write_host_path_bindings(daemon.control, {
             "project": {"path": str(project.resolve()), "write": True},
-        }))
+        })
     client = daemon.connect()
     previous = 0
     for _ in range(2):
@@ -118,8 +119,8 @@ def test_invocation_can_open_a_sealed_artifact_by_uuid(core_factory, project):
         for path in (saved, *saved.rglob("*")):
             assert not stat.S_IMODE(path.stat().st_mode) & 0o222
 
-        removed = client.call("RunHistoryDeleteRequest", opId=new_id(),
-                              restrictToRunIds=True, runIds=[run_id])
+        # The earlier run was deleted in the previous pass: this is the only one.
+        removed = client.call("RunHistoryDeleteRequest", opId=new_id())
         assert removed.deletedRuns == 1
         assert not run_root.exists()
 

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <set>
 
+#include "fd.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/workerd/invocation.hh"
@@ -17,17 +18,6 @@
 
 namespace tsugumi::workerd {
 namespace {
-struct Fd {
-  int value;
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-};
-auto durable_directory(const stdfs::path& path) -> void {
-  Fd fd{::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
-  if (fd.value < 0 || ::fsync(fd.value) != 0)
-    throw std::runtime_error("cannot sync journal directory");
-}
 auto bounded_file(const stdfs::path& path, uint64_t limit) -> std::string {
   if (stdfs::file_size(path) > limit)
     throw Error(R::ErrorCode::Invalid, "file exceeds size limit");
@@ -132,7 +122,7 @@ auto Journal::read(const stdfs::path& directory) const -> Record {
 auto Journal::write(const stdfs::path& directory, const Record& r) const
     -> void {
   private_directory(directory);
-  durable_directory(directory.parent_path());
+  fs::fsync_dir(directory.parent_path());
   R::JournalStateT s;
   s.state = r.state;
   s.fingerprint = r.fingerprint;
@@ -194,8 +184,8 @@ auto Journal::put(const Sha256Hex& job, const Sha256Hex& digest, uint64_t total,
       if (stdfs::file_size(final) != total)
         throw Error(R::ErrorCode::Rejected, "blob size conflict");
       verify_prefix(final, bytes.size());
-      durable_directory(dir / "blobs");
-      durable_directory(dir / "parts");
+      fs::fsync_dir(dir / "blobs");
+      fs::fsync_dir(dir / "parts");
       return;
     }
     const bool staged = stdfs::exists(part);
@@ -247,9 +237,9 @@ auto Journal::put(const Sha256Hex& job, const Sha256Hex& digest, uint64_t total,
       throw std::runtime_error("cannot sync blob chunk");
     if (complete) {
       stdfs::rename(part, final);
-      durable_directory(dir / "blobs");
+      fs::fsync_dir(dir / "blobs");
     }
-    if (complete || chunk_offset == 0) durable_directory(dir / "parts");
+    if (complete || chunk_offset == 0) fs::fsync_dir(dir / "parts");
     usage->bytes += appended;
     usage->files += !staged;
     std::lock_guard guard(upload_usage_mutex_);
@@ -360,7 +350,8 @@ auto Journal::log(const Sha256Hex& job, uint64_t offset, uint32_t limit,
 }
 auto Journal::submit(const Sha256Hex& job, std::string_view bytes,
                      std::span<const Sha256Hex> input_blobs,
-                     std::string_view core) -> Record {
+                     std::string_view core, const std::string& admission_error)
+    -> Record {
   const auto fingerprint = crypto::sha256_hex(bytes);
   Record result;
   locked(job, Access::NotifyScheduler, [&](const auto& dir) {
@@ -372,6 +363,9 @@ auto Journal::submit(const Sha256Hex& job, std::string_view bytes,
         throw Error(R::ErrorCode::Rejected, "job fingerprint conflict");
       return;
     }
+    // An accepted submission stays idempotent when the worker changes capacity.
+    if (!admission_error.empty())
+      throw Error(R::ErrorCode::Rejected, admission_error);
     for (const auto& blob : input_blobs) {
       const auto file = dir / "blobs" / blob.view();
       if (!stdfs::is_regular_file(stdfs::symlink_status(file)))
@@ -409,7 +403,7 @@ auto Journal::cancel(const Sha256Hex& job, const std::string& fingerprint)
 auto Journal::erase_scratch(const stdfs::path& dir) const -> void {
   for (const auto& entry : stdfs::directory_iterator(dir))
     if (entry.path().filename() != "state") discard_tree(entry.path());
-  durable_directory(dir);
+  fs::fsync_dir(dir);
 }
 auto Journal::release(const Sha256Hex& job, const std::string& fingerprint)
     -> void {
@@ -567,7 +561,6 @@ auto Journal::import_results(const Sha256Hex& job) -> std::string {
                     b.GetSize());
   const auto digest = Sha256Hex::parse(crypto::sha256_hex(bytes)).value();
   fs::write_atomic(dir / "blobs" / digest.view(), bytes, 0600);
-  durable_directory(dir / "blobs");
   return std::string(digest.view());
 }
 }  // namespace tsugumi::workerd

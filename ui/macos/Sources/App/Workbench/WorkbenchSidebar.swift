@@ -91,7 +91,7 @@ struct WorkbenchSidebar: View {
   /// Externals of this project: their definitions (copied into the scope as
   /// new Cards) and the external itself (a new Card in Card, a copy of its own).
   @ViewBuilder private var definitions: some View {
-    let exts = session.effectiveExternals.keys.filter { $0.split(separator: "/").count == 2 }.sorted()
+    let exts = session.externals.keys.filter { $0.split(separator: "/").count == 2 }.sorted()
     if !exts.isEmpty || !session.unplacedDefinitions.isEmpty {
       TextField("検索", text: $defSearch).textFieldStyle(.roundedBorder)
     }
@@ -241,7 +241,7 @@ struct ScopeRow: View {
 
 /// The Cards of the current scope, under the headings of their visual
 /// groups. A row selects its Card and moves the canvas to it; a composite
-/// Card has an explicit "Open". Collapsing is done on the Card itself.
+/// Card has an explicit "Open".
 struct VisibleCards: View {
   let session: ProjectSession
   let tab: WorkflowTab
@@ -290,9 +290,12 @@ struct VisibleCardRow: View {
         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).help("問題 \(errors) 件")
       }
       if let state {
+        let failed = state.state == .failed || state.state == .blocked
         HStack(spacing: 2) {
-          Image(systemName: state.state.symbol).foregroundStyle(state.state.color)
-          if state.invocation > 0 { Text("#\(state.invocation)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+          CardStateMark(state: state.state, size: 10)
+          if state.invocation > 0 {
+            Text("#\(state.invocation)").font(.caption2.monospacedDigit()).foregroundStyle(failed ? StagePalette.failed : .secondary)
+          }
         }
         .help("\(state.state.label)（実行 #\(state.invocation)）")
       }

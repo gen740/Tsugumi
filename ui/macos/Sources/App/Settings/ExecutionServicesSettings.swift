@@ -5,7 +5,9 @@ import TsugumiAgentClient
 struct ExecutionServicesSettings: View {
   @Environment(AppModel.self) private var model
   @State private var hostPublicKey = ""
+  @State private var workerContract = 0
   @State private var entries: [ExecutionServiceConnection] = []
+  @State private var dashboard: ExecutionServiceConnection?
   @State private var draft: ExecutionServiceRegistration?
   @State private var original: String?
   @State private var busy = false
@@ -13,6 +15,14 @@ struct ExecutionServicesSettings: View {
   @State private var failed = false
 
   var body: some View {
+    if let dashboard {
+      WorkerDashboard(service: dashboard) { self.dashboard = nil }
+    } else {
+      settings
+    }
+  }
+
+  private var settings: some View {
     Form {
       Section {
         Text(hostPublicKey).monospaced().textSelection(.enabled)
@@ -28,8 +38,17 @@ struct ExecutionServicesSettings: View {
           LabeledContent {
             Text(entry.capabilities.nativeSystem)
             Button("測り直す") { remeasure(entry.id) }
+            if entry.id != "local", WorkerDashboard.url(entry) != nil {
+              Button("ダッシュボードを開く") { dashboard = entry }
+            }
           } label: {
-            Button("\(entry.name) (\(entry.id))") { choose(entry) }
+            Button(entry.label) { choose(entry) }
+          }
+          if let outdated = Self.outdatedText(entry, contract: workerContract) {
+            Text(outdated).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+          }
+          if let unreadable = Self.recordErrorText(entry) {
+            Text(unreadable).font(.caption).foregroundStyle(.red).textSelection(.enabled)
           }
         }
         Button("すべて測り直す") { remeasure(nil) }
@@ -44,10 +63,19 @@ struct ExecutionServicesSettings: View {
           TextField("実行デーモンの公開鍵", text: field(\.workerPublicKey))
             .disabled(entry.id == "local").monospaced().help("公開鍵は ed25519: で始まる SPKI 形式です。")
           if let caps = saved?.capabilities, !caps.serverId.isEmpty {
+            if !caps.workerLabel.isEmpty {
+              LabeledContent("ワーカーの表示名", value: caps.workerLabel)
+            }
             LabeledContent("CPU アーキテクチャ", value: caps.systems.joined(separator: ", "))
             LabeledContent("隔離方式", value: String(localized: "PID 名前空間"))
-            LabeledContent("CPU とメモリの上限", value: caps.resourceLimits ? String(localized: "対応") : String(localized: "非対応"))
+            LabeledContent("CPU 容量（コア）", value: (Double(caps.cpuCapacityMillis) / 1000).formatted())
+            LabeledContent("メモリ容量（GiB）", value: (Double(caps.memoryCapacityBytes) / 1073741824).formatted())
+            LabeledContent("使用量の強制上限", value: caps.resourceLimits ? String(localized: "対応") : String(localized: "非対応"))
             LabeledContent("最大同時ジョブ数", value: String(caps.maxConcurrentJobs))
+            LabeledContent("ワーカー契約", value: String(caps.workerContract))
+            LabeledContent("リビジョン") {
+              Text(caps.revision.isEmpty ? String(localized: "不明") : caps.revision).monospaced().textSelection(.enabled)
+            }
           }
           HStack {
             Button(entry.id == "local" ? "保存" : original == nil ? "登録" : "接続を確認して更新") {
@@ -57,11 +85,21 @@ struct ExecutionServicesSettings: View {
                 defer { busy = false }
                 do {
                   var input = entry
-                  let verifying = original != nil && entry.id != "local"
+                  let registering = original == nil
+                  let verifying = !registering && entry.id != "local"
                   input.verify = verifying
                   adopt(try await ExecutionServices.put(input))
-                  choose(entries.first { $0.id == entry.id })
+                  if let next = Self.editedAfterSave(registering: registering, id: entry.id, in: entries) {
+                    choose(next)
+                  } else {
+                    draft = nil
+                    original = nil
+                  }
                   refreshServices()
+                  if verifying, let worker = entries.first(where: { $0.id == entry.id }),
+                     let outdated = Self.outdatedText(worker, contract: workerContract) {
+                    return report(outdated, failed: true)
+                  }
                   report(entry.id == "local" ? String(localized: "保存しました。") : verifying ? String(localized: "接続を確認しました。") : String(localized: "公開鍵を登録しました。authorized_keys にホストの公開鍵を追加してから接続を確認してください。"))
                 } catch { report(error.localizedDescription, failed: true) }
               }
@@ -112,6 +150,13 @@ struct ExecutionServicesSettings: View {
     entries.first { $0.id == original && $0.endpoint == draft?.endpoint.trimmingCharacters(in: .whitespacesAndNewlines) }
   }
 
+  /// The service the form edits once a save succeeds. A new registration closes the
+  /// form, so its values cannot be registered a second time; a saved edit stays open.
+  static func editedAfterSave(registering: Bool, id: String,
+                              in entries: [ExecutionServiceConnection]) -> ExecutionServiceConnection? {
+    registering ? nil : entries.first { $0.id == id }
+  }
+
   private func choose(_ entry: ExecutionServiceConnection?) {
     var next = ExecutionServiceRegistration()
     if let entry {
@@ -152,6 +197,23 @@ struct ExecutionServicesSettings: View {
   private func adopt(_ result: ExecutionServicesState) {
     entries = result.services
     hostPublicKey = result.hostPublicKey
+    workerContract = result.workerContract
+  }
+
+  /// What settings say about a worker hostd found built from another revision;
+  /// nil for a worker this Tsugumi can use.
+  static func outdatedText(_ entry: ExecutionServiceConnection, contract: Int) -> String? {
+    guard entry.outdated else { return nil }
+    let worker = String(entry.capabilities.workerContract), current = String(contract)
+    return String(localized: "このワーカーは古い版です（契約 \(worker)、この Tsugumi は \(current)）。ワーカーを同じ版で作り直して再起動し、「接続を確認して更新」を押してください。")
+  }
+
+  /// What settings say about a service whose stored record hostd cannot read;
+  /// nil when it can.
+  static func recordErrorText(_ entry: ExecutionServiceConnection) -> String? {
+    guard !entry.recordError.isEmpty else { return nil }
+    let error = entry.recordError
+    return String(localized: "保存された記録を読めません（\(error)）。「接続を確認して更新」を押すと記録し直します。")
   }
 
   private func refreshServices() {

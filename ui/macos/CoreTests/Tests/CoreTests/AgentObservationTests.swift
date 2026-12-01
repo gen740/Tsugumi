@@ -32,14 +32,17 @@ struct AgentObservationTests {
         result.eventSeq = 41
         return result
       }
-      if method == "AccessListRequest" { return Tsugumi_Agent_AccessListT() }
+      if method == "DecisionListRequest" { return Tsugumi_Agent_DecisionListT() }
       guard method == "EventsRequest" else { throw RPCError.unexpectedReply(method) }
       cursors.append(fields["after_seq"] as? UInt64 ?? 0)
       polls += 1
       if polls < 3 { throw RPCError.disconnected }
       // Restart marks the turn interrupted without appending a terminal event.
       let page = Tsugumi_Agent_EventsPageT()
-      page.nextSeq = 41
+      page.nextSeq = 241
+      if polls == 3 {
+        page.events = Array(repeating: nil, count: fields["limit"] as? Int ?? 200)
+      }
       return page
     }
   }
@@ -54,13 +57,13 @@ struct AgentObservationTests {
     var interrupted = false
     for await event in events.stream {
       if case .interrupted = event { interrupted = true; break }
-      if case .error(let message, _) = event { Issue.record("Observation failed: \(message)"); break }
+      if case .error(let message, _, _) = event { Issue.record("Observation failed: \(message)"); break }
     }
     await agent.detach()
     #expect(interrupted)
     #expect(await agent.resumable)
     #expect(await agent.hasUnfinishedWork == false)
-    #expect(await service.cursors.allSatisfy { $0 == 41 })
+    #expect(await service.cursors == [41, 41, 41, 241])
     #expect(await service.calls.allSatisfy { !["ConversationSendRequest", "ConversationActionRequest"].contains($0) })
   }
 

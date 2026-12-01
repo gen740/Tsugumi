@@ -12,7 +12,8 @@ struct WorkflowTabs: View {
   let session: ProjectSession
   @State private var trustAnswered = false
   @State private var showChatList = false
-  @State private var displayedChatWidth = 0.0
+  /// The window's top safe-area inset over the detail (title bar and toolbar).
+  @State private var safeTop: CGFloat = 0
   let onSwitchProject: (() -> Void)?
   @Environment(\.guideWindow) private var guideWindow
   @Environment(\.controlActiveState) private var activeState
@@ -23,13 +24,7 @@ struct WorkflowTabs: View {
   }
 
   @ViewBuilder private var projectContent: some View {
-    if let issue = session.staleHostState {
-      StateFormatRecoveryView(path: issue.path) {
-        try await CoreHostClient.shared.moveStateAside(issue)
-        session.start()
-      }
-      .id(issue.path)
-    } else if EnvironmentOverlay.hasProblem(session) {
+    if EnvironmentOverlay.hasProblem(session) {
       // Nothing of the canvas stays behind the problem: it replaces the content.
       EnvironmentProblemView(session: session, onSwitchProject: onSwitchProject)
     } else {
@@ -49,7 +44,11 @@ struct WorkflowTabs: View {
             ChatPanel(session: session, chat: model.chat(for: session), detached: false, tab: workspace.active,
                       shown: workspace.showChat, showList: $showChatList)
           }
-          .onGeometryChange(for: Double.self) { $0.size.width } action: { displayedChatWidth = $0 }
+          // A load that failed while the project could not start (for example
+          // before its old state was moved aside) is retried once it connects.
+          .onChange(of: session.connected) { _, connected in
+            if connected { model.chat(for: session).hostConnected() }
+          }
         }
       }
     }
@@ -62,9 +61,20 @@ struct WorkflowTabs: View {
       if let tab = workspace.active {
         WorkbenchSidebar(workspace: workspace, session: session, tab: tab, onSwitchProject: onSwitchProject)
           .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
+          .windowTopStrip(height: safeTop) { WindowDragArea() }
+          // Where the split view's own button was: at the sidebar's end, and
+          // beside the window's buttons while the sidebar is hidden.
+          .toolbar(removing: .sidebarToggle)
+          .toolbar {
+            ToolbarSpacer(.flexible)
+            ToolbarItem { SidebarToggle(columns: $workspace.columns) }
+              .sharedBackgroundVisibility(.hidden)
+          }
       }
     } detail: {
       projectContent.frame(minWidth: 360)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
+        .windowTopStrip(height: TopStrip.height(safeTop: safeTop)) { topStrip }
         .toolbar { workbenchToolbar }
     }
     .tsugumiLoading(EnvironmentOverlay.loading(session), onCancel: EnvironmentOverlay.canCancel(session)
@@ -99,8 +109,11 @@ struct WorkflowTabs: View {
       if session.kind(key(s)) == .subgraph || s.isEmpty { tab.enter(s) }
     }
     .onChange(of: GuideController.shared.highlight) { _, h in
-      guard guideWindow != nil, let h, h.hasPrefix("card:"), !h.dropFirst(5).contains("/"), let tab = workspace.active,
+      guard guideWindow != nil, let h, let tab = workspace.active,
             !tab.scope.isEmpty, GuideController.shared.speakingChat?.session === session else { return }
+      // Run and stop are the root start Card's button.
+      if h == "run" || h == "stop" { tab.enter([]); return }
+      guard h.hasPrefix("card:"), !h.dropFirst(5).contains("/") else { return }
       let id = String(h.dropFirst(5))
       if session.instance(key(tab.scope + [id])) == nil, session.instance(key([id])) != nil { tab.enter([]) }
     }
@@ -119,32 +132,39 @@ struct WorkflowTabs: View {
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
 
+  private var showsWorkbench: Bool { !EnvironmentOverlay.hasProblem(session) }
+
+  /// The project's name stays in the toolbar, where AppKit places it beside the
+  /// traffic lights and the sidebar button; the flexible space after it leaves
+  /// the rest of the strip to `topStrip`.
   @ToolbarContentBuilder private var workbenchToolbar: some ToolbarContent {
-    if let tab = workspace.active, session.staleHostState == nil, !EnvironmentOverlay.hasProblem(session) {
+    if let tab = workspace.active, showsWorkbench {
       ToolbarItem {
         CanvasBreadcrumbs(session: session, tab: tab)
       }
       .sharedBackgroundVisibility(.hidden)
       ToolbarSpacer(.flexible)
-      ToolbarItem {
-        HStack(spacing: workspace.showChat ? 20 : 8) {
-          CanvasRunControl(session: session, tab: tab).fixedSize()
-          chatToolbarContent
-        }
-      }
-      .sharedBackgroundVisibility(.hidden)
     }
   }
 
-  @ViewBuilder private var chatToolbarContent: some View {
-    if workspace.showChat {
-      ChatHeader(chat: model.chat(for: session), showList: $showChatList, detached: false,
-                 onClose: { workspace.showChat = false })
-        .frame(width: max(104, displayedChatWidth - 44))
-        .workbenchToolbarCapsule()
-    } else {
-      ChatToggle(open: false) { workspace.showChat = true }
-        .workbenchToolbarCapsule()
+  /// The top strip over the detail: its empty space moves the window, and the
+  /// run and chat capsules float in it at `TopStrip`'s insets.
+  private var topStrip: some View {
+    ZStack {
+      WindowDragArea()
+      if workspace.active != nil, showsWorkbench {
+        TopStripLayout(chatWidth: chatWidth, chatOpen: workspace.showChat) {
+          CanvasRunControl(session: session).fixedSize()
+          if workspace.showChat {
+            ChatHeader(chat: model.chat(for: session), showList: $showChatList, detached: false,
+                       onClose: { workspace.showChat = false })
+              .workbenchToolbarCapsule()
+          } else {
+            ChatToggle(open: false) { workspace.showChat = true }
+              .buttonStyle(TopStripButtonStyle())
+          }
+        }
+      }
     }
   }
 
@@ -244,6 +264,13 @@ private struct ChatColumn<Content: View>: View {
   var body: some View {
     content
       .clipped()
+      // The column reaches the window's top edge as the canvas beside it does:
+      // its header floats in the top strip over the chat's own background.
+      .background(alignment: .leading) {
+        Color(nsColor: .windowBackgroundColor)
+          .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
+          .ignoresSafeArea(.container, edges: .top)
+      }
       .onGeometryChange(for: Double.self) { $0.size.width } action: { shown = $0 }
       .overlay(alignment: .leading) {
         Color.clear
@@ -265,31 +292,50 @@ private struct ChatColumn<Content: View>: View {
 
 /// What the window shows instead of the workbench while the environment is
 /// not usable: the loading card while it starts and connects (`loading(_:)`),
-/// the problem page when it stopped or failed (`hasProblem(_:)`).
+/// the problem page when it stopped or failed (`hasProblem(_:)`). A restart
+/// for attached folders is neither: the window keeps the project and the chat,
+/// and the status bar shows the restart.
 @MainActor
 enum EnvironmentOverlay {
 
   /// What the loading card says while the environment starts or the project
   /// opens; nil once connected or when there is a problem to show instead.
   static func loading(_ session: ProjectSession) -> LoadingContent? {
-    guard !session.connected, session.staleHostState == nil else { return nil }
+    guard !session.connected, !session.restartingEnvironment else { return nil }
     let dirty = session.dirty
     switch session.environment {
-    case .failed, .stopped, .incompatibleHistory, .invalidDocument:
+    case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState:
       return nil
     case .reconnecting:
       return LoadingContent(title: String(localized: "再接続しています…"),
                             message: String(localized: "未保存の変更は保持しています。"), dirty: dirty)
     case .preparing(let s):
-      return LoadingContent(title: String(localized: "初回の準備をしています"), message: stageText(s), fraction: stageFraction(s),
-                            detail: s, dirty: dirty, showsConsole: true)
+      return LoadingContent(title: String(localized: "初回の準備をしています"), message: stageText(s), fraction: s.fraction,
+                            dirty: dirty, showsConsole: true)
     case .starting(let s):
-      return LoadingContent(title: String(localized: "起動しています"), message: stageText(s), fraction: stageFraction(s),
-                            detail: s, dirty: dirty, showsConsole: true)
+      return LoadingContent(title: String(localized: "起動しています"), message: stageText(s), fraction: s.fraction,
+                            dirty: dirty, showsConsole: true)
     case .ready:
       if session.connectionMessage != nil { return nil }
       return LoadingContent(title: String(localized: "プロジェクトを読み込んでいます…"), detail: "project snapshot", dirty: dirty)
     }
+  }
+
+  /// The problem to show when a start failed while the environment is still
+  /// stopped or shows the window's own "starting" state. hostd refuses some
+  /// starts before it changes the environment (for example, a project
+  /// identity registered in another folder): no state event follows, so the
+  /// loading card would wait forever or the stopped page would hide the
+  /// reason. nil while hostd is still starting the environment (its events
+  /// carry it on) or once it has reported a failure of its own.
+  static func refusedStart(_ environment: EnvironmentState, error: Error) -> EnvironmentState? {
+    switch environment {
+    case .starting, .preparing, .stopped: break
+    default: return nil
+    }
+    if let launcher = error as? LauncherError, case .notReady = launcher { return nil }
+    return .failed(message: String(describing: error), log: "",
+                   recovery: String(localized: "原因を取り除いてから、再試行してください。"))
   }
 
   static func canCancel(_ session: ProjectSession) -> Bool {
@@ -299,38 +345,32 @@ enum EnvironmentOverlay {
     }
   }
 
-  // Words for hostd's stage names are presentation: each UI keeps its own text
+  // Words for hostd's stages are presentation: each UI keeps its own text
   // rather than hostd sending it.
   /// The step in words; the internal name stays in the details line.
-  static func stageText(_ raw: String) -> String {
-    switch EnvironmentStage(rawValue: raw) {
-    case .vmImage?: return String(localized: "VM イメージを展開しています")
-    case .vmDisk?: return String(localized: "Nix store の保存領域を作っています")
-    case .vmBoot?: return String(localized: "VM を起動しています")
-    case .vmStore?: return String(localized: "Nix store の保存領域を開いています（初回は初期化）")
-    case .vmNix?: return String(localized: "Nix を準備しています")
-    case .vmCheckingStore?: return String(localized: "前回の VM が正常に停止しなかったため、Nix store を検査・修復しています")
-    case .vmCheckingStoreUpgrade?: return String(localized: "Nix store の内容を検査・修復しています（初回と VM イメージの更新後）")
-    case .vmNetwork?: return String(localized: "ネットワークを設定しています")
-    case .vmSupervisor?: return String(localized: "実行環境の管理プロセスを起動しています")
-    case .startingDaemon?: return String(localized: "このプロジェクトの tsugumid を起動しています")
-    case .connecting?: return String(localized: "tsugumid の応答を待っています")
-    case nil: return raw
+  static func stageText(_ stage: Tsugumi_Host_EnvironmentStage) -> String {
+    switch stage {
+    case .vmImage: return String(localized: "VM イメージを展開しています")
+    case .vmDisk: return String(localized: "Nix store の保存領域を作っています")
+    case .vmBoot: return String(localized: "VM を起動しています")
+    case .vmStore: return String(localized: "Nix store の保存領域を開いています（初回は初期化）")
+    case .vmNix: return String(localized: "Nix を準備しています")
+    case .vmCheckingStore: return String(localized: "前回の VM が正常に停止しなかったため、Nix store を検査・修復しています")
+    case .vmCheckingStoreUpgrade: return String(localized: "Nix store の内容を検査・修復しています（初回と VM イメージの更新後）")
+    case .vmNetwork: return String(localized: "ネットワークを設定しています")
+    case .vmSupervisor: return String(localized: "実行環境の管理プロセスを起動しています")
+    case .startingDaemon: return String(localized: "このプロジェクトの tsugumid を起動しています")
+    case .connecting: return String(localized: "tsugumid の応答を待っています")
+    case .unspecified: return ""
     }
-  }
-
-  /// How far along the start is: the steps are known, so the branch grows.
-  static func stageFraction(_ raw: String) -> Double? {
-    guard let s = EnvironmentStage(rawValue: raw), let i = EnvironmentStage.allCases.firstIndex(of: s) else { return nil }
-    return Double(i) / Double(EnvironmentStage.allCases.count)
   }
 
   /// Whether the environment or the project cannot be used now (a problem
   /// is shown instead of the canvas).
   static func hasProblem(_ s: ProjectSession) -> Bool {
-    guard !s.connected else { return false }
+    guard !s.connected, !s.restartingEnvironment else { return false }
     switch s.environment {
-    case .failed, .stopped, .incompatibleHistory, .invalidDocument: return true
+    case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState: return true
     case .ready: return s.connectionMessage != nil
     case .reconnecting, .preparing, .starting: return false
     }
@@ -377,12 +417,24 @@ struct EnvironmentProblemView: View {
             String(localized: "エラーメッセージで指摘された箇所を修正または削除してから、再試行してください。", bundle: bundle))
   }
 
+  /// A tsugumi.json that leaves out run settings: which ones, and what the
+  /// button that adds them does.
+  static func missingRunSettingsText(path: String, settings: [String], bundle: Bundle = .main)
+    -> (message: String, recovery: String) {
+    let names = settings.joined(separator: ", ")
+    return (String(localized: "プロジェクト内の「\(path)」に、実行の設定 \(names) が書かれていません。このバージョンの Tsugumi では必ず書く設定です。", bundle: bundle),
+            String(localized: "「実行の設定を追加して開く」を押すと、新しいプロジェクトと同じ値をこのファイルに書き込んでから開きます。書き込んだ値はプロジェクトの設定で確かめ、変更できます。", bundle: bundle))
+  }
+
   private var problem: Problem {
     switch session.environment {
-    case .incompatibleHistory(let issue):
-      let error = LauncherError.incompatibleHistory(issue)
-      return Problem(symbol: "clock.arrow.circlepath", color: .orange, title: String(localized: "実行履歴の形式が異なります"),
-                     message: error.description, recovery: error.recovery, log: "")
+    case .missingRunSettings(let path, let settings, _, let log):
+      let text = Self.missingRunSettingsText(path: path, settings: settings)
+      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
+                     message: text.message, recovery: text.recovery, log: log)
+    case .staleProjectState(let log):
+      return Problem(symbol: "archivebox", color: .orange, title: String(localized: "実行環境を起動できませんでした"),
+                     message: session.environment.label, log: log)
     case .invalidDocument(let path, let message, let log):
       let text = Self.startupFailureText(message: message, documentPath: path)
       return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
@@ -408,18 +460,6 @@ struct EnvironmentProblemView: View {
   }
 
   var body: some View {
-    if case .incompatibleHistory(let issue) = session.environment, let path = issue.path {
-      StateFormatRecoveryView(path: path) {
-        try await session.environments.moveStateAside(session.identity, path: path)
-        session.start()
-      }
-      .id(path)
-    } else {
-      problemView
-    }
-  }
-
-  @ViewBuilder private var problemView: some View {
     let p = problem
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
@@ -454,13 +494,24 @@ struct EnvironmentProblemView: View {
             .font(.callout).foregroundStyle(.orange)
         }
         HStack(spacing: 10) {
-          Button(p.canStop ? "再試行" : "起動") { session.start() }
-            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+          if case .staleProjectState = session.environment {
+            Button("退避して開く") { session.start(action: .moveasideandopen) }
+              .buttonStyle(.borderedProminent)
+          } else if case .missingRunSettings = session.environment {
+            Button("実行の設定を追加して開く") { session.start(action: .addrunsettingsandopen) }
+              .buttonStyle(.borderedProminent)
+            Button("再試行") { session.start() }
+          } else {
+            Button(p.canStop ? "再試行" : "起動") { session.start() }
+              .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+          }
           if p.canStop {
             Button("環境を停止") { session.stopEnvironment() }
           }
-          if case .invalidDocument = session.environment {
+          switch session.environment {
+          case .invalidDocument, .missingRunSettings:
             Button("Finder で表示") { NSWorkspace.shared.activateFileViewerSelecting([session.identity.url]) }
+          default: EmptyView()
           }
           OpenVMStartupLogButton()
           Spacer()
@@ -515,7 +566,7 @@ enum RunActions {
   // RunRequest always names a Card; finding the root trigger is a UI convenience,
   // so each UI does it itself rather than hostd.
   /// The whole document runs from its root trigger, whichever scope is shown.
-  static func runAll(_ s: ProjectSession, scope: [String]) {
+  static func runAll(_ s: ProjectSession) {
     let trigger = s.cards(in: []).first { c in
       c["id"]?.string.map { s.kind(key([$0])) } == .trigger
     }
@@ -524,14 +575,14 @@ enum RunActions {
       return
     }
     Task {
-      if s.computationDirty { await s.save() }
+      if s.dirty { await s.save() }
       do { try await s.run(card: [id], propagate: true) } catch { s.notice = .error(error.localizedDescription) }
     }
   }
 
   static func run(_ s: ProjectSession, card: CardKey, propagate: Bool) {
     Task {
-      if s.computationDirty { await s.save() }
+      if s.dirty { await s.save() }
       do { try await s.run(card: path(card), propagate: propagate) } catch { s.notice = .error(error.localizedDescription) }
     }
   }
@@ -610,10 +661,10 @@ extension Tsugumi_Data_CardState {
   var color: Color {
     switch self {
     case .running, .preparing, .waiting, .ready: return .orange
-    case .succeeded: return .green
-    case .failed: return .red
-    case .blocked: return .purple
-    case .skipped: return .gray
+    // Succeeded, failed and blocked in the stage colours (StagePalette).
+    case .succeeded: return StagePalette.done
+    case .failed, .blocked: return StagePalette.failed
+    case .skipped: return .secondary
     case .cancelled: return .brown
     default: return .secondary
     }
@@ -629,42 +680,4 @@ func formatDuration(_ seconds: Double) -> String {
   // One form everywhere (run, stages, timeline, history): hh:mm:ss.xx.
   let cs = Int((max(0, seconds) * 100).rounded(.down))
   return String(format: "%02d:%02d:%02d.%02d", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
-}
-
-struct StateFormatRecoveryView: View {
-  let path: String
-  let moveAside: () async throws -> Void
-  @State private var confirming = false
-  @State private var moving = false
-  @State private var errorMessage: String?
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label("状態データの形式が異なります", systemImage: "exclamationmark.triangle")
-        .font(.title2.bold())
-      Text("この状態データは別のバージョンの Tsugumi で書き込まれました。")
-      Text(path).font(.callout.monospaced()).textSelection(.enabled)
-      Text("元のファイルを別名で保存し、新しい状態データを作成します。")
-      Button("別名で保存して再作成…") { confirming = true }
-        .buttonStyle(.borderedProminent)
-        .disabled(moving)
-      if let errorMessage {
-        Text(errorMessage).foregroundStyle(.red).textSelection(.enabled)
-      }
-    }
-    .padding(24)
-    .confirmationDialog("別名で保存して再作成しますか？", isPresented: $confirming, titleVisibility: .visible) {
-      Button("別名で保存して再作成") {
-        moving = true
-        errorMessage = nil
-        Task {
-          defer { moving = false }
-          do { try await moveAside() }
-          catch { errorMessage = error.localizedDescription }
-        }
-      }
-    } message: {
-      Text(path)
-    }
-  }
 }

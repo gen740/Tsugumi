@@ -6,18 +6,27 @@
 
 namespace Tsugumi.Document;
 
+/// Who wrote, edited, resolved or reopened a comment; none (the field is
+/// absent) when it is not recorded, as for a comment written by hand. An
+/// unknown name fails the document.
+enum CommentActor:ubyte {
+  none,
+  agent,
+  user,
+}
+
 table Comment {
   /// Unique within the Card. hostd gives an Agent's new comment its id.
   id:string;
   text:string (required);
   resolved:bool = null;
   resolution:string;
-  /// "agent" or "user"; absent when not recorded (written by hand).
-  author:string;
+  /// Who wrote it.
+  author:CommentActor;
   /// Who last changed the text.
-  edited_by:string;
+  edited_by:CommentActor;
   /// Who last resolved or reopened it.
-  state_by:string;
+  state_by:CommentActor;
   /// What the save that resolved it changed.
   cards:[string];
   /// An observation saved from a review, excluded from change requests.

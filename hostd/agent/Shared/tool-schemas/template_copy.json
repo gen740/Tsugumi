@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "store": {
+      "type": "string",
+      "enum": [
+        "project",
+        "host"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "project_path": {
+      "type": "string",
+      "description": "Relative external workflow path. Omit for the root workflow."
+    },
+    "x": {
+      "type": "number"
+    },
+    "y": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "store",
+    "name"
+  ]
+}

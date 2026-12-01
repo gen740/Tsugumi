@@ -58,7 +58,8 @@ TEST_F(VersionFiles, LockDocumentsAreTrackedWithTheirProjects) {
   Put("externals/sub/tsugumi.lock", R"({"entries":[]})");
   const auto loaded = load_from_disk(root);
   Versions versions(root);
-  const auto commit = versions.init();
+  versions.init();
+  const auto commit = versions.graph(1).head;
   const auto paths = Paths(commit);
   EXPECT_TRUE(paths.contains("tsugumi.lock"));
   EXPECT_TRUE(paths.contains("externals/sub/tsugumi.lock"));
@@ -67,7 +68,8 @@ TEST_F(VersionFiles, LockDocumentsAreTrackedWithTheirProjects) {
   EXPECT_EQ(*loaded->sources.at("tsugumi.lock").document, R"({"entries":[]})");
 }
 
-TEST_F(VersionFiles, DefinitionsTemplatesAndLiteralOptInsShareOneSelection) {
+TEST_F(VersionFiles,
+       DefinitionsTemplatesSoundsAndLiteralOptInsShareOneSelection) {
   Put("tsugumi.json",
       test::project_json(
           R"({"nixPath": [],"canvas":{"cards":[],"connections":[]},"trackedPaths":["inputs/reference.csv","chosen folder","missing","literal[1].csv"]})"));
@@ -84,6 +86,8 @@ TEST_F(VersionFiles, DefinitionsTemplatesAndLiteralOptInsShareOneSelection) {
       "skills/example/SKILL.md",
       "templates/example/example/_card.json",
       "templates/example/layout.bin",
+      "sounds/bell.wav",
+      "sounds/alarms/gong.aiff",
       "externals/inner/tsugumi.json",
       "externals/inner/definitions/b/_card.json"};
   for (const auto& path : definitions) Put(path);
@@ -102,12 +106,14 @@ TEST_F(VersionFiles, DefinitionsTemplatesAndLiteralOptInsShareOneSelection) {
   Put("definitions/a/.tsugumi/private");
   Put("templates/example/.git/config");
   Put("templates/example/.tsugumi/private");
+  Put("sounds/.tsugumi/private");
   std::filesystem::create_directory_symlink(
       root / ".tsugumi", root / "chosen folder/linked-state");
   std::filesystem::create_symlink(root / ".tsugumi/runs.sqlite",
                                   root / "definitions/a/src/linked-state");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   auto expected = definitions;
   expected.insert({"tsugumi.json", "inputs/reference.csv",
                    "chosen folder/nested/value.csv", "literal[1].csv"});
@@ -142,7 +148,8 @@ TEST_F(VersionFiles,
   Put("stray.csv");
   Put(".tsugumi/state");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   EXPECT_EQ(Paths(first),
             (std::set<std::string>{"tsugumi.json", "result.csv"}));
   git_repository* repo = nullptr;
@@ -166,6 +173,30 @@ TEST_F(VersionFiles,
   EXPECT_EQ(fs::read_file(root / ".gitignore"),
             "# Existing ignore file does not exclude state\n");
   EXPECT_FALSE(versions.graph(10).dirty);
+}
+
+// In the shared VM the project folder's owner is whoever looked it up last
+// (virtiofs), so the core does not let libgit2 refuse its own project by
+// owner; a later opening uses the repository an earlier one made.
+TEST_F(VersionFiles, AnOpeningUsesTheRepositoryAnEarlierOneMade) {
+  Put("tsugumi.json", test::project_json(
+      R"({"nixPath": [],"canvas":{"cards":[],"connections":[]}})"));
+  std::string first;
+  {
+    Versions versions(root);
+    versions.init();
+    first = versions.graph(1).head;
+  }
+  int validation = 1;
+  ASSERT_EQ(git_libgit2_opts(GIT_OPT_GET_OWNER_VALIDATION, &validation), 0);
+  EXPECT_EQ(validation, 0);
+  for (int i = 0; i < 2; ++i) {
+    Versions again(root);
+    again.init();
+    const auto g = again.graph(10);
+    EXPECT_EQ(g.head, first);
+    EXPECT_EQ(g.commits.size(), 1u);
+  }
 }
 
 TEST_F(VersionFiles, ProjectValidationRejectsEscapesAndInternalPaths) {
@@ -219,7 +250,8 @@ TEST_F(VersionFiles,
   history.head = "main";
   Put(".tsugumi-history", flat::encode<Tsugumi::State::History>(history));
   Versions versions(root);
-  EXPECT_EQ(Paths(versions.init()),
+  versions.init();
+  EXPECT_EQ(Paths(versions.graph(1).head),
             (std::set<std::string>{"tsugumi.json", "definitions/a/_card.json",
                                    "chosen.csv"}));
   EXPECT_EQ(fs::read_file(root / ".tsugumi/state"), "content");

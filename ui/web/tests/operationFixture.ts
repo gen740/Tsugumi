@@ -1,3 +1,4 @@
+import { wireCard, wireProject, wireComments } from '../shared/gen/document-values'
 // A core transport double backed by the production host operation executor.
 import { createHash } from 'node:crypto'
 import { Builder } from 'flatbuffers'
@@ -37,7 +38,7 @@ export function operationFixture<T extends ProjectSession>(s: T, initial: Record
     if (previous && jeq(parse(new TextDecoder().decode(previous)), value as never)) return
     files.set(path, new TextEncoder().encode(serialize(value as never)))
   }
-  const definitions = (prefix: string, values: ProjectSession['definitionDrafts']) => {
+  const definitions = (prefix: string, values: ProjectSession['confirmedDefinitionDrafts']) => {
     for (const [id, d] of values) {
       const dir = prefix + 'definitions/' + id + '/'
       text(dir + '_card.json', d.card)
@@ -57,7 +58,7 @@ export function operationFixture<T extends ProjectSession>(s: T, initial: Record
   s.operateProject = async request => {
     // A presentation fixture may install a confirmed initial document directly.
     text('tsugumi.json', s.project); layout('', serialize(s.layout))
-    definitions('', s.definitionDrafts)
+    definitions('', s.confirmedDefinitionDrafts)
     for (const [prefix, ext] of s.externals) {
       text(prefix + 'tsugumi.json', ext.project); layout(prefix, serialize(ext.layout))
       definitions(prefix, ext.definitions)
@@ -72,12 +73,12 @@ export function operationFixture<T extends ProjectSession>(s: T, initial: Record
     files = new Map(Object.entries(response.files as Record<string, string>).map(([path, bytes]) => [path, Buffer.from(bytes, 'base64')]))
     const decode = (path: string) => new TextDecoder().decode(files.get(path))
     const delta = Object.assign(new R.DocumentDeltaT(), { baseRev: s.rev, rev: BigInt(response.revision), opId: request.opId, origin: 'ui',
-      projectJson: decode('tsugumi.json'), layoutChanged: true, layout: [...(files.get('layout.bin') ?? [])] })
+      project: wireProject(parse(decode('tsugumi.json'))), layoutChanged: true, layout: [...(files.get('layout.bin') ?? [])] })
     const ids = new Set([...files.keys()].flatMap(path => /^definitions\/[^/]+\/_card\.json$/.test(path) ? [path.split('/')[1]] : []))
-    delta.definitionsRemoved = [...s.definitionDrafts.keys()].filter(id => !ids.has(id))
-    delta.definitionsUpsert = [...ids].map(id => new R.DefinitionT(id, files.has(`definitions/${id}/_card.json`) ? decode(`definitions/${id}/_card.json`) : '{}',
+    delta.definitionsRemoved = [...s.confirmedDefinitionDrafts.keys()].filter(id => !ids.has(id))
+    delta.definitionsUpsert = [...ids].map(id => new R.DefinitionT(id, wireCard(parse(decode(`definitions/${id}/_card.json`))),
       files.has(`definitions/${id}/README.md`) ? decode(`definitions/${id}/README.md`) : null,
-      files.has(`definitions/${id}/_comments.json`) ? decode(`definitions/${id}/_comments.json`) : null))
+      files.has(`definitions/${id}/_comments.json`) ? wireComments(parse(decode(`definitions/${id}/_comments.json`))) : null))
     delta.resolution = (arr(get(parse(decode('tsugumi.json')), 'canvas', 'cards')) ?? []).map(card => {
       const id = str(get(card, 'id'))!, definition = files.has(`definitions/${id}/_card.json`) ? parse(decode(`definitions/${id}/_card.json`)) : undefined
       const inputs = (arr(get(definition, 'inputs')) ?? []).map(input => Object.assign(new D.PortT(), { name: str(get(input, 'name')) }))

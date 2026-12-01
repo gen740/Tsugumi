@@ -17,7 +17,7 @@ and removes inherited Anthropic/OpenAI API keys from the environment, so a test
 host never sees the developer's own keys or settings. Tests store fixture keys
 through Host RPC (`ProviderSetRequest`) or inject `MemorySecrets` in C++.
 
-Hosts can select storage with `TSUGUMI_SOCKET_DIR` (a short existing directory for local sockets; a socket whose path does not fit in `sun_path`, 104 bytes on macOS and 108 on Linux, is reached through a link to its folder in `$TSUGUMI_SOCKET_DIR/tsugumi-<uid>/`, else `/tmp/tsugumi-<uid>/`) and `TSUGUMI_RUN_SCRATCH_DIR` (an absolute disk-backed path without symlink parents). `tsugumi-hostd --socket-dir` selects its stable broker/environment socket directory, and `--usage-scratch-dir` selects the shared run scratch root. Direct project services accept `--scratch-dir` for evaluator work and `--run-scratch-dir` for invocation data. Run data in production is still retained until explicitly deleted; opening a never-run project does not create its run scratch folder.
+Hosts can select storage with `TSUGUMI_SOCKET_DIR` (a short existing directory for local sockets; a socket whose path does not fit in `sun_path`, 104 bytes on macOS and 108 on Linux, is reached through a link to its folder in `$TSUGUMI_SOCKET_DIR/tsugumi-<uid>/`, else `/tmp/tsugumi-<uid>/`) and `TSUGUMI_RUN_SCRATCH_DIR` (an absolute disk-backed path without symlink parents). `tsugumi-hostd --socket-dir` selects its stable broker/environment socket directory, and `--run-scratch-root` selects the shared run scratch root. Direct project services accept `--scratch-dir` for evaluator work and `--run-scratch-dir` for invocation scratch, which is erased when each invocation ends. Run data is retained until explicitly deleted; opening a never-run project does not create its run scratch folder.
 
 [The CI selector](ci/select_jobs.py) builds the job matrices from the PR
 merge-base or push diff. Static checks run on every change. The final gate also
@@ -31,6 +31,11 @@ the full set.
 | ARM macOS | Runtime build, Core and Agent RPC with Seatbelt and other Mac integrations, Swift, SDK, bundled demos |
 
 Separate runtime consumers reuse Cachix or the current run's read-only artifacts.
+The Darwin kit checks run independently of the native runtime. An Ubuntu job
+tries to restore the signed closure of `checks.aarch64-darwin.pinned-kit`,
+including the vendored ABI comparison. A cache miss runs that same target on
+macOS. Trusted cold builds queue so a new shared libnode can finish compiling
+and reach Cachix before another push starts its build.
 The RPC job builds and executes its C++ tests on one runner. Linux runs every
 RPC case and keeps the several-minute host and Web job parallel to the C++ build.
 Mac builds only the translation units needed by the selected native cases.
@@ -42,7 +47,7 @@ Build `nix build .#ci-core --out-link build-ci` for full Core and Agent suites.
 Run them with `TSUGUMI_FULL_RULES=1 bash tests/ci/run-suite.sh core aarch64-darwin`
 and the same command with `agent`. To reproduce the shorter Mac CI run, build
 `nix build .#ci-core-native --out-link build-ci` and run `core`, `agent` and `host`
-without `TSUGUMI_FULL_RULES`. Standalone host, remote, SDK, adapter and Swift
+without `TSUGUMI_FULL_RULES`. Standalone host, remote, Linux SDK, adapter and Swift
 jobs use `nix build .#ci-runtime --out-link build-ci`. The suite runner builds the daemon double for plugin tests. The local Linux pass runs the full suite selection, including on ARM
 containers. The guest workflows build the distributable images.
 
@@ -106,7 +111,7 @@ TSUGUMI_TEST_SHARED_VM=1 nix develop -c python3 tests/run-isolated.py python3 -m
 
 The VM support directory and its store are disposable and removed at session end. `TSUGUMI_VM_X86=qemu` selects QEMU instead of Rosetta for x86_64 Linux Cards. These VM suites do not run in CI.
 
-`tests/core/agent/environment_rpc_test.cc` exercises Host environment requests against hostd and an external fake `tsugumid` with authenticated project RPC. It covers readiness/registration, concurrent starts and aliases, process death and retry, resident-process adoption, explicit history recovery, folder withdrawal, stop and broker capability revocation. `environment_adapter_test.cc` supplies a narrow helper double to the same lifecycle service. The RPC scenarios use Unix sockets; the helper-double scenarios run without sockets. Neither launches a VM or invokes Nix. Build `tsugumi_agent_rpc_tests` and `tsugumi_host_settings_tests`; run them with `--gtest_filter='EnvironmentFixture.*'` and `--gtest_filter='EnvironmentAdapterTest.*'`, respectively. The CLI start/origins/failure scenarios in `tests/python/test_cli.py` run the Web host through hostd against `vm_helper_double.py`, a private FlatBuffers adapter with a native project daemon. `test_web_server.py` verifies environment residency and stop/restart through the same Host requests. The Web tests cover typed readiness and progress presentation without sockets. The adapter suite drives the cookie-authenticated Host WebSocket, including environment start/stop and PTY input/output. Mount selection and folder withdrawal are tested with the C++ helper double; Swift keeps no second mount-selection implementation.
+`tests/core/agent/environment_rpc_test.cc` exercises Host environment requests against hostd and an external fake `tsugumid` with authenticated project RPC. It covers readiness/registration, concurrent starts and aliases, process death and retry, resident-process adoption, folder withdrawal, stop and broker capability revocation. `environment_adapter_test.cc` supplies a narrow helper double to the same lifecycle service. The RPC scenarios use Unix sockets; the helper-double scenarios run without sockets. Neither launches a VM or invokes Nix. Build `tsugumi_agent_rpc_tests` and `tsugumi_host_settings_tests`; run them with `--gtest_filter='EnvironmentFixture.*'` and `--gtest_filter='EnvironmentAdapterTest.*'`, respectively. The CLI start/origins/failure scenarios in `tests/python/test_cli.py` run the Web host through hostd against `vm_helper_double.py`, a private FlatBuffers adapter with a native project daemon. `test_web_server.py` verifies environment residency and stop/restart through the same Host requests. The Web tests cover typed readiness and progress presentation without sockets. The adapter suite drives the cookie-authenticated Host WebSocket, including environment start/stop and PTY input/output. Mount selection and folder withdrawal are tested with the C++ helper double; Swift keeps no second mount-selection implementation.
 
 `tests/core/agent/guide_rpc_test.cc` checks both embedded guide languages, script completeness and demo targets, interests and choices, fallback replies, failure/retry/change/farewell without confirmations, unchanged reruns, late and duplicate run observations, two windows sharing a guide, progress scope and restart/resume. Text is evaluated with real models rather than phrase assertions. Build `tsugumi_agent_rpc_tests`; run `--gtest_filter='GuideScript.*:GuideFixture.*'`. `GuideScript.*` needs neither sockets nor a model; `GuideFixture.*` needs sockets but no model or Nix daemon. Native bird geometry stays in `ui/macos/Tests/TsugumiAppTests/GuideTests.swift`; Web and Swift wire tests cover omitted guide vectors and presentation adapters.
 
@@ -134,7 +139,7 @@ To show the RPC Trace tab in the Mac debug panel and permit recording in newly l
 open -g -n --env TSUGUMI_RPC_TRACE=1 --env TSUGUMI_HOST_STATE=/absolute/debug-host dist/Tsugumi.app
 ```
 
-For a scripted launch, set `TSUGUMI_RPC_TRACE=1` in the environment of `ui/macos/tools/run-ui.sh`. Open a project to start the host, then select a recording mode in the debug panel. The panel follows the host connection and shows new entries as they are recorded. Closing the panel ends delivery to the view. Select Off to stop recording and clear captured bodies. Reusing a running host or project core leaves its launch setting unchanged. A VM-backed project requires a guest image with the matching RPC trace protocol. To verify propagation through the real VM, run the shared VM suite with `TSUGUMI_TEST_SHARED_VM=1` and a matching image. The Web UI and CLI have no RPC Trace view.
+For a scripted launch, set `TSUGUMI_RPC_TRACE=1` in the environment of `ui/macos/tools/run-ui.sh`. Open a project to start the host, then select a recording mode in the debug panel. The panel follows the host connection and shows new entries as they are recorded. Closing the panel ends delivery to the view. Select Off to stop recording and clear captured bodies. Reusing a running host or project core leaves its launch setting unchanged. A VM-backed project requires a guest image with the matching RPC trace protocol. To verify propagation through the real VM, run the shared VM suite with `TSUGUMI_TEST_SHARED_VM=1` and a matching image. Capture keeps each frame's FlatBuffer with secret fields zeroed. The panel exports the shown entries as `rpc-trace.bin` (`protocol/rpc_trace_file.fbs`); `tsugumi trace rpc-trace.bin` prints it, each captured frame as its protocol schema's JSON text, and the panel shows a selected entry the same way through the app's bundled `tsugumi`. The Web UI has no RPC Trace view.
 
 ## Execution ownership and timing
 

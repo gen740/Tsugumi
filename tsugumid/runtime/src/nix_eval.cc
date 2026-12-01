@@ -1,56 +1,41 @@
-#include "tsugumi/workerd/nix_log.hh"
-// Built as C++23 (the Nix headers require it); the rest of the core is C++20
-// and never includes a Nix header.
-#include <fcntl.h>
-#include <pthread.h>
+// The core's side of the Nix evaluator: it starts the evaluator process
+// (nix_evaluator_process.cc), queues callers on its one connection, and holds
+// the store paths of the results. The Nix headers are confined to the
+// Nix-linked targets; the rest of the core never includes a Nix header.
+#include "nix_eval.hh"
+
 #include <signal.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
-#include <unistd.h>
 
-#include <atomic>
+#include <algorithm>
 #include <condition_variable>
-#include <fstream>
+#include <filesystem>
 #include <list>
 #include <mutex>
 #include <nix/expr/eval-gc.hh>
-#include <nix/expr/eval-settings.hh>
-#include <nix/expr/eval.hh>
-#include <nix/expr/get-drvs.hh>
-#include <nix/expr/json-to-value.hh>
-#include <nix/expr/value-to-json.hh>
-#include <nix/fetchers/fetch-settings.hh>
-#include <nix/fetchers/fetchers.hh>
-#include <nix/fetchers/filtering-source-accessor.hh>
-#include <nix/store/derivations.hh>
-#include <nix/store/derived-path.hh>
-#include <nix/store/globals.hh>
-#include <nix/store/indirect-root-store.hh>
 #include <nix/store/remote-store.hh>
 #include <nix/store/store-api.hh>
 #include <nix/store/store-open.hh>
-#include <nix/util/current-process.hh>
-#include <nix/util/environment-variables.hh>
 #include <nix/util/file-descriptor.hh>
 #include <nix/util/finally.hh>
-#include <nix/util/hash.hh>
 #include <nix/util/logging.hh>
 #include <nix/util/serialise.hh>
 #include <nix/util/signals.hh>
-#include <nix/util/terminal.hh>
-#include <nlohmann/json.hpp>
-#include <set>
-#include <sstream>
+#include <optional>
+#include <span>
+#include <stdexcept>
 #include <thread>
 
-#include "nix_eval.hh"
-#include "tsugumi/protocol/nix_evaluator_generated.h"
+#include "nix_build.hh"
+#include "nix_call_scope.hh"
+#include "nix_evaluator_wire.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
-#include "tsugumi/workerd/log_limits.hh"
+#include "tsugumi/workerd/nix_log.hh"
 #include "tsugumi/workerd/store.hh"
 
 extern char** environ;
@@ -61,293 +46,30 @@ namespace {
 
 namespace E = Tsugumi::NixEvaluator;
 
-constexpr size_t kExpressionBytes = 8u << 20;
+using nix_eval::build_derivation;
+using nix_eval::CallScope;
+using nix_eval::g_logger;
+using nix_eval::interrupted;
+using nix_eval::interruption;
+using nix_eval::kBuildLogTail;
+using nix_eval::kCoreLifetime;
+using nix_eval::kEvaluatorSocket;
+using nix_eval::kExpressionBytes;
+using nix_eval::pack_scope;
+using nix_eval::pack_source;
+using nix_eval::receive;
+using nix_eval::runtime_closure;
+using nix_eval::send;
+using nix_eval::translated;
+using nix_eval::WakeOnStop;
+
 constexpr size_t kExpressionEntries = 2000;
-constexpr size_t kBuildLogTail = 256u << 10;
-
-auto write_build_log(std::string_view line, bool truncated) -> void {
-  flatbuffers::FlatBufferBuilder builder;
-  const auto text = truncated ? flatbuffers::Offset<flatbuffers::String>{}
-                              : builder.CreateString(line);
-  builder.FinishSizePrefixed(E::CreateBuildLog(builder, text, truncated));
-  nix::writeFull(STDOUT_FILENO,
-                 {reinterpret_cast<const char*>(builder.GetBufferPointer()),
-                  builder.GetSize()});
-}
-
-// Observe below Nix's allow-list, including negative lookups and directory
-// enumeration. Keep observations for the entire EvalState: cached imports and
-// lazy nixpkgs values can otherwise hide reads on subsequent evaluations.
-class EvaluationReads : public nix::SourceAccessor {
- public:
-  explicit EvaluationReads(nix::ref<nix::SourceAccessor> next)
-      : next_(std::move(next)) {}
-  bool reusable = true;
-  // Collected in filesystem callbacks, rooted only after evaluation returns:
-  // a callback may be serializing a source on an already-locked store
-  // connection.
-  std::set<std::string> store_roots;
-  std::function<bool(const nix::CanonPath&)> allowed_path;
-
-  auto unchanged() -> bool {
-    if (!reusable) return false;
-    for (auto& [key, value] : reads_) {
-      const auto& [op, path] = key;
-      if (observe(op, nix::CanonPath(path)) != value) return false;
-    }
-    return true;
-  }
-
-  auto readFile(const nix::CanonPath& p, nix::Sink& sink,
-                nix::fun<void(uint64_t)> size) -> void override {
-    if (!should_record(p)) {
-      next_->readFile(p, sink, std::move(size));
-      return;
-    }
-    nix::HashSink hash(nix::HashAlgorithm::SHA256);
-    nix::LambdaSink forward([&](std::string_view bytes) {
-      hash.writeUnbuffered(bytes);
-      sink(bytes);
-    });
-    next_->readFile(p, forward, std::move(size));
-    record('f', p, hash.finish().hash.to_string(nix::HashFormat::Base16,
-                                                 false));
-  }
-  auto maybeLstat(const nix::CanonPath& p) -> std::optional<Stat> override {
-    auto result = fresh_lstat(p);
-    remember('s', p, stat_text(result));
-    return result;
-  }
-  auto readDirectory(const nix::CanonPath& p) -> DirEntries override {
-    auto result = next_->readDirectory(p);
-    const bool filtered = std::any_of(
-        result.begin(), result.end(),
-        [&](const auto& item) { return !allowed_path(p / item.first); });
-    // A store tree is immutable, but the allow-list's view of an ancestor
-    // can grow when another evaluation grants an additional store path.
-    remember('d', p, directory_digest(p, result), filtered);
-    return result;
-  }
-  auto readLink(const nix::CanonPath& p) -> std::string override {
-    auto result = next_->readLink(p);
-    remember('l', p, result);
-    return result;
-  }
-  auto getPhysicalPath(const nix::CanonPath& p)
-      -> std::optional<std::filesystem::path> override {
-    // A consumer could read this path without going through the accessor.
-    // Store contents are immutable; other physical reads cannot be tracked.
-    if (!store_path(p))
-      reusable = false;
-    else
-      remember('s', p, stat_text(next_->maybeLstat(p)));
-    return next_->getPhysicalPath(p);
-  }
-
- private:
-  using Key = std::pair<char, std::string>;
-  nix::ref<nix::SourceAccessor> next_;
-  std::map<Key, std::string> reads_;
-  // Metadata is only a fast gate for rehashing: ctime also detects writes that
-  // preserve mtime. Directories are always enumerated, not gated by mtime.
-  std::map<std::string, std::pair<std::string, std::string>> hashes_;
-
-  static auto digest(std::string_view bytes) -> std::string {
-    return nix::hashString(nix::HashAlgorithm::SHA256, bytes)
-        .to_string(nix::HashFormat::Base16, false);
-  }
-  static auto store_path(const nix::CanonPath& p) -> bool {
-    // Only descendants of a store object are immutable, never /nix/store's
-    // directory listing or a negative lookup of a not-yet-existing object.
-    return p.abs().starts_with("/nix/store/");
-  }
-  auto fresh_lstat(const nix::CanonPath& p) -> std::optional<Stat> {
-    // Nix shares its POSIX stat cache across EvalStates. Project sources
-    // retain their paths when edited or removed, unlike immutable store paths.
-    if (!store_path(p)) next_->invalidateCache(p);
-    return next_->maybeLstat(p);
-  }
-  static auto stat_text(const std::optional<Stat>& s) -> std::string {
-    if (!s) return "missing";
-    return std::to_string(s->type) + ":" +
-           std::to_string(s->fileSize.value_or(0)) + ":" +
-           std::to_string(s->isExecutable);
-  }
-  static auto directory_text(const DirEntries& entries) -> std::string {
-    std::string result;
-    for (const auto& [name, type] : entries)
-      result += std::to_string(name.size()) + ":" + name + ":" +
-                std::to_string(type ? static_cast<int>(*type) : -1) + ";";
-    return digest(result);
-  }
-  auto directory_digest(const nix::CanonPath& p, DirEntries entries)
-      -> std::string {
-    std::erase_if(entries, [&](const auto& item) {
-      return !allowed_path(p / item.first);
-    });
-    return directory_text(entries);
-  }
-  auto file_digest(const nix::CanonPath& p) -> std::string {
-    struct stat st{};
-    if (::lstat(p.c_str(), &st) != 0) return "missing";
-#ifdef __APPLE__
-    const auto mt = st.st_mtimespec;
-    const auto ct = st.st_ctimespec;
-#else
-    const auto mt = st.st_mtim;
-    const auto ct = st.st_ctim;
-#endif
-    const auto stamp =
-        std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" +
-        std::to_string(st.st_mode) + ":" + std::to_string(st.st_size) + ":" +
-        std::to_string(mt.tv_sec) + ":" + std::to_string(mt.tv_nsec) + ":" +
-        std::to_string(ct.tv_sec) + ":" + std::to_string(ct.tv_nsec);
-    auto& saved = hashes_[p.abs()];
-    if (saved.first != stamp) saved = {stamp, digest(next_->readFile(p))};
-    return saved.second;
-  }
-  auto observe(char op, const nix::CanonPath& p) -> std::string {
-    try {
-      switch (op) {
-        case 'f':
-          return file_digest(p);
-        case 's':
-          return stat_text(fresh_lstat(p));
-        case 'd':
-          return directory_digest(p, next_->readDirectory(p));
-        case 'l':
-          return next_->readLink(p);
-      }
-    } catch (const nix::Error&) {
-      return "unreadable";
-    }
-    return "unknown";
-  }
-  auto should_record(const nix::CanonPath& p, bool filtered = false) -> bool {
-    if (!reusable) return false;
-    if (store_path(p)) {
-      const auto end = p.abs().find('/', std::string("/nix/store/").size());
-      const auto root = p.abs().substr(0, end);
-      if (!store_roots.contains(root) &&
-          next_->maybeLstat(nix::CanonPath(root))) {
-        if (store_roots.size() >= 8192)
-          reusable = false;
-        else
-          store_roots.insert(root);
-      }
-      if (store_roots.contains(root) && !filtered) return false;
-    }
-    // Bounded auxiliary memory even for a definition enumerating a huge tree.
-    // Such evaluations still work, but are not reused.
-    if (reads_.size() >= 8192) {
-      reusable = false;
-      reads_.clear();
-      hashes_.clear();
-    }
-    return reusable;
-  }
-  auto remember(char op, const nix::CanonPath& p, const std::string& value,
-                bool filtered = false) -> void {
-    if (should_record(p, filtered)) record(op, p, value);
-  }
-  auto record(char op, const nix::CanonPath& p, const std::string& value)
-      -> void {
-    auto [it, inserted] = reads_.emplace(Key{op, p.abs()}, value);
-    if (!inserted && it->second != value) reusable = false;
-  }
-};
-
-NixLogSink* g_logger = nullptr;
-
-std::string message(const nix::BaseError& e) {
-  return nix::filterANSIEscapes(e.what(), true);
-}
 
 void on_usr1(int) {}  // interrupts a blocking read of the daemon connection
 
-bool interrupted(const NixCall& c, bool* timed_out) {
-  if (c.cancel.stop_requested()) return true;
-  if (c.deadline && std::chrono::steady_clock::now() >= *c.deadline) {
-    if (timed_out) *timed_out = true;
-    return true;
-  }
-  return false;
-}
-
-auto interruption(const NixCall& call) -> NixInterrupted {
-  bool timed_out = false;
-  interrupted(call, &timed_out);
-  return {timed_out,
-          timed_out ? "Nix exceeded buildTimeoutSeconds" : "Nix cancelled"};
-}
-
-class WakeOnStop {
- public:
-  WakeOnStop(const NixCall& call, std::function<void()> wake)
-      : wake_(std::move(wake)), stop_(call.cancel, wake_) {
-    if (call.deadline) {
-      timer_ =
-          std::jthread([this, deadline = *call.deadline](std::stop_token stop) {
-            std::unique_lock lock(timer_mu_);
-            timer_cv_.wait_until(lock, stop, deadline, [] { return false; });
-            if (!stop.stop_requested()) wake_();
-          });
-    }
-  }
-
- private:
-  std::function<void()> wake_;
-  std::stop_callback<std::function<void()>> stop_;
-  std::mutex timer_mu_;
-  std::condition_variable_any timer_cv_;
-  std::jthread timer_;
-};
-
-class CallScope {
- public:
-  explicit CallScope(const NixCall& call,
-                     nix::RemoteStore* build_store = nullptr)
-      : wake_(call,
-              [thread = pthread_self(), build_store] {
-                if (build_store) build_store->shutdownConnections();
-                pthread_kill(thread, SIGUSR1);
-              }),
-        log_line_([&call](const std::string& line) {
-          call.log({std::span(&line, 1)});
-        }) {
-    nix::unix::interruptCheck = [&call] { return interrupted(call, nullptr); };
-    g_logger->set_thread(call.log ? &log_line_ : nullptr);
-    g_logger->set_thread_builds(call.on_build ? &call.on_build : nullptr);
-  }
-
-  ~CallScope() {
-    g_logger->set_thread(nullptr);
-    g_logger->set_thread_builds(nullptr);
-    nix::unix::interruptCheck = {};
-  }
-
- private:
-  WakeOnStop wake_;
-  const std::function<void(const std::string&)> log_line_;
-};
-
-// Nix's errors as NixEvaluator promises them.
-template <class F>
-auto translated(const NixCall& call, F f) -> decltype(f()) {
-  if (interrupted(call, nullptr)) throw interruption(call);
-  try {
-    return f();
-  } catch (const nix::Interrupted&) {
-    throw interruption(call);
-  } catch (const nix::BaseError& e) {
-    if (interrupted(call, nullptr)) throw interruption(call);
-    throw std::runtime_error(message(e));
-  }
-}
-
 }  // namespace
 
-void NixEvaluator::init_process() {
+auto NixEvaluator::init_process() -> void {
   static bool done = false;
   if (done) return;
   done = true;
@@ -364,817 +86,7 @@ void NixEvaluator::init_process() {
   ::sigaction(SIGUSR1, &sa, nullptr);
 }
 
-auto NixEvaluator::build_client(int argc, char** argv) -> std::optional<int> {
-  if (argc < 2 || std::string_view(argv[1]) != "--nix-build-client")
-    return std::nullopt;
-  const bool sandboxed =
-      argc == 6 && std::string_view(argv[5]) == "--sandboxed";
-  if (argc != 5 && !sandboxed) return 2;
-
-  try {
-    NixStore::init_process();
-    if (*argv[3])
-      nix::settings.getWorkerSettings().maxBuildJobs.set(argv[3], false);
-    if (*argv[4])
-      nix::settings.getLocalSettings().buildCores.set(argv[4], false);
-    if (sandboxed) {
-      nix::settings.set("sandbox", "true");
-      nix::settings.set("sandbox-fallback", "false");
-      nix::settings.set("builders", "");
-    }
-    nix::logger = std::make_unique<NixLogSink>(
-        [sandboxed, truncated = false](const std::string& line) mutable {
-          if (sandboxed) {
-            const std::string_view text(line);
-            write_build_log(text.substr(text.size() > kBuildLogTail
-                                            ? text.size() - kBuildLogTail
-                                            : 0),
-                            false);
-            return;
-          }
-          if (truncated) return;
-          truncated = line.size() >= kInvocationLogLimitBytes;
-          write_build_log(line, truncated);
-        });
-    auto store = nix::openStore();
-    // Only guest vmd sets TSUGUMI_GUEST_NIX_SANDBOX=1. It selects the shared
-    // daemon whose nix.conf enforces the settings above for untrusted clients.
-    if (sandboxed && dynamic_cast<nix::RemoteStore*>(&*store) &&
-        !sandboxed_daemon_build_allowed(
-            store->isTrustedClient() == nix::Trusted,
-            nix::getEnv("TSUGUMI_GUEST_NIX_SANDBOX").value_or("")))
-      throw std::runtime_error(
-          "the Nix daemon cannot enforce sandbox settings for this client");
-    store->buildPaths({nix::DerivedPath::Built{
-        .drvPath =
-            nix::makeConstantStorePathRef(store->parseStorePath(argv[2])),
-        .outputs = nix::OutputsSpec::All{}}});
-    return 0;
-  } catch (const std::exception& error) {
-    auto diagnostic = tsugumi::text::replace_invalid_utf8(
-        nix::filterANSIEscapes(error.what(), true));
-    nix::logger->log(nix::lvlError, diagnostic);
-    // Keep the build diagnostic available even if the history log filled up.
-    if (diagnostic.size() < kInvocationLogLimitBytes)
-      nix::writeFull(STDERR_FILENO, diagnostic);
-    return 1;
-  }
-}
-
 namespace {
-
-struct SourceFetcher {
-  nix::fetchers::Settings settings;
-  nix::ref<nix::Store> store = nix::openStore();
-  std::map<nix::Hash, nix::StorePath> fetched;
-
-  SourceFetcher() {
-    nix::experimentalFeatureSettings.set("extra-experimental-features",
-                                         "flakes fetch-tree");
-    nix::loadConfFile(settings);
-  }
-
-  auto lock(const std::string& url) -> NixSource {
-    const auto input = nix::fetchers::Input::fromURL(settings, url);
-    const auto [path, locked] = input.fetchToStore(settings, *store);
-    const auto hash = store->queryPathInfo(path)->narHash;
-    const auto rev = locked.getRev();
-    return {url, rev ? rev->to_string(nix::HashFormat::Base16, false) : "",
-            hash.to_string(nix::HashFormat::SRI, true)};
-  }
-
-  auto materialize(const NixSource& source) -> std::string {
-    auto input = nix::fetchers::Input::fromURL(settings, source.url);
-    if (!source.rev.empty()) {
-      const auto algorithm = source.rev.size() == 64
-                                 ? nix::HashAlgorithm::SHA256
-                                 : nix::HashAlgorithm::SHA1;
-      input = input.applyOverrides(
-          std::nullopt,
-          nix::Hash::parseNonSRIUnprefixed(source.rev, algorithm));
-    }
-    auto attrs = input.toAttrs();
-    attrs.insert_or_assign("narHash", source.nar_hash);
-    return materialize(
-        nix::fetchers::Input::fromAttrs(settings, std::move(attrs)));
-  }
-
-  auto materialize(const nix::fetchers::Input& input) -> std::string {
-    const auto expected = input.getNarHash();
-    if (!expected)
-      throw std::runtime_error("nixPath source requires narHash");
-    if (auto found = fetched.find(*expected); found != fetched.end())
-      return store->printStorePath(found->second);
-    // A locked fetchTree source is a fixed-output NAR named "source".
-    // Reuse a valid object already in the store, including a flake input
-    // fetched by the test harness, without a network round trip.
-    auto path = store->makeFixedOutputPath(
-        "source", {nix::FileIngestionMethod::NixArchive, *expected, {}});
-    store->addTempRoot(path);
-    if (!store->isValidPath(path))
-      path = input.fetchToStore(settings, *store).first;
-    store->addTempRoot(path);
-    if (store->queryPathInfo(path)->narHash != *expected)
-      throw std::runtime_error("nixPath source narHash mismatch");
-    fetched.emplace(*expected, path);
-    return store->printStorePath(path);
-  }
-};
-
-// Use Nix's scalar conversion rules while streaming container members into
-// the byte budget. The regular Nix JSON conversion builds the entire result
-// in memory first, including repeated or recursive lists/attrsets.
-auto bounded_json(nix::EvalState& st, nix::Value& value, std::string& out,
-                  nix::PosIdx pos = nix::noPos) -> void {
-  auto depth = st.addCallDepth(pos);
-  nix::checkInterrupt();
-  st.forceValue(value, pos);
-  const auto append = [&](std::string_view part) {
-    if (part.size() > kExpressionBytes - out.size())
-      throw std::runtime_error("Nix expression JSON exceeds 8 MiB");
-    out += part;
-  };
-  const auto quoted = [&](std::string_view part) {
-    if (part.size() > kExpressionBytes - out.size())
-      throw std::runtime_error("Nix expression JSON exceeds 8 MiB");
-    append(nlohmann::json(part).dump());
-  };
-  nix::NixStringContext context;
-  if (value.type() == nix::nAttrs) {
-    if (auto str = st.tryAttrsToString(pos, value, context, false, false)) {
-      quoted(*str);
-      return;
-    }
-    if (auto* path = value.attrs()->get(st.s.outPath)) {
-      bounded_json(st, *path->value, out, path->pos);
-      return;
-    }
-    append("{");
-    bool first = true;
-    for (auto* attr : value.attrs()->lexicographicOrder(st.symbols)) {
-      if (!std::exchange(first, false)) append(",");
-      quoted(st.symbols[attr->name]);
-      append(":");
-      bounded_json(st, *attr->value, out, attr->pos);
-    }
-    append("}");
-  } else if (value.type() == nix::nList) {
-    append("[");
-    bool first = true;
-    for (auto* item : value.listView()) {
-      if (!std::exchange(first, false)) append(",");
-      bounded_json(st, *item, out, pos);
-    }
-    append("]");
-  } else if (value.type() == nix::nString) {
-    quoted(value.string_view());
-  } else {
-    append(nix::printValueAsJSON(st, true, value, pos, context, false).dump());
-  }
-}
-
-// libnix passes the primop's own position to PrimOp::impl. The evaluation
-// hook supplies the actual call site, including the parser's <name> calls.
-class CallPositions final : public nix::EvalProfiler {
- public:
-  auto preFunctionCallHook(nix::EvalState&, const nix::Value&,
-                           std::span<nix::Value*>, nix::PosIdx pos)
-      -> void override {
-    stack_.push_back(pos);
-  }
-
-  auto postFunctionCallHook(nix::EvalState&, const nix::Value&,
-                            std::span<nix::Value*>, nix::PosIdx)
-      -> void override {
-    stack_.pop_back();
-  }
-
-  auto current() const -> nix::PosIdx {
-    return stack_.empty() ? nix::noPos : stack_.back();
-  }
-
- private:
-  auto getNeededHooksImpl() const -> Hooks override {
-    Hooks hooks;
-    return hooks.set(preFunctionCall).set(postFunctionCall);
-  }
-
-  std::vector<nix::PosIdx> stack_;
-};
-
-// The pinned libnix has call hooks but no registration method on EvalState.
-// An explicit template instantiation may name a private member. Keep access
-// in this one translation unit and let a libnix API change fail at compile
-// time.
-struct ProfilerMember {
-  using Pointer = nix::MultiEvalProfiler nix::EvalState::*;
-  friend auto profiler_member(ProfilerMember) -> Pointer;
-};
-
-template <ProfilerMember::Pointer Member>
-struct RegisterProfilerMember {
-  friend auto profiler_member(ProfilerMember) -> ProfilerMember::Pointer {
-    return Member;
-  }
-};
-
-template struct RegisterProfilerMember<&nix::EvalState::profiler>;
-
-struct EvaluationState {
-  using SearchPath = std::map<std::string, std::string>;
-  std::string entry_text;
-  std::string system;
-  std::vector<NixDefinitionScope> definitions;
-  SearchPath search_path;
-  // Settings outlive each state's own values, positions and caches.
-  bool read_only = false;
-  std::unique_ptr<nix::EvalSettings> eval_settings;
-  nix::fetchers::Settings& fetch_settings;
-  nix::ref<nix::Store> store;
-  uint64_t& next_epoch;
-  uint64_t epoch = 0;
-  std::map<std::string, int64_t>& evaluation_times;
-  std::optional<nix::PrimOp> path_exists;
-  std::map<std::string, std::pair<nix::RootValue, bool>> existence_checks;
-  std::vector<std::unique_ptr<nix::PrimOp>> wrapped_ops;
-  std::shared_ptr<nix::EvalState> state;
-  std::shared_ptr<EvaluationReads> reads;
-  std::string expression_text;
-  const NixDefinitionScope* expression_scope = nullptr;
-  bool capture_derivations = false;
-  std::set<std::string> instantiated_derivations;
-
-  EvaluationState(nix::fetchers::Settings& fetch, nix::ref<nix::Store> store,
-                  uint64_t& epoch, std::map<std::string, int64_t>& times)
-      : fetch_settings(fetch),
-        store(std::move(store)),
-        next_epoch(epoch),
-        evaluation_times(times) {}
-
-  auto origin(nix::EvalState& st, nix::PosIdx pos) const
-      -> const NixDefinitionScope* {
-    const auto location = st.positions.originOf(pos);
-    if (auto file = std::get_if<nix::SourcePath>(&location)) {
-      if (file->accessor != st.rootFS) return nullptr;
-      for (const auto& definition : definitions) {
-        if (file->path.isWithin(nix::CanonPath(definition.directory)))
-          return &definition;
-      }
-    } else if (auto str = std::get_if<nix::Pos::String>(&location);
-               str && expression_scope && *str->source == expression_text) {
-      return expression_scope;
-    }
-    return nullptr;
-  }
-
-  auto find_file(nix::EvalState& st, nix::PosIdx pos, nix::Value** args,
-                 nix::Value& out) -> void {
-    st.forceList(*args[0], pos, "while evaluating the Nix search path");
-    if (args[0]->listSize() != 0)
-      st.error<nix::ThrownError>("Card search paths come from tsugumi.lock")
-          .atPos(pos)
-          .debugThrow();
-    const auto lookup =
-        st.forceStringNoCtx(*args[1], pos, "while resolving a Nix search path");
-    const auto slash = lookup.find('/');
-    const std::string name(lookup.substr(0, slash));
-    const auto* owner = origin(st, pos);
-    const SearchPath empty;
-    const auto& entries = owner ? search_path : empty;
-    const auto found = entries.find(name);
-    if (found == entries.end()) {
-      // Nix's embedded fetchurl derivation is a language resource, outside
-      // NIX_PATH. Locked libraries use it to describe bootstrap downloads.
-      // It creates a derivation and cannot download during evaluation.
-      const auto location = st.positions.originOf(pos);
-      const auto* file = std::get_if<nix::SourcePath>(&location);
-      if (!owner && lookup == "nix/fetchurl.nix" && file &&
-          file->path.abs().starts_with(std::string(st.store->storeDir) + "/")) {
-        out.mkPath(st.findFile(nix::LookupPath{}, lookup, pos), st.mem);
-        return;
-      }
-      std::string declared;
-      for (const auto& [entry, _] : entries) {
-        if (!declared.empty()) declared += ", ";
-        declared += entry;
-      }
-      st.error<nix::ThrownError>("undeclared nixPath name '%s' (declared: %s)",
-                                 name, declared.empty() ? "(none)" : declared)
-          .atPos(pos)
-          .debugThrow();
-    }
-    auto path = st.rootPath(nix::CanonPath(found->second));
-    if (slash != lookup.npos)
-      path = path / nix::CanonPath(lookup.substr(slash));
-    path = path.resolveSymlinks();
-    if (!path.pathExists())
-      st.error<nix::ThrownError>("nixPath '%s' does not contain '%s'", name,
-                                 lookup)
-          .atPos(pos)
-          .debugThrow();
-    out.mkPath(path, st.mem);
-  }
-
-  auto install(nix::Value& value, nix::PrimOp operation) -> void {
-    wrapped_ops.push_back(std::make_unique<nix::PrimOp>(std::move(operation)));
-    value.mkPrimOp(wrapped_ops.back().get());
-  }
-
-  auto open() -> void {
-    epoch = ++next_epoch;
-    eval_settings = std::make_unique<nix::EvalSettings>(read_only);
-    nix::loadConfFile(*eval_settings);
-    eval_settings->restrictEval = true;
-    eval_settings->pureEval = false;
-    eval_settings->enableImportFromDerivation = false;
-    eval_settings->allowedUris = nix::Strings{};
-    eval_settings->nixPath = nix::Strings{};
-    eval_settings->currentSystem = system;
-    state = std::make_shared<nix::EvalState>(nix::LookupPath{}, store,
-                                             fetch_settings, *eval_settings);
-    auto access =
-        state->rootFS.dynamic_pointer_cast<nix::FilteringSourceAccessor>();
-    if (!access)
-      throw std::runtime_error(
-          "restricted evaluator has no filesystem access control");
-    reads = std::make_shared<EvaluationReads>(access->next);
-    access->next = nix::ref<nix::SourceAccessor>(reads);
-    reads->allowed_path = [ptr = access.get()](const nix::CanonPath& path) {
-      return ptr->isAllowed(path);
-    };
-    // currentTime is constant across filesystem invalidation for this system.
-    auto& time = state->getBuiltin("currentTime");
-    auto [saved, _] = evaluation_times.try_emplace(
-        system,
-        state->forceInt(time, nix::noPos, "while reading evaluator time")
-            .value);
-    time.mkInt(saved->second);
-
-    // Fetch primops bypass the filesystem allow-list. Refuse them before
-    // forcing any of their arguments, even for a hash already in the store.
-    for (const char* name :
-         {"fetchTarball", "fetchurl", "fetchGit", "fetchTree", "fetchMercurial",
-          "fetchClosure", "getFlake", "storePath", "exec", "importNative"}) {
-      auto* attr =
-          state->getBuiltins().attrs()->get(state->symbols.create(name));
-      if (!attr || attr->value->type() != nix::nFunction ||
-          !attr->value->isPrimOp())
-        continue;
-      auto wrapped = *attr->value->primOp();
-      wrapped.impl = [name](nix::EvalState& st, nix::PosIdx pos, nix::Value**,
-                            nix::Value&) {
-        st.error<nix::ThrownError>("%s is forbidden during Card evaluation",
-                                   name)
-            .atPos(pos)
-            .debugThrow();
-      };
-      install(*attr->value, std::move(wrapped));
-    }
-    auto& find = state->getBuiltin("findFile");
-    auto lookup = *find.primOp();
-    auto positions = nix::make_ref<CallPositions>();
-    ((*state).*profiler_member(ProfilerMember{})).addProfiler(positions);
-    lookup.impl = [this, positions](nix::EvalState& st, nix::PosIdx,
-                                    nix::Value** args, nix::Value& out) {
-      find_file(st, positions->current(), args, out);
-    };
-    install(find, std::move(lookup));
-    // A caller can construct an attrset with type = "derivation", but cannot
-    // use it to ask the tool to read an unrelated store object's files.
-    auto& strict = state->getBuiltin("derivationStrict");
-    auto strict_op = *strict.primOp();
-    auto instantiate = strict_op;
-    instantiate.impl = [this, strict_op](nix::EvalState& st, nix::PosIdx pos,
-                                         nix::Value** args, nix::Value& out) {
-      strict_op.impl(st, pos, args, out);
-      if (capture_derivations)
-        instantiated_derivations.emplace(
-            out.attrs()->get(st.s.drvPath)->value->string_view());
-    };
-    install(strict, std::move(instantiate));
-    auto& path = state->getBuiltin("path");
-    auto path_op = *path.primOp();
-    auto add_path = path_op;
-    add_path.impl = [path_op](nix::EvalState& st, nix::PosIdx pos,
-                              nix::Value** args, nix::Value& out) {
-      st.forceAttrs(*args[0], pos, "while checking builtins.path");
-      if (args[0]->attrs()->get(st.symbols.create("sha256")))
-        st.error<nix::ThrownError>(
-              "builtins.path with sha256 is forbidden during Card evaluation")
-            .atPos(pos)
-            .debugThrow();
-      path_op.impl(st, pos, args, out);
-    };
-    install(path, std::move(add_path));
-    // A denied pathExists is answered by the allow-list without reaching its
-    // underlying accessor. Replay these probes too: later evaluations can add
-    // allowed store paths. Otherwise a negative answer could become stale.
-    auto& exists = state->getBuiltin("pathExists");
-    path_exists = *exists.primOp();
-    auto tracked_exists = *path_exists;
-    tracked_exists.impl = [this](nix::EvalState& st, nix::PosIdx pos,
-                                 nix::Value** args, nix::Value& out) {
-      path_exists->impl(st, pos, args, out);
-      // Successful lookups already reached the accessor. Only a negative
-      // answer can have been hidden by the allow-list.
-      if (out.boolean()) return;
-      nix::NixStringContext context;
-      const auto path = st.coerceToPath(
-          pos, *args[0], context, "while recording a path existence check");
-      const bool directory = args[0]->type() == nix::nString &&
-                             (args[0]->string_view().ends_with("/") ||
-                              args[0]->string_view().ends_with("/."));
-      const auto key = std::to_string(path.accessor->number) + ":" +
-                       path.path.abs() + (directory ? "/" : "");
-      if (existence_checks.size() >= 8192)
-        reads->reusable = false;
-      else
-        existence_checks.try_emplace(key, nix::allocRootValue(args[0]),
-                                     out.boolean());
-    };
-    install(exists, std::move(tracked_exists));
-    for (const auto& def : definitions) state->allowPathLegacy(def.directory);
-    for (const auto& [_, path] : search_path) state->allowPathLegacy(path);
-  }
-
-  auto unchanged() -> bool {
-    if (!reads->unchanged()) return false;
-    for (const auto& [_, check] : existence_checks) {
-      nix::Value* args[] = {*check.first};
-      nix::Value out;
-      path_exists->impl(*state, nix::noPos, args, out);
-      if (out.boolean() != check.second) return false;
-    }
-    return reads->reusable;
-  }
-
-  auto reset() -> void {
-    existence_checks.clear();
-    state.reset();
-    wrapped_ops.clear();
-  }
-
-  auto begin() -> void {
-    reset();
-    open();
-  }
-
-  auto arguments(const NixCall& call, nix::Value& out) -> void {
-    nix::Value entry;
-    auto& args = *state->allocValue();
-    const auto root = state->rootPath(nix::CanonPath("/"));
-    state->eval(state->parseExprFromString(entry_text, root), entry);
-    state->eval(state->parseExprFromString(call.args, root), args);
-    state->callFunction(entry, args, out, nix::noPos);
-  }
-
-  auto derivation(nix::EvalState& st, nix::Value& value,
-                  const std::string& system) -> WorkerDerivation {
-    st.forceValue(value, nix::noPos);
-    const auto drv = nix::getDerivation(st, value, false);
-    if (!drv)
-      throw std::runtime_error("Nix expression must return a derivation");
-    const auto out = drv->queryOutPath();
-    const auto drv_path = drv->requireDrvPath();
-    store->addTempRoot(drv_path);
-    return {store->printStorePath(drv_path), store->printStorePath(out),
-            system};
-  }
-
-  auto plan(const NixCall& c, nix::Value& value, SourceFetcher& fetch)
-      -> WorkerDerivation {
-    nix::NixStringContext context;
-    const auto text = state->forceString(
-        value, context, nix::noPos, "while reading the Card execution plan");
-    const auto pkgs = fetch.materialize(c.core_nixpkgs);
-    // Use a separate state for the core's own package set and worker.
-    // Transfer the plan as data with Nix string context, never as code.
-    bool read_only = false;
-    nix::EvalSettings settings(read_only);
-    settings.currentSystem = c.system;
-    settings.enableImportFromDerivation = false;
-    settings.restrictEval = true;
-    settings.allowedUris = nix::Strings{};
-    settings.nixPath = nix::Strings{};
-    nix::EvalState glue(nix::LookupPath{}, store, fetch_settings, settings);
-    glue.allowPathLegacy(pkgs);
-    if (c.needs_worker) glue.allowPathLegacy(c.nix_dir.string());
-    auto quote = [](const std::string& s) {
-      std::string result = "\"";
-      for (char ch : s) {
-        if (ch == '"' || ch == '\\' || ch == '$') result += '\\';
-        result += ch;
-      }
-      return result + "\"";
-    };
-    const auto expr =
-        "text: let pkgs = import (/. + " + quote(pkgs) +
-        ") { config = {}; overlays = []; }; in " +
-        (c.needs_worker
-             ? "let worker = import (/. + " +
-                   quote((c.nix_dir / "worker/worker.nix").string()) +
-                   ") { inherit pkgs; }; in "
-                   "pkgs.writeText \"tsugumi-card-plan.json\" "
-                   "(builtins.appendContext (builtins.toJSON "
-                   "(builtins.fromJSON (builtins.unsafeDiscardStringContext "
-                   "text) // "
-                   "{ worker = \"${worker}/bin/tsugumi-worker\"; })) "
-                   "(builtins.getContext text))"
-             : "pkgs.writeText \"tsugumi-card-plan.json\" text");
-    nix::Value function, arg, output;
-    glue.eval(
-        glue.parseExprFromString(expr, glue.rootPath(nix::CanonPath("/"))),
-        function);
-    arg.mkString(text, context, glue.mem);
-    glue.callFunction(function, arg, output, nix::noPos);
-    return derivation(glue, output, c.system);
-  }
-
-  auto evaluate(const NixCall& c, SourceFetcher& fetch) -> NixResult {
-    begin();
-    nix::Value result;
-    arguments(c, result);
-    auto* vres = &result;
-    state->forceAttrs(*vres, nix::noPos,
-                      "while evaluating the Card execution plan");
-    auto attr = [&](const char* name) -> nix::Value& {
-      return *state
-                  ->getAttr(state->symbols.create(name), vres->attrs(),
-                            "while reading the Card execution plan")
-                  ->value;
-    };
-    NixResult r;
-    r.execution_list = state->forceBool(attr("executionList"), nix::noPos,
-                                        "while reading the Card run shape");
-    const auto count = state
-                           ->forceInt(attr("implementationCount"), nix::noPos,
-                                      "while counting Card implementations")
-                           .value;
-    enforce_implementation_limit(static_cast<uint64_t>(count),
-                                 c.max_implementations);
-    r.implementation_count = static_cast<uint32_t>(count);
-    const auto labels = nlohmann::json::parse(
-        state->forceStringNoCtx(attr("implementationLabels"), nix::noPos,
-                                "while reading the run list labels"));
-    for (const auto& label : labels)
-      r.implementation_labels.push_back(label.get<std::string>());
-    check_implementation_labels(r.implementation_labels, count);
-    if (!c.probe_only || count != 0) {
-      r.derivation = plan(c, attr("plan"), fetch);
-      if (store->readDerivation(store->parseStorePath(r.derivation.path))
-              .platform != c.system)
-        throw std::runtime_error("Card derivation does not target system " +
-                                 c.system);
-    }
-    if (reads->reusable) {
-      for (const auto& path : reads->store_roots) {
-        const auto source = store->parseStorePath(path);
-        store->addTempRoot(source);
-        if (!store->isValidPath(source)) reads->reusable = false;
-      }
-    }
-    r.evaluation_epoch = unchanged() ? epoch : 0;
-    return r;
-  }
-
-  auto expression(const NixCall& call, const std::string& text, bool build)
-      -> E::ExpressionValueT {
-    begin();
-    const auto def =
-        std::ranges::find(definitions, call.card, &NixDefinitionScope::card);
-    if (def == definitions.end())
-      throw std::runtime_error("missing Card scope");
-    expression_scope = &*def;
-    expression_text = "{ params, inputs }: (\n" + text + "\n)";
-    capture_derivations = build;
-    Finally clear_expression([&] {
-      expression_scope = nullptr;
-      expression_text.clear();
-      capture_derivations = false;
-      instantiated_derivations.clear();
-    });
-    nix::Value function, args, value;
-    const auto dir =
-        state->rootPath(nix::CanonPath(call.definition_dir.string()));
-    state->eval(state->parseExprFromString(expression_text, dir), function);
-    arguments(call, args);
-    state->callFunction(function, args, value, nix::noPos);
-    E::ExpressionValueT result;
-    if (build) {
-      state->forceValue(value, nix::noPos);
-      if (value.type() == nix::nNull) {
-        result.json = "null";
-        return result;
-      }
-      const auto drv = nix::getDerivation(*state, value, false);
-      if (!drv)
-        throw std::runtime_error("Nix expression must return a derivation");
-      const auto path = drv->requireDrvPath();
-      result.drv = store->printStorePath(path);
-      if (!instantiated_derivations.contains(result.drv))
-        throw std::runtime_error(
-            "Nix expression must instantiate its derivation");
-      result.output_name = drv->queryOutputName();
-      const auto derivation = store->readDerivation(path);
-      if (derivation.platform != call.system)
-        throw std::runtime_error("Nix expression must build for " +
-                                 call.system);
-      if (!derivation.outputs.contains(result.output_name))
-        throw std::runtime_error(
-            "Nix expression returned an unknown derivation output");
-      store->addTempRoot(path);
-    } else {
-      bounded_json(*state, value, result.json);
-    }
-    return result;
-  }
-
-  // The Nix client sends these options with its own daemon connection. The
-  // evaluator and the other builds can keep using their own settings.
-  static auto build(const NixCall& c, const std::string& drv,
-                    bool sandboxed = false) -> void {
-    const auto executable = nix::getSelfExe();
-    if (!executable)
-      throw std::runtime_error("cannot locate the Nix build client");
-    proc::Spec spec;
-    spec.argv = {executable->string(), "--nix-build-client", drv,
-                 c.jobs ? std::to_string(*c.jobs) : "",
-                 c.cores ? std::to_string(*c.cores) : ""};
-    if (sandboxed) spec.argv.emplace_back("--sandboxed");
-    // Use the same store, Nix configuration and environment as the evaluator.
-    for (const auto& [key, value] : nix::getEnv())
-      spec.env.push_back(key + "=" + value);
-
-    // Stop ends the client's process group.
-    std::atomic<bool> stopped{false};
-    std::stop_callback on_stop(c.cancel, [&] { stopped = true; });
-    const auto result = proc::run(
-        spec, &stopped, c.deadline,
-        [&](proc::LineChunk chunk) {
-          if (!c.log) return;
-          std::vector<std::string> output;
-          for (const auto& frame : chunk.lines) {
-            const auto* start = reinterpret_cast<const uint8_t*>(frame.data());
-            flatbuffers::Verifier verifier(start, frame.size());
-            if (!verifier.VerifySizePrefixedBuffer<E::BuildLog>(nullptr))
-              throw std::runtime_error("invalid Nix build log frame");
-            const auto* log =
-                flatbuffers::GetSizePrefixedRoot<E::BuildLog>(start);
-            if (log->truncated()) chunk.truncated = true;
-            if (log->line()) output.push_back(log->line()->str());
-          }
-          c.log({output, chunk.truncated});
-        },
-        kInvocationLogLimitBytes + 64, std::chrono::seconds(1),
-        proc::LogFraming::stdout_size_prefixed);
-    if (result.cancelled) throw NixInterrupted(false, "Nix cancelled");
-    if (result.timed_out)
-      throw NixInterrupted(true, "Nix exceeded buildTimeoutSeconds");
-    if (!proc::exited_ok(result.status))
-      throw std::runtime_error(
-          result.out.empty()
-              ? "Nix build failed: " + proc::describe(result.status)
-              : tsugumi::text::replace_invalid_utf8(result.out));
-  }
-  static auto realise_native(const NixCall& c, NixResult r) -> NixResult {
-    auto store = nix::openStore();
-    CallScope scope(c, dynamic_cast<nix::RemoteStore*>(&*store));
-    const auto out = store->parseStorePath(r.derivation.output);
-    // Held by this connection from here: a concurrent GC never removes it
-    // between the check, the build and the permanent root. The core's
-    // evaluation roots connection holds the derivation.
-    store->addTempRoot(out);
-    // The daemon connection is now established even if Stop raced its setup.
-    nix::checkInterrupt();
-    if (!store->isValidPath(out)) {
-      if (c.on_phase) c.on_phase(true);
-      nix::checkInterrupt();
-      build(c, r.derivation.path);
-      r.built = true;
-    }
-    nix::checkInterrupt();
-    nix::StorePathSet closure;
-    r.closure.clear();
-    store->computeFSClosure(out, closure);
-    for (const auto& path : closure)
-      r.closure.push_back(store->printStorePath(path));
-    std::sort(r.closure.begin(), r.closure.end());
-    if (!c.root_dir.empty()) {
-      add_root(*store, r.derivation.output,
-               c.root_dir / (c.root_prefix + std::string(out.to_string())));
-    }
-    std::ifstream f(r.derivation.output, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    r.plan_json = ss.str();
-    return r;
-  }
-
-  // The project's permanent root: a symlink, recreated on every use (its age
-  // tells when the result was last needed).
-  static void add_root(nix::Store& store, const std::string& out,
-                       const std::filesystem::path& link) {
-    static std::atomic<uint64_t> serial{0};
-    std::filesystem::create_directories(link.parent_path());
-    auto tmp = link;
-    tmp +=
-        ".tmp-" + std::to_string(::getpid()) + "-" + std::to_string(++serial);
-    std::error_code ec;
-    std::filesystem::remove(tmp, ec);
-    std::filesystem::create_symlink(out, tmp);
-    std::filesystem::rename(tmp, link);
-    std::string l = link.string();
-    if (!l.starts_with("/nix/var/nix/gcroots/")) {
-      // Outside the GC root folder (a project on a development host): the
-      // daemon records it as an indirect root.
-      if (auto* ir = dynamic_cast<nix::IndirectRootStore*>(&store))
-        ir->addIndirectRoot(link);
-    }
-  }
-  auto reuse(const NixResult& result, bool allow_unbuilt) -> bool {
-    if (!state || !result.evaluation_epoch || result.evaluation_epoch != epoch)
-      return false;
-    if (!unchanged()) {
-      reset();
-      return false;
-    }
-    if (result.derivation.path.empty()) return true;
-    auto drv = store->parseStorePath(result.derivation.path);
-    auto out = store->parseStorePath(result.derivation.output);
-    store->addTempRoot(drv);
-    store->addTempRoot(out);
-    if (store->isValidPath(drv) && (allow_unbuilt || store->isValidPath(out)))
-      return true;
-    // Nix remembers derivations it may not write a second time after GC.
-    reset();
-    return false;
-  }
-};
-
-template <class Table>
-auto receive(nix::Source& source) -> typename Table::NativeTableType {
-  const auto bytes = nix::readString(source);
-  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(bytes.data()),
-                                 bytes.size());
-  if (!verifier.VerifyBuffer<Table>(nullptr))
-    throw std::runtime_error("invalid Nix evaluator message");
-  typename Table::NativeTableType result;
-  flatbuffers::GetRoot<Table>(bytes.data())->UnPackTo(&result);
-  return result;
-}
-
-template <class Table, class Message>
-auto send(nix::FdSink& sink, Message&& message, std::string system = {})
-    -> void {
-  typename Table::NativeTableType envelope;
-  if constexpr (std::is_same_v<Table, E::Request>)
-    envelope.system = std::move(system);
-  envelope.body.Set(std::forward<Message>(message));
-  flatbuffers::FlatBufferBuilder builder;
-  builder.Finish(Table::Pack(builder, &envelope));
-  sink << std::string_view(
-      reinterpret_cast<const char*>(builder.GetBufferPointer()),
-      builder.GetSize());
-  sink.flush();
-}
-
-auto pack_source(const std::string& name, const NixSource& source)
-    -> Tsugumi::Document::LockEntryT {
-  Tsugumi::Document::LockEntryT result;
-  result.name = name;
-  result.url = source.url;
-  result.rev = source.rev;
-  result.narHash = source.nar_hash;
-  return result;
-}
-
-auto unpack_source(const Tsugumi::Document::LockEntryT& source) -> NixSource {
-  return {source.url, source.rev, source.narHash};
-}
-
-auto pack_scope(const NixCall& call) -> std::unique_ptr<E::ScopeT> {
-  auto result = std::make_unique<E::ScopeT>();
-  for (const auto& definition : call.definitions) {
-    auto entry = std::make_unique<E::DefinitionScopeT>();
-    entry->directory = definition.directory;
-    entry->card = definition.card;
-    result->definitions.push_back(std::move(entry));
-  }
-  for (const auto& [name, source] : call.locked_nix_path)
-    result->entries.push_back(std::make_unique<Tsugumi::Document::LockEntryT>(
-        pack_source(name, source)));
-  return result;
-}
-
-auto unpack_scope(const E::ScopeT& data, NixCall& call) -> void {
-  for (const auto& def : data.definitions)
-    call.definitions.push_back({def->directory, def->card});
-  for (const auto& source : data.entries)
-    call.locked_nix_path.emplace(source->name, unpack_source(*source));
-}
-
-constexpr int kEvaluatorSocket = 3;
-constexpr int kCoreLifetime = 4;
 
 auto executable_path() -> std::filesystem::path {
 #ifdef __APPLE__
@@ -1188,146 +100,88 @@ auto executable_path() -> std::filesystem::path {
 #endif
 }
 
-auto evaluator_main() -> void {
-  nix::FdSource source(kEvaluatorSocket);
-  nix::FdSink sink(kEvaluatorSocket);
-  auto init = receive<E::Request>(source);
-  const auto* settings = init.body.AsInitialize();
-  if (!settings) throw std::runtime_error("missing Nix evaluator settings");
-  SourceFetcher fetch;
-  uint64_t epoch = settings->epoch - 1;
-  std::map<std::string, int64_t> times;
-  using ScopeKey = std::tuple<std::string, std::vector<NixDefinitionScope>,
-                              LockedNixPath>;
-  std::list<std::pair<ScopeKey, std::unique_ptr<EvaluationState>>> warm;
-  auto evaluator = [&](const NixCall& call) -> EvaluationState& {
-    auto key = ScopeKey{call.system, call.definitions, call.locked_nix_path};
-    auto cached =
-        std::ranges::find(warm, key, &decltype(warm)::value_type::first);
-    if (cached != warm.end()) {
-      warm.splice(warm.begin(), warm, cached);
-      return *warm.front().second;
-    }
-    auto eval = std::make_unique<EvaluationState>(fetch.settings, fetch.store,
-                                                  epoch, times);
-    eval->entry_text = settings->entry;
-    eval->system = call.system;
-    eval->definitions = call.definitions;
-    // Fetch (and verify) everything before opening the restricted state.
-    for (const auto& [name, source] : call.locked_nix_path)
-      eval->search_path.emplace(name, fetch.materialize(source));
-    if (warm.size() >= 4) warm.pop_back();
-    warm.emplace_front(std::move(key), std::move(eval));
-    return *warm.front().second;
-  };
-  auto evaluate = [&](const E::RequestT& request) {
-    NixCall call;
-    call.system = request.system;
-    const std::function<void(const std::string&)> log =
-        [&](const std::string& line) {
-          E::LogT log;
-          log.line = line;
-          send<E::Reply>(sink, std::move(log));
-        };
-    const NixLogSink::BuildActivity builds = [&](const std::string& drv,
-                                                 bool active) {
-      E::BuildT build;
-      build.drv = drv;
-      build.active = active;
-      send<E::Reply>(sink, std::move(build));
-    };
-    g_logger->set_thread(&log);
-    g_logger->set_thread_builds(&builds);
-    Finally reset_logger([] {
-      g_logger->set_thread(nullptr);
-      g_logger->set_thread_builds(nullptr);
-    });
-    if (const auto* op = request.body.AsEvaluate()) {
-      unpack_scope(*op->scope, call);
-      call.core_nixpkgs = unpack_source(*op->core_nixpkgs);
-      call.nix_dir = op->nix_dir;
-      call.needs_worker = op->needs_worker;
-      call.probe_only = op->probe_only;
-      call.args = op->args;
-      call.max_implementations = op->max_implementations;
-      const auto result = evaluator(call).evaluate(call, fetch);
-      E::EvaluationT reply;
-      reply.drv = result.derivation.path;
-      reply.out = result.derivation.output;
-      reply.execution_list = result.execution_list;
-      reply.implementation_count = result.implementation_count;
-      reply.implementation_labels = result.implementation_labels;
-      reply.epoch = result.evaluation_epoch;
-      send<E::Reply>(sink, std::move(reply));
-    } else if (const auto* op = request.body.AsLockSource()) {
-      const auto source = fetch.lock(op->url);
-      E::ResolvedSourceT locked;
-      locked.rev = source.rev;
-      locked.narHash = source.nar_hash;
-      send<E::Reply>(sink, std::move(locked));
-    } else if (const auto* op = request.body.AsExpression()) {
-      unpack_scope(*op->scope, call);
-      call.args = op->args;
-      call.card = op->card;
-      call.definition_dir = op->definition_dir;
-      auto& eval = evaluator(call);
-      auto result = eval.expression(call, op->text, op->build);
-      send<E::Reply>(sink, std::move(result));
-    } else if (const auto* op = request.body.AsReuse()) {
-      NixResult result;
-      result.evaluation_epoch = op->epoch;
-      result.derivation.path = op->drv;
-      result.derivation.output = op->out;
-      E::ReusableT reply;
-      unpack_scope(*op->scope, call);
-      reply.value = evaluator(call).reuse(result, op->allow_unbuilt);
-      send<E::Reply>(sink, std::move(reply));
-    } else {
-      throw std::runtime_error("unknown Nix evaluator operation");
-    }
-  };
-  auto send_error = [&](std::string text, bool limit) {
-    E::ErrorT reply;
-    reply.message = std::move(text);
-    reply.limit = limit;
-    send<E::Reply>(sink, std::move(reply));
-  };
-  for (;;) {
-    E::RequestT request;
-    try {
-      request = receive<E::Request>(source);
-    } catch (const nix::EndOfFile&) {
-      return;
-    }
-    try {
-      evaluate(request);
-    } catch (const NixImplementationLimit& e) {
-      send_error(e.what(), true);
-    } catch (const nix::BaseError& e) {
-      send_error(message(e), false);
-    } catch (const std::exception& e) {
-      send_error(e.what(), false);
-    }
-  }
-}
-
 }  // namespace
+
+// Nix's initGC expands the Boehm heap at start to a quarter of physical
+// memory, up to 384 MiB, so that small evaluations never collect. The
+// evaluator then fills that heap instead of collecting, and a project's
+// evaluator stayed around 505 MiB RSS after a few runs. With a 64 MiB start
+// it held 287 MiB after the same four runs, in the same run time (19-20 s);
+// the heap still grows when an evaluation needs more. An explicit
+// GC_INITIAL_HEAP_SIZE in the core's environment is kept.
+auto nix_evaluator_environment(char** env) -> std::vector<std::string> {
+  constexpr std::string_view heap = "GC_INITIAL_HEAP_SIZE=";
+  std::vector<std::string> out;
+  bool heap_set = false;
+  for (auto e = env; *e; ++e) {
+    const std::string_view entry(*e);
+    if (entry.starts_with("NIX_PATH=")) continue;
+    heap_set = heap_set || entry.starts_with(heap);
+    out.emplace_back(entry);
+  }
+  if (!heap_set) out.push_back(std::string(heap) + std::to_string(64u << 20));
+  return out;
+}
 
 // One process keeps the evaluator and its cache warm. The front waiter owns
 // the connection. Cancelling a queued caller removes only that waiter.
+// After idle_stop without waiters or holds, the idle thread stops the process
+// under the same lock, so a request either finds it running or starts it.
 struct NixEvaluator::Impl {
   std::string entry;
+  NixEvaluatorOptions options;
   std::mutex mu;
   std::condition_variable_any changed;
   std::list<int> waiters;
+  size_t holds = 0;
+  std::chrono::steady_clock::time_point last_used =
+      std::chrono::steady_clock::now();
   nix::AutoCloseFD socket, lifetime;
   pid_t pid = -1;
   uint64_t last_epoch = 0;
   // Evaluated derivations can still be in use when a later evaluation is
   // stopped. The core holds their roots across evaluator process lifetimes.
   std::shared_ptr<nix::Store> roots;
+  std::jthread idle;
 
-  ~Impl() { close(); }
+  ~Impl() {
+    idle.request_stop();
+    if (idle.joinable()) idle.join();
+    close();
+  }
+
+  // Waiters own the process without the lock, so this thread reads `pid`
+  // only while the queue is empty. A stopped process leaves nothing behind
+  // that a request needs: results are rooted by the core (`roots` and the
+  // project's build roots), and the next process starts with a later epoch,
+  // so an earlier result is evaluated again instead of reused.
+  auto stop_when_idle(std::stop_token stop) -> void {
+    std::unique_lock lock(mu);
+    const auto idle_running = [&] {
+      return waiters.empty() && holds == 0 && pid >= 0;
+    };
+    while (!stop.stop_requested()) {
+      if (!idle_running()) {
+        changed.wait(lock, stop, idle_running);
+        continue;
+      }
+      const auto due = last_used + options.idle_stop;
+      if (std::chrono::steady_clock::now() < due) {
+        // A request or hold meanwhile only moves `due` later; recheck then.
+        changed.wait_until(lock, stop, due, [] { return false; });
+        continue;
+      }
+      if (options.stopping) options.stopping();
+      close();
+    }
+  }
+
+  auto release() -> void {
+    std::lock_guard lock(mu);
+    --holds;
+    last_used = std::chrono::steady_clock::now();
+    changed.notify_all();
+  }
 
   auto close() -> void {
     if (pid < 0) return;
@@ -1354,9 +208,7 @@ struct NixEvaluator::Impl {
 
     proc::Spec spec;
     spec.argv = {executable_path(), "--nix-evaluator"};
-    for (auto e = environ; *e; ++e)
-      if (!std::string_view(*e).starts_with("NIX_PATH="))
-        spec.env.emplace_back(*e);
+    spec.env = nix_evaluator_environment(environ);
     spec.stderr_fd = STDERR_FILENO;
     spec.fds.emplace_back(kEvaluatorSocket, child.get());
     spec.fds.emplace_back(kCoreLifetime, reader.get());
@@ -1378,6 +230,7 @@ struct NixEvaluator::Impl {
     Finally dequeue([&] {
       if (!lock.owns_lock()) lock.lock();
       waiters.erase(waiter);
+      last_used = std::chrono::steady_clock::now();
       changed.notify_all();
     });
     lock.unlock();
@@ -1412,6 +265,10 @@ struct NixEvaluator::Impl {
           if (call.on_build) call.on_build(build->drv, build->active);
           continue;
         }
+        if (reply.body.AsProbeDeclared()) {
+          if (call.on_probe_declared) call.on_probe_declared();
+          continue;
+        }
         const auto* log = reply.body.AsLog();
         if (!log) break;
         if (call.log) call.log({std::span(&log->line, 1)});
@@ -1435,54 +292,39 @@ struct NixEvaluator::Impl {
   }
 };
 
-auto NixEvaluator::run_subprocess_if_requested(int argc, char** argv) -> void {
-  if (argc != 2 || std::string_view(argv[1]) != "--nix-evaluator") return;
-  nix::unix::closeOnExec(kEvaluatorSocket);
-  nix::unix::closeOnExec(kCoreLifetime);
-  init_process();
-  // The Nix headers register the thread with Boehm GC. Its larger stack
-  // accommodates deeply nested nixpkgs calls.
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, 64u << 20);
-  pthread_t thread;
-  const int rc = pthread_create(
-      &thread, &attr,
-      [](void*) -> void* {
-        try {
-          evaluator_main();
-          std::_Exit(0);
-        } catch (const std::exception& e) {
-          std::fprintf(stderr, "Nix evaluator: %s\n", e.what());
-          std::_Exit(1);
-        }
-      },
-      nullptr);
-  pthread_attr_destroy(&attr);
-  if (rc != 0) throw std::runtime_error("cannot start the Nix evaluator");
-  // A core crash closes its end even while evaluation is blocked in libnix.
-  char unused;
-  while (::read(kCoreLifetime, &unused, sizeof(unused)) < 0 && errno == EINTR) {
-  }
-  proc::kill_group(::getpid(), SIGKILL);
-  std::_Exit(1);
-}
-
-NixEvaluator::NixEvaluator(std::string entry)
-    : impl_(std::make_unique<Impl>()) {
+NixEvaluator::NixEvaluator(std::string entry, NixEvaluatorOptions options)
+    : impl_(std::make_shared<Impl>()) {
   impl_->entry = std::move(entry);
+  impl_->options = std::move(options);
+  impl_->idle = std::jthread([impl = impl_.get()](std::stop_token stop) {
+    impl->stop_when_idle(stop);
+  });
 }
 
 NixEvaluator::~NixEvaluator() = default;
+
+auto NixEvaluator::busy() -> std::shared_ptr<void> {
+  {
+    std::lock_guard lock(impl_->mu);
+    ++impl_->holds;
+  }
+  return {nullptr, [impl = impl_](void*) { impl->release(); }};
+}
+
+auto NixEvaluator::process_id() -> pid_t {
+  std::unique_lock lock(impl_->mu);
+  // A waiter owns `pid`; read it once none does.
+  impl_->changed.wait(lock, [&] { return impl_->waiters.empty(); });
+  return impl_->pid;
+}
 
 auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   if (call.system.empty())
     throw std::runtime_error("execution target system is unknown");
   E::EvaluateT request;
   request.scope = pack_scope(call);
-  request.core_nixpkgs =
-      std::make_unique<Tsugumi::Document::LockEntryT>(
-          pack_source("nixpkgs", call.core_nixpkgs));
+  request.core_nixpkgs = std::make_unique<Tsugumi::Document::LockEntryT>(
+      pack_source("nixpkgs", call.core_nixpkgs));
   request.nix_dir = call.nix_dir.string();
   request.needs_worker = call.needs_worker;
   request.probe_only = call.probe_only;
@@ -1503,13 +345,14 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   });
 }
 
-auto NixEvaluator::reuse(const NixCall& call, const NixResult& result) -> bool {
+auto NixEvaluator::reuse(const NixCall& call, const NixResult& result,
+                         bool allow_unbuilt) -> bool {
   E::ReuseT request;
   request.scope = pack_scope(call);
   request.epoch = result.evaluation_epoch;
   request.drv = result.derivation.path;
   request.out = result.derivation.output;
-  request.allow_unbuilt = call.probe_only;
+  request.allow_unbuilt = allow_unbuilt;
   return impl_->exchange(call, std::move(request), [&](auto& reply) {
     const auto* data = reply.AsReusable();
     if (!data) throw std::runtime_error("missing Nix reuse reply");
@@ -1587,7 +430,7 @@ auto NixEvaluator::expression(const NixCall& call,
     auto out = output();
     try {
       if (!out) {
-        EvaluationState::build(building, value.drv, true);
+        build_derivation(building, value.drv, true);
         out = output();
       }
       if (!out)
@@ -1649,11 +492,23 @@ auto NixEvaluator::make_available(const NixCall& call,
   translated(call, [&] { transport.send(derivation); });
 }
 
+auto NixEvaluator::realised_closure(const NixCall& call,
+                                    const NixResult& result)
+    -> std::optional<std::vector<std::string>> {
+  return translated(call, [&]() -> std::optional<std::vector<std::string>> {
+    auto store = nix::openStore();
+    CallScope scope(call, dynamic_cast<nix::RemoteStore*>(&*store));
+    const auto out = store->parseStorePath(result.derivation.output);
+    store->addTempRoot(out);
+    if (!store->isValidPath(out)) return std::nullopt;
+    return runtime_closure(*store, out);
+  });
+}
+
 auto NixEvaluator::realise_native(const NixCall& call, NixResult result)
     -> NixResult {
-  return translated(call, [&] {
-    return EvaluationState::realise_native(call, std::move(result));
-  });
+  return translated(
+      call, [&] { return nix_eval::realise_native(call, std::move(result)); });
 }
 
 }  // namespace tsugumi

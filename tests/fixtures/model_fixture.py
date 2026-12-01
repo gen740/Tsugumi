@@ -280,7 +280,7 @@ def search_reply(query, kind, rest):
     if kind and kind.lower().startswith("with"):
         return [{"type": "text", "text": "Looking it up."}, use], "pause_turn"
     if kind:
-        return [use, {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": "project_inspect", "input": {}}], "tool_use"
+        return [use, {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": "project_inspect", "input": {"detail": True}}], "tool_use"
     return [{"type": "text", "text": "Looking it up."}, use,
             {"type": "web_search_tool_result", "tool_use_id": use["id"], "content": results}] + answer, "end_turn"
 
@@ -327,7 +327,7 @@ def implement(definition):
 def decide_drafts(messages, text, start):
     results = tool_results(messages[start + 1:])
     if not results:
-        return ("tool", "project_inspect", {})
+        return ("tool", "project_inspect", {"detail": True})
     name, res, is_error = results[-1]
     value = res.get("value", {})
     if name == "project_inspect":
@@ -381,7 +381,7 @@ def last_comment_task(messages):
 def decide_comments(messages, text, start):
     results = tool_results(messages[start + 1:])
     if not results:
-        return ("tool", "project_inspect", {})
+        return ("tool", "project_inspect", {"detail": True})
     name, res, is_error = results[-1]
     value = res.get("value", {})
     if name == "project_inspect":
@@ -464,7 +464,7 @@ def last_permission_task(messages):
 def decide_permission(messages, card, start):
     results = tool_results(messages[start + 1:])
     if not results:
-        return ("tool", "project_inspect", {})
+        return ("tool", "project_inspect", {"detail": True})
     name, res, is_error = results[-1]
     value = res.get("value", {}) if isinstance(res, dict) else {}
     if name == "project_inspect":
@@ -523,7 +523,7 @@ def decide_guide(messages, tools):
         return ("text", f"The run {e.group(1)} ended: {e.group(2)}.")
     results = tool_results(messages[start + 1:])
     if not results:
-        return ("tool", "project_inspect", {})
+        return ("tool", "project_inspect", {"detail": True})
     if len(results) == 1:
         return ("tool", "project_save", {"base_rev": "0", "changes": []})
     if len(results) == 2:
@@ -585,7 +585,7 @@ def decide(messages, system="", tools=()):
     # Only results after the latest task request count.
     results = tool_results(messages[start + 1:])
     if not results:
-        return ("tool", "project_inspect", {})
+        return ("tool", "project_inspect", {"detail": True})
     name, res, is_error = results[-1]
     value_obj = res.get("value", {})
     if is_error or "error" in res:
@@ -1228,7 +1228,7 @@ class Handler(BaseHTTPRequestHandler):
         # inspect/detach/cancel the UI without racing a wall-clock delay.
         if Handler.stream_release and (name == "response.output_text.delta" or
                 (name == "content_block_delta" and data.get("delta", {}).get("type") == "text_delta")):
-            wait_for_file(Handler.stream_release)
+            wait_for_file(Handler.stream_release, timeout=TIMEOUT)
         if Handler.slow:
             time.sleep(Handler.slow)
 
@@ -1277,9 +1277,9 @@ def main():
     Handler.slow = a.slow
     Handler.stream_release = a.stream_release
     if a.stream_release:
-        global wait_for_file
+        global TIMEOUT, wait_for_file
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core"))
-        from harness.file_events import wait_for_file
+        from harness.file_events import TIMEOUT, wait_for_file
     Handler.drop_once = a.drop_once
     Handler.cut_once = a.cut_once or a.window_cut_once
     if a.window_cut_once:

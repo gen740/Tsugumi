@@ -4,6 +4,11 @@ attribute "trace_secret";
 enum Mode:ubyte { Off, Trace, Capture }
 enum Client:ubyte { Unspecified, MacOS, Web, Host, Trace }
 enum Direction:ubyte { Request, Reply, Event, Notification }
+/// Why an entry has no captured content: none (it has, or capture was off),
+/// size (the frame was too large), evicted (the buffer limit removed it),
+/// secret (secret fields could not be zeroed), redacted (content kept with
+/// secret fields zeroed) or decode (the frame could not be decoded).
+enum ContentOmission:ubyte { none, size, evicted, secret, redacted, decode }
 table Entry {
   sequence:ulong;
   unix_micros:ulong;
@@ -15,8 +20,10 @@ table Entry {
   bytes:uint;
   elapsed_micros:ulong = null;
   failure:string;
-  content_json:string;
-  content_omission:string;
+  /// The captured frame, a FlatBuffer of its protocol with secret fields
+  /// zeroed; `tsugumi trace` renders it.
+  content:[ubyte];
+  content_omission:ContentOmission;
 }
 table Snapshot {
   mode:Mode;

@@ -118,6 +118,9 @@ table WorkerViewRequest {
   session:ViewUuid;
   route:ViewUuid;
   flags:uint;
+  /// WINDOW with PLACE: where the window goes, fractions 0..1 of the visible area.
+  x:float;
+  y:float;
 }
 
 table WorkerViewReply {
@@ -151,4 +154,4 @@ table WorkerMessage {
 }
 
 root_type WorkerMessage;
-file_identifier "TSW1";
+file_identifier "TSW0";

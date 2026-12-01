@@ -25,6 +25,20 @@ Missing and non-finite coordinates are skipped. A Card fails with an explanation
 
 The Card accepts at most 1,000,000 rows, 64 MiB per input file and 100 plotted series. Width and height are 1–20 inches; dpi is 50–300. For a larger dataset, reduce it in an upstream Card or edit the source to aggregate. The Card checks cancellation and its deadline while reading and filtering rows and before drawing. Figures close even when an export fails.
 
+## Views that talk back
+
+A Card's own views ([html and dawn views](design/CoreAndSDK.md#views)) can
+notify you when something happens, as a [checkpoint](Usage.md#checkpoints)
+does: `tsugumi.notify({ title, body, sound })` in an HTML view,
+`tsugumi_view_notify` in a dawn view. `sound` is a preset name, a file in
+the project's `sounds/` folder by its path (`sounds/bell.wav`) or `""`. A Card can open its window without a
+title bar or frame (`TSUGUMI_VIEW_UNDECORATED`) and place it on the screen
+(`TSUGUMI_VIEW_PLACE`); the view marks where it can be dragged
+(`data-tsugumi-drag` in HTML, `tsugumi_view_drag_regions` in dawn) and can ask
+for a size. ⌘W on the Mac and Esc on the Web still minimize such a window.
+HTML views use the standard clipboard, paste and Gamepad APIs; a dawn view
+copies with `tsugumi_view_copy` and receives pasted text as typed text.
+
 ## Results, history and reports
 
 Every successful output includes `plotted.csv` with the actual marks or histogram bins and `metadata.json` with the counts, library and kind. The invocation records its inputs. The `figure` Artifact directory is sealed and available from Run History. The live view is not saved: to look at an earlier result, open its saved figure. Change a parameter and run again to create a new result next to the earlier ones.

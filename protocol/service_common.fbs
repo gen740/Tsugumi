@@ -1,24 +1,120 @@
-// Shared authentication, access and result vocabulary for the Host and Agent services.
+// Shared authentication and result vocabulary for the Host and Agent services.
 include "rpc_trace.fbs";
 namespace Tsugumi.Service;
 attribute "trace_secret";
 table HelloRequest { token:string (required, trace_secret); client:Tsugumi.Trace.Client; }
-table HelloResult { server_id:string (required); principal:string (required); }
+/// Who a connection authenticated as: the person, or an external agent.
+enum Principal:ubyte { unspecified, user, external_agent }
+table HelloResult { server_id:string (required); principal:Principal; }
+/// What keeps a project's environment (and its shared VM slot) in use: a
+/// window or Web UI page shows it, an MCP or command session opened it, or it
+/// runs. Agent Closed.held_by and Host SlotHolder.reason.
+enum Holder:ubyte { none, page, session, busy }
 // Present when project conversations are locked. Identity is optional when
 // the contender cannot verify the process that holds the lock.
 table ConversationLock { pid:uint; application:string; }
-table Failure { code:string (required); message:string (required); request_id:string; conversation_lock:ConversationLock; }
+/// Why a Host or Agent call failed. Values spelled like a name of
+/// Tsugumi.Data.FailureKind are the core's failure forwarded unchanged (a test
+/// keeps every FailureKind name here); the rest are the services' own. People
+/// and external agents read these names as text (CLI and MCP JSON "code").
+enum FailureCode:ubyte {
+  unspecified = 0,
+  // Tsugumi.Data.FailureKind
+  invalid_request,
+  unauthenticated,
+  permission_denied,
+  not_found,
+  invalid_path,
+  invalid_range,
+  invalid_cursor,
+  revision_conflict,
+  hash_conflict,
+  external_change,
+  operation_conflict,
+  busy,
+  timeout,
+  resource_limit,
+  invalid_document,
+  validation_failed,
+  input_missing,
+  execution_limit,
+  cancelled,
+  interrupted,
+  nix_failed,
+  worker_failed,
+  output_invalid,
+  persistence_failed,
+  integrity_error,
+  recording_disabled,
+  unsupported,
+  internal_error,
+  approval_required,
+  value_conflict,
+  source_changed,
+  input_invalid,
+  // Host and Agent
+  unavailable,
+  conflict,
+  target_missing,
+  outcome_unknown,
+  limit_exceeded,
+  resource_exhausted,
+  not_configured,
+  stale_state,
+  stale_project_state,
+  view_error,
+  helper_failed,
+  template_import_failed,
+  decision_required,
+  approval_unavailable,
+  conversation_identity_mismatch,
+  context_full,
+  // Projects
+  invalid_project,
+  invalid_project_name,
+  invalid_language,
+  demo_not_found,
+  folder_not_empty,
+  project_too_large,
+  project_io_error,
+  // Model providers: provider_error carries the provider's own code in
+  // provider_code.
+  provider_error,
+  chatgpt_sign_in_required,
+  chatgpt_plan_disabled,
+  chatgpt_account_changed,
+  // MCP OAuth endpoint (RFC 6749 / 7591 error names)
+  invalid_client,
+  invalid_client_metadata,
+  invalid_grant,
+  temporarily_unavailable,
+  // Made by a client about its own connection, never sent by a service.
+  disconnected,
+  protocol_error,
+  host_state_locked,
+}
+// provider_code: the model provider's own error code when code is
+// provider_error (open text from the provider).
+table Failure { code:FailureCode; message:string (required); request_id:string; conversation_lock:ConversationLock; provider_code:string; }
+// Empty request inspects schema metadata. Discard requires the human principal
+// and exactly the database and table names reported by the service.
+table SavedStateRequest { database:string; discard:[string]; }
+table SavedState { database:string; tables:[string]; }
 table Acknowledgement { accepted:bool; }
+/// The model providers Tsugumi implements; none when a request names none.
+/// Settings (agent.provider) and stored records keep the name.
+enum ProviderId:ubyte { none, anthropic, openai, chatgpt, fixture }
 // Ordinary calls identify a stored provider and a conversation's model choice.
+/// What the host chooses a provider and model for from its settings.
+enum ModelPurpose:ubyte { none, guide, summary }
 // purpose: guide/summary asks the host to choose provider/model from settings;
-// model and use_choices are then ignored.
-table ProviderSelection { profile:string (required); provider_id:string; account_profile:string; model:string; use_choices:bool; purpose:string; }
-
-enum Access:ubyte { Read, Write, Run, CardPermissions, Shell, HelperScope }
-
+// provider_id, model and use_choices are then ignored.
+table ProviderSelection { profile:string (required); provider_id:ProviderId; account_profile:string; model:string; use_choices:bool; purpose:ModelPurpose; }
 
 table Usage { input_tokens:ulong; output_tokens:ulong; cache_read_tokens:ulong; cache_write_tokens:ulong; }
 
 table TextResult { text:string; usage:Usage; }
 
-table PermissionKind { id:string (required); label:string (required); icon:string (required); }
+/// What a Card's grants or sandbox options ask for, the first word of a
+/// permission request ("network <card>"). Each UI names and draws them.
+enum PermissionKind:ubyte { unspecified, network, sandbox_off, sandbox_options, gui, host_folder_read, host_folder_write, nix_source, secret }

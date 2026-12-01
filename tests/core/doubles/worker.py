@@ -16,8 +16,10 @@ from pathlib import Path
 import select
 import socket
 import struct
+import subprocess
 import sys
 import threading
+import time
 from uuid import UUID
 
 import flatbuffers
@@ -38,7 +40,10 @@ from Tsugumi.Worker.WorkerPayload import WorkerPayload
 from Tsugumi.Worker.WorkerResult import WorkerResultT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness.file_events import wait_for_file  # noqa: E402
+from harness.file_events import TIMEOUT, wait_for_file  # noqa: E402
+
+# Keep the child silent until the accounting test releases it.
+SPIN = "import os, sys\nwhile not os.path.exists(sys.argv[1]): sum(range(10000))"
 
 
 MAX_FRAME = (16 << 20) + 65536
@@ -72,14 +77,14 @@ class Channel:
         if not 0 < size <= MAX_FRAME:
             raise ValueError(f"invalid worker frame size: {size}")
         frame = self._read(size)
-        if frame is None or frame[4:8] != b"TSW1":
+        if frame is None or frame[4:8] != b"TSW0":
             raise ValueError("invalid worker message")
         return WorkerMessageT.InitFromObj(WorkerMessage.GetRootAs(frame))
 
     def send(self, call_id, kind, value):
         message = WorkerMessageT(callId=call_id, valueType=kind, value=value)
         builder = flatbuffers.Builder(1024)
-        builder.Finish(message.Pack(builder), file_identifier=b"TSW1")
+        builder.Finish(message.Pack(builder), file_identifier=b"TSW0")
         frame = bytes(builder.Output())
         with self.lock:
             self.socket.sendall(struct.pack("<I", len(frame)) + frame)
@@ -170,7 +175,7 @@ class Worker:
             marker = Path(release)
             while not marker.exists():
                 self.check_cancel()
-                if wait_for_file(marker, exited=self.changed.fileno()) is not None:
+                if wait_for_file(marker, timeout=TIMEOUT, exited=self.changed.fileno()) is not None:
                     break
                 self.changed.recv(4096)
         self.check_cancel()
@@ -189,16 +194,47 @@ class Worker:
     def actions(self, actions, outputs):
         for action in actions:
             self.check_cancel()
+            if "call" in action and action["call"] != self.calls:
+                continue
             operation = action["op"]
-            if operation == "gate":
+            if operation == "spin":
+                # Busy for a while without output, here or in a child process.
+                release = action.get("release")
+                if action.get("child", False):
+                    child = subprocess.Popen([sys.executable, "-c", SPIN, release])
+                    try:
+                        while child.poll() is None:
+                            self.check_cancel()
+                            time.sleep(0.05)
+                    finally:
+                        child.kill()
+                        child.wait()
+                else:
+                    until = time.monotonic() + float(action["seconds"]) if not release else float("inf")
+                    while time.monotonic() < until and not (release and os.path.exists(release)):
+                        self.check_cancel()
+                        sum(range(10000))
+            elif operation == "gate":
                 self.wait(action)
             elif operation == "hang":
                 self.wait(action, forever=True)
             elif operation == "exit":
                 os._exit(int(action.get("code", 17)))
             elif operation == "malformed":
-                self.data.socket.sendall(struct.pack("<I", 8) + b"not-tsw1")
+                self.data.socket.sendall(struct.pack("<I", 8) + b"not-tsw0")
                 return False
+            elif operation == "tmp_file":
+                # A working file in the Card's TMPDIR; its path goes to `record`.
+                written = Path(os.environ["TMPDIR"]) / action["name"]
+                written.write_text("working file")
+                Path(action["record"]).write_text(str(written))
+            elif operation == "home_file":
+                # A file of the worker's own in its working directory, which a
+                # resident keeps between calls; `record` gets its path and the
+                # worker's process ID.
+                written = Path.cwd() / action["name"]
+                written.write_text(f"left by call {self.calls}")
+                Path(action["record"]).write_text(json.dumps({"path": str(written), "pid": os.getpid()}))
             elif operation == "log":
                 stream = sys.stderr if action.get("stream", "stdout") == "stderr" else sys.stdout
                 print(action["text"], file=stream, flush=True)
@@ -216,7 +252,7 @@ class Worker:
                 self.failure(action.get("kind", "worker_failed"), action.get("message", "scripted worker failure"))
                 return False
             elif operation == "output":
-                sources = {"calls": self.calls, "pid": os.getpid()}
+                sources = {"calls": self.calls, "pid": os.getpid(), "call_id": self.call_id}
                 value = sources[action["source"]] if "source" in action else action["value"]
                 outputs[action["port"]] = WorkerOutputT(name=action["port"], bytes=scalar(action["type"], value))
             elif operation == "echo":

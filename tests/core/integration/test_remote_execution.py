@@ -19,12 +19,14 @@ import tempfile
 import subprocess
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 from harness import remote_worker as R
+from Tsugumi.RemoteWorker.CacheMethod import CacheMethod
 from Tsugumi.RemoteWorker.WorkerReady import WorkerReady
-from harness.file_events import process_file
+from harness.file_events import TIMEOUT, process_file
 from harness.host import Host
 from harness.real_cards import PYTHON_BINDINGS, log, python_run
 from harness.values import collected_items
@@ -45,10 +47,20 @@ from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RemoteExecutionState import RemoteExecutionState
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.Data.ViewType import ViewType
+from Tsugumi.Host.BinaryCacheEdit import BinaryCacheEditT
+from Tsugumi.Host.CachePushKind import CachePushKind
 from Tsugumi.Trace.Client import Client
 from tsugumi_client import path, text
 
 pytestmark = pytest.mark.environment
+
+
+def pull_cache(id, name, url, public_key):
+    """A public pull cache, as the settings screens send one."""
+    cache = BinaryCacheEditT()
+    cache.id, cache.name, cache.url, cache.publicKey = id, name, url, public_key
+    return cache
 
 RUN_LIST_OUTPUT = 'table Number { value:ulong; } table Outputs { out:Number (required); } root_type Outputs;'
 # Each remote job realizes its dependencies in a private store, even during a batch.
@@ -123,8 +135,16 @@ def remote_daemon(tmp_path, request, remote_store_seed):
     # which under pytest's temporary folder can exceed the socket path limit.
     sockets = tempfile.TemporaryDirectory(prefix="w-", dir=os.environ.get("TSUGUMI_SOCKET_DIR", "/tmp"))
     request.addfinalizer(sockets.cleanup)
-    command = [binary, "--host", "127.0.0.1", "--port", str(port),
-               "--socket", str(Path(sockets.name) / "w.sock"),
+    settings = state / "settings.json"
+
+    def write_settings():
+        settings.write_text(json.dumps({
+            "name": "", "listen_address": "127.0.0.1", "port": port, "dashboard_port": 0,
+            "max_jobs": 8, "nix_max_jobs": 0, "nix_cores": 0, "pull_caches": []}))
+        settings.chmod(0o600)
+
+    write_settings()
+    command = [binary, "--socket", str(Path(sockets.name) / "w.sock"),
                *getattr(request, "param", ())]
     key_file = tmp_path / "worker-public-key"
     key_file.write_bytes(subprocess.check_output([binary, "--public-key"], env=env))
@@ -136,12 +156,14 @@ def remote_daemon(tmp_path, request, remote_store_seed):
         ready = state / "worker.ready"
         ready.unlink(missing_ok=True)
         with daemon_log.open("ab") as log:
-            process = subprocess.Popen(command, env=env, stdout=log, stderr=log)
-        published = process_file(process, ready)
+            # Standard output can contain the dashboard's initial password.
+            process = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=log)
+        published = process_file(process, ready, timeout=TIMEOUT)
         if published is None:
             raise RuntimeError(daemon_log.read_text())
         port = WorkerReady.GetRootAs(published.read_bytes()).Port()
-        command[command.index("--port") + 1] = str(port)
+        # A restart keeps the same real endpoint.
+        write_settings()
 
     def restart():
         process.kill()
@@ -222,11 +244,35 @@ def broker_request(endpoint, capability_file, body_type, body, **routing):
             return R.read(response).payload
 
 
+def forward_reply(request, downstream, client, response, upstream):
+    def reply():
+        header = R.exact(response, 4)
+        size, = struct.unpack("<I", header)
+        payload = R.exact(response, size)
+        client.sendall(header + payload)
+        return R.MessageT.InitFromPackedBuf(payload).payload
+
+    def copy(source, destination, size):
+        while size:
+            data = R.exact(source, min(size, 65536))
+            destination.sendall(data)
+            size -= len(data)
+
+    first = reply()
+    if first.bodyType != R.ReplyBody.CacheFile:
+        return
+    if first.body.status == 100:
+        copy(downstream, upstream, request.body.size)
+        reply()
+    elif request.body.method == CacheMethod.Get and first.body.status == 200:
+        copy(response, client, first.body.size)
+
+
 @pytest.fixture
-def remote_results(remote_broker, monkeypatch, tmp_path):
-    """Observe the disposable worker's result set before the core releases it."""
+def remote_traffic(remote_broker, monkeypatch, tmp_path):
+    """Observe submitted job specs and results before the core releases them."""
     upstream = remote_broker["endpoint"].removeprefix("unix:")
-    results = {}
+    specs, results = {}, {}
 
     class Forward(socketserver.BaseRequestHandler):
         def handle(self):
@@ -235,6 +281,8 @@ def remote_results(remote_broker, monkeypatch, tmp_path):
                 size, = struct.unpack("<I", header)
                 payload = R.exact(downstream, size)
                 request = R.MessageT.InitFromPackedBuf(payload).payload.request
+                if request.bodyType == R.RequestBody.SubmitRequest:
+                    specs[text(request.jobId)] = R.JobSpecT.InitFromPackedBuf(bytes(request.body.spec))
                 if request.bodyType == R.RequestBody.GetBlobRequest:
                     job = text(request.jobId)
                     folders = list((tmp_path / "daemon-state/projects").glob(f"*/jobs/{job}/work/result"))
@@ -246,9 +294,7 @@ def remote_results(remote_broker, monkeypatch, tmp_path):
                 connection.connect(upstream + ".c" if control else upstream)
                 connection.sendall(header + payload)
                 with connection.makefile("rb") as response:
-                    header = R.exact(response, 4)
-                    size, = struct.unpack("<I", header)
-                    self.request.sendall(header + R.exact(response, size))
+                    forward_reply(request, downstream, self.request, response, connection)
 
     with tempfile.TemporaryDirectory(prefix="rr-", dir=os.environ.get("TSUGUMI_SOCKET_DIR")) as sockets:
         address = str(Path(sockets) / "broker")
@@ -258,7 +304,7 @@ def remote_results(remote_broker, monkeypatch, tmp_path):
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
             try:
-                yield results
+                yield specs, results
             finally:
                 server.shutdown()
                 thread.join()
@@ -352,20 +398,17 @@ def check_success(client, run_id, name, system):
     record = client.call("RunRecordRequest", runId=run_id, card=path(name)).record
     summary = record.summary
     assert summary.state == CardState.succeeded, summary.failure and text(summary.failure.diagnostic)
-    assert summary.executionState == RemoteExecutionState.succeeded
+    assert not summary.executionState and not summary.executionJobId
     assert text(summary.executionService) == "remote-test"
-    assert text(summary.executionSystem) == system
     received, = record.inputs
     sent, = record.outputs
     assert bytes(sent.inlineBytes) == bytes(received.inlineBytes)
-    logs = client.call("LogRangeRequest", runId=run_id, card=path(name), invocation=1, stream=LogStream.standard_output)
+    logs = client.call("LogRangeRequest", runId=run_id, card=path(name), invocation=1, stream=LogStream.output)
     assert text(logs.text) == "remote-card-stdout\n"
-    environments = client.call("RunEnvironmentsRequest", runId=run_id).environments
-    assert environments and text(environments[0].system) == system
     return summary
 
 
-def test_remote_probe_records_scores_even_without_run_recording(
+def test_remote_probe_selects_worker_and_can_be_remeasured(
         secret_project, project, core_factory, remote_broker):
     definition = {
         **RUN_LIST_REMOTE,
@@ -385,15 +428,12 @@ def test_remote_probe_records_scores_even_without_run_recording(
     result = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
     assert not result.recordIo
     assert text(result.summary.executionService) == "remote-test"
-    scores = {text(row.worker): row for row in result.workerProbes}
-    assert scores["local"].score == 0
-    assert scores["remote-test"].score == 2.5
-    assert text(scores["remote-test"].stdoutText) == "measuring remote\n2.5\n"
-
     def measurements(response):
         return {text(service.id): service.probes[0] for service in response.services}
 
     previous = measurements(host.call("ExecutionServicesRequest"))
+    assert previous["local"].score == 0
+    assert previous["remote-test"].score == 2.5
     remote_only = measurements(host.call("ExecutionProbeRemeasureRequest", id="remote-test"))
     assert remote_only["remote-test"].score == 2.5
     assert remote_only["remote-test"].measuredAt > previous["remote-test"].measuredAt
@@ -403,6 +443,167 @@ def test_remote_probe_records_scores_even_without_run_recording(
         assert result.score == remote_only[worker].score
         assert result.measuredAt > remote_only[worker].measuredAt
     assert len(client.call("RunHistoryRequest").runs) == 1
+
+
+def test_managed_cache_relays_derivations_and_reuses_only_published_outputs(
+        project, core_factory, remote_broker, remote_daemon, tmp_path):
+    if remote_daemon[2] is None:
+        pytest.skip("requires a disposable worker store")
+    definition = {
+        **RUN_LIST_REMOTE,
+        "_outputs": "table Outputs {} root_type Outputs;",
+        "_nix": entry(python_run(
+            "from card import Output, params\n"
+            "def run(input):\n    assert params.example\n    return Output()\n"
+        )),
+    }
+    write(project, {"work": definition}, [
+        card("explicit_on", "work", pushOutputs="on", params={"example": "on"}),
+        card("explicit_off", "work", pushOutputs="off", params={"example": "off"}),
+        card("inherited", "work", pushOutputs="project", params={"example": "project"}),
+    ], [])
+    document = project / "tsugumi.json"
+    config = json.loads(document.read_text())
+    config["pushOutputs"] = False
+    document.write_text(json.dumps(config))
+
+    client = core_factory().connect()
+
+    def run(name):
+        run_id, status = run_and_wait(client, name, propagate=False)
+        assert status.state == RunState.succeeded, text(status.failure.diagnostic) if status.failure else ""
+        return client.call("RunRecordRequest", runId=run_id, card=path(name)).record
+
+    for name in ("explicit_on", "explicit_off", "inherited"):
+        record = run(name)
+        assert text(record.summary.executionService) == "remote-test"
+        assert record.summary.buildCached is False
+
+    cache = remote_broker["host"].directory / "binary-cache" / "binary-cache"
+    assert any(".drv\n" in file.read_text() for file in cache.glob("*.narinfo"))
+
+    # The listener retains its identity, but its next job starts with no local Nix store.
+    state = tmp_path / "daemon-state"
+    (state / "store").rename(state / "first-store")
+    remote_daemon[2]()
+
+    cached = run("explicit_on").summary
+    assert cached.buildCached is True
+    assert run("explicit_off").summary.buildCached is False
+    assert run("inherited").summary.buildCached is False
+
+
+def test_configured_file_push_publishes_remote_output(
+        project, core_factory, remote_broker, remote_daemon, remote_traffic, tmp_path):
+    if remote_daemon[2] is None:
+        pytest.skip("requires a disposable worker and cache on the same machine")
+
+    cache = tmp_path / "file-push"
+    cache.mkdir()
+    signing_key = tmp_path / "signing-key"
+    public_key = tmp_path / "signing-key.pub"
+    subprocess.run(["nix-store", "--generate-binary-cache-key", "fixture-external",
+                    signing_key, public_key], check=True)
+    downloads = set()
+
+    class CacheHandler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=cache, **kwargs)
+
+        def do_GET(self):
+            downloads.add(self.path)
+            super().do_GET()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), CacheHandler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            host = remote_broker["host"]
+            host.call("BinaryCachesPutRequest", caches=[pull_cache(
+                "01234567-89ab-cdef-0123-456789abcdef", "Fixture HTTP pull",
+                f"http://127.0.0.1:{server.server_port}", public_key.read_text().strip())])
+            host.call("CachePushTargetPutRequest", kind=CachePushKind.NixCopy,
+                      endpoint=cache.as_uri())
+            definition = {
+                **RUN_LIST_REMOTE, "pushOutputs": "on", "recordLogs": "off",
+                "_outputs": "table Outputs {} root_type Outputs;",
+                "_nix": entry(python_run("from card import Output\ndef run(input): return Output()\n")),
+            }
+            write(project, {"work": definition}, [card("work", "work")], [])
+            client = core_factory().connect()
+            run_id, status = run_and_wait(client, "work", propagate=False)
+            assert status.state == RunState.succeeded, text(status.failure.diagnostic) if status.failure else ""
+            record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
+            assert text(record.summary.executionService) == "remote-test"
+            specs, _ = remote_traffic
+            spec = list(specs.values())[-1]  # the job just run
+            derivation, plan = text(spec.derivation), text(spec.output)
+
+            def narinfo(store_path):
+                store_hash = Path(store_path).name.split("-", 1)[0]
+                return dict(line.split(": ", 1)
+                            for line in (cache / f"{store_hash}.narinfo").read_text().splitlines()
+                            if ": " in line)
+
+            assert narinfo(plan)["StorePath"] == plan
+            assert f"/{narinfo(derivation)['URL']}" in downloads
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_a_pull_cache_answering_502_never_fails_the_card(
+        project, core_factory, remote_broker, remote_daemon, tmp_path):
+    """An Attic behind a reverse proxy whose atticd is down: it still names
+    itself, then answers every narinfo with HTTP 502. The worker skips it and
+    the Card's result depends only on the Card."""
+    asked = []
+
+    class DeadCache(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            if self.path == "/nix-cache-info":
+                body = b"StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 90\n"
+                self.send_response(200)
+            else:
+                body = b"<html>502 Bad Gateway</html>"
+                self.send_response(502)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    key, public_key = tmp_path / "dead-key", tmp_path / "dead-key.pub"
+    subprocess.run(["nix-store", "--generate-binary-cache-key", "dead-fixture", key, public_key], check=True)
+    with ThreadingHTTPServer(("127.0.0.1", 0), DeadCache) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            remote_broker["host"].call("BinaryCachesPutRequest", caches=[pull_cache(
+                "fedcba98-7654-3210-fedc-ba9876543210", "Dead Attic",
+                f"http://127.0.0.1:{server.server_port}", public_key.read_text().strip())])
+            marker = "dead-cache-card-ran"
+            definition = {
+                **RUN_LIST_REMOTE,
+                "_outputs": "table Outputs {} root_type Outputs;",
+                "_nix": entry(python_run(
+                    f"from card import Output\ndef run(input):\n    print({marker!r})\n    return Output()\n")),
+            }
+            write(project, {"work": definition}, [card("work", "work")], [])
+            client = core_factory().connect()
+            run_id, status = run_and_wait(client, "work", propagate=False)
+            assert status.state == RunState.succeeded, text(status.failure.diagnostic) if status.failure else ""
+            record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
+            assert text(record.summary.executionService) == "remote-test"
+            assert marker in log(client, run_id, "work", stream=LogStream.output)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert any(asked_path.endswith(".narinfo") for asked_path in asked), asked
 
 
 def test_remote_card_roundtrip_and_reconnect(project, core_factory, remote_broker, remote_daemon, remote_gates):
@@ -424,11 +625,10 @@ def test_remote_card_roundtrip_and_reconnect(project, core_factory, remote_broke
     remote_gates(started, before_release=remote_daemon[2])
     run = wait_run(client, run_id)
     assert run.state == RunState.succeeded, run.failure and text(run.failure.diagnostic)
-    resumed = check_success(client, run_id, "slow", system)
-    assert text(resumed.executionJobId) == text(started.executionJobId)
+    check_success(client, run_id, "slow", system)
 
 
-def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_results, remote_gates):
+def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_traffic, remote_gates):
     if remote_gates is None:
         pytest.skip("requires the disposable worker's job folders")
     payload = b"remote-opaque-view-353e4f6c\x00\xff\x80"
@@ -464,7 +664,7 @@ def run(input):
     active = wait_invocation(client, run_id, "work", lambda row: row.executionState == RemoteExecutionState.running)
     note = open_view(client, timeout=RUN_LIST_TIMEOUT_SECONDS)
     assert note.card.segments == [b"work"]
-    assert text(note.name) == "notes" and text(note.type) == "html"
+    assert (text(note.name), note.type) == ("notes", ViewType.html)
     session = text(note.session)
     assert b"Empty view" in bytes(client.call("CardViewReadRequest", session=session).bytes)
     shown = wait_for_display(client, run_id, lambda update: text(update.session) == session).value.display
@@ -477,7 +677,8 @@ def run(input):
     )
     status = wait_run(client, run_id)
     assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
-    result = remote_results[text(active.executionJobId)]
+    _, results = remote_traffic
+    result = results[text(active.executionJobId)]
     assert set(result) == {"worker.fb", "logs", "environment"}
     assert all(payload not in contents for contents in result.values())
 
@@ -490,8 +691,7 @@ def test_remote_card_cancels_a_running_job(project, core_factory, remote_broker)
     client.call("RunCancelRequest", runId=run_id)
     assert wait_run(client, run_id).state == RunState.cancelled
     cancelled = client.call("RunRecordRequest", runId=run_id, card=path("slow")).record.summary
-    assert cancelled.state == CardState.cancelled and cancelled.executionState == RemoteExecutionState.cancelled
-    assert text(cancelled.executionJobId) == text(running.executionJobId)
+    assert cancelled.state == CardState.cancelled and not cancelled.executionJobId
     assert not client.call("ArtifactListRequest", runId=run_id, card=path("slow")).artifacts
 
 
@@ -522,9 +722,9 @@ def run(input):
     assert run.state == RunState.succeeded, run.failure and text(run.failure.diagnostic)
 
     page = client.call("RunInvocationsRequest", runId=run_id, card=path("work"))
-    assert all(row.executionState == RemoteExecutionState.succeeded and row.executionJobId
+    assert all(row.state == CardState.succeeded and text(row.executionService) == "remote-test"
                for row in page.records)
-    assert len({text(row.executionJobId) for row in page.records}) == 4
+    assert len(page.records) == 4
 
     assert collected_items(client, tmp_path / "decode", run_id) == [
         {"value": value} for value in (110, 210, 120, 220)]
@@ -562,11 +762,10 @@ def run(input):
     batch, = page.batches
     assert batch.complete and batch.failed and not batch.outputs
     failed, cancelled = page.records
-    assert failed.executionState == RemoteExecutionState.failed
-    assert cancelled.executionState == RemoteExecutionState.cancelled
-    assert text(cancelled.executionJobId) == text(running.executionJobId)
+    assert failed.state == CardState.failed
+    assert cancelled.state == CardState.cancelled
     log = client.call("LogRangeRequest", runId=run_id, card=path("fails"),
-                      invocation=failed.invocation, stream=LogStream.standard_error)
+                      invocation=failed.invocation, stream=LogStream.output)
     assert "expected-batch-member-failure" in text(log.text)
     downstream = client.call("RunInvocationsRequest", runId=run_id, card=path("collect"))
     blocked, = downstream.records
@@ -650,7 +849,7 @@ def secret_leaks(tmp_path, core, host, derivations=()):
 
 
 def test_remote_card_receives_its_secret_and_no_file_keeps_it(secret_project, project, core_factory,
-                                                              remote_broker, remote_daemon, tmp_path):
+                                                              remote_broker, remote_daemon, remote_traffic, tmp_path):
     if remote_daemon[2] is None:
         pytest.skip("requires a disposable worker whose state folder the test can read")
     host = remote_broker["host"]
@@ -661,14 +860,14 @@ def test_remote_card_receives_its_secret_and_no_file_keeps_it(secret_project, pr
     run_id, status = run_and_wait(client, "use")
     assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
     summary = client.call("RunRecordRequest", runId=run_id, card=path("use")).record.summary
-    assert summary.executionState == RemoteExecutionState.succeeded
     assert text(summary.executionService) == "remote-test"
     assert [text(name) for name in summary.secrets] == ["database_password"]
-    assert log(client, run_id, "use", LogStream.standard_output) == "remote-card-ran\n"
-    derivations = [text(e.derivation) for e in client.call("RunEnvironmentsRequest", runId=run_id).environments]
-    assert derivations
+    assert log(client, run_id, "use", LogStream.output) == "remote-card-ran\n"
+    specs, _ = remote_traffic
+    spec = list(specs.values())[-1]  # the job just run
+    derivation = text(spec.derivation)
     core.stop()
-    assert not secret_leaks(tmp_path, core, host, derivations)
+    assert not secret_leaks(tmp_path, core, host, [derivation])
 
 
 def test_missing_remote_secret_fails_before_anything_moves(secret_project, project, core_factory, remote_broker):
@@ -703,9 +902,7 @@ def held_secret_delivery(remote_broker, monkeypatch):
                 connection.connect(upstream + ".c" if control else upstream)
                 connection.sendall(header + payload)
                 with connection.makefile("rb") as response:
-                    header = R.exact(response, 4)
-                    size, = struct.unpack("<I", header)
-                    self.request.sendall(header + R.exact(response, size))
+                    forward_reply(request, downstream, self.request, response, connection)
 
     with tempfile.TemporaryDirectory(prefix="hs-", dir=os.environ.get("TSUGUMI_SOCKET_DIR")) as sockets:
         address = str(Path(sockets) / "broker")
@@ -745,6 +942,6 @@ def test_remote_worker_restart_before_the_card_starts_fails_the_job(secret_proje
     invocation, = client.call("RunInvocationsRequest", runId=run_id, card=path("use")).records
     assert "restarted before the Card started" in text(invocation.failure.diagnostic), \
         text(invocation.failure.diagnostic)
-    assert "remote-card-ran" not in log(client, run_id, "use", LogStream.standard_output)
+    assert "remote-card-ran" not in log(client, run_id, "use", LogStream.output)
     core.stop()
     assert not secret_leaks(tmp_path, core, host)

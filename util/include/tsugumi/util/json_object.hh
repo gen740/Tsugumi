@@ -1,6 +1,8 @@
 #pragma once
 
+#include <concepts>
 #include <map>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,13 +64,16 @@ inline auto Encode(const Members& values) -> std::string {
   return out + '}';
 }
 
-inline auto Encode(const std::vector<std::string>& values) -> std::string {
-  std::string out = "[";
-  for (const auto& value : values) {
-    if (out.size() > 1) out += ',';
-    out += value;
-  }
-  return out + ']';
+// An array of already encoded JSON values, such as
+// `Encode(names | std::views::transform(Quote))`.
+template <std::ranges::input_range R>
+  requires std::convertible_to<std::ranges::range_reference_t<R>,
+                               std::string_view>
+auto Encode(R&& values) -> std::string {
+  return "[" +
+         (values | std::views::join_with(',') |
+          std::ranges::to<std::string>()) +
+         "]";
 }
 
 inline auto Get(const Members& values, std::string_view key,

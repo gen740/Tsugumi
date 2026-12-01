@@ -1,6 +1,5 @@
 """A real hostd process and its public, user-authenticated Host socket."""
 import importlib
-import json
 import os
 import socket
 import struct
@@ -11,8 +10,9 @@ from pathlib import Path
 
 import flatbuffers
 
+from .control import read_host_ready
 from .daemon import BUILD
-from .file_events import process_file
+from .file_events import TIMEOUT, process_file
 from .remote_worker import exact, string
 from .transport import ws_frame, ws_read
 from Tsugumi.Host.Message import MessageT
@@ -25,7 +25,7 @@ from Tsugumi.Trace.Client import Client
 
 class HostFailure(RuntimeError):
     def __init__(self, failure):
-        self.code = string(failure.code)
+        self.code = failure.code  # Tsugumi.Service.FailureCode
         self.request_id = failure.requestId
         super().__init__(string(failure.message))
 
@@ -62,7 +62,7 @@ class HostConnection:
         message.payloadType = Payload.Request
         message.payload = request
         builder = flatbuffers.Builder(128)
-        builder.Finish(message.Pack(builder), file_identifier=b"TSH1")
+        builder.Finish(message.Pack(builder), file_identifier=b"TSH0")
         data = bytes(builder.Output())
         self.socket.sendall(ws_frame(data) if self.stream is None else struct.pack("<I", len(data)) + data)
         response = self._receive()
@@ -119,15 +119,15 @@ class Host(HostConnection):
                 os.environ.get("TSUGUMI_HOSTD", str(BUILD / "hostd/tsugumi-hostd")),
                 "--state-dir", str(self.directory), "--no-websocket",
                 "--socket-dir", str(Path(self.socket_directory.name) / "b"),
-                "--usage-scratch-dir", str(self.directory / "run-scratch"),
+                "--run-scratch-root", str(self.directory / "run-scratch"),
                 "--unix", str(Path(self.socket_directory.name) / "rpc"),
                 *args,
             ], stdout=self.log, stderr=self.log,
                 env=dict(os.environ, TSUGUMI_RPC_TRACE="1" if rpc_trace else "0"))
-            ready = process_file(self.process, self.directory / "host.ready")
+            ready = process_file(self.process, self.directory / "host.ready", timeout=TIMEOUT)
             if ready is None:
                 raise RuntimeError(self.log_path.read_text())
-            self.ready = json.loads(ready.read_text())
+            self.ready = read_host_ready(ready)
             super().__init__(self.ready)
         except BaseException:
             self._stop()

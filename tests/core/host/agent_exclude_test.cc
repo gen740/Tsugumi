@@ -9,8 +9,8 @@
 #include "host/demo_references.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"
-#include "host/project_operations.hh"
 #include "host/projects.hh"
+#include "operation_fixture.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/util/crypto.hh"
 
@@ -26,7 +26,8 @@ class AgentExcludeTest : public testing::Test {
   const std::filesystem::path root = temporary.path / "project";
   auto SetUp() -> void override { std::filesystem::create_directories(root); }
   auto Refused(const std::function<void()>& call,
-               const std::string& code = "not_found") -> void {
+               Tsugumi::Service::FailureCode code =
+                   Tsugumi::Service::FailureCode::not_found) -> void {
     try {
       call();
       FAIL() << "expected refusal";
@@ -80,9 +81,9 @@ TEST_F(AgentExcludeTest, FileFamiliesAndSnapshotOmitHiddenContent) {
     });
   const auto filtered = policy.Filter(
       R"({"entries":[{"path":"definitions/hidden/src/main.py"},{"path":"definitions/public/main.py"}],"definitions":[{"id":"hidden","card_json":"SECRET"},{"id":"public","card_json":"{\"type\":\"code\"}","readme":"SECRET"}],"project_json":"{\"canvas\":{\"cards\":[{\"id\":\"hidden\"},{\"id\":\"public\"}],\"connections\":[]}}"})");
-  EXPECT_EQ(filtered.find("SECRET"), std::string::npos);
-  EXPECT_EQ(filtered.find("hidden"), std::string::npos);
-  EXPECT_NE(filtered.find("public"), std::string::npos);
+  EXPECT_FALSE(filtered.contains("SECRET"));
+  EXPECT_FALSE(filtered.contains("hidden"));
+  EXPECT_TRUE(filtered.contains("public"));
   // RPC Card selectors and helper calls use the same host policy.
   Refused([&] {
     policy.CheckRequest("run_record", {{"card", R"({"segments":["hidden"]})"}});
@@ -106,8 +107,8 @@ TEST_F(AgentExcludeTest, AttachmentsAndDemoToolsShareTheRealPathBoundary) {
   std::filesystem::create_directory_symlink(root / "hidden", root / "alias");
   AgentExclude policy(root, R"({"agentExclude":["hidden"]})");
   const auto listing = ReadAttachedFolder(root, {{"path", "\"\""}}, &policy);
-  EXPECT_EQ(listing.find("hidden"), std::string::npos);
-  EXPECT_EQ(listing.find("alias"), std::string::npos);
+  EXPECT_FALSE(listing.contains("hidden"));
+  EXPECT_FALSE(listing.contains("alias"));
   Refused([&] {
     ReadAttachedFolder(root, {{"path", R"("alias/secret.txt")"}}, &policy);
   });
@@ -124,14 +125,13 @@ TEST_F(AgentExcludeTest, AttachmentsAndDemoToolsShareTheRealPathBoundary) {
                                std::filesystem::canonical(demos / "en/finished")
                                    .string())})}}));
   DemoReferences references(demos);
-  EXPECT_EQ(references.List(&demo_policy).find("Finished"), std::string::npos);
-  EXPECT_EQ(references.Read("en/index.json", &demo_policy).find("finished"),
-            std::string::npos);
+  EXPECT_FALSE(references.List(&demo_policy).contains("Finished"));
+  EXPECT_FALSE(
+      references.Read("en/index.json", &demo_policy).contains("finished"));
   Refused([&] { references.Read("en/finished/tsugumi.json", &demo_policy); });
   Refused([&] { references.Project("en/finished", &demo_policy); });
   EXPECT_NO_THROW(references.Read("en/draft/tsugumi.json", &demo_policy));
-  EXPECT_NE(references.List().find("Finished"),
-            std::string::npos);  // Human view.
+  EXPECT_TRUE(references.List().contains("Finished"));  // Human view.
 }
 TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   const std::string project =
@@ -148,27 +148,37 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   Refused(
       [&] {
         policy.CheckSave(
-            plan("SetProject", {{"json", j::Quote(R"({"agentExclude":[]})")}}),
+            ReadSavePlan(plan("SetProject",
+                              {{"json", j::Quote(R"({"agentExclude":[]})")}})),
             base);
       },
-      "permission_denied");
+      Tsugumi::Service::FailureCode::permission_denied);
   Refused([&] {
     policy.CheckSave(
-        plan("PutSource", {{"path", R"("definitions/hidden/new.txt")"}}), base);
+        ReadSavePlan(plan(
+            "PutSource",
+            {{"path", R"("definitions/hidden/new.txt")"}, {"bytes", "[]"}})),
+        base);
   });
   Refused([&] {
-    policy.CheckSave(plan("RemoveDefinition", {{"id", R"("hidden")"}}), base);
+    policy.CheckSave(
+        ReadSavePlan(plan("RemoveDefinition", {{"id", R"("hidden")"}})), base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
-      plan("PutSource", {{"path", R"("definitions/public/new.txt")"}}), base));
+      ReadSavePlan(
+          plan("PutSource",
+               {{"path", R"("definitions/public/new.txt")"}, {"bytes", "[]"}})),
+      base));
   auto named = j::Object(project);
   named["name"] = "\"New name\"";
   EXPECT_NO_THROW(policy.CheckSave(
-      plan("SetProject", {{"json", j::Quote(j::Encode(named))}}), base));
+      ReadSavePlan(plan("SetProject", {{"json", j::Quote(j::Encode(named))}})),
+      base));
   // A projected whole-project save cannot delete the hidden Card.
   Refused([&] {
     policy.CheckSave(
-        plan("SetProject", {{"json", j::Quote(policy.ProjectText(project))}}),
+        ReadSavePlan(plan("SetProject",
+                          {{"json", j::Quote(policy.ProjectText(project))}})),
         base);
   });
   // Its host-expanded project_edit form is checked after expansion too.
@@ -183,7 +193,8 @@ TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   const auto expanded = PrepareProjectEdits(
       edits, base, [](const auto&) -> std::optional<std::string> { return {}; },
       {});
-  Refused([&] { policy.CheckSave(expanded, base); }, "permission_denied");
+  Refused([&] { policy.CheckSave(expanded, base); },
+          Tsugumi::Service::FailureCode::permission_denied);
 }
 TEST_F(AgentExcludeTest, ExclusionDoesNotIdentifyARun) {
   Write(root / "tsugumi.json",
@@ -201,17 +212,17 @@ TEST_F(AgentExcludeTest, DefinitionRemovalChecksExcludedDescendants) {
   SaveBase base;
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a"}}]})")),
         base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
-      j::Object(
-          R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a_other"}}]})"),
+      ReadSavePlan(j::Object(
+          R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"a_other"}}]})")),
       base));
   EXPECT_NO_THROW(policy.CheckSave(
-      j::Object(
-          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"a","card_json":"{\"type\":\"code\"}"}}]})"),
+      ReadSavePlan(j::Object(
+          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"a","card_json":"{\"type\":\"code\"}"}}]})")),
       base));
 }
 TEST_F(AgentExcludeTest, WholeDocumentsCannotDropOrRenameTreesWithHiddenFiles) {
@@ -241,22 +252,25 @@ TEST_F(AgentExcludeTest, WholeDocumentsCannotDropOrRenameTreesWithHiddenFiles) {
                {"value", j::Encode(value)}})})}};
     };
     Refused([&] {
-      policy.CheckSave(save(R"({"cards":[{"id":"public"}],"connections":[]})"),
-                       base);
+      policy.CheckSave(
+          ReadSavePlan(save(R"({"cards":[{"id":"public"}],"connections":[]})")),
+          base);
     });
     Refused([&] {
       policy.CheckSave(
-          save(
-              R"({"cards":[{"id":"renamed"},{"id":"public"}],"connections":[]})"),
+          ReadSavePlan(save(
+              R"({"cards":[{"id":"renamed"},{"id":"public"}],"connections":[]})")),
           base);
     });
     EXPECT_NO_THROW(policy.CheckSave(
-        save(R"({"cards":[{"id":"a"}],"connections":[]})"), base));
+        ReadSavePlan(save(R"({"cards":[{"id":"a"}],"connections":[]})")),
+        base));
     // Subgraph conversion removes the selected Card from this graph too.
     const auto nested = MakeSubgraph(project, {"a"}, "group");
     Refused([&] {
-      policy.CheckSave(save(j::Get(j::Object(nested.project_json), "canvas")),
-                       base);
+      policy.CheckSave(
+          ReadSavePlan(save(j::Get(j::Object(nested.project_json), "canvas"))),
+          base);
     });
   }
 }
@@ -270,25 +284,25 @@ TEST_F(AgentExcludeTest,
       R"({"type":"subgraph","symbol":"link"})";
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"group"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"RemoveDefinition","value":{"id":"group"}}]})")),
         base);
   });
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}"}}]})")),
         base);
   });
   Refused([&] {
     policy.CheckSave(
-        j::Object(
-            R"({"changes":[{"value_type":"RemoveSource","value":{"path":"definitions/group/_card.json"}}]})"),
+        ReadSavePlan(j::Object(
+            R"({"changes":[{"value_type":"RemoveSource","value":{"path":"definitions/group/_card.json","base_hash":"existing"}}]})")),
         base);
   });
   EXPECT_NO_THROW(policy.CheckSave(
-      j::Object(
-          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"subgraph\",\"symbol\":\"link\"}"}}]})"),
+      ReadSavePlan(j::Object(
+          R"({"changes":[{"value_type":"PutDefinition","value":{"id":"group","card_json":"{\"type\":\"subgraph\",\"symbol\":\"link\"}"}}]})")),
       base));
 }
 TEST_F(AgentExcludeTest,
@@ -306,7 +320,7 @@ TEST_F(AgentExcludeTest,
     Projects projects(temporary.path / "state", demos);
     H::HostDemoCopyRequestT copy;
     copy.id = "finished-draft";
-    copy.language = language;
+    copy.language = std::string_view(language) == "en" ? H::Language::En : H::Language::Ja;
     copy.parent = (temporary.path / language).string();
     H::RequestT request;
     request.value.Set(std::move(copy));
@@ -317,14 +331,10 @@ TEST_F(AgentExcludeTest,
     const auto entries = AgentExclude::Entries(
         Read(temporary.path / language / "finished-draft/tsugumi.json"));
     EXPECT_EQ(entries.size(), AgentExclude::Defaults().size() + 2);
-    EXPECT_NE(
-        std::find(entries.begin(), entries.end(),
-                  std::filesystem::canonical(demos / "ja/finished").string()),
-        entries.end());
-    EXPECT_NE(
-        std::find(entries.begin(), entries.end(),
-                  std::filesystem::canonical(demos / "en/finished").string()),
-        entries.end());
+    EXPECT_TRUE(std::ranges::contains(
+        entries, std::filesystem::canonical(demos / "ja/finished").string()));
+    EXPECT_TRUE(std::ranges::contains(
+        entries, std::filesystem::canonical(demos / "en/finished").string()));
   }
 }
 TEST_F(AgentExcludeTest,
@@ -383,13 +393,12 @@ TEST_F(AgentExcludeTest,
                                  {"value", j::Encode(value)}}),
             {}};
   };
-  EXPECT_NO_THROW(ProjectOperations().Execute(operation, context, call));
-  EXPECT_NE(saved.find("externals/copied/definitions/leaf/src/main.py"),
-            std::string::npos);
-  EXPECT_NE(saved.find(crypto::base64("COMPLETE_SOURCE")), std::string::npos);
-  EXPECT_NE(saved.find("copied"), std::string::npos);
+  EXPECT_NO_THROW(ExecuteTestOperation(operation, context, call));
+  EXPECT_TRUE(saved.contains("externals/copied/definitions/leaf/src/main.py"));
+  EXPECT_TRUE(saved.contains(crypto::base64("COMPLETE_SOURCE")));
+  EXPECT_TRUE(saved.contains("copied"));
   operation.body.AsProjectCopy()->items[0]->from = "";
-  EXPECT_THROW(ProjectOperations().Execute(operation, context, call), Failure);
+  EXPECT_THROW(ExecuteTestOperation(operation, context, call), Failure);
 }
 TEST_F(AgentExcludeTest, PatchSourceOnRootDocumentsChecksExcludedRules) {
   const std::string project =
@@ -406,12 +415,13 @@ TEST_F(AgentExcludeTest, PatchSourceOnRootDocumentsChecksExcludedRules) {
            {"value",
             j::Encode(j::Members{
                 {"path", j::Quote("tsugumi.json")},
+                {"base_hash", j::Quote(crypto::sha256_hex(project))},
                 {"patches",
                  j::Encode(std::vector<std::string>{j::Encode(j::Members{
                      {"offset", j::Quote("0")},
                      {"remove", j::Quote(std::to_string(project.size()))},
                      {"text", j::Quote(dropped)}})})}})}})})}};
-  Refused([&] { policy.CheckSave(plan, base); });
+  Refused([&] { policy.CheckSave(ReadSavePlan(plan), base); });
 }
 }  // namespace
 }  // namespace tsugumi::host

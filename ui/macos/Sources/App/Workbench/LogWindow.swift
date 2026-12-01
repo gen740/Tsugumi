@@ -4,6 +4,7 @@ import TsugumiRPC
 enum LogForm: Hashable, Sendable {
   case terminal
   case journal
+  case saveStages
 }
 
 struct LogRowID: Hashable, Comparable, Sendable {
@@ -187,7 +188,7 @@ struct LogPage: Sendable {
       let length = fragmentCells - ((column + scalarOffset) % fragmentCells)
       let end = cells.index(start, offsetBy: length, limitedBy: cells.endIndex) ?? cells.endIndex
       let fragment = String(cells[start..<end])
-      blocks.append(LogBlock(line: number, text: "\(number)\t\(fragment)\n",
+      blocks.append(LogBlock(line: number, text: "\(number)\t\(strippingTerminalControls(fragment))\n",
                              fragmentOffset: offset + UInt64(scalarOffset * 4)))
       start = end
       scalarOffset += length
@@ -196,14 +197,8 @@ struct LogPage: Sendable {
   }
 
   static func render(_ raw: String, number: UInt64, form: LogForm) -> String? {
-    let text: String
-    switch form {
-    case .terminal:
-      text = raw
-    case .journal:
-      guard raw.hasPrefix("validate · ") || raw.hasPrefix("save · ") else { return nil }
-      text = raw
-    }
+    if form == .saveStages && !raw.hasPrefix("validate · ") && !raw.hasPrefix("save · ") { return nil }
+    let text = strippingTerminalControls(raw)
     return "\(number)\t\(text)"
   }
 }
@@ -362,19 +357,17 @@ struct LogReadFrames<Value> {
 /// Retain the common text-storage range so TextKit keeps the existing glyphs.
 struct LogBlockEdit {
   let oldPrefix: Int
-  let newPrefix: Int
   let shared: Int
   let oldLength: Int
   let retained: Range<Int>
 
   init(from old: [LogBlock], to new: [LogBlock]) {
-    var o = 0, n = 0, before = 0, inserted = 0, length = 0
+    var o = 0, n = 0, before = 0, length = 0
     while o < old.count && n < new.count && old[o] != new[n] {
       if (old[o].line, old[o].fragmentOffset ?? 0) <= (new[n].line, new[n].fragmentOffset ?? 0) {
         before += old[o].length
         o += 1
       } else {
-        inserted += new[n].length
         n += 1
       }
     }
@@ -386,7 +379,6 @@ struct LogBlockEdit {
     }
     retained = firstShared..<n
     oldPrefix = before
-    newPrefix = inserted
     shared = length
     oldLength = old.reduce(0) { $0 + $1.length }
   }

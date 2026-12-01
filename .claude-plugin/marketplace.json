@@ -8,7 +8,7 @@
     {
       "name": "tsugumi",
       "source": "./plugins/tsugumi",
-      "description": "Work on Tsugumi projects from Claude Code: open them in the Tsugumi web UI and edit, run and read them with the core's tools while the user watches."
+      "description": "Work on Tsugumi projects from Claude Code: open them in the Mac app or Web UI and edit, run and read them with the core's tools while the user watches."
     }
   ]
 }

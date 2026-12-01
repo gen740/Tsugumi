@@ -60,8 +60,7 @@ TEST(Layout, RouterMatchesPresentationPaths) {
       const auto w = object(j);
       wires.push_back({point(w.at("a")), point(w.at("b"))});
     }
-    const auto paths =
-        route_wires(text(c.at("flow")) == "topToBottom", obstacles, wires);
+    const auto paths = route_wires(obstacles, wires);
     ASSERT_EQ(paths.size(), wires.size());
     for (size_t i = 0; i < paths.size(); ++i) {
       const auto& ps = paths[i];
@@ -88,6 +87,62 @@ TEST(Layout, RouterMatchesPresentationPaths) {
       }
     }
   }
+}
+
+// A junction sits in the free lane below the output, across the flow at the
+// median of its inputs, and clear of the Cards.
+// A Card 20 to the left above another puts its clearance line on the lower
+// Card's edge (Cards on a 20 grid are 240 wide). A wire looping back from the
+// lower Card to the upper one keeps the full clearance beside the lower Card
+// instead of running along that edge.
+TEST(Layout, LoopKeepsClearOfTheCardBesideIt) {
+  const Rect upper{0, 0, 240, 76}, lower{20, 200, 240, 76};
+  const auto paths = route_wires({upper, lower}, {{{200, 276}, {180, 0}}});
+  ASSERT_EQ(paths.size(), 1u);
+  for (size_t k = 1; k < paths[0].size(); ++k) {
+    const auto p = paths[0][k - 1], q = paths[0][k];
+    if (p.x != q.x || std::max(p.y, q.y) <= lower.y ||
+        std::min(p.y, q.y) >= lower.y + lower.height)
+      continue;
+    EXPECT_GE(p.x, lower.x + lower.width + 20 - 1e-6) << "at x " << p.x;
+  }
+}
+
+TEST(Layout, JunctionGoesToTheLaneAtTheMedianOfItsInputs) {
+  Scene scene;
+  auto card = [&](const std::string& id, double x, double y, double height) {
+    Card c;
+    c.id = id;
+    c.x = x;
+    c.y = y;
+    c.width = 160;
+    c.height = height;
+    c.inputs.push_back({"in", 80, 0});
+    c.outputs.push_back({"out", 80, height});
+    scene.cards.push_back(c);
+  };
+  card("s", 0, 0, 120);
+  // Beside the source and taller: the lane starts below it.
+  card("tall", 200, 0, 200);
+  for (const auto* id : {"a", "b", "c"}) {
+    card(id, (id[0] - 'a') * 200.0, 400, 120);
+    scene.wires.push_back({"s", "out", id, "in"});
+  }
+  auto only = [&] {
+    const auto list = junctions(scene, {});
+    EXPECT_EQ(list.size(), 1U);
+    return list.empty() ? Junction{} : list.front();
+  };
+  const auto j = only();
+  EXPECT_DOUBLE_EQ(j.y, 300);  // the middle of 200..400
+  EXPECT_DOUBLE_EQ(j.x, 280);  // the median of 80, 280, 480
+
+  // A Card in the lane where the median falls: to its nearer side, half a
+  // grid clear of it.
+  card("m", 220, 250, 100);
+  const auto clear = only();
+  EXPECT_DOUBLE_EQ(clear.y, 300);
+  EXPECT_DOUBLE_EQ(clear.x, 210);
 }
 }  // namespace
 }  // namespace tsugumi::layout

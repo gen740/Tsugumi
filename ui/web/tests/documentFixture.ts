@@ -1,8 +1,10 @@
+import { wireProject, wireCard, wireComments } from '../shared/gen/document-values'
+import { parse } from '../shared/json'
 import { implementedCard } from '../src/model/cardFields'
 import { serialize } from '../shared/json'
 import { Builder } from 'flatbuffers'
 import {
-  BoundaryPlaceT, CardGroupT, CardPlaceT, GroupPortT, Layout, LayoutT, NotePlaceT, PositionT,
+  BoundaryPlaceT, CardGroupT, CardPlaceT, GroupPortT, JunctionT, Layout, LayoutT, NotePlaceT, PositionT,
 } from '../shared/gen/tsugumi/layout'
 import { printReadme } from '../src/model/documents'
 import { R } from '../src/wire/rpc'
@@ -15,8 +17,9 @@ export function layoutFixture(text: string) {
   const bars = (value: { inputs?: object; outputs?: object }, scope?: string) =>
     new BoundaryPlaceT(scope ?? null, value.inputs ? Object.assign(new PositionT(), value.inputs) : null,
       value.outputs ? Object.assign(new PositionT(), value.outputs) : null)
-  const root = new LayoutT(layout.flow ?? null,
-    Object.entries(layout.cards ?? {}).map(([key, place]) => Object.assign(new CardPlaceT(key), place)),
+  const root = new LayoutT(
+    Object.entries(layout.cards ?? {}).map(([key, { junctions, ...place }]: [string, { junctions?: object[] }]) =>
+      Object.assign(new CardPlaceT(key), place, { junctions: (junctions ?? []).map(j => Object.assign(new JunctionT(), j)) })),
     Object.entries(layout.boundaries ?? {}).map(([scope, value]) => bars(value as object, scope)),
     layout.boundary ? bars(layout.boundary) : null,
     (layout.notes ?? []).map(({ text, ...place }: NotePlaceT & { text?: string }) => {
@@ -33,10 +36,13 @@ export function layoutFixture(text: string) {
 export const layoutBytes = (text: string) => layoutFixture(text).bytes
 
 export function projectFixture(fields: object = {}): string {
-  return JSON.stringify({ formatVersion: 1, name: 't', nixPath: [], trackedPaths: [], agentExclude: [],
+  return JSON.stringify({ name: 't', nixPath: [], trackedPaths: [], agentExclude: [],
     recordLogs: true, recordIO: false, logLimitBytes: 134217728, outputLimitBytes: 68719476736,
-    outputLimitEntries: 1000, canvas: { cards: [], connections: [] }, ...fields })
+    outputLimitEntries: 1000, runWorkerLimit: 4096, maxConcurrency: 4, nixJobs: 0, nixCores: 0,
+    canvas: { cards: [], connections: [] }, ...fields })
 }
+
+export const wireProjectFixture = (fields: object) => wireProject(parse(projectFixture(fields)))
 
 export function cardFixture(kind: string, fields: object = {}): string {
   return JSON.stringify({ ...JSON.parse(serialize(implementedCard(kind, 'none', ['aarch64-linux']))), ...fields })
@@ -45,6 +51,6 @@ export function cardFixture(kind: string, fields: object = {}): string {
 export function definitionFixture(id: string, cardJson: string, notesJson?: string) {
   const notes = notesJson ? JSON.parse(notesJson) : {}
   const readme = printReadme({ title: notes.title ?? id, description: notes.description ?? '', body: notes.content ?? '' })
-  return new R.DefinitionT(id, cardJson, readme,
-    notes.comments ? JSON.stringify({ comments: notes.comments }) : null)
+  return new R.DefinitionT(id, wireCard(parse(cardJson)), readme,
+    notes.comments ? wireComments(parse(JSON.stringify({ comments: notes.comments }))) : null)
 }

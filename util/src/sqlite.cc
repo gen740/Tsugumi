@@ -1,15 +1,7 @@
 #include "tsugumi/util/sqlite.hh"
 
-#include <fcntl.h>
-
-#include <cerrno>
-#include <cstdio>
-#include <ctime>
-#include <system_error>
-#include <vector>
-
-#include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/fs.hh"
+#include <set>
+#include <tuple>
 
 namespace tsugumi::sql {
 
@@ -17,94 +9,7 @@ namespace {
 [[noreturn]] void fail(sqlite3* db, const std::string& what) {
   throw Error(what + ": " + (db ? sqlite3_errmsg(db) : "sqlite error"));
 }
-auto rename_without_replacing(const std::filesystem::path& from,
-                              const std::filesystem::path& to) -> void {
-#ifdef __APPLE__
-  const auto result = ::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL);
-#else
-  const auto result = ::renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(),
-                                  RENAME_NOREPLACE);
-#endif
-  if (result != 0)
-    throw std::filesystem::filesystem_error(
-        "Cannot move state file aside", from, to,
-        std::error_code(errno, std::generic_category()));
-}
 }  // namespace
-
-FormatMismatch::FormatMismatch(std::filesystem::path path_, int64_t found_,
-                               int expected_)
-    : Error("This state was written by a different Tsugumi version. " +
-            path_.string() + " (format " + std::to_string(found_) +
-            ", expected " + std::to_string(expected_) + ")"),
-      path(std::move(path_)),
-      found(found_),
-      expected(expected_) {}
-
-auto move_aside(const FormatMismatch& mismatch,
-                const std::filesystem::path& companion) -> void {
-  namespace f = std::filesystem;
-  const auto& path = mismatch.path;
-  if (!f::is_regular_file(f::symlink_status(path)))
-    throw Error("Expected a regular state file: " + path.string());
-
-  for (const auto* suffix : {"-journal", "-wal", "-shm"})
-    if (f::is_symlink(f::symlink_status(path.string() + suffix)))
-      throw Error("State sidecars must not be symbolic links: " +
-                  path.string());
-
-  // Recheck after confirmation, in case another instance replaced the store.
-  try {
-    Db db(path.string(), true);
-    db.check_format(mismatch.expected);
-    throw Error("The state file no longer has an incompatible format: " +
-                path.string());
-  } catch (const FormatMismatch& current) {
-    if (current.found != mismatch.found)
-      throw Error("The state file changed after confirmation: " +
-                  path.string());
-  }
-
-  const auto now = std::time(nullptr);
-  std::tm utc{};
-  gmtime_r(&now, &utc);
-  char date[20]{};
-  std::strftime(date, sizeof(date), "%Y%m%dT%H%M%SZ", &utc);
-  const auto stamp = std::string(".stale-") + date + "-" + crypto::uuid4();
-  const auto backup = path.string() + stamp;
-  std::vector<std::pair<f::path, f::path>> files;
-  if (!companion.empty()) {
-    const auto entry = f::symlink_status(companion);
-    if (f::exists(entry)) {
-      if (!f::is_directory(entry))
-        throw Error("Expected a state directory: " + companion.string());
-      files.emplace_back(companion, companion.string() + stamp);
-    }
-  }
-  for (const auto* suffix : {"-journal", "-wal", "-shm", ""}) {
-    const f::path from = path.string() + suffix;
-    const auto entry = f::symlink_status(from);
-    if (!f::exists(entry) && *suffix) continue;
-    const f::path to = backup + suffix;
-    if (!f::is_regular_file(entry) || f::exists(f::symlink_status(to)))
-      throw Error("Cannot move state file aside: " + from.string());
-    files.emplace_back(from, to);
-  }
-  size_t moved = 0;
-  try {
-    for (const auto& [from, to] : files) {
-      rename_without_replacing(from, to);
-      ++moved;
-    }
-  } catch (...) {
-    while (moved) {
-      const auto& [from, to] = files[--moved];
-      rename_without_replacing(to, from);
-    }
-    throw;
-  }
-  fs::fsync_dir(path.parent_path());
-}
 
 Stmt::Stmt(sqlite3* db, std::string_view sql) : db_(db) {
   if (sqlite3_prepare_v2(db, sql.data(), static_cast<int>(sql.size()), &s_,
@@ -194,17 +99,6 @@ Db::Db(const std::string& path, bool readonly) {
   sqlite3_db_config(db_, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr);
 }
 
-Db::Db(const std::string& path, FormatVersion format)
-    : Db([&] {
-        // Closing an incompatible writer could checkpoint its WAL. Check
-        // before opening any writer while the caller holds ownership.
-        if (std::filesystem::exists(path)) {
-          Db reader(path, true);
-          reader.check_format(format.value);
-        }
-        return path;
-      }()) {}
-
 Db::~Db() {
   if (db_) sqlite3_close_v2(db_);
 }
@@ -219,25 +113,109 @@ void Db::exec(std::string_view sql) {
   }
 }
 
-auto Db::has_format(int expected) -> bool {
-  auto version = prepare("PRAGMA user_version");
-  if (!version.step()) throw Error("SQLite did not return a format version");
-  const auto found = version.i64(0);
-  if (found == expected) return true;
-  if (found == 0 && !prepare("SELECT 1 FROM sqlite_schema LIMIT 1").step())
-    return false;
-  throw FormatMismatch(sqlite3_db_filename(db_, "main"), found, expected);
+namespace {
+auto columns(Db& db, const std::string& name) {
+  auto query = db.prepare(
+      "SELECT name,upper(type),[notnull],dflt_value,pk,hidden "
+      "FROM pragma_table_xinfo(?) ORDER BY cid");
+  query.bind(1, name);
+  std::vector<std::tuple<std::string, std::string, int64_t, std::string,
+                         int64_t, int64_t>>
+      result;
+  while (query.step())
+    result.emplace_back(query.text(0), query.text(1), query.i64(2),
+                        query.text(3), query.i64(4), query.i64(5));
+  return result;
 }
 
-auto Db::check_format(int expected) -> void { has_format(expected); }
-
-auto Db::initialize_format(int expected, const std::function<void()>& create)
-    -> void {
-  Transaction transaction(*this);
-  if (!has_format(expected)) {
-    create();
-    exec("PRAGMA user_version=" + std::to_string(expected));
+// UNIQUE constraints and the row storage mode also affect the meaning of
+// inserts, even when all column names and declared types are unchanged.
+auto keys(Db& db, const std::string& name) {
+  std::multiset<std::vector<std::tuple<std::string, std::string, int64_t>>>
+      result;
+  auto indices = db.prepare(
+      "SELECT name FROM pragma_index_list(?) WHERE origin IN ('u','pk')");
+  indices.bind(1, name);
+  while (indices.step()) {
+    auto info = db.prepare(
+        "SELECT name,coll,desc FROM pragma_index_xinfo(?) WHERE key ORDER BY "
+        "seqno");
+    info.bind(1, indices.text(0));
+    std::vector<std::tuple<std::string, std::string, int64_t>> key;
+    while (info.step())
+      key.emplace_back(info.text(0), info.text(1), info.i64(2));
+    result.insert(std::move(key));
   }
+  return result;
+}
+
+auto table_mode(Db& db, const std::string& name) {
+  auto info = db.prepare(
+      "SELECT type,wr,strict FROM pragma_table_list WHERE schema='main' AND "
+      "name=?");
+  info.bind(1, name);
+  if (!info.step()) return std::tuple<std::string, int64_t, int64_t>{};
+  return std::make_tuple(info.text(0), info.i64(1), info.i64(2));
+}
+
+auto description(const std::string& database,
+                 const std::vector<std::string>& tables) -> std::string {
+  std::string message = "Saved state in " + database +
+                        " is in an older format and cannot be read: ";
+  for (const auto& table : tables) {
+    if (table != tables.front()) message += ", ";
+    message += table;
+  }
+  return message;
+}
+}  // namespace
+
+StaleSchema::StaleSchema(std::string file, std::vector<std::string> names)
+    : Error(description(file, names)),
+      database(std::move(file)),
+      tables(std::move(names)) {}
+
+auto Db::inspect_schema(Schema schema, MissingTables missing)
+    -> std::pair<bool, std::vector<std::string>> {
+  const bool fresh = !prepare(
+                          "SELECT 1 FROM sqlite_schema WHERE type='table' "
+                          "AND name NOT GLOB 'sqlite_*' LIMIT 1")
+                          .step();
+  std::vector<std::string> stale;
+  if (!fresh) {
+    Db expected(":memory:");
+    schema(expected);
+    auto tables = expected.prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' "
+        "AND name NOT GLOB 'sqlite_*' ORDER BY name");
+    while (tables.step()) {
+      const auto name = tables.text(0);
+      const auto actual = columns(*this, name);
+      if (actual.empty() && missing == MissingTables::Create) continue;
+      if (actual != columns(expected, name) ||
+          table_mode(*this, name) != table_mode(expected, name) ||
+          keys(*this, name) != keys(expected, name))
+        stale.push_back(name);
+    }
+  }
+  return {fresh, std::move(stale)};
+}
+
+auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
+                    MissingTables missing) -> void {
+  Transaction transaction(*this);
+  auto [fresh, stale] = inspect_schema(schema, missing);
+  if (!fresh || !discard.empty()) {
+    if (stale != discard || (!discard.empty() && fresh)) {
+      if (stale.empty() || !discard.empty())
+        throw Error("Saved state changed. Check its format again.");
+      const std::filesystem::path path = sqlite3_db_filename(db_, "main");
+      throw StaleSchema(path.filename().string(), std::move(stale));
+    }
+    for (const auto& table : stale)
+      exec("DROP TABLE IF EXISTS \"" + table + "\"");
+  }
+  schema(*this);
   transaction.commit();
 }
 

@@ -76,7 +76,7 @@ let package = Package(
     .executableTarget(
       name: "TsugumiApp",
       dependencies: [
-        .product(name: "TsugumiRPC", package: "swift"), "TsugumiLauncher",
+        .product(name: "TsugumiRPC", package: "swift"), .product(name: "TsugumiFiles", package: "swift"), "TsugumiLauncher",
         "TsugumiAgentClient", .product(name: "TsugumiViewPresentation", package: "ViewPresentation"),
         .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
         .product(name: "TreeSitterC", package: "tree-sitter-c"),
@@ -102,7 +102,7 @@ let package = Package(
         .linkedFramework("IOKit"), .linkedFramework("CoreGraphics"), .linkedFramework("Foundation"),
       ]),
     .target(name: "TsugumiSecretStoreIsolation", path: "Tests/SecretStoreIsolation"),
-    .target(name: "TsugumiTestSupport", dependencies: ["TsugumiSecretStoreIsolation"], path: "Tests/Support",
+    .target(name: "TsugumiTestSupport", dependencies: ["TsugumiSecretStoreIsolation", .product(name: "TsugumiRPC", package: "swift"), .product(name: "FlatBuffers", package: "flatbuffers")], path: "Tests/Support",
             swiftSettings: [.treatAllWarnings(as: .error, .when(configuration: .debug))]),
     // The app's own logic. The model, RPC, Agent and launcher tests are the
     // package CoreTests/ (they build without the app).

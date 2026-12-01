@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "action_type": {
+      "type": "string",
+      "enum": [
+        "ViewPointer",
+        "ViewKey",
+        "ViewText",
+        "ViewGamepad"
+      ]
+    },
+    "action": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "integer"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "buttons": {
+          "type": "integer"
+        },
+        "wheel_x": {
+          "type": "number"
+        },
+        "wheel_y": {
+          "type": "number"
+        },
+        "modifiers": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "pad": {
+          "type": "integer"
+        },
+        "lx": {
+          "type": "number"
+        },
+        "ly": {
+          "type": "number"
+        },
+        "rx": {
+          "type": "number"
+        },
+        "ry": {
+          "type": "number"
+        },
+        "lt": {
+          "type": "number"
+        },
+        "rt": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "session",
+    "action_type",
+    "action"
+  ],
+  "additionalProperties": false
+}

@@ -19,7 +19,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { demosDir, preparePlayer, finalsFromRun, flowOf, readJson, readLayout, readProject, stepsFromRun } from './build.mjs'
+import { demosDir, preparePlayer, finalsFromRun, readJson, readLayout, readProject, stepsFromRun } from './build.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SITE = path.dirname(HERE)
@@ -63,7 +63,8 @@ import { BoundaryBarView } from './cardNode'
 import { WireLayer } from './cardNode'
 import { CardGeometry, WireRouter, fitCamera, union } from '../model/canvasKit'
 import { pathToScreen } from '../model/canvas'
-import { cardIcon, cardState } from '../model/session'
+import { cardIcon } from '../model/cardDefinition'
+import { cardState } from '../model/cardRunState'
 const stepsOf = (data) => {
   const m = new Map()
   data.steps.forEach((s, i) => s.cards.forEach((c) => m.set(c, i)))
@@ -82,7 +83,7 @@ export function cardStates(data, frame) {
  *  placed and routed as model/canvas.ts does (computeBoundary, wires), and the camera fitted to all of it. */
 export function innerSurface(data, frame, base, view, boundary) {
   const stepOf = stepsOf(data)
-  const placed = data.cards.map((doc) => ({ doc, g: new CardGeometry(nodeData(data, stepOf, doc, frame), data.flow) }))
+  const placed = data.cards.map((doc) => ({ doc, g: new CardGeometry(nodeData(data, stepOf, doc, frame)) }))
   const rectOf = (p) => ({ x: p.doc.x, y: p.doc.y, ...p.g.size })
   const box = placed.map(rectOf).reduce((u, r) => (u ? union(u, r) : r), null)
   const ins = Object.entries(boundary.inputs ?? {}), outs = Object.entries(boundary.outputs ?? {})
@@ -99,7 +100,7 @@ export function innerSurface(data, frame, base, view, boundary) {
     const at = p.g.port(name, output)
     return { x: p.doc.x + at.x, y: p.doc.y + at.y }
   }
-  const router = new WireRouter(data.flow, [...placed.map(rectOf), top, bottom])
+  const router = new WireRouter([...placed.map(rectOf), top, bottom])
   // The bar's input wires are drawn plain (wires in model/canvas.ts); an output's as the inner Card's sending makes it.
   const out = frame.mode === 'done' ? 'carried' : frame.mode === 'playing' && frame.sub >= 1 ? 'active' : 'normal'
   const draws = [
@@ -111,7 +112,7 @@ export function innerSurface(data, frame, base, view, boundary) {
   return renderToStaticMarkup(h(Canvas, { data, frame, compact: false, onSelect: () => undefined, motion: true, view: { ...view, camera } },
     h(WireLayer, { wires: draws, animate: true, zoom: z, width: view.width, height: view.height }), bar(top, bars.inputs, true), bar(bottom, bars.outputs, false)))
 }
-export { formatDuration } from '../model/session'
+export { formatDuration } from '../model/format'
 export const icon = (name, size, color) => renderToStaticMarkup(h(Icon, { name, size, style: color ? { color } : undefined }))
 `
 const bundle = await esbuild.build({
@@ -192,8 +193,8 @@ function emptied(xml, classes) {
  *  it is not drawn, and without it most of a Card's states draw the same. The rows keep their sizes. */
 function unseen(xml) {
   xml = xml.replace(/<span class="cv-port-label[^"]*"[^>]*>[^<]*<\/span>/g, '')
-  if (/class="cv-surface[^"]*\btp-small\b/.test(xml)) xml = emptied(xml, ['cv-param-row', 'cv-summary', 'cv-result', 'cv-stage-row', 'cv-draft-text'])
-  if (/class="cv-surface[^"]*\btp-tiny\b/.test(xml)) xml = emptied(xml, ['cv-card-header', 'cv-start', 'cv-routing-icon'])
+  if (/class="cv-surface[^"]*\btp-small\b/.test(xml)) xml = emptied(xml, ['cv-param-row', 'cv-summary', 'cv-face-text', 'cv-draft-text'])
+  if (/class="cv-surface[^"]*\btp-tiny\b/.test(xml)) xml = emptied(xml, ['cv-card-header', 'cv-face', 'cv-start', 'cv-routing-icon'])
   return xml
 }
 
@@ -331,8 +332,8 @@ function replay(data, view, compact, kind = compact ? 'tile' : 'large', only, dr
 
 const playerCss = fs.readFileSync(path.join(PLAYER, 'player.css'), 'utf8')
 const FONT = `-apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif`
-const readDemo = (id) => JSON.parse(fs.readFileSync(path.join(DATA, `${id}.json`), 'utf8'))
-const titleOf = (data) => `${data.title} — a Tsugumi demo (${data.run ? `replaying the record of a run on ${data.run.date}` : 'replayed in the order of its wires'})`
+const readDemo = (id) => JSON.parse(fs.readFileSync(path.join(DATA, `en-${id}.json`), 'utf8'))
+const titleOf = (data) => `${data.title} — a Tsugumi demo (${data.run ? `replaying the record of a run on ${data.run.date}` : 'not run'})`
 
 /** One SVG for an <img>, as a spec that `render` turns into plain SVG: its HTML and stylesheet (laid out by Chrome), the
  *  animations that show its drawings in turn (`anim`, on the classes the HTML carries), and <defs> its <use>s point at. */
@@ -649,7 +650,7 @@ const TIMELINE = { top: 697, label: 170, row: 18 }
 
 function timelineSvg() {
   const data = casaInWindow()
-  const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'assets', 'casa.run.json'), 'utf8'))
+  const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'assets', 'en-casa.run.json'), 'utf8'))
   const height = WIN.height - TIMELINE.top
   // The panel opens over the Canvas's bottom: the Canvas keeps its place and zoom (as in timeline.png).
   const canvas = { left: 0, top: WIN.bar, width: WIN.width - WIN.chat, height: WIN.height - WIN.bar }
@@ -680,7 +681,7 @@ function timelineSvg() {
         return w ? `<rect x="${x0.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${h}" style="fill:${STAGE_COLOR[st.phase] ?? 'var(--gray)'};opacity:0.85"/>` : ''
       }).join('')
       const x0 = x(e.startMs), x1 = Math.max(x0 + 2, x(e.endMs))
-      return `<rect x="${x0.toFixed(1)}" y="${y}" width="${(x1 - x0).toFixed(1)}" height="${h}" rx="2" style="fill:var(--green);opacity:0.35"/>${parts}`
+      return `<rect x="${x0.toFixed(1)}" y="${y}" width="${(x1 - x0).toFixed(1)}" height="${h}" rx="2" style="fill:var(--stage-done);opacity:0.35"/>${parts}`
     }).join('')
     const stripes = rows.map((_, i) => (i % 2 ? `<rect x="0" y="${i * TIMELINE.row}" width="${chartW}" height="${TIMELINE.row}" class="timeline-stripe"/>` : '')).join('')
     return `<div class="w-timeline" style="top:${TIMELINE.top}px;width:${canvas.width}px;height:${height}px">
@@ -911,16 +912,16 @@ ${lines.slice(first, last).map((l, j) => `<div class="s-line"><span class="s-no"
 function innerDemo(demo, card) {
   const root = path.join(demosDir(), 'en', demo)
   const inner = path.join(root, 'externals', card)
-  const portsOf = readJson(path.join(DATA, 'assets', 'ports.json'), {})
+  const portsOf = readJson(path.join(DATA, 'assets', 'en-ports.json'), {})
   const { doc, wires, cards } = readProject(inner, portsOf[demo], `${card}/`)
   const layout = readLayout(inner)
   for (const c of cards) Object.assign(c, layout.cards?.[c.id] ?? { x: 0, y: 0 })
-  const recorded = readJson(path.join(DATA, 'assets', `${demo}.run.json`))
+  const recorded = readJson(path.join(DATA, 'assets', `en-${demo}.run.json`))
   const timeline = Object.fromEntries(Object.entries(recorded.timeline).filter(([k]) => k.startsWith(`${card}/`)).map(([k, v]) => [k.slice(card.length + 1), v]))
   const steps = stepsFromRun(cards, timeline)
   const outer = readDemo(demo)
   return {
-    id: `${demo}-${card}`, title: outer.title, flow: flowOf(layout, cards, wires), draftOnly: false, cards, wires, notes: [],
+    id: `${demo}-${card}`, title: outer.title, draftOnly: false, cards, wires, notes: [],
     // The run control shows the whole run's time at its end, as the app does inside a Card in Card.
     run: { ...outer.run, totalMs: outer.run.totalMs }, steps: steps.map((s) => ({ ...s, say: '' })), final: finalsFromRun(cards, timeline), outputs: {},
     boundary: Object.fromEntries(Object.entries(doc.boundary ?? {}).map(([side, ports]) => [side, Object.fromEntries(ports.map(({ name, ...v }) => [name, { ...v,
@@ -965,9 +966,9 @@ ${subgraphs.map((id) => `<div class="b-row b-child${id === data.card ? ' on' : '
   })
 }
 
-// The demos in the pinned catalog with a recorded run (player-data/index.json says which).
+// Render the English catalog's recorded demos.
 const shipped = new Set(JSON.parse(fs.readFileSync(path.join(demosDir(), 'en', 'index.json'), 'utf8')).demos.map((d) => d.id))
-const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'index.json'), 'utf8')).demos.filter((d) => d.recorded && shipped.has(d.id)).map((d) => d.id)
+const recorded = JSON.parse(fs.readFileSync(path.join(DATA, 'en-index.json'), 'utf8')).demos.filter((d) => d.recorded && shipped.has(d.id)).map((d) => d.id)
 const ids = process.argv.slice(2).length ? process.argv.slice(2) : recorded
 const write = async (file, spec) => {
   const svg = await render(spec)

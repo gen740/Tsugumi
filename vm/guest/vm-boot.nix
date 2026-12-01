@@ -196,22 +196,13 @@ let
     chmod 0755 /nix/var/nix/gcroots/tsugumi/projects
     # Human-configured caches are read before starting the daemon. Project
     # namespaces replace /run/tsugumi, so they cannot read cache credentials.
-    # Trouble with them never stops the boot: without the snapshot nix.conf's
-    # !include finds nothing, which leaves the pinned default caches and their
-    # keys. That only loses downloads (Nix builds instead); it trusts no new
-    # key and sends no credentials anywhere.
+    # Settings that cannot be applied stop the boot: starting with other
+    # caches than the ones a person chose would hide the choice.
     mkdir -p /run/tsugumi/binary-caches
-    if ! mount -t virtiofs -o ro tsugumi-binary-caches /run/tsugumi/binary-caches; then
-      echo "binary caches: cannot mount the settings; starting with the default caches only"
-    elif ! nix config show substituters >/dev/null 2>&1; then
-      umount /run/tsugumi/binary-caches
-      echo "binary caches: the settings are not valid Nix configuration; starting with the default caches only"
-    fi
-    # What the daemon will use, for the run records (URLs only; tsugumi-vmd
-    # hands the file to every project's tsugumid).
-    nix config show substituters 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) print $i }' > /run/tsugumi-substituters
-    chmod 0644 /run/tsugumi-substituters
-    echo "binary caches: $(wc -l < /run/tsugumi-substituters) configured"
+    mount -t virtiofs -o ro tsugumi-binary-caches /run/tsugumi/binary-caches \
+      || fail "cannot mount the binary cache settings"
+    nix config show substituters >/dev/null 2>&1 \
+      || fail "the binary cache settings are not valid Nix configuration; save them again in Settings"
     rm -f /nix/var/nix/daemon-socket/socket
     nix-daemon --daemon >/persist/nix-daemon.log 2>&1 &
     ${vm-system}/vmd --wait-daemon "$!" /nix/var/nix/daemon-socket/socket \

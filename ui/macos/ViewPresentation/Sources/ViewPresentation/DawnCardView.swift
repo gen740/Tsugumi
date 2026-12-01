@@ -36,18 +36,40 @@ struct DawnViewRepresentable: NSViewRepresentable {
   @ObservationIgnored private var gamepadTimer: Timer?
   @ObservationIgnored private var pads: [ObjectIdentifier: (UInt32, DawnGamepadState)] = [:]
   @ObservationIgnored private var closed = false
-  private(set) var textArea: CGRect?
+  // Set by the view thread after each draw (and by tests).
+  var textArea: CGRect?
+  /// Sees each input before it goes to the view (tests).
+  @ObservationIgnored var dispatched: ((CardViewInput) -> Void)?
   private(set) var waiting = false
   private(set) var error: String?
 
+  /// A WINDOW: only a window can be resized at the view's request.
+  let windowed: Bool
+  @ObservationIgnored private let request: @MainActor (CardViewRequest) -> Bool
+
   init(wasm: Data, flags: UInt32, recipients: Set<String>, testClock: DawnTestClock?,
-       sendToCard: @escaping (String, Data) async throws -> Void) {
+       windowed: Bool = false,
+       sendToCard: @escaping (String, Data) async throws -> Void,
+       request: @escaping @MainActor (CardViewRequest) -> Bool = { _ in false }) {
     self.flags = flags
     self.recipients = recipients
     self.sendToCard = sendToCard
     self.wasm = wasm
     self.testClock = testClock
+    self.windowed = windowed
+    self.request = request
     super.init()
+  }
+
+  /// A request from the view thread: answered there, carried out here.
+  nonisolated static func answer(_ request: CardViewRequest, windowed: Bool) -> Int32 {
+    if case .size = request, !windowed { return -1 }
+    return 0
+  }
+
+  func perform(_ request: CardViewRequest) {
+    guard !closed else { return }
+    _ = self.request(request)
   }
 
   func setRecipient(_ card: String, registered: Bool) {
@@ -68,6 +90,10 @@ struct DawnViewRepresentable: NSViewRepresentable {
       enqueue(to, bytes: data, complete: complete)
     }, onAudioFailure: { [weak self] diagnostic in
       self?.fail(diagnostic)
+    }, onRequest: { [weak self, windowed] request in
+      let status = DawnViewHost.answer(request, windowed: windowed)
+      if status == 0 { Task { @MainActor in self?.perform(request) } }
+      return status
     }) else {
       fail(nil)
       return
@@ -275,6 +301,7 @@ struct DawnViewRepresentable: NSViewRepresentable {
 
   func dispatch(_ input: CardViewInput, at inputTime: Double,
                 complete: @escaping @MainActor (Bool) -> Void = { _ in }) {
+    dispatched?(input)
     let at = testClock?.seconds ?? inputTime
     perform({ native in
       switch input {
@@ -567,7 +594,17 @@ private struct DawnGamepadState: Equatable {
   override func mouseDragged(with event: NSEvent) { pointer(event, kind: 0) }
   override func rightMouseDragged(with event: NSEvent) { pointer(event, kind: 0) }
   override func otherMouseDragged(with event: NSEvent) { pointer(event, kind: 0) }
-  override func mouseDown(with event: NSEvent) { pointer(event, kind: 1) }
+  /// Where the view said a pointer down moves the window.
+  var dragRegions = DragRegions()
+  var startDrag: (NSEvent) -> Void = { event in event.window?.performDrag(with: event) }
+  override func mouseDown(with event: NSEvent) {
+    // Hit-tested here, so the window moves even while the view is busy.
+    if !pointerLocked, dragRegions.contains(DragRegions.viewPoint(event, in: self)) {
+      startDrag(event)
+      return
+    }
+    pointer(event, kind: 1)
+  }
   override func rightMouseDown(with event: NSEvent) { pointer(event, kind: 1) }
   override func otherMouseDown(with event: NSEvent) { pointer(event, kind: 1) }
   override func mouseUp(with event: NSEvent) { pointer(event, kind: 2) }
@@ -578,6 +615,28 @@ private struct DawnGamepadState: Equatable {
     pointerInside = false
     updateCursor()
     if !pointerLocked { pointer(event, kind: 4) }
+  }
+
+  /// Where ⌘V reads from.
+  var pasteSource: NSPasteboard = .general
+
+  /// ⌘V (the Edit menu's Paste, or the key itself): the text arrives as
+  /// committed text while text input is active.
+  @objc func paste(_ sender: Any?) {
+    guard let host, !host.waiting, host.textArea != nil,
+          let text = pasteSource.string(forType: .string), !text.isEmpty else { return }
+    unmarkText()
+    host.dispatch(.text(text), at: CACurrentMediaTime())
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if window?.firstResponder === self, host?.textArea != nil,
+       event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+       event.charactersIgnoringModifiers == "v" {
+      paste(nil)
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
   }
 
   override func keyDown(with event: NSEvent) {

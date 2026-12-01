@@ -1,7 +1,7 @@
 // Conversations, observations and tools of the host-side Agent service.
 // Unix: little-endian uint32 length then one buffer. WebSocket: one binary
-// buffer, subprotocol tsugumi.agent.v1. Hello authenticates a server-owned
-// principal; clients cannot choose their role or grant themselves access.
+// buffer, subprotocol tsugumi.agent.v0. Hello authenticates a server-owned
+// principal; clients cannot choose their role or answer decisions as the person.
 include "service_common.fbs";
 namespace Tsugumi.Agent;
 
@@ -10,7 +10,11 @@ enum Action:ubyte { Resume, Retry, Continue, Compact, Reset }
 // Conversation-specific selection; global provisioning uses the Host contract.
 table ConfigureRequest { provider:Tsugumi.Service.ProviderSelection (required); conversation_id:string (required); }
 
-table ConversationCreateRequest { conversation_id:string; project_id:string; role:string; }
+/// What a conversation is for: the person's project worker or the scripted
+/// guide. Absent means worker.
+enum ConversationRole:ubyte { worker, guide }
+
+table ConversationCreateRequest { conversation_id:string; project_id:string; role:ConversationRole; }
 table ConversationListRequest { project_id:string; }
 // Reading or observing a conversation never starts or resumes a turn.
 table ConversationGetRequest { conversation_id:string (required); }
@@ -29,24 +33,29 @@ table ConversationSendRequest {
 // Resume is an explicit user request; restart/reconnect never sends it.
 table ConversationActionRequest { conversation_id:string (required); action:Action; }
 table ConversationCancelRequest { conversation_id:string (required); }
+// Whether a run the Agent started in this conversation, ending after the
+// turn that started it, brings the conversation back with a note of its
+// outcome. On unless the person turns it off; human principal only.
+table ConversationRunWakeRequest { conversation_id:string (required); run_wake:bool; }
 // Durable sequence numbers allow another connection to resume observation.
 table EventsRequest { conversation_id:string (required); after_seq:ulong; limit:uint = 200; }
 table ToolCatalogRequest {}
 // Reserve a durable conversation call number before dispatch, so connection
 // retries and approval retries can reuse it. Not exposed as a model tool.
-table CallIdRequest { conversation_id:string (required); name:string; arguments_json:string; }
+// project_id ensures the external tool conversation before reserving the ID.
+table CallIdRequest { conversation_id:string (required); name:string; arguments_json:string; project_id:string; }
 table CallId { id:string (required); }
 table ToolCallRequest { conversation_id:string (required); project_id:string; name:string (required); arguments_json:string (required); op_id:string (required); }
 // Cancels only this connection's in-flight ToolCallRequest, including a queued
 // call. It interrupts the call's wait, not the project run it may have started.
 table ToolCallCancelRequest { request_id:ulong; }
-table AccessRequest { project_id:string (required); conversation_id:string; access:Tsugumi.Service.Access; reason:string; }
-// Resolving/revoking grants requires the human principal, including over Unix.
-// The host applies the selected offered permissions; omission uses the needed access.
-table AccessResolveRequest { request_id:string (required); allow:bool; selected:[Tsugumi.Service.Access]; }
-table AccessRevokeRequest { grant_id:string (required); }
-// Pass next_cursor back with the same filters. Pending pages omit grants.
-table AccessListRequest {
+// A decision is a tool call that waits for the person: a save that widens a
+// Card's permissions or passes it a host secret.
+// Answering requires the human principal, including over Unix. Each answer
+// applies to that one call.
+table DecisionResolveRequest { request_id:string (required); allow:bool; }
+// Pass next_cursor back with the same filters.
+table DecisionListRequest {
   conversation_id:string; request_id:string; project_id:string; pending_only:bool; cursor:long;
 }
 
@@ -56,53 +65,100 @@ table AccessListRequest {
 // tells a page that shows it or is on Home (PageShow). With no UI free, it
 // opens the Web UI with the system's opener when browser is set. Without a
 // path it shows Home. url is the Web UI; only the user's principal gets one
-// that carries the page key. Showing grants no access to the contents.
+// that carries the page key.
 table ShowRequest { path:string; card:string; create:bool; browser:bool = true; }
-table Shown { path:string; project_id:string; shown:bool; opened:bool; url:string; }
+table Shown { path:string; project_id:string; shown:bool; opened:bool; url:string; stale_project_state:bool; }
+// Ends this connection's hold on a project it showed (a connection holds
+// the last project it showed until it closes). The environment stops, freeing
+// its shared VM slot, when no page or other client holds it and nothing runs
+// in it; held_by names what keeps it (page, session or busy).
+table CloseRequest { path:string (required); }
+table Closed { stopped:bool; held_by:Tsugumi.Service.Holder; }
 
 table ConversationSummarizeRequest { conversation_id:string (required); provider:Tsugumi.Service.ProviderSelection; }
 
 union RequestPayload {
   HelloRequest:Tsugumi.Service.HelloRequest,
-  ConfigureRequest, ConversationCreateRequest, ConversationListRequest, ConversationGetRequest, ConversationDeleteRequest, ConversationSendRequest, ConversationActionRequest, ConversationCancelRequest, EventsRequest, ToolCatalogRequest, ToolCallRequest, AccessRequest, AccessResolveRequest, AccessRevokeRequest, AccessListRequest, ConversationSummarizeRequest, ToolCallCancelRequest, CallIdRequest, ShowRequest
+  ConfigureRequest, ConversationCreateRequest, ConversationListRequest, ConversationGetRequest, ConversationDeleteRequest, ConversationSendRequest, ConversationActionRequest, ConversationCancelRequest, EventsRequest, ToolCatalogRequest, ToolCallRequest, DecisionResolveRequest, DecisionListRequest, ConversationSummarizeRequest, ToolCallCancelRequest, CallIdRequest, ShowRequest, ConversationRunWakeRequest, CloseRequest,
+  SavedStateRequest:Tsugumi.Service.SavedStateRequest
 }
 table Request { value:RequestPayload; }
 
+/// Who wrote a model message or a text row; none for the other rows.
+enum Role:ubyte { none, user, assistant }
 // Content blocks are the provider/model's open-ended JSON data, not envelopes.
-table ModelMessage { role:string; content_json:string; display:string; context_summary:bool; provider_content_json:string; provider_api:string; }
-table ToolRecord { id:string; name:string; arguments_json:string; state:string; result_json:string; is_error:bool; }
-table Helper { call_id:string; task:uint; spec_json:string; anchor:uint; messages:[ModelMessage]; result_json:string; state:string; }
+// note: a host note shown as a row instead of the message's text (JSON with
+// kind "run_ended", run_id and state).
+table ModelMessage { role:Role; content_json:string; display:string; context_summary:bool; note:string; }
+/// sent: the model asked for the call; pending: it waits for a decision;
+/// completed: it has a result.
+enum ToolState:ubyte { unspecified, sent, completed, pending }
+table ToolRecord { id:string; name:string; arguments_json:string; state:ToolState; result_json:string; is_error:bool; }
+// A missing card list is unrestricted. A present, empty list grants no Cards.
+table HelperCards { cards:[string]; }
+/// The Cards a helper may read, change and run.
+table HelperScope { read_cards:HelperCards; write_cards:HelperCards; run_cards:HelperCards; }
+table HelperTask {
+  name:string;
+  instruction:string;
+  skill_path:string;
+  read_cards:HelperCards;
+  write_cards:HelperCards;
+  run_cards:HelperCards;
+  depth:ulong = null;
+  count:ulong = null;
+}
+
+/// The host records running, completed and interrupted; queued and failed
+/// are what a UI shows before a helper starts and after it fails.
+enum HelperState:ubyte { unspecified, running, completed, interrupted, queued, failed }
+table Helper { call_id:string; task:uint; spec:HelperTask (required); anchor:uint; messages:[ModelMessage]; result_json:string; state:HelperState; }
 // Host-built presentation shared by live observation and restored history.
-// A row is text (role), step, tool or helper. Children preserve causal order.
+// A row is text (role), step, tool, helper or note (summary_ja/summary_en).
+// Children preserve causal order.
 table ChatLink { title:string; url:string; }
+enum ChatRowKind:ubyte { unspecified, text, tool, step, helper, note }
+/// A tool, step or helper row's state, or a run-ended note's run state
+/// (succeeded, failed, cancelled); none for text rows.
+enum ChatRowState:ubyte { none, queued, running, completed, failed, recovered, interrupted, succeeded, cancelled }
 table ChatRow {
-  id:string; kind:string; role:string; text:string; name:string;
-  arguments:string; result:string; state:string; archived:bool;
-  summary_ja:string; summary_en:string; scope_ja:string; scope_en:string;
+  id:string; kind:ChatRowKind; role:Role; text:string; name:string;
+  arguments:string; result:string; state:ChatRowState; archived:bool;
+  summary_ja:string; summary_en:string;
+  // A helper row's Cards; each UI writes the scope from them.
+  scope:HelperScope;
   instruction:string; failed:uint; recovered:uint;
   links:[ChatLink]; children:[ChatRow];
 }
-table AccessLine { request:string; operation:string; needed_now:bool; }
-table AccessGroup { title:string; path:string; display_path:string; lines:[AccessLine]; }
 table Conversation {
   id:string (required); title:string; updated_at:long;
   messages:[ModelMessage]; archive:[ModelMessage]; summary:string;
   tools:[ToolRecord]; helpers:[Helper]; rows:[ChatRow]; usage:Tsugumi.Service.Usage;
 }
 // Core-recorded operation at interruption, not inferred from transcript by clients.
-// kind: preparing, model, tool, compact. Tool details identify the in-flight call.
-table InterruptedOperation { kind:string (required); id:string; name:string; arguments_json:string; }
+// Tool details identify the in-flight call.
+enum OperationKind:ubyte { unspecified, preparing, model, tool, compact }
+table InterruptedOperation { kind:OperationKind; id:string; name:string; arguments_json:string; }
 // The resolved model of the latest accepted turn, without credentials.
-table ModelBinding { provider_id:string; model:string; effort:string; fast:bool; }
-table ConversationResult { conversation:Conversation (required); busy:bool; resumable:bool; continuable:bool; project_id:string; event_seq:ulong; interrupted_operation:InterruptedOperation; model_binding:ModelBinding; }
+table ModelBinding { provider_id:Tsugumi.Service.ProviderId; model:string; effort:string; fast:bool; }
+table ConversationResult { conversation:Conversation (required); busy:bool; resumable:bool; continuable:bool; project_id:string; event_seq:ulong; interrupted_operation:InterruptedOperation; model_binding:ModelBinding; run_wake:bool; }
 table ConversationEntry { id:string; project_id:string; title:string; updated_at:long; busy:bool; }
 table ConversationList { conversations:[ConversationEntry]; }
+/// What an Event reports. Stored by name in sessions/<id>.jsonl.
+enum EventKind:ubyte {
+  unspecified,
+  text, toolInput, citation, searchStarted, searchFinished,
+  toolStarted, toolFinished, retrying, discardText, compacting, compacted,
+  error, finished, cancelled, checkpoint, helperStarted, helper,
+  decision, decisionAnswered,
+}
 // Event kinds and metadata are closed protocol data. Only tool input/result
 // text may itself contain JSON. Helpers carry the same typed event recursively.
 table Event {
-  kind:string (required); text:string; message:string; input_json:string;
+  kind:EventKind; text:string; message:string; input_json:string;
   id:string; name:string; ok:bool = true; index:uint;
-  asked:[string]; groups:[AccessGroup]; event:Event; code:string; call_id:string;
+  asked:[string]; event:Event; code:Tsugumi.Service.FailureCode; call_id:string;
+  provider_code:string;
 }
 table SequencedEvent { seq:ulong; event:Event (required); }
 // Apply indexed replacements, then use row_count as the resulting length.
@@ -114,18 +170,20 @@ table Tool { name:string; description:string; input_schema_json:string; }
 table ToolCatalog { tools:[Tool]; }
 table Image { media_type:string; data:string; }
 table ToolResult { text:string; is_error:bool; images:[Image]; }
-table AccessResult { id:string (required); }
-table AccessEntry { id:string; project_id:string; conversation_id:string; access:Tsugumi.Service.Access; state:string; asked:[string]; groups:[AccessGroup]; call_id:string; unavailable_reason:string; project_path:string; }
-table Grant { id:string; project_id:string; access:Tsugumi.Service.Access; active:bool; }
-table AccessList { requests:[AccessEntry]; grants:[Grant]; next_cursor:long; }
+/// A decision's state; unavailable is reported when it can no longer be
+/// answered (unavailable_reason says why) and is never stored.
+enum DecisionState:ubyte { unspecified, pending, allowed, denied, applying, stale, consumed, unavailable }
+table Decision { id:string; project_id:string; conversation_id:string; state:DecisionState; asked:[string]; call_id:string; unavailable_reason:string; project_path:string; }
+table DecisionList { decisions:[Decision]; next_cursor:long; }
 union ReplyPayload {
   HelloResult:Tsugumi.Service.HelloResult, Acknowledgement:Tsugumi.Service.Acknowledgement,
   ConversationResult, ConversationList, EventsPage, ToolCatalog,
-  ToolResult, AccessResult, AccessList, TextResult:Tsugumi.Service.TextResult,
-  Failure:Tsugumi.Service.Failure, CallId, Shown
+  ToolResult, DecisionList, TextResult:Tsugumi.Service.TextResult,
+  Failure:Tsugumi.Service.Failure, CallId, Shown, Closed,
+  SavedState:Tsugumi.Service.SavedState
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply }
 table Message { request_id:ulong; payload:Payload; }
 root_type Message;
-file_identifier "TSA1";
+file_identifier "TSA0";

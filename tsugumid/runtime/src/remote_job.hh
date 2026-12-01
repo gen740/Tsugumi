@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -15,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/workerd/cache_relay_store.hh"
 #include "tsugumi/workerd/protocol.hh"
 #include "tsugumi/workerd/values.hh"
 
@@ -32,6 +34,10 @@ struct RemoteTarget {
   bool namespace_isolation = false;
   bool gui = false;
   std::string probe_revision;
+  // The worker contract the worker reported when last verified; another one
+  // than kContract makes the host list it as out of date.
+  uint32_t worker_contract = 0;
+  ExecutionResources capacity{};
 };
 
 struct RemoteJobState {
@@ -55,6 +61,12 @@ struct RemoteJobState {
   std::map<ViewUuid, uint64_t> view_input_credits = {};
   std::string artifact_wanted = {};
   std::optional<WorkerViewRequest> view_request = std::nullopt;
+  bool cache_settings_wanted = false;
+  Tsugumi::RemoteWorker::JobActivity activity =
+      Tsugumi::RemoteWorker::JobActivity::Unspecified;
+  std::string activity_detail = {};
+  std::vector<std::string> building = {};
+  std::optional<uint64_t> cpu_ms = std::nullopt;
 };
 
 struct RemoteProbe {
@@ -64,6 +76,7 @@ struct RemoteProbe {
   bool resource_limits;
   uint32_t max_jobs = 0, active_jobs = 0;
   std::string probe_life;
+  ExecutionResources capacity{};
 };
 
 // An incomplete exchange is different from a response from the gateway.
@@ -89,9 +102,22 @@ class RemoteJobClient {
 
   auto enabled() const -> bool { return !endpoint_.empty(); }
   auto stop() -> void { stopped_.request_stop(); }
-  auto catalog(std::stop_token stop = {}) const -> std::vector<RemoteTarget>;
+  // A Card in a loop selects its worker and publishes its build on every
+  // invocation: with `recent`, a catalog read for that within the last
+  // second is used again, and the cache settings are always kept for a
+  // second. A new run forgets both (forget_settings); other readers of the
+  // catalog always ask hostd.
+  auto catalog(std::stop_token stop = {}, bool recent = false) const
+      -> std::vector<RemoteTarget>;
+  auto forget_settings() const -> void;
   auto probe(std::string_view service, std::string_view registered_server,
              std::stop_token stop = {}) const -> RemoteProbe;
+  auto cache_settings(std::string_view service, std::stop_token stop) const
+      -> Tsugumi::RemoteWorker::CacheSettingsT;
+  auto cache_file(std::string_view service, CacheRelay::Method method,
+                  const std::string& path, uint64_t size,
+                  CacheRelay::Source upload, CacheRelay::Sink download,
+                  std::stop_token stop) const -> bool;
   auto probe_lookup(std::string_view service, std::string_view key,
                     std::string_view life, std::stop_token stop) const
       -> Tsugumi::RemoteWorker::CardProbeCachedT;
@@ -151,8 +177,18 @@ class RemoteJobClient {
 
  private:
   auto request(Tsugumi::RemoteWorker::RequestT message,
-               std::stop_token cancel = {}) const
+               std::stop_token cancel = {}, CacheRelay::Source upload = {},
+               CacheRelay::Sink download = {}) const
       -> Tsugumi::RemoteWorker::ReplyT;
+  using Clock = std::chrono::steady_clock;
+  static constexpr auto kSettingsAge = std::chrono::seconds(1);
+  mutable std::mutex settings_mutex_;
+  mutable std::optional<std::pair<Clock::time_point, std::vector<RemoteTarget>>>
+      catalog_;
+  // Service -> when it was read and the packed CacheSettings.
+  mutable std::map<std::string, std::pair<Clock::time_point, std::string>,
+                   std::less<>>
+      cache_settings_;
   const std::string core_life_id_;
   std::string endpoint_;
   std::filesystem::path capability_file_;

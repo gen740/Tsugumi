@@ -4,6 +4,7 @@
 // goes a little while after it ended. Times in seconds.
 import { workScene } from './guide'
 import { L } from '../i18n'
+import { EventKind } from '../../shared/gen/tsugumi/agent/event-kind'
 
 /** A short step, always superseded by newer work. */
 export const BIRD_TIMING = { scene: 0.24, flight: 0.24, linger: 8, fadeIn: 0.5, fadeOut: 1.6, doneLine: 3 }
@@ -17,7 +18,7 @@ export function rise(x: number): number {
 export interface Pt { x: number; y: number }
 
 /** A flight from `a` to `b`, `u` of the way there: it arcs a little upwards. */
-export function flightPoint(a: Pt, b: Pt, u: number): Pt {
+function flightPoint(a: Pt, b: Pt, u: number): Pt {
   const e = rise(u)
   return { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e - 20 * Math.sin(Math.PI * e) }
 }
@@ -233,25 +234,25 @@ export class HelperTeam {
   }
 
   /** What a helper did. */
-  note(name: string, e: { kind: string; name?: string; arguments?: string; message?: string }, now: number) {
+  note(name: string, e: { kind: EventKind; name?: string; arguments?: string; message?: string }, now: number) {
     const b = this.bird(name)
     if (!b) return
     switch (e.kind) {
-      case 'text':
+      case EventKind.text:
         b.doing(L('考えています'), now)
         break
-      case 'toolStarted': {
+      case EventKind.toolStarted: {
         const s = workScene(e.name ?? '', e.arguments ?? '{}')
         if (s.card) b.visit(s.card, s.line ?? '', now, e.name === 'run' || e.name === 'project_save')
         else b.doing(s.line, now)
         break
       }
-      case 'finished':
+      case EventKind.finished:
         b.ended('done', now)
         break
-      case 'cancelled':
-      case 'error':
-        b.ended(e.kind === 'cancelled' ? 'stopped' : 'failed', now)
+      case EventKind.cancelled:
+      case EventKind.error:
+        b.ended(e.kind === EventKind.cancelled ? 'stopped' : 'failed', now)
         break
     }
   }

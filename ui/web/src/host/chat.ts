@@ -1,11 +1,15 @@
-import type { AccessGroup } from '../../shared/chatPresentation'
 // Chat, Agent and the settings it needs (skill folders, model connection,
 // API key), assembled in the page from Host and Agent RPC. Routes are merged
 // into the page's local route table (routes.ts).
-import { modelChoices } from '../../shared/agentShared'
-import type { Access } from '../../shared/gen/tsugumi/service/access'
+import { modelChoices, type ProviderName } from '../../shared/agentShared'
+import { ProviderId } from '../../shared/gen/tsugumi/service/provider-id'
 import type { ProviderConfig } from './types'
-import { CoreHost, CoreHostError } from './coreHost'
+import { CoreHost } from './coreHost'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
+import { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
+import { DecisionState } from '../../shared/gen/tsugumi/agent/decision-state'
+import { GuideInputKind, SignInAction, SignInState, SkillStatus } from '../../shared/gen/tsugumi/host'
 import { Environments, projectKey } from './environment'
 import { L, type Language } from '../i18n'
 
@@ -28,16 +32,22 @@ export function chatStatus() {
   return { chatAvailable: true, chatError: null }
 }
 
-type ProviderId = 'anthropic' | 'openai' | 'chatgpt' | 'fixture'
-
 interface Settings {
   trustedFolders: string[]
   skillFolders: { path: string; enabled: boolean }[]
-  provider: ProviderId
+  provider: ProviderName
   /** The Anthropic model, the OpenAI one and the ChatGPT plan's (each provider keeps its own). */
   model: string
   openAIModel: string
   chatGPTModel: string
+  /** Each provider's models for the guide and for the summaries of the
+   *  Agent's work (the bird's speech on the Canvas). */
+  guideModel: string
+  openAIGuideModel: string
+  chatGPTGuideModel: string
+  summaryModel: string
+  openAISummaryModel: string
+  chatGPTSummaryModel: string
   /** The chat's model menu: the effort ('': the model's default), for every
    *  model that takes it, and the one model Fast mode was turned on for. */
   effort: string
@@ -65,6 +75,8 @@ interface Settings {
 // guards all of them with one revision.
 const SETTINGS_KEYS: Record<string, string> = {
   provider: 'agent.provider', model: 'agent.model', openAIModel: 'agent.model.openai', chatGPTModel: 'agent.model.chatgpt',
+  guideModel: 'agent.guideModel', openAIGuideModel: 'agent.guideModel.openai', chatGPTGuideModel: 'agent.guideModel.chatgpt',
+  summaryModel: 'agent.summaryModel', openAISummaryModel: 'agent.summaryModel.openai', chatGPTSummaryModel: 'agent.summaryModel.chatgpt',
   effort: 'agent.effort', fastModel: 'agent.fastModel', fixturePort: 'agent.fixturePort',
   allowUnscopedHelpers: 'agent.allowUnscopedHelpers',
   animateAgentWork: 'agent.animateWork', webSearch: 'agent.webSearch',
@@ -78,14 +90,14 @@ const SETTINGS_KEYS: Record<string, string> = {
 const PROFILE = 'desktop'
 const localProfile = () => PROFILE
 const providerProfile = () => PROFILE
-type SettingsReply = { revision: string; values: { key: string; value_json: string }[] }
+type SettingsReply = { revision: string; values: { key: string; value: unknown }[] }
 let revision = ''
 let settingsConnection = 0
 let snapshot = {} as Settings
 const settings = (): Settings => snapshot
 function applySettings(reply: SettingsReply) {
   if (reply.revision < revision) return
-  const values = Object.fromEntries(reply.values.map((s) => [s.key, JSON.parse(s.value_json)]))
+  const values = Object.fromEntries(reply.values.map((s) => [s.key, s.value]))
   snapshot = Object.fromEntries(Object.entries(SETTINGS_KEYS).map(([name, key]) => [name, values[key]])) as unknown as Settings
   revision = reply.revision
 }
@@ -99,7 +111,7 @@ async function loadSettings() {
   return { ...snapshot, revision }
 }
 async function patchSettings(change: Partial<Settings>, expected?: string, chatGPTAccount?: string) {
-  const changes = Object.entries(SETTINGS_KEYS).filter(([name]) => name in change).map(([name, key]) => ({ key, value_json: JSON.stringify(change[name as keyof Settings]) }))
+  const changes = Object.entries(SETTINGS_KEYS).filter(([name]) => name in change).map(([name, key]) => ({ key, value: change[name as keyof Settings] }))
   if (!changes.length) return loadSettings()
   const connection = settingsConnection
   const chatgpt_account = chatGPTAccount && changes.some(change => change.key === SETTINGS_KEYS.provider)
@@ -141,39 +153,39 @@ async function chatProvider(): Promise<ProviderConfig> {
   return { ...p, usesChoices: true, ...modelChoices(s.provider, p.model, s.effort, s.fastModel) }
 }
 
-/** Presentation labels and opaque service references for the chosen model. */
-async function providerFor(id: ProviderId): Promise<ProviderConfig> {
-  return { ...await providerDisplay(id), profile: providerProfile(), accountProfile: localProfile() }
+const PROVIDER_NAMES: Record<ProviderName, string> = { anthropic: 'Anthropic', openai: 'OpenAI', chatgpt: 'ChatGPT', fixture: 'Local fixture' }
+
+/** A provider a reply names (Tsugumi.Service.ProviderId), as settings name it. */
+function providerName(id: ProviderId): ProviderName {
+  const name = ProviderId[id]
+  if (name === 'anthropic' || name === 'openai' || name === 'chatgpt' || name === 'fixture') return name
+  throw new Error(`Unknown provider ${id}`)
 }
 
-async function providerDisplay(id: ProviderId): Promise<ProviderConfig> {
-  const s = { ...settings(), provider: id }
-  if (s.provider === 'fixture') {
-    return { name: 'Local fixture', model: 'fixture', api: 'anthropicMessages', auth: 'none' }
-  }
-  if (s.provider === 'chatgpt') {
-    return { name: 'ChatGPT', model: s.chatGPTModel,
-             api: 'openAIResponses', auth: 'chatgpt' }
-  }
-  if (s.provider === 'openai') {
-    return { name: 'OpenAI', model: s.openAIModel, api: 'openAIResponses', auth: 'apiKey' }
-  }
-  return { name: 'Anthropic', model: s.model, api: 'anthropicMessages', auth: 'apiKey' }
+/** Presentation labels and opaque service references for the chosen model. */
+async function providerFor(id: ProviderName): Promise<ProviderConfig> {
+  return { ...providerDisplay(id), profile: providerProfile(), accountProfile: localProfile() }
+}
+
+function providerDisplay(provider: ProviderName): ProviderConfig {
+  const s = settings()
+  const model = { anthropic: s.model, openai: s.openAIModel, chatgpt: s.chatGPTModel, fixture: 'fixture' }[provider]
+  return { name: PROVIDER_NAMES[provider], model, provider }
 }
 
 /** What the page may know of the connection (no key, no token). */
 async function providerInfo() {
   const p = await chatProvider()
-  const thought = await purposeProvider('summary')
-  return { name: p.name, model: p.model, api: p.api, remote: p.auth !== 'none', plan: p.auth === 'chatgpt', effort: p.effort, fast: !!p.fast,
-           thoughtModel: thought.auth === 'none' ? undefined : thought.model,
-           modelNames: p.auth === 'chatgpt' ? (await modelCatalogs()).modelNames : {} }
+  const thought = await purposeProvider(ModelPurpose.summary)
+  return { name: p.name, model: p.model, provider: p.provider, remote: p.provider !== 'fixture', plan: p.provider === 'chatgpt', effort: p.effort, fast: !!p.fast,
+           thoughtModel: thought.provider === 'fixture' ? undefined : thought.model,
+           modelNames: p.provider === 'chatgpt' ? (await modelCatalogs()).modelNames : {} }
 }
 
-function providerConnectionMessage(code?: string): string | undefined {
+function providerConnectionMessage(code?: FailureCode): string | undefined {
   switch (code) {
-    case 'chatgpt_sign_in_required': return L('ChatGPT にもう一度サインインしてください。')
-    case 'chatgpt_plan_disabled': return L('このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。')
+    case FailureCode.chatgpt_sign_in_required: return L('ChatGPT にもう一度サインインしてください。')
+    case FailureCode.chatgpt_plan_disabled: return L('このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。')
   }
 }
 
@@ -188,7 +200,7 @@ interface SignInStatus {
   accounts: ChatGPTAccount[]
   attempt_id?: string
   client_id?: string
-  state: string
+  state: SignInState
   planEnabled: boolean
   message?: string
   welcome?: string
@@ -198,22 +210,22 @@ const testIssuer = () => (globalThis as { TSUGUMI_CHATGPT_ISSUER?: string }).TSU
 const testResource = () => (globalThis as { TSUGUMI_CHATGPT_API?: string }).TSUGUMI_CHATGPT_API
 const signInStatus = (attempt_id?: string) =>
   hostRequest<SignInStatus>('SignInStatusRequest', { profile: localProfile(), attempt_id })
-const signInAction = (action: string, fields: { client_id?: string; attempt_id?: string }) =>
+const signInAction = (action: SignInAction, fields: { client_id?: string; attempt_id?: string }) =>
   hostRequest<SignInStatus>('SignInActionRequest', { profile: localProfile(), action, ...fields })
 
 function chatGPTState(status: SignInStatus) {
   const account = status.accounts.find(a => a.clientId === status.client_id)
-  const outcome = status.state === 'complete' && account
+  const outcome = status.state === SignInState.complete && account
     ? { ok: true, clientId: account.clientId, planEnabled: status.planEnabled, welcome: status.welcome, message: status.planEnabled
       ? L('{0} でサインインしました。', account.email ?? account.clientId)
       : L('サインインしましたが、ChatGPT プランの利用は許可されませんでした。「プランの利用を許可」から許可するか、API キーの接続を使ってください。') }
-    : status.state === 'cancelled' ? { ok: false, message: L('サインインを中止しました。') }
-      : status.state === 'failed' ? { ok: false, message: status.message } : null
+    : status.state === SignInState.cancelled ? { ok: false, message: L('サインインを中止しました。') }
+      : status.state === SignInState.failed ? { ok: false, message: status.message } : null
   const active = status.accounts.find(a => a.active)
-  return { accounts: status.accounts, signingIn: ['pending', 'committing'].includes(status.state),
+  return { accounts: status.accounts, signingIn: status.state === SignInState.pending,
     attemptId: status.attempt_id, outcome, usageURL: 'https://chatgpt.com/settings/usage',
-    connectionMessage: active && providerConnectionMessage(!active.signedIn ? 'chatgpt_sign_in_required'
-      : !active.planEnabled ? 'chatgpt_plan_disabled' : undefined) }
+    connectionMessage: active && providerConnectionMessage(!active.signedIn ? FailureCode.chatgpt_sign_in_required
+      : !active.planEnabled ? FailureCode.chatgpt_plan_disabled : undefined) }
 }
 
 // ---- The guide -----------------------------------------------------------------
@@ -225,25 +237,25 @@ function chatGPTState(status: SignInStatus) {
 let guideProject: string | undefined
 
 async function guideTurn() {
-  await core.conversation('guide', guideProject, 'guide')
+  await core.conversation('guide', guideProject, ConversationRole.guide)
   await core.configure(await guideProvider(), 'guide')
 }
 
 /** The host chooses the guide/summary model from settings and its catalog. */
-async function purposeProvider(purpose: 'guide' | 'summary'): Promise<ProviderConfig> {
+async function purposeProvider(purpose: ModelPurpose): Promise<ProviderConfig> {
   const value = await core.user.call<{ provider: { providerId: ProviderId; model: string } }>('ModelSelectionRequest', { profile: providerProfile(), purpose })
-  return { ...await providerFor(value.provider.providerId), model: value.provider.model, purpose }
+  return { ...await providerFor(providerName(value.provider.providerId)), model: value.provider.model, purpose }
 }
 
-async function guideProvider(): Promise<ProviderConfig> { return purposeProvider('guide') }
+async function guideProvider(): Promise<ProviderConfig> { return purposeProvider(ModelPurpose.guide) }
 
 /** Whether the chosen provider can be used: a key (Anthropic, OpenAI), a
  *  signed-in ChatGPT plan, or the local fixture. */
-async function guideAvailability(): Promise<{ configured: boolean; code?: string }> {
+async function guideAvailability(): Promise<{ configured: boolean; code?: FailureCode }> {
   const p = await guideProvider()
   const selected = await core.provider(p)
-  const status = await core.user.call<{ configured: boolean; code?: string }>('ProviderStatusRequest', {
-    profile: p.auth === 'chatgpt' ? selected.account_profile ?? selected.profile : selected.profile,
+  const status = await core.user.call<{ configured: boolean; code?: FailureCode }>('ProviderStatusRequest', {
+    profile: p.provider === 'chatgpt' ? selected.account_profile ?? selected.profile : selected.profile,
     id: selected.provider_id,
   })
   return status
@@ -256,55 +268,66 @@ async function guideState() {
   const available = status.configured
   const connectionMessage = providerConnectionMessage(status.code)
   const progress = await core.user.call('GuideAdvanceRequest', { session_id: guideSession(), language: settings().language,
-    event: { kind: 'connection', connected: available } })
+    event: { kind: GuideInputKind.connection, connected: available } })
   return { available, connectionMessage, ...progress }
 }
 
 // ---- Skills ----------------------------------------------------------------------
 
-interface Skill { name: string; description: string; path: string; source: string; source_folder: string; attachment_folder?: string; status: string; always?: boolean; scoped?: boolean; scope?: string[] }
-interface SkillListing { skills: Skill[]; folders: { path: string; status: string }[] }
+interface Skill { name: string; description: string; path: string; source: string; source_folder: string; attachment_folder?: string; status: SkillStatus; always?: boolean; scoped?: boolean; scope?: string[] }
+interface SkillListing { skills: Skill[]; folders: { path: string; status: SkillStatus }[] }
+
+/** The UI's own one-line description of a built-in Skill (hostd's is in English). */
+function builtinSkillDescription(path: string): string | undefined {
+  switch (path) {
+    case 'builtin:demo': return L('ツグミが画面を飛び回って、デモや画面の使い方を案内します')
+    case 'builtin:helpers': return L('依頼されたときの手分けの進め方')
+    case 'builtin:review': return L('選択した Card と前提を読む')
+    case 'builtin:rerun-compare': return L('選択した Card を再実行して出力の内容を比較する')
+    default: return undefined
+  }
+}
 
 async function skillMetadata(project?: string, folders = settings().skillFolders.filter((f) => f.enabled).map((f) => f.path), conversationId?: string): Promise<SkillListing> {
   const result = await core.user.call<SkillListing>('SkillsListRequest', { project_path: project, folders, conversation_id: conversationId })
   return { ...result, skills: result.skills.map((s) => ({ ...s,
-    description: s.path === 'builtin:demo' ? L('ツグミが画面を飛び回って、デモや画面の使い方を案内します') : s.path === 'builtin:helpers' ? L('依頼されたときの手分けの進め方') : s.description,
+    description: builtinSkillDescription(s.path) ?? s.description,
     source: s.path.startsWith('builtin:') ? 'Tsugumi' : s.source_folder === (project && `${project}/skills`) ? L('プロジェクト') : (s.source_folder.replace(/\/+$/, '').split('/').pop() ?? ''),
   })) }
 }
 
 async function skillsFor(project?: string, conversationId?: string): Promise<Skill[]> {
-  return (await skillMetadata(project, undefined, conversationId)).skills.filter((s) => s.status === 'ready')
+  return (await skillMetadata(project, undefined, conversationId)).skills.filter((s) => s.status === SkillStatus.ready)
 }
 
 async function modelCatalogs() {
-  const catalogs = await Promise.all(['anthropic', 'openai', 'chatgpt'].map(async (id) => [id, await core.storedModels(id)] as const))
+  const catalogs = await Promise.all((['anthropic', 'openai', 'chatgpt'] as const).map(async (id) => [id, await core.storedModels(id)] as const))
   return { models: Object.fromEntries(catalogs.map(([id, list]) => [id, list.map((m) => m.id)])),
     modelNames: Object.fromEntries((catalogs.find(([id]) => id === 'chatgpt')?.[1] ?? []).map((m) => [m.id, m.name])) }
 }
 
 // ---- Agent hosting -------------------------------------------------------------
 
-interface AccessRequest {
-  id: string; state: string; conversation_id: string; project_path?: string
-  asked: string[]; groups?: AccessGroup[]; call_id?: string
+interface Decision {
+  id: string; state: DecisionState; conversation_id: string; project_path?: string
+  asked: string[]; call_id?: string
 }
 
 /** Pending requests, read page by page within the RPC frame budget. */
-async function pendingAccess(filter: { conversation_id?: string; project_id?: string } = {}) {
-  const pending: AccessRequest[] = []
+async function pendingDecisions(filter: { conversation_id?: string; project_id?: string } = {}) {
+  const pending: Decision[] = []
   let cursor = '0'
   do {
-    const page = await core.user.call<{ requests: AccessRequest[]; next_cursor: string }>(
-      'AccessListRequest', { ...filter, cursor, pending_only: true })
-    pending.push(...page.requests.filter(r => r.state === 'pending'))
+    const page = await core.user.call<{ decisions: Decision[]; next_cursor: string }>(
+      'DecisionListRequest', { ...filter, cursor, pending_only: true })
+    pending.push(...page.decisions.filter(r => r.state === DecisionState.pending))
     cursor = page.next_cursor
   } while (cursor && cursor !== '0')
   return pending
 }
 
-const answerPermission = (id: string, allow: boolean, selected?: Access[]) =>
-  core.user.call('AccessResolveRequest', { request_id: id, allow, selected })
+const answerDecision = (id: string, allow: boolean) =>
+  core.user.call('DecisionResolveRequest', { request_id: id, allow })
 
 class ChatHost {
   constructor(readonly project: string) {}
@@ -397,15 +420,11 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
     const updated = await patchSettings(b, b.revision, account)
     return { ...updated, ...await modelCatalogs(), chatProvider: await providerInfo() }
   },
-  'POST /api/versions/note': async (b) => {
-    const project = await core.project(projectDir(b.path))
-    return core.user.call('VersionNoteRequest', { project_id: project, commit: String(b.commit), language: settings().language })
-  },
   'POST /api/settings/key': async (b) => ({ message: await saveKey(keyedProvider(b.provider), String(b.key ?? '')) }),
   'POST /api/settings/key/delete': async (b) => ({ message: await deleteKey(keyedProvider(b.provider)) }),
   /** Lists a connection's models (the one in use unless `provider` names another). */
   'POST /api/settings/models': async (b) => {
-    const id: ProviderId = b.provider === 'anthropic' || b.provider === 'openai' || b.provider === 'chatgpt' ? b.provider : settings().provider
+    const id: ProviderName = b.provider === 'anthropic' || b.provider === 'openai' || b.provider === 'chatgpt' ? b.provider : settings().provider
     if (id === 'fixture') throw ctx.httpError(400, L('fixture にはモデル一覧がありません。'))
     const list = await core.models(await providerFor(id))
     if (!list.length) throw ctx.httpError(502, L('モデル一覧が空でした。保存済みの一覧はそのままです。'))
@@ -427,28 +446,28 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
     return { url, attemptId: attempt_id }
   },
   'POST /api/chatgpt/cancel': async (b) => {
-    await signInAction('cancel', { attempt_id: String(b.attemptId) })
+    await signInAction(SignInAction.cancel, { attempt_id: String(b.attemptId) })
     return {}
   },
   'POST /api/chatgpt/select': async (b) => {
-    await signInAction('select', { client_id: String(b.clientId) })
+    await signInAction(SignInAction.select, { client_id: String(b.clientId) })
     return {}
   },
   'POST /api/chatgpt/welcomed': async (b) => {
-    await signInAction('welcomed', { client_id: String(b.clientId) })
+    await signInAction(SignInAction.welcomed, { client_id: String(b.clientId) })
     return {}
   },
   'POST /api/chatgpt/signout': async (b) => {
     const id = String(b.clientId)
-    const status = await signInAction('signout', { client_id: id })
+    const status = await signInAction(SignInAction.signout, { client_id: id })
     const email = status.accounts.find(a => a.clientId === id)?.email ?? id
     return { message: status.revoked ? L('{0} からサインアウトしました。', email)
       : L('このホストのトークンは消しましたが、OpenAI 側での取り消しを確かめられませんでした。ChatGPT の設定で Tsugumi の接続を解除できます。') }
   },
-  'POST /api/settings/skillCount': async (b) => ({ count: (await skillMetadata(undefined, [String(b.path)])).skills.filter((s) => s.status === 'ready' && s.path !== 'builtin:demo').length }),
+  'POST /api/settings/skillCount': async (b) => ({ count: (await skillMetadata(undefined, [String(b.path)])).skills.filter((s) => s.status === SkillStatus.ready && s.path !== 'builtin:demo').length }),
   'POST /api/settings/skillFolderStatus': async (b) => {
     const paths = Array.isArray(b.paths) ? b.paths.map(String) : []
-    return Object.fromEntries((await skillMetadata(undefined, paths)).folders.map((f) => [f.path, f.status === 'ready']))
+    return Object.fromEntries((await skillMetadata(undefined, paths)).folders.map((f) => [f.path, f.status === SkillStatus.ready]))
   },
   'POST /api/chat/sessions': (b) => chatFor(projectDir(b.path)).sessions(),
   'POST /api/chat/new': async (b) => {
@@ -460,18 +479,18 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
     const project = projectKey(projectDir(b.path))
     const id = String(b.session)
     const a = await core.conversation(id, project)
-    const pending = (await pendingAccess()).filter(r => r.conversation_id === id || r.project_path === project)
-    const permissions = pending.map(r => ({ id: r.id, asked: r.asked, groups: r.groups, call_id: r.call_id,
+    const pending = (await pendingDecisions()).filter(r => r.conversation_id === id || r.project_path === project)
+    const permissions = pending.map(r => ({ id: r.id, asked: r.asked, call_id: r.call_id,
       from: r.conversation_id !== id && r.conversation_id !== 'guide' ? 'Claude Code' : undefined }))
     let info = await providerInfo()
     if (a.busy && a.modelBinding) {
       const p = a.modelBinding
-      info = { ...info, name: p.providerId === 'chatgpt' ? 'ChatGPT' : p.providerId === 'openai' ? 'OpenAI' : p.providerId === 'fixture' ? 'Local fixture' : 'Anthropic',
-        model: p.model, effort: p.effort, fast: p.fast, plan: p.providerId === 'chatgpt', remote: p.providerId !== 'fixture',
-        api: p.providerId === 'chatgpt' || p.providerId === 'openai' ? 'openAIResponses' : 'anthropicMessages' }
+      const provider = providerName(p.providerId)
+      info = { ...info, name: PROVIDER_NAMES[provider], model: p.model, effort: p.effort, fast: p.fast, provider,
+        plan: provider === 'chatgpt', remote: provider !== 'fixture' }
     }
     return { conversation: a.conversation, busy: a.busy, resumable: a.resumable, interruptedOperation: a.interruptedOperation, continuable: a.continuable,
-      eventSeq: String(a.event_seq), provider: info, permissions }
+      runWake: a.runWake !== false, eventSeq: String(a.event_seq), provider: info, permissions }
   },
   'POST /api/chat/send': async (b) => {
     const { host, id } = await turnAgent(b)
@@ -490,7 +509,7 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
   'POST /api/chat/thoughts': async (b) => {
     const id = String(b.session)
     await core.conversation(id, projectKey(projectDir(b.path)))
-    return core.summarize(id, await purposeProvider('summary'))
+    return core.summarize(id, await purposeProvider(ModelPurpose.summary))
   },
   'POST /api/chat/resume': conversationAction('Resume'),
   'POST /api/chat/continue': conversationAction('Continue'),
@@ -498,7 +517,12 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
   'POST /api/chat/compact': conversationAction('Compact'),
   'POST /api/chat/permission': async (b) => {
     const allow = b.allow === true
-    await answerPermission(String(b.id), allow, Array.isArray(b.selected) ? b.selected : undefined)
+    await answerDecision(String(b.id), allow)
+    return { ok: true }
+  },
+  'POST /api/chat/runWake': async (b) => {
+    await core.conversation(String(b.session), projectKey(projectDir(b.path)))
+    await core.user.call('ConversationRunWakeRequest', { conversation_id: String(b.session), run_wake: b.runWake === true })
     return { ok: true }
   },
   'POST /api/chat/cancel': async (b) => {
@@ -519,7 +543,7 @@ export function chatRoutes(c: ChatContext): Record<string, Handler> {
   },
   'POST /api/guide': async () => {
     const state = await guideState()
-    const a = state.available ? await core.conversation('guide', guideProject, 'guide') : undefined
+    const a = state.available ? await core.conversation('guide', guideProject, ConversationRole.guide) : undefined
     return { ...state, conversation: a?.conversation ?? null, busy: a?.busy ?? false, eventSeq: a && String(a.event_seq) }
   },
   'POST /api/guide/get': () => core.user.call('GuideGetRequest', { session_id: guideSession(), language: settings().language }),

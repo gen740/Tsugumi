@@ -12,7 +12,7 @@ page.matchMedia = () => ({ matches: false, addEventListener() {} })
 page.EventSource = class { addEventListener() {} close() {} }
 const { CardGeometry } = await import('../src/model/canvasKit')
 const { ProjectSession } = await import('../src/model/session')
-const { CardEditorModel } = await import('../src/ui/cardSettings')
+const { CardEditorModel } = await import('../src/model/cardEditor')
 
 const session = () => {
   const s = cardIds(new ProjectSession('/p', 'k', 'p'))
@@ -28,14 +28,16 @@ const session = () => {
   assert.equal(s.nodeData(code).summary, undefined, 'the settings hold no summary')
   assert.equal(s.cardDescription(code), undefined)
 
-  // Written in Card settings, it goes to README.md and shows on the Card and on hover.
+  // Written in Card settings, it goes to README.md and shows on hover; the
+  // Card's face has its name and status line.
   const editor = new CardEditorModel(s, code)
   editor.meta = parse('{"title":"Card","description":"logs the value"}')
   assert.ok(await editor.apply())
   assert.equal(str(get(s.cardMeta(code), 'description')), 'logs the value')
   assert.equal(s.nodeData(code).summary, 'logs the value')
   assert.deepEqual(s.cardDetails(code), ['logs the value'])
-  assert.ok(new CardGeometry(s.nodeData(code), 'topToBottom').summary)
+  const g = new CardGeometry(s.nodeData(code))
+  assert.ok(g.face && !g.summary)
 }
 
 {
@@ -45,7 +47,7 @@ const session = () => {
     const k = await s.addCard(kind, [], { x: 0, y: 0 })
     s.updateMeta(k, (m) => m.set('description', 'what it does'))
     await s.save()
-    assert.ok(!new CardGeometry(s.nodeData(k), 'topToBottom').summary, kind)
+    assert.ok(!new CardGeometry(s.nodeData(k)).summary, kind)
     assert.deepEqual(s.cardDetails(k), ['what it does'], kind)
   }
 }

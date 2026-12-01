@@ -1,14 +1,25 @@
+import { rpcErrorText } from '../wire/rpc'
 import { useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import type { LiveView, ViewMessage } from '../model/liveViews'
-import { errorText } from '../model/session'
+import { dragRects, notifyRequest, type ViewRequest } from '../model/viewRequests'
 
 export type SendHtmlView = (view: LiveView, bytes: Uint8Array<ArrayBuffer>, to: string) => Promise<unknown>
 export type ReadHtmlView = (view: LiveView, signal: AbortSignal) => Promise<string>
 
 /** Each mount owns both frame contexts and the subscription to its view. */
-export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: ReadHtmlView; send: SendHtmlView }) {
+/** The isolated frame's permissions: the view may write the clipboard and read gamepads. */
+export const viewFrameAllow = 'clipboard-write *; gamepad *'
+
+export function HtmlViewFrame({ view, read, send, request }: {
+  view: LiveView; read: ReadHtmlView; send: SendHtmlView
+  /** The view's requests of its window; true when done. */
+  request?: (request: ViewRequest) => boolean
+}) {
   const frame = useRef<HTMLIFrameElement>(null)
+  // The latest handler, without remounting the frame when it changes.
+  const handler = useRef(request)
+  handler.current = request
   const url = './modules/viewer.html'
   const [error, setError] = useState('')
   const [messageError, setMessageError] = useState('')
@@ -68,7 +79,7 @@ export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: Read
         try {
           await send(view, bytes, to)
         } catch (cause) {
-          error = errorText(cause)
+          error = rpcErrorText(cause)
           if (!loading.signal.aborted) setMessageError(error)
         } finally {
           reverseBytes -= size
@@ -88,6 +99,16 @@ export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: Read
         outstanding.delete(data.ticket)
       } else if (data?.tsugumi === 'messageDropped') {
         setMessageError(L('ビューのメッセージを送信できませんでした'))
+      } else if (data?.tsugumi === 'request' && Number.isSafeInteger(data.id)) {
+        const asked = data.kind === 'notify' ? notifyRequest(data.value)
+          : data.kind === 'size' && Number.isInteger(data.value?.width) && Number.isInteger(data.value?.height) &&
+            data.value.width > 0 && data.value.height > 0
+            ? { kind: 'size' as const, width: data.value.width as number, height: data.value.height as number } : undefined
+        const done = !!asked && !!handler.current?.(asked)
+        post({ type: 'sendResult', id: data.id, size: 0, error: done ? undefined : L('ビューの要求を受け付けませんでした') })
+      } else if (data?.tsugumi === 'drag') {
+        const rects = dragRects(data.rects)
+        if (rects) handler.current?.({ kind: 'drag', rects })
       } else if (data?.tsugumi === 'send' && data.bytes instanceof ArrayBuffer &&
         typeof data.to === 'string' && Number.isSafeInteger(data.id)) {
         const bytes = new Uint8Array(data.bytes)
@@ -115,7 +136,7 @@ export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: Read
       if (loading.signal.aborted) return
       release()
       stop()
-      setError(errorText(cause))
+      setError(rpcErrorText(cause))
     })
     return () => {
       loading.abort()
@@ -127,7 +148,7 @@ export function HtmlViewFrame({ view, read, send }: { view: LiveView; read: Read
   }, [view, read, send, url])
 
   return <>
-    <iframe ref={frame} sandbox="allow-scripts" src={url} title={view.name} hidden={!!error} />
+    <iframe ref={frame} sandbox="allow-scripts" allow={viewFrameAllow} src={url} title={view.name} hidden={!!error} />
     {messageError && <p className="caption" role="alert">{messageError}</p>}
     {error && <p className="caption" role="alert">{L('ビューを読み込めません: {0}', error)}</p>}
   </>

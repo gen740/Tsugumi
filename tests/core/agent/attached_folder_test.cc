@@ -58,7 +58,7 @@ TEST_F(AttachedFolderTest, BoundsFilesAndPageSizesAndRejectsSpecialFiles) {
   std::filesystem::resize_file(root / "note.txt", 200u << 20);
   const auto page = Read({{"path", "\"note.txt\""}});
   EXPECT_EQ(json::Text(page, "size_bytes"), std::to_string(200u << 20));
-  EXPECT_NE(json::Get(page, "bytes").find("base64"), std::string::npos);
+  EXPECT_TRUE(json::Get(page, "bytes").contains("base64"));
   EXPECT_EQ(json::Text(page, "next_offset"), "262144");
   ASSERT_EQ(::mkfifo((root / "fifo").c_str(), 0600), 0);
   EXPECT_THROW(Read({{"path", "\"fifo\""}}), FolderReadFailure);

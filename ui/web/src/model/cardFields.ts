@@ -6,10 +6,12 @@ export const recordSettings = ['project', 'on', 'off'] as const
 /** Values written when converting a Draft in the editor. */
 export function implementedCard(kind: string, symbol: string, systems: string[]): JObj {
   const definition = obj([['type', kind], ['symbol', symbol]])
-  if (['code', 'merge', 'collect'].includes(kind)) {
+  if (['code', 'merge', 'collect', 'checkpoint'].includes(kind)) {
     definition.set('maxRuns', num(1))
     definition.set('recordIO', 'project')
   }
+  if (kind === 'checkpoint')
+    definition.set('notification', obj([['title', ''], ['body', ''], ['sound', 'dekita']]))
   if (kind === 'merge') definition.set('inputs', [obj([['name', 'a']]), obj([['name', 'b']])])
   if (kind === 'code') {
     definition.set('inputs', [])
@@ -17,6 +19,7 @@ export function implementedCard(kind: string, symbol: string, systems: string[])
     definition.set('timeoutSeconds', num(0))
     definition.set('buildTimeoutSeconds', num(0))
     definition.set('recordLogs', 'project')
+    definition.set('pushOutputs', 'project')
     definition.set('sandbox', obj([['filesystem', true], ['pid', true], ['ipc', true], ['identity', true],
       ['limits', obj([['cpu', num(0)], ['memoryMiB', num(0)]])]]))
     definition.set('grants', obj([['network', false], ['gui', false]]))

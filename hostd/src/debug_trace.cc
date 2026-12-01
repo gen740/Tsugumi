@@ -37,7 +37,7 @@ auto Call(client::Connection& connection, R::RequestPayload type, Build build)
               kPeerDeadline)
           .get();
   if (response.error)
-    throw Failure("unavailable", "Project trace connection lost");
+    throw Failure(FailureCode::unavailable, "Project trace connection lost");
   return std::move(response.bytes);
 }
 }  // namespace
@@ -59,7 +59,7 @@ auto DebugTrace::Subscribe(ConnId conn, bool catalog) -> void {
   std::lock_guard lock(feed_->mutex);
   if (!feed_->viewer) feed_->viewer = conn;
   if (feed_->viewer != conn)
-    throw Failure("busy",
+    throw Failure(FailureCode::busy,
                   "Only the subscribed viewer can watch RPC trace changes");
   if (catalog) feed_->catalog_armed = true;
 }
@@ -92,7 +92,8 @@ auto DebugTrace::Query(Peer& peer, const std::string& project,
       auto started = peer.connection->Start();
       if (started.wait_for(kPeerDeadline) != std::future_status::ready ||
           started.get())
-        throw Failure("unavailable", "Cannot connect to project trace");
+        throw Failure(FailureCode::unavailable,
+                      "Cannot connect to project trace");
       auto hello =
           Call(*peer.connection, R::RequestPayload::SessionHelloRequest,
                [&](auto& builder) {
@@ -105,7 +106,8 @@ auto DebugTrace::Query(Peer& peer, const std::string& project,
                });
       const auto* reply = R::GetMessage(hello.data())->payload_as_Reply();
       if (!reply || !reply->value_as_HelloResult())
-        throw Failure("unavailable", "Project trace authentication failed");
+        throw Failure(FailureCode::unavailable,
+                      "Project trace authentication failed");
       const std::weak_ptr<Feed> feed = feed_;
       peer.connection->OnEvent([feed, project](client::Bytes bytes) {
         const auto* note =
@@ -136,7 +138,8 @@ auto DebugTrace::Query(Peer& peer, const std::string& project,
     const auto* reply = R::GetMessage(response.data())->payload_as_Reply();
     const auto* snapshot = reply ? reply->value_as_TraceSnapshot() : nullptr;
     if (!snapshot)
-      throw Failure("unavailable", "Project trace request was rejected");
+      throw Failure(FailureCode::unavailable,
+                    "Project trace request was rejected");
     peer.mode = static_cast<trace::Mode>(snapshot->mode());
     auto result = std::unique_ptr<T::SnapshotT>(snapshot->UnPack());
     result->generation = peer.generation;
@@ -188,7 +191,7 @@ auto DebugTrace::Handle(ConnId conn, const T::HostTraceRequest& request,
   Subscribe(conn, !source);
   if (auto mode = request.mode()) {
     if (*mode > static_cast<uint8_t>(T::Mode::MAX))
-      throw Failure("invalid_request", "Unknown RPC trace mode");
+      throw Failure(FailureCode::invalid_request, "Unknown RPC trace mode");
     trace::SetMode(static_cast<trace::Mode>(*mode));
   }
   T::HostTraceT result;
@@ -200,13 +203,13 @@ auto DebugTrace::Handle(ConnId conn, const T::HostTraceRequest& request,
     } else {
       auto peer = peers_.find(source->str());
       if (peer == peers_.end() || !peer->second.connection)
-        throw Failure("unavailable", "Project trace is unavailable");
+        throw Failure(FailureCode::unavailable, "Project trace is unavailable");
       const auto after =
           request.generation() == peer->second.generation ? request.after() : 0;
       result.snapshot = Query(peer->second, peer->first, std::nullopt, after);
       if (!result.snapshot) {
         peer->second.connection->Close();
-        throw Failure("unavailable", "Project trace is unavailable");
+        throw Failure(FailureCode::unavailable, "Project trace is unavailable");
       }
     }
     return result;

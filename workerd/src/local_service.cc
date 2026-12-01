@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <map>
+#include <print>
 #include <stdexcept>
 #include <thread>
 
@@ -13,6 +14,7 @@ namespace L = Tsugumi::LocalWorker;
 namespace {
 auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
   struct Held {
+    std::string run;
     std::string card;
     uint64_t generation;
     std::unique_ptr<WorkerProc> worker;
@@ -26,7 +28,7 @@ auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
     if (!receive_local(fd, packet)) return;
     const auto& request = *packet.message;
     L::MessageT reply;
-    std::optional<std::array<int, 4>> descriptors;
+    std::optional<WorkerProc::Descriptors> descriptors;
     try {
       switch (request.action) {
         case L::Action::Acquire: {
@@ -69,7 +71,8 @@ auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
             spawn.binds.push_back(
                 {bind->source, bind->target, bind->write, bind->name});
           auto lease =
-              pool.acquire(request.card, request.key, spawn, request.reuse);
+              pool.acquire(request.run, request.card, request.key, spawn,
+                           request.reuse);
           reply.lease = next_lease;
           next_lease += kLocalWorkerChannels;
           reply.reused = lease.reused;
@@ -79,12 +82,14 @@ auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
                               .string();
           reply.call_id = lease.worker->call_id();
           reply.artifact_scratch = lease.worker->artifact_scratch().string();
+          reply.worker_pid = lease.worker->process_id();
           try {
             descriptors = lease.worker->hand_over();
-            held.emplace(reply.lease, Held{request.card, lease.generation,
-                                           std::move(lease.worker)});
+            held.emplace(reply.lease,
+                         Held{request.run, request.card, lease.generation,
+                              std::move(lease.worker)});
           } catch (...) {
-            pool.release(request.card, lease.generation,
+            pool.release(request.run, request.card, lease.generation,
                          std::move(lease.worker), false);
             throw;
           }
@@ -95,6 +100,9 @@ auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
           break;
         case L::Action::Clear:
           pool.clear();
+          break;
+        case L::Action::EndRun:
+          pool.end_run(request.run);
           break;
         case L::Action::Release:
         case L::Action::ClearScratch:
@@ -110,7 +118,8 @@ auto serve_connection(int fd, WorkerPool& pool, size_t channel) -> void {
           else {
             worker->set_call_id(request.call_id);
             if (request.keep) worker->resume_logs();
-            pool.release(it->second.card, it->second.generation,
+            pool.release(it->second.run, it->second.card,
+                         it->second.generation,
                          std::move(worker), request.keep, request.reason);
             held.erase(it);
           }
@@ -140,7 +149,7 @@ auto serve_local(std::span<const int> fds, const std::filesystem::path& scratch)
       try {
         serve_connection(fd, pool, channel);
       } catch (const std::exception& error) {
-        std::fprintf(stderr, "tsugumi-workerd: %s\n", error.what());
+        std::println(stderr, "tsugumi-workerd: {}", error.what());
       }
       disconnect();
     });

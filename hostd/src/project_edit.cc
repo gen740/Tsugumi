@@ -1,8 +1,5 @@
 #include "host/project_edit.hh"
 
-#include "host/layout_file.hh"
-#include "host/save.hh"
-
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -11,91 +8,19 @@
 
 #include "host/document_edits.hh"
 #include "host/failure.hh"
+#include "host/layout_file.hh"
 #include "host/layout_saving.hh"
+#include "host/save.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
 namespace {
 namespace H = Tsugumi::Host;
 namespace json = ::tsugumi::json;
-struct Span {
-  size_t start = 0, end = 0, member_start = 0;
-  std::string key;
-  char kind = 0;
-  std::vector<Span> children;
-};
-// Grammar and UTF-8 have already been validated by schema::decode. The scanner
-// only locates spans; it never converts a JSON number to a machine number.
-class Spans {
- public:
-  explicit Spans(const std::string& text) : text_(text) {}
-  auto Value() -> Span {
-    Space();
-    Span node;
-    node.start = pos_;
-    node.member_start = pos_;
-    node.kind = text_.at(pos_);
-    if (node.kind == '{' || node.kind == '[') {
-      const auto end = node.kind == '{' ? '}' : ']';
-      ++pos_;
-      Space();
-      while (text_.at(pos_) != end) {
-        const auto start = pos_;
-        std::string key;
-        if (node.kind == '{') {
-          const auto key_start = pos_;
-          String();
-          key = json::String(text_.substr(key_start, pos_ - key_start));
-          Space();
-          ++pos_;
-        }
-        auto child = Value();
-        child.key = std::move(key);
-        child.member_start = start;
-        node.children.push_back(std::move(child));
-        Space();
-        if (text_.at(pos_) == end) break;
-        ++pos_;
-        Space();
-      }
-      ++pos_;
-    } else if (node.kind == '"') {
-      String();
-    } else {
-      while (pos_ < text_.size() &&
-             !std::isspace(static_cast<unsigned char>(text_[pos_])) &&
-             text_[pos_] != ',' && text_[pos_] != ']' && text_[pos_] != '}')
-        ++pos_;
-    }
-    node.end = pos_;
-    return node;
-  }
-
- private:
-  auto Space() -> void {
-    while (pos_ < text_.size() &&
-           std::isspace(static_cast<unsigned char>(text_[pos_])))
-      ++pos_;
-  }
-  auto String() -> void {
-    ++pos_;
-    while (text_.at(pos_) != '"') {
-      if (text_[pos_] == '\\') ++pos_;
-      ++pos_;
-    }
-    ++pos_;
-  }
-  const std::string& text_;
-  size_t pos_ = 0;
-};
-auto ValidJson(const std::string& value) -> void {
-  schema::Json parsed;
-  if (auto error = schema::decode(value, parsed))
-    throw Failure("validation_failed", error->message);
-}
 auto Matches(const std::string& document, const Span& child,
              const json::Members& keys) -> bool {
   if (child.kind != '{') return false;
@@ -122,9 +47,9 @@ auto MentionedInputs(const std::string& document,
     if (!step) return {};
     const Span* next = nullptr;
     for (const auto& child : target->children)
-      if (step->match_json.empty()
+      if (!step->match
               ? child.key == step->field
-              : Matches(document, child, json::Object(step->match_json))) {
+              : Matches(document, child, StructuredMembers(*step->match))) {
         next = &child;
         break;
       }
@@ -152,10 +77,6 @@ auto MentionedInputs(const std::string& document,
 auto SourceBytes(const std::vector<uint8_t>& value) -> std::string {
   return std::string(value.begin(), value.end());
 }
-auto EncodedBytes(const std::string& bytes) -> std::string {
-  return json::Encode(
-      json::Members{{"base64", json::Quote(crypto::base64(bytes))}});
-}
 auto TreePrefix(const std::string& prefix) -> bool {
   if (!prefix.ends_with('/') || !fs::valid_relative_path(prefix + "file"))
     return false;
@@ -178,7 +99,8 @@ auto CheckCardPath(std::string_view path) -> void {
       path.remove_prefix(prefix.size());
       const auto slash = path.find('/');
       if (slash == path.npos || !valid_name(path.substr(0, slash)))
-        throw Failure("invalid_path", "Invalid Card id in document path");
+        throw Failure(FailureCode::invalid_path,
+                      "Invalid Card id in document path");
       path.remove_prefix(slash + 1);
       if (prefix == kDefinition) return;
     }
@@ -191,10 +113,6 @@ auto DefinitionRoot(const std::string& path) -> std::string {
              ? root
              : std::string{};
 }
-auto Change(const std::string& kind, json::Members value) -> std::string {
-  return json::Encode(json::Members{{"value_type", json::Quote(kind)},
-                                    {"value", json::Encode(value)}});
-}
 }  // namespace
 
 auto EditProjectField(const std::string& document,
@@ -202,8 +120,8 @@ auto EditProjectField(const std::string& document,
   ValidJson(document);
   std::string target_name = edit.file_path;
   for (const auto& step : edit.selector) {
-    target_name += step->match_json.empty() ? "." + step->field
-                                            : "[" + step->match_json + "]";
+    target_name += !step->match ? "." + step->field
+                                : "[" + StructuredText(*step->match) + "]";
   }
   if (edit.old_value->present) ValidJson(edit.old_value->json);
   if (edit.new_value->present) ValidJson(edit.new_value->json);
@@ -213,21 +131,19 @@ auto EditProjectField(const std::string& document,
   size_t index = 0;
   for (size_t step_index = 0; step_index < edit.selector.size(); ++step_index) {
     const auto& step = edit.selector[step_index];
-    if (step->field.empty() == step->match_json.empty())
+    if (step->field.empty() == !step->match)
       throw Failure(
-          "invalid_request",
+          FailureCode::invalid_request,
           target_name + ": selector requires exactly one field or keyed match");
     json::Members keys;
-    if (!step->match_json.empty()) {
-      keys = json::Object(step->match_json, edit.file_path + ".selector[" +
-                                                std::to_string(step_index) +
-                                                "].match");
+    if (step->match) {
+      keys = StructuredMembers(*step->match);
       if (keys.empty() || target->kind != '[')
         throw Failure(
-            "invalid_request",
+            FailureCode::invalid_request,
             target_name + ": keyed match requires an array and nonempty keys");
     } else if (target->kind != '{') {
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     target_name + ": field selector requires an object");
     }
     parent = target;
@@ -238,7 +154,7 @@ auto EditProjectField(const std::string& document,
                        : Matches(document, child, keys)) {
         if (target)
           throw Failure(
-              "value_conflict",
+              FailureCode::value_conflict,
               target_name + ": selector matched more than one entity");
         target = &child;
         index = n;
@@ -247,7 +163,7 @@ auto EditProjectField(const std::string& document,
     if (!target) {
       if (step_index + 1 != edit.selector.size()) {
         if (edit.old_value->present)
-          throw Failure("target_missing",
+          throw Failure(FailureCode::target_missing,
                         target_name + ": selector parent is missing");
         if (!edit.new_value->present) return document;
         // An absent leaf may create its absent containers. On reinspection
@@ -256,16 +172,16 @@ auto EditProjectField(const std::string& document,
         auto value = edit.new_value->json;
         for (size_t i = edit.selector.size(); i > step_index + 1; --i) {
           const auto& child = edit.selector[i - 1];
-          if (child->field.empty() == child->match_json.empty())
-            throw Failure("invalid_request",
+          if (child->field.empty() == !child->match)
+            throw Failure(FailureCode::invalid_request,
                           target_name + ": invalid selector");
-          if (child->match_json.empty())
+          if (!child->match)
             value = json::Encode(json::Members{{child->field, value}});
           else {
             if (!Matches(value, Spans(value).Value(),
-                         json::Object(child->match_json)))
+                         StructuredMembers(*child->match)))
               throw Failure(
-                  "invalid_request",
+                  FailureCode::invalid_request,
                   target_name +
                       ": inserted entity does not match its selector");
             value = json::Encode(std::vector<std::string>{value});
@@ -276,7 +192,7 @@ auto EditProjectField(const std::string& document,
         return EditProjectField(document, inserted);
       }
       if (edit.old_value->present)
-        throw Failure("value_conflict",
+        throw Failure(FailureCode::value_conflict,
                       target_name +
                           ": selected value is missing; write old_value as "
                           "{\"present\":false} to insert it");
@@ -284,7 +200,7 @@ auto EditProjectField(const std::string& document,
       if (!keys.empty() && !Matches(edit.new_value->json,
                                     Spans(edit.new_value->json).Value(), keys))
         throw Failure(
-            "invalid_request",
+            FailureCode::invalid_request,
             target_name +
                 ": inserted entity does not match its keyed selector");
       auto inserted = (parent->children.empty() ? "" : ",") +
@@ -299,7 +215,7 @@ auto EditProjectField(const std::string& document,
       document.substr(target->start, target->end - target->start);
   if (!edit.old_value->present ||
       !DocumentsEqual(current, edit.old_value->json))
-    throw Failure("value_conflict",
+    throw Failure(FailureCode::value_conflict,
                   target_name +
                       ": selected value differs from old_value; reread the "
                       "selected field and write old_value as {\"present\":true,"
@@ -307,18 +223,18 @@ auto EditProjectField(const std::string& document,
   auto result = document;
   if (edit.new_value->present) {
     // Replacing a keyed entity must preserve the identity used to select it.
-    if (!edit.selector.empty() && !edit.selector.back()->match_json.empty() &&
+    if (!edit.selector.empty() && edit.selector.back()->match &&
         !Matches(edit.new_value->json, Spans(edit.new_value->json).Value(),
-                 json::Object(edit.selector.back()->match_json)))
+                 StructuredMembers(*edit.selector.back()->match)))
       throw Failure(
-          "invalid_request",
+          FailureCode::invalid_request,
           target_name +
               ": replacement changes its permanent selector identity");
     result.replace(target->start, target->end - target->start,
                    edit.new_value->json);
   } else {
     if (!parent)
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "use guarded file removal to delete a document");
     auto start = target->member_start;
     auto end = target->end;
@@ -500,7 +416,11 @@ auto ReverseFields(const std::string& path,
         for (const auto& id : ids) {
           auto steps = selector;
           H::ProjectSelectorT step;
-          step.match_json = json::Encode(json::Members{{identity, id}});
+          step.match = std::make_unique<H::StructuredValueT>();
+          step.match->kind = H::ValueKind::Object;
+          auto member = ParseStructuredValue(id);
+          member->key = identity;
+          step.match->children.push_back(std::move(member));
           steps.push_back(std::move(step));
           ReverseFields(
               path, aa.contains(id) ? std::optional(aa.at(id)) : std::nullopt,
@@ -527,7 +447,7 @@ auto ReverseFields(const std::string& path,
 }
 }  // namespace
 
-auto ReverseProjectChanges(const json::Members& plan, const SaveBase& base,
+auto ReverseProjectChanges(const SavePlan& plan, const SaveBase& base,
                            const EditFileRead& read) -> H::ProjectEditsT {
   using document_text::Schema;
   const auto canonical = [](Schema schema, const std::string& path,
@@ -579,63 +499,47 @@ auto ReverseProjectChanges(const json::Members& plan, const SaveBase& base,
       after[path] = std::move(bytes);
     }
   };
-  for (const auto& raw : json::Array(json::Get(plan, "changes", "[]"))) {
-    const auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    const auto value = json::Object(json::Get(change, "value", "{}"));
-    if (type == "SetProject")
+  for (const auto& change : plan.changes) {
+    const auto& value = change->value;
+    if (auto project = value.AsSetProject())
       after["tsugumi.json"] =
-          canonical(Schema::Project, "tsugumi.json", json::Text(value, "json"));
-    else if (type == "SetLayout")
-      layout_update("layout.bin").layout =
-          DecodeSourceBytes(json::Get(value, "layout", "\"\""));
-    else if (type == "PutDefinition") {
-      const auto dir = "definitions/" + json::Text(value, "id") + '/';
-      for (const auto& [key, file] : {std::pair{"card_json", "_card.json"},
-                                      {"readme", "README.md"},
-                                      {"comments_json", "_comments.json"}}) {
-        const auto path = dir + file;
-        auto bytes = json::Text(value, key);
-        if (bytes.empty()) {
-          if (value.contains(key) ||
-              json::Bool(json::Get(value, std::string("keep_") +
-                                             (std::string_view(key) == "readme"
-                                                  ? "readme" : "comments"))))
-            continue;
-          after[path] = std::nullopt;
-        } else {
-          if (std::string_view(key) == "card_json")
-            bytes = canonical(Schema::Card, path, bytes);
-          if (std::string_view(key) == "comments_json")
-            bytes = canonical(Schema::Comments, path, bytes);
-          after[path] = std::move(bytes);
-        }
-      }
-    } else if (type == "RemoveDefinition") {
-      const auto dir = "definitions/" + json::Text(value, "id") + '/';
-      for (const auto& [path, ignored] : base.files) {
-        (void)ignored;
+          canonical(Schema::Project, "tsugumi.json", project->json);
+    else if (auto layout = value.AsSetLayout())
+      layout_update("layout.bin").layout = SourceBytes(layout->layout);
+    else if (auto put = value.AsPutDefinition()) {
+      const auto dir = "definitions/" + put->id + '/';
+      if (!put->card_json.empty())
+        after[dir + "_card.json"] =
+            canonical(Schema::Card, dir + "_card.json", put->card_json);
+      if (put->readme && !put->readme->text.empty())
+        after[dir + "README.md"] = put->readme->text;
+      else if (!put->readme && !put->keep_readme)
+        after[dir + "README.md"] = std::nullopt;
+      if (put->comments && !put->comments->text.empty())
+        after[dir + "_comments.json"] = canonical(
+            Schema::Comments, dir + "_comments.json", put->comments->text);
+      else if (!put->comments && !put->keep_comments)
+        after[dir + "_comments.json"] = std::nullopt;
+    } else if (auto remove = value.AsRemoveDefinition()) {
+      const auto dir = "definitions/" + remove->id + '/';
+      for (const auto& path : ProjectPaths(base))
         if (path.starts_with(dir)) after[path] = std::nullopt;
-      }
-      for (const auto& raw_source :
-           json::Array(json::Get(base.snapshot, "sources", "[]"))) {
-        const auto path = json::Text(json::Object(raw_source), "path");
-        if (path.starts_with(dir)) after[path] = std::nullopt;
-      }
-    } else if (type == "SetProjectLock") {
+    } else if (auto lock = value.AsSetProjectLock()) {
       // Explicit lock updates have no undo. Pins installed with a new
       // external leave with the rest of that external's tree.
-      const auto path = json::Text(value, "path");
-      if (path.starts_with("externals/") && value.contains("json") &&
-          !original(path))
-        store_source(path, json::Text(value, "json"));
-    } else if (type == "PutSource") {
-      store_source(json::Text(value, "path"),
-                   DecodeSourceBytes(json::Get(value, "bytes")));
-    } else if (type == "RemoveSource") {
-      store_source(json::Text(value, "path"), std::nullopt);
+      if (lock->path.starts_with("externals/") &&
+          lock->content.AsLockFileCopy() && !original(lock->path))
+        store_source(lock->path,
+                     SourceBytes(lock->content.AsLockFileCopy()->bytes));
+    } else if (auto put = value.AsPutSource()) {
+      store_source(put->path, SourceBytes(put->bytes));
+    } else if (auto remove = value.AsRemoveSource()) {
+      store_source(remove->path, std::nullopt);
     } else {
-      throw Failure("invalid_request", "unsupported operation change: " + type);
+      throw Failure(
+          FailureCode::invalid_request,
+          "unsupported operation change: " +
+              std::string(Tsugumi::HostSave::EnumNameSaveValue(value.type)));
     }
   }
   for (const auto& [path, layout] : layout_updates)
@@ -737,7 +641,7 @@ auto ReverseProjectChanges(const json::Members& plan, const SaveBase& base,
 auto PrepareProjectEdits(
     const H::ProjectEditsT& edits, const SaveBase& base,
     const EditFileRead& read,
-    const std::function<void(const std::string&)>& authorize) -> json::Members {
+    const std::function<void(const std::string&)>& authorize) -> SavePlan {
   // Expand form edits here so Mac and Web share field/entity selection.
   H::ProjectEditsT expanded;
   bool has_json = false;
@@ -763,7 +667,8 @@ auto PrepareProjectEdits(
         };
         const auto was = text(before), now = text(after);
         if (was != current)
-          throw Failure("value_conflict", edit.file_path + ": document changed");
+          throw Failure(FailureCode::value_conflict,
+                        edit.file_path + ": document changed");
         if (now == current) continue;
         auto value = std::make_unique<H::ProjectEditT>();
         if (now) {
@@ -785,7 +690,7 @@ auto PrepareProjectEdits(
         continue;
       }
       if (!current && after) {
-        if (before) throw Failure("target_missing", edit.file_path);
+        if (before) throw Failure(FailureCode::target_missing, edit.file_path);
         H::ProjectFilePutT put;
         put.file_path = edit.file_path;
         put.expect_missing = true;
@@ -795,7 +700,7 @@ auto PrepareProjectEdits(
         expanded.edits.push_back(std::move(value));
       } else if (before && !after) {
         if (!current || !DocumentsEqual(*current, *before))
-          throw Failure("value_conflict",
+          throw Failure(FailureCode::value_conflict,
                         edit.file_path + ": document changed");
         H::ProjectFileRemoveT remove;
         remove.file_path = edit.file_path;
@@ -817,12 +722,12 @@ auto PrepareProjectEdits(
     }
   }
   if (has_json) {
-    if (expanded.edits.empty())
-      return {{"base_rev", json::Get(base.snapshot, "rev")}, {"changes", "[]"}};
+    if (expanded.edits.empty()) return NewSavePlan(base.revision);
     return PrepareProjectEdits(expanded, base, read, authorize);
   }
   if (edits.edits.empty())
-    throw Failure("invalid_request", "project_edit requires at least one edit");
+    throw Failure(FailureCode::invalid_request,
+                  "project_edit requires at least one edit");
   EditFiles originals, files;
   std::map<std::string, std::set<std::string>> mentioned_inputs;
   std::set<std::string> replaced_projects, removed_definitions;
@@ -846,7 +751,7 @@ auto PrepareProjectEdits(
             ? (!hash.empty() || value.has_value())
             : (hash.empty() || !value || crypto::sha256_hex(*value) != hash))
       throw Failure(
-          "source_changed",
+          FailureCode::source_changed,
           path + (!value
                       ? ": file is missing; resend put with "
                         "expect_missing:true and no expected_hash"
@@ -867,12 +772,12 @@ auto PrepareProjectEdits(
     }
     if (const auto* tree = entry->value.AsProjectTreeEdit()) {
       if (!TreePrefix(tree->prefix))
-        throw Failure("invalid_path", tree->prefix);
+        throw Failure(FailureCode::invalid_path, tree->prefix);
       std::map<std::string, std::string> expected, replacement;
       for (const auto& hash : tree->expected) {
         if (!hash->path.starts_with(tree->prefix) ||
             !expected.emplace(hash->path, hash->hash).second)
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         tree->prefix + ": invalid file closure");
       }
       std::set<std::string> actual;
@@ -883,14 +788,14 @@ auto PrepareProjectEdits(
         actual.erase(path);
       }
       if (!actual.empty())
-        throw Failure("source_changed",
+        throw Failure(FailureCode::source_changed,
                       *actual.begin() + ": folder has a later file");
       for (const auto& [path, hash] : expected)
         guard(path, file(path), hash, false);
       for (const auto& item : tree->files) {
         if (!item->path.starts_with(tree->prefix) ||
             !replacement.emplace(item->path, SourceBytes(item->bytes)).second)
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         tree->prefix + ": invalid replacement file");
         file(item->path);
       }
@@ -903,14 +808,14 @@ auto PrepareProjectEdits(
           std::count(tree->prefix.begin(), tree->prefix.end(), '/') == 2 &&
           !replacement.contains(tree->prefix + "_card.json")) {
         if (!replacement.empty())
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         tree->prefix + ": definition root is required");
         removed_definitions.insert(
             tree->prefix.substr(12, tree->prefix.size() - 13));
       }
     } else if (const auto* field = entry->value.AsProjectFieldEdit()) {
       auto& text = file(field->file_path);
-      if (!text) throw Failure("target_missing", field->file_path);
+      if (!text) throw Failure(FailureCode::target_missing, field->file_path);
       auto edited = EditProjectField(*text, *field);
       if (field->file_path == "tsugumi.json" ||
           field->file_path.ends_with("/tsugumi.json")) {
@@ -923,9 +828,9 @@ auto PrepareProjectEdits(
       text = std::move(edited);
     } else if (const auto* replace = entry->value.AsProjectTextEdit()) {
       auto& text = file(replace->file_path);
-      if (!text) throw Failure("target_missing", replace->file_path);
+      if (!text) throw Failure(FailureCode::target_missing, replace->file_path);
       if (replace->old_string.empty() || replace->expected_matches == 0)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "old_string and expected_matches must be nonempty");
       size_t count = 0, offset = 0;
       while ((offset = text->find(replace->old_string, offset)) !=
@@ -934,7 +839,7 @@ auto PrepareProjectEdits(
         offset += replace->old_string.size();
       }
       if (count != replace->expected_matches)
-        throw Failure("value_conflict",
+        throw Failure(FailureCode::value_conflict,
                       replace->file_path + ": old_string match count differs");
       offset = 0;
       for (size_t n = 0; n < count; ++n) {
@@ -955,7 +860,7 @@ auto PrepareProjectEdits(
       auto& from = file(move->file_path);
       auto& to = file(move->to);
       if (move->file_path == move->to)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "file move source and destination are identical");
       guard(move->file_path, from, move->expected_hash, false);
       guard(move->to, to, move->expected_destination_hash,
@@ -967,14 +872,14 @@ auto PrepareProjectEdits(
         const auto at = old_root.rfind("definitions/");
         if (new_root.rfind("definitions/") != at ||
             old_root.substr(0, at) != new_root.substr(0, at))
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         "Rename a subgraph within its project");
         subgraph_renames.emplace_back(old_root, new_root);
       }
       to = std::move(from);
       from.reset();
     } else
-      throw Failure("invalid_request", "missing project edit body");
+      throw Failure(FailureCode::invalid_request, "missing project edit body");
   }
   // The file move identifies the old and new ids. The caller edits the
   // canvas and its references in the same operation.
@@ -986,9 +891,11 @@ auto PrepareProjectEdits(
     if (std::ranges::any_of(known, [&](const auto& path) {
           return path.starts_with(new_root) || path.starts_with(new_tree);
         }))
-      throw Failure("value_conflict", "Subgraph rename destination exists");
+      throw Failure(FailureCode::value_conflict,
+                    "Subgraph rename destination exists");
     if (!file(old_tree + "tsugumi.json"))
-      throw Failure("invalid_document", "Missing child project: " + old_tree);
+      throw Failure(FailureCode::invalid_document,
+                    "Missing child project: " + old_tree);
     for (const auto& [from, to] :
          {std::pair{old_root, new_root}, std::pair{old_tree, new_tree}}) {
       for (const auto& path : known) {
@@ -999,7 +906,7 @@ auto PrepareProjectEdits(
         const auto destination = to + path.substr(from.size());
         auto& after = file(destination);
         if (after)
-          throw Failure("value_conflict",
+          throw Failure(FailureCode::value_conflict,
                         "Rename destination exists: " + destination);
         after = std::move(before);
         before.reset();
@@ -1031,7 +938,7 @@ auto PrepareProjectEdits(
     const auto at = path.rfind("definitions/");
     if (at == std::string::npos) continue;
     const auto id = path.substr(at + 12, path.size() - at - 23);
-    if (id.find('/') != std::string::npos) continue;
+    if (id.contains('/')) continue;
     const auto project_path = path.substr(0, at) + "tsugumi.json";
     if (replaced_projects.contains(project_path) ||
         mentioned_inputs[project_path].contains(id))
@@ -1069,7 +976,7 @@ auto PrepareProjectEdits(
     if (path == "tsugumi.lock" || !files.contains(project) ||
         files.at(project).has_value() == originals.at(project).has_value() ||
         bytes.has_value() != files.at(project).has_value())
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "Use the explicit nixPath lock update");
   }
   return ProjectSaveChanges(base, originals, files, removed_definitions);
@@ -1081,16 +988,13 @@ auto ProjectPaths(const SaveBase& base) -> std::set<std::string> {
     (void)ignored;
     paths.insert(path);
   }
-  for (const auto& raw : json::Array(json::Get(base.snapshot, "sources", "[]")))
-    paths.insert(json::Text(json::Object(raw), "path"));
+  for (const auto& [path, _] : base.sources) paths.insert(path);
   return paths;
 }
 namespace {
 auto SourceHash(const SaveBase& base, const std::string& path) -> std::string {
-  for (const auto& raw : json::Array(json::Get(base.snapshot, "sources", "[]")))
-    if (const auto source = json::Object(raw); json::Text(source, "path") == path)
-      return json::Text(source, "hash");
-  return {};
+  const auto found = base.sources.find(path);
+  return found == base.sources.end() ? std::string{} : found->second.hash;
 }
 
 // The changes that save a project's layout view: its layout.bin and the
@@ -1098,112 +1002,117 @@ auto SourceHash(const SaveBase& base, const std::string& path) -> std::string {
 void LayoutChanges(const SaveBase& base, const std::string& path,
                    const std::optional<std::string>& original,
                    const std::optional<std::string>& view,
-                   const EditFiles& files,
-                   std::vector<std::string>& changes) {
+                   const EditFiles& files, SavePlan& plan) {
   const auto prefix = path.substr(0, path.size() - 10);
   const auto before = original ? SplitLayoutView(*original) : LayoutFiles{};
   const auto after = view ? SplitLayoutView(*view) : LayoutFiles{};
   if (after.layout != before.layout || !original) {
     if (prefix.empty()) {
-      changes.push_back(
-          Change("SetLayout", {{"layout", EncodedBytes(after.layout)}}));
+      Tsugumi::RPC::SetLayoutT layout;
+      layout.layout.assign(after.layout.begin(), after.layout.end());
+      AddChange(plan, std::move(layout));
     } else {
       const auto hash = SourceHash(base, path);
-      json::Members value{{"path", json::Quote(path)}};
-      if (!hash.empty()) value["base_hash"] = json::Quote(hash);
-      if (after.layout.empty()) {
-        if (!hash.empty()) changes.push_back(Change("RemoveSource", value));
-      } else {
-        value["bytes"] = EncodedBytes(after.layout);
-        changes.push_back(Change("PutSource", std::move(value)));
-      }
+      if (!after.layout.empty())
+        EditSource(plan, path, hash, after.layout);
+      else if (!hash.empty())
+        EditSource(plan, path, hash, std::nullopt);
     }
   }
   for (const auto& [id, text] : after.notes) {
     const auto was = before.notes.find(id);
     if (was != before.notes.end() && was->second == text) continue;
     const auto note = NotePath(prefix, id);
-    if (files.contains(note)) continue;
-    json::Members value{{"path", json::Quote(note)},
-                        {"bytes", EncodedBytes(text)}};
-    if (const auto hash = SourceHash(base, note); !hash.empty())
-      value["base_hash"] = json::Quote(hash);
-    changes.push_back(Change("PutSource", std::move(value)));
+    if (!files.contains(note))
+      EditSource(plan, note, SourceHash(base, note), text);
   }
-  for (const auto& [id, text] : before.notes) {
+  for (const auto& [id, _] : before.notes) {
     if (after.notes.contains(id)) continue;
     const auto note = NotePath(prefix, id);
     if (files.contains(note)) continue;
-    if (const auto hash = SourceHash(base, note); !hash.empty())
-      changes.push_back(Change("RemoveSource", {{"path", json::Quote(note)},
-                                                {"base_hash", json::Quote(hash)}}));
+    if (auto hash = SourceHash(base, note); !hash.empty())
+      EditSource(plan, note, std::move(hash), std::nullopt);
   }
 }
 }  // namespace
 
 auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                         const EditFiles& files,
-                        const std::set<std::string>& removed_definitions)
-    -> json::Members {
-  std::vector<std::string> changes;
-  json::Members definitions;
+                        const std::set<std::string>& removed_definitions,
+                        LockWrite lock_write) -> SavePlan {
+  namespace R = Tsugumi::RPC;
+  namespace S = Tsugumi::HostSave;
+  auto plan = NewSavePlan(base.revision);
+  std::set<std::string> definitions;
   for (const auto& [path, content] : files) {
-    if (content == originals.at(path)) continue;
+    const auto& original = originals.at(path);
+    if (content == original) continue;
     if (path.starts_with("definitions/")) {
       const auto slash = path.find('/', 12);
       if (removed_definitions.contains(path.substr(12, slash - 12))) continue;
     }
     if (path == "tsugumi.json") {
       if (!content)
-        throw Failure("invalid_request", "root document cannot be removed");
-      changes.push_back(Change("SetProject", {{"json", json::Quote(*content)}}));
+        throw Failure(FailureCode::invalid_request,
+                      "root document cannot be removed");
+      S::SaveProjectT project;
+      project.json = *content;
+      AddChange(plan, std::move(project));
     } else if (Document::is_lock_file(path)) {
-      json::Members value{{"path", json::Quote(path)}};
-      if (originals.at(path))
-        value["base_hash"] =
-            json::Quote(crypto::sha256_hex(*originals.at(path)));
-      if (content) value["json"] = json::Quote(*content);
-      changes.push_back(Change("SetProjectLock", std::move(value)));
+      R::SetProjectLockT lock;
+      lock.path = path;
+      if (original) lock.base_hash = crypto::sha256_hex(*original);
+      if (content && lock_write == LockWrite::UpdatePins) {
+        const auto bytes =
+            document_text::parse(document_text::Schema::Lock, path, *content);
+        Tsugumi::Document::ProjectLockT update;
+        document_text::root<Tsugumi::Document::ProjectLock>(bytes).UnPackTo(
+            &update);
+        lock.content.Set(std::move(update));
+      } else if (content) {
+        R::LockFileCopyT copy;
+        copy.bytes.assign(content->begin(), content->end());
+        lock.content.Set(std::move(copy));
+      }
+      AddChange(plan, std::move(lock));
     } else if (path == "layout.bin" || IsExternalDocument(path, "layout.bin")) {
-      LayoutChanges(base, path, originals.at(path), content, files, changes);
+      LayoutChanges(base, path, original, content, files, plan);
     } else if (path.starts_with("definitions/") &&
                std::count(path.begin(), path.end(), '/') == 2 &&
                (path.ends_with("/_card.json") || path.ends_with("/README.md") ||
                 path.ends_with("/_comments.json"))) {
       if (!content && path.ends_with("/_card.json"))
-        throw Failure("invalid_request",
-                      "definition documents cannot be removed independently");
-      const auto slash = path.find('/', 12);
-      const auto id = path.substr(12, slash - 12);
-      definitions[id] = "{}";
+        throw Failure(FailureCode::invalid_request,
+                      "definition documents cannot be removed independently; "
+                      "delete the Card instead (canvas delete_cards)");
+      definitions.insert(path.substr(12, path.find('/', 12) - 12));
     } else {
-      json::Members value{{"path", json::Quote(path)}};
-      if (originals.at(path))
-        value["base_hash"] =
-            json::Quote(crypto::sha256_hex(*originals.at(path)));
-      if (content) value["bytes"] = EncodedBytes(*content);
-      changes.push_back(
-          Change(content ? "PutSource" : "RemoveSource", std::move(value)));
+      EditSource(plan, path, original ? crypto::sha256_hex(*original) : "",
+                 content);
     }
   }
-  for (const auto& id : removed_definitions)
-    changes.push_back(Change("RemoveDefinition", {{"id", json::Quote(id)}}));
-  for (const auto& [id, ignored] : definitions) {
-    (void)ignored;
-    json::Members value{{"id", json::Quote(id)},
-                        {"card_json", json::Quote("")}};
-    for (const auto& [name, key] : {std::pair{"_card.json", "card_json"},
-                                    {"README.md", "readme"},
-                                    {"_comments.json", "comments_json"}}) {
+  for (const auto& id : removed_definitions) {
+    R::RemoveDefinitionT remove;
+    remove.id = id;
+    AddChange(plan, std::move(remove));
+  }
+  for (const auto& id : definitions) {
+    S::SaveDefinitionT put;
+    put.id = id;
+    const auto field =
+        [&](const std::string& name) -> std::unique_ptr<S::AuthoredTextT> {
       const auto path = "definitions/" + id + '/' + name;
-      if (files.contains(path)) {
-        if (files.at(path)) value[key] = json::Quote(*files.at(path));
-      } else if (base.files.contains(path))
-        value[key] = json::Quote(base.files.at(path));
-    }
-    changes.push_back(Change("PutDefinition", std::move(value)));
+      if (auto it = files.find(path); it != files.end())
+        return it->second ? AuthoredText(*it->second) : nullptr;
+      if (auto it = base.files.find(path); it != base.files.end())
+        return AuthoredText(it->second);
+      return {};
+    };
+    if (auto card = field("_card.json")) put.card_json = std::move(card->text);
+    put.readme = field("README.md");
+    put.comments = field("_comments.json");
+    AddChange(plan, std::move(put));
   }
-  return {{"base_rev", json::Get(base.snapshot, "rev")},
-          {"changes", json::Encode(changes)}};
+  return plan;
 }
 }  // namespace tsugumi::host

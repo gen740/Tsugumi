@@ -12,6 +12,7 @@ import http.client
 import json
 import lzma
 import os
+import select
 import shutil
 import signal
 import socket
@@ -297,14 +298,11 @@ def test_uploads_are_checked_before_they_appear(server, client, built_paths, scr
                           body=changed("NarHash", "sha256:" + "0" * 52))[0] == 400
     assert server.request(client, "PUT", f"{fake}.narinfo",
                           body=changed("URL", "nar/" + "2" * 52 + ".nar.xz"))[0] == 409
-    assert server.request(client, "PUT", f"{fake}.narinfo",
-                          body=changed("References", "3" * 32 + "-absent"))[0] == 409
-    # A reference names a whole store path: the same hash with another name
-    # is not in the cache.
-    held = Path(dependency).name[:32]
-    assert server.request(client, "PUT", f"{fake}.narinfo",
-                          body=changed("References", held + "-another-name"))[0] == 409
     assert server.request(client, "GET", f"{fake}.narinfo")[0] == 404
+    # A reference absent from this cache is accepted: a pull cache serves it.
+    assert server.request(client, "PUT", f"{fake}.narinfo",
+                          body=changed("References", "3" * 32 + "-absent"))[0] in (200, 201, 204)
+    assert server.request(client, "GET", f"{fake}.narinfo")[0] == 200
     # Names outside the binary-cache layout are not files of the cache.
     assert server.request(client, "PUT", "../escape", body=b"x")[0] in (400, 404)
     assert server.request(client, "PUT", "nix-cache-info", body=b"StoreDir: /x\n")[0] == 403
@@ -381,6 +379,39 @@ def test_showing_the_keys_changes_no_file(server, tmp_path):
     missing = subprocess.run([str(CACHED), "public-key", "--state-dir", str(empty)],
                              text=True, capture_output=True)
     assert missing.returncode != 0 and list(empty.iterdir()) == []
+
+
+def test_managed_server_reports_readiness_and_exits_with_its_parent(tmp_path):
+    state = tmp_path / "supervised-cache"
+    ready_reader, ready_writer = os.pipe()
+    lifetime_reader, lifetime_writer = os.pipe()
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            [str(CACHED), "--state-dir", str(state), "--port", "0",
+             "--ready-fd", str(ready_writer), "--lifetime-fd", str(lifetime_reader)],
+            stdout=subprocess.DEVNULL, pass_fds=(ready_writer, lifetime_reader),
+        )
+        os.close(ready_writer)
+        ready_writer = -1
+        assert select.select([ready_reader], [], [], 10)[0]
+        with os.fdopen(os.dup(ready_reader), "r") as ready:
+            port, signing_key, tls_key = ready.read().splitlines()
+        assert 0 < int(port) < 65536
+        assert signing_key == (state / "signing-key.pub").read_text().strip()
+        assert tls_key.startswith("ed25519:")
+        assert proc.poll() is None
+        os.close(lifetime_writer)
+        lifetime_writer = -1
+        assert proc.wait(timeout=10) == 0
+        assert (state / "binary-cache/nix-cache-info").is_file()
+    finally:
+        for fd in (ready_reader, ready_writer, lifetime_reader, lifetime_writer):
+            if fd >= 0:
+                os.close(fd)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
 
 
 def test_usage_reports_what_the_folder_holds(server, client, built_paths, scratch):

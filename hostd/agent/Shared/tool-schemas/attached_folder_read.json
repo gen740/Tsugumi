@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "properties": {
+    "folder": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "limit_bytes": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "folder",
+    "path"
+  ],
+  "additionalProperties": false
+}

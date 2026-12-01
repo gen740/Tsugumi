@@ -13,6 +13,8 @@
 #include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/log.hh"
+#include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/log.hh"
@@ -70,8 +72,7 @@ auto import_logs(const stdfs::path& path, const RemoteLogPrefix& recorded,
   const auto rest = std::string_view(bytes).substr(recorded.bytes);
   const auto used = remote::decode_log_entries(
       rest, [&](LogStream kind, std::string text, std::string_view) {
-        if (kind == LogStream::standard_output ||
-            kind == LogStream::standard_error) {
+        if (kind == LogStream::output) {
           if (sink) sink(kind, text);
         } else if (auxiliary_budget.append(kind, text)) {
           result.auxiliary_logs.emplace_back(kind, std::move(text));
@@ -83,28 +84,6 @@ auto import_logs(const stdfs::path& path, const RemoteLogPrefix& recorded,
 }
 
 }  // namespace
-
-auto stage_remote_archive(const RemoteJobClient& client,
-                          const std::string& service,
-                          const std::string& instance,
-                          const std::string& job_id, const stdfs::path& archive,
-                          std::stop_token cancel,
-                          const TransferProgress& progress) -> std::string {
-  crypto::Sha256 archive_hash;
-  const auto archive_size = fs::stream_beneath(
-      archive.parent_path(), archive.filename(), kMaxBlobBytes,
-      [&](std::string_view chunk) {
-        if (cancel.stop_requested())
-          throw Failed(FailureKind::cancelled,
-                       "remote Nix archive transfer cancelled");
-        archive_hash.update(chunk);
-      });
-  const auto archive_digest = archive_hash.finish_hex();
-  std::ifstream nar(archive, std::ios::binary);
-  client.put_blob(service, instance, job_id, archive_digest, archive_size, nar,
-                  cancel, progress);
-  return archive_digest;
-}
 
 auto deliver_remote_artifact(const RemoteJobClient& client,
                              const std::string& service,
@@ -169,7 +148,7 @@ auto stage_remote_invocation(const RemoteJobClient& client,
                              const std::string& service,
                              const std::string& instance,
                              const std::string& job_id,
-                             const std::string& archive_digest,
+                             const std::string& cache_revision,
                              const ExecutionRequest& request) -> std::string {
   R::InvocationT invocation;
   invocation.implementation_index = request.build.implementation_index;
@@ -187,14 +166,14 @@ auto stage_remote_invocation(const RemoteJobClient& client,
   invocation.call_sha256 =
       upload(client, service, instance, job_id, call, request.stop);
   blobs.insert(invocation.call_sha256);
-  invocation.archive_sha256 = archive_digest;
-  blobs.insert(archive_digest);
   const auto invocation_digest = upload(
       client, service, instance, job_id,
       remote::encode<remote::RW::Invocation>(invocation), request.stop);
   blobs.insert(invocation_digest);
   R::JobSpecT job;
   job.card_probe = request.build.card_probe;
+  job.push_outputs = !job.card_probe && request.node.settings.push_outputs;
+  job.cache_revision = cache_revision;
   job.input_blobs.assign(blobs.begin(), blobs.end());
   job.invocation_sha256 = invocation_digest;
   job.system = request.build.derivation.system;
@@ -258,9 +237,6 @@ auto import_remote_result(
     throw std::runtime_error("invalid remote WorkerResult");
   const auto* message = W::GetWorkerMessage(bytes.data());
   RemoteInvocationResult result;
-  result.environment.derivation = job->derivation;
-  result.environment.manifest = job->output;
-  result.environment.system = job->system;
   const auto temp = state_directory / (".remote-import-" + crypto::uuid4());
   stdfs::create_directories(temp);
   struct Remove {
@@ -279,6 +255,10 @@ auto import_remote_result(
   std::set<stdfs::path> declared;
   std::set<ArtifactKey> ids;
   const auto* artifacts = failure ? failure->created() : worker->created();
+  if (artifacts && artifacts->size() != 0 &&
+      (job->card_probe || artifact_destination.empty()))
+    throw Failed(FailureKind::output_invalid,
+                 "a remote probe cannot publish artifacts");
   if (artifacts) {
     for (const auto* artifact : *artifacts) {
       auto id = wire::artifact_id(*artifact->id());
@@ -344,7 +324,9 @@ auto import_remote_result(
       info ? remote::decode<remote::RW::ResultEnvironment>(*info) : std::nullopt;
   if (!environment) throw std::runtime_error("invalid remote build environment");
   result.built = environment->built;
-  result.environment.paths = environment->paths;
+  result.push_error = text::replace_invalid_utf8(
+      text::strip_terminal_controls(environment->push_error).substr(0, 512));
+  result.realized = environment->realized;
   std::vector<RawOutput> raw;
   if (failure) {
     result.failure = wire::failure(failure->failure());
@@ -369,9 +351,14 @@ auto import_remote_result(
   for (const auto& id : declared)
     if (!stdfs::is_directory(staged / id))
       throw Failed(FailureKind::output_invalid, "remote artifact directory is missing");
+  import_logs(temp / "logs", recorded, log, result);
   if (stop.stop_requested())
     throw BrokerDisconnected("remote result import stopped");
-  if (!declared.empty()) {
+  // Only a result is validated: a job that failed (its environment, or the
+  // Card) ends in the stage where it failed.
+  if (declared.empty()) {
+    if (on_validation && !failure) on_validation(started, now_ms());
+  } else {
     const int fd =
         ::open(staged.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) throw std::runtime_error("cannot open downloaded artifacts");
@@ -380,11 +367,27 @@ auto import_remote_result(
       ~Close() { ::close(fd); }
     } close{fd};
     fs::OutputBudget budget{job->output_limit_bytes, job->output_limit_entries};
-    for (const auto& name : declared)
-      fs::move_staging_artifact(fd, name, artifact_destination / name, budget);
+    auto moved = declared.begin();
+    try {
+      for (; moved != declared.end(); ++moved)
+        fs::move_staging_artifact(fd, *moved, artifact_destination / *moved,
+                                  budget);
+      if (on_validation && !failure) on_validation(started, now_ms());
+    } catch (...) {
+      // Only this import's unpublished moves belong to the rollback.
+      for (auto it = declared.begin(); it != moved; ++it) {
+        const auto path = artifact_destination / *it;
+        try {
+          fs::clear_staging(path);
+          stdfs::remove(path);
+        } catch (const std::exception& error) {
+          tsugumi::log::warn("rollback remote artifact: " +
+                             std::string(error.what()));
+        }
+      }
+      throw;
+    }
   }
-  if (on_validation) on_validation(started, now_ms());
-  import_logs(temp / "logs", recorded, log, result);
   return result;
 }
 

@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // Left column: workflow hierarchy, new Cards (each with a definition folder
 // of its own, copied from the projects in externals) and the Cards shown in
 // the current scope.
@@ -5,13 +6,17 @@ import { useEffect, useState } from 'react'
 import { api, FolderListing } from '../api'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
-import { CardKey, cardState, definitionIcon, errorText, key, KIND_LABEL, path, ProjectSession } from '../model/session'
+import { CardKey, key, path } from '../model/documentValues'
+import { ProjectSession } from '../model/session'
+import { definitionIcon, KIND_LABEL } from '../model/cardDefinition'
+import { cardState } from '../model/cardRunState'
 import { canvasFor } from '../model/canvas'
 import { Workspace, WorkflowTab } from '../model/workspace'
 import { arr, get, str } from '../../shared/json'
 import { DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openWorkflowWindow } from './actions'
 import { Button, showMenu, Sheet, Spinner, TextField } from './controls'
 import { Icon } from './icons'
+import { CardStateMark, cardStateStage, stageStatusTextColor } from './statusSymbol'
 import { L } from '../i18n'
 
 
@@ -60,7 +65,7 @@ export function WorkbenchSidebar({ workspace, session, tab }: { workspace: Works
             try {
               tab.setSelection([await session.importProject(folder, tab.scope, dropPoint(session, tab))])
             } catch (e) {
-              setImportError(errorText(e))
+              setImportError(rpcErrorText(e))
             }
           }} />
       )}
@@ -93,7 +98,7 @@ function Definitions({ session, tab }: { session: ProjectSession; tab: WorkflowT
     else n.add(id)
     setExpanded(n)
   }
-  const exts = [...session.effectiveExternals.keys()].filter((p) => p.split('/').filter(Boolean).length === 2).sort()
+  const exts = [...session.externals.keys()].filter((p) => p.split('/').filter(Boolean).length === 2).sort()
   const unplaced = session.unplacedDefinitions.filter((id) => !search || has(session.displayName(key([id]))) || has(id))
   const at = () => dropPoint(session, tab)
   const placeCopy = async (prefix: string, id: string) => {
@@ -213,7 +218,7 @@ function ScopeRow({ workspace, session, tab, scope, depth }: { workspace: Worksp
 
 /** The Cards of the current scope, under the headings of their visual
  *  groups. A row selects its Card and moves the canvas to it; a composite
- *  Card has an explicit "Open". Collapsing is done on the Card itself. */
+ *  Card has an explicit "Open". */
 function VisibleCards({ session, tab }: { session: ProjectSession; tab: WorkflowTab }) {
   const ids = session.cards(tab.scope).map((c) => str(get(c, 'id'))).filter((x): x is string => !!x)
   const groups = session.groups(tab.scope)
@@ -265,8 +270,8 @@ function VisibleCardRow({ session, tab, cardKey, indent }: { session: ProjectSes
       {errors > 0 && <Icon name="exclamationmark.triangle.fill" style={{ color: 'var(--yellow)' }} title={L('問題 {0} 件', errors)} />}
       {st && cs && (
         <span className="label" title={L('{0}（実行 #{1}）', cs.label, st.invocation)}>
-          <Icon name={cs.icon} style={{ color: selected ? undefined : `var(--${cs.color})` }} />
-          {st.invocation > 0n && <span className="caption2 mono-digits secondary">#{String(st.invocation)}</span>}
+          <CardStateMark state={st.state} size={10} />
+          {st.invocation > 0n && <span className="caption2 mono-digits secondary" style={{ color: stageStatusTextColor(cardStateStage(st.state)?.status) }}>#{String(st.invocation)}</span>}
         </span>
       )}
       {kind === 'subgraph' && (
@@ -296,7 +301,7 @@ export function FolderPicker({ initial, message, onPick, onPickMultiple, onClose
       setTyped(l.path)
       setError(undefined)
     } catch (e) {
-      setError(errorText(e))
+      setError(rpcErrorText(e))
     }
   }
   useEffect(() => {
@@ -349,7 +354,7 @@ export function FolderPicker({ initial, message, onPick, onPickMultiple, onClose
                   setListing(await api<FolderListing>('/api/fs/mkdir', { parent: listing.path, name: newFolder }))
                   setNewFolder(null)
                 } catch (er) {
-                  setError(errorText(er))
+                  setError(rpcErrorText(er))
                 }
               }}>
                 <TextField small value={newFolder} onChange={setNewFolder} placeholder={L('フォルダ名')} autoFocus />

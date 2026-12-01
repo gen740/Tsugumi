@@ -6,7 +6,7 @@ import { L } from '../i18n'
 
 /** Icons a Card can use, with the words they are found by. Symbol names are
  *  internal and never shown or typed. */
-export const CARD_SYMBOLS: { symbol: string; label: string }[] = ([
+const CARD_SYMBOLS: { symbol: string; label: string }[] = ([
   ['chevron.left.forwardslash.chevron.right', L('コード 処理')], ['function', L('関数 計算')], ['sum', L('合計 集計')],
   ['plus.forwardslash.minus', L('四則演算 計算')], ['divide', L('割り算 半分')], ['multiply', L('掛け算 倍')],
   ['x.squareroot', L('平方根 数学')], ['percent', L('割合 パーセント')], ['number', L('数値 番号')],
@@ -25,7 +25,7 @@ export const CARD_SYMBOLS: { symbol: string; label: string }[] = ([
   ['envelope', L('メール 送信')], ['bell', L('通知 アラート')], ['clock', L('時刻 時間')], ['timer', L('タイマー 計測')],
   ['calendar', L('日付 カレンダー')], ['hammer', L('ビルド 作る')], ['wrench.and.screwdriver', L('ツール 修理')],
   ['gearshape', L('設定 歯車')], ['slider.horizontal.3', L('パラメータ 調整')], ['play.circle', L('開始 再生')],
-  ['stop.circle', L('停止 終了')], ['flag.checkered', L('完了 ゴール')], ['checkmark.seal', L('検証 確認')],
+  ['stop.circle', L('停止 終了')], ['flag', L('チェックポイント 通知 旗')], ['flag.checkered', L('完了 ゴール')], ['checkmark.seal', L('検証 確認')],
   ['exclamationmark.triangle', L('警告 注意')], ['lock', L('鍵 保護')], ['key', L('キー 認証')], ['person', L('人 ユーザー')],
   ['cpu', L('計算機 CPU')], ['memorychip', L('メモリ')], ['bolt', L('高速 電気')], ['leaf', L('自然 葉')], ['flame', L('ホット 炎')],
   ['drop', L('水 液体')], ['atom', L('科学 原子')], ['waveform', L('信号 波形')], ['speaker.wave.2', L('音声 スピーカー')],

@@ -10,28 +10,31 @@ import { app } from '../model/app'
 import { HelperBirds } from './helperBirds'
 import { WritingPanels } from './writingPanel'
 import { Boundary, canvasFor, midPoint, noteRect, pathToScreen, SceneDrag } from '../model/canvas'
-import { NEW_PORT, Pt, Rect, snapToGrid } from '../model/canvasKit'
+import { CardNodeData, failedStage, markedStages, NEW_PORT, Pt, Rect, snapToGrid, Stage, STAGE_INFO, STAGE_STATUS_LABEL, StageItem } from '../model/canvasKit'
 import { useObserve } from '../model/observable'
-import { CANVAS_ONLY, prefs, ShortcutAction } from '../model/prefs'
-import {
-  CardKey, definitionIcon, DefinitionTemplate, key, KIND_LABEL, NOTE_COLORS, path, portTypeName, ProjectSession,
-} from '../model/session'
+import { CANVAS_ONLY, prefs, ShortcutAction, tip } from '../model/prefs'
+import { CardKey, key, path, portTypeName } from '../model/documentValues'
+import { JunctionPlace } from '../model/junctions'
+import { ProjectSession } from '../model/session'
+import { definitionIcon, DefinitionTemplate, KIND_LABEL, NOTE_COLORS } from '../model/cardDefinition'
+import { runStateStage } from '../model/cardRunState'
+import { formatDuration } from '../model/format'
 import { Workspace, WorkflowTab } from '../model/workspace'
-import { arr, clone, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
+import { arr, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
 import {
   DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openCard, openWorkflowWindow, runCard, showLog,
 } from './actions'
-import { BoundaryBarView, CardNodeView, drive, gridStyle, idleText, runText, WireLayer } from './cardNode'
+import { BoundaryBarView, CardNodeView, drive, gridStyle, idleText, runText, StageDot, WireLayer } from './cardNode'
 import { BatchInvocations } from './batchInvocations'
 import { Button, MenuItem, Segmented, Sheet, showMenu, Stepper, TextField, Toggle } from './controls'
 import { Icon } from './icons'
+import { SECTION_STATUS_LABEL, stageStatusTextColor } from './statusSymbol'
 import { Markdown } from './markdown'
 import { L } from '../i18n'
+import { D } from '../wire/rpc'
 import { newCardItems, TemplatePicker, type TemplatePlacement } from './cardTemplates'
 
-// Kept here for the views that import them from the canvas.
-export { DEFINITION_DRAG, openWorkflowWindow }
-export const noteColor = (id: J | string | undefined) => {
+const noteColor = (id: J | string | undefined) => {
   const c = typeof id === 'string' ? id : str(id as J | undefined)
   return `var(--note-${c && NOTE_COLORS.some((n) => n.id === c) ? c : 'yellow'})`
 }
@@ -49,6 +52,25 @@ function placed(p: Pt, w: number, h: number, extra?: CSSProperties): CSSProperti
 
 const isTyping = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')
 
+/** A start Card's button: runs the workflow from it, and stops the run while
+ *  one is on. The root start Card's is what ⌘R does, and the guide's "run". */
+function startButton(session: ProjectSession, k: CardKey, trigger: boolean) {
+  if (!trigger) return {}
+  const rootStart = !k.includes('/')
+  const run = L('ここから Workflow を実行')
+  const stop = session.runActive
+  return {
+    rootStart,
+    start: {
+      stop,
+      enabled: stop ? session.canStopRun : session.connected,
+      help: stop ? tip(L('Workflow の実行を停止（チャットの回答停止とは別の操作です）'), 'stop') : rootStart ? tip(run, 'run') : run,
+    },
+    onRun: () => runCard(session, k, true),
+    onStop: () => void session.cancelRun(),
+  }
+}
+
 // ---- The canvas ---------------------------------------------------------------------
 
 export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
@@ -58,6 +80,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
   const [templatePlacement, setTemplatePlacement] = useState<TemplatePlacement>()
   const [cardDrag, setCardDrag] = useState<SceneDrag['cards']>()
   const [boundaryDrag, setBoundaryDrag] = useState<SceneDrag['boundary']>()
+  const [junctionDrag, setJunctionDrag] = useState<SceneDrag['junction']>()
   /** A wire being drawn from a port: from an output (to an input), or from an input back to an output. */
   const [pending, setPending] = useState<{ from: [CardKey, string]; fromOutput: boolean; point: Pt }>()
   const [marquee, setMarquee] = useState<{ start: Pt; end: Pt }>()
@@ -71,6 +94,8 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
   const hoverTimer = useRef<ReturnType<typeof setTimeout>>()
   const pointer = useRef<Pt>({ x: 0, y: 0 })
   const bubble = useRef<HTMLDivElement>(null)
+  /** The details shown take the pointer (they have a link to click). */
+  const bubbleTakes = useRef(false)
   const findField = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
 
   const [, cueFrame] = useState(0)
@@ -84,11 +109,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     return () => cancelAnimationFrame(id)
   }, [saveStep, session])
   const saveProgress = agentAppearance.animateWork && !prefs.tsugumiStill ? session.presence.progress(Date.now() / 1000) : undefined
-  const scene = cv.scene({ cards: cardDrag, boundary: boundaryDrag })
+  const scene = cv.scene({ cards: cardDrag, boundary: boundaryDrag, junction: junctionDrag })
   const cam = cv.camera
   const z = cam.zoom
   const scope = tab.scope
-  const interacting = !!(cardDrag || pending || marquee || panning || boundaryDrag || noteDrag)
+  const interacting = !!(cardDrag || pending || marquee || panning || boundaryDrag || noteDrag || junctionDrag)
   const screen = (w: Pt) => cv.screen(w)
   const local = (e: { clientX: number; clientY: number }): Pt => {
     const r = root.current?.getBoundingClientRect()
@@ -159,6 +184,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
   const track = (p: Pt) => {
     pointer.current = p
     if (interacting) return clearHover()
+    // On the way to details that take the pointer, and inside them, they stay.
+    if (hover && bubbleTakes.current) {
+      const at = bubblePosition(hoverAt, bubbleSize, cv.size) as { left: number; top: number }
+      if (p.x >= at.left - 14 && p.x <= at.left + bubbleSize.width + 14 && p.y >= at.top - 14 && p.y <= at.top + bubbleSize.height + 14) return
+    }
     const w = cv.world(p)
     let target: HoverTarget | undefined
     const k = scene.cardAt(w)
@@ -436,6 +466,27 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     })
   }
 
+  /** Moves a junction (layout only); its branches follow while dragging. */
+  const onJunctionDown = (j: JunctionPlace, e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    focus()
+    if (!session.isEditable) return
+    const start = { x: e.clientX, y: e.clientY }
+    drive(e, 2, (ev) => {
+      clearHover()
+      setJunctionDrag({ card: j.card, port: j.port, dx: (ev.clientX - start.x) / z, dy: (ev.clientY - start.y) / z })
+    }, (ev, moved) => {
+      setJunctionDrag(undefined)
+      if (!moved) return
+      const from = session.junction(j.card, j.port) ?? j.at
+      const p = { x: from.x + (ev.clientX - start.x) / z, y: from.y + (ev.clientY - start.y) / z }
+      // On the grid along the flow, as Arrange puts it: across it the trunk can stay straight.
+      if (prefs.showGrid) p.y = snapToGrid(p.y, prefs.gridSize)
+      session.setJunction(j.card, j.port, p)
+    })
+  }
+
   const onDrop = (e: React.DragEvent) => {
     const item = e.dataTransfer.getData('text/plain')
     if (!item || !session.isEditable) return
@@ -458,7 +509,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
       { label: L('付箋を追加'), action: () => cv.addNote(at) },
       'divider',
       { label: L('全体表示'), action: () => cv.fitAll() },
-      { label: L('整列'), action: () => session.arrange(scope) },
+      { label: L('整列'), action: () => void cv.arrange() },
       { label: L('配線の交差を減らす'), action: () => session.untangle(scope) },
       tab.selection.size > 0 && { label: L('選択をグループ化'), disabled: !session.connected, action: () => cv.groupSelection() },
     ])
@@ -468,7 +519,6 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
 
   const b = scene.boundary
   const wires = scene.wires
-  const flow = scene.flow
   const sel = tab.selection
   const selectedMid = tab.selectedConnection !== undefined ? midPoint(wires.find((w) => w.connection === tab.selectedConnection)?.pts ?? []) : undefined
   const shown: HoverTarget | undefined = hover ?? (cv.details !== undefined && session.instance(cv.details) ? { kind: 'card', k: cv.details } : undefined)
@@ -482,10 +532,8 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     <div ref={root} className={`cv-canvas${spaceHeld || panning ? ' cv-grab' : ''}`} tabIndex={0} aria-label="Canvas" data-canvas-zoom={z}
       onKeyDown={onKeyDown}
       onKeyUp={(e) => e.key === ' ' && setSpaceHeld(false)}
-      onFocus={() => (cv.focused = true)}
       onBlur={(e) => {
         if (!root.current?.contains(e.relatedTarget as Node)) {
-          cv.focused = false
           setSpaceHeld(false)
         }
       }}
@@ -564,6 +612,17 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
 
       {b && <BoundaryBars b={b} zoom={z} screen={screen} drag={boundaryDrag} cardTitle={k => session.displayName(k)} onDown={onBoundaryDown} />}
 
+      {scene.junctions.map((j) => {
+        // An output port's mark and a ring that parts it from the wires running through,
+        // in its wires' colour, with an output port's hit area.
+        const p = screen(j.at), d = Math.max(6, 8 * z) + 4, hit = Math.max(16, 18 * z)
+        const lit = scene.junctionStyle(j) !== 'normal'
+        return <div key={`${j.card}\0${j.port}`} className={`cv-junction${lit ? ' lit' : ''}`} role="img" aria-label={L('分岐点')} title={L('分岐点（見た目だけ。ドラッグで動かせます）')}
+          data-junction={`${j.card}.${j.port}`} style={{ left: p.x, top: p.y, width: d, height: d, ['--hit' as string]: `${Math.min(0, (d - hit) / 2)}px` }}
+          onPointerDown={(e) => onJunctionDown(j, e)}
+          onContextMenu={(e) => showMenu(e, [{ label: L('分岐点を外す'), disabled: !session.isEditable, action: () => session.setJunction(j.card, j.port, undefined) }])} />
+      })}
+
       {scene.cardKeys.map((k) => {
         const data = scene.data(k)
         const g = scene.geometry(k)
@@ -571,7 +630,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
         const origin = screen(scene.origin(k))
         return (
           <Fragment key={k}>
-          <CardNodeView data={data} flow={flow} zoom={z} selected={sel.has(k)} guide={'card:' + k}
+          <CardNodeView data={data} zoom={z} selected={sel.has(k)} guide={'card:' + k}
             style={placed(origin, g.size.width * z, g.size.height * z, data.draftEditing ? { zIndex: 1 } : undefined)}
             onPortDown={session.isEditable ? (port, output, e) => onPortDown(k, port, output, e) : undefined}
             draftEdit={session.inlineDraft?.card === k ? {
@@ -584,8 +643,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
               },
             } : undefined}
             onStageTap={(st) => showLog(workspace, k, st, session.cardStates.get(k)?.invocation, session.currentRunId)}
-            onRun={data.kind === 'trigger' && session.connected && !session.runActive ? () => runCard(session, k, true) : undefined}
-            onToggleCollapse={() => session.setCollapsed([k], !session.collapsed(k))}
+            {...startButton(session, k, data.kind === 'trigger')}
             onComments={() => app.openWindow(session, { kind: 'card', card: k, category: 'notes' })}
             onPointerDown={(e) => onCardDown(k, e)}
             onDoubleClick={(e) => {
@@ -699,11 +757,16 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
         )
       })()}
 
-      {shown && !interacting && (
-        <div ref={bubble} className="cv-bubble-host" style={bubblePosition(bubbleAt, bubbleSize, cv.size)}>
-          <HoverBubble content={hoverContent(session, scope, shown)} />
-        </div>
-      )}
+      {shown && !interacting && (() => {
+        const content = hoverContent(session, scope, shown, workspace)
+        bubbleTakes.current = !!content.openLog
+        return (
+          <div ref={bubble} className={`cv-bubble-host${content.openLog ? ' takes' : ''}`} style={bubblePosition(bubbleAt, bubbleSize, cv.size)}
+            onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+            <HoverBubble content={content} />
+          </div>
+        )
+      })()}
 
       {cv.findText !== undefined && (
         <FindBox session={session} keys={scene.cardKeys} text={cv.findText} field={findField}
@@ -781,10 +844,13 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
     { label: L('この Card だけ実行（最後の入力）'), disabled: cannotRun, action: () => runCard(session, k, false) },
     'divider',
     { label: L('複製'), disabled: !editable, action: () => void session.duplicate(targets, tab.scope).then((s) => tab.setSelection(s)) },
-    { label: session.collapsed(k) ? L('展開') : L('折りたたむ'), action: () => session.setCollapsed(targets, !session.collapsed(k)) },
     [...targets].some((t) => session.hasPortOrder(t)) && {
       label: L('ポートの並びを元に戻す'), disabled: !editable, action: () => session.resetPortOrder(targets),
     },
+    // An output feeding several inputs: its wires can branch at one point (display only).
+    ...session.junctionOutputs(k).map((port) => session.junction(k, port)
+      ? { label: L('「{0}」の分岐点を外す', port), disabled: !editable, action: () => session.setJunction(k, port, undefined) }
+      : { label: L('「{0}」の分岐点を置く（見た目だけ）', port), disabled: !editable, action: () => session.addJunction(k, port) }),
     {
       label: L('グループ化（見た目だけ）'), action: () => {
         if (!tab.selection.has(k)) tab.setSelection([k])
@@ -863,7 +929,7 @@ function GroupFrameView({ session, group, scope, zoom: z, ...ev }: { session: Pr
   )
 }
 
-export const noteFontSize = (n: J | undefined) => dbl(get(n, 'fontSize')) ?? 13
+const noteFontSize = (n: J | undefined) => dbl(get(n, 'fontSize')) ?? 13
 
 /** Markdown sticky note; it does not take part in runs. Its text size is its own (`fontSize` in layout.bin). */
 function StickyNoteView({ note, zoom: z, selected, onResize, ...ev }: { note: J; zoom: number; selected: boolean; onResize: (dx: number, dy: number) => void } & ItemEvents) {
@@ -899,27 +965,52 @@ function ResizeHandle({ onEnd }: { onEnd: (dx: number, dy: number) => void }) {
 
 // ---- Hover details -------------------------------------------------------------------------
 
-interface BubbleContent {
+export interface BubbleContent {
   title: string
   subtitle: string
   symbol: string
   lines?: string[]
+  /** A Card's stages with their state and time. */
+  stages?: StageItem[]
+  facts?: string[]
   status?: string
+  statusColor?: string
   problems?: string[]
   warnings?: string[]
+  /** What the failed invocation said, whole. */
+  failure?: string
+  /** Opens the log where the invocation failed. */
+  openLog?: () => void
 }
 
-function hoverContent(session: ProjectSession, scope: string[], t: HoverTarget): BubbleContent {
+/** What a Card's face leaves out: its description, its stages with their
+ *  times, its run and the whole failure with a way to the log. */
+export function cardHoverContent(d: CardNodeData, lines: string[], runId?: string, openLog?: () => void): BubbleContent {
+  let status = runText(d) ?? idleText(d)
+  if (runId && d.invocation > 0n) status += L('（Run {0} の中でこの Card の {1} 回目の実行）', runId.slice(0, 8), d.invocation)
+  // Where it runs, what it waits for, and whether it is working.
+  const facts: string[] = []
+  if (d.worker) facts.push(L('{0}: {1}', L('実行サービス'), d.worker))
+  if (d.activityDetail) facts.push(d.activityDetail)
+  if (d.liveness) facts.push(d.liveness)
+  const failed = d.state === D.CardState.failed || d.state === D.CardState.blocked
+  return {
+    title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', lines, status,
+    statusColor: failed ? 'var(--stage-failed)' : undefined,
+    stages: d.invocation > 0n && d.stage ? markedStages(d.stage, d.state).items : undefined, facts,
+    problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : undefined,
+    openLog: failed ? openLog : undefined,
+  }
+}
+
+export function hoverContent(session: ProjectSession, scope: string[], t: HoverTarget, workspace?: Workspace): BubbleContent {
   if (t.kind === 'card') {
-    const d = session.nodeData(t.k)
-    const lines = session.cardDetails(t.k)
-    let status = runText(d) ?? idleText(d)
-    const id = session.currentRunId
-    if (id && d.invocation > 0n) status += L('（Run {0} の中でこの Card の {1} 回目の実行）', id.slice(0, 8), d.invocation)
-    return {
-      title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', lines, status,
-      problems: [...d.errors, ...(d.failure ? [d.failure] : [])], warnings: d.warnings,
-    }
+    const k = t.k
+    const d = session.nodeData(k)
+    const st = session.cardStates.get(k)
+    const stage: Stage = failedStage(d.stage)?.stage ?? (st ? runStateStage(st) : undefined) ?? Stage.execute
+    return cardHoverContent(d, session.cardDetails(k), session.currentRunId,
+      workspace ? () => showLog(workspace, k, stage, st?.invocation, session.currentRunId) : undefined)
   }
   const symbol = 'point.topleft.down.to.point.bottomright.curvepath'
   const c = session.connections(scope)[t.i]
@@ -942,7 +1033,7 @@ function hoverContent(session: ProjectSession, scope: string[], t: HoverTarget):
 }
 
 /** Details shown near the pointer over a Card or a wire. */
-function HoverBubble({ content }: { content: BubbleContent }) {
+export function HoverBubble({ content }: { content: BubbleContent }) {
   return (
     <div className="cv-bubble material">
       <div className="row gap6" style={{ alignItems: 'center' }}>
@@ -950,14 +1041,30 @@ function HoverBubble({ content }: { content: BubbleContent }) {
         <span className="cv-ellipsis" style={{ fontWeight: 600, fontSize: 12 }}>{content.title}</span>
         {content.subtitle && <span className="caption secondary nowrap">{content.subtitle}</span>}
       </div>
-      {content.lines?.map((l, i) => <div key={i} className="caption wrap-pre cv-clamp8">{l}</div>)}
-      {content.status && <div className="caption secondary">{content.status}</div>}
+      {content.lines?.map((l, i) => <div key={i} className="caption wrap-pre">{l}</div>)}
+      {!!content.stages?.length && (
+        <div className="cv-bubble-stages">
+          {content.stages.map((item) => (
+            <div key={item.stage} className="caption cv-bubble-stage">
+              <StageDot status={item.status} size={9} waiting={item.waiting} />
+              <span>{STAGE_INFO[item.stage].label}</span>
+              <span className="secondary cv-ellipsis" style={{ color: stageStatusTextColor(item.status) }}>{item.waiting && item.status === 'running'
+                ? SECTION_STATUS_LABEL.waiting : STAGE_STATUS_LABEL[item.status]}</span>
+              <span className="secondary mono-digits" style={{ marginLeft: 'auto' }}>{item.seconds !== undefined ? formatDuration(item.seconds) : '—'}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {content.facts?.map((l, i) => <div key={'f' + i} className="caption secondary">{l}</div>)}
+      {content.status && <div className="caption secondary" style={{ color: content.statusColor }}>{content.status}</div>}
       {content.problems?.map((p, i) => (
-        <div key={'p' + i} className="caption cv-issue" style={{ color: 'var(--red)' }}><Icon name="xmark.octagon" size={11} /><span className="clamp3">{p}</span></div>
+        <div key={'p' + i} className="caption cv-issue" style={{ color: 'var(--stage-failed)' }}><Icon name="xmark.octagon" size={11} /><span className="clamp3">{p}</span></div>
       ))}
       {content.warnings?.map((p, i) => (
         <div key={'w' + i} className="caption cv-issue" style={{ color: 'var(--orange)' }}><Icon name="exclamationmark.triangle" size={11} /><span className="clamp3">{p}</span></div>
       ))}
+      {content.failure && <div className="caption mono wrap-pre cv-bubble-failure" style={{ color: 'var(--stage-failed)' }}>{content.failure}</div>}
+      {content.openLog && <button type="button" className="cv-bubble-link caption" onClick={content.openLog}>{L('ログの該当箇所を開く')}</button>}
     </div>
   )
 }

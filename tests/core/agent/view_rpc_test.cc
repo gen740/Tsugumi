@@ -25,7 +25,7 @@ class ViewRpcFixture : public AgentProjectFixture {
               b, b.CreateVector(std::vector{b.CreateString("plot")}));
           const auto window = H::CreateViewWindow(
               b, b.CreateString(kViewSession), card, b.CreateString("preview"),
-              b.CreateString("dawn"), 1, 640, 480, 2);
+              Tsugumi::Data::ViewType::dawn, 1, 640, 480, 2);
           return H::CreateViewPresentationRequest(b, b.CreateString(project_id),
                                                   window, closed)
               .Union();
@@ -58,12 +58,12 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   ModelServer model;
   Configure(model);
   const auto conversation = Conversation("view-tools");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Run);
 
-  auto renderer = ConnectHost(true);
+  auto renderer = ConnectHost();
   ASSERT_TRUE(Report(*renderer).Code().empty());
-  EXPECT_EQ(Report(*host).Code(), "permission_denied");
+  // A second UI showing the same session presents it too; the first serves.
+  auto second = ConnectHost();
+  ASSERT_TRUE(Report(*second).Code().empty());
   const auto listed = List();
   const auto* windows = listed.HostValue()->value_as_ViewWindows();
   ASSERT_NE(windows, nullptr);
@@ -114,15 +114,20 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   ASSERT_TRUE(crypto::base64_decode(kPng, png));
   ASSERT_TRUE(Complete(*renderer, screenshot, png).Code().empty());
 
-  EXPECT_NE(WaitUntilIdle(conversation).find("View checked."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("View checked."));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 4u);
-  EXPECT_NE(requests[1].find(kViewSession), std::string::npos);
-  EXPECT_NE(requests.back().find("image/png"), std::string::npos);
-  EXPECT_NE(requests.back().find(kPng), std::string::npos);
+  EXPECT_TRUE(requests[1].contains(kViewSession));
+  EXPECT_TRUE(requests.back().contains("image/png"));
+  EXPECT_TRUE(requests.back().contains(kPng));
 
   ASSERT_TRUE(Report(*renderer, true).Code().empty());
+  const auto kept = List();
+  const auto* still = kept.HostValue()->value_as_ViewWindows();
+  ASSERT_NE(still, nullptr);
+  ASSERT_NE(still->windows(), nullptr);
+  EXPECT_EQ(still->windows()->size(), 1u);
+  ASSERT_TRUE(Report(*second, true).Code().empty());
   const auto closed = List();
   const auto* empty = closed.HostValue()->value_as_ViewWindows();
   ASSERT_NE(empty, nullptr);

@@ -10,6 +10,7 @@
 #include "../agent_fixture_server.hh"
 #include "agent/runtime.hh"
 #include "agent/store.hh"
+#include "host/conversation_host.hh"
 #include "host/store.hh"
 #include "tsugumi/util/json_object.hh"
 
@@ -24,8 +25,9 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
     return std::optional<std::filesystem::path>{};
   });
   agent::ConversationStore store(
-      gate, home.db, registry, [](std::string text) { return text; },
-      [](const auto&, auto) { return true; },
+      gate, host::ConversationHostFor(home.db, registry),
+      directory.path / "sessions",
+      [](std::string text) { return text; },
       [](const auto&) { return false; });
   flatbuffers::FlatBufferBuilder builder;
   Tsugumi::Agent::ConversationCreateRequestT create;
@@ -69,9 +71,8 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
   config.context_limit_tokens = 200000;
   agent::RuntimeHooks hooks;
   hooks.event = [&](const auto& event) {
-    if (event.kind == "compacting") compacting.store(true);
+    if (event.kind == Tsugumi::Agent::EventKind::compacting) compacting.store(true);
   };
-  hooks.authorize_context = [](const auto&) {};
   hooks.checkpoint = [&](const auto& saved) {
     store.SaveMessages("measure", saved);
   };
@@ -100,7 +101,7 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
     const auto text = id + " HEAD " + std::string(48000, 'x') + " TAIL " + id;
     const auto contains = [&](const auto& messages) {
       return std::ranges::any_of(messages, [&](const auto& message) {
-        return message->content_json.find(text) != std::string::npos;
+        return message->content_json.contains(text);
       });
     };
     EXPECT_TRUE(contains(human.messages) || contains(human.archive)) << id;

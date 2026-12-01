@@ -45,6 +45,18 @@ export function real(v: number): JNum {
   return new JNum(s)
 }
 
+/** Match the FlatBuffers document writer's fixed, twelve-place double spelling. */
+export function documentDouble(value: number): JNum {
+  const magnitude = Math.abs(value)
+  // At twelve places an exact halfway binary value is an odd multiple of 2^-13.
+  // toFixed rounds ties up. The document writer rounds them to the even digit.
+  const fixed = magnitude * 8192 % 4 === 1
+    ? magnitude.toFixed(13).slice(0, -1)
+    : magnitude.toFixed(12)
+  const sign = value < 0 || Object.is(value, -0) ? '-' : ''
+  return num(sign + fixed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '.0'))
+}
+
 // ---- Readers ----------------------------------------------------------------
 
 export function get(v: J | undefined, ...keys: string[]): J | undefined {
@@ -89,7 +101,7 @@ export function clone<T extends J | undefined>(v: T): T {
 
 // ---- Parsing ----------------------------------------------------------------
 
-export class JSONParseError extends Error {
+class JSONParseError extends Error {
   constructor(message: string, readonly offset: number) {
     super(`${message} at ${offset}`)
   }
@@ -204,7 +216,7 @@ export function tryParse(text: string): J | undefined {
 
 // ---- Serialization ------------------------------------------------------------
 
-export function quote(s: string): string {
+function quote(s: string): string {
   let out = '"'
   for (const ch of s) {
     const c = ch.codePointAt(0)!

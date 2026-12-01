@@ -1,6 +1,7 @@
 // The helpers of a delegate call on the canvas (as the Mac app's SyncTests and
 // PresenceTests): chat events move each helper to its own Card and end its work.
 import assert from 'node:assert/strict'
+import { ChatRowKind, ChatRowState, EventKind } from '../shared/gen/tsugumi/agent'
 
 // The session's module reads the page when it loads, and listens to the server.
 const page = globalThis as Record<string, unknown>
@@ -30,7 +31,7 @@ const noWriter = () => undefined
 {
   const team = new HelperTeam(noWriter)
   team.start([{ name: 'a', cards: ['one'] }, { name: 'b', cards: ['two'] }], 100)
-  const read = (card: string) => ({ kind: 'toolStarted', name: 'project_file_read', arguments: JSON.stringify({ path: `definitions/${card}/m.py` }) })
+  const read = (card: string) => ({ kind: EventKind.toolStarted, name: 'project_file_read', arguments: JSON.stringify({ path: `definitions/${card}/m.py` }) })
   team.note('a', read('three'), 100)
   team.note('a', read('four'), 100)
   const a = team.bird('a')!
@@ -38,15 +39,15 @@ const noWriter = () => undefined
   assert.equal(a.card(100), 'four')
   const perch = (card: string) => ({ x: card === 'four' ? 1 : 2, y: 0 })
   a.place(100, perch)
-  team.note('a', { kind: 'toolStarted', name: 'run', arguments: '{"card":{"segments":["start"]}}' }, 100)
+  team.note('a', { kind: EventKind.toolStarted, name: 'run', arguments: '{"card":{"segments":["start"]}}' }, 100)
   assert.equal(a.card(100), 'start')
   assert.equal(a.place(100, perch)?.flying, false, 'running takes precedence over flight')
   const b = team.bird('b')!
-  team.note('b', { kind: 'toolStarted', name: 'project_inspect', arguments: '{}' }, 101)
+  team.note('b', { kind: EventKind.toolStarted, name: 'project_inspect', arguments: '{}' }, 101)
   assert.equal(b.card(101), 'two')
   const inspecting = b.line(101)?.text
   assert.ok(inspecting)
-  team.note('b', { kind: 'text' }, 102)
+  team.note('b', { kind: EventKind.text }, 102)
   assert.ok(b.line(102)?.text)
   assert.notEqual(b.line(102)?.text, inspecting)
   team.note('nobody', read('x'), 102)
@@ -80,7 +81,7 @@ const noWriter = () => undefined
   for (const kind of outcomes) {
     const bird = team.bird(kind)!
     assert.equal(bird.visible(later), true, 'an active helper remains visible')
-    team.note(kind, { kind }, 101)
+    team.note(kind, { kind: EventKind[kind as keyof typeof EventKind] }, 101)
     assert.equal(bird.working, false)
     assert.equal(bird.visible(101), true)
     assert.equal(bird.line(101)?.done, true)
@@ -122,29 +123,29 @@ const noWriter = () => undefined
   c.changed = () => {}
   c.refreshAfterTurn = () => {}
   c.flushNotes = () => {}
-  c.handle({ kind: 'toolStarted', name: 'delegate', arguments: JSON.stringify({ tasks: [
+  c.handle({ kind: EventKind.toolStarted, name: 'delegate', arguments: JSON.stringify({ tasks: [
     { name: 'knn', cards: ['knn'], instruction: 'x' }, { name: 'mlp', cards: ['mlp'], instruction: 'y' }, { cards: ['nameless'] },
   ] }) })
   assert.deepEqual(c.team.birds.map((b: any) => b.name), ['knn', 'mlp'])
-  const task = (name: string, state = 'running', children: any[] = []) => ({ id: name, kind: 'helper', name, state, children })
+  const task = (name: string, state = ChatRowState.running, children: any[] = []) => ({ id: name, kind: ChatRowKind.helper, name, state, children })
   c.handle({ kind: 'presentation', count: 2, reset: true, seq: 1n, rows: [task('knn'), task('mlp')].map((row, index) => ({ row, index })) })
   assert.deepEqual(c.items.filter((i: any) => i.role === 'helper').map((i: any) => i.helper), ['knn', 'mlp'])
   // What a helper writes is its own: its panel, and its bird at that Card.
   const delta = JSON.stringify({ changes: [{ value: { path: 'definitions/knn2/m.py', bytes: 'import os' } }] })
-  c.handle({ kind: 'helper', name: 'knn', event: { kind: 'toolInput', index: 0, name: 'project_save', delta } })
+  c.handle({ kind: EventKind.helper, name: 'knn', event: { kind: EventKind.toolInput, index: 0, name: 'project_save', delta } })
   assert.deepEqual([...c.writers.keys()], ['knn'])
   const now = Date.now() / 1000
   assert.equal(c.team.bird('knn').card(now), 'knn2')
   assert.equal(c.team.bird('mlp').card(now), 'mlp')
-  c.handle({ kind: 'helper', name: 'mlp', event: { kind: 'toolStarted', name: 'project_inspect', arguments: '{}' } })
+  c.handle({ kind: EventKind.helper, name: 'mlp', event: { kind: EventKind.toolStarted, name: 'project_inspect', arguments: '{}' } })
   assert.ok(c.team.bird('mlp').line(Date.now() / 1000)?.text)
-  c.handle({ kind: 'presentation', count: 2, reset: false, seq: 2n, rows: [{ index: 1, row: task('mlp', 'running', [{ id: 'inspect', kind: 'step', children: [{ id: 'call', kind: 'tool', name: 'project_inspect', state: 'running' }] }]) }] })
+  c.handle({ kind: 'presentation', count: 2, reset: false, seq: 2n, rows: [{ index: 1, row: task('mlp', ChatRowState.running, [{ id: 'inspect', kind: ChatRowKind.step, children: [{ id: 'call', kind: ChatRowKind.tool, name: 'project_inspect', state: ChatRowState.running }] }]) }] })
   assert.equal(c.items.find((i: any) => i.helper === 'mlp').presentation.children[0].children[0].name, 'project_inspect')
-  c.handle({ kind: 'helper', name: 'mlp', event: { kind: 'finished' } })
+  c.handle({ kind: EventKind.helper, name: 'mlp', event: { kind: EventKind.finished } })
   assert.ok(!c.team.bird('mlp').working)
   assert.ok(c.team.bird('knn').working)
   // The turn's end leaves no helper at work.
-  c.handle({ kind: 'finished' })
+  c.handle({ kind: EventKind.finished })
   assert.ok(!c.team.bird('knn').working)
 }
 console.log('helper birds: passed')

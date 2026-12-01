@@ -20,7 +20,7 @@ const session = (cards: string[]) => {
   return s
 }
 const rememberResult = (s: Session, k: string) => {
-  s.cardStates.set(k, { state: 2, invocation: 1n, stages: [], cached: false, workerReused: false, sent: new Set(), sentInRun: new Set() })
+  s.cardStates.set(k, { state: 2, invocation: 1n, stages: [], cached: false, sent: new Set(), sentInRun: new Set() })
 }
 // What the core says is in the document after a save.
 const resolved = (s: Session, cards: string[]) =>

@@ -1,4 +1,4 @@
-import { projectFixture } from './documentFixture'
+import { projectFixture, wireProjectFixture } from './documentFixture'
 import assert from 'node:assert/strict'
 import { connectionKey, SavePresence, SAVE_CUE_SECONDS } from '../src/model/presence'
 import { parse } from '../shared/json'
@@ -25,7 +25,7 @@ assert.equal(presence.step?.wires.size, 0, 'source edits do not reconnect existi
   s.project = s.confirmedProject = parse(projectFixture({"canvas":{"cards":[],"connections":[]},"name":"t"}))
   const adapter = s as unknown as { applyDelta(d: InstanceType<typeof R.DocumentDeltaT>): void; applyRunEvent(e: InstanceType<typeof R.RunEventT>): void }
   const delta = Object.assign(new R.DocumentDeltaT(), { baseRev: s.rev, rev: s.rev + 1n, origin: 'agent',
-    projectJson: JSON.stringify({ canvas: { cards: [], connections: [{ from: { card: 'a', port: 'o' }, to: { card: 'b', port: 'i' } }] } }) })
+    project: wireProjectFixture({ canvas: { cards: [], connections: [{ from: { card: 'a', port: 'o' }, to: { card: 'b', port: 'i' } }] } }) })
   adapter.applyDelta(delta)
   assert.equal(s.presence.step?.wires.size, 1)
   const status = Object.assign(new R.RunStatusT(), { runId: 'r', state: D.RunState.running })

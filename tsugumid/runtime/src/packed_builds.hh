@@ -12,7 +12,7 @@
 namespace tsugumi {
 
 struct PackedBuilds {
-  bool fast = false;
+  bool in_process = false;
   bool debug = false;
   std::filesystem::path resources;
   std::set<std::string> host_paths;
@@ -20,6 +20,7 @@ struct PackedBuilds {
 
   static auto read(const std::filesystem::path& manifest,
                    const Resolution& resolution) -> PackedBuilds;
+  // The in-process libraries an in-process pack loads together.
   auto libraries() const -> std::vector<std::string>;
   auto build(const BuildRequest& request) const -> CardBuildPlan;
 };

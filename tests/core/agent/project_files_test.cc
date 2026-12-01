@@ -26,7 +26,6 @@ TEST(HostProjectFiles, CreationUsesTheCoreInitialDocumentAndCopiesPreserveIt) {
   H::HostProjectCreateRequestT create;
   create.parent = dir.path.string();
   create.name = "New 日本語";
-  create.flow = "leftToRight";
   H::RequestT request;
   request.value.Set(std::move(create));
   Request(service, std::move(request));
@@ -41,7 +40,6 @@ TEST(HostProjectFiles, CreationUsesTheCoreInitialDocumentAndCopiesPreserveIt) {
                         ->value_as_ProjectDefaults();
   ASSERT_NE(pin, nullptr);
   const auto initial = json::Object(Read(source / "tsugumi.json"));
-  EXPECT_EQ(initial.at("formatVersion"), std::to_string(kProjectFormatVersion));
   EXPECT_EQ(initial.at("nixPath"), "[]");
   EXPECT_EQ(initial.at("trackedPaths"), "[]");
   EXPECT_TRUE(json::Bool(initial.at("recordLogs")));
@@ -49,11 +47,14 @@ TEST(HostProjectFiles, CreationUsesTheCoreInitialDocumentAndCopiesPreserveIt) {
   EXPECT_EQ(json::UInt(initial.at("logLimitBytes")), 134217728u);
   EXPECT_EQ(json::UInt(initial.at("outputLimitBytes")), 68719476736ULL);
   EXPECT_EQ(json::UInt(initial.at("outputLimitEntries")), 1000u);
+  EXPECT_EQ(json::UInt(initial.at("runWorkerLimit")), 4096u);
+  EXPECT_EQ(json::UInt(initial.at("maxConcurrency")), 4u);
+  EXPECT_EQ(json::UInt(initial.at("nixJobs")), 0u);
+  EXPECT_EQ(json::UInt(initial.at("nixCores")), 0u);
   EXPECT_EQ(json::Array(initial.at("agentExclude")).size(),
             pin->agent_exclude()->size());
 
-  EXPECT_NE(Read(source / "layout.bin").find("leftToRight"),
-            std::string::npos);
+  EXPECT_TRUE(std::filesystem::exists(source / "layout.bin"));
   const std::string custom = FixtureProjectDocument(
       R"({"name":"custom","nixPath":[{"name":"custom","url":"github:org/project"}],"canvas":{"cards":[],"connections":[]}})");
   Write(source / "tsugumi.json", custom);
@@ -79,7 +80,7 @@ TEST(HostProjectFiles, DemoCopyKeepsItsDocumentInBothLanguages) {
     H::HostDemoCopyRequestT copy;
     copy.id = "sample";
     copy.parent = (dir.path / language).string();
-    copy.language = language;
+    copy.language = std::string_view(language) == "en" ? H::Language::En : H::Language::Ja;
     H::RequestT request;
     request.value.Set(std::move(copy));
     Request(service, std::move(request));

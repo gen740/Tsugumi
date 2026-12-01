@@ -61,7 +61,7 @@ The shortest Workflow, mostly Python Cards.
 The same Collatz iteration implemented separately in C++, Python, Julia and R, checking that the four sequences agree.
 The iteration itself is drawn with the Cards' wires, so the behaviour of branches, merges and loops can be followed on the Canvas.
 
-**How the Julia and R sides differ.** Every code Card of the four loops sets `reuseWorker: true`, so one worker per Card serves all the iterations instead of a new interpreter for each. Only the C++ and Python `collect` use the state that this keeps. This demo keeps the Julia and R sequence explicit in the messages: the value going back to `loop` carries "the sequence so far" (`Walk`: `value` and `path`), and `collect` outputs `path` as the sequence when 1 arrives. Because the message carries the process, the record of any Card shows the sequence up to that point.
+**How the Julia and R sides differ.** Every code Card of the four loops sets `reuseWorker: true`, so one worker per Card serves all the iterations of a run instead of a new interpreter for each. Only the C++ and Python `collect` use the state that this keeps. This demo keeps the Julia and R sequence explicit in the messages: the value going back to `loop` carries "the sequence so far" (`Walk`: `value` and `path`), and `collect` outputs `path` as the sequence when 1 arrives. Because the message carries the process, the record of any Card shows the sequence up to that point.
 
 **R's range.** R's numbers are doubles, so integers are exact only below 2^53. Larger values are passed by the worker as strings, so R's `check` and `halve` fail rather than round silently, and `triple` fails before computing when `3n+1` would reach 2^53. Within this range the four sequences agree. Julia computes in 64-bit integers (`UInt64`), and its `triple`, like C++ and Python, fails with `integer overflow` when `3n+1` exceeds 64 bits.
 
@@ -85,8 +85,8 @@ vector and shows three detections out of six comparisons.
 **Try**
 
 - Add a value to **score**'s `values`, for example `[ 8 12 16 20 ]`, and run again.
-- Add a threshold such as `12` to `thresholds` and compare the two runs. Members
-  with the same combination of value and threshold keep the same label.
+- Add `12` to `thresholds` and run again. Open **score**'s batch history to
+  find the new members by their threshold labels.
 
 [Run lists and Collect](design/Workflow.md#run-lists-and-collect)
 
@@ -138,7 +138,9 @@ in the Card's settings and run again to inspect how sampling density changes.
 Downloads 32 seconds of public H1 and L1 strain data from GWOSC. `whiten`
 filters the two detectors' data and `chirp` constructs a spectrogram.
 Change `f_low` or `f_high` to compare the extracted waveform and detector
-overlap. Rerun the analysis using its saved inputs to reuse the download.
+overlap. Rerunning the analysis with its saved inputs reuses the download and
+is fine for trying a change; it is a partial run, not a settled trial. Run the
+whole Workflow to settle the result.
 
 ## Demos that compute locally
 

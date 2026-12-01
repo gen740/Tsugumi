@@ -21,14 +21,14 @@ A Code Card's `default.nix` receives `{ params, inputs }`. It imports its depend
 
 Names are unique and match `[A-Za-z0-9][A-Za-z0-9._-]*`. Use different names for different versions, for example `nixpkgs` and `nixpkgs-2505`. URLs use source references accepted by Nix, such as Git repositories or HTTPS tarballs. Flake-only sources are unsupported. A source must expose Nix files that a Card can read with `import <name/path>`.
 
-Open **Project settings → Name and Environment → Nix search path** and add the source. **Update** locks one name and leaves the other entries in place. **Update all** locks the current declarations together and drops entries for removed names. Select the owning project when working on an external. From the CLI:
+Open **Project settings → Name and Environment → Nix search path** and add the source. **Update** re-resolves one name to its URL's current revision, also when the URL is unchanged, and leaves the other entries in place. **Update all** re-resolves every declaration and drops entries for removed names. Nothing else changes a pin. Select the owning project when working on an external. From the CLI:
 
 ```sh
 tsugumi lock update nixpkgs --project /path/to/project
 tsugumi lock update --project /path/to/project
 ```
 
-Use `--project-path externals/id` to select a child project. The Agent uses `nix_path_lock_update` with approval. The `tsugumi.lock` root contains an `entries` list. Each entry stores `name`, the declared `url`, the resolved `rev` when supplied, and the verifying `narHash`. Updating adds missing entries, removes undeclared ones and resolves changed URLs. It keeps an existing pin for an unchanged declaration. Evaluation requires each declared name's locked URL to match its declaration. [Example lock file](../CardGuide.md#the-files)
+Use `--project-path externals/id` to select a child project. The Agent uses `nix_path_lock_update`; the lock is in the project, so an update can be undone from version history. The `tsugumi.lock` root contains an `entries` list. Each entry stores `name`, the declared `url`, the resolved `rev` when supplied, and the verifying `narHash`. Updating resolves each selected name's URL to its current revision, so a branch URL such as `github:gen740/tsugumi-kit/main` moves to the branch's latest commit; an update of all names also removes undeclared entries. Saving the project without an update keeps the existing pins. Evaluation requires each declared name's locked URL to match its declaration. [Example lock file](../CardGuide.md#the-files)
 
 Imports such as `<nixpkgs>` and `<tsugumi-kit/sdk/cpp>` resolve from Card definition files against their own project's names. An undeclared name raises a catchable evaluation error and lists the declared names. Host `NIX_PATH` is ignored. A project under `externals/<id>/` carries its own `tsugumi.json` and `tsugumi.lock` and resolves names independently of its parent.
 
@@ -52,15 +52,18 @@ how upstream exports reach a Card and how built-in Cards propagate them.
 
 ## Keeping build results
 
-Use [Build Cache settings](../Usage.md#manage-build-and-scratch-space) to inspect and explicitly clear build registrations and store space. [Binary caches](../BinaryCaches.md) explains shared caches.
+Use [Build Cache settings](../Usage.md#manage-build-cache-space) to inspect and explicitly clear build registrations and store space. [Binary caches](../BinaryCaches.md) explains shared caches.
 
 ## Evaluation reuse
 
-The restricted evaluator reads the saved Card definition in place. It resolves
-the definition directory beneath the canonical project root and permits reads
-from the participating definitions and resolved locked sources. The core uses
-saved source digests and generated input schemas in the evaluation key. It
-does not make a separate copy of the definition tree for evaluation.
+The restricted evaluator reads participating Card definitions in place.
+Before and after evaluation or reuse, the core checks their live files against
+the confirmed document. A difference requires Reload before evaluation can
+proceed. The accessor exposes only the files in the evaluation key and
+supplies the confirmed generated input schema at `_inputs.fbs` in memory.
+The root `_card.json`, `README.md`, and `_comments.json` stay outside the
+source tree presented to Nix. The evaluator also permits reads from the
+resolved locked sources.
 
 The core can reuse a successful evaluation for the same Card, target system
 and evaluation mode. The key includes evaluated source pins, definition and
@@ -74,3 +77,13 @@ starts in a new evaluator state so Nix's cached imports do not mask the edit.
 The in-memory cache holds up to 256 entries. Reuse requires valid store paths
 and observations within the evaluator's tracking bounds. The invocation and
 its result recording still run under the ordinary execution rules.
+
+Each project's core runs its evaluator as a child process, started on the
+first request. It starts with a 64 MiB Boehm GC heap instead of Nix's
+default of a quarter of memory up to 384 MiB, and grows as needed. After ten
+minutes without a request, build or active run, the core stops the process
+and frees its evaluator states; the next request starts a new one. The core,
+its build roots, run records and caches outside the evaluator stay. The new
+process starts with later evaluation epochs, so each Card is evaluated again
+once instead of being reused, and sees every definition change. A request
+that arrives while the process stops waits for the restart.

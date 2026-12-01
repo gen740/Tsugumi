@@ -39,7 +39,7 @@ import TsugumiTestSupport
         ?? build.appendingPathComponent("hostd/tsugumi-hostd")
       core.arguments = ["--state-dir", state.path,
                         "--socket-dir", directory.appendingPathComponent("b").path,
-                        "--usage-scratch-dir", canonicalDirectory(directory).appendingPathComponent("scratch").path,
+                        "--run-scratch-root", canonicalDirectory(directory).appendingPathComponent("scratch").path,
                         "--unix", directory.appendingPathComponent("agent.sock").path,
                         "--listen", "127.0.0.1:0"]
       if managed { try useHelperDouble() }
@@ -69,12 +69,10 @@ import TsugumiTestSupport
         "endpoint": endpoint.url.absoluteString, "token": endpoint.token, "title": "Chat UI fixture",
         "path": project.standardizedFileURL.path])
       let _: Tsugumi_Agent_ConversationResultT = try await CoreHostClient.shared.agentCall("ConversationCreateRequest", ["conversation_id": conversationID,
-        "project_id": endpoint.projectId, "role": "worker"])
-      let provider = Tsugumi_Host_ProviderInputT()
-      provider.endpoint = "http://127.0.0.1:\(port)"
-      provider.model = "fixture"
-      // Use the model budget: 6K cannot hold the real system prompt and tools.
-      _ = try await CoreHostClient.shared.call("ProviderSetRequest", ["profile": "desktop", "id": "fixture", "provider": provider])
+        "project_id": endpoint.projectId, "role": Agent.Role.worker])
+      // The fixture provider is this case's model server.
+      CorePreferences.shared.set(port, forKey: "agent.fixturePort")
+      await CorePreferences.shared.finishEditing()
       try await CoreHostClient.shared.configure(.fixture, conversationID: conversationID)
     }
 
@@ -89,8 +87,35 @@ import TsugumiTestSupport
       let binary = core.executableURL
       let arguments = core.arguments
       let oldPID = servicePID ?? core.processIdentifier
-      try finishFixtureProcess(oldPID, signal: SIGKILL)
-      if oldPID == core.processIdentifier { core.waitUntilExit() }
+      // A conversation does not survive its host: tsugumi-agentd ends when its
+      // link to hostd closes, interrupting the turn and releasing the project
+      // lock. A new host starts only after that, as after a crash. The
+      // reconnecting observer starts a host of its own at once, so until then
+      // every new host waits for a shared lock on a gate this test holds.
+      let agents = fixtureChildren(of: oldPID, named: "tsugumi-agentd")
+      try #require(agents.count == 1, "hostd \(oldPID) runs Agent processes \(agents)")
+      let gate = directory.appendingPathComponent("restart.gate")
+      let held = open(gate.path, O_RDONLY | O_CREAT | O_CLOEXEC, 0o600)
+      try #require(held >= 0 && flock(held, LOCK_EX) == 0)
+      let launcher = directory.appendingPathComponent("hostd-after-gate")
+      try Data("""
+        #!/bin/sh
+        exec /usr/bin/perl -MFcntl=:flock -e 'open(my $g, "<", shift) or die; flock($g, LOCK_SH) or die; close $g; exec @ARGV or die' \
+          '\(gate.path)' '\(binary!.path)' "$@"
+        """.utf8).write(to: launcher)
+      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
+      let configured = ProcessInfo.processInfo.environment["TSUGUMI_HOSTD"]
+      setenv("TSUGUMI_HOSTD", launcher.path, 1)
+      do {
+        defer {
+          if let configured { setenv("TSUGUMI_HOSTD", configured, 1) } else { unsetenv("TSUGUMI_HOSTD") }
+          close(held)
+        }
+        try awaitFixtureExits(agents, timeout: 60) {
+          try finishFixtureProcess(oldPID, signal: SIGKILL)
+        }
+        if oldPID == core.processIdentifier { core.waitUntilExit() }
+      }
       // Leave stale readiness in place: the observer may already have replaced
       // it with the winner's file. Validate the new PID instead of unlinking it.
       core = Process()
@@ -107,12 +132,12 @@ import TsugumiTestSupport
       // An observing client can win the startup lock. Status 4 means wait for
       // that service, not that the replacement service failed to start.
       let replacement = core
-      func read() -> [String: Any]? {
+      func read() -> Tsugumi_Host_HostReadyT? {
         guard let bytes = try? Data(contentsOf: readyFile),
-              let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              let pid = value["pid"] as? Int32, pid != oldPID, kill(pid, 0) == 0,
-              value["unix_socket"] is String, value["host_socket"] is String,
-              value["user_token"] is String else { return nil }
+              let value = CoreHostClient.hostReady(bytes), value.pid > 1,
+              Int32(exactly: value.pid) != oldPID, kill(Int32(value.pid), 0) == 0,
+              value.unixSocket != nil, value.hostSocket != nil,
+              value.userToken != nil else { return nil }
         return value
       }
       var ready = try fixtureReadiness(readyFile, pid: replacement.processIdentifier, read: read)
@@ -123,7 +148,7 @@ import TsugumiTestSupport
         }
       }
       let value = try #require(ready, "The host service did not become ready")
-      servicePID = try #require(value["pid"] as? Int32)
+      servicePID = Int32(truncatingIfNeeded: value.pid)
     }
 
     func makeSession() throws -> ProjectSession {
@@ -242,33 +267,34 @@ import TsugumiTestSupport
       if let expected { revision = expected } else { revision = try await readRevision(client) }
       _ = try await client.call("SettingsUpdateRequest", [
         "profile": "desktop", "revision": revision,
-        "changes": [["key": "agent.webSearch", "value_json": enabled ? "true" : "false"]],
+        "changes": [["key": "agent.webSearch", "value": enabled]],
       ])
     }
     try await withFixture { _ in
-      try await setSearch(true, on: shared)
-      try await until("preferences display the edited setting") { preferences.bool(forKey: "agent.webSearch") }
+      // Web search is on by default, so each edit turns it off first.
+      try await setSearch(false, on: shared)
+      try await until("preferences display the edited setting") { !preferences.bool(forKey: "agent.webSearch") }
       await shared.disconnect()
       let editor = CoreHostClient()
-      try await setSearch(false, on: editor)
+      try await setSearch(true, on: editor)
       await editor.disconnect()
       _ = try await shared.call("SettingsGetRequest", ["profile": "desktop"])
-      try await until("preferences display the edit made while disconnected") { !preferences.bool(forKey: "agent.webSearch") }
-      try await setSearch(true, on: shared)
-      try await until("preferences display the previous host's final revision") { preferences.bool(forKey: "agent.webSearch") }
+      try await until("preferences display the edit made while disconnected") { preferences.bool(forKey: "agent.webSearch") }
+      try await setSearch(false, on: shared)
+      try await until("preferences display the previous host's final revision") { !preferences.bool(forKey: "agent.webSearch") }
       let stale = try await readRevision(shared)
       try await withFixture { _ in
-        try await until("preferences display the fresh host's lower revision") { !preferences.bool(forKey: "agent.webSearch") }
-        for enabled in [false, true, false] { try await setSearch(enabled, on: shared) }
+        try await until("preferences display the fresh host's lower revision") { preferences.bool(forKey: "agent.webSearch") }
+        for enabled in [true, false, true] { try await setSearch(enabled, on: shared) }
         do {
-          try await setSearch(true, on: shared, expected: stale)
+          try await setSearch(false, on: shared, expected: stale)
           Issue.record("Accepted an edit from the previous store")
         } catch let failure as CoreHostFailure {
-          #expect(failure.code == "conflict")
+          #expect(failure.code == .conflict)
         }
         let current = try await shared.call("SettingsGetRequest", ["profile": "desktop"])
-        let values = try #require(current["values"] as? [[String: String]])
-        #expect(values.first { $0["key"] == "agent.webSearch" }?["value_json"] == "false")
+        let values = try #require(current["values"] as? [[String: Any]])
+        #expect(values.first { $0["key"] as? String == "agent.webSearch" }?["value"] as? Bool == true)
       }
     }
   }
@@ -288,7 +314,7 @@ import TsugumiTestSupport
       try #require(observing.interrupted, "\(observing.status?.message ?? "")")
       let before = try await t.snapshot()
       try #require(before.resumable)
-      #expect(before.interruptedOperation?.kind == "model")
+      #expect(before.interruptedOperation?.kind == .model)
 
       let reopened = t.makeChat()
       try await until("reopening shows the interruption") { (reopened.ready && reopened.interrupted) || reopened.failed }
@@ -299,7 +325,7 @@ import TsugumiTestSupport
       let after = try await t.snapshot()
       #expect(!after.busy && after.resumable && after.eventSeq == before.eventSeq)
       #expect(!reopened.busy && !reopened.canContinue)
-      #expect(reopened.interruptedOperation?.kind == "model")
+      #expect(reopened.interruptedOperation?.kind == .model)
 
       t.session.start()
       try await SyncTests.connected(t.session)
@@ -326,7 +352,23 @@ import TsugumiTestSupport
       // Invalid batches do not appear attached, and can be retried.
       await chat.attach(folders: [first, t.directory.appendingPathComponent("missing")])
       #expect(chat.folders.isEmpty && chat.status != nil && !chat.attaching)
+      // While hostd restarts the environment for the share, the window keeps
+      // the project and the chat: no loading card, no problem page.
+      let session = t.session
+      let seen = SeenDuringRestart()
+      let watching = Task { @MainActor in
+        while !Task.isCancelled {
+          if session.restartingEnvironment {
+            seen.restart = true
+            if EnvironmentOverlay.loading(session) != nil || EnvironmentOverlay.hasProblem(session) { seen.cover = true }
+          }
+          await Task.yield()
+        }
+      }
       await chat.attach(folders: [first, second, first])
+      watching.cancel()
+      _ = await watching.value
+      #expect(seen.restart && !seen.cover && !session.restartingEnvironment)
       let paths = [first, second].map { $0.standardizedFileURL.path }
       #expect(chat.folders == paths && chat.status == nil && !chat.attaching)
       let attached = try await CoreHostClient(support: t.session.environments.support).call("EnvironmentRequest", ["project": t.session.identity.url.path, "action": Tsugumi_Host_EnvironmentAction.state])
@@ -338,21 +380,14 @@ import TsugumiTestSupport
       let resources = paths.map { path in
         "folder:\(project):" + SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
       }
-      // The backend requires an independent read grant for each folder before
-      // building a message. The Agent RPC tests exercise granting and revocation.
-      for resource in [project] + resources {
-        let access = try await CoreHostClient.shared.call("AccessRequest", ["project_id": resource,
-          "conversation_id": t.conversationID, "access": "Read", "reason": "Fixture attachment"])
-        let id = try #require(access["id"] as? String)
-        _ = try await CoreHostClient.shared.call("AccessResolveRequest", ["request_id": id, "allow": true])
-      }
+      // Attaching is the person's decision: the message needs nothing more.
       chat.send("hello from both attached folders")
       try await until("the message with both attachments ended") { chat.failed || (!chat.busy && reply(chat, after: 0)) }
       try #require(!chat.failed, "\(chat.status?.message ?? "")")
       let snapshot = try await t.snapshot()
       let conversation = snapshot.conversation
       let messages = conversation.messages.compactMap { $0 }
-      let user = try #require(messages.first { $0.role == "user" })
+      let user = try #require(messages.first { $0.role == .user })
       let content = try #require(JSONSerialization.jsonObject(with: Data((user.contentJson ?? "[]").utf8)) as? [[String: Any]])
       let text = content.compactMap { $0["text"] as? String }.joined()
       for path in paths { #expect(text.contains(path)) }
@@ -391,7 +426,12 @@ import TsugumiTestSupport
       }
       let complete = try await t.snapshot()
       #expect(!complete.busy && !reopened.failed && reopened.status == nil)
-      #expect(complete.conversation.messages.compactMap { $0 }.last?.role == "assistant")
+      #expect(complete.conversation.messages.compactMap { $0 }.last?.role == .assistant)
     }
   }
+}
+
+@MainActor private final class SeenDuringRestart {
+  var restart = false
+  var cover = false
 }

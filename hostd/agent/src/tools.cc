@@ -1,24 +1,21 @@
 #include "agent/tools.hh"
 
-#include "host/layout_file.hh"
-
 #include <algorithm>
 #include <condition_variable>
 #include <future>
 #include <map>
+#include <ranges>
 #include <set>
 
-#include "agent/approval.hh"
 #include "agent/context.hh"
 #include "agent/helpers.hh"
-#include "agent/providers.hh"
 #include "agent/tool_images.hh"
+#include "agent/tool_views.hh"
 #include "agent/version_find.hh"
-#include "agent/turns.hh"
 #include "agent/wire.hh"
-#include "host/access.hh"
 #include "host/agent_policy.hh"
 #include "host/attached_folder.hh"
+#include "host/decisions.hh"
 #include "host/demo_references.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"
@@ -26,6 +23,7 @@
 #include "host/format.hh"
 #include "host/identifiers.hh"
 #include "host/input_types.hh"
+#include "host/layout_file.hh"
 #include "host/layout_saving.hh"
 #include "host/layout_service.hh"
 #include "host/save.hh"
@@ -34,26 +32,52 @@
 #include "host/version_text.hh"
 #include "tsugumi/client/client.hh"
 #include "tsugumi/document/document.hh"
+#include "tsugumi/protocol/log_range.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
+#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/locked.hh"
+#include "tsugumi/util/text.hh"
+
+// The host's own reference for project files (Shared/project-files.md).
+extern const unsigned char tsugumi_agent_project_files[];
+extern const unsigned long tsugumi_agent_project_files_size;
 
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 namespace H = Tsugumi::Host;
 namespace R = Tsugumi::RPC;
 using host::Failure;
+using host::FailureCode;
 namespace {
-auto Text(const flatbuffers::String* value) -> std::string {
-  return value ? value->str() : "";
-}
-auto LayoutToolFailure(const std::string& kind, const std::string& message)
+auto LayoutToolFailure(FailureCode kind, const std::string& message)
     -> std::string {
   return json::Encode(json::Members{
       {"reply", json::Quote("Failure")},
-      {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
-                                           {"diagnostic", json::Quote(message)},
-                                           {"args", "[]"}})}});
+      {"value", json::Encode(json::Members{
+                    {"kind", json::Quote(host::FailureName(kind))},
+                    {"diagnostic", json::Quote(message)},
+                    {"args", "[]"}})}});
+}
+
+// Offsets address the document as visible to this caller. Keep the core hash.
+auto DocumentPage(json::Members& value, const std::string& document,
+                  const json::Members& args) -> void {
+  const auto raw = json::Get(args, "offset", "0");
+  const auto offset = json::UInt(json::String(raw, raw), UINT64_MAX);
+  if (offset > document.size())
+    throw Failure(FailureCode::invalid_range, "offset is past the end");
+  const auto limit = json::Get(args, "limit_bytes", "262144");
+  const auto page = document.substr(offset, json::UInt(json::String(limit, limit)));
+  value["bytes"] = text::valid_utf8(page)
+                       ? json::Quote(page)
+                       : json::Encode(json::Members{
+                             {"base64", json::Quote(crypto::base64(page))}});
+  value["offset"] = json::Quote(std::to_string(offset));
+  value["next_offset"] = json::Quote(std::to_string(offset + page.size()));
+  value["size_bytes"] = json::Quote(std::to_string(document.size()));
+  value["eof"] = offset + page.size() == document.size() ? "true" : "false";
 }
 
 auto ToolOutput(std::string_view raw, bool error,
@@ -66,20 +90,16 @@ auto ToolOutput(std::string_view raw, bool error,
 
 }  // namespace
 
-Tools::Tools(host::StateGate& gate, sql::Db& database, ConversationStore& store,
-             Providers& selections, host::Settings& settings,
-             host::DemoReferences& demos, Turns& turns, std::stop_source& stop,
-             host::Access& access, Dependencies dependencies)
+Tools::Tools(host::StateGate& gate, sql::Db& database, host::Settings& settings,
+             host::DemoReferences& demos, std::stop_source& stop,
+             host::Decisions& decisions, Dependencies dependencies)
     : mutex(gate.mutex),
       db(database),
-      conversations(&store),
-      providers(&selections),
       host_settings(&settings),
       demo_references(demos),
-      registry(store.registry),
-      turns(&turns),
+      registry(decisions.registry),
       shutdown(stop),
-      access_service(access),
+      decisions(decisions),
       dependencies(std::move(dependencies)) {}
 
 auto Tools::Specs(bool guide) -> std::vector<ToolSpec> {
@@ -87,9 +107,8 @@ auto Tools::Specs(bool guide) -> std::vector<ToolSpec> {
 }
 
 // Read the exact revision being saved; never clean up a newer client's layout.
-auto Tools::PrepareLayoutSave(const std::string& project,
-                              const std::string& args, std::stop_token stop)
-    -> std::string {
+auto Tools::ValidationFrame(const std::string& project, const std::string& args,
+                            std::stop_token stop) -> std::string {
   std::optional<host::SaveBase> base;
   const auto fields = json::Object(args);
   const auto expected =
@@ -101,7 +120,7 @@ auto Tools::PrepareLayoutSave(const std::string& project,
           json::Object(RawProjectCall(project, "project_inspect", "{}", stop));
       const auto snapshot = json::Object(json::Get(response, "value", "{}"));
       if (json::Text(response, "reply") == "Failure")
-        throw Failure(json::Text(snapshot, "kind"),
+        throw Failure(host::FailureCodeNamed(json::Text(snapshot, "kind")),
                       json::Text(snapshot, "diagnostic"));
       const auto revision = json::Get(snapshot, "rev");
       if (json::String(expected, expected) != json::String(revision, revision))
@@ -113,9 +132,18 @@ auto Tools::PrepareLayoutSave(const std::string& project,
     return host::LayoutFile{file->second, crypto::sha256_hex(file->second)};
   };
   try {
-    return host::PrepareLayoutSave(args, read);
+    auto plan = host::ReadSavePlan({{"changes", fields.at("changes")}});
+    host::PrepareLayoutSave(plan, read);
+    auto options = fields;
+    options.erase("changes");
+    const auto message =
+        EncodeProjectRequest("project_validate", json::Encode(options), 1);
+    const auto* request = R::GetMessage(message.data())
+                              ->payload_as_Request()
+                              ->value_as_ProjectValidateRequest();
+    return host::ValidateMessage(plan, *request, 1);
   } catch (const StaleRevision&) {
-    return args;
+    return EncodeProjectRequest("project_validate", args, 1);
   }  // Let the core issue its normal CAS receipt.
 }
 
@@ -158,14 +186,20 @@ auto Tools::OperateProject(const H::ProjectOperateRequestT& operation,
     if (context.origin == "agent") Exclusions(project, stop).Check(folder);
     return folder;
   };
-  return operations.Execute(operation, resolved_context,
-                            [&](const auto& method, const auto& arguments) {
-                              host::OperationReply reply;
-                              reply.json = RawProjectCall(
-                                  project, method, json::Encode(arguments),
-                                  stop, &reply.wire);
-                              return reply;
-                            });
+  return operations.Execute(
+      operation, resolved_context,
+      [&](const auto& method, const auto& arguments) {
+        host::OperationReply reply;
+        reply.json = RawProjectCall(project, method, json::Encode(arguments),
+                                    stop, &reply.wire);
+        return reply;
+      },
+      [&](const host::SavePlan& plan) {
+        host::OperationReply reply;
+        reply.json = RawProjectCall(project, "project_save", {}, stop,
+                                    &reply.wire, &plan);
+        return reply;
+      });
 }
 
 auto Tools::ListTemplates(const std::string& project, bool agent,
@@ -216,7 +250,7 @@ auto Tools::AddHostTemplate(const H::TemplateAddT& request,
   host::AddHostTemplate(dependencies.host_templates, request.name, contents);
 }
 
-auto Tools::SaveProject(const std::string& project, json::Members original,
+auto Tools::SaveProject(const std::string& project, host::SavePlan plan,
                         std::stop_token stop,
                         const std::function<void(const host::SaveBase&)>& check)
     -> std::string {
@@ -225,22 +259,20 @@ auto Tools::SaveProject(const std::string& project, json::Members original,
     // A whole-document save keeps its original revision and input. Never merge
     // or issue another operation id when another writer has moved the document.
     const auto latest = host::CaptureSaveBase(InspectProject(project, stop));
-    if (json::String(json::Get(original, "base_rev"),
-                     json::Get(original, "base_rev")) !=
-        json::Text(latest.snapshot, "rev"))
-      return LayoutToolFailure("revision_conflict",
+    if (!plan.base_rev || *plan.base_rev != latest.revision)
+      return LayoutToolFailure(FailureCode::revision_conflict,
                                "The project changed; read the project again "
                                "and re-apply your input.");
-    for (const auto& raw : json::Array(json::Get(original, "changes", "[]")))
-      if (json::Text(json::Object(raw), "value_type") == "SetProjectLock")
+    for (const auto& change : plan.changes)
+      if (change->value.AsSetProjectLock())
         return LayoutToolFailure(
-            "permission_denied",
+            FailureCode::permission_denied,
             "Use nix_path_lock_update to change tsugumi.lock");
     const auto policy = ExclusionsFor(project, latest);
     const host::SourcePatches patches;
-    policy.CheckSave(original, latest, patches);
+    policy.CheckSave(plan, latest, patches);
     if (check) check(latest);
-    original.erase("save_intent");
+    plan.save_intent.clear();
     const host::SavePreparation preparation{
         .stamp_agent = true,
         .reserve_comment =
@@ -253,40 +285,46 @@ auto Tools::SaveProject(const std::string& project, json::Members original,
         .finish =
             [&](auto& prepared) {
               policy.CheckSave(prepared, latest, patches);
-              host::RestrictAgentRequest("project_save", prepared);
+              prepared.check_permissions = true;
             }};
     auto submitted = host::SubmitProjectSave(
-        std::move(original), latest, patches,
+        std::move(plan), latest, patches,
         [&](const auto& method, const auto& arguments) {
           return host::OperationReply{
               RawProjectCall(project, method, json::Encode(arguments), stop),
+              {}};
+        },
+        [&](const host::SavePlan& prepared) {
+          return host::OperationReply{
+              RawProjectCall(project, "project_save", {}, stop, nullptr,
+                             &prepared),
               {}};
         },
         preparation);
     auto result = json::Object(submitted.reply.json);
     if (json::Text(result, "reply") == "SaveResult") {
       auto value = json::Object(json::Get(result, "value"));
-      value["comments"] = submitted.comments;
+      value["comments"] = comments::record_json(submitted.comments);
       result["value"] = json::Encode(value);
     } else if (json::Text(json::Object(json::Get(result, "value", "{}")),
                           "kind") == "revision_conflict") {
-      return LayoutToolFailure("revision_conflict",
+      return LayoutToolFailure(FailureCode::revision_conflict,
                                "The project changed; read the project again "
                                "and re-apply your input.");
     }
     return json::Encode(result);
   } catch (const host::LayoutFailure& e) {
-    return LayoutToolFailure("invalid_document", e.what());
+    return LayoutToolFailure(FailureCode::invalid_document, e.what());
   } catch (const Cancelled&) {
     throw;
   } catch (const Failure& e) {
     // Policy validation failed before sending a save to the core. Keep that
     // refusal as a terminal receipt so replay cannot become outcome_unknown.
-    if (e.code == "validation_failed")
+    if (e.code == FailureCode::validation_failed)
       return LayoutToolFailure(e.code, e.what());
     throw;
   } catch (const std::exception& e) {
-    return LayoutToolFailure("validation_failed", e.what());
+    return LayoutToolFailure(FailureCode::validation_failed, e.what());
   }
 }
 
@@ -294,11 +332,11 @@ auto Tools::InputTypesQuery(const std::string& project, json::Members args,
                             std::stop_token stop) -> H::InputTypesT {
   if (args.contains("output_port") &&
       !valid_name(json::Text(args, "output_port")))
-    throw Failure("invalid_request", "Invalid output port name");
+    throw Failure(FailureCode::invalid_request, "Invalid output port name");
   const auto card = json::Object(json::Get(args, "card", "{}"));
   for (const auto& segment : json::Array(json::Get(card, "segments", "[]")))
     if (!valid_name(json::String(segment)))
-      throw Failure("invalid_request", "Invalid Card id");
+      throw Failure(FailureCode::invalid_request, "Invalid Card id");
   std::string bytes;
   const auto envelope =
       RawProjectCall(project, "input_types", json::Encode(args), stop, &bytes);
@@ -306,7 +344,8 @@ auto Tools::InputTypesQuery(const std::string& project, json::Members args,
   if (!reply->value_as_InputTypesResult()) {
     const auto value =
         json::Object(json::Get(json::Object(envelope), "value", "{}"));
-    throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                  json::Text(value, "diagnostic"));
   }
   return host::InputTypes(*reply->value_as_InputTypesResult());
 }
@@ -318,7 +357,8 @@ auto Tools::InspectProject(const std::string& project, std::stop_token stop)
       json::Object(RawProjectCall(project, "project_inspect", "{}", stop));
   auto value = json::Object(json::Get(reply, "value", "{}"));
   if (json::Text(reply, "reply") == "Failure")
-    throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                  json::Text(value, "diagnostic"));
   return value;
 }
 
@@ -331,6 +371,74 @@ auto Tools::ExclusionsFor(const std::string& project,
     return host::AgentExclude(std::filesystem::current_path(), json);
   std::lock_guard lock(mutex);
   return host::AgentExclude(registry.Root(project), json, base.files);
+}
+
+// The file tools see Card sources and project documents only. A path the
+// project folder holds outside them reads as missing; say why instead, unless
+// the person hid it from the Agent.
+auto Tools::OutsideProjectFiles(const std::string& project,
+                                const std::string& path,
+                                const std::string& result,
+                                std::stop_token stop) -> std::string {
+  const auto envelope = json::Object(result);
+  if (json::Text(envelope, "reply") != "Failure" ||
+      json::Text(json::Object(json::Get(envelope, "value", "{}")), "kind") !=
+          "not_found" ||
+      path.empty() || path == "." || !fs::valid_relative_path(path))
+    return result;
+  std::filesystem::path root;
+  {
+    std::lock_guard lock(mutex);
+    root = registry.Root(project);
+  }
+  std::error_code error;
+  if (!std::filesystem::exists(std::filesystem::symlink_status(root / path,
+                                                               error)) ||
+      !fs::resolves_inside(root, root / path) ||
+      Exclusions(project, stop).Contains(path))
+    return result;
+  // A folder the person already attached is read through it: telling the
+  // Agent to ask for the attachment again would ask the person twice.
+  const auto real = std::filesystem::weakly_canonical(root / path, error);
+  std::string folder, relative;
+  {
+    std::lock_guard lock(mutex);
+    auto folders =
+        db.prepare("SELECT id,path FROM folders WHERE project=? ORDER BY path");
+    folders.bind(1, project);
+    while (folders.step()) {
+      const auto inside =
+          real.lexically_relative(std::filesystem::weakly_canonical(
+              folders.text(1), error));
+      if (inside.empty() || *inside.begin() == "..") continue;
+      folder = folders.text(1);
+      relative = inside == "." ? "" : inside.generic_string();
+    }
+  }
+  const auto diagnostic =
+      folder.empty()
+          ? path +
+                " is in the project folder but outside the files Tsugumi's "
+                "file tools read (Card sources under definitions/, skills/, "
+                "externals/, templates/ and notes/, and the project "
+                "documents). trackedPaths only adds it to project versions. "
+                "To read it, ask the person to attach its folder in the chat "
+                "(Attach > Attach Folder), then use files action attached; "
+                "project_copy with source attached copies it into a Card."
+          : path + " is in the attached folder " + folder +
+                ", which the person already allowed you to read. Use files "
+                "action attached with folder " + folder +
+                (relative.empty() ? "" : " and path " + relative) +
+                "; project_copy with source attached copies it into a Card.";
+  return json::Encode(json::Members{
+      {"reply", json::Quote("Failure")},
+      {"value",
+       json::Encode(json::Members{
+           {"kind", json::Quote("invalid_path")},
+           {"diagnostic", json::Quote(diagnostic)},
+           {"args", json::Encode(std::vector<std::string>{json::Encode(
+                        json::Members{{"key", json::Quote("path")},
+                                      {"value", json::Quote(path)}})})}})}});
 }
 
 auto Tools::Exclusions(const std::string& project, std::stop_token stop)
@@ -396,8 +504,7 @@ auto CheckEvaluationSources(const host::AgentExclude& policy,
       prefix += "externals/" + json::String(segments[i]) + '/';
     }
   }
-  for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]"))) {
-    const auto path = json::Text(json::Object(raw), "path");
+  for (const auto& [path, _] : base.sources) {
     if (std::ranges::any_of(definitions, [&](const std::string& def) {
           return path.starts_with(def) && path != def + "_card.json" &&
                  path != def + "README.md" && path != def + "_comments.json";
@@ -409,7 +516,7 @@ auto CheckEvaluationSources(const host::AgentExclude& policy,
 
 auto Tools::ProjectCall(const std::string& project, const std::string& name,
                         const std::string& arguments, std::stop_token stop,
-                        const host::SaveBase* confirmed) -> std::string {
+                        const host::SaveBase* confirmed, bool complete_graph) -> std::string {
   json::Members snapshot;
   std::optional<host::SaveBase> owned;
   if (!confirmed) {
@@ -417,7 +524,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     owned = host::CaptureSaveBase(snapshot);
   }
   const auto& base = confirmed ? *confirmed : *owned;
-  const auto& inspected = confirmed ? base.snapshot : snapshot;
+  const auto& inspected = confirmed ? base.tool_view : snapshot;
   const auto policy = ExclusionsFor(project, base);
   auto args = json::Object(arguments);
   if (name == "log_range") args.erase("live");
@@ -429,7 +536,9 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         json::Encode(json::Members{{"reply", json::Quote("ProjectSnapshot")},
                                    {"value", json::Encode(inspected)}}));
   }
-  if (name == "run_plan" || name == "evaluate_nix" ||
+  const bool evaluates_card =
+      name == "evaluate_nix" || name == "card_dependencies";
+  if (name == "run_plan" || evaluates_card ||
       name.starts_with("project_file_")) {
     const auto revision = json::Get(inspected, "rev");
     const auto number = [](const std::string& value) {
@@ -437,11 +546,11 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     };
     if (args.contains("at_rev") &&
         number(args.at("at_rev")) != number(revision))
-      throw Failure("revision_conflict", "The project changed; read it again");
+      throw Failure(FailureCode::revision_conflict,
+                    "The project changed; read it again");
     if (name != "project_file_format") args["at_rev"] = revision;
   }
-  if (name == "evaluate_nix")
-    CheckEvaluationSources(policy, base, inspected, args);
+  if (evaluates_card) CheckEvaluationSources(policy, base, inspected, args);
   auto check_recorded = [&](const std::string& run, const std::string& card) {
     policy.Check(".tsugumi/runs/" + run);
     json::Members query{{"run_id", json::Quote(run)}};
@@ -450,14 +559,13 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         project, "run_definition_paths", json::Encode(query), stop));
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     if (json::Text(envelope, "reply") == "Failure")
-      throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+      throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                    json::Text(value, "diagnostic"));
     for (const auto& path : json::Array(value.at("paths")))
       policy.Check(json::String(path));
   };
   if (recorded && args.contains("run_id"))
     check_recorded(json::Text(args, "run_id"), json::Get(args, "card"));
-  if (name == "run_environment_paths" && args.contains("excluding_run_id"))
-    check_recorded(json::Text(args, "excluding_run_id"), "");
   const auto check_artifact = [&](const json::Members& artifact,
                                   std::string_view member = {}) {
     policy.CheckArtifact(artifact, member);
@@ -472,9 +580,11 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
         json::Object(RawProjectCall(project, "artifact_list", query, stop));
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     if (json::Text(envelope, "reply") == "Failure")
-      throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+      throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                    json::Text(value, "diagnostic"));
     const auto artifacts = json::Array(json::Get(value, "artifacts", "[]"));
-    if (artifacts.empty()) throw Failure("not_found", "Artifact not found");
+    if (artifacts.empty())
+      throw Failure(FailureCode::not_found, "Artifact not found");
     check_artifact(json::Object(artifacts.front()), json::Text(args, "member"));
   }
   if (name == "run") {
@@ -485,7 +595,8 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     const auto base = json::Get(args, "base_rev");
     if (json::String(base, base) !=
         json::String(plan.at("at_rev"), plan.at("at_rev")))
-      throw Failure("revision_conflict", "The project changed; read it again");
+      throw Failure(FailureCode::revision_conflict,
+                    "The project changed; read it again");
     const auto full_plan =
         RawProjectCall(project, "run_plan", json::Encode(plan), stop);
     const auto answer = json::Object(full_plan);
@@ -493,7 +604,49 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       return policy.Filter(full_plan);
     policy.CheckContent(full_plan);
   }
+  const auto file_path = json::Text(args, "path");
+  const bool project_document =
+      file_path == "tsugumi.json" ||
+      host::IsExternalDocument(file_path, "tsugumi.json");
+  // layout.bin is read as its JSON view (the notes' text is in notes/).
+  const bool layout_document =
+      file_path == "layout.bin" ||
+      host::IsExternalDocument(file_path, "layout.bin");
+  if (name == "project_file_read" && (project_document || layout_document)) {
+    auto query = args;
+    query.erase("offset");
+    std::string bytes;
+    for (;;) {
+      auto envelope = json::Object(
+          UnfilteredProjectCall(project, name, json::Encode(query), stop));
+      if (json::Text(envelope, "reply") != "FileContent")
+        return policy.Filter(json::Encode(envelope));
+      auto value = json::Object(envelope.at("value"));
+      const auto page = host::DecodeSourceBytes(json::Get(value, "bytes", "\"\""));
+      bytes += page;
+      if (json::Bool(json::Get(value, "eof"))) {
+        const auto document = policy.FileText(
+            file_path, layout_document ? host::LayoutView(bytes, {}) : bytes);
+        if (complete_graph && project_document) {
+          // ScopedResult applies the helper scope before slicing this graph.
+          value["bytes"] = json::Quote(document);
+          value["offset"] = "\"0\"";
+          value["size_bytes"] = value["next_offset"] =
+              json::Quote(std::to_string(document.size()));
+        } else {
+          DocumentPage(value, document, args);
+        }
+        envelope["value"] = json::Encode(value);
+        return policy.Filter(json::Encode(envelope));
+      }
+      if (page.empty())
+        throw Failure(FailureCode::unavailable, "Empty document page");
+      query["offset"] = std::to_string(bytes.size());
+      query["limit_bytes"] = "1048576";
+    }
+  }
   auto result = UnfilteredProjectCall(project, name, json::Encode(args), stop);
+  if (name == "log_range") result = BoundLogSlice(project, args, result, stop);
   if (name == "run_history" ||
       (name == "run_status" && !args.contains("run_id"))) {
     auto envelope = json::Object(result);
@@ -508,7 +661,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
           check_recorded(json::Text(status, "run_id"), "");
           return false;
         } catch (const Failure& error) {
-          if (error.code != "not_found") throw;
+          if (error.code != FailureCode::not_found) throw;
           return true;
         }
       });
@@ -530,7 +683,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
           check_artifact(json::Object(raw));
           return false;
         } catch (const Failure& error) {
-          if (error.code != "not_found") throw;
+          if (error.code != FailureCode::not_found) throw;
           return true;
         }
       });
@@ -539,36 +692,29 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       result = json::Encode(envelope);
     }
   }
-  const auto file_path = json::Text(args, "path");
-  const bool project_document =
-      file_path == "tsugumi.json" ||
-      host::IsExternalDocument(file_path, "tsugumi.json");
-  // layout.bin is read as its JSON view (the notes' text is in notes/).
-  const bool layout_document =
-      file_path == "layout.bin" ||
-      host::IsExternalDocument(file_path, "layout.bin");
-  if (name == "project_file_read" && (project_document || layout_document)) {
-    // A projected document is a complete page. Guards retain the original hash.
-    auto envelope = json::Object(result);
-    if (json::Text(envelope, "reply") == "FileContent") {
-      if (json::UInt(json::Get(args, "offset", "0")) != 0)
-        throw Failure("invalid_request",
-                      "Read the project document in one page");
-      auto value = json::Object(json::Get(envelope, "value", "{}"));
-      if (!json::Bool(json::Get(value, "eof")))
-        throw Failure("invalid_request",
-                      "Read the project document in one page");
-      const auto bytes = host::DecodeSourceBytes(json::Get(value, "bytes", "\"\""));
-      const auto text = policy.FileText(
-          file_path, layout_document ? host::LayoutView(bytes, {}) : bytes);
-      value["bytes"] = json::Quote(text);
-      value["size_bytes"] = value["next_offset"] =
-          json::Quote(std::to_string(text.size()));
-      envelope["value"] = json::Encode(value);
-      result = json::Encode(envelope);
-    }
-  }
   return policy.Filter(result, "", recorded);
+}
+
+// limit_bytes counts the log's raw bytes; as JSON text a slice can grow up to
+// six times (control characters such as terminal colours). Read a shorter
+// slice until its text, as sent, fits in limit_bytes.
+auto Tools::BoundLogSlice(const std::string& project, json::Members args,
+                          std::string result, std::stop_token stop)
+    -> std::string {
+  const auto limit = json::UInt(json::Get(args, "limit_bytes"), 65536);
+  for (auto asked = limit;;) {
+    const auto envelope = json::Object(result);
+    if (json::Text(envelope, "reply") != "LogSlice") return result;
+    const auto value = json::Object(json::Get(envelope, "value", "{}"));
+    const auto sent = json::Get(value, "text", "\"\"").size();
+    if (sent <= limit + 2 || asked <= protocol::kMinLogRangeBytes)
+      return result;
+    asked = std::max<uint64_t>(protocol::kMinLogRangeBytes,
+                               std::min(asked - 1, asked * limit / sent));
+    args["limit_bytes"] = std::to_string(asked);
+    result = UnfilteredProjectCall(project, "log_range", json::Encode(args),
+                                   stop);
+  }
 }
 
 auto Tools::UnfilteredProjectCall(const std::string& project,
@@ -582,8 +728,9 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
   if (name == "project_save") {
     if (args.contains("transfers") &&
         !json::Array(args.at("transfers")).empty())
-      throw Failure("permission_denied", "Use project_copy for file transfers");
-    return SaveProject(project, std::move(args), stop);
+      throw Failure(FailureCode::permission_denied,
+                    "Use project_copy for file transfers");
+    return SaveProject(project, host::ReadSavePlan(args), stop);
   }
   if (name == "project_file_format") {
     H::FileFormatRequestT request;
@@ -593,7 +740,7 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
     std::vector<std::string> diagnostics;
     for (const auto& d : formatted.diagnostics) {
       json::Members diag{{"severity", json::Quote("error")},
-                         {"code", json::Quote(d->code)},
+                         {"code", json::Quote(Tsugumi::Data::EnumNameDiagnosticCode(d->code))},
                          {"message", json::Quote(d->message)},
                          {"path", json::Quote(d->path)}};
       if (d->offset) diag["offset"] = json::Quote(std::to_string(*d->offset));
@@ -633,7 +780,7 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
               RawProjectCall(project, method, json::Encode(query), stop));
           const auto value = json::Object(json::Get(reply, "value", "{}"));
           if (json::Text(reply, "reply") == "Failure")
-            throw Failure(json::Text(value, "kind"),
+            throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
                           json::Text(value, "diagnostic"));
           return value;
         };
@@ -681,7 +828,8 @@ auto Tools::UnfilteredProjectCall(const std::string& project,
 
 auto Tools::RawProjectCall(const std::string& project, const std::string& name,
                            const std::string& arguments, std::stop_token stop,
-                           std::string* raw) -> std::string {
+                           std::string* raw, const host::SavePlan* save)
+    -> std::string {
   auto prepared = arguments;
   uint64_t wait_seconds = 0;
   if (name == "run" || name == "run_status") {
@@ -689,10 +837,10 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
     if (fields.contains("wait_seconds")) {
       wait_seconds = json::UInt(fields.at("wait_seconds"), UINT64_MAX);
       if (wait_seconds == UINT64_MAX)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "wait_seconds must be a nonnegative integer");
       // This budget is for the caller’s observation; the run can continue.
-      wait_seconds = std::min<uint64_t>(wait_seconds, 300);
+      wait_seconds = std::min<uint64_t>(wait_seconds, kMaxRunWaitSeconds);
       fields.erase("wait_seconds");
       prepared = json::Encode(fields);
     }
@@ -742,7 +890,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
   // that is a cancelled call, not an unreachable project.
   if (auto error = connection.Start().get()) {
     if (stop.stop_requested()) throw Cancelled();
-    throw Failure("unavailable", error.message);
+    throw Failure(FailureCode::unavailable, error.message);
   }
   auto hello =
       connection
@@ -761,10 +909,11 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
           })
           .get();
   if (stop.stop_requested()) throw Cancelled();
-  if (hello.error) throw Failure("unavailable", hello.error.message);
+  if (hello.error) throw Failure(FailureCode::unavailable, hello.error.message);
   const auto* reply = R::GetMessage(hello.bytes.data())->payload_as_Reply();
   if (!reply || reply->value_type() != R::ReplyPayload::HelloResult)
-    throw Failure("unauthenticated", "Project rejected the Agent host");
+    throw Failure(FailureCode::unauthenticated,
+                  "Project rejected the Agent host");
   auto query = [&](const std::string& tool, const std::string& args) {
     auto response = connection
                         .Call([&](uint64_t id) {
@@ -774,8 +923,9 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
                         .get();
     if (stop.stop_requested()) throw Cancelled();
     if (response.error)
-      throw Failure("unavailable", "Project connection lost while waiting: " +
-                                       response.error.message);
+      throw Failure(
+          FailureCode::unavailable,
+          "Project connection lost while waiting: " + response.error.message);
     return response;
   };
   if (wait_seconds) {
@@ -783,30 +933,40 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
     const auto* response =
         R::GetMessage(opened.bytes.data())->payload_as_Reply();
     if (!response || !response->value_as_OpenResult())
-      throw Failure("unavailable",
+      throw Failure(FailureCode::unavailable,
                     "Could not subscribe to project run changes");
   }
-  if (name == "project_validate" &&
-      json::Object(arguments).contains("changes")) {
+  // A nonzero ID reserves the scalar the connection replaces on submission.
+  std::string frame;
+  if (save)
+    frame = host::SaveMessage(*save, 1);
+  else if (name == "project_validate" &&
+           json::Object(arguments).contains("changes")) {
     try {
-      prepared = PrepareLayoutSave(project, arguments, stop);
+      frame = ValidationFrame(project, arguments, stop);
     } catch (const host::LayoutFailure& error) {
-      return LayoutToolFailure("invalid_document", error.what());
+      return LayoutToolFailure(FailureCode::invalid_document, error.what());
     }
-  }
-  auto result = connection
-                    .Call([&](uint64_t id) {
-                      auto bytes = EncodeProjectRequest(name, prepared, id);
-                      return client::Bytes(bytes.begin(), bytes.end());
-                    })
-                    .get();
+  } else
+    frame = EncodeProjectRequest(name, prepared, 1);
+  std::promise<client::Result> response;
+  auto future = response.get_future();
+  const auto submitted = connection.Call(
+      [&](uint64_t id) {
+        R::GetMutableMessage(frame.data())->mutate_request_id(id);
+        return client::Bytes(frame.begin(), frame.end());
+      },
+      [&](client::Result value) { response.set_value(std::move(value)); });
+  auto result = future.get();
   if (stop.stop_requested()) throw Cancelled();
-  // The inspection preceding a run status read cannot leave a mutation
-  // unconfirmed if the core exits before replying.
-  if (result.error && (name == "run_status" || name == "project_inspect"))
-    throw Failure("unavailable", "Project connection lost during a read: " +
-                                     result.error.message);
-  if (result.error) throw Failure("outcome_unknown", result.error.message);
+  if (result.error) {
+    if (!submitted && result.error.code == client::ErrorCode::InvalidArgument)
+      throw Failure(FailureCode::invalid_request, result.error.message);
+    if (!submitted || IsReadOnlyProjectRequest(name) ||
+        (name == "evaluate_nix" && !json::Bool(json::Get(json::Object(prepared), "build", "false"))))
+      throw Failure(FailureCode::unavailable, result.error.message);
+    throw Failure(FailureCode::outcome_unknown, result.error.message);
+  }
   if (raw)
     raw->assign(reinterpret_cast<const char*>(result.bytes.data()),
                 result.bytes.size());
@@ -849,7 +1009,7 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
                     "value"));
     } else {
       if (waiting->closed)
-        throw Failure("unavailable",
+        throw Failure(FailureCode::unavailable,
                       "Project connection lost while waiting for the run; the "
                       "core may have stopped or restarted");
       lock.unlock();
@@ -881,99 +1041,54 @@ auto Tools::RawProjectCall(const std::string& project, const std::string& name,
 auto Tools::ApproveOperation(const std::string& project,
                              const std::string& conversation,
                              const ToolCall& call, const std::string& digest,
-                             const json::Members& args, bool wait,
-                             std::stop_token stop,
-                             const std::vector<std::string>& permissions)
-    -> std::vector<std::string> {
-  std::vector<std::string> run_ids;
-  const auto binding =
-      permissions.empty()
-          ? digest
-          : crypto::sha256_hex(digest + "\n" + json::Encode(permissions));
-  auto describe = [&] {
-    if (!permissions.empty())
-      return call.name + "\n" +
-             json::Encode(
-                 json::Members{{"project", json::Quote(project)},
-                               {"arguments_digest", json::Quote(digest)},
-                               {"permissions", json::Encode(permissions)}});
-    return DescribeOperation(
-        call.name, args, project,
-        [&](const std::string& name, const json::Members& query) {
-          const auto reply = json::Object(
-              ProjectCall(project, name, json::Encode(query), stop));
-          if (json::Text(reply, "reply") == "Failure")
-            throw Failure(
-                "approval_unavailable",
-                "Cannot read approval targets: " + json::Encode(reply));
-          return json::Object(json::Get(reply, "value", "{}"));
-        },
-        &run_ids);
-  };
+                             bool wait, std::stop_token stop,
+                             const std::vector<std::string>& permissions,
+                             const CallRecord& record)
+    -> void {
+  Tsugumi::HostState::OperationApprovalT details;
+  details.tool = call.name;
+  details.project = project;
+  details.arguments_digest = digest;
+  details.permissions = permissions;
+  const auto binding = crypto::sha256_hex(
+      flat::encode<Tsugumi::HostState::OperationApproval>(details));
+  // The conversation keeps the project it asked about. Before the lock: the
+  // record may be another process, which may be waiting for this host.
+  if (record.remember) record.remember(project);
   std::unique_lock lock(mutex);
-  auto approval = access_service.FindApproval(host::ApprovalKind::Operation,
-                                              conversation, call.id, binding);
+  auto approval = decisions.Find(conversation, call.id, binding);
   if (!approval) {
-    lock.unlock();
-    const auto preview = describe();
-    lock.lock();
-    conversations->RememberResource(conversation, project);
     approval =
-        access_service.RequestApproval(host::ApprovalKind::Operation, project,
-                                       conversation, call.id, binding, preview);
+        decisions.Request(project, conversation, call.id, binding, details);
   }
-  access_service.WaitApproval(lock, approval->id, wait, stop);
-  lock.unlock();
-  const auto current = describe();
-  lock.lock();
-  const bool matches = current == approval->preview;
-  auto consume = db.prepare(
-      "UPDATE permission_requests SET state=? WHERE id=? AND state='allowed'");
-  consume.bind(1, matches ? "consumed" : "stale").bind(2, approval->id).run();
+  decisions.Wait(lock, approval->id, wait, stop);
+  // Reserve this single-use decision while the core checks the current targets.
+  db.prepare("UPDATE decisions SET state='applying' WHERE id=? AND state='allowed'")
+      .bind(1, approval->id).run();
   if (!db.changes())
-    throw Failure("outcome_unknown", "This approval was already consumed");
-  if (!matches)
-    throw Failure("conflict", "Approval targets changed; propose a new call.");
-  return run_ids;
-}
-
-auto Tools::ToolResources(const std::string& conversation,
-                          const HelperScope* boundary)
-    -> std::vector<std::string> {
-  if (boundary && boundary->authorization())
-    return {boundary->authorization()->project()};
-  return conversations->Resources(conversation);
+    throw Failure(FailureCode::outcome_unknown,
+                  "This approval was already claimed");
 }
 
 auto Tools::HelperReader(
-    const std::string& conversation, std::stop_token stop,
-    const std::string& revision,
-    const std::optional<host::TurnAuthorization>& authorization,
-    const host::SaveBase* inspected)
+    const std::string& project, std::stop_token stop,
+    const std::string& revision, const host::SaveBase* inspected)
     -> HelperScope::Reader {
-  std::string project;
-  {
-    std::lock_guard lock(mutex);
-    project = conversations->GetConversation(conversation).project;
-  }
   struct Context {
     std::optional<host::SaveBase> inspected;
     std::optional<host::AgentExclude> policy;
     std::map<std::string, std::string> files;
   };
   auto context = std::make_shared<Context>();
-  return [this, project, conversation, stop, revision, authorization, inspected,
+  return [this, project, stop, revision, inspected,
           context](const std::string& path) {
-    access_service.Require(project, conversation,
-                           Tsugumi::Service::Access::Read, true, stop,
-                           "Read helper Card context", authorization);
     if (!inspected && !context->inspected)
       context->inspected = host::CaptureSaveBase(InspectProject(project, stop));
     const auto& base = inspected ? *inspected : *context->inspected;
-    const auto at_rev = json::Get(base.snapshot, "rev");
+    const auto at_rev = std::to_string(base.revision);
     if (!revision.empty() && json::UInt(json::String(revision, revision)) !=
                                  json::UInt(json::String(at_rev, at_rev)))
-      throw Failure("revision_conflict",
+      throw Failure(FailureCode::revision_conflict,
                     "The project changed; read the project again and "
                     "re-apply your input.");
     if (!context->policy) context->policy = ExclusionsFor(project, base);
@@ -994,15 +1109,16 @@ auto Tools::HelperReader(
           project, "project_file_read", json::Encode(args), stop));
       if (json::Text(reply, "reply") == "Failure") {
         const auto failure = json::Object(json::Get(reply, "value", "{}"));
-        const auto kind = json::Text(failure, "kind");
-        if (kind == "not_found") {
+        const auto kind = host::FailureCodeNamed(json::Text(failure, "kind"));
+        if (kind == FailureCode::not_found) {
           cache.emplace(path, "");
           return std::string{};
         }
         throw Failure(kind, json::Text(failure, "diagnostic"));
       }
       if (json::Text(reply, "reply") != "FileContent")
-        throw Failure("internal_error", "Expected a helper file page");
+        throw Failure(FailureCode::internal_error,
+                      "Expected a helper file page");
       const auto value = json::Object(json::Get(reply, "value", "{}"));
       // Catalog replies expose byte vectors as UTF-8 text or base64 objects.
       const auto raw = json::Get(value, "bytes");
@@ -1011,11 +1127,12 @@ auto Tools::HelperReader(
         page = json::String(raw);
       else if (!crypto::base64_decode(json::Text(json::Object(raw), "base64"),
                                       page))
-        throw Failure("unavailable", "Invalid helper Card metadata encoding");
+        throw Failure(FailureCode::unavailable,
+                      "Invalid helper Card metadata encoding");
       bytes += page;
       if (json::Bool(json::Get(value, "eof"))) break;
       if (page.empty())
-        throw Failure("unavailable",
+        throw Failure(FailureCode::unavailable,
                       "Helper scope metadata read made no progress");
     }
     cache.emplace(path, bytes);
@@ -1041,7 +1158,8 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
   else if (call.name == "project_save" || call.name == "project_edit" ||
            call.name == "project_connect" ||
            call.name == "project_make_subgraph" ||
-           call.name == "project_layout")
+           call.name == "project_layout" ||
+           call.name == "project_delete_cards")
     result.text = scope.SaveResult(result.text, read);
   else if (call.name == "project_file_read") {
     const auto args = json::Object(call.arguments);
@@ -1049,15 +1167,9 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
     if (path == "tsugumi.json" || path.ends_with("/tsugumi.json")) {
       auto reply = json::Object(result.text);
       auto value = json::Object(json::Get(reply, "value", "{}"));
-      // The projection is one complete document, never a slice of a full one.
-      if (json::UInt(json::Get(args, "offset", "0")) != 0 ||
-          !json::Bool(json::Get(value, "eof")))
-        throw Failure("invalid_request",
-                      "Read the scoped project document in one request");
-      const auto projected = scope.Graph(json::Text(value, "bytes"),
-                                         scope.ProjectPrefix(path, read));
-      value["bytes"] = json::Quote(projected);
-      value["next_offset"] = json::Quote(std::to_string(projected.size()));
+      const auto projected = scope.Reading(read).Graph(
+          json::Text(value, "bytes"), scope.ProjectPrefix(path, read));
+      DocumentPage(value, projected, args);
       reply["value"] = json::Encode(value);
       result.text = json::Encode(reply);
     } else
@@ -1070,273 +1182,97 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
 
 auto Tools::RequireHelperPermission(const HelperScope& boundary) -> void {
   if (!boundary.scoped() && !host_settings->AllowUnscopedHelpers())
-    throw Failure("permission_denied",
+    throw Failure(FailureCode::permission_denied,
                   "Unscoped helpers are disabled; ask the parent for "
                   "explicit read_cards, write_cards and run_cards");
 }
 
-auto Tools::ExecuteTool(const std::string& conversation,
-                        const std::string& requested_project,
-                        const ToolCall& requested_call, bool wait,
-                        std::stop_token stop, bool helper,
-                        HelperScope* boundary) -> ToolResult {
-  Conversation c;
-  {
-    std::lock_guard lock(mutex);
-    c = conversations->GetConversation(conversation);
-  }
-  const auto project =
-      requested_project.empty() ? c.project : requested_project;
-  const auto role = c.role == "guide"                ? ModelRole::Guide
-                    : boundary && boundary->scoped() ? ModelRole::ScopedHelper
-                    : helper                         ? ModelRole::Helper
-                                                     : ModelRole::Main;
-  const auto call = catalog.ResolveCall(requested_call, role);
-  if (c.role == "guide" && call.name != "tools" &&
-      !catalog.Allows(call.name, role))
-    throw Failure("permission_denied", "Tool unavailable for the guide role");
-  auto args = json::Object(call.arguments);
-  if (call.name == "tools") {
-    const auto family = json::Text(args, "family");
-    std::vector<std::string> specs;
-    for (const auto& spec : catalog.FamilySpecs(family, role))
-      specs.push_back(json::Encode(
-          json::Members{{"action", json::Quote(spec.name)},
-                        {"description", json::Quote(spec.description)},
-                        {"input_schema", spec.input_schema}}));
-    return {json::Encode(specs), false, {}, {}};
-  }
-  if (call.name == "tool_result_read") {
-    std::lock_guard lock(mutex);
-    const auto wanted = json::Text(args, "call_id");
-    std::vector<Message> saved;
-    if (helper) {
-      // A helper can reread only its own already-filtered transcript. Raw
-      // project receipts contain fields outside a helper's Card boundary.
-      auto q = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT parent_call,task,messages,archive FROM "
-                       "helpers WHERE conversation=?");
-      q.bind(1, conversation);
-      while (q.step()) {
-        const auto scope = q.text(0) + "." + std::to_string(q.i64(1)) + ".";
-        if (!call.id.starts_with(scope)) continue;
-        saved = ParseMessages(q.text(2));
-        if (!q.text(3).empty()) {
-          const auto trace = ParseMessages(q.text(3));
-          saved.insert(saved.end(), trace.begin(), trace.end());
-        }
-        break;
-      }
-    } else {
-      saved = ParseMessages(c.messages);
-      auto q = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT messages FROM archives WHERE "
-                       "conversation=? ORDER BY rowid DESC");
-      q.bind(1, conversation);
-      while (q.step()) {
-        const auto trace = ParseMessages(q.text(0));
-        saved.insert(saved.end(), trace.begin(), trace.end());
-      }
-    }
-    for (const auto& message : saved) {
-      for (const auto& block : message.content) {
-        if (block.type != "tool_result" || block.id != wanted) continue;
-        access_service.AuthorizeContext({message});
-        const auto offset = json::UInt(json::Get(args, "offset"),
-                                       json::UInt(json::Text(args, "offset")));
-        if (offset > block.text.size())
-          throw Failure("invalid_request", "Result offset exceeds total_bytes");
-        const auto limit = std::clamp(
-            json::UInt(json::Get(args, "limit_bytes"), kResultPageBytes),
-            uint64_t{1}, uint64_t{kResultPageBytes});
-        auto begin = static_cast<size_t>(offset);
-        // Offsets refer to original UTF-8 bytes. Include a crossing character
-        // on this page rather than returning invalid JSON text.
-        while (begin && begin < block.text.size() &&
-               (static_cast<unsigned char>(block.text[begin]) & 0xc0) == 0x80)
-          --begin;
-        auto end =
-            std::min(block.text.size(), begin + static_cast<size_t>(limit));
-        while (end < block.text.size() &&
-               (static_cast<unsigned char>(block.text[end]) & 0xc0) == 0x80)
-          ++end;
-        return {
-            json::Encode(json::Members{
-                {"call_id", json::Quote(wanted)},
-                {"offset", json::Quote(std::to_string(begin))},
-                {"next_offset", json::Quote(std::to_string(end))},
-                {"total_bytes", json::Quote(std::to_string(block.text.size()))},
-                {"eof", end == block.text.size() ? "true" : "false"},
-                {"text", json::Quote(block.text.substr(begin, end - begin))}}),
-            false,
-            {},
-            block.resource_ids};
-      }
-    }
-    throw Failure("not_found", "No saved tool result with this call_id");
-  }
-  // Model-facing defaults belong to the host. UI/core paging is unchanged.
-  if (call.name == "run_value_read" || call.name == "artifact_read" ||
-      call.name == "log_range") {
-    if (!args.contains("limit_bytes"))
-      args["limit_bytes"] = std::to_string(kResultPageBytes);
-  }
-  if (call.name == "run_history" || call.name == "run_invocations" ||
-      call.name == "artifact_list" || call.name == "run_environments" ||
-      call.name == "run_environment_paths") {
-    if (!args.contains("limit") && !args.contains("artifact_ids"))
-      args["limit"] = "8";
-  }
+auto Tools::RunProjectTool(const ProjectToolCall& request,
+                           const CallRecord& record, std::stop_token stop)
+    -> ProjectToolOutcome {
+  const auto& conversation = request.conversation;
+  const auto& project = request.project;
+  const auto& call = request.call;
+  const auto wait = request.wait;
+  const auto scope = FindScope(conversation, request.scope);
+  auto* boundary = scope.get();
+  auto args = request.args;
+  const bool guide = request.role == ModelRole::Guide;
+  if (call.name == "demo_read" &&
+      json::Text(args, "path") == "reference/project-files.md")
+    return {ToolResult{std::string(reinterpret_cast<const char*>(
+                                      tsugumi_agent_project_files),
+                                  tsugumi_agent_project_files_size),
+                      false,
+                      {},
+                      {}},
+            "", false, false};
   if (call.name == "demo_list" || call.name == "demo_read") {
     const auto policy = Exclusions(project, stop);
-    return {call.name == "demo_list"
+    return {ToolResult{call.name == "demo_list"
                 ? demo_references.List(&policy)
                 : demo_references.Read(json::Text(args, "path"), &policy),
             false,
             {},
-            {}};
-  }
-  if (call.name == "guide_show") {
-    if (c.role != "guide" || helper)
-      throw Failure("permission_denied", "Only the guide can show guidance");
-    dependencies.event(
-        conversation,
-        json::Encode(json::Members{{"kind", json::Quote("toolStarted")},
-                                   {"id", json::Quote(call.id)},
-                                   {"name", json::Quote(call.name)},
-                                   {"input", json::Quote(call.arguments)}}));
-    return {"Guidance sent to connected interfaces", false, {}, {}};
-  }
-  if (call.name == "delegate") {
-    if (c.role == "guide") return {"Guide cannot delegate", true, {}, {}};
-    if (boundary) RequireHelperPermission(*boundary);
-    auto tasks = json::Array(json::Get(args, "tasks", "[]"));
-    if (tasks.empty()) return {"Provide at least one task", true, {}, {}};
-    const auto policy = host_settings->AllowUnscopedHelpers();
-    std::set<std::string> names;
-    for (const auto& task : tasks) {
-      const auto spec = json::Object(task);
-      try {
-        HelperScope::Validate(spec, policy);
-        if (boundary) boundary->CheckChild(spec);
-      } catch (const std::exception& error) {
-        throw Failure("invalid_request", error.what());
-      }
-      if (json::Text(spec, "name").size() > 128 ||
-          json::Text(spec, "instruction").empty() ||
-          json::Text(spec, "name").empty() ||
-          !names.insert(json::Text(spec, "name")).second)
-        throw Failure(
-            "invalid_request",
-            "Each helper needs a unique name and a nonempty instruction");
-    }
-    if (boundary) {
-      std::lock_guard lock(mutex);
-      auto& database = conversations->ConversationDatabase(conversation);
-      sql::Transaction transaction(database);
-      auto previous = database.prepare(
-          "SELECT digest FROM helper_delegations WHERE "
-          "conversation=? AND parent=? AND call=?");
-      previous.bind(1, conversation)
-          .bind(2, boundary->identity)
-          .bind(3, call.id);
-      const auto digest = crypto::sha256_hex(call.arguments);
-      if (previous.step()) {
-        if (previous.text(0) != digest)
-          throw Failure("conflict",
-                        "Delegation ID reused with different tasks");
-      } else {
-        auto used = database.prepare(
-            "SELECT COALESCE(SUM(count),0) FROM helper_delegations WHERE "
-            "conversation=? AND parent=?");
-        used.bind(1, conversation).bind(2, boundary->identity);
-        used.step();
-        const auto total = used.u64(0);
-        if (total > boundary->count() ||
-            tasks.size() > boundary->count() - total)
-          throw Failure("permission_denied",
-                        "Helper lifetime child count exhausted");
-        auto reserve = database.prepare(
-            "INSERT INTO helper_delegations VALUES(?,?,?,?,?)");
-        reserve.bind(1, conversation)
-            .bind(2, boundary->identity)
-            .bind(3, call.id)
-            .bind(4, static_cast<uint64_t>(tasks.size()))
-            .bind(5, digest)
-            .run();
-      }
-      transaction.commit();
-    }
-    std::vector<std::future<std::string>> pending;
-    for (size_t i = 0; i < tasks.size(); ++i) {
-      if (stop.stop_requested()) throw Cancelled();
-      pending.push_back(std::async(
-          std::launch::async,
-          [this, conversation, id = call.id, i, task = tasks[i], stop,
-           authorization =
-               boundary ? boundary->authorization() : std::nullopt] {
-            return Helpers::HelperResult(
-                dependencies.run_helper(conversation, id, i, task, stop,
-                                        authorization),
-                conversation, id, i);
-          }));
-    }
-    std::vector<std::string> results;
-    for (auto& future : pending) results.push_back(future.get());
-    std::lock_guard lock(mutex);
-    return {json::Encode(results),
-            false,
-            {},
-            ToolResources(conversation, boundary)};
+            {}}, "", false, false};
   }
   const auto* spec = catalog.Find(call.name);
-  if (!spec) throw Failure("not_found", "Unknown tool");
+  if (!spec) throw Failure(FailureCode::not_found, "Unknown tool");
   if (project.empty())
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "Select a project before using project tools");
-  const auto authorization =
-      boundary ? boundary->authorization() : std::nullopt;
-  access_service.Require(project, conversation, Tsugumi::Service::Access::Read,
-                         wait, stop, "Read project content", authorization);
+  // A helper sees a result as its scope allows; the receipt keeps it whole.
+  const auto Scoped = [&](ToolResult output) {
+    if (!boundary) return output;
+    std::string revision;
+    if (call.name == "project_inspect" && !output.is_error)
+      revision = json::Get(
+          json::Object(json::Get(json::Object(output.text), "value", "{}")),
+          "rev", "");
+    return ScopedResult(*boundary, call, std::move(output),
+                        HelperReader(project, stop, revision));
+  };
   std::optional<host::SaveBase> inspected;
+  const bool evaluates_card =
+      call.name == "evaluate_nix" || call.name == "card_dependencies";
   if (boundary) {
     RequireHelperPermission(*boundary);
     std::string revision = json::Get(args, "base_rev", "");
     if (boundary->scoped() &&
         (call.name == "project_file_list" || call.name == "project_file_read" ||
          call.name == "project_file_stat" || call.name == "project_validate" ||
-         call.name == "run_plan" || call.name == "evaluate_nix")) {
+         call.name == "run_plan" || evaluates_card)) {
       revision = json::Get(args, "at_rev", "");
-      if (revision.empty() || call.name == "evaluate_nix")
+      if (revision.empty() || evaluates_card)
         inspected = host::CaptureSaveBase(InspectProject(project, stop));
-      if (revision.empty()) revision = json::Get(inspected->snapshot, "rev");
+      if (revision.empty()) revision = std::to_string(inspected->revision);
       args["at_rev"] = revision;
     }
     // Resolve nested file ownership and read the file at one revision. If
     // the parent changes a container link in between, the project rejects
     // the stale at_rev/base_rev instead of reading a different Card.
-    const auto read = HelperReader(conversation, stop, revision, authorization,
+    const auto read = HelperReader(project, stop, revision,
                                    inspected ? &*inspected : nullptr);
     if (boundary->scoped() && call.name == "nix_path_lock_update")
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "A scoped helper cannot update a project lock");
     if (call.name != "project_edit" && call.name != "project_connect" &&
-        call.name != "project_make_subgraph" && call.name != "project_layout")
+        call.name != "project_make_subgraph" &&
+        call.name != "project_layout" && call.name != "project_delete_cards")
       boundary->Check(call.name, args, read);
-    if (boundary->scoped() && call.name == "evaluate_nix") {
-      const auto rev = json::Get(inspected->snapshot, "rev");
+    if (boundary->scoped() && evaluates_card) {
+      const auto reading = boundary->Reading(read);
+      const auto rev = std::to_string(inspected->revision);
       if (json::UInt(json::String(rev, rev)) !=
           json::UInt(json::String(revision, revision)))
-        throw Failure("revision_conflict",
+        throw Failure(FailureCode::revision_conflict,
                       "The project changed; read it again");
-      for (const auto& card :
-           EvaluationCards(inspected->snapshot, json::Get(args, "card", "{}"))) {
+      for (const auto& card : EvaluationCards(inspected->tool_view,
+                                              json::Get(args, "card", "{}"))) {
         CardPath segments;
         for (const auto& segment : json::Array(card))
           segments.push_back(json::String(segment));
-        boundary->Require(path_key(segments), false);
+        reading.Require(path_key(segments), false);
       }
     }
     if (boundary->scoped() && (call.name == "run" || call.name == "run_plan" ||
@@ -1353,7 +1289,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
       const auto result =
           ProjectCall(project, "run_plan", json::Encode(plan), stop,
                       inspected ? &*inspected : nullptr);
-      boundary->CheckPlan(
+      boundary->Reading(read).CheckPlan(
           result, call.name == "run" || (call.name == "evaluate_nix" &&
                                          json::Bool(json::Get(args, "build"))));
       // A run must supply the same base_rev used by this plan. The project
@@ -1368,57 +1304,27 @@ auto Tools::ExecuteTool(const std::string& conversation,
       (call.name == "evaluate_nix" && json::Bool(json::Get(args, "build"))) ||
       call.name == "project_shell";
   const bool changes_project =
-      (!execution && (spec->mutating || spec->approval_required)) ||
+      (!execution && spec->mutating) ||
       call.name == "card_id";
-  if (changes_project || call.name == "project_shell")
-    access_service.Require(project, conversation,
-                           Tsugumi::Service::Access::Write, wait, stop,
-                           "Change project content", authorization);
-  if (execution)
-    access_service.Require(project, conversation, Tsugumi::Service::Access::Run,
-                           wait, stop, "Execute or cancel project work",
-                           authorization);
-  if (c.role == "guide" && (changes_project || execution))
-    throw Failure("permission_denied", "The guide cannot change projects");
-  if (call.name == "project_shell") {
-    const bool english =
-        host_settings->Language() == "en";
-    const std::string reason =
-        english
-            ? "Execute shell commands as the project user in its environment. "
-              "Commands can change writable Card source files through a "
-              "validated save. "
-              "Attached folders and structural documents are read-only. "
-              "Command: "
-            : "プロジェクトの実行環境でシェルコマンドを実行します。"
-              "書き込みが許可された Card "
-              "のソースを編集し、検証して保存できます。"
-              "添付フォルダと構造文書は読み取り専用です。コマンド: ";
-    access_service.Require(project, conversation,
-                           Tsugumi::Service::Access::Shell, wait, stop,
-                           reason + json::Text(args, "command"));
-  }
+  if (guide && (changes_project || execution))
+    throw Failure(FailureCode::permission_denied,
+                  "The guide cannot change projects");
   std::string folder_resource;
   if (call.name == "attached_folder_read" ||
       (call.name == "project_copy" &&
        json::Text(args, "source") == "attached")) {
     Exclusions(project, stop).Check(json::Text(args, "folder"));
-    {
-      std::lock_guard lock(mutex);
-      auto folder =
-          db.prepare("SELECT id FROM folders WHERE project=? AND path=?");
-      folder.bind(1, project).bind(2, json::Text(args, "folder"));
-      if (!folder.step())
-        throw Failure("permission_denied",
-                      "The user has not registered this attached folder");
-      folder_resource = folder.text(0);
-    }
-    access_service.Require(folder_resource, conversation,
-                           Tsugumi::Service::Access::Read, wait, stop,
-                           "Read the user-selected attached folder");
+    std::lock_guard lock(mutex);
+    auto folder =
+        db.prepare("SELECT id FROM folders WHERE project=? AND path=?");
+    folder.bind(1, project).bind(2, json::Text(args, "folder"));
+    if (!folder.step())
+      throw Failure(FailureCode::permission_denied,
+                    "The person has not attached this folder");
+    folder_resource = folder.text(0);
   }
-  host::StripOwnedFields(call.name, spec->mutating, args);
-  if (call.name == "evaluate_nix") {
+  host::StripOwnedFields(spec->mutating, args);
+  if (evaluates_card) {
     // Repeated evaluations use the confirmed revision without a durable tool receipt.
     auto result = ProjectCall(project, call.name, json::Encode(args), stop,
                               inspected ? &*inspected : nullptr);
@@ -1426,11 +1332,8 @@ auto Tools::ExecuteTool(const std::string& conversation,
     const auto value = json::Object(json::Get(envelope, "value", "{}"));
     const bool error = json::Text(envelope, "reply") == "Failure" ||
                        json::Get(value, "failure", "null") != "null";
-    {
-      std::lock_guard lock(mutex);
-      conversations->RememberResource(conversation, project);
-    }
-    return ToolOutput(result, error, {project});
+    return {Scoped(ToolOutput(result, error, {project})), result, false,
+            false};
   }
   const auto digest = crypto::sha256_hex(call.name + "\n" + project + "\n" +
                                          json::Encode(args));
@@ -1440,74 +1343,46 @@ auto Tools::ExecuteTool(const std::string& conversation,
     args["op_id"] = json::Quote(op_id);
   }
   bool interrupted = false;
+  std::optional<std::vector<std::string>> prior_approval;
   {
-    std::lock_guard lock(mutex);
-    auto old = conversations->ConversationDatabase(conversation)
-                   .prepare(
-                       "SELECT digest,state,result,error,operation FROM "
-                       "receipts WHERE conversation=? AND id=?");
-    old.bind(1, conversation).bind(2, call.id);
-    if (old.step()) {
-      if (old.text(0) != digest)
-        throw Failure("conflict",
+    if (const auto old = record.receipt()) {
+      if (old->digest != digest)
+        throw Failure(FailureCode::conflict,
                       "The operation ID was reused for different arguments");
-      if (old.text(1) == "completed")
-        return ToolOutput(old.text(2), old.i64(3) != 0,
-                          ToolResources(conversation, boundary));
-      op_id = old.text(4);
+      if (old->state == "completed")
+        return {Scoped(ToolOutput(old->result, old->error, {})), old->result,
+                false, true};
+      op_id = old->operation;
+      std::lock_guard lock(mutex);
       interrupted = true;
-      if (!spec->approval_required) {
+      {
         auto approval = db.prepare(
-            "SELECT state,id,reason FROM permission_requests "
-            "WHERE conversation=? AND call=? AND access=?");
-        approval.bind(1, conversation)
-            .bind(2, call.id)
-            .bind(3, static_cast<int>(host::ApprovalKind::Operation));
+            "SELECT state,id,approval FROM decisions WHERE conversation=? AND "
+            "call=?");
+        approval.bind(1, conversation).bind(2, call.id);
         if (approval.step()) {
           const auto state = approval.text(0);
-          if (state == "pending" && !wait)
-            throw Failure("grant_required", approval.text(2), approval.text(1));
+          if (state == "pending" && !wait) {
+            std::unique_lock pending(mutex);
+            decisions.Wait(pending, approval.text(1), false, stop);
+          }
           if (state == "denied")
-            throw Failure("permission_denied",
+            throw Failure(FailureCode::permission_denied,
                           "The user declined this operation. Nothing was "
                           "changed; continue without retrying it.");
-          // The core rejected this attempt before asking for Card permissions;
-          // approval_required has no durable core receipt. Recheck the same
-          // unapproved request, including reload's current on-disk widening.
-          // ApproveOperation compares its exact binding before consuming it.
-          // Once consumed, only receipt recovery may resolve the operation.
-          if (state == "pending" || state == "allowed") interrupted = false;
+          if (state == "stale")
+            throw Failure(FailureCode::conflict,
+                          "Approval targets changed; propose a new call.");
+          if (state == "pending" || state == "allowed") {
+            prior_approval =
+                host::Decisions::ReadApproval(approval.blob(2)).permissions;
+            interrupted = false;
+          }
         }
       }
-    } else if (!spec->approval_required) {
-      auto q =
-          conversations->ConversationDatabase(conversation)
-              .prepare("INSERT INTO receipts VALUES(?,?,?,'sent','',0,?,?)");
-      q.bind(1, conversation)
-          .bind(2, call.id)
-          .bind(3, digest)
-          .bind(4, project)
-          .bind(5, op_id)
-          .run();
+    } else {
+      record.put({call.id, digest, "sent", "", false, project, op_id});
     }
-  }
-  if (spec->approval_required && !interrupted) {
-    const auto run_ids = ApproveOperation(project, conversation, call, digest,
-                                          args, wait, stop, {});
-    if (call.name == "run_history_delete") {
-      args["run_ids"] = json::Encode(run_ids);
-      args["restrict_to_run_ids"] = "true";
-    }
-
-    std::lock_guard lock(mutex);
-    auto q = conversations->ConversationDatabase(conversation)
-                 .prepare("INSERT INTO receipts VALUES(?,?,?,'sent','',0,?,?)");
-    q.bind(1, conversation)
-        .bind(2, call.id)
-        .bind(3, digest)
-        .bind(4, project)
-        .bind(5, op_id)
-        .run();
   }
   // Keep the original scoped request across permission approval. Expansion and
   // binding checks are identical on the initial send and after approval.
@@ -1518,13 +1393,14 @@ auto Tools::ExecuteTool(const std::string& conversation,
           (call.name == "project_copy" || call.name == "project_shell")
               ? "project_save"
               : call.name,
-          json::Encode(args), stop);
+          json::Encode(args), stop, nullptr, boundary && boundary->scoped());
     try {
-      const auto before = HelperReader(
-          conversation, stop, json::Get(args, "base_rev"), authorization);
-      const auto expanded = boundary->ExpandSave(args, before);
+      const auto before =
+          HelperReader(project, stop, json::Get(args, "base_rev"));
+      auto expanded = boundary->ExpandSave(host::ReadSavePlan(args), before);
       return SaveProject(
-          project, expanded, stop, [&](const host::SaveBase& latest) {
+          project, std::move(expanded), stop,
+          [&](const host::SaveBase& latest) {
             boundary->CheckBindings(before, [&](const std::string& path) {
               const auto found = latest.files.find(path);
               return found == latest.files.end() ? std::string{}
@@ -1532,17 +1408,23 @@ auto Tools::ExecuteTool(const std::string& conversation,
             });
           });
     } catch (const Failure& failure) {
-      if (failure.code != "revision_conflict") throw;
-      return LayoutToolFailure("revision_conflict", failure.what());
+      if (failure.code != FailureCode::revision_conflict) throw;
+      return LayoutToolFailure(FailureCode::revision_conflict, failure.what());
     }
   };
   // An interrupted mutation can only be resolved by its durable receipt.
   // Reissuing it after a daemon restart may execute it a second time.
   std::string result;
   std::vector<std::string> file_resources;
-  if (view_tool) {
+  if (prior_approval) {
+    // Resume the approved attempt directly. An unapproved retry could now
+    // succeed if the on-disk permission widening disappeared while waiting.
+    result = LayoutToolFailure(FailureCode::approval_required,
+                               "Resume permission decision");
+  } else if (view_tool) {
     if (interrupted && call.name == "view_input")
-      throw Failure("outcome_unknown", "The earlier view input may have been delivered");
+      throw Failure(FailureCode::outcome_unknown,
+                    "The earlier view input may have been delivered");
     auto windows = dependencies.view_windows(project);
     const auto policy = Exclusions(project, stop);
     std::erase_if(windows.windows, [&](const auto& window) {
@@ -1563,12 +1445,14 @@ auto Tools::ExecuteTool(const std::string& conversation,
       if (std::ranges::none_of(windows.windows, [&](const auto& window) {
             return window->session == session;
           }))
-        throw Failure("not_found", "The Card view is no longer open");
+        throw Failure(FailureCode::not_found,
+                      "The Card view is no longer open");
       const bool snapshot = call.name == "view_snapshot";
       const auto type = snapshot ? "ViewSnapshot" : json::Text(args, "action_type");
       if (!snapshot && type != "ViewPointer" && type != "ViewKey" &&
           type != "ViewText" && type != "ViewGamepad")
-        throw Failure("invalid_request", "Unknown Card view input type");
+        throw Failure(FailureCode::invalid_request,
+                      "Unknown Card view input type");
       const auto request = catalog.HostRequest(
           "view_action",
           json::Encode(json::Members{
@@ -1605,10 +1489,12 @@ auto Tools::ExecuteTool(const std::string& conversation,
          json::Encode(json::Members{{"entries", json::Encode(entries)}})}});
   } else if (call.name == "project_edit" || call.name == "project_connect" ||
              call.name == "project_make_subgraph" ||
-             call.name == "project_layout" || call.name == "template_copy" ||
+             call.name == "project_layout" ||
+             call.name == "project_delete_cards" ||
+             call.name == "template_copy" ||
              call.name == "template_add" || call.name == "template_import" ||
              call.name == "nix_path_lock_update") {
-    result = EditProjectTool(conversation, project, call, args, op_id, boundary,
+    result = EditProjectTool(project, call, args, op_id, boundary,
                              interrupted, stop);
   } else if (interrupted && spec->mutating) {
     result = ProjectCall(
@@ -1616,7 +1502,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
         json::Encode(json::Members{{"op_id", json::Quote(op_id)}}), stop);
     auto value = json::Object(json::Get(json::Object(result), "value", "{}"));
     if (json::Text(value, "state") != "completed")
-      throw Failure("outcome_unknown",
+      throw Failure(FailureCode::outcome_unknown,
                     "The earlier operation has no terminal receipt");
     auto receipt = json::Object(json::Get(value, "receipt", "{}"));
     result = json::Encode(
@@ -1660,8 +1546,6 @@ auto Tools::ExecuteTool(const std::string& conversation,
         throw Failure(error.code, error.what());
       }
     } else if (call.name == "version_diff") {
-      // The project core applies the same allowlisted, size-limited diff as
-      // Compare Runs.
       result = RawProjectCall(
           project, "version_diff",
           json::Encode(json::Members{
@@ -1680,7 +1564,7 @@ auto Tools::ExecuteTool(const std::string& conversation,
                  ProjectCall(project, name, json::Encode(query), stop));
              const auto value = json::Object(json::Get(reply, "value", "{}"));
              if (json::Text(reply, "reply") == "Failure")
-               throw Failure(json::Text(value, "kind"),
+               throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
                              json::Text(value, "diagnostic"));
              return value;
            })}});
@@ -1690,24 +1574,16 @@ auto Tools::ExecuteTool(const std::string& conversation,
         result = catalog.HostReply(host::LayoutHandle(
             *H::GetMessage(bytes.data())->payload_as_Request(), 1));
       } catch (const host::LayoutFailure& error) {
-        result = LayoutToolFailure("invalid_request", error.what());
+        result = LayoutToolFailure(FailureCode::invalid_request, error.what());
       }
     } else {
       result = project_call();
     }
   }
-  if (call.name == "project_file_read") {
-    auto page = json::Object(result);
-    if (json::Text(page, "reply") == "FileContent") {
-      auto value = json::Object(json::Get(page, "value", "{}"));
-      value["hint"] = json::Quote(
-          "Use project_copy to move files without reading them, or "
-          "project_shell to examine large files. Reads default to "
-          "256 KiB; maximum 1 MiB.");
-      page["value"] = json::Encode(value);
-      result = json::Encode(page);
-    }
-  }
+  if ((call.name == "project_file_read" || call.name == "project_file_list") &&
+      !project.empty() && (!boundary || !boundary->scoped()))
+    result = OutsideProjectFiles(project, json::Text(args, "path"), result,
+                                 stop);
   // ProjectCall projects these replies from the inspected revision. Other
   // operations can change the policy or return data from a different state.
   const bool projected_revision = call.name == "project_inspect" ||
@@ -1721,25 +1597,23 @@ auto Tools::ExecuteTool(const std::string& conversation,
   if (error) {
     auto failure = json::Object(json::Get(envelope, "value", "{}"));
     if (json::Text(failure, "kind") == "approval_required") {
-      if (authorization)
-        throw Failure(
-            "permission_denied",
-            "A scoped Skill cannot widen Card permissions at runtime");
       std::vector<std::string> permissions;
       for (const auto& arg : json::Array(json::Get(failure, "args", "[]"))) {
         auto pair = json::Object(arg);
         if (json::Text(pair, "key") == "permission")
-          permissions.push_back(json::Get(pair, "value"));
+          permissions.push_back(json::Text(pair, "value"));
       }
+      if (prior_approval) permissions = *prior_approval;
       std::sort(permissions.begin(), permissions.end());
       permissions.erase(std::unique(permissions.begin(), permissions.end()),
                         permissions.end());
       if (permissions.empty())
-        throw Failure("approval_unavailable",
+        throw Failure(FailureCode::approval_unavailable,
                       "The project reported no permissions to approve");
-      ApproveOperation(project, conversation, call, digest, args, wait, stop,
-                       permissions);
-      args["approved_permissions"] = json::Encode(permissions);
+      ApproveOperation(project, conversation, call, digest, wait, stop,
+                       permissions, record);
+      args["approved_permissions"] =
+          json::Encode(permissions | std::views::transform(json::Quote));
       if (call.name == "project_copy" &&
           (json::Text(args, "source") == "demo" ||
            (json::Text(args, "source") == "attached" &&
@@ -1750,26 +1624,30 @@ auto Tools::ExecuteTool(const std::string& conversation,
                  call.name == "project_connect" ||
                  call.name == "project_make_subgraph" ||
                  call.name == "project_layout" ||
+                 call.name == "project_delete_cards" ||
                  call.name == "template_copy") {
-        result = EditProjectTool(conversation, project, call, args, op_id,
+        result = EditProjectTool(project, call, args, op_id,
                                  boundary, false, stop);
       } else {
         op_id += "-approved";
         args["op_id"] = json::Quote(op_id);
-        {
-          std::lock_guard lock(mutex);
-          sql::Transaction tx(
-              conversations->ConversationDatabase(conversation));
-          auto receipt = conversations->ConversationDatabase(conversation)
-                             .prepare(
-                                 "UPDATE receipts SET operation=? WHERE "
-                                 "conversation=? AND id=?");
-          receipt.bind(1, op_id).bind(2, conversation).bind(3, call.id).run();
-          tx.commit();
+        if (auto receipt = record.receipt()) {
+          receipt->operation = op_id;
+          record.put(*receipt);
         }
         result = project_call();
       }
-      error = json::Text(json::Object(result), "reply") == "Failure";
+      const auto checked = json::Object(result);
+      error = json::Text(checked, "reply") == "Failure";
+      const auto kind = json::Text(json::Object(json::Get(checked, "value", "{}")), "kind");
+      if (kind == "approval_required" || kind == "operation_conflict" ||
+          kind == "revision_conflict") {
+        std::lock_guard lock(mutex);
+        db.prepare("UPDATE decisions SET state='stale' WHERE conversation=? AND call=? AND state='applying'")
+            .bind(1, conversation).bind(2, call.id).run();
+        throw Failure(FailureCode::conflict,
+                      "Approval targets changed; propose a new call.");
+      }
     }
   }
   if (call.name == "project_copy" || call.name == "project_shell") {
@@ -1807,385 +1685,153 @@ auto Tools::ExecuteTool(const std::string& conversation,
     owned["helper_run_card"] = json::Get(args, "card");
     result = json::Encode(owned);
   }
+  // A run's status names its finished Cards; a run that ended failed also
+  // names its failed Cards with their failure and the end of their log, so
+  // the caller rarely needs a separate log read.
+  if ((call.name == "run" || call.name == "run_status") && !error &&
+      !(boundary && boundary->scoped()))
+    result = WithRunCards(project, std::move(result), stop);
   {
     std::lock_guard lock(mutex);
-    conversations->RememberResource(conversation, project);
-    if (!folder_resource.empty()) {
-      conversations->RememberResource(conversation, folder_resource);
-    }
-    auto q = conversations->ConversationDatabase(conversation)
-                 .prepare(
-                     "UPDATE receipts SET state='completed',result=?,error=? "
-                     "WHERE conversation=? AND id=?");
-    q.bind(1, dependencies.scrub(result))
-        .bind(2, error)
-        .bind(3, conversation)
-        .bind(4, call.id)
-        .run();
+    db.prepare("UPDATE decisions SET state='consumed' WHERE conversation=? AND call=? AND state='applying'")
+        .bind(1, conversation).bind(2, call.id).run();
   }
-  if (spec->approval_required && !wait)
-    dependencies.event(conversation, json::Encode(json::Members{
-                                         {"kind", json::Quote("toolFinished")},
-                                         {"id", json::Quote(call.id)},
-                                         {"name", json::Quote(call.name)},
-                                         {"text", json::Quote(result)},
-                                         {"ok", error ? "false" : "true"}}));
   std::vector<std::string> resources{project};
   if (!folder_resource.empty()) resources.push_back(folder_resource);
-  resources.insert(resources.end(), file_resources.begin(),
-                   file_resources.end());
-  return ToolOutput(result, error, std::move(resources));
+  for (const auto& resource : file_resources)
+    if (!std::ranges::contains(resources, resource))
+      resources.push_back(resource);
+  return {Scoped(ToolOutput(result, error, std::move(resources))), result, true,
+          false};
 }
 
-auto Tools::AllocateCall(const std::string& conversation,
-                         const std::string& scope) -> std::string {
+auto Tools::OpenScope(const std::string& conversation,
+                      const std::string& project, const std::string& identity,
+                      const Tsugumi::Agent::HelperTaskT& task, bool direct,
+                      const std::vector<std::string>& completed)
+    -> std::shared_ptr<HelperScope> {
+  auto scope = std::make_shared<HelperScope>(task, direct, identity);
+  scope->identity = identity;
+  const auto read = HelperReader(project, shutdown.get_token());
+  for (const auto& result : completed) scope->Restore(result, read);
   std::lock_guard lock(mutex);
-  auto& store = conversations->ConversationDatabase(conversation);
-  auto q = store.prepare(
-      "INSERT INTO call_counters VALUES(?,?,1) ON "
-      "CONFLICT(conversation,scope) DO UPDATE SET value=value+1 "
-      "WHERE value<9223372036854775807 RETURNING value");
-  q.bind(1, conversation).bind(2, scope);
-  if (!q.step())
-    throw Failure("persistence_failed", "Cannot allocate a tool call");
-  return std::to_string(q.i64(0));
+  scopes[{conversation, identity}] = scope;
+  return scope;
 }
 
-auto Tools::Hooks(const std::string& id, bool helper,
-                  std::shared_ptr<HelperScope> boundary) -> RuntimeHooks {
-  RuntimeHooks hooks;
-  hooks.allocate_call = [this, id, boundary] {
-    return AllocateCall(id, boundary ? boundary->identity : "");
-  };
-  hooks.authorize_context = [this, boundary](const auto& messages) {
-    access_service.AuthorizeContext(
-        messages, boundary ? boundary->authorization() : std::nullopt);
-  };
-  hooks.checkpoint = [this, id](const auto& messages) {
-    std::lock_guard lock(mutex);
-    conversations->SaveMessages(id, messages);
-    dependencies.event(id, R"({"kind":"checkpoint"})");
-  };
-  hooks.execute_tool = [this, id, helper, boundary](const ToolCall& call,
-                                                    std::stop_token stop) {
-    try {
-      auto result =
-          ExecuteTool(id, {}, call, true, stop, helper, boundary.get());
-      std::string revision;
-      if (boundary && call.name == "project_inspect" && !result.is_error)
-        revision = json::Get(
-            json::Object(json::Get(json::Object(result.text), "value", "{}")),
-            "rev", "");
-      return boundary ? ScopedResult(*boundary, call, std::move(result),
-                                     HelperReader(id, stop, revision,
-                                                  boundary->authorization()))
-                      : result;
-    } catch (const Cancelled&) {
-      throw;
-    } catch (const Failure& error) {
-      // Host invariant failures terminate the turn; the model cannot repair
-      // them by changing its arguments or retrying the operation.
-      if (error.code == "internal_error") throw;
-      return ToolResult{
-          LayoutToolFailure(error.code, error.what()), true, {}, {}};
-    } catch (const std::exception& error) {
-      return ToolResult{error.what(), true, {}, {}};
-    }
-  };
-  hooks.event = [this, id](const RuntimeEvent& e) {
-    if (e.kind == "toolStarted")
-      turns->RecordOperation(id, "tool", e.id, e.name, e.text);
-    else if (e.kind == "compacting")
-      turns->RecordOperation(id, "compact");
-    else if (e.kind == "toolFinished" || e.kind == "compacted")
-      turns->RecordOperation(id, "model");
-    if (e.kind == "finished") return;
-    dependencies.event(
-        id, json::Encode(json::Members{{"kind", json::Quote(e.kind)},
-                                       {"text", json::Quote(e.text)},
-                                       {"message", json::Quote(e.text)},
-                                       {"code", json::Quote(e.code)},
-                                       {"input", json::Quote(e.text)},
-                                       {"id", json::Quote(e.id)},
-                                       {"name", json::Quote(e.name)},
-                                       {"ok", e.ok ? "true" : "false"},
-                                       {"index", std::to_string(e.index)}}));
-  };
-  hooks.reconcile_tool =
-      [this, id, helper,
-       boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
-    std::lock_guard lock(mutex);
-    const auto role = conversations->GetConversation(id).role == "guide"
-                          ? ModelRole::Guide
-                      : boundary && boundary->scoped() ? ModelRole::ScopedHelper
-                      : helper                         ? ModelRole::Helper
-                                                       : ModelRole::Main;
-    const auto call = catalog.ResolveCall(requested_call, role);
-    if (call.name == "delegate") {
-      if (!boundary || !boundary->authorization())
-        conversations->AuthorizeHistory(id);
-      auto helpers = conversations->ConversationDatabase(id).prepare(
-          "SELECT result,state,task FROM helpers WHERE conversation=? "
-          "AND parent_call=? ORDER BY task");
-      helpers.bind(1, id).bind(2, call.id);
-      std::vector<std::string> results;
-      bool incomplete = false;
-      while (helpers.step()) {
-        incomplete |= helpers.text(1) != "completed";
-        if (!helpers.text(0).empty())
-          results.push_back(Helpers::HelperResult(helpers.text(0), id, call.id,
-                                                  helpers.i64(2)));
-      }
-      const auto tasks =
-          json::Array(json::Get(json::Object(call.arguments), "tasks", "[]"));
-      incomplete |= results.size() != tasks.size();
-      if (!incomplete)
-        return ToolResult{json::Encode(results),
-                          false,
-                          {},
-                          ToolResources(id, boundary.get())};
-      return ToolResult{
-          "Helpers were interrupted. Their saved messages and operation "
-          "receipts remain in the conversation; inspect them before "
-          "assigning more work. Completed results: " +
-              json::Encode(results),
-          true,
-          {},
-          ToolResources(id, boundary.get())};
-    }
-    auto q = conversations->ConversationDatabase(id).prepare(
-        "SELECT state,result,error,project,operation FROM "
-        "receipts WHERE conversation=? AND id=?");
-    q.bind(1, id).bind(2, call.id);
-    if (!q.step()) return std::nullopt;
-    if (q.text(0) == "completed")
-      return ToolOutput(q.text(1), q.i64(2) != 0,
-                        ToolResources(id, boundary.get()));
-    return ToolResult{
-        "Operation outcome is unknown. Query operation_get with op_id=" +
-            q.text(4) + " before continuing.",
-        true,
-        {},
-        {q.text(3)}};
-  };
-  if (boundary) {
-    const auto reconcile = hooks.reconcile_tool;
-    hooks.reconcile_tool =
-        [this, id, boundary, reconcile](
-            const ToolCall& requested_call) -> std::optional<ToolResult> {
-      try {
-        RequireHelperPermission(*boundary);
-        const auto call = catalog.ResolveCall(
-            requested_call,
-            boundary->scoped() ? ModelRole::ScopedHelper : ModelRole::Helper);
-        if (call.name == "tools") return std::nullopt;
-        if (call.name == "delegate") {
-          // Delegate has no core receipt and is not a project tool. Match its
-          // lifetime reservation before returning saved children; do not charge
-          // the capability again or launch work during reconciliation.
-          const auto tasks = json::Array(
-              json::Get(json::Object(call.arguments), "tasks", "[]"));
-          for (const auto& task : tasks)
-            boundary->CheckChild(json::Object(task));
-          std::lock_guard lock(mutex);
-          auto reserved = conversations->ConversationDatabase(id).prepare(
-              "SELECT digest,count FROM helper_delegations WHERE "
-              "conversation=? AND parent=? AND call=?");
-          reserved.bind(1, id).bind(2, boundary->identity).bind(3, call.id);
-          if (!reserved.step()) return std::nullopt;
-          if (reserved.text(0) != crypto::sha256_hex(call.arguments) ||
-              reserved.u64(1) != tasks.size())
-            throw Failure("conflict",
-                          "Delegation ID reused with different tasks");
-          return reconcile(call);
-        }
-        const auto read = HelperReader(id, shutdown.get_token(), {},
-                                       boundary->authorization());
-        boundary->Check(call.name, json::Object(call.arguments), read);
-        auto result = reconcile(call);
-        if (result) {
-          std::string revision;
-          if (call.name == "project_inspect" && !result->is_error)
-            revision =
-                json::Get(json::Object(json::Get(json::Object(result->text),
-                                                 "value", "{}")),
-                          "rev", "");
-          return ScopedResult(*boundary, call, std::move(*result),
-                              HelperReader(id, shutdown.get_token(), revision,
-                                           boundary->authorization()));
-        }
-        return std::nullopt;
-      } catch (const std::exception& error) {
-        return ToolResult{error.what(), true, {}, {}};
-      }
-    };
-  }
-  return hooks;
+auto Tools::CloseScope(const std::string& conversation,
+                       const std::string& identity) -> void {
+  std::lock_guard lock(mutex);
+  scopes.erase({conversation, identity});
 }
 
-auto Tools::Handle(const RequestIn& request, bool human,
-                   std::unique_lock<std::recursive_mutex>& lock)
-    -> std::string {
-  const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
-  switch (r->value_type()) {
-    case A::RequestPayload::CallIdRequest: {
-      const auto conversation =
-          r->value_as_CallIdRequest()->conversation_id()->str();
-      conversations->OwnConversation(conversation, human);
-      A::CallIdT result;
-      const auto* input = r->value_as_CallIdRequest();
-      if (input->name() && input->arguments_json()) {
-        const auto call = catalog.ResolveCall(
-            {"", input->name()->str(), input->arguments_json()->str()},
-            ModelRole::Main);
-        if (const auto* spec = catalog.Find(call.name)) {
-          auto args = json::Object(call.arguments);
-          host::StripOwnedFields(call.name, spec->mutating, args);
-          const auto project =
-              conversations->GetConversation(conversation).project;
-          const auto digest = crypto::sha256_hex(call.name + "\n" + project +
-                                                 "\n" + json::Encode(args));
-          // Explicitly guarded calls wait for approval before recording a
-          // sent receipt. A retry must resume the approved call ID.
-          if (spec->approval_required) {
-            auto approval = db.prepare(
-                "SELECT call FROM permission_requests WHERE conversation=? "
-                "AND project=? AND access=? AND digest=? AND state "
-                "IN ('pending','allowed') ORDER BY rowid DESC LIMIT 1");
-            approval.bind(1, conversation)
-                .bind(2, project)
-                .bind(3, static_cast<int>(host::ApprovalKind::Operation))
-                .bind(4, digest);
-            if (approval.step()) result.id = approval.text(0);
-          }
-          if (!result.id.empty())
-            return wire::AgentReply(request.request_id, std::move(result));
-          auto receipts =
-              conversations->ConversationDatabase(conversation)
-                  .prepare(
-                      "SELECT id FROM receipts WHERE conversation=? AND "
-                      "digest=? AND state<>'completed' ORDER BY id DESC");
-          receipts.bind(1, conversation).bind(2, digest);
-          while (receipts.step()) {
-            auto approval = db.prepare(
-                "SELECT 1 FROM permission_requests WHERE conversation=? AND "
-                "call=? "
-                "AND access=? AND state "
-                "IN ('pending','allowed')");
-            approval.bind(1, conversation)
-                .bind(2, receipts.text(0))
-                .bind(3, static_cast<int>(host::ApprovalKind::Operation));
-            if (approval.step()) {
-              result.id = receipts.text(0);
-              break;
-            }
-          }
-        }
-      }
-      if (result.id.empty()) result.id = AllocateCall(conversation);
-      return wire::AgentReply(request.request_id, std::move(result));
-    }
-    case A::RequestPayload::ToolCatalogRequest: {
-      A::ToolCatalogT result;
-      for (const auto& spec : Specs()) {
-        auto tool = std::make_unique<A::ToolT>();
-        tool->name = spec.name;
-        tool->description = spec.description;
-        tool->input_schema_json = spec.input_schema;
-        result.tools.push_back(std::move(tool));
-      }
-      return wire::AgentReply(request.request_id, std::move(result));
-    }
-    case A::RequestPayload::ToolCallRequest: {
-      auto p = r->value_as_ToolCallRequest();
-      if (p->op_id()->size() == 0 || p->op_id()->size() > 256)
-        throw Failure("invalid_request",
-                      "A tool call needs a nonempty ID of at most 256 bytes");
-      const auto id = p->conversation_id()->str(),
-                 project = Text(p->project_id());
-      conversations->OwnConversation(id, human);
-      const auto call = catalog.ResolveCall(
-          {p->op_id()->str(), p->name()->str(), p->arguments_json()->str()},
-          conversations->GetConversation(id).role == "guide" ? ModelRole::Guide
-                                                             : ModelRole::Main);
-      std::shared_ptr<std::stop_source> shell_stop;
-      const auto shell_key = std::make_pair(id, call.id);
-      if (call.name == "project_shell" || call.name == "project_copy" ||
-          call.name == "template_add" || call.name == "template_import" ||
-          call.name == "run_status" || call.name == "run") {
-        if (file_calls.contains(shell_key))
-          throw Failure("busy", "This tool call is already running");
-        shell_stop = std::make_shared<std::stop_source>();
-        file_calls.emplace(
-            shell_key, FileCall{project.empty()
-                                    ? conversations->GetConversation(id).project
-                                    : project,
-                                shell_stop});
-      }
-      lock.unlock();
-      // External plugins use the same conversation cancellation and visible
-      // tool history as model-issued calls.
-      auto execute = [&]() -> ToolResult {
-        if (!shell_stop)
-          return ExecuteTool(id, project, call, false, shutdown.get_token());
-        struct Registration {
-          Tools& tools;
-          std::pair<std::string, std::string> key;
-          std::shared_ptr<std::stop_source> stop;
-          ~Registration() {
-            std::lock_guard guard(tools.mutex);
-            const auto found = tools.file_calls.find(key);
-            if (found != tools.file_calls.end() && found->second.stop == stop)
-              tools.file_calls.erase(found);
-          }
-        } registration{*this, shell_key, shell_stop};
-        std::stop_callback stop(shutdown.get_token(),
-                                [shell_stop] { shell_stop->request_stop(); });
-        std::stop_callback disconnected(request.connection_stop, [shell_stop] {
-          shell_stop->request_stop();
-        });
-        if (shell_stop->stop_requested()) throw Cancelled();
-        auto event = [&](const char* kind, const std::string& text, bool ok) {
-          std::lock_guard guard(mutex);
-          const auto found = file_calls.find(shell_key);
-          // Deletion stops and unregisters calls under this same lock. Never
-          // record their late events in a new conversation reusing the ID.
-          if (found == file_calls.end() || found->second.stop != shell_stop)
-            return;
-          dependencies.event(id, json::Encode(json::Members{
-                                     {"kind", json::Quote(kind)},
-                                     {"id", json::Quote(call.id)},
-                                     {"name", json::Quote(call.name)},
-                                     {"input", json::Quote(call.arguments)},
-                                     {"text", json::Quote(text)},
-                                     {"message", json::Quote(text)},
-                                     {"ok", ok ? "true" : "false"}}));
-        };
-        event("toolStarted", call.arguments, true);
-        try {
-          auto result =
-              ExecuteTool(id, project, call, false, shell_stop->get_token());
-          event("toolFinished", result.text, !result.is_error);
-          return result;
-        } catch (const std::exception& error) {
-          event("toolFinished", error.what(), false);
-          throw;
-        }
-      };
-      auto result = execute();
-      A::ToolResultT reply;
-      reply.text = result.text;
-      reply.is_error = result.is_error;
-      for (const auto& image : result.images) {
-        auto item = std::make_unique<A::ImageT>();
-        item->media_type = image.media_type;
-        item->data = image.data;
-        reply.images.push_back(std::move(item));
-      }
-      return wire::AgentReply(request.request_id, std::move(reply));
-    }
-    default:
-      throw Failure("invalid_request", "Unsupported tool request");
-  }
+auto Tools::FindScope(const std::string& conversation,
+                      const std::string& identity)
+    -> std::shared_ptr<HelperScope> {
+  if (identity.empty()) return nullptr;
+  std::lock_guard lock(mutex);
+  const auto found = scopes.find({conversation, identity});
+  if (found == scopes.end())
+    throw Failure(FailureCode::internal_error,
+                  "The helper's scope is not open");
+  return found->second;
 }
+
+auto Tools::ScopedReconcile(const std::string& conversation,
+                            const std::string& project,
+                            const std::string& identity, const ToolCall& call,
+                            std::optional<ToolResult> stored)
+    -> std::optional<ToolResult> {
+  const auto scope = FindScope(conversation, identity);
+  scope->Check(call.name, json::Object(call.arguments),
+               HelperReader(project, shutdown.get_token()));
+  if (!stored) return std::nullopt;
+  std::string revision;
+  if (call.name == "project_inspect" && !stored->is_error)
+    revision = json::Get(
+        json::Object(json::Get(json::Object(stored->text), "value", "{}")),
+        "rev", "");
+  return ScopedResult(*scope, call, std::move(*stored),
+                      HelperReader(project, shutdown.get_token(), revision));
+}
+
+auto Tools::WithRunCards(const std::string& project, std::string result,
+                          std::stop_token stop) -> std::string {
+  auto envelope = json::Object(result);
+  const auto reply = json::Text(envelope, "reply");
+  if (reply != "RunStatus" && reply != "RunAccepted") return result;
+  const auto value = json::Object(json::Get(envelope, "value", "{}"));
+  const auto status =
+      reply == "RunAccepted" ? json::Object(json::Get(value, "run", "{}")) : value;
+  const auto run = json::Get(status, "run_id");
+  if (run == "null") return result;
+  const bool ended = json::Get(envelope, "still_running") != "true" &&
+                     json::Text(status, "state") != "queued" &&
+                     json::Text(status, "state") != "preparing" &&
+                     json::Text(status, "state") != "running" &&
+                     json::Text(status, "state") != "cancelling";
+  const bool run_failed = ended && json::Text(status, "state") == "failed";
+  std::vector<std::string> finished, failed;
+  size_t more = 0, more_failed = 0;
+  try {
+    const auto base = host::CaptureSaveBase(InspectProject(project, stop));
+    const auto page = json::Object(ProjectCall(
+        project, "run_latest_invocations",
+        json::Encode(json::Members{{"run_id", run}}), stop, &base));
+    if (json::Text(page, "reply") == "Failure") return result;
+    const auto records = json::Array(json::Get(
+        json::Object(json::Get(page, "value", "{}")), "records", "[]"));
+    for (const auto& raw : records) {
+      const auto record = json::Object(raw);
+      const auto state = json::Text(record, "state");
+      if (state == "running" || state == "preparing" || state == "waiting" ||
+          state == "ready" || state == "not_started" || state.empty())
+        continue;
+      if (finished.size() < kFinishedCardsShown)
+        finished.push_back(json::Encode(
+            json::Members{{"card", json::Get(record, "card")},
+                          {"invocation", json::Get(record, "invocation")},
+                          {"state", json::Quote(state)}}));
+      else
+        ++more;
+      if (!run_failed || state != "failed") continue;
+      if (failed.size() == kFailedCardsShown) {
+        ++more_failed;
+        continue;
+      }
+      json::Members card{{"card", json::Get(record, "card")},
+                         {"invocation", json::Get(record, "invocation")},
+                         {"failure", json::Get(record, "failure")}};
+      for (const auto* stream : {"output", "build"}) {
+        const auto slice = json::Object(ProjectCall(
+            project, "log_range",
+            json::Encode(json::Members{
+                {"run_id", run},
+                {"card", card.at("card")},
+                {"invocation", card.at("invocation")},
+                {"stream", json::Quote(stream)},
+                {"tail", "true"},
+                {"limit_bytes", std::to_string(kFailedLogTailBytes)}}),
+            stop, &base));
+        const auto text =
+            json::Text(json::Object(json::Get(slice, "value", "{}")), "text");
+        if (json::Text(slice, "reply") != "LogSlice" || text.empty()) continue;
+        card["log_stream"] = json::Quote(stream);
+        card["log_tail"] = json::Quote(text);
+        break;
+      }
+      failed.push_back(json::Encode(card));
+    }
+  } catch (const Cancelled&) {
+    throw;
+  } catch (const std::exception&) {
+    // The run's status stands on its own; its logs stay readable.
+  }
+  if (!finished.empty()) envelope["finished_cards"] = json::Encode(finished);
+  if (more) envelope["finished_cards_more"] = std::to_string(more);
+  if (!failed.empty()) envelope["failed_cards"] = json::Encode(failed);
+  if (more_failed) envelope["failed_cards_more"] = std::to_string(more_failed);
+  return json::Encode(envelope);
+}
+
 }  // namespace tsugumi::agent

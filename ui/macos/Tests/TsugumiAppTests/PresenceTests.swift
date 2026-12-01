@@ -93,6 +93,11 @@ import SwiftUI
   let mid = p.fade(at: end.addingTimeInterval(T.linger - T.fadeOut / 2))
   #expect(mid.opacity > 0 && mid.opacity < 1 && mid.lift > 0)
   #expect(p.fade(at: end.addingTimeInterval(T.linger)).opacity == 0)
+  // The next turn brings it back the same way, not at once, and it thinks from then.
+  let next = end.addingTimeInterval(T.linger + 5)
+  p.turnStarted(now: next)
+  #expect(p.fade(at: next).opacity == 0)
+  #expect(p.line(at: next)?.since == next)
 }
 
 @MainActor @Test func theFileBeingWrittenShowsReceivedTextImmediately() {

@@ -9,12 +9,13 @@
 //
 // Everything is plain arithmetic on doubles in a fixed order (no map or set is
 // iterated, sorts are total orders, and the files are built without floating
-// point contraction), so the same scene gives the same answer on every machine:
-// tests/fixtures/layout-golden.json holds it to the last digit.
+// point contraction), so the same scene gives the same answer on every machine.
 #pragma once
 
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tsugumi::layout {
@@ -82,7 +83,6 @@ struct Bar {
 };
 
 struct Scene {
-  bool top_to_bottom = true;
   double grid = 20;
   // The grid is on: Cards are placed on it.
   bool snap = false;
@@ -117,14 +117,47 @@ struct Proposal {
 // are taken to follow the Cards.
 auto arrange(const Scene& scene) -> Proposal;
 
+// A display-only branch point where the wires of one output split
+// (layout.bin's CardPlace.junctions): it never changes a connection.
+struct Junction {
+  std::string card;
+  std::string port;
+  double x = 0;
+  double y = 0;
+};
+
+// The outputs with at least this many connected inputs get a junction when
+// arranged.
+inline constexpr size_t junction_fan = 3;
+// An output with at least this many connected inputs can have a junction: a
+// person may place one by hand, and Arrange keeps it.
+inline constexpr size_t junction_inputs = 2;
+
+// An output's (card, port).
+using OutputKey = std::pair<std::string, std::string>;
+
+// Where Arrange puts the junctions of the scene's outputs once the Cards and
+// port orders of `arranged` apply: of the outputs with junction_fan inputs,
+// and of those in `kept` (outputs that had a junction) with junction_inputs.
+// Along the flow in the middle of the free lane between the output and its
+// nearest input (past the Cards spanning the inputs' width that reach into
+// it; two grids past the output when no input is further along), on the grid
+// when snapping. Across it at the median of the inputs, moved to the nearer
+// side of a Card it would fall on (half a grid clear). The trunk then carries
+// the wire to where the inputs are and the branches are short. The UIs place
+// one added by hand by the same rule.
+auto junctions(const Scene& scene, const Proposal& arranged,
+               const std::set<OutputKey>& kept = {}) -> std::vector<Junction>;
+
 // Reorders ports where the wires then cross less; no Card moves. With `around`
 // (the Cards a drag just moved) only they and the Cards wired to them may
 // change.
 auto untangle(const Scene& scene, const std::vector<std::string>& around)
     -> Proposal;
 
-// ---- The steps (layout_place.cc, layout_wires.cc), also used by the tests
-// ----
+// The steps of Arrange and Untangle Wires (layout_place.cc, layout_wires.cc).
+
+auto sorted_unique(std::vector<double> coordinates) -> std::vector<double>;
 
 // A layered drawing of the graph, the way a person lays one out by hand: wires
 // that can be straight are, what comes after a split in the graph stays in its
@@ -132,9 +165,11 @@ auto untangle(const Scene& scene, const std::vector<std::string>& around)
 // near what they belong to. Positions of the scene are not read.
 auto place(const Scene& scene) -> Proposal;
 
-// Fill only missing places, using the same free-room search as notes.
-// Scene cards with an id in missing have no saved position; all others stay
-// put.
+// Fill only missing places. Scene cards with an id in missing have no saved
+// position; all others stay put. New Cards wired to each other are drawn by
+// data flow as `place` draws them, and each such group goes after the placed
+// Cards that feed it (or before those it feeds), else in the free room beside
+// the drawing, as notes do.
 auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
     -> Proposal;
 
@@ -147,7 +182,7 @@ struct WireEnds {
   Point a;
   Point b;
 };
-auto route_wires(bool top_to_bottom, const std::vector<Rect>& obstacles,
+auto route_wires(const std::vector<Rect>& obstacles,
                  const std::vector<WireEnds>& wires)
     -> std::vector<std::vector<Point>>;
 

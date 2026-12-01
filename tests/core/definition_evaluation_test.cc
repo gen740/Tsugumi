@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
+#include <signal.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <future>
+#include <thread>
 
 #include "nix_eval.hh"
 #include "tsugumi/document/document.hh"
@@ -41,6 +43,19 @@ TEST(DefinitionEvaluationKey, SeparatesDefinitionContentAndTargetSystem) {
   EXPECT_EQ(key, operational.evaluation_key());
 }
 
+TEST(NixEvaluatorEnvironment, StartsWithA64MiBGcHeapAndNoNixPath) {
+  std::string path = "PATH=/bin", nix_path = "NIX_PATH=nixpkgs=/elsewhere";
+  char* inherited[] = {path.data(), nix_path.data(), nullptr};
+  EXPECT_EQ(nix_evaluator_environment(inherited),
+            (std::vector<std::string>{"PATH=/bin",
+                                      "GC_INITIAL_HEAP_SIZE=67108864"}));
+  // An explicit setting in the core's environment is kept.
+  std::string heap = "GC_INITIAL_HEAP_SIZE=1048576";
+  char* tuned[] = {heap.data(), nullptr};
+  EXPECT_EQ(nix_evaluator_environment(tuned),
+            std::vector<std::string>{heap});
+}
+
 class DefinitionEvaluation : public ::testing::Test {
  protected:
   static auto SetUpTestSuite() -> void { NixEvaluator::init_process(); }
@@ -62,7 +77,8 @@ class DefinitionEvaluation : public ::testing::Test {
     call.system = native_system();
     call.card = "work";
     call.definition_dir = root / "source";
-    call.definitions = {{call.definition_dir.string(), call.card}};
+    call.definitions = {{call.definition_dir.string(), call.card, {"value"},
+                         {}, {}}};
     call.args =
         "{ root = /. + " + json::Quote(call.definition_dir.string()) + "; }";
     call.root_dir = root / "roots";
@@ -70,13 +86,20 @@ class DefinitionEvaluation : public ::testing::Test {
         std::chrono::steady_clock::now() + std::chrono::seconds(120);
   }
   auto TearDown() -> void override { std::filesystem::remove_all(root); }
-  auto evaluator(const std::string& body) -> std::unique_ptr<NixEvaluator> {
+  auto put_source(const std::string& name, std::string_view bytes) -> void {
+    fs::write_atomic(call.definition_dir / name, bytes);
+    auto& files = call.definitions.front().files;
+    if (!std::ranges::contains(files, name)) files.push_back(name);
+  }
+  auto evaluator(const std::string& body, NixEvaluatorOptions options = {})
+      -> std::unique_ptr<NixEvaluator> {
     return std::make_unique<NixEvaluator>(
         "args: { executionList = false; implementationCount "
         "= 1; "
         "implementationLabels = builtins.toJSON [ \"\" ]; "
         "plan = (" +
-        body + "); }");
+        body + "); }",
+        std::move(options));
   }
   std::filesystem::path root;
   NixCall call;
@@ -122,8 +145,7 @@ TEST_F(DefinitionEvaluation, CancellationRemovesAnEvaluationBehindABusyOne) {
 
 TEST_F(DefinitionEvaluation,
        UnchangedReadsHitAndSourceContentsInvalidateCachedImports) {
-  fs::write_atomic(root / "source" / "default.nix",
-                   "builtins.readFile ./value");
+  put_source("default.nix", "builtins.readFile ./value");
   auto eval = evaluator("import (args.root + \"/default.nix\")");
   auto first = eval->realise_native(call, eval->evaluate(call));
   ASSERT_NE(first.evaluation_epoch, 0u);
@@ -142,17 +164,20 @@ TEST_F(DefinitionEvaluation, DirectoryMembershipAndNegativeLookupsAreInputs) {
   auto first = eval->realise_native(call, eval->evaluate(call));
   ASSERT_NE(first.evaluation_epoch, 0u);
   EXPECT_TRUE(eval->reuse(call, first));
-  fs::write_atomic(root / "source" / "optional", "added");
+  fs::write_atomic(call.definition_dir / "optional", "added");
+  EXPECT_TRUE(eval->reuse(call, first));  // still outside the manifest
+  put_source("optional", "added");
   EXPECT_FALSE(eval->reuse(call, first));
   auto added = eval->realise_native(call, eval->evaluate(call));
   EXPECT_NE(first.derivation.path, added.derivation.path);
   std::filesystem::remove(root / "source" / "optional");
+  std::erase(call.definitions.front().files, "optional");
   EXPECT_FALSE(eval->reuse(call, added));
   EXPECT_EQ(first.derivation.path, eval->evaluate(call).derivation.path);
 }
 
 TEST_F(DefinitionEvaluation, CopiedSourceTreeInvalidatesSourceToStoreCache) {
-  fs::write_atomic(root / "source" / "nested" / "page.txt", "first");
+  put_source("nested/page.txt", "first");
   // Interpolation copies the tree into the store, as a builder's derivation
   // inputs do. builtins.toString alone would only pass a local path string.
   auto eval = evaluator(R"("${args.root}")");
@@ -179,6 +204,17 @@ TEST_F(DefinitionEvaluation,
   EXPECT_FALSE(std::filesystem::exists(intel.derivation.output));
   call.system = "aarch64-linux";
   EXPECT_EQ(arm.derivation.path, eval->evaluate(call).derivation.path);
+}
+
+TEST_F(DefinitionEvaluation, ReusableEvaluationObservesNewlyRealisedOutput) {
+  put_source("value", crypto::uuid4());
+  auto eval = evaluator(R"(builtins.readFile (args.root + "/value"))");
+  const auto result = eval->evaluate(call);
+  EXPECT_FALSE(eval->realised_closure(call, result));
+  ASSERT_TRUE(eval->reuse(call, result, true));
+  EXPECT_FALSE(eval->realised_closure(call, result));
+  const auto built = eval->realise_native(call, result);
+  EXPECT_EQ(eval->realised_closure(call, result), built.closure);
 }
 
 TEST_F(DefinitionEvaluation, MissingDerivationIsAMiss) {
@@ -218,7 +254,7 @@ TEST_F(DefinitionEvaluation,
 }
 
 TEST_F(DefinitionEvaluation, SearchPathIsCatchableAndHostPathIsEmpty) {
-  fs::write_atomic(root / "source" / "default.nix", R"(
+  put_source("default.nix", R"(
     if builtins.nixPath == [] && !(builtins.tryEval <missing>).success
     then builtins.baseNameOf <local/flake.nix>
     else throw "external search path was visible"
@@ -232,10 +268,10 @@ TEST_F(DefinitionEvaluation, SearchPathIsCatchableAndHostPathIsEmpty) {
     eval->evaluate(call);
     FAIL() << "undeclared name was accepted";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(
+    EXPECT_TRUE(
         std::string(error.what())
-            .find("undeclared nixPath name 'misspelled' (declared: local)"),
-        std::string::npos);
+            .contains(
+                "undeclared nixPath name 'misspelled' (declared: local)"));
   }
 }
 
@@ -249,9 +285,9 @@ TEST_F(DefinitionEvaluation, FetchPrimopsAndImportFromDerivationAreDenied) {
     fetch->evaluate(call);
     FAIL() << "fetchTarball was accepted";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(std::string(error.what())
-                  .find("fetchTarball is forbidden during Card evaluation"),
-              std::string::npos);
+    EXPECT_TRUE(
+        std::string(error.what())
+            .contains("fetchTarball is forbidden during Card evaluation"));
   }
   auto ifd = evaluator(R"(
     builtins.readFile (builtins.derivation {
@@ -264,16 +300,14 @@ TEST_F(DefinitionEvaluation, FetchPrimopsAndImportFromDerivationAreDenied) {
     ifd->evaluate(call);
     FAIL() << "import from derivation was accepted";
   } catch (const std::runtime_error& error) {
-    EXPECT_NE(std::string(error.what()).find("allow-import-from-derivation"),
-              std::string::npos);
+    EXPECT_TRUE(
+        std::string(error.what()).contains("allow-import-from-derivation"));
   }
 }
 
 TEST_F(DefinitionEvaluation, ExpressionUsesTheCardDirectoryAndProject) {
-  const auto dir = call.definition_dir;
-  fs::write_atomic(dir / "default.nix",
-                   "{ params, inputs }: { api = params.value; }");
-  fs::write_atomic(dir / "relative", "from the Card");
+  put_source("default.nix", "{ params, inputs }: { api = params.value; }");
+  put_source("relative", "from the Card");
   call.locked_nix_path.emplace("dep", pins.at("nixpkgs"));
   NixEvaluator eval("args: { params.value = 42; inputs = {}; }");
   const auto result = eval.expression(
@@ -297,7 +331,7 @@ TEST_F(DefinitionEvaluation, ExpressionUsesTheCardDirectoryAndProject) {
 TEST_F(DefinitionEvaluation, ExpressionBuildReturnsFilesAndFailureLog) {
   call.locked_nix_path.emplace("dep", pins.at("nixpkgs"));
   NixEvaluator eval("args: { params = {}; inputs = {}; }");
-  fs::write_atomic(call.definition_dir / "default.nix", R"(
+  put_source("default.nix", R"(
     { params, inputs }:
     let pkgs = import <dep> {};
     in {
@@ -330,7 +364,7 @@ TEST_F(DefinitionEvaluation, ExpressionBuildReturnsFilesAndFailureLog) {
   )",
                                 true);
   EXPECT_TRUE(failed.build_error);
-  EXPECT_NE(failed.log_tail.find("expected-build-failure"), std::string::npos);
+  EXPECT_TRUE(failed.log_tail.contains("expected-build-failure"));
 }
 
 TEST_F(DefinitionEvaluation, ExpressionBuildBoundsDirectoryEntriesAndBytes) {
@@ -358,6 +392,106 @@ TEST_F(DefinitionEvaluation, ExpressionBuildBoundsDirectoryEntriesAndBytes) {
   ASSERT_FALSE(bytes.build_error) << bytes.log_tail;
   EXPECT_TRUE(bytes.truncated);
   EXPECT_TRUE(bytes.files.empty());
+}
+
+constexpr auto kExpressionEntry = "args: { params = {}; inputs = {}; }";
+constexpr auto kReadValue = "builtins.readFile ./value";
+
+auto idle_after(std::chrono::steady_clock::duration grace)
+    -> NixEvaluatorOptions {
+  NixEvaluatorOptions options;
+  options.idle_stop = grace;
+  return options;
+}
+
+auto stops(NixEvaluator& eval) -> bool {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (eval.process_id() >= 0) {
+    if (std::chrono::steady_clock::now() > end) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return true;
+}
+
+TEST_F(DefinitionEvaluation, IdleEvaluatorStopsAndTheNextRequestStartsIt) {
+  NixEvaluator eval(kExpressionEntry,
+                    idle_after(std::chrono::milliseconds(200)));
+  EXPECT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+  const auto first = eval.process_id();
+  ASSERT_GT(first, 0);
+  ASSERT_TRUE(stops(eval));
+  EXPECT_NE(::kill(first, 0), 0);  // ended and reaped
+  EXPECT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+}
+
+TEST_F(DefinitionEvaluation, RequestDuringAnIdleStopWaitsForTheRestart) {
+  std::promise<void> stopping, arriving;
+  std::future<std::optional<std::string>> racing;
+  std::atomic<NixEvaluator*> self = nullptr;
+  bool first_stop = true;  // read on the idle thread only
+  auto options = idle_after(std::chrono::milliseconds(200));
+  options.stopping = [&] {
+    if (!std::exchange(first_stop, false)) return;
+    racing = std::async(std::launch::async, [&] {
+      arriving.set_value();
+      return self.load()->expression(call, kReadValue, false).json;
+    });
+    arriving.get_future().wait();
+    // The request now waits for the queue this stop holds.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    stopping.set_value();
+  };
+  NixEvaluator eval(kExpressionEntry, std::move(options));
+  self = &eval;
+  ASSERT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+  const auto first = eval.process_id();
+  ASSERT_EQ(stopping.get_future().wait_for(std::chrono::seconds(30)),
+            std::future_status::ready);
+  ASSERT_EQ(racing.wait_for(std::chrono::seconds(60)),
+            std::future_status::ready);
+  EXPECT_EQ(racing.get(), "\"first\"");
+  EXPECT_NE(eval.process_id(), first);
+}
+
+TEST_F(DefinitionEvaluation, RestartedEvaluatorSeesADefinitionChange) {
+  auto eval = evaluator("builtins.readFile (args.root + \"/value\")",
+                        idle_after(std::chrono::milliseconds(200)));
+  const auto first = eval->evaluate(call);
+  ASSERT_NE(first.evaluation_epoch, 0u);
+  ASSERT_TRUE(stops(*eval));
+  // The new process has none of the old one's states: evaluate again.
+  EXPECT_FALSE(eval->reuse(call, first));
+  const auto again = eval->evaluate(call);
+  EXPECT_EQ(again.derivation.path, first.derivation.path);
+  EXPECT_GT(again.evaluation_epoch, first.evaluation_epoch);
+  ASSERT_TRUE(stops(*eval));
+  fs::write_atomic(root / "source" / "value", "second");
+  const auto changed = eval->evaluate(call);
+  EXPECT_NE(changed.derivation.path, first.derivation.path);
+  EXPECT_EQ(
+      fs::read_file(eval->realise_native(call, changed).derivation.output),
+      "second");
+}
+
+TEST_F(DefinitionEvaluation, EvaluatorIsNotStoppedDuringWork) {
+  NixEvaluator eval(kExpressionEntry, idle_after(std::chrono::seconds(1)));
+  ASSERT_EQ(eval.expression(call, kReadValue, false).json, "\"first\"");
+  const auto pid = eval.process_id();
+  ASSERT_GT(pid, 0);
+  {
+    // A run or a build between requests.
+    const auto busy = eval.busy();
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    EXPECT_EQ(eval.process_id(), pid);
+  }
+  // A request that has taken its place in the queue.
+  auto slow = call;
+  slow.on_phase = [](bool) {
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+  };
+  EXPECT_EQ(eval.expression(slow, kReadValue, false).json, "\"first\"");
+  EXPECT_EQ(eval.process_id(), pid);
+  EXPECT_TRUE(stops(eval));
 }
 
 }  // namespace

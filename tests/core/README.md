@@ -26,7 +26,7 @@ symlinks or host bytes. Undeclared staging entries are ignored. CI runs it on
 macOS and Linux; it can also be built without Nix or generated bindings:
 
 ```sh
-c++ -std=c++20 -Wall -Wextra -Werror -pthread -I tsugumid/runtime/src -I tsugumid/document/include -I util/include -I workerd/include -I workerd/nix/include \
+c++ -std=c++26 -Wall -Wextra -Werror -pthread -I tsugumid/runtime/src -I tsugumid/document/include -I util/include -I workerd/include -I workerd/nix/include \
   workerd/src/staging.cc tests/core/worker_staging_test.cc -o /tmp/worker-staging-tests
 /tmp/worker-staging-tests
 ```
@@ -107,7 +107,7 @@ Build plans are ordinary fixture sources named `mock-build.json`;
 `product` uses the actual Card plan format: `runs` lists the packages (each a
 worker package such as a mock worker's folder) and `views` the declared views
 (`name`, `type`, `blob`). `executionList` makes `runs` a run list. `closure`
-adds paths to the recorded environment. `error` produces a build failure. `gate`
+adds paths to the mock build closure. `error` produces a build failure. `gate`
 pauses before the product is returned; use `Gate(daemon.gates, name)` to
 wait/release it. `cached` can explicitly control the external cache result.
 `CardViewRead` serves view files only from inside the Nix store; with mocked
@@ -155,12 +155,12 @@ nix develop -c python3 tests/run-isolated.py python3 -m pytest tests/core/integr
 ## Card definition evaluation
 
 `integration/test_definition_evaluation.py` uses the embedded Nix evaluator and
-real workers. It compares stdout, recorded environment identities and worker
+real workers. It compares stdout, rooted build plans and worker
 reuse after an input edit and reversion. SDK cases edit a private copy at the
 same path, both with a resident daemon and after restart. A second target
 system requires an advertised runnable system; that case skips otherwise.
 The resident SDK cases are strict xfails: the next run retains the old stdout
-or view bundle, environment identity and resident worker. Restart cases pass;
+or view bundle and environment identity. Restart cases pass;
 the defect concerns a mutable SDK path, not an immutable Nix store deployment.
 Flake cases serve pinned fixtures over local HTTPS and need Nix, openssl and
 downloads. The second nixpkgs pin is fixed, never resolved from a moving branch.
@@ -168,8 +168,8 @@ downloads. The second nixpkgs pin is fixed, never resolved from a moving branch.
 `test_definition_evaluation_economy.py` counts complete evaluator entries through
 the existing test-only Nix adapter. Its strict xfails specify cross-run reuse
 of full Card evaluation; the control distinguishes a store hit from skipped
-evaluation. A fresh execution still has to happen: the resident worker double
-reports invocation counts 1 then 2. No test reuses a previous run's data or uses
+evaluation. A fresh execution still has to happen: each run gets its own
+resident worker double. No test reuses a previous run's data or uses
 elapsed time to infer evaluation counts.
 
 The counter assumes each entry to `NixEvaluator::evaluate` performs full Card

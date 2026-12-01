@@ -22,6 +22,7 @@ add_library(tsugumi_document STATIC
   ${PROJECT_SOURCE_DIR}/tsugumid/document/src/types.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/document/src/document.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/document/src/graph.cc
+  ${PROJECT_SOURCE_DIR}/tsugumid/document/src/checkpoint.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/document/src/input_types.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/document/src/input_schema.cc
   ${PROJECT_SOURCE_DIR}/tsugumid/document/src/schema_id.cc

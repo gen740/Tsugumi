@@ -4,7 +4,7 @@
 
 The RPCs by which the UI, the Web and the Agent talk to `tsugumid`, generated from the doc comments of [protocol/tsugumi.fbs](../../protocol/tsugumi.fbs).
 
-- **Format**: one message is one FlatBuffer (root `Tsugumi.RPC.Message`, file identifier `TSG1`). The WebSocket subprotocol is `tsugumi.rpc.v1`; on a Unix socket, a 4-byte length (little endian) is followed by the body.
+- **Format**: one message is one FlatBuffer (root `Tsugumi.RPC.Message`, file identifier `TSG0`). The WebSocket subprotocol is `tsugumi.rpc.v0`; on a Unix socket, a 4-byte length (little endian) is followed by the body.
 - **Failure**: any request may be answered with `Failure`.
 - **Requests that change something**: carry an `op_id`, and a resend with the same `op_id` is applied only once. If a response is lost, check with `OperationGet`.
 - **The Agent's tools**: made from the same schema (`tsugumi.bfbs`) ([Agent service](Agent.md)).
@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 55 requests.
+There are 54 requests.
 
 ## Connection
 
@@ -55,11 +55,10 @@ No fields.
 | [`CardId`](#cardid) | CardIdResult | Reserve a permanent unique Card id from stem; repeated calls reserve fresh ids. |
 | [`ProjectSave`](#projectsave) | SaveResult | Apply document changes atomically at base_rev. |
 | [`ProjectReload`](#projectreload) | SaveResult | Import external edits into the accepted document at base_rev. |
-| [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | targets = [] means everything; mode = executable. |
+| [`ProjectValidate`](#projectvalidate) | ProjectValidateResult | Check the latest revision; targets = [] means everything; mode = executable. |
 | [`ProjectShell`](#projectshell) | ProjectShellResult | Run a command in a staged Card source workspace; successful source edits save atomically. Attached folders are at attached/<SHA-256(path)[0:16]>; scratch/ persists. timeout_ms defaults to 10000 (1..30000). Returns exit status, bounded stdout/stderr and full-output paths. |
 | [`ProjectCacheClear`](#projectcacheclear) | ProjectCacheClearResult | Clear this project's build cache. |
-| [`ProjectCacheUsage`](#projectcacheusage) | ProjectCacheUsageResult | Measure build and scratch usage. |
-| [`RunScratchDelete`](#runscratchdelete) | RunScratchDeleteResult | Delete paths selected from the scratch usage report. |
+| [`ProjectCacheUsage`](#projectcacheusage) | ProjectCacheUsageResult | Measure build cache usage. |
 | [`OperationGet`](#operationget) | OperationResult |  |
 
 ### ProjectOpen
@@ -123,12 +122,12 @@ No fields.
 | `op_id` | `string` | yes |  |
 | `command` | `string` | yes |  |
 | `timeout_ms` | `uint32` |  |  |
-| `read_only` | `bool` |  | Make the filesystem read-only except private diagnostic scratch. |
+| `read_only` | `bool` |  | Make the filesystem read-only except command scratch, writable_paths and writable mounts. |
 | `hide_credentials` | `bool` |  | Hide the control directory, home credentials and shared temporary files. |
 | `no_project_socket` | `bool` |  | Block Unix socket connections (except macOS name resolution). On macOS, also block local IP endpoints, session Mach services and outside signals. |
 | `working_directory` | `string` |  | Explicit workspace relative to the project root; absent uses the project. |
 | `writable_paths` | `[string]` |  | Writable subtrees relative to working_directory, with a read-only root. |
-| `mounts` | `[ShellMount]` |  | Read-only mounts at attached/<name>; native paths or VM chat shares. |
+| `mounts` | `[ShellMount]` |  | Workspace mounts by name. Attached folders are read-only; conversation or helper scratch is writable. |
 | `output_prefix` | `string` |  | Persist full stdout/stderr below this project-relative prefix. |
 | `workspace_only` | `bool` |  | Hide the original project while exposing only the workspace. |
 | `protected_paths` | `[string]` |  | Read-only files inside writable subtrees (including reserved placeholders). |
@@ -144,13 +143,6 @@ No fields.
 
 No fields.
 
-### RunScratchDelete
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `op_id` | `string` | yes |  |
-| `paths` | `[string]` | yes |  |
-
 ### OperationGet
 
 | Field | Type | Required | Description |
@@ -162,7 +154,7 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`ProjectFileList`](#projectfilelist) | SourcePage | depth = 0 (0..8), include_directories = false, limit = 100. |
+| [`ProjectFileList`](#projectfilelist) | SourcePage | List project files; depth = 0 (0..8), include_directories = false, limit = 100. |
 | [`ProjectFileStat`](#projectfilestat) | SourceInfo |  |
 | [`ProjectFileRead`](#projectfileread) | FileContent | Read a file page; offset defaults to 0, limit_bytes to 262144 (max 1 MiB). |
 
@@ -199,6 +191,7 @@ No fields.
 | Request | Response | Description |
 | --- | --- | --- |
 | [`EvaluateNix`](#evaluatenix) | EvaluateNixResult | Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files. |
+| [`CardDependencies`](#carddependencies) | CardDependenciesResult | Inspect the saved Code Card's build plan for its execution system. Return its runtime closure if the output is already realised in the project core's Nix store. An unbuilt output returns built=false and an empty list. If eligible workers would require different plans, the request returns unsupported without running a placement probe. |
 | [`NixPathLockSource`](#nixpathlocksource) | NixPathLockedSource | Fetch a source for an explicit Host lock update. |
 | [`RewriteParamLiteral`](#rewriteparamliteral) | RewrittenParamLiteral | Prepare a guarded params.nix edit for the Host. |
 | [`InputTypes`](#inputtypes) | InputTypesResult | Read resolved incoming sources and full types. output_port selects an upstream output instead. |
@@ -212,6 +205,13 @@ No fields.
 | `at_rev` | `uint64` |  |  |
 | `expression` | `string` | yes | Nix expression relative to this Card's definition directory. |
 | `build` | `bool` |  | Realize the derivation returned by the expression. Defaults to false. |
+
+### CardDependencies
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `card` | `CardPath` | yes |  |
+| `at_rev` | `uint64` |  |  |
 
 ### NixPathLockSource
 
@@ -249,9 +249,9 @@ No fields.
 | Request | Response | Description |
 | --- | --- | --- |
 | [`RunPlan`](#runplan) | RunPlanResult | Preview the Cards a run reaches; propagate defaults to true. |
-| [`Run`](#run) | RunAccepted | Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true, max_concurrency to 4 (1..64). Omitted nix_jobs and nix_cores use the environment defaults for local builds. |
-| [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. |
-| [`RunStatus`](#runstatus) | RunStatus | Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage and derivations being built. |
+| [`Run`](#run) | RunAccepted | Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds. |
+| [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. A step can be silent for a long time: before cancelling, check with run_status that its CPU time has stopped growing and it is not waiting. |
+| [`RunStatus`](#runstatus) | RunStatus | Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage, what a remote execution waits for or builds, the derivations being built, CPU time and time since their last output. |
 | [`WorkerProbeMeasure`](#workerprobemeasure) | WorkerProbeMeasurement | Replay the identified probe with the Card's current permissions. |
 
 ### RunPlan
@@ -271,9 +271,6 @@ No fields.
 | `origin` | `string` | yes |  |
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
-| `max_concurrency` | `uint32` |  |  |
-| `nix_jobs` | `uint32` |  |  |
-| `nix_cores` | `uint32` |  |  |
 | `inputs` | `[PackedRunInput]` |  | Typed starting values for a packed debug run. |
 
 ### RunCancel
@@ -300,20 +297,20 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`RunHistory`](#runhistory) | RunPage, newest accepted first |  |
-| [`RunInvocations`](#runinvocations) | InvocationPage, ascending invocation number |  |
+| [`RunHistory`](#runhistory) | RunPage | The project's runs, newest accepted first. |
+| [`RunInvocations`](#runinvocations) | InvocationPage | A Card's invocations in a run, ascending by number. |
 | [`RunLatestInvocations`](#runlatestinvocations) | InvocationPage | Read each Card's latest invocation in a run. |
 | [`RunRecord`](#runrecord) | RecordResult | Read a Card's invocation record; choose invocation or follow_latest=true. |
 | [`RunValueRead`](#runvalueread) | FileContent | Read a recorded port value page; offset defaults to 0. |
 | [`RunCategoryDelete`](#runcategorydelete) | RunCategoryDeleteResult | Delete one category from a finished run. |
 | [`RunHistoryDelete`](#runhistorydelete) | RunHistoryDeleteResult | Delete finished runs and their records, values, logs and files. ended_before is a Unix-millisecond cutoff; omitted means all finished runs. |
 | [`RunDefinitionPaths`](#rundefinitionpaths) | RunDefinitionPaths | Accepted definition files for the recorded Card and its enclosing Cards, or for the whole run if card is absent. |
-| [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. |
-| [`ArtifactRead`](#artifactread) | FileContent | Read a member of a sealed artifact by its UUID. |
-| [`LogRange`](#logrange) | LogSlice | Read recorded run logs. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress (tail=true for its latest lines). Use run_record for the failure diagnostic. invocation requires card. tail=true reads the end with offset=0. |
-| [`RunEnvironments`](#runenvironments) | BuildEnvironmentPage | Read recorded environments in first-use order; no evaluation. |
-| [`RunEnvironmentPaths`](#runenvironmentpaths) | EnvironmentPathPage | Read a recorded runtime closure in store-path order, including its manifest. |
-| [`RunEnvironmentUses`](#runenvironmentuses) | EnvironmentUsePage | Recorded users of a shared environment, ordered by Card and invocation. |
+| [`ArtifactList`](#artifactlist) | ArtifactPage | List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken. |
+| [`ArtifactRead`](#artifactread) | FileContent | Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. |
+| [`LogRange`](#logrange) | LogSlice | Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. |
+| [`RunViewPictures`](#runviewpictures) | RunViewPictures | The recorded pictures of a run's views. |
+| [`RunViewPictureRead`](#runviewpictureread) | RunViewPictureContent | Read one whole recorded PNG. |
+| [`RunCheckpoints`](#runcheckpoints) | RunCheckpoints | The checkpoints a run reached, in the order reached. |
 
 ### RunHistory
 
@@ -354,7 +351,7 @@ No fields.
 | --- | --- | --- | --- |
 | `run_id` | `string` | yes |  |
 | `card` | `CardPath` | yes |  |
-| `invocation` | `uint64` |  |  |
+| `invocation` | `uint64` |  | Required: the invocation number; run_invocations lists a Card's invocations in a run. |
 | `side` | `ValueSide` |  |  |
 | `port` | `string` | yes |  |
 | `offset` | `uint64` |  |  |
@@ -374,8 +371,6 @@ No fields.
 | --- | --- | --- | --- |
 | `op_id` | `string` | yes |  |
 | `ended_before` | `int64` |  |  |
-| `run_ids` | `[string]` |  |  |
-| `restrict_to_run_ids` | `bool` |  |  |
 
 ### RunDefinitionPaths
 
@@ -403,6 +398,7 @@ No fields.
 | `member` | `string` |  |  |
 | `offset` | `uint64` |  |  |
 | `limit_bytes` | `uint32` |  |  |
+| `open_anyway` | `bool` |  | Read the current contents of a broken artifact only when the person chooses Open. |
 
 ### LogRange
 
@@ -411,53 +407,43 @@ No fields.
 | `run_id` | `string` | yes |  |
 | `card` | `CardPath` |  |  |
 | `invocation` | `uint64` |  |  |
-| `stream` | `LogStream` |  |  |
+| `stream` | `LogStream` |  | output (a Card's stdout and stderr, in the order written), journal or build. |
 | `offset` | `uint64` |  |  |
 | `tail` | `bool` |  |  |
-| `limit_bytes` | `uint32` |  | Maximum number of bytes to read. |
+| `limit_bytes` | `uint32` |  | Maximum number of bytes to read. Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice. |
 | `before` | `uint64` |  | Read up to limit_bytes immediately before this exclusive byte offset. Cannot be combined with tail or a nonzero offset. |
 | `terminal` | `bool` |  | Read the terminal display. Offsets and the size use four units per Unicode scalar. |
 | `terminal_since` | `uint64` |  | Raw byte size of the previous terminal update. Read the tail if a redraw overwrote cells since then. |
-| `live` | `bool` |  | Read stdout or stderr from the active run's transient log. |
+| `live` | `bool` |  | Read the Card's output from the active run's transient log. |
 
-### RunEnvironments
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `run_id` | `string` | yes |  |
-| `offset` | `uint64` |  |  |
-| `limit` | `uint32` |  |  |
-
-### RunEnvironmentPaths
+### RunViewPictures
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `run_id` | `string` | yes |  |
-| `environment_id` | `string` | yes |  |
-| `offset` | `uint64` |  |  |
-| `limit` | `uint32` |  |  |
-| `query` | `string` |  | Case-insensitive substring filter; offset and total count matches. |
-| `excluding_run_id` | `string` |  | Together with excluding_environment_id, exclude paths in that recorded environment. |
-| `excluding_environment_id` | `string` |  |  |
 
-### RunEnvironmentUses
+### RunViewPictureRead
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `run_id` | `string` | yes |  |
-| `environment_id` | `string` | yes |  |
-| `offset` | `uint64` |  |  |
-| `limit` | `uint32` |  |  |
+| `session` | `string` | yes |  |
+
+### RunCheckpoints
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `run_id` | `string` | yes |  |
 
 ## Views
 
 | Request | Response | Description |
 | --- | --- | --- |
 | [`ViewSave`](#viewsave) | ViewSaveResult | CAS on view_rev only. |
-| [`CardViewRead`](#cardviewread) | FileContent | Read a page of the immutable view file pinned by the open session. Only its presenting subscription may read it. FileContent.name is the declared view name and hash is the Nix store path. offset defaults to 0 and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient. |
+| [`CardViewRead`](#cardviewread) | FileContent | Read a page of the immutable view file pinned by the open session. Only a presenting subscription may read it. FileContent.name is the declared view name and hash is the Nix store path. offset defaults to 0 and limit_bytes defaults to 1 MiB (1..1048576). This RPC is transient. |
 | [`ViewSend`](#viewsend) | Ack | Send opaque bytes to live processes of a Card registered on this window. The address is a project-root Card path or "*" for all registered Cards. An address without a live recipient returns an error. |
 | [`ViewCredit`](#viewcredit) | Ack | Return display capacity after the UI forwards or discards a message. |
-| [`ViewClose`](#viewclose) | Ack | Close a view owned by this subscription. Each live route receives one close event. Repeating a completed close has no effect. |
+| [`ViewPicture`](#viewpicture) | Ack | The picture of a view whose session ended with ViewClosed.record, as a PNG of at most 12 MiB. Only a subscription that presented the session may send it, within 10 seconds of the end. The first picture the core receives is recorded; later ones are acknowledged and ignored. |
 
 ### ViewSave
 
@@ -492,17 +478,18 @@ No fields.
 | `bytes` | `uint32` |  |  |
 | `credit_id` | `uint64` |  |  |
 
-### ViewClose
+### ViewPicture
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `subscription_id` | `string` | yes |  |
 | `session` | `string` | yes |  |
+| `png` | `[ubyte]` | yes |  |
 
 ## Versions
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`VersionInit`](#versioninit) | VersionResult | Initialize git version history with the saved project. |
 | [`VersionMark`](#versionmark) | VersionResult | Commit saved changes and tag the version with name and message. |
 | [`VersionCheckout`](#versioncheckout) | SaveResult | Commit current changes and restore the project from commit. |
 | [`VersionGraph`](#versiongraph) | VersionGraph, newest first |  |
@@ -510,13 +497,6 @@ No fields.
 | [`VersionNote`](#versionnote) | VersionNote | Neutral facts, cached in refs/notes/tsugumi-record. |
 | [`VersionDiff`](#versiondiff) | VersionDiff | Read a bounded patch of workflow, definitions and code. |
 | [`VersionComments`](#versioncomments) | VersionComments | Read a version’s comment changes from its first parent. |
-
-### VersionInit
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `op_id` | `string` | yes |  |
-| `origin` | `string` | yes |  |
 
 ### VersionMark
 
@@ -581,12 +561,16 @@ Sent from `tsugumid` to connected clients.
 - `ViewOpened`
 - `ViewRecipientChanged`
 - `ViewClosed`
+- `ViewPictureRecorded`
+- `VersionRunRecorded`
 
-Card views open through the Card ABI. The presenting subscription receives
-`ViewOpened` before any `DisplayUpdated` for the session and owns the
-file reads, sends, credits and close. `ViewRecipientChanged` reports when
+Card views open through the Card ABI. Every UI subscription of the project
+presents a session from its first `view_open` after the subscription began.
+It receives `ViewOpened` before any `DisplayUpdated` for the session, and makes
+its own file reads, sends and credits. `ViewRecipientChanged` reports when
 a Card path gains its first live recipient or loses its last one on a window.
-The presenting subscription receives `ViewClosed` when the window closes.
+The presenting subscriptions receive `ViewClosed` when a Card closes the
+session or its run ends; no UI request closes one.
 Session IDs use canonical UUID text. View RPCs
 and notifications are excluded from RPC traces.
 
@@ -600,6 +584,7 @@ The `value` inside a `RunEvent` has one of these types.
 - `RunTimeline`
 - `RunFinished`
 - `RunBatchChanged`
+- `RunCheckpointReached`
 
 ## Host and Agent service contracts
 
@@ -609,13 +594,13 @@ Agent keeps conversations, turns, tools and conversation access prompts. Host ke
 
 ### Agent service
 
-Separate listener: `TSA1`, WebSocket subprotocol `tsugumi.agent.v1`; authenticated principals: user and external.
+Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticated principals: user and external.
 
 | Request | Fields |
 | --- | --- |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
 | `ConfigureRequest` | `provider: Tsugumi.Service.ProviderSelection` (required), `conversation_id: string` (required) |
-| `ConversationCreateRequest` | `conversation_id: string`, `project_id: string`, `role: string` |
+| `ConversationCreateRequest` | `conversation_id: string`, `project_id: string`, `role: ConversationRole` |
 | `ConversationListRequest` | `project_id: string` |
 | `ConversationGetRequest` | `conversation_id: string` (required) |
 | `ConversationDeleteRequest` | `conversation_id: string` (required) |
@@ -625,40 +610,39 @@ Separate listener: `TSA1`, WebSocket subprotocol `tsugumi.agent.v1`; authenticat
 | `EventsRequest` | `conversation_id: string` (required), `after_seq: ulong`, `limit: uint` |
 | `ToolCatalogRequest` | None |
 | `ToolCallRequest` | `conversation_id: string` (required), `project_id: string`, `name: string` (required), `arguments_json: string` (required), `op_id: string` (required) |
-| `AccessRequest` | `project_id: string` (required), `conversation_id: string`, `access: Tsugumi.Service.Access`, `reason: string` |
-| `AccessResolveRequest` | `request_id: string` (required), `allow: bool`, `selected: [Tsugumi.Service.Access]` |
-| `AccessRevokeRequest` | `grant_id: string` (required) |
-| `AccessListRequest` | `conversation_id: string`, `request_id: string`, `project_id: string`, `pending_only: bool`, `cursor: long` |
+| `DecisionResolveRequest` | `request_id: string` (required), `allow: bool` |
+| `DecisionListRequest` | `conversation_id: string`, `request_id: string`, `project_id: string`, `pending_only: bool`, `cursor: long` |
 | `ConversationSummarizeRequest` | `conversation_id: string` (required), `provider: Tsugumi.Service.ProviderSelection` |
 | `ToolCallCancelRequest` | `request_id: ulong` |
-| `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string` |
+| `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string`, `project_id: string` |
 | `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool` |
+| `ConversationRunWakeRequest` | `conversation_id: string` (required), `run_wake: bool` |
+| `CloseRequest` | `path: string` (required) |
+| `SavedStateRequest` | `database: string`, `discard: [string]` |
 
-Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `AccessResult`, `AccessList`, `TextResult`, `Failure`, `CallId`, `Shown`.
+Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`, `SavedState`.
 
 ### Host service
 
-Separate listener: `TSH1`, WebSocket subprotocol `tsugumi.host.v1`; authenticated principals: user only.
+Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticated principals: user only.
 
 | Request | Fields |
 | --- | --- |
 | `VersionCommentsRequest` | `project: string` (required), `commit: string` (required) |
-| `ProjectPermissionsRequest` | None |
-| `ProjectPermissionSetRequest` | `project_id: string` (required), `resource_id: string` (required), `access: Tsugumi.Service.Access`, `allow: bool` |
 | `BinaryCachesGetRequest` | None |
-| `BinaryCachesPutRequest` | `caches_json: string` (required) |
-| `GuideGetRequest` | `session_id: string` (required), `language: string` |
-| `GuideAdvanceRequest` | `session_id: string` (required), `language: string`, `event: GuideInput` (required) |
+| `BinaryCachesPutRequest` | `caches: [BinaryCacheEdit]` |
+| `GuideGetRequest` | `session_id: string` (required), `language: Language` |
+| `GuideAdvanceRequest` | `session_id: string` (required), `language: Language`, `event: GuideInput` (required) |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
-| `EnvironmentRequest` | `project: string` (required), `action: EnvironmentAction`, `origins: [string]`, `folders: [string]`, `stale_store: string` |
-| `HostRuntimeRequest` | `action: RuntimeAction`, `project_id: string`, `project: string`, `command: string` |
+| `EnvironmentRequest` | `project: string` (required), `action: EnvironmentAction`, `origins: [string]`, `folders: [string]` |
+| `HostRuntimeRequest` | `action: RuntimeAction`, `project_id: string`, `project: string`, `command: RuntimeCommand` |
 | `HostTerminalRequest` | `project: string`, `action: TerminalAction`, `session: ulong`, `rows: uint`, `cols: uint`, `data: [ubyte]` |
 | `SettingsGetRequest` | `profile: string` (required) |
 | `SettingsUpdateRequest` | `profile: string` (required), `revision: string` (required), `changes: [Setting]`, `chatgpt_account: ExpectedAccount` |
-| `ProviderSetRequest` | `profile: string` (required), `id: string` (required), `provider: ProviderInput`, `remove: bool` |
-| `ProviderStatusRequest` | `profile: string` (required), `id: string` (required) |
+| `ProviderSetRequest` | `profile: string` (required), `id: Tsugumi.Service.ProviderId`, `provider: ProviderInput`, `remove: bool` |
+| `ProviderStatusRequest` | `profile: string` (required), `id: Tsugumi.Service.ProviderId` |
 | `SignInBeginRequest` | `profile: string` (required), `client_id: string`, `consent: bool`, `issuer: string`, `resource: string`, `replace_pending: bool` |
-| `SignInActionRequest` | `profile: string` (required), `attempt_id: string`, `action: string` (required), `client_id: string` |
+| `SignInActionRequest` | `profile: string` (required), `attempt_id: string`, `action: SignInAction`, `client_id: string` |
 | `SignInStatusRequest` | `profile: string` (required), `attempt_id: string` |
 | `ExecutionServicesRequest` | None |
 | `ExecutionServicePutRequest` | `id: string` (required), `name: string` (required), `endpoint: string` (required), `worker_public_key: string` (required), `verify: bool` |
@@ -670,29 +654,28 @@ Separate listener: `TSH1`, WebSocket subprotocol `tsugumi.host.v1`; authenticate
 | `AttachFoldersRequest` | `project: string` (required), `folders: [string]` |
 | `SkillsListRequest` | `project_path: string`, `folders: [string]`, `conversation_id: string` |
 | `ProjectTrustRequest` | `path: string` (required), `decision: ProjectTrustDecision` |
-| `ModelsListRequest` | `provider_id: string` (required), `refresh: bool`, `profile: string`, `account_profile: string` |
+| `ModelsListRequest` | `provider_id: Tsugumi.Service.ProviderId`, `refresh: bool`, `profile: string`, `account_profile: string` |
 | `HostProjectDefaultsRequest` | None |
 | `HostProjectInfoRequest` | `path: string` (required) |
-| `HostProjectCreateRequest` | `parent: string` (required), `name: string` (required), `flow: string` |
+| `HostProjectCreateRequest` | `parent: string` (required), `name: string` (required) |
 | `HostProjectDuplicateRequest` | `path: string` (required), `parent: string` (required), `name: string` (required) |
-| `HostDemoListRequest` | `language: string` |
-| `HostDemoCopyRequest` | `id: string` (required), `parent: string` (required), `language: string` |
+| `HostDemoListRequest` | `language: Language` |
+| `HostDemoCopyRequest` | `id: string` (required), `parent: string` (required), `language: Language` |
 | `HostRecentListRequest` | None |
 | `HostRecentRememberRequest` | `path: string` (required) |
 | `HostRecentForgetRequest` | `paths: [string]` |
 | `LayoutValidateRequest` | `json: string` (required), `removed_cards: [string]` |
 | `VersionCanvasRequest` | `layout: [ubyte]` (required), `cards: [VersionCanvasCard]`, `wires: [VersionCanvasWire]` |
 | `FileFormatRequest` | `path: string` (required), `text: string` (required) |
-| `HostVersionGraphRequest` | `project: string` (required), `language: string`, `limit: uint` |
-| `HostVersionDiffRequest` | `project: string` (required), `commit: string` (required), `from_commit: string` |
-| `PermissionKindsRequest` | `language: string` |
+| `HostVersionGraphRequest` | `project: string` (required), `language: Language`, `limit: uint` |
+| `PermissionKindsRequest` | None |
 | `ProjectOperateRequest` | `project_id: string` (required), `op_id: string` (required), `body: ProjectOperationBody` |
-| `ModelSelectionRequest` | `profile: string` (required), `purpose: string` (required) |
+| `ModelSelectionRequest` | `profile: string` (required), `purpose: Tsugumi.Service.ModelPurpose` |
 | `DemoListRequest` | None |
 | `DemoReadRequest` | `path: string` (required) |
-| `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: string` (required) |
-| `LayoutCompleteRequest` | `project_json: string` (required), `layout: string` (required), `definitions_json: string` (required) |
-| `IdentifierReserveRequest` | `project_id: string` (required), `kind: string` (required), `scope: string`, `occupied: [string]` |
+| `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: Language` |
+| `LayoutCompleteRequest` | `project_json: string` (required), `positions: [CardPosition]`, `notes: [LayoutBox]`, `definitions: [LayoutDefinition]` (required) |
+| `IdentifierReserveRequest` | `project_id: string` (required), `kind: IdentifierKind`, `scope: string`, `occupied: [string]` |
 | `InputTypesRequest` | `project: string` (required), `card: CardPath` (required), `output_port: string`, `at_rev: ulong` |
 | `HostActivityRequest` | None |
 | `EnvironmentListRequest` | None |
@@ -714,5 +697,16 @@ Separate listener: `TSH1`, WebSocket subprotocol `tsugumi.host.v1`; authenticate
 | `ViewPresentationRequest` | `project_id: string` (required), `window: ViewWindow` (required), `closed: bool` |
 | `ViewActionCompleteRequest` | `request: string` (required), `session: string` (required), `png: [ubyte]`, `error: string` |
 | `ExecutionProbeRemeasureRequest` | `id: string` |
+| `CachePushTargetGetRequest` | None |
+| `CachePushTargetPutRequest` | `kind: CachePushKind`, `endpoint: string`, `cache_name: string`, `credential_user: string`, `credential_secret: string`, `clear_credentials: bool` |
+| `HostReleaseRequest` | None |
+| `SavedStateRequest` | `database: string`, `discard: [string]` |
+| `McpRegisterRequest` | `resource: string` (required), `auth_method: string` (required), `redirect_uris: [string]` (required) |
+| `McpAuthorizeRequest` | `client_id: string` (required), `resource: string` (required), `redirect_uri: string` (required), `challenge: string` (required), `state: string` |
+| `McpPollRequest` | `match_code: string` (required), `handle: string` (required), `resource: string` (required) |
+| `McpTokenRequest` | `client_id: string` (required), `resource: string` (required), `auth_method: string` (required), `secret: string`, `refresh: bool`, `credential: string` (required), `redirect_uri: string`, `code_verifier: string` |
+| `McpInspectRequest` | `resource: string` (required), `token: string` (required) |
+| `McpConnectionsRequest` | None |
+| `McpConnectionActionRequest` | `id: string` (required), `action: McpAction` |
 
-Reply variants: `ProjectOperationResult`, `ProjectPermissionList`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionDiff`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`.
+Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`.

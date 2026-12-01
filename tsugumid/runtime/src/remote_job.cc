@@ -25,6 +25,7 @@
 #include "tsugumi/rpc/unix_socket.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi {
 namespace {
@@ -201,10 +202,7 @@ auto job_state(const R::ReplyT& reply) -> RemoteJobState {
   if (!j) throw BrokerDisconnected("expected remote job status");
   const auto* name = R::EnumNameJobState(j->state);
   if (!name || !*name) throw BrokerDisconnected("unknown remote job state");
-  std::string state(name);
-  std::ranges::transform(state, state.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
+  auto state = text::lowercase(name);
   if (j->log_bytes.size() > workerd::kLogChunkBytes)
     throw BrokerDisconnected("remote log slice exceeds its limit");
   if (!j->displays.empty() && (j->displays.size() != 1 || !j->display_sequence))
@@ -235,7 +233,9 @@ auto job_state(const R::ReplyT& reply) -> RemoteJobState {
                           control->width,
                           control->height,
                           view_uuid(control->session.get()),
-                          view_uuid(control->route.get())};
+                          view_uuid(control->route.get()),
+                          control->x,
+                          control->y};
   }
   return {std::move(state),
           j->fingerprint,
@@ -255,7 +255,12 @@ auto job_state(const R::ReplyT& reply) -> RemoteJobState {
           j->view_input_ready,
           std::move(credits),
           j->artifact_wanted,
-          std::move(view_request)};
+          std::move(view_request),
+          j->cache_settings_wanted,
+          j->activity,
+          j->activity_detail,
+          j->building,
+          j->cpu_ms};
 }
 auto require_ack(const R::ReplyT& reply) -> void {
   if (!reply.body.AsAck())
@@ -271,11 +276,14 @@ RemoteJobClient::RemoteJobClient()
 
 RemoteJobClient::~RemoteJobClient() { stop(); }
 
-auto RemoteJobClient::request(R::RequestT q,
-                              std::stop_token cancel) const
+auto RemoteJobClient::request(R::RequestT q, std::stop_token cancel,
+                              CacheRelay::Source cache_upload,
+                              CacheRelay::Sink cache_download) const
     -> R::ReplyT {
   q.core_life_id = core_life_id_;
   const bool upload = q.body.type == R::RequestBody::PutBlobRequest;
+  const auto* cache_file = q.body.AsCacheFileRequest();
+  const uint64_t cache_size = cache_file ? cache_file->size : 0;
   int wake[2];
   if (::pipe(wake) < 0)
     throw BrokerDisconnected("cannot open execution broker wake pipe");
@@ -315,13 +323,46 @@ auto RemoteJobClient::request(R::RequestT q,
   if (!view_message)
     trace::Observe(link, "project core", "hostd execution broker", true, bytes,
                    &trace::kFlatBufferCodec);
-  std::string prefix(4, '\0');
-  read_exact(socket.fd, prefix.data(), prefix.size(), io);
-  std::string response(workerd::frame_length(prefix), '\0');
-  read_exact(socket.fd, response.data(), response.size(), io);
+  const auto receive_frame = [&] {
+    std::string prefix(4, '\0');
+    read_exact(socket.fd, prefix.data(), prefix.size(), io);
+    std::string frame(workerd::frame_length(prefix), '\0');
+    read_exact(socket.fd, frame.data(), frame.size(), io);
+    return frame;
+  };
+  auto response = receive_frame();
   auto incoming = workerd::decode(response);
   auto* reply = incoming->payload.AsReply();
   if (!reply) throw BrokerDisconnected("expected execution broker reply");
+  if (auto* file = reply->body.AsCacheFile(); file && file->status == 100) {
+    if (!cache_upload)
+      throw BrokerDisconnected("unexpected binary cache upload request");
+    std::vector<char> chunk(
+        std::min<uint64_t>(cache_size, workerd::kChunkBytes));
+    for (auto remaining = cache_size; remaining > 0;) {
+      const auto count = cache_upload(
+          std::span(chunk).first(std::min<uint64_t>(remaining, chunk.size())));
+      if (count == 0 || count > remaining || count > chunk.size())
+        throw BrokerDisconnected("invalid binary cache upload size");
+      send_exact(socket.fd, std::string_view(chunk.data(), count), io);
+      remaining -= count;
+    }
+    response = receive_frame();
+    incoming = workerd::decode(response);
+    reply = incoming->payload.AsReply();
+    if (!reply) throw BrokerDisconnected("expected binary cache upload result");
+  }
+  if (const auto* file = reply->body.AsCacheFile();
+      file && file->status == 200 && cache_download) {
+    std::vector<char> chunk(
+        std::min<uint64_t>(file->size, workerd::kChunkBytes));
+    for (auto remaining = file->size; remaining > 0;) {
+      const auto count = std::min<uint64_t>(remaining, chunk.size());
+      read_exact(socket.fd, chunk.data(), count, io);
+      cache_download(std::string_view(chunk.data(), count));
+      remaining -= count;
+    }
+  }
   const auto* status = reply->body.AsJobStatus();
   if (!view_message &&
       (!status ||
@@ -344,17 +385,43 @@ auto RemoteJobClient::request(R::RequestT q,
   }
   return std::move(*reply);
 }
-auto RemoteJobClient::catalog(std::stop_token stop) const -> std::vector<RemoteTarget> {
+auto RemoteJobClient::forget_settings() const -> void {
+  std::lock_guard lock(settings_mutex_);
+  catalog_.reset();
+  cache_settings_.clear();
+}
+auto RemoteJobClient::catalog(std::stop_token stop, bool recent) const
+    -> std::vector<RemoteTarget> {
   if (!enabled()) return {};
+  if (recent) {
+    std::lock_guard lock(settings_mutex_);
+    if (catalog_ && Clock::now() - catalog_->first < kSettingsAge)
+      return catalog_->second;
+  }
+  const auto read_at = Clock::now();
   auto reply = request(command(R::CatalogRequestT{}), stop);
   const auto* catalog = reply.body.AsCatalog();
   if (!catalog) throw BrokerDisconnected("expected execution broker catalog");
   std::vector<RemoteTarget> targets;
   for (const auto& t : catalog->services) {
     const auto& c = *t->capabilities;
-    targets.push_back({t->id, c.native_system, c.systems, c.server_id,
-                       t->available, c.resource_limits, c.max_jobs,
-                       t->unavailable_reason, false, false, t->probe_revision});
+    targets.push_back({t->id,
+                       c.native_system,
+                       c.systems,
+                       c.server_id,
+                       t->available,
+                       c.resource_limits,
+                       c.max_jobs,
+                       t->unavailable_reason,
+                       false,
+                       false,
+                       t->probe_revision,
+                       c.worker_contract.value_or(0),
+                       {c.cpu_capacity_millis, c.memory_capacity_bytes}});
+  }
+  if (recent) {
+    std::lock_guard lock(settings_mutex_);
+    catalog_.emplace(read_at, targets);
   }
   return targets;
 }
@@ -380,8 +447,70 @@ auto RemoteJobClient::probe(std::string_view service,
     throw Failed(FailureKind::unsupported,
                  "The remote worker's server ID changed. Verify the registered "
                  "endpoint.");
-  return {c.native_system, c.instance_id, c.systems,   c.resource_limits,
-          c.max_jobs,      c.active_jobs, c.probe_life};
+  return {c.native_system, c.instance_id,
+          c.systems,       c.resource_limits,
+          c.max_jobs,      c.active_jobs,
+          c.probe_life,    {c.cpu_capacity_millis, c.memory_capacity_bytes}};
+}
+auto RemoteJobClient::cache_settings(std::string_view service,
+                                     std::stop_token stop) const
+    -> R::CacheSettingsT {
+  const auto unpack = [](const std::string& packed) {
+    R::CacheSettingsT settings;
+    flatbuffers::GetRoot<R::CacheSettings>(packed.data())->UnPackTo(&settings);
+    return settings;
+  };
+  {
+    std::lock_guard lock(settings_mutex_);
+    if (const auto found = cache_settings_.find(service);
+        found != cache_settings_.end() &&
+        Clock::now() - found->second.first < kSettingsAge)
+      return unpack(found->second.second);
+  }
+  const auto read_at = Clock::now();
+  auto reply = request(command(R::CacheSettingsRequestT{}, service), stop);
+  auto* settings = reply.body.AsCacheSettings();
+  if (!settings || !settings->push)
+    throw BrokerDisconnected("missing cache settings");
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(R::CacheSettings::Pack(builder, settings));
+  std::lock_guard lock(settings_mutex_);
+  cache_settings_.insert_or_assign(
+      std::string(service),
+      std::pair{read_at,
+                std::string(reinterpret_cast<const char*>(
+                                builder.GetBufferPointer()),
+                            builder.GetSize())});
+  return std::move(*settings);
+}
+auto RemoteJobClient::cache_file(std::string_view service,
+                                 CacheRelay::Method method,
+                                 const std::string& path, uint64_t size,
+                                 CacheRelay::Source upload,
+                                 CacheRelay::Sink download,
+                                 std::stop_token stop) const -> bool {
+  R::CacheFileRequestT body;
+  switch (method) {
+    case CacheRelay::Method::head:
+      body.method = R::CacheMethod::Head;
+      break;
+    case CacheRelay::Method::get:
+      body.method = R::CacheMethod::Get;
+      break;
+    case CacheRelay::Method::put:
+      body.method = R::CacheMethod::Put;
+      break;
+  }
+  body.path = path;
+  body.size = size;
+  const auto reply = request(command(std::move(body), service), stop,
+                             std::move(upload), std::move(download));
+  const auto* file = reply.body.AsCacheFile();
+  if (!file) throw BrokerDisconnected("expected a binary cache file reply");
+  if (file->status == 404) return false;
+  if (file->status != 200)
+    throw BrokerRequestRejected("built-in binary cache request failed");
+  return true;
 }
 auto RemoteJobClient::probe_lookup(std::string_view service,
                                    std::string_view key, std::string_view life,
@@ -583,7 +712,7 @@ auto RemoteJobClient::card_secrets(const std::vector<std::string>& names,
   if (!secrets) throw BrokerDisconnected("expected Card secrets");
   std::vector<std::pair<std::string, std::string>> out;
   for (auto& secret : secrets->secrets)
-    if (std::ranges::find(names, secret->name) != names.end())
+    if (std::ranges::contains(names, secret->name))
       out.emplace_back(std::move(secret->name), std::move(secret->value));
   return out;
 }

@@ -7,6 +7,7 @@
 // FlatBuffers binary the UIs own. Every check reads the parsed buffers.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -21,6 +22,7 @@
 
 #include "tsugumi/document/definition_values.hh"
 #include "tsugumi/document/text.hh"
+#include "tsugumi/protocol/data_generated.h"
 
 namespace tsugumi {
 
@@ -29,7 +31,7 @@ CardPath path_from_key(const std::string& key);
 
 struct Diag {
   bool error = true;
-  std::string code;
+  Tsugumi::Data::DiagnosticCode code = Tsugumi::Data::DiagnosticCode::unspecified;
   std::string message;
   std::optional<CardPath> card;
   std::optional<std::string> path;
@@ -52,10 +54,33 @@ auto external_document_source(const std::string& path, std::string bytes,
 // A canvas note (notes/<id>.md), carried with its text.
 auto note_source(const std::string& path, std::string bytes) -> SourceEntry;
 
+// What a new project writes (the document has no built-in defaults).
 inline constexpr uint64_t kDefaultLogLimitBytes = uint64_t{128} << 20;
 inline constexpr uint64_t kMaxLogLimitBytes = uint64_t{1} << 30;
 inline constexpr uint64_t kDefaultOutputLimitBytes = uint64_t{64} << 30;
 inline constexpr uint64_t kDefaultOutputLimitEntries = 1000;
+inline constexpr uint64_t kDefaultRunWorkerLimit = 4096;
+// The root project's maxConcurrency: invocations running at once in a run.
+inline constexpr uint32_t kDefaultMaxConcurrency = 4;
+inline constexpr uint32_t kMaxMaxConcurrency = 64;
+
+// The run settings every tsugumi.json writes, with the values a new project
+// gets (nixJobs and nixCores 0 keep the environment's Nix configuration).
+struct RunSetting {
+  std::string_view name;
+  uint64_t value;
+};
+inline constexpr std::array<RunSetting, 4> kRunSettings{{
+    {"runWorkerLimit", kDefaultRunWorkerLimit},
+    {"maxConcurrency", kDefaultMaxConcurrency},
+    {"nixJobs", 0},
+    {"nixCores", 0},
+}};
+// The DocumentError argument of a tsugumi.json that is valid except that it
+// leaves out run settings: their names, comma separated. A project that
+// fails to open with it reports StartupErrorKind.missing_run_settings.
+inline constexpr std::string_view kMissingRunSettingsArgument =
+    "missing_run_settings";
 
 // definitions/<id>/: required _card.json and README.md, and optional
 // _comments.json.
@@ -64,6 +89,7 @@ struct DefinitionDoc {
   std::string card_json;    // its canonical text
   std::optional<std::string> readme;
   std::optional<std::string> comments_json;  // canonical text
+  std::string comments_buffer;
   auto card() const -> const Tsugumi::Document::Card& {
     return document_text::root<Tsugumi::Document::Card>(card_buffer);
   }
@@ -116,10 +142,6 @@ bool valid_id(const std::string& id);
 // with PATH, HOME, LANG or the TSUGUMI_* variables a worker sets.
 bool valid_name(std::string_view name);
 
-// The project file format this Tsugumi reads and writes (tsugumi.json
-// formatVersion). It changes only when the project file format changes.
-inline constexpr uint32_t kProjectFormatVersion = 1;
-
 class DocumentError : public std::runtime_error {
  public:
   DocumentError(std::string code, const std::string& message,
@@ -161,6 +183,16 @@ void check_layout(const std::string& rel, const std::string& bytes);
 // The tsugumi.json of an external project (externals/.../tsugumi.json).
 auto parse_external_project(const std::string& rel, const std::string& text)
     -> ParsedDocument;
+// The tsugumi.json `rel` (the project's or an external project's) with the
+// run settings it leaves out added at a new project's values: its checked
+// canonical text and the names added (none: nothing to write). Throws
+// DocumentError when the file is invalid otherwise.
+struct AddedRunSettings {
+  ParsedDocument document;
+  std::vector<std::string> added;
+};
+auto add_run_settings(const std::string& rel, const std::string& text)
+    -> AddedRunSettings;
 
 // Hard structural checks over the whole (final) document: unique ids, a
 // definition for every card, connections between existing cards.

@@ -8,7 +8,7 @@
 namespace tsugumi::comments {
 
 namespace {
-constexpr const char* kAgent = "agent";
+constexpr Actor kAgent = Actor::agent;
 }  // namespace
 
 // _comments.json with its comments stamped; the same text when there is
@@ -46,13 +46,13 @@ std::string stamped(const std::string& text, const std::string& card,
       ids.insert(id);
     }
     const Comment* was = id == c.id ? find(before, card, c.id) : nullptr;
-    std::string author = was ? was->author : kAgent;
-    std::string edited_by =
-        was ? (was->text != c.text ? kAgent : was->edited_by) : std::string();
+    Actor author = was ? was->author : kAgent;
+    Actor edited_by =
+        was ? (was->text != c.text ? kAgent : was->edited_by) : Actor::none;
     bool state_changed = was ? was->resolved != c.resolved : c.resolved;
-    std::string state_by = state_changed ? kAgent
-                           : was         ? was->state_by
-                                         : std::string();
+    Actor state_by = state_changed ? kAgent
+                     : was         ? was->state_by
+                                   : Actor::none;
     auto cards = state_changed
                      ? (c.resolved ? changed : std::vector<std::string>{})
                  : was ? was->cards
@@ -77,12 +77,11 @@ auto record_json(const std::vector<Change>& changes) -> std::string {
   for (const auto& c : changes) {
     json::Members value{{"card", json::Quote(c.card)},
                         {"text", json::Quote(c.text)},
-                        {"change", json::Quote(c.change)}};
-    if (!c.by.empty()) value["by"] = json::Quote(c.by);
+                        {"change", json::Quote(Tsugumi::RPC::EnumNameCommentChange(c.change))}};
+    if (c.by != Actor::none)
+      value["by"] = json::Quote(Tsugumi::Document::EnumNameCommentActor(c.by));
     if (!c.resolution.empty()) value["resolution"] = json::Quote(c.resolution);
-    std::vector<std::string> cards;
-    for (const auto& id : c.cards) cards.push_back(json::Quote(id));
-    value["cards"] = json::Encode(cards);
+    value["cards"] = json::Encode(c.cards | std::views::transform(json::Quote));
     out.push_back(json::Encode(value));
   }
   return json::Encode(out);

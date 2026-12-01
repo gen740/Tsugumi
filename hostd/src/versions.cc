@@ -23,13 +23,14 @@ auto VersionCall(agent::Tools& tools, const std::string& project,
       tools.RawProjectCall(project, method, json::Encode(args), {}, &bytes));
   if (json::Text(envelope, "reply") == "Failure") {
     const auto failure = json::Object(json::Get(envelope, "value"));
-    throw Failure(json::Text(failure, "kind"),
+    throw Failure(host::FailureCodeNamed(json::Text(failure, "kind")),
                   json::Text(failure, "diagnostic"));
   }
   const auto* reply = R::GetMessage(bytes.data())->payload_as_Reply();
   const auto* value = reply ? reply->value_as<Table>() : nullptr;
   if (!value)
-    throw Failure("unavailable", "Unexpected project reply to " + method);
+    throw Failure(FailureCode::unavailable,
+                  "Unexpected project reply to " + method);
   return std::unique_ptr<typename Table::NativeTableType>(value->UnPack());
 }
 }  // namespace
@@ -43,7 +44,7 @@ auto Versions::Note(const RequestIn& request, bool human,
   Human(human);
   const auto* p = r->value_as_VersionNoteRequest();
   const auto project = p->project_id()->str();
-  const bool english = p->language()->str() == "en";
+  const bool english = p->language() == H::Language::En;
   lock.unlock();
   // The change record only: browsing versions never invokes a model.
   const auto note = VersionCall<R::VersionNote>(
@@ -61,20 +62,12 @@ auto Versions::HandleHost(const RequestIn& request, bool human,
   if (r->value_as_VersionNoteRequest()) return Note(request, human, lock);
   if (const auto* graph = r->value_as_HostVersionGraphRequest()) {
     const auto project = graph->project()->str();
-    const bool english = Text(graph->language()) == "en";
+    const bool english = graph->language() == H::Language::En;
     const auto limit = graph->limit();
     lock.unlock();
     auto result = VersionCall<R::VersionGraph>(
         *tools, project, "version_graph", {{"limit", std::to_string(limit)}});
     host::PresentGraph(*result, english);
-    return wire::HostReply(request.request_id, std::move(*result));
-  }
-  if (const auto* diff = r->value_as_HostVersionDiffRequest()) {
-    lock.unlock();
-    auto result = VersionCall<R::VersionDiff>(
-        *tools, diff->project()->str(), "version_diff",
-        {{"commit", json::Quote(diff->commit()->str())},
-         {"from_commit", json::Quote(Text(diff->from_commit()))}});
     return wire::HostReply(request.request_id, std::move(*result));
   }
   Human(human);

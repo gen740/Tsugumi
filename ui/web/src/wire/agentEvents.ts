@@ -4,7 +4,7 @@ import * as H from '../../shared/gen/tsugumi/host'
 import { HelloRequestT } from '../../shared/gen/tsugumi/service/hello-request'
 import { FailureT } from '../../shared/gen/tsugumi/service/failure'
 import { Client } from '../../shared/gen/tsugumi/trace/client'
-import type { AccessGroup, ChatRow } from '../../shared/chatPresentation'
+import type { ChatRow } from '../../shared/chatPresentation'
 import { modelErrorMessage } from '../i18n'
 import { onHostClose, onHostEvent, openPageRpc, sharedHost } from './host'
 import { RPCError, s, sOpt } from './rpc'
@@ -23,7 +23,7 @@ async function openAgent(): Promise<Read> {
     const reply = A.Message.getRootAsMessage(new ByteBuffer(response)).unpack().payload as A.ReplyT
     if (reply.valueType === A.ReplyPayload.Failure) {
       const failure = reply.value as FailureT
-      throw new Error(modelErrorMessage(s(failure.message), s(failure.code)))
+      throw new Error(modelErrorMessage(s(failure.message), failure.code))
     }
     if (reply.valueType !== expected) throw new RPCError('protocol', 'Unexpected Agent RPC reply')
     return reply.value
@@ -49,27 +49,26 @@ const readEvents: Read = async (id, seq, limit) => {
   return (await agent)(id, seq, limit)
 }
 
+function cards(list: A.HelperCardsT | null): string[] | undefined {
+  return list ? list.cards.map(s) : undefined
+}
+
 function chatRow(row: A.ChatRowT): ChatRow {
   return {
-    id: s(row.id), kind: s(row.kind), role: s(row.role), text: s(row.text), name: s(row.name),
-    arguments: s(row.arguments_), result: s(row.result), state: s(row.state), archived: row.archived,
-    summaryJa: s(row.summaryJa), summaryEn: s(row.summaryEn), scopeJa: s(row.scopeJa), scopeEn: s(row.scopeEn),
+    id: s(row.id), kind: row.kind, role: row.role, text: s(row.text), name: s(row.name),
+    arguments: s(row.arguments_), result: s(row.result), state: row.state, archived: row.archived,
+    summaryJa: s(row.summaryJa), summaryEn: s(row.summaryEn),
+    scope: row.scope ? { read: cards(row.scope.readCards), write: cards(row.scope.writeCards), run: cards(row.scope.runCards) } : undefined,
     instruction: s(row.instruction), failed: row.failed, recovered: row.recovered,
     links: row.links.map(l => ({ title: s(l.title), url: s(l.url) })), children: row.children.map(chatRow),
   }
 }
 
-function accessGroup(group: A.AccessGroupT): AccessGroup {
-  return { title: s(group.title), path: s(group.path), displayPath: s(group.displayPath),
-    lines: group.lines.map(l => ({ request: s(l.request), operation: s(l.operation), neededNow: l.neededNow })),
-  }
-}
-
 function eventFields(e: A.EventT) {
   return {
-    kind: s(e.kind), text: s(e.text), message: s(e.message), input: s(e.inputJson), id: s(e.id), name: s(e.name),
+    kind: e.kind, text: s(e.text), message: s(e.message), input: s(e.inputJson), id: s(e.id), name: s(e.name),
     arguments: s(e.inputJson ?? e.text), delta: s(e.inputJson ?? e.text), index: e.index, ok: e.ok,
-    asked: e.asked.map(s), groups: e.groups.map(accessGroup), code: sOpt(e.code),
+    asked: e.asked.map(s), code: e.code, providerCode: sOpt(e.providerCode),
   }
 }
 

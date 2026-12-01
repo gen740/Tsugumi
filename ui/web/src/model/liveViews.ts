@@ -1,5 +1,6 @@
 import type { ViewInput } from '../dawn/workerProtocol'
-import type { CardKey } from './session'
+import { ViewType } from '../../shared/gen/tsugumi/data/view-type'
+import type { CardKey } from './documentValues'
 
 export const ViewMode = { panel: 0, window: 1, fullscreen: 2 } as const
 
@@ -18,12 +19,26 @@ export class LiveView {
   private readonly recipients = new Set<string>()
   private closed = false
   private renderer?: LiveViewRenderer
+  /** A PNG object URL once the view's run ended: the view's last state, no longer live. */
+  picture?: string
+  /** The run whose record holds the picture; set for pictures of a run. */
+  pictureRun?: string
+  /** The picture came from the run's record, not from this page's live view. */
+  recorded = false
 
   constructor(
     readonly session: string, readonly card: CardKey, readonly name: string,
-    readonly type: string, readonly mode: number, readonly width: number, readonly height: number,
+    /** unspecified for a run's recorded picture, which nothing renders live. */
+    readonly type: ViewType, readonly mode: number, readonly width: number, readonly height: number,
     readonly flags = 0,
+    /** WINDOW with PLACE: fractions 0..1 of the page. */
+    readonly x = 0, readonly y = 0,
   ) {}
+
+  /** A WINDOW the Card opened without a title bar or frame. */
+  get undecorated() { return this.mode === ViewMode.window && (this.flags & 4) !== 0 }
+  /** A WINDOW the Card placed at x, y. */
+  get placed() { return this.mode === ViewMode.window && (this.flags & 8) !== 0 }
 
   setRecipient(card: string, registered: boolean) {
     if (registered) this.recipients.add(card)
@@ -55,6 +70,13 @@ export class LiveView {
     return await this.renderer.snapshot()
   }
 
+  /** The run ended: the view stops and shows `png` in its place. */
+  freeze(png: Uint8Array<ArrayBuffer>, run?: string) {
+    this.close()
+    this.picture = URL.createObjectURL(new Blob([png], { type: 'image/png' }))
+    this.pictureRun = run
+  }
+
   // The relay bounds the outstanding messages by credit. Keep the first
   // messages until the presentation mounts, including while a popup is blocked.
   listen(receive: (message: ViewMessage) => void): () => void {
@@ -76,6 +98,8 @@ export class LiveView {
     else this.pending.push(received)
   }
 
+  get live() { return !this.closed }
+
   close() {
     this.closed = true
     this.renderer?.dispose()
@@ -96,7 +120,13 @@ export class LiveViews extends Map<string, LiveView> {
     if (!view) return false
     this.delete(session)
     view.close()
+    if (view.picture) URL.revokeObjectURL(view.picture)
     return true
+  }
+
+  /** The pictures of a Card's view with this name, which a live view of it replaces. */
+  pictures(card: CardKey, name: string) {
+    return [...this.values()].filter(view => view.picture && view.card === card && view.name === name)
   }
 
   reset() {

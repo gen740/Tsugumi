@@ -3,7 +3,7 @@ import SwiftUI
 import TsugumiAgentClient
 import TsugumiRPC
 
-/// Shared conversation navigation. The docked header is installed in the window toolbar.
+/// Shared conversation navigation. The docked header floats in the window's top strip (TopStrip).
 struct ChatHeader: View {
   @Environment(\.openWindow) private var openWindow
   let chat: ChatController
@@ -25,6 +25,8 @@ struct ChatHeader: View {
         // Only for the conversation that is open, never from the list.
         if !showList {
           Button("会話を圧縮") { chat.compact() }.disabled(chat.busy || chat.items.count < 6)
+          Toggle("Agent が始めた実行が終わったら続ける", isOn: Binding(get: { chat.runWake }, set: { chat.setRunWake($0) }))
+            .help("この会話で Agent が始めた実行が、回答の後に終わったとき、その結果を見て続けます。あなたが書き込むか回答を停止した後は続けません。")
           Divider()
         }
         Button("Skill を再読込") { chat.reloadSkills() }
@@ -36,7 +38,7 @@ struct ChatHeader: View {
       } label: { Image(systemName: "ellipsis.circle") }
         .accessibilityLabel("会話の操作")
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      if let onClose { ChatToggle(open: true, action: onClose) }
+      if let onClose { ChatToggle(open: true, action: onClose).buttonStyle(.borderless) }
     }
   }
 
@@ -70,10 +72,7 @@ struct ChatPanel: View {
   @Binding var showList: Bool
   @State private var input = ""
   private var model: String { chat.displayedProvider.model }
-  private var displayedProviderID: String {
-    let c = chat.displayedProvider
-    return c.auth == .chatGPT ? "chatgpt" : c.auth == .none ? "fixture" : c.api == .openAIResponses ? "openai" : "anthropic"
-  }
+  private var displayedProviderID: String { chat.displayedProvider.provider.name }
   /// The connection chosen in Settings > API: the model menu follows it when it changes.
   @HostStorage("agent.provider") private var providerSetting = "anthropic"
   /// The connections set up (keys stored, ChatGPT signed in) with their models.
@@ -89,7 +88,7 @@ struct ChatPanel: View {
   @State private var modelMenu = ModelMenu()
   @State private var modelLists = ModelListRefresher(fetch: { id in
     // A connection that fails keeps its saved list.
-    try await MessagesProvider(config: AgentSettings.config(for: id)).modelChoices()
+    try await MessagesProvider(config: AgentSettings.config(for: try ProviderId.named(id))).modelChoices()
   })
   /// "Draw thoughts": the Agent's thinking summarized for the canvas (extra tokens).
   @HostStorage(ThoughtSummarizer.defaultsKey) private var drawThoughts = false
@@ -243,7 +242,7 @@ struct ChatPanel: View {
   }
 
   private var currentStep: String {
-    if let step = chat.items.last(where: { $0.presentation?.kind == "step" && $0.presentation?.state == "running" })?.presentation {
+    if let step = chat.items.last(where: { $0.presentation?.kind == .step && $0.presentation?.state == .running })?.presentation {
       return AppPreferences.Language.running == .en ? step.summaryEn : step.summaryJa
     }
     if let t = chat.items.last(where: { $0.role == "tool" && $0.tool?.ok == nil }), let name = t.tool?.name {
@@ -494,7 +493,8 @@ struct ChatPanel: View {
     case "step", "helper":
       if let row = item.presentation { StructuredChatRow(row: row, tab: tab, session: session) }
     case "note":
-      Label(item.text, systemImage: "rectangle.compress.vertical").font(.caption).foregroundStyle(.secondary)
+      Label(item.text, systemImage: item.presentation?.name == "run_ended" ? "flag.checkered" : "rectangle.compress.vertical")
+        .font(.caption).foregroundStyle(.secondary)
         .frame(maxWidth: .infinity)
     default:
       if chat.busy && item.id == chat.items.last?.id {
@@ -554,7 +554,7 @@ struct ChatPanel: View {
   private func loadModels() async {
     await CorePreferences.shared.reload()
     let accounts = await ChatGPTAuth.shared().accounts()
-    for id in ["anthropic", "openai", "chatgpt"] {
+    for id in [ProviderId.anthropic, .openai, .chatgpt] {
       _ = try? await CoreHostClient.shared.storedModels(id)
     }
     showConnections(chatGPT: accounts.contains { $0.active && $0.signedIn && $0.planEnabled })
@@ -566,15 +566,16 @@ struct ChatPanel: View {
     let current = model
     let names = Dictionary(ModelCatalogSnapshot.shared.models("chatgpt").map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
     var out: [Connection] = []
-    func add(_ id: String, _ name: String) {
-      let chosen = AgentSettings.config(for: id).model
+    func add(_ provider: ProviderId, _ name: String) {
+      let id = provider.name
+      let chosen = AgentSettings.config(for: provider).model
       let listed = ModelCatalogSnapshot.shared.models(id).map(\.id)
       out.append(Connection(id: id, name: name, models: Array(Set(listed + [chosen] + (id == displayedProviderID ? [current] : []))).sorted()))
     }
-    if ProviderCredentials.exists(account: ProviderConfig.anthropic.name) { add("anthropic", "Anthropic API") }
-    if ProviderCredentials.exists(account: ProviderConfig.openAI.name) { add("openai", "OpenAI API") }
-    if chatGPT || (chat.busy && displayedProviderID == "chatgpt") { add("chatgpt", String(localized: "ChatGPT プラン")) }
-    if providerSetting == "fixture" { add("fixture", "Local fixture") }
+    if ProviderCredentials.exists(.anthropic) { add(.anthropic, "Anthropic API") }
+    if ProviderCredentials.exists(.openai) { add(.openai, "OpenAI API") }
+    if chatGPT || (chat.busy && chat.displayedProvider.provider == .chatgpt) { add(.chatgpt, String(localized: "ChatGPT プラン")) }
+    if providerSetting == "fixture" { add(.fixture, "Local fixture") }
     modelNames = names
     connections = out
     modelMenu.setContents(connections: out, provider: displayedProviderID, model: current, names: names)
@@ -597,12 +598,12 @@ struct ChatPanel: View {
   /// shows the saved lists at once, and each new list when it comes; a
   /// connection that fails or is slow keeps what it has.
   private func refreshModels() {
-    UIScript.shared.note("model menu opened")
+    UIScript.shared.say("model menu opened")
     let wasOn = connections.contains { $0.id == "chatgpt" }
     let lists = modelLists
     let show = showConnections
     Task.detached {
-      for id in ["anthropic", "openai", "chatgpt"] {
+      for id in [ProviderId.anthropic, .openai, .chatgpt] {
         _ = try? await CoreHostClient.shared.storedModels(id)
       }
       for config in [ProviderConfig.anthropic, .openAI, .chatGPT] {
@@ -613,10 +614,10 @@ struct ChatPanel: View {
       let chatGPT = accounts.map { $0.contains { $0.active && $0.signedIn && $0.planEnabled } } ?? wasOn
       onMainWhileMenuTracks {
         show(chatGPT)
-        var ids = ["anthropic", "openai"].filter { ProviderCredentials.exists(account: AgentSettings.config(for: $0).name) }
+        var ids = [ProviderId.anthropic, .openai].filter { ProviderCredentials.exists($0) }.map(\.name)
         if chatGPT { ids.append("chatgpt") }
         lists.refresh(ids) { id, outcome in
-          UIScript.shared.note("model list \(id): \(outcome)")
+          UIScript.shared.say("model list \(id): \(outcome)")
           show(chatGPT)
         }
       }
@@ -625,7 +626,8 @@ struct ChatPanel: View {
 
   /// A model of a connection chosen in the menu: that connection is used from now on.
   private func choose(_ provider: String, _ m: String) {
-    CorePreferences.shared.set(m, forKey: AgentSettings.modelKey(provider))
+    guard let id = ProviderId(name: provider) else { return }
+    CorePreferences.shared.set(m, forKey: AgentSettings.modelKey(id))
     providerSetting = provider
     showConnections(chatGPT: connections.contains { $0.id == "chatgpt" })
     GuideController.shared.refreshAvailability()
@@ -697,7 +699,7 @@ struct ToolStep {
     if n == "project_cache_clear" { return (String(localized: "ビルドキャッシュを削除しています"), String(localized: "ビルドキャッシュを削除")) }
     if n == "version_find" { return (String(localized: "過去の試行を探しています"), String(localized: "過去の試行を探しました")) }
     if n == "version_checkout" { return (String(localized: "版を切り替えています"), String(localized: "版を切替")) }
-    if n == "version_init" || n == "version_mark" { return (String(localized: "版を記録しています"), String(localized: "版を記録")) }
+    if n == "version_mark" { return (String(localized: "版を記録しています"), String(localized: "版を記録")) }
     if n == "card_id" { return (String(localized: "Card の識別子を予約しています"), String(localized: "Card の識別子を予約")) }
     if n == "artifact_list" { return (String(localized: "出力を一覧しています"), String(localized: "出力を一覧")) }
     if n == "project_file_list" { return (String(localized: "ファイルを一覧しています"), String(localized: "ファイルを一覧")) }
@@ -730,16 +732,16 @@ private struct StructuredChatRow: View {
   private var english: Bool { AppPreferences.Language.running == .en }
   private var state: String {
     switch row.state {
-    case "queued": return String(localized: "待機中")
-    case "running": return String(localized: "作業中")
-    case "completed": return String(localized: "終わりました")
-    case "interrupted": return String(localized: "止めました")
+    case .queued: return String(localized: "待機中")
+    case .running: return String(localized: "作業中")
+    case .completed: return String(localized: "終わりました")
+    case .interrupted: return String(localized: "止めました")
     default: return String(localized: "失敗")
     }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      if row.kind == "step" || row.kind == "helper" {
+      if row.kind == .step || row.kind == .helper {
         DisclosureGroup {
           VStack(alignment: .leading, spacing: 8) {
             ForEach(row.children) { child in StructuredChatRow(row: child, tab: tab, session: session) }
@@ -750,21 +752,20 @@ private struct StructuredChatRow: View {
             }
           }.padding(.leading, 8)
         } label: {
-          if row.kind == "step" { Text(english ? row.summaryEn : row.summaryJa).font(.caption).foregroundStyle(row.failed > 0 ? .red : .secondary) }
+          if row.kind == .step { Text(english ? row.summaryEn : row.summaryJa).font(.caption).foregroundStyle(row.failed > 0 ? .red : .secondary) }
           else { Text(row.name + " · " + state + (english ? row.summaryEn : row.summaryJa)).font(.caption.weight(.semibold)).foregroundStyle(row.failed > 0 ? .red : .primary) }
         }
-        if row.kind == "helper" {
-          Text(english ? row.scopeEn : row.scopeJa).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if row.kind == .helper {
+          Text(helperScope(row.scope)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           if !row.text.isEmpty { ChatMarkdown(text: row.text).modifier(EvidenceMarkup(text: row.text, session: session, tab: tab)) }
         }
         // Unresolved failures remain visible even when the step is folded.
-        ForEach(row.children.filter { $0.kind == "tool" && $0.state == "failed" }) { failure in
+        ForEach(row.children.filter { $0.kind == .tool && $0.state == .failed }) { failure in
           Text(english ? failure.summaryEn : failure.summaryJa).font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-          if DebugOptions.shared.fullErrorDetail { ToolFailureDetail(arguments: failure.arguments, result: failure.result) }
         }
-      } else if row.kind == "tool" {
+      } else if row.kind == .tool {
         ToolRow(item: ChatController.presentedItem(row), tab: tab, session: session)
-        if row.state == "recovered" { Text("再試行で成功").font(.caption).foregroundStyle(.secondary) }
+        if row.state == .recovered { Text("再試行で成功").font(.caption).foregroundStyle(.secondary) }
       } else {
         ChatMarkdown(text: row.text).modifier(EvidenceMarkup(text: row.text, session: session, tab: tab))
       }
@@ -800,15 +801,19 @@ struct ToolRow: View {
     let title = item.presentation.map { AppPreferences.Language.running == .en ? $0.summaryEn : $0.summaryJa } ?? ""
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 5) {
+        // Stopped before its result came back: neither running nor failed.
+        let interrupted = item.presentation?.state == .interrupted
         Group {
-          if item.tool?.ok == nil { ProgressView().controlSize(.mini) } else {
+          if interrupted { Image(systemName: "pause.circle").foregroundStyle(.secondary) }
+          else if item.tool?.ok == nil { ProgressView().controlSize(.mini) } else {
             Image(systemName: item.tool!.ok! ? "checkmark.circle" : "xmark.circle.fill")
               .foregroundStyle(item.tool!.ok! ? Color.secondary : Color.red)
           }
         }
         .frame(width: 14)
-        Text(!title.isEmpty ? title : item.tool?.ok == nil ? step.running : step.done + (item.tool!.ok! ? "" : String(localized: "：失敗")))
-          .font(.caption).foregroundStyle(item.tool?.ok == false ? .red : .secondary).lineLimit(1)
+        Text(!title.isEmpty ? title : interrupted ? step.done + String(localized: "：止めました")
+             : item.tool?.ok == nil ? step.running : step.done + (item.tool!.ok! ? "" : String(localized: "：失敗")))
+          .font(.caption).foregroundStyle(item.tool?.ok == false && !interrupted ? .red : .secondary).lineLimit(1)
         if let k = step.card, let tab, session.instance(k) != nil {
           Button("Card を表示") {
             tab.enter(Array(path(k).dropLast()))
@@ -828,25 +833,29 @@ struct ToolRow: View {
           .padding(.leading, 19)
           .fixedSize(horizontal: false, vertical: true)
       }
-      if item.tool?.ok == false, DebugOptions.shared.fullErrorDetail, let row = item.presentation {
-        ToolFailureDetail(arguments: row.arguments, result: row.result)
-      } else if open {
-        (item.tool?.name == "web_search" ? Text(Self.linked(item.text)) : Text(item.text))
-          .font(.caption.monospaced()).textSelection(.enabled)
-          .lineLimit(40)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(6)
-          .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+      // The arguments and the result stay folded, failures included.
+      if open {
+        if item.tool?.name != "web_search", let row = item.presentation {
+          ToolCallDetail(arguments: row.arguments, result: row.result, lineLimit: DebugOptions.shared.fullErrorDetail ? nil : 40)
+        } else {
+          (item.tool?.name == "web_search" ? Text(Self.linked(item.text)) : Text(item.text))
+            .font(.caption.monospaced()).textSelection(.enabled)
+            .lineLimit(40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+        }
       }
     }
   }
 }
 
-/// A failed tool call in full (debug panel): its arguments and the result as
-/// returned, JSON laid out to read. The chat otherwise shows the short reason.
-struct ToolFailureDetail: View {
+/// A tool call unfolded: its arguments and the result as returned, JSON laid
+/// out to read. The folded row shows what was done and the short reason.
+struct ToolCallDetail: View {
   let arguments: String
   let result: String
+  var lineLimit: Int? = 40
 
   static func readable(_ text: String) -> String {
     guard let data = text.data(using: .utf8), let v = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
@@ -860,9 +869,11 @@ struct ToolFailureDetail: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       Text("引数").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-      Text(verbatim: Self.readable(arguments))
-      Text("結果").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-      Text(verbatim: Self.readable(result))
+      Text(verbatim: Self.readable(arguments)).lineLimit(lineLimit)
+      if !result.isEmpty {
+        Text("結果").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        Text(verbatim: Self.readable(result)).lineLimit(lineLimit)
+      }
     }
     .font(.caption.monospaced())
     .textSelection(.enabled)
@@ -956,4 +967,15 @@ struct ChatCodeBlock: View {
     }
     .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
   }
+}
+
+/// The Cards a helper may read, change and run.
+func helperScope(_ scope: ChatRow.Scope?) -> String {
+  func list(_ cards: [String]?) -> String {
+    guard let cards else { return String(localized: "制限なし") }
+    return cards.isEmpty ? String(localized: "なし") : cards.joined(separator: ", ")
+  }
+  return [String(localized: "読む Card: \(list(scope?.read))"),
+          String(localized: "変更する Card: \(list(scope?.write))"),
+          String(localized: "実行する Card: \(list(scope?.run))")].joined(separator: ", ")
 }

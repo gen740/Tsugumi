@@ -16,6 +16,17 @@ auto ConfigureSocket(int fd, int timeout_seconds = 0) -> void;
 
 // Canonical Ed25519 SubjectPublicKeyInfo, base64 encoded after "ed25519:".
 auto ValidateKey(std::string_view value) -> void;
+inline constexpr size_t kAuthorizedKeysLimit = 1 << 20;
+struct AuthorizedKeyLine {
+  std::string key;
+  size_t begin, end;  // Offsets of the entire line in the original file.
+};
+struct AuthorizedKeyFile {
+  std::string text;
+  std::vector<AuthorizedKeyLine> lines;
+};
+// Throws on unreadable, unsafe or malformed files.
+auto ReadAuthorizedKeys(const std::filesystem::path& file) -> AuthorizedKeyFile;
 // Whether an authorized_keys file lists `key`: one public key per line, blank
 // lines and `#` comments allowed. The file must be an owned regular file not
 // writable by others; a malformed file authorizes nothing. Callers re-read it
@@ -44,12 +55,34 @@ class Identity {
   friend class Context;
 };
 
+// A self-signed ECDSA P-256 server certificate for HTTPS pages. Browsers
+// do not accept Ed25519 server certificates, so a listener serving a page to
+// browsers presents this one, kept in its own private file and created on first
+// use. Clients that know its SHA-256 can pin it.
+class WebIdentity {
+ public:
+  explicit WebIdentity(const std::filesystem::path& file);
+  ~WebIdentity();
+  WebIdentity(const WebIdentity&) = delete;
+  auto operator=(const WebIdentity&) -> WebIdentity& = delete;
+  // SHA-256 of the certificate's DER, lowercase hex.
+  auto certificate_sha256() const -> std::string;
+
+ private:
+  struct State;
+  std::unique_ptr<State> state_;
+  friend class Context;
+};
+
 // Replaces CA/hostname verification with an explicit SPKI decision, on both
 // sides. No session resumption or early data may bypass a current key check.
 class Context {
  public:
   Context(const Identity& identity, bool server,
           std::function<bool(std::string_view)> accepts);
+  // An HTTPS server that asks no client certificate. Streams from it have no
+  // peer_key.
+  explicit Context(const WebIdentity& identity);
   ~Context();
   Context(const Context&) = delete;
   auto operator=(const Context&) -> Context& = delete;

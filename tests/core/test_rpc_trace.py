@@ -1,13 +1,16 @@
 """Collect traffic through hostd from an authenticated project core."""
 
-import json
+import os
 import select
 import socket
+import subprocess
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
+import flatbuffers
 import pytest
-from harness.daemon import DAEMON, NIX, WORKER
+from harness.daemon import BUILD, DAEMON, NIX, WORKER
 from harness.fixtures import mock_plan
 from harness.host import Host, HostConnection, HostFailure
 from harness.native_card import native_card
@@ -18,11 +21,40 @@ from tsugumi_client import Client, RpcFailure, make, new_id, text
 from Tsugumi.Host.EnvironmentAction import EnvironmentAction
 from Tsugumi.Host.EnvironmentPhase import EnvironmentPhase
 from Tsugumi.Host.EventPayload import EventPayload
+from Tsugumi.Service.FailureCode import FailureCode
 from Tsugumi.Host.Setting import SettingT
+from Tsugumi.Host.StructuredValue import StructuredValueT
+from Tsugumi.Host.ValueKind import ValueKind
+from Tsugumi.RPC.Message import MessageT
+from Tsugumi.RPC.Payload import Payload
+from Tsugumi.RPC.RequestPayload import RequestPayload
 from Tsugumi.Trace.Client import Client as ClientKind
 from Tsugumi.Trace.CoreTraceRequest import CoreTraceRequestT
 from Tsugumi.Trace.Direction import Direction
+from Tsugumi.Trace.File import FileT
+from Tsugumi.Trace.Recorded import RecordedT
 from Tsugumi.Trace.Mode import Mode
+
+
+CLI = Path(os.environ.get("TSUGUMI_CLI", BUILD / "cli" / "tsugumi"))
+
+
+def frame(entry):
+    """A trace entry's captured frame (empty when none was captured)."""
+    return b"" if entry.content is None else bytes(bytearray(entry.content))
+
+
+def trace_file(recorder, entries):
+    """rpc-trace.bin as the Mac app's trace view saves it."""
+    file = FileT()
+    file.entries = []
+    for entry in entries:
+        recorded = RecordedT()
+        recorded.recorder, recorded.entry = recorder, entry
+        file.entries.append(recorded)
+    builder = flatbuffers.Builder(4096)
+    builder.Finish(file.Pack(builder), file_identifier=b"TSTF")
+    return bytes(builder.Output())
 
 
 @pytest.fixture
@@ -58,20 +90,29 @@ def test_live_trace_follows_host_and_core(debug_core, tmp_path):
         core_entries = host.call("HostTraceRequest", source=project_id).snapshot.entries
         assert any(e.messageType == b"HostActivityRequest" for e in host_entries)
         assert any(e.messageType == b"ProjectActivityRequest" for e in core_entries)
-        assert all(e.contentJson is None for e in host_entries + core_entries)
+        assert not any(frame(e) for e in host_entries + core_entries)
 
         catalog = host.call("HostTraceRequest", mode=Mode.Capture)
         assert catalog.snapshot.mode == Mode.Capture
         core.call("ProjectActivityRequest")
         snapshot = host.call("HostTraceRequest", source=project_id).snapshot
         assert snapshot.mode == Mode.Capture
-        decoded = [json.loads(e.contentJson) for e in snapshot.entries if e.contentJson]
-        assert any(e["payload"]["value_type"] == "ProjectActivityRequest" for e in decoded)
+        # The captured frame is the protocol's own FlatBuffer.
+        frames = [MessageT.InitFromPackedBuf(frame(e), 0)
+                  for e in snapshot.entries if frame(e)[4:8] == b"TSG0"]
+        assert any(m.payloadType == Payload.Request
+                   and m.payload.valueType == RequestPayload.ProjectActivityRequest for m in frames)
+        if CLI.exists():
+            saved = tmp_path / "rpc-trace.bin"
+            saved.write_bytes(trace_file(project_id, snapshot.entries))
+            printed = subprocess.run([str(CLI), "trace", str(saved)], capture_output=True,
+                                     text=True, check=True).stdout
+            assert '"value_type": "ProjectActivityRequest"' in printed, printed
 
         host.call("HostTraceRequest", mode=Mode.Off)
         snapshot = host.call("HostTraceRequest", source=project_id).snapshot
         assert snapshot.mode == Mode.Off
-        assert all(e.contentJson is None for e in snapshot.entries)
+        assert not any(frame(e) for e in snapshot.entries)
 
 
 def test_trace_traffic_including_failures_is_excluded(debug_core, tmp_path):
@@ -90,7 +131,7 @@ def test_trace_traffic_including_failures_is_excluded(debug_core, tmp_path):
 
         with pytest.raises(HostFailure) as failure:
             host.call("HostTraceRequest", source="missing")
-        assert failure.value.code == "unavailable"
+        assert failure.value.code == FailureCode.unavailable
         with pytest.raises(RpcFailure) as failure:
             core.wait_reply(core.send("CoreTraceRequest", CoreTraceRequestT()))
         assert failure.value.kind == "busy"
@@ -115,7 +156,7 @@ def test_live_views_stay_out_of_traces(project, core_factory, tmp_path):
 int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     tsugumi_route route;
     tsugumi_view_session session;
-    if (call->effects->view_open(call->host, "page", 0, 0, 0, 0, &route, &session) ||
+    if (call->effects->view_open(call->host, "page", &(tsugumi_view_options){0, 0, 0, 0, 0, 0}, &route, &session) ||
         call->effects->send(call->host, &session, (const uint8_t *)"display", 7))
         return 1;
     tsugumi_view_event event;
@@ -151,19 +192,18 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
         call("ViewCreditRequest", subscriptionId=text(opened.subscriptionId),
              session=session, bytes=7, creditId=update.creditId)
         call("ViewSendRequest", session=session, to="work", bytes=marker)
-        call("ViewCloseRequest", session=session)
         # A later request is captured, so the recorder was on throughout.
         client.call("ProjectActivityRequest")
 
         entries = host.call("HostTraceRequest", source=project_id).snapshot.entries
-        assert any(e.messageType == b"ProjectActivityRequest" and e.contentJson for e in entries)
+        assert any(e.messageType == b"ProjectActivityRequest" and frame(e) for e in entries)
         assert not [e.messageType for e in entries if e.requestId in hidden]
         assert not {e.messageType for e in entries} & {
-            b"ViewCloseRequest", b"ViewSendRequest", b"ViewCreditRequest",
+            b"ViewSendRequest", b"ViewCreditRequest",
             b"CardViewReadRequest", b"FileContent", b"ViewOpened",
             b"ViewRecipientChanged", b"DisplayUpdated"}
-        captured = "".join("".join(e.contentJson.decode().split()) for e in entries if e.contentJson)
-        assert marker.decode() not in captured and ",".join(map(str, marker)) not in captured
+        captured = b"".join(frame(e) for e in entries)
+        assert marker not in captured
 
 
 def test_host_refuses_trace_without_debug_launch(tmp_path):
@@ -171,7 +211,7 @@ def test_host_refuses_trace_without_debug_launch(tmp_path):
         for fields in ({"mode": Mode.Capture}, {"source": ""}):
             with pytest.raises(HostFailure) as failure:
                 host.call("HostTraceRequest", **fields)
-            assert failure.value.code == "permission_denied"
+            assert failure.value.code == FailureCode.permission_denied
         assert not host.call("HostActivityRequest").busy
 
 
@@ -198,7 +238,12 @@ def test_trace_connection_does_not_duplicate_host_events(tmp_path):
         viewer.call("HostTraceRequest", source="")
         setting = SettingT()
         setting.key = "app.language"
-        setting.valueJson = '"en"'
+        value = StructuredValueT()
+        value.kind = ValueKind.String
+        value.text = "en"
+        builder = flatbuffers.Builder(64)
+        builder.Finish(value.Pack(builder))
+        setting.value = builder.Output()
         revision = host.call("SettingsGetRequest", profile="trace-test").revision
         host.call("SettingsUpdateRequest", profile="trace-test", revision=revision,
                   changes=[setting])

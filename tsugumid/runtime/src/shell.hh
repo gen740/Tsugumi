@@ -11,7 +11,6 @@ namespace tsugumi::shell {
 struct Output {
   std::array<std::string, 2> streams;
   std::array<bool, 2> truncated{};
-  std::array<uint64_t, 2> sizes{};
   int status = 0;
   bool cancelled = false;
   bool timed_out = false;

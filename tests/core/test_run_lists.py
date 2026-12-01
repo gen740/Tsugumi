@@ -2,18 +2,24 @@
 
 from itertools import product
 import json
+import select
 import shutil
+import time
 
 from uuid import UUID
 
 import pytest
 
-from projects import wait_invocation
-from harness.fixtures import mock_plan
-from harness.observations import read_output
+from projects import set_max_concurrency, set_project_settings, wait_invocation, wait_run_notification
+from harness.daemon import StartupFailure
+from harness.document import project_document
+from harness.file_events import changes
+from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
+from harness.native_card import static_result_card
+from harness.observations import decode_scalar, read_output
 from harness.scenario import Gate, Project, run, wait_run
 from harness.values import collected_items as collected, encode_message, recorded_input_json, reference_json
-from tsugumi_client import path, text
+from tsugumi_client import RpcFailure, path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
@@ -46,13 +52,13 @@ def numeric_implementations(directory, values):
 
 def producer(graph, name, values):
     runs = numeric_implementations(graph.directory.parent / ("runs-" + name), values)
-    graph.card(name, {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph.card(name, {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                plan=mock_plan(runs, execution_list=True))
 
 
 def consumer(graph, *, implementations=None):
     runs = numeric_implementations(graph.directory.parent / "runs-work", [99]) if implementations is None else implementations
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on", "maxRuns": 1,
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on", "maxRuns": 1,
                         "inputs": [{"name": "left"}, {"name": "right"}]},
                outputs=NUMBER, plan=mock_plan(runs, execution_list=implementations is not None))
     graph.connect("left", "out", "work", "left").connect("right", "out", "work", "right")
@@ -75,12 +81,13 @@ def test_run_list_labels_name_each_invocation(core_factory, project, tmp_path):
     """Labels from the execution plan are recorded on every member, and an unlabeled entry keeps only its index."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     graph = Project(project)
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on"}, outputs=NUMBER,
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on"}, outputs=NUMBER,
                plan=mock_plan(numeric_implementations(tmp_path, [1, 2, 3]), execution_list=True, labels=["threshold 10", "", "threshold 14"]))
     graph.save(client)
 
     run_id = run(client, "work", propagate=False)
-    assert wait_run(client, run_id).state == RunState.succeeded
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
     page = invocation_page(client, run_id, "work")
     assert [(row.implementationIndex, label(row)) for row in page.records] == [
         (1, "threshold 10"), (2, None), (3, "threshold 14")]
@@ -97,7 +104,7 @@ def test_run_list_labels_name_each_invocation(core_factory, project, tmp_path):
 ])
 def test_invalid_run_list_labels_fail_before_any_member_runs(core_factory, project, tmp_path, labels, message):
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                                   plan=mock_plan(numeric_implementations(tmp_path, [1, 2]), execution_list=True, labels=labels))
     graph.save(client)
 
@@ -108,13 +115,18 @@ def test_invalid_run_list_labels_fail_before_any_member_runs(core_factory, proje
     assert all(row.batchIndex is None for row in invocation_page(client, run_id, "work").records)
 
 
-def combinations(client, directory, run_id):
+def combinations(client, run_id, *, schema_check_dir=None):
     page = invocation_page(client, run_id, "work")
     result = []
     for row in page.records:
-        left = recorded_input_json(client, directory, run_id, "work", invocation=row.invocation, port="left")
-        right = recorded_input_json(client, directory, run_id, "work", invocation=row.invocation, port="right")
-        result.append((left["value"], right["value"], row.implementationIndex))
+        record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=row.invocation).record
+        inputs = {text(value.name): value for value in record.inputs}
+        left, right = (decode_scalar(bytes(inputs[name].inlineBytes), "uint64") for name in ("left", "right"))
+        if schema_check_dir is not None and not result:
+            value = inputs["left"]
+            assert reference_json(schema_check_dir, bytes(value.schemaBfbs), bytes(value.inlineBytes),
+                                  root_type=text(value.rootType)) == {"value": left}
+        result.append((left, right, row.implementationIndex))
     return page, result
 
 
@@ -148,7 +160,7 @@ def test_cartesian_order_is_saved_and_replayed(core_factory, project, tmp_path):
     assert not started.complete and finished.complete and not finished.failed
 
     expected = list(product([10, 20], [1, 2], [1, 2]))
-    page, actual = combinations(client, tmp_path / "decode", run_id)
+    page, actual = combinations(client, run_id, schema_check_dir=tmp_path / "decode")
     assert actual == expected
     assert [row.batchIndex for row in page.records] == list(range(1, 9))
     assert all(row.batchActivation == 1 and row.batchSize == 8 for row in page.records)
@@ -162,7 +174,7 @@ def test_cartesian_order_is_saved_and_replayed(core_factory, project, tmp_path):
     assert saved.complete and saved.invocationCount == 8
     replay = run(client, "work", propagate=False)
     assert wait_run(client, replay).state == RunState.succeeded
-    assert combinations(client, tmp_path / "decode", replay)[1] == expected
+    assert combinations(client, replay)[1] == expected
 
     daemon.stop()
     copied = tmp_path / "copied-project"
@@ -178,7 +190,7 @@ def test_empty_batch_is_delivered_to_collect_without_starting_a_worker(core_fact
     diagnostic = "the evaluation selected no implementations"
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    graph.card("left", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph.card("left", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                plan=mock_plan([], execution_list=True, log=diagnostic))
     producer(graph, "right", [1])
     consumer(graph)
@@ -204,16 +216,14 @@ def test_empty_batch_is_delivered_to_collect_without_starting_a_worker(core_fact
 
 def test_singleton_run_list_and_vector_value_have_different_execution_shapes(core_factory, project, tmp_path):
     """A vector remains one value, while a singleton run list stays a one-item execution batch."""
-    from harness.native_card import STATIC_RESULT_ENTRY, native_card
-
     client = core_factory(mocked_builds=True).connect()
     graph = Project(project)
     vector = 'table Vector { items:[ulong]; } table Outputs { out:Vector (required); } root_type Outputs;'
-    vector_run = native_card(tmp_path / "vector", STATIC_RESULT_ENTRY, [
+    vector_run = static_result_card(tmp_path / "vector", [
         ("out", encode_message(tmp_path / "encode", vector,
                                                     {"items": [1, 2, 3]}, root_type="Vector")),
     ])
-    work_run = native_card(tmp_path / "work", STATIC_RESULT_ENTRY, [
+    work_run = static_result_card(tmp_path / "work", [
         ("out", encode_message(tmp_path / "encode", NUMBER,
                                                     {"value": 42}, root_type="Number")),
     ])
@@ -292,12 +302,13 @@ def test_output_batch_limit_withholds_successful_members(core_factory, project, 
         [{"op": "output", "port": "out", "type": "string", "value": "x" * (9 * 1024 * 1024)}],
     ])
     schema = 'table Value { value:string; } table Outputs { out:Value; } root_type Outputs;'
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=schema,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=schema,
                                   plan=mock_plan([body] * 4, execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, propagate=True, maxConcurrency=1)
+    set_max_concurrency(client, 1)
+    run_id = run(client, propagate=True)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed and status.failure.kind == FailureKind.execution_limit
     batch, = invocation_page(client, run_id, "work").batches
@@ -312,10 +323,10 @@ def test_collected_artifact_members_preserve_opaque_payload_order(core_factory, 
         [{"op": "file", "port": "out", "path": "first.txt", "text": "one"}],
         [{"op": "directory", "port": "out", "path": "second", "files": {"data.txt": "two"}}],
     ])
-    graph.card("work", {"type": "code", "recordIO": "on", "sandbox": {"filesystem": False}},
+    graph.card("work", {"type": "code", "recordIO": "on", "sandbox": SCRIPTED_WORKER_SANDBOX},
                outputs=ARTIFACT_OUTPUT, plan=mock_plan(packages, execution_list=True))
     connect_collect(graph)
-    graph.card("consumer", {"type": "code", "recordIO": "on", "sandbox": {"filesystem": False},
+    graph.card("consumer", {"type": "code", "recordIO": "on", "sandbox": SCRIPTED_WORKER_SANDBOX,
                             "inputs": [{"name": "in"}]},
                outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path / "consumer", [1])))
     graph.connect("collect", "out", "consumer", "in").save(client)
@@ -347,24 +358,43 @@ def test_collected_artifact_members_preserve_opaque_payload_order(core_factory, 
     check(daemon.connect())
 
 
-def test_failed_batch_keeps_individual_history_and_cancels_its_sibling(core_factory, project, tmp_path):
+def wait_batch_gate(client, run_id, gate):
+    deadline = time.monotonic() + 60
+    while True:
+        with changes(gate.entered.parent) as directory:
+            if gate.entered.exists():
+                return
+            try:
+                status = wait_run_notification(client, run_id, timeout=0)
+            except TimeoutError:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, f"run {run_id} did not reach {gate.entered.name}"
+                select.select([directory], [], [], min(remaining, 0.25))
+            else:
+                diagnostic = text(status.failure.diagnostic) if status.failure else status.state
+                pytest.fail(f"run {run_id} ended before {gate.entered.name}: {diagnostic}")
+
+
+def test_failed_batch_keeps_individual_history_and_cancels_its_sibling(core_factory, project, tmp_path, request):
     """A late failure keeps earlier success records, cancels a running sibling and withholds the batch."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     failure = Gate(tmp_path, "fail")
     hanging = Gate(tmp_path, "hanging")
+    request.addfinalizer(failure.release)
     scenarios = [
         [{"op": "output", "port": "out", "type": "uint64", "value": 42}],
         [failure.action(), {"op": "failure", "message": "the batch member failed"}],
         [{"op": "hang", "entered": str(hanging.entered)}],
     ]
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on"},
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on"},
                                   outputs=NUMBER, plan=mock_plan(scripted_implementations(tmp_path, scenarios), execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, "work", propagate=True, maxConcurrency=3)
-    failure.wait()
-    hanging.wait()
+    set_max_concurrency(client, 3)
+    run_id = run(client, "work", propagate=True)
+    wait_batch_gate(client, run_id, failure)
+    wait_batch_gate(client, run_id, hanging)
     wait_invocation(client, run_id, "work", lambda row: row.state == CardState.succeeded)
     failure.release()
 
@@ -384,18 +414,23 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     client = daemon.connect()
     gates = [Gate(tmp_path, "first"), Gate(tmp_path, "second")]
     implementations = scripted_implementations(tmp_path, [[gate.action()] for gate in gates])
-    Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                           plan=mock_plan(implementations, execution_list=True)).save(client)
-    run_id = run(client, maxConcurrency=2)
+    set_max_concurrency(client, 2)
+    run_id = run(client)
     try:
         for gate in gates:
-            gate.wait()
+            wait_batch_gate(client, run_id, gate)
         daemon.restart(crash=True)
     finally:
         for gate in gates:
             gate.release()
     client = daemon.connect()
     assert wait_run(client, run_id).state == RunState.failed
+    version_graph = client.call("VersionGraphRequest")
+    note, = [note for commit in version_graph.commits for note in commit.runs or []
+             if text(note.runId) == run_id]
+    assert note.state == RunState.failed
     page = invocation_page(client, run_id, "work")
     assert [(row.batchActivation, row.batchIndex, row.batchSize) for row in page.records] == [(1, 1, 2), (1, 2, 2)]
     assert all(row.state == CardState.failed and row.failure.kind == FailureKind.interrupted for row in page.records)
@@ -403,20 +438,23 @@ def test_interrupted_batch_recovers_each_running_members_position(core_factory, 
     assert batch.complete and batch.failed and not batch.outputs
 
 
-def test_collect_keeps_input_order_when_members_finish_in_reverse(core_factory, project, tmp_path):
+def test_collect_keeps_input_order_when_members_finish_in_reverse(core_factory, project, tmp_path, request):
     """The consumer sees list order even when workers finish in the opposite order."""
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     gates = [Gate(tmp_path, str(index)) for index in range(3)]
+    for gate in gates:
+        request.addfinalizer(gate.release)
     scenarios = [[gate.action(), {"op": "output", "port": "out", "type": "uint64", "value": index}]
                  for index, gate in enumerate(gates)]
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                                   plan=mock_plan(scripted_implementations(tmp_path, scenarios), execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, propagate=True, maxConcurrency=3)
+    set_max_concurrency(client, 3)
+    run_id = run(client, propagate=True)
     for gate in gates:
-        gate.wait()
+        wait_batch_gate(client, run_id, gate)
     for index in reversed(range(len(gates))):
         gates[index].release()
         wait_invocation(client, run_id, "work",
@@ -431,14 +469,15 @@ def test_eight_worker_cap_and_user_cancel_leave_no_partial_batch(core_factory, p
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     gates = [Gate(tmp_path, str(index)) for index in range(slots + 1)]
     scenarios = [[{"op": "hang", "entered": str(gate.entered)}] for gate in gates]
-    graph = Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
+    graph = Project(project).card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
                                   plan=mock_plan(scripted_implementations(tmp_path, scenarios), execution_list=True))
     connect_collect(graph)
     graph.save(client)
 
-    run_id = run(client, propagate=True, maxConcurrency=limit)
+    set_max_concurrency(client, limit)
+    run_id = run(client, propagate=True)
     for gate in gates[:slots]:
-        gate.wait()
+        wait_batch_gate(client, run_id, gate)
     assert not gates[slots].entered.exists()
     client.call("RunCancelRequest", runId=run_id)
     assert wait_run(client, run_id).state == RunState.cancelled
@@ -457,7 +496,7 @@ def test_code_waits_for_connected_inputs_and_omits_unconnected_inputs(core_facto
     graph = Project(project).card("start", {"type": "trigger"})
     producer(graph, "left", [10, 20])
     producer(graph, "right", [30, 40, 50])
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on",
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "recordIO": "on",
                         "inputs": [{"name": name} for name in ("left", "right", "unconnected")]},
                outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path, [1])))
     graph.connect("left", "out", "work", "left").connect("right", "out", "work", "right").save(client)
@@ -471,10 +510,6 @@ def test_code_waits_for_connected_inputs_and_omits_unconnected_inputs(core_facto
         record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=row.invocation).record
         assert {text(value.name) for value in record.inputs} == {"left", "right"}
 
-    rerun = run(client, "work", propagate=False)
-    assert wait_run(client, rerun).state == RunState.succeeded
-    assert len(invocation_page(client, rerun, "work").records) == 6
-
 
 def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, project, tmp_path):
     """A two-item batch takes two passes around a feedback loop before maxRuns stops it."""
@@ -482,7 +517,7 @@ def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, p
     graph = Project(project).card("start", {"type": "trigger"})
     producer(graph, "seed", [10, 20])
     graph.card("merge", {"type": "merge", "maxRuns": 2, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "maxRuns": 3, "inputs": [{"name": "in"}]},
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "maxRuns": 3, "inputs": [{"name": "in"}]},
                outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path, [1])))
     graph.connect("seed", "out", "merge", "seed").connect("merge", "out", "work", "in")
     graph.connect("work", "out", "merge", "feedback").save(client)
@@ -497,27 +532,75 @@ def test_merge_feedback_counts_batch_activations_toward_max_runs(core_factory, p
     assert failed.activation == 3 and failed.complete and failed.failed and not failed.outputs
 
 
-def test_per_run_worker_budget_stops_before_starting_an_over_budget_batch(core_factory, project, tmp_path):
-    """The 4,096-worker limit covers all activations, including the source of a loop."""
+@pytest.mark.parametrize("field", ["runWorkerLimit", "maxConcurrency", "nixJobs", "nixCores"])
+def test_a_project_without_a_run_setting_does_not_open(core_factory, project, field):
+    """The run settings have no built-in values: a project that leaves one out
+    is an error, not one that runs with a value nobody wrote."""
+    document = project_document()
+    del document[field]
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    with pytest.raises(StartupFailure) as failure:
+        core_factory()
+    assert failure.value.kind == "missing_run_settings"
+    assert failure.value.record["path"] == "tsugumi.json"
+    assert failure.value.record["missing_run_settings"] == [field]
+    assert field in failure.value.record["message"]
+
+
+def test_missing_run_settings_name_every_one_and_only_a_valid_rest(core_factory, project):
+    """The typed failure lists every missing run setting, and is reported
+    only when they are all that is wrong with the file."""
+    document = project_document()
+    del document["maxConcurrency"], document["nixCores"]
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    with pytest.raises(StartupFailure) as failure:
+        core_factory()
+    assert failure.value.kind == "missing_run_settings"
+    assert failure.value.record["missing_run_settings"] == ["maxConcurrency", "nixCores"]
+    assert failure.value.record["message"] == "tsugumi.json: maxConcurrency, nixCores are required"
+
+    document["logLimitBytes"] = (1 << 30) + 1
+    (project / "tsugumi.json").write_text(json.dumps(document))
+    with pytest.raises(StartupFailure) as failure:
+        core_factory()
+    assert failure.value.kind == "invalid_document"
+    assert failure.value.record["missing_run_settings"] == []
+
+
+def test_nix_settings_beyond_the_environment_refuse_the_run(core_factory):
+    """nixJobs and nixCores are the project's; a value this environment
+    cannot give refuses the run instead of being lowered."""
+    client = core_factory().connect()
+    set_project_settings(client, nixJobs=100000)
+    with pytest.raises(RpcFailure) as error:
+        run(client, "work")
+    assert error.value.kind == "validation_failed"
+    assert "nixJobs 100000 exceeds the environment's" in str(error.value)
+
+
+@pytest.mark.parametrize("limit", [8, 9])
+def test_per_run_worker_budget_stops_before_starting_an_over_budget_batch(core_factory, project, tmp_path, limit):
+    """After eight worker invocations, the next pair needs two free slots."""
+    (project / "tsugumi.json").write_text(json.dumps(project_document(runWorkerLimit=limit)))
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
-    body, = scripted_implementations(tmp_path, [[{"op": "output", "port": "out", "type": "uint64", "value": 1}]])
     graph = Project(project).card("start", {"type": "trigger"})
-    graph.card("seed", {"type": "code", "sandbox": {"filesystem": False}}, outputs=NUMBER,
-               plan=mock_plan([body] * 256, execution_list=True))
-    graph.card("merge", {"type": "merge", "maxRuns": 20, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
-    graph.card("work", {"type": "code", "sandbox": {"filesystem": False}, "reuseWorker": True, "maxRuns": 20,
-                        "inputs": [{"name": "in"}]}, outputs=NUMBER, plan=mock_plan([body]))
+    producer(graph, "seed", [10, 20])
+    graph.card("merge", {"type": "merge", "maxRuns": 5, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
+    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "reuseWorker": True, "maxRuns": 5,
+                        "inputs": [{"name": "in"}]}, outputs=NUMBER, plan=mock_plan(numeric_implementations(tmp_path, [1])))
     graph.connect("seed", "out", "merge", "seed").connect("merge", "out", "work", "in")
     graph.connect("work", "out", "merge", "feedback").save(client)
 
-    run_id = run(client, "start", propagate=True, maxConcurrency=8)
+    run_id = run(client, "start", propagate=True)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed and status.failure.kind == FailureKind.execution_limit
-    seed, = invocation_page(client, run_id, "seed").batches
-    work, = invocation_page(client, run_id, "work").batches
-    assert seed.complete and not seed.failed and seed.invocationCount == 256
-    assert work.complete and work.failed and not work.outputs and work.invocationCount == 256
-    assert work.activation == 16  # seed and fifteen completed work batches used the whole budget
-    latest = client.call("RunLatestInvocationsRequest", runId=run_id)
-    rejected = next(row for row in latest.records if row.card.segments == [b"work"])
-    assert rejected.batchActivation == 16 and rejected.state == CardState.failed and not rejected.executionService
+    assert text(status.failure.diagnostic) == f"run exceeds the limit of {limit} worker invocations"
+    seed = invocation_page(client, run_id, "seed")
+    assert [row.state for row in seed.records] == [CardState.succeeded] * 2
+    work = invocation_page(client, run_id, "work")
+    *completed, rejected = work.records
+    assert [(row.batchActivation, row.batchIndex, row.state) for row in completed] == [
+        (activation, index, CardState.succeeded) for activation in (1, 2, 3) for index in (1, 2)]
+    batch, = work.batches
+    assert batch.activation == 4 and batch.invocationCount == 2 and batch.complete and batch.failed and not batch.outputs
+    assert rejected.batchActivation == 4 and rejected.state == CardState.failed and not rejected.executionService

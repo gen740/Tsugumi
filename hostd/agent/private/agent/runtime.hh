@@ -26,29 +26,37 @@ struct ToolResult {
   std::vector<std::string> resource_ids;
 };
 
+// Why a turn failed: a service failure code, and the model provider's own
+// code when that is provider_error.
+struct RuntimeError {
+  Tsugumi::Service::FailureCode code{};
+  std::string provider_code{};
+};
+
 struct RuntimeEvent {
   // text, toolInput, toolStarted, toolFinished, retrying, discardText,
   // compacting, compacted, error, finished, cancelled.
-  std::string kind;
+  Tsugumi::Agent::EventKind kind{};
   std::string text;
   std::string id;
   std::string name;
   bool ok = true;
   uint32_t index = 0;
   Usage usage;
-  std::string code{};
+  RuntimeError error{};
 };
 
-auto RuntimeErrorCode(const std::exception& error) -> std::string;
+auto RuntimeErrorCode(const std::exception& error) -> RuntimeError;
 
 struct RuntimeHooks {
   // Durable service-owned sequence, including across transcript compaction.
   std::function<std::string()> allocate_call;
   std::function<ToolResult(const ToolCall&, std::stop_token)> execute_tool;
   std::function<void(const RuntimeEvent&)> event;
-  // Called before a model request, including retries and compaction. Throws
-  // when a resource's grant is absent or was revoked. Required by Run().
-  std::function<void(const std::vector<Message>&)> authorize_context;
+  // Called before a model request, including retries and compaction, when
+  // set. Throws when content may no longer be sent (a Skill whose project
+  // trust was revoked).
+  std::function<void()> check_project_trust;
   // Persist complete messages before executing any tool, and after each
   // result. This callback must throw on a failed commit.
   std::function<void(const std::vector<Message>&)> checkpoint;
@@ -79,7 +87,7 @@ struct ContextUsage {
   std::string prefix_hash;
   std::string request_hash;
   size_t omitted_before = 0;
-  size_t result_limit = kToolResultBytes;
+  ResultLimits result_limits{};
 };
 
 auto EstimateTextTokens(std::string_view text) -> uint64_t;

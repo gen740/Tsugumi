@@ -110,7 +110,6 @@ auto main(int argc, char** argv) -> int {
   daemon.server = &server;
   server.start();
   Tsugumi::State::ServerReadyT ready;
-  ready.protocol = 1;
   ready.pid = getpid();
   ready.endpoint = "ws://127.0.0.1:" +
                    std::to_string(server.bound_tcp_port()) + "/rpc";

@@ -1,3 +1,4 @@
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { LiveView, LiveViews, ViewMode } from '../src/model/liveViews'
@@ -20,13 +21,10 @@ const project = Object.assign(new Observable(), { liveViews: new LiveViews(), di
     if (to === 'unregistered') throw new Error('No registered recipient')
     replies.push([session, to, [...bytes]])
   },
-}, closeLiveView(session: string) {
-  if (this.liveViews.close(session)) {
-    closed.push(session)
-    this.changed()
-  }
+}, cardClosed(session: string) {
+  // What a ViewClosed from the core does: only a Card ends a session.
+  if (this.liveViews.close(session)) this.changed()
 } })
-const closed: string[] = []
 const replies: [string, string, number[]][] = []
 const broadcast = '*'
 const addressed = 'screens/a'
@@ -79,7 +77,7 @@ window.addEventListener('message', event => {
   if (event.data?.viewTest) reports.push({ ...event.data.viewTest, origin: event.origin })
 })
 const render = () => flushSync(() => root.render(<ProjectCardViews session={project as unknown as ProjectSession} />))
-function open(session: string, mode: number, type = 'html', width = 0, height = 0) {
+function open(session: string, mode: number, type = ViewType.html, width = 0, height = 0) {
   const view = new LiveView(session, 'a', 'view', type, mode, width, height)
   project.liveViews.open(view)
   return view
@@ -90,7 +88,7 @@ async function test() {
   assert(!document.querySelector('[role=dialog]'), 'No view before a Card opens one')
   const first = open('first', ViewMode.panel)
   open('second', ViewMode.panel)
-  open('bad', ViewMode.panel, 'unsupported')
+  open('bad', ViewMode.panel, ViewType.unspecified)
   const credits: number[] = []
   first.deliver({ bytes: Uint8Array.of(0, 255, 0, 128), complete: () => credits.push(1) })
   first.deliver({ bytes: new Uint8Array(), complete: () => credits.push(2) })
@@ -103,7 +101,7 @@ async function test() {
   ], 'First session gets exact bytes in order')
   equal(replies.filter(([session]) => session === 'second'), [['second', broadcast, [12, 0, 255]]], 'Equal view names remain independent')
   equal(credits, [1, 2], 'The panel releases FIFO credits')
-  assert(document.querySelector('[data-view-window="bad"] [role=alert]')?.textContent?.includes('unsupported'), 'Unsupported formats show a diagnostic')
+  assert(document.querySelector('[data-view-window="bad"] [role=alert]')?.textContent?.includes('unspecified'), 'Unsupported formats show a diagnostic')
   await until(() => ['connect-src', 'img-src', 'frame-src'].every(d => reports.some(r => r.kind === 'blocked' && r.value === d)), 'sandbox network restrictions')
   assert(reports.filter(r => r.kind === 'empty').every(r => r.origin === 'null' && r.value === 'empty'), 'Opaque frames own their empty state')
   assert(!reports.some(r => r.kind === 'network-open'), 'The frame could not make a network request')
@@ -133,7 +131,7 @@ async function test() {
   equal(loads('first'), 1, 'The html view never reloads while it moves')
 
   // WINDOW: an in-page window with the requested content size, no popup.
-  const win = open('win', ViewMode.window, 'html', 640, 480)
+  const win = open('win', ViewMode.window, ViewType.html, 640, 480)
   win.deliver({ bytes: Uint8Array.of(91), complete: () => credits.push(3) })
   render()
   const windowed = frameOf('win')
@@ -170,7 +168,7 @@ async function test() {
   equal(loads('win'), 1, 'Minimize and restore keep the html state')
 
   // FULLSCREEN fills the page at once; real full screen waits for a click.
-  open('full', ViewMode.fullscreen, 'unsupported')
+  open('full', ViewMode.fullscreen, ViewType.unspecified)
   render()
   const page = frameOf('full')
   let requests = 0
@@ -185,18 +183,18 @@ async function test() {
   assert(frameOf('full').classList.contains('view-window-window'), 'A full page view can become a window')
   equal(openCount, 0, 'No view opens a browser popup')
 
-  // Closing the window ends its session.
-  buttonOf('win', '閉じる').click()
+  // The page cannot end a session: a view window has no close button.
+  assert(!buttonOf('win', '閉じる'), 'A view window has no close button')
+  project.cardClosed('win')
   render()
-  equal(closed, ['win'], 'The close button closes the session once')
-  assert(!frameOf('win'), 'The closed window is gone')
+  assert(!frameOf('win'), 'The window its Card closed is gone')
 
   open('waiting', ViewMode.panel)
   render()
   await until(() => !!loadingSignal, 'pending view file read')
-  project.closeLiveView('waiting')
+  project.cardClosed('waiting')
   render()
-  assert(loadingSignal?.aborted, 'Closing the panel cancels a pending file read')
+  assert(loadingSignal?.aborted, 'A Card closing the panel cancels a pending file read')
   flushSync(() => root.unmount())
   assert(!document.querySelector('iframe'), 'Tearing down the project removes frames')
   return null

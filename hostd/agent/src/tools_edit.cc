@@ -1,14 +1,16 @@
 #include <algorithm>
 
 #include "agent/tools.hh"
-#include "host/access.hh"
 #include "host/failure.hh"
 #include "host/layout_saving.hh"
+#include "host/project_edit.hh"
+#include "tsugumi/document/document.hh"
 
 namespace tsugumi::agent {
 namespace {
 namespace H = Tsugumi::Host;
 using host::Failure;
+using host::FailureCode;
 auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
   H::ProjectEditsT result;
   for (const auto& raw :
@@ -27,19 +29,21 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
         const auto step = json::Object(raw_step, step_at);
         auto selector = std::make_unique<H::ProjectSelectorT>();
         selector->field = json::Text(step, "field");
-        selector->match_json = json::Get(step, "match", "");
+        if (step.contains("match"))
+          selector->match = host::ParseStructuredValue(step.at("match"));
         field.selector.push_back(std::move(selector));
       }
       auto value = [&](const char* key) {
         const auto raw_value =
             json::Object(json::Get(args, key, "{}"), at + "." + key);
         if (!raw_value.contains("present"))
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         "value requires an explicit presence discriminator");
         auto out = std::make_unique<H::ProjectValueT>();
         out->present = json::Bool(raw_value.at("present"));
         if (out->present && !raw_value.contains("value"))
-          throw Failure("invalid_request", "present value is missing");
+          throw Failure(FailureCode::invalid_request,
+                        "present value is missing");
         out->json = json::Get(raw_value, "value", "");
         return out;
       };
@@ -54,7 +58,7 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
       const auto count =
           json::UInt(json::Get(args, "expected_matches", "1"), UINT64_MAX);
       if (count > UINT32_MAX)
-        throw Failure("invalid_request", "invalid expected_matches");
+        throw Failure(FailureCode::invalid_request, "invalid expected_matches");
       text.expected_matches = static_cast<uint32_t>(count);
       edit->value.Set(std::move(text));
     } else if (args.contains("put")) {
@@ -67,7 +71,7 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
       edit->value.Set(std::move(put));
     } else if (args.contains("remove")) {
       if (!json::Bool(args.at("remove")))
-        throw Failure("invalid_request", "remove must be true");
+        throw Failure(FailureCode::invalid_request, "remove must be true");
       H::ProjectFileRemoveT remove;
       remove.file_path = path;
       remove.expected_hash = json::Text(args, "expected_hash");
@@ -83,7 +87,8 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
           json::Bool(json::Get(args, "destination_missing"));
       edit->value.Set(std::move(move));
     } else
-      throw Failure("invalid_request", "missing project_edit variant");
+      throw Failure(FailureCode::invalid_request,
+                    "missing project_edit variant");
     result.edits.push_back(std::move(edit));
   }
   return result;
@@ -92,13 +97,13 @@ auto Outcome(const std::string& response) -> json::Members {
   const auto reply = json::Object(response);
   const auto value = json::Object(json::Get(reply, "value", "{}"));
   if (json::Text(reply, "reply") == "Failure")
-    throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                  json::Text(value, "diagnostic"));
   return value;
 }
 }  // namespace
 
-auto Tools::EditProjectTool(const std::string& conversation,
-                            const std::string& project, const ToolCall& call,
+auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
                             const json::Members& args,
                             const std::string& operation, HelperScope* boundary,
                             bool recovering, std::stop_token stop)
@@ -108,31 +113,33 @@ auto Tools::EditProjectTool(const std::string& conversation,
         project, "operation_get",
         json::Encode(json::Members{{"op_id", json::Quote(operation)}}), stop));
     if (json::Text(status, "state") != "completed")
-      throw Failure("outcome_unknown",
+      throw Failure(FailureCode::outcome_unknown,
                     "The earlier operation has no terminal receipt");
     const auto receipt = json::Object(json::Get(status, "receipt"));
     return json::Encode(
         json::Members{{"reply", json::Get(receipt, "result_type")},
                       {"value", json::Get(receipt, "result", "{}")}});
   }
-  auto refused = [](const std::string& kind, const std::string& message) {
+  auto refused = [](FailureCode kind, const std::string& message) {
     return json::Encode(json::Members{
         {"reply", json::Quote("Failure")},
-        {"value",
-         json::Encode(json::Members{{"kind", json::Quote(kind)},
-                                    {"message", json::Quote(message)},
-                                    {"diagnostic", json::Quote(message)},
-                                    {"args", "[]"}})}});
+        {"value", json::Encode(json::Members{
+                      {"kind", json::Quote(host::FailureName(kind))},
+                      {"message", json::Quote(message)},
+                      {"diagnostic", json::Quote(message)},
+                      {"args", "[]"}})}});
   };
   try {
     H::ProjectOperateRequestT request;
     request.project_id = project;
+    std::optional<uint64_t> expected_rev;
+    std::vector<std::string> deleted;
     request.op_id = operation;
     const auto store = json::Text(args, "store");
     auto selected_store = [&] {
       if (store == "project") return H::TemplateStore::Project;
       if (store == "host") return H::TemplateStore::Host;
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "Choose the project or host template store");
     };
     const bool adding =
@@ -146,7 +153,8 @@ auto Tools::EditProjectTool(const std::string& conversation,
       H::TemplateAddT value;
       value.name = json::Text(args, "name");
       if (!host::TemplateName(value.name))
-        throw Failure("invalid_request", "Choose a valid template name");
+        throw Failure(FailureCode::invalid_request,
+                      "Choose a valid template name");
       if (call.name == "template_add") {
         H::TemplateFolderT folder;
         folder.path = json::Text(args, "path");
@@ -176,7 +184,8 @@ auto Tools::EditProjectTool(const std::string& conversation,
         size_t end = 0;
         const auto number = std::stod(raw, &end);
         if (end != raw.size())
-          throw Failure("invalid_request", "Invalid template position");
+          throw Failure(FailureCode::invalid_request,
+                        "Invalid template position");
         return number;
       };
       value.x = coordinate("x");
@@ -192,6 +201,49 @@ auto Tools::EditProjectTool(const std::string& conversation,
       value.to_card = json::Text(args, "to_card");
       value.to_port = json::Text(args, "to_port");
       request.body.Set(std::move(value));
+    } else if (call.name == "project_delete_cards") {
+      // The canvas's delete: the same selection operation as the UIs, which
+      // also removes the Cards' wires, boundary ends and layout.
+      const auto rev = json::Get(args, "base_rev", "");
+      if (rev.empty())
+        throw Failure(FailureCode::invalid_request, "base_rev is required");
+      expected_rev = json::UInt(json::String(rev, rev));
+      H::ProjectSelectionT value;
+      value.action = H::ProjectSelectionAction::Delete;
+      std::optional<std::string> parent;
+      for (const auto& raw :
+           json::Array(json::Get(args, "cards", "[]"), "cards")) {
+        const auto path = json::String(raw);
+        std::vector<std::string> segments;
+        for (size_t at = 0;;) {
+          const auto slash = path.find('/', at);
+          segments.push_back(path.substr(at, slash - at));
+          if (slash == std::string::npos) break;
+          at = slash + 1;
+        }
+        std::string folder;
+        for (size_t i = 0; i < segments.size(); ++i) {
+          if (!valid_name(segments[i]))
+            throw Failure(FailureCode::invalid_request,
+                          "Invalid Card path: " + path);
+          if (i + 1 < segments.size())
+            folder += (folder.empty() ? "" : "/") + std::string("externals/") +
+                      segments[i];
+        }
+        if (parent && *parent != folder)
+          throw Failure(FailureCode::invalid_request,
+                        "Delete the Cards of one project per call: " + path);
+        parent = folder;
+        if (!std::ranges::contains(value.cards, segments.back())) {
+          value.cards.push_back(segments.back());
+          deleted.push_back(path);
+        }
+      }
+      if (value.cards.empty())
+        throw Failure(FailureCode::invalid_request,
+                      "Choose the Cards to delete");
+      value.project_path = *parent;
+      request.body.Set(std::move(value));
     } else if (call.name == "project_make_subgraph") {
       H::ProjectMakeSubgraphT value;
       value.project_path = json::Text(args, "project_path");
@@ -205,20 +257,18 @@ auto Tools::EditProjectTool(const std::string& conversation,
       value.project_path = json::Text(args, "project_path");
       const auto action = json::Text(args, "action");
       if (action != "arrange" && action != "untangle")
-        throw Failure("invalid_request", "unknown layout action");
+        throw Failure(FailureCode::invalid_request, "unknown layout action");
       value.action = action == "arrange" ? H::ProjectLayoutAction::Arrange
                                          : H::ProjectLayoutAction::Untangle;
       request.body.Set(std::move(value));
     }
-    const auto authorization =
-        boundary ? boundary->authorization() : std::nullopt;
     std::optional<host::AgentExclude> policy;
     HelperScope::Reader read;
     auto use_inspection = [&](const host::SaveBase& base) {
       if (policy) return;
       policy = ExclusionsFor(project, base);
       if (boundary && boundary->scoped())
-        read = HelperReader(conversation, stop, {}, authorization, &base);
+        read = HelperReader(project, stop, {}, &base);
     };
     host::OperationContext context;
     context.origin = "agent";
@@ -241,32 +291,51 @@ auto Tools::EditProjectTool(const std::string& conversation,
         return host::ReadTemplateSource(
             input, stop, [&](const auto& path) { excluded.Check(path); });
       };
-    context.authorize = [&](json::Members& plan, const host::SaveBase& base) {
+    context.authorize = [&](host::SavePlan& plan, const host::SaveBase& base) {
       {
         std::lock_guard lock(mutex);
         if (boundary) RequireHelperPermission(*boundary);
+      }
+      if (expected_rev) {
+        // The selection is checked against the revision the caller read, in
+        // the same inspection the save is based on.
+        if (base.revision != *expected_rev)
+          throw Failure(FailureCode::revision_conflict,
+                        "The project changed since base_rev; read it again");
+        const auto paths = host::ProjectPaths(base);
+        const auto* selection = request.body.AsProjectSelection();
+        const auto prefix = selection->project_path.empty()
+                                ? std::string()
+                                : selection->project_path + '/';
+        for (size_t i = 0; i < deleted.size(); ++i)
+          if (!paths.contains(prefix + "definitions/" + selection->cards[i] +
+                              "/_card.json"))
+            throw Failure(FailureCode::not_found, "No Card " + deleted[i]);
       }
       use_inspection(base);
       if (read) boundary->CheckCurrentSave(plan, read);
       policy->CheckSave(plan, base, {}, adding);
       if (args.contains("approved_permissions"))
-        plan["approved_permissions"] = args.at("approved_permissions");
+        for (const auto& p : json::Array(args.at("approved_permissions")))
+          plan.approved_permissions.push_back(json::String(p));
     };
     return OperateProject(request, context, stop).json;
   } catch (const json::DecodeFailure& error) {
-    return refused("invalid_request", error.what());
+    return refused(FailureCode::invalid_request, error.what());
   } catch (const Cancelled&) {
     throw;
   } catch (const Failure& error) {
-    if (!error.request_id.empty() || error.code == "outcome_unknown" ||
-        error.code == "unavailable" || error.code == "busy" ||
-        error.code == "internal_error")
+    if (!error.request_id.empty() ||
+        error.code == FailureCode::outcome_unknown ||
+        error.code == FailureCode::unavailable ||
+        error.code == FailureCode::busy ||
+        error.code == FailureCode::internal_error)
       throw;
     // Preflight scope refusals also need a terminal receipt. ScopedResult
     // redacts the diagnostic when delivering it to a helper.
     return refused(error.code, error.what());
   } catch (const std::exception& error) {
-    return refused("validation_failed", error.what());
+    return refused(FailureCode::validation_failed, error.what());
   }
 }
 

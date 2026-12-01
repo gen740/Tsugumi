@@ -165,11 +165,12 @@ def make_project(root, scenario, remote_system=None):
         cards.insert(0, card("source", "source"))
         connections.append(conn("source", "out", "work", "doc"))
     write(root, definitions, cards, connections, files, name="Execution baseline")
+    filename = root / "tsugumi.json"
+    project = json.loads(filename.read_text())
+    project["maxConcurrency"] = 1
     if scenario == "directory-10000":
-        filename = root / "tsugumi.json"
-        project = json.loads(filename.read_text())
         project["outputLimitEntries"] = 11000
-        filename.write_text(json.dumps(project))
+    filename.write_text(json.dumps(project))
     return root
 
 
@@ -200,9 +201,10 @@ class Remote:
     of calling its process-owning constructor. Only this connection is owned here.
     """
     def __init__(self, ready_file, endpoint, public_key):
+        from harness.control import read_host_ready
         from harness.host import Host
         self.call_wire = Host.call
-        ready = json.loads(ready_file.read_text())
+        ready = read_host_ready(ready_file)
         self.request_id = 0
         self.service = "bench-" + uuid.uuid4().hex
         self.projects = []
@@ -292,8 +294,6 @@ def execute_bundle(root, scenario, timeout, remote, runs, metadata):
             if remote and any(not r["execution_job_id"] or r["execution_service"] != remote.service
                               for r in measured["invocations"]):
                 raise RuntimeError("expected every measured invocation to use the requested remote service")
-            if scenario == "run-list-100" and any(r["worker_reused"] for r in measured["invocations"]):
-                raise RuntimeError("fresh-worker run list unexpectedly reused a worker")
             if scenario == "run-list-100" and (
                     any(r["batch_size"] != 100 for r in measured["invocations"])
                     or [r["implementation_index"] for r in measured["invocations"]] != list(range(1, 101))):
@@ -357,7 +357,7 @@ def main():
             (args.remote_endpoint, args.remote_worker_key, args.remote_host_ready)):
         parser.error("remote mode requires --remote-endpoint, --remote-worker-key and --remote-host-ready")
     directory = workspace(args.out)
-    report = {"schema_version": 1, "metadata": provenance(args.build_type), "workspace": str(directory),
+    report = {"schema_version": 0, "metadata": provenance(args.build_type), "workspace": str(directory),
               "repetitions": args.repetitions, "unavailable": UNAVAILABLE, "results": []}
     failed = False
     remote = None
@@ -398,8 +398,6 @@ def main():
                 rows = [r for run in result["runs"] for r in run["invocations"]]
                 result["observed_card_pids"] = sorted({r["fixture"]["pid"] for r in rows})
                 result["distinct_local_card_pids"] = len(result["observed_card_pids"]) if mode == "local" else None
-                result["worker_not_reused_invocations"] = sum(r["worker_reused"] is False for r in rows)
-                result["worker_reused_invocations"] = sum(r["worker_reused"] is True for r in rows)
     except Exception as error:
         failed = True
         report["error"] = str(error)

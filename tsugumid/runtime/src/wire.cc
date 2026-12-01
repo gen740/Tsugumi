@@ -28,13 +28,12 @@ CardPath card_arg(const D::CardPath* p, const char* field) {
 }
 
 Off<D::Diagnostic> diagnostic(FBB& b, const Diag& d) {
-  auto code = b.CreateString(d.code);
   auto msg = b.CreateString(d.message);
   auto card = d.card ? path(b, *d.card) : Off<D::CardPath>();
   auto p = d.path ? b.CreateString(*d.path) : Off<flatbuffers::String>();
   D::DiagnosticBuilder db(b);
   db.add_severity(d.error ? D::Severity::error : D::Severity::warning);
-  db.add_code(code);
+  db.add_code(d.code);
   db.add_message(msg);
   if (d.card) db.add_card(card);
   if (d.path) db.add_path(p);
@@ -81,9 +80,7 @@ Off<R::ResolvedCard> resolved(FBB& b, const Node& n) {
         b, path(b, ref.target), b.CreateString(ref.name)));
   std::vector<Off<R::CardParameter>> parameters;
   for (const auto& param : n.settings.params)
-    parameters.push_back(R::CreateCardParameterDirect(
-        b, param.name.c_str(), param_type_name(param.type),
-        param.data.c_str()));
+    parameters.push_back(R::CardParameter::Pack(b, &param.parameter));
   return R::CreateResolvedCard(
       b, path(b, n.path), b.CreateVector(ins), b.CreateVector(outs),
       diagnostics(b, diags), b.CreateVector(refs), b.CreateVector(parameters));
@@ -119,13 +116,30 @@ Off<R::SourceInfo> source_info(FBB& b, const std::string& p, D::SourceKind kind,
   return sb.Finish();
 }
 
+namespace {
+// Copy the table as stored. Unpacking to the native object API would collapse
+// absent and explicitly empty document vectors, changing the editor's file.
+template <class T>
+auto copy_document(FBB& b, const char* name, const T& table) -> Off<T> {
+  return Off<T>(copy_table(b, name, reinterpret_cast<const flatbuffers::Table*>(&table)).o);
+}
+}  // namespace
+
+auto project(FBB& b, const Document& doc) -> Off<Tsugumi::Document::Project> {
+  return copy_document(b, "Tsugumi.Document.Project", doc.project());
+}
+
 Off<R::Definition> definition(FBB& b, const std::string& id,
                               const DefinitionDoc& d) {
-  return R::CreateDefinition(
-      b, b.CreateString(id), b.CreateString(d.card_json),
-      d.readme ? b.CreateString(*d.readme) : Off<flatbuffers::String>(),
-      d.comments_json ? b.CreateString(*d.comments_json)
-                      : Off<flatbuffers::String>());
+  namespace Doc = Tsugumi::Document;
+  Off<Doc::Comments> comments;
+  if (d.comments_json) {
+    comments = copy_document(b, "Tsugumi.Document.Comments",
+                             document_text::root<Doc::Comments>(d.comments_buffer));
+  }
+  return R::CreateDefinition(b, b.CreateString(id),
+      copy_document(b, "Tsugumi.Document.Card", d.card()),
+      d.readme ? b.CreateString(*d.readme) : Off<flatbuffers::String>(), comments);
 }
 
 Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,
@@ -142,14 +156,17 @@ Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,
                                                 since(a.start)));
     auto bv = b.CreateVector(building);
     auto card = path(b, inv.card);
+    const auto detail = inv.execution_activity_detail.empty()
+                            ? Off<flatbuffers::String>()
+                            : b.CreateString(inv.execution_activity_detail);
     R::ActiveInvocationBuilder ab(b);
     ab.add_card(card);
     ab.add_invocation(inv.invocation);
-    if (!inv.stages.empty()) {
-      ab.add_stage(inv.stages.back().phase);
-      ab.add_stage_elapsed_ms(since(inv.stages.back().start));
-    }
+    if (!inv.stages.empty()) ab.add_stage(inv.stages.back().phase);
     ab.add_building(bv);
+    ab.add_execution_activity(inv.execution_activity);
+    if (!detail.IsNull()) ab.add_execution_activity_detail(detail);
+    if (inv.cpu_ms) ab.add_cpu_ms(*inv.cpu_ms);
     cards.push_back(ab.Finish());
   }
   auto av = active.empty()
@@ -177,14 +194,21 @@ Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,
 
 Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s) {
   auto st = run_status(b, s.status);
-  auto h = b.CreateString(s.source_hash);
   auto t = path(b, s.target);
   R::RunSummaryBuilder rb(b);
   rb.add_status(st);
-  rb.add_source_hash(h);
   rb.add_target(t);
   rb.add_propagate(s.propagate);
   return rb.Finish();
+}
+
+auto checkpoint(FBB& b, const CheckpointData& c) -> Off<R::CheckpointReached> {
+  const auto card = path(b, c.card);
+  const auto title = b.CreateString(c.title);
+  const auto body = b.CreateString(c.body);
+  const auto sound = b.CreateString(c.sound);
+  return R::CreateCheckpointReached(b, card, c.invocation, c.reached_at, title,
+                                    body, sound);
 }
 
 Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
@@ -211,39 +235,26 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
     stages.push_back(sb.Finish());
   }
   auto sv = b.CreateVector(stages);
-  std::vector<Off<flatbuffers::String>> sent;
-  for (const auto& p : s.outputs_sent) sent.push_back(b.CreateString(p));
-  auto ov = b.CreateVector(sent);
-  auto em = s.emulator.empty() ? Off<flatbuffers::String>()
-                               : b.CreateString(s.emulator);
-  auto env = s.environment_id.empty() ? Off<flatbuffers::String>()
-                                      : b.CreateString(s.environment_id);
+  auto ov = b.CreateVectorOfStrings(s.outputs_sent.begin(), s.outputs_sent.end());
   auto execution = s.execution_service.empty()
                        ? Off<flatbuffers::String>()
                        : b.CreateString(s.execution_service);
   auto job = s.execution_job_id.empty() ? Off<flatbuffers::String>()
                                         : b.CreateString(s.execution_job_id);
-  auto system = s.execution_system.empty() ? Off<flatbuffers::String>()
-                                           : b.CreateString(s.execution_system);
-  auto resources =
-      s.execution_resources
-          ? R::CreateExecutionResources(b, s.execution_resources->cpu_millis,
-                                        s.execution_resources->memory_bytes)
-          : Off<R::ExecutionResources>();
   auto label = s.implementation_label.empty()
                    ? Off<flatbuffers::String>()
                    : b.CreateString(s.implementation_label);
   auto transfer_name = b.CreateString(s.transfer_name);
-  auto transfer_direction = b.CreateString(s.transfer_direction);
-  std::vector<Off<flatbuffers::String>> secret_names;
-  for (const auto& name : s.secrets)
-    secret_names.push_back(b.CreateString(name));
   auto secrets = s.secrets.empty()
                      ? Off<flatbuffers::Vector<Off<flatbuffers::String>>>()
-                     : b.CreateVector(secret_names);
+                     : b.CreateVectorOfStrings(s.secrets.begin(), s.secrets.end());
+  const auto activity_detail =
+      s.execution_activity_detail.empty()
+          ? Off<flatbuffers::String>()
+          : b.CreateString(s.execution_activity_detail);
   R::InvocationSummaryBuilder ib(b);
   ib.add_transfer_name(transfer_name);
-  ib.add_transfer_direction(transfer_direction);
+  ib.add_transfer_direction(s.transfer_direction);
   ib.add_transfer_done(s.transfer_done);
   ib.add_transfer_total(s.transfer_total);
   if (s.log_truncated_at_bytes)
@@ -252,7 +263,6 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   ib.add_card(card);
   ib.add_invocation(s.invocation);
   ib.add_state(s.state);
-  if (s.phase) ib.add_phase(*s.phase);
   if (s.started_at) ib.add_started_at(*s.started_at);
   if (s.ended_at) ib.add_ended_at(*s.ended_at);
   if (s.duration_ms) ib.add_duration_ms(*s.duration_ms);
@@ -260,16 +270,17 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   ib.add_waiting_inputs(wv);
   if (s.build_cached) ib.add_build_cached(*s.build_cached);
   ib.add_stages(sv);
-  if (s.worker_reused) ib.add_worker_reused(*s.worker_reused);
   ib.add_outputs_sent(ov);
   if (s.ready_at) ib.add_ready_at(*s.ready_at);
-  if (!s.emulator.empty()) ib.add_emulator(em);
-  if (!s.environment_id.empty()) ib.add_environment_id(env);
   if (!execution.IsNull()) ib.add_execution_service(execution);
   if (!job.IsNull()) ib.add_execution_job_id(job);
-  if (!system.IsNull()) ib.add_execution_system(system);
-  if (!resources.IsNull()) ib.add_execution_resources(resources);
   if (s.execution_state) ib.add_execution_state(*s.execution_state);
+  ib.add_execution_activity(s.execution_activity);
+  ib.add_execution_last_activity(s.execution_last_activity);
+  if (!activity_detail.IsNull())
+    ib.add_execution_activity_detail(activity_detail);
+  if (s.cpu_ms) ib.add_cpu_ms(*s.cpu_ms);
+  if (s.last_output_at) ib.add_last_output_at(*s.last_output_at);
   if (s.batch_activation) ib.add_batch_activation(*s.batch_activation);
   if (s.batch_index) ib.add_batch_index(*s.batch_index);
   if (s.batch_size) ib.add_batch_size(*s.batch_size);
@@ -291,21 +302,26 @@ auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch> {
                            b.CreateVector(outputs));
 }
 
-std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
-                  Off<void> value) {
+auto finish_reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
+                  Off<void> value) -> void {
   auto r = R::CreateReply(b, type, value);
   R::MessageBuilder mb(b);
   mb.add_request_id(request_id);
   mb.add_payload_type(R::Payload::Reply);
   mb.add_payload(r.Union());
   R::FinishMessageBuffer(b, mb.Finish());
+}
+
+std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
+                  Off<void> value) {
+  finish_reply(b, request_id, type, value);
   return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
                      b.GetSize());
 }
 
 std::string file_page(uint64_t request_id, const std::string& name,
                       std::string_view slice, uint64_t offset, uint64_t total,
-                      const std::string& hash) {
+                      const std::string& hash, std::optional<bool> broken) {
   FBB b(slice.size() + 1024);
   auto nm = b.CreateString(name);
   auto h = b.CreateString(hash);
@@ -319,6 +335,7 @@ std::string file_page(uint64_t request_id, const std::string& name,
   fb.add_next_offset(offset + slice.size());
   fb.add_bytes(bytes);
   fb.add_eof(offset + slice.size() == total);
+  if (broken) fb.add_broken(*broken);
   auto off = fb.Finish();
   return reply(b, request_id, R::ReplyPayload::FileContent, off.Union());
 }

@@ -48,7 +48,7 @@ auto position(std::string_view before) -> std::pair<uint32_t, uint32_t> {
 // dynamic keys to symbols and lower subtraction to the same builtin.
 auto scan_literals(std::string_view text, const std::string& origin,
                    std::vector<Token>* tokens = nullptr) -> void {
-  if (text.find('\0') != std::string_view::npos)
+  if (text.contains('\0'))
     throw std::runtime_error(origin + ": NUL byte in params.nix");
   constexpr auto interpolation =
       "$"
@@ -128,12 +128,10 @@ auto scan_literals(std::string_view text, const std::string& origin,
       if (token == '-' && previous != '=' && previous != '(' &&
           previous != '[' && previous != '\0')
         throw error("only unary minus on a number literal is allowed");
-      if (std::string_view(" \t\r\n").find(token) == std::string_view::npos)
-        previous = token;
+      if (!std::string_view(" \t\r\n").contains(token)) previous = token;
       advance(cursor + 1);
     }
-    if (tokens &&
-        std::string_view(" \t\r\n").find(token) == std::string_view::npos)
+    if (tokens && !std::string_view(" \t\r\n").contains(token))
       tokens->push_back({begin, cursor, comment});
   }
 }
@@ -190,39 +188,49 @@ auto literal_type(nix::EvalState& state, const nix::Expr* expr,
   return "[" + type + "]";
 }
 
-auto value_json(nix::EvalState& state, nix::Value& value) -> std::string {
-  state.forceValue(value, nix::noPos);
-  switch (value.type()) {
-    case nix::nBool:
-      return value.boolean() ? "true" : "false";
-    case nix::nInt:
-      return std::to_string(value.integer().value);
-    case nix::nFloat: {
-      char buffer[64];
-      const double number = value.fpoint();
-      if (!std::isfinite(number)) throw std::runtime_error("non-finite float");
-      const auto [end, error] =
-          std::to_chars(buffer, buffer + sizeof buffer, number);
-      if (error != std::errc()) throw std::runtime_error("cannot print float");
-      std::string out(buffer, end);
-      if (out.find_first_of(".eE") == std::string::npos) out += ".0";
-      return out;
+template <class Scalar, class List>
+auto parameter_value(nix::EvalState& state, nix::Value& value, auto read)
+    -> Tsugumi::RPC::ParameterValueUnion {
+  Tsugumi::RPC::ParameterValueUnion result;
+  if (value.type() == nix::nList) {
+    List items;
+    for (auto* item : value.listView()) {
+      state.forceValue(*item, nix::noPos);
+      items.value.push_back(read(*item));
     }
-    case nix::nString:
-      return json::Quote(value.string_view());
-    case nix::nList: {
-      std::vector<std::string> items;
-      for (auto* item : value.listView())
-        items.push_back(value_json(state, *item));
-      return json::Encode(items);
-    }
-    default:
-      throw std::logic_error("literal parameter has an unexpected Nix value");
+    result.Set(std::move(items));
+  } else {
+    Scalar item;
+    item.value = read(value);
+    result.Set(std::move(item));
   }
+  return result;
+}
+
+auto typed_value(nix::EvalState& state, nix::Value& value,
+                 std::string_view type) -> Tsugumi::RPC::ParameterValueUnion {
+  namespace R = Tsugumi::RPC;
+  if (type.starts_with('[')) type = type.substr(1, type.size() - 2);
+  if (type == "bool")
+    return parameter_value<R::BoolParameterT, R::BoolListParameterT>(
+        state, value, [](const auto& item) { return item.boolean(); });
+  if (type == "int")
+    return parameter_value<R::IntParameterT, R::IntListParameterT>(
+        state, value, [](const auto& item) { return item.integer().value; });
+  if (type == "float")
+    return parameter_value<R::FloatParameterT, R::FloatListParameterT>(
+        state, value, [](const auto& item) {
+          if (!std::isfinite(item.fpoint()))
+            throw std::runtime_error("non-finite float");
+          return item.fpoint();
+        });
+  return parameter_value<R::StringParameterT, R::StringListParameterT>(
+      state, value,
+      [](const auto& item) { return std::string(item.string_view()); });
 }
 
 auto read_params_nix(nix::EvalState& state, std::string_view text,
-                     const std::string& origin) -> std::string {
+                     const std::string& origin) -> std::vector<ParamDef> {
   try {
     if (text.size() > kMaxDocumentJsonBytes)
       fail(origin, "exceeds the 8 MiB document limit");
@@ -239,16 +247,23 @@ auto read_params_nix(nix::EvalState& state, std::string_view text,
     // Check the complete AST before evaluating any thunk.
     nix::Value value;
     state.eval(expr, value);
-    std::vector<std::string> items;
+    std::vector<ParamDef> result;
+    // Keep the existing limit on the text form, including names and type tags.
+    size_t text_size = 2;
     for (const auto& [name, type] : types) {
       auto* param = value.attrs()->get(state.symbols.create(name))->value;
-      items.push_back("{\"name\":" + json::Quote(name) +
-                      ",\"type\":" + json::Quote(type) +
-                      ",\"value\":" + value_json(state, *param) + "}");
+      state.forceValue(*param, nix::noPos);
+      auto& entry = result.emplace_back();
+      entry.parameter.name = name;
+      entry.parameter.value = typed_value(state, *param, type);
+      entry.recorded_value = parameter_text(entry.parameter);
+      text_size +=
+          std::string_view(R"({"name":"","type":"","value":})").size() +
+          name.size() + type.size() + entry.recorded_value.size() +
+          (result.size() > 1);
+      if (text_size > kMaxDocumentJsonBytes)
+        fail(origin, "params.nix values exceed 8 MiB");
     }
-    auto result = json::Encode(items);
-    if (result.size() > kMaxDocumentJsonBytes)
-      fail(origin, "params.nix values exceed 8 MiB");
     return result;
   } catch (const nix::BaseError& error) {
     throw std::runtime_error(origin + ": " +
@@ -257,9 +272,7 @@ auto read_params_nix(nix::EvalState& state, std::string_view text,
 }
 
 // Parameter literals do not need project files or a real Nix store.
-auto with_literal_state(
-    const std::function<std::string(nix::EvalState&)>& evaluate)
-    -> std::string {
+auto with_literal_state(auto&& evaluate) -> decltype(auto) {
   static std::mutex mutex;
   std::lock_guard lock(mutex);
   static const bool initialized = [] {
@@ -283,9 +296,9 @@ auto with_literal_state(
 }  // namespace
 
 auto evaluate_literal_params(const std::string& def_dir, std::string_view text)
-    -> std::string {
+    -> std::vector<ParamDef> {
   static std::mutex mutex;
-  static std::map<std::string, std::string> cache;
+  static std::map<std::string, std::vector<ParamDef>> cache;
   std::lock_guard lock(mutex);
   const auto hash = crypto::sha256_hex(text);
   if (const auto entry = cache.find(hash); entry != cache.end())
@@ -303,22 +316,22 @@ auto rewrite_param_literal(const std::string& path, std::string_view text,
     -> std::string {
   return with_literal_state([&](nix::EvalState& state) {
     const auto declaration = read_params_nix(state, text, path);
-    std::string type;
-    for (const auto& raw : json::Array(declaration)) {
-      const auto entry = json::Object(raw);
-      if (json::Text(entry, "name") == name) type = json::Text(entry, "type");
-    }
-    if (type.empty()) fail(path, "undeclared parameter " + std::string(name));
+    const auto original = std::ranges::find_if(
+        declaration,
+        [&](const auto& entry) { return entry.parameter.name == name; });
+    if (original == declaration.end())
+      fail(path, "undeclared parameter " + std::string(name));
+    const auto type = original->parameter.value.type;
 
     constexpr std::string_view prefix = "{ value = ";
     const auto candidate = std::string(prefix) + std::string(literal) + "\n; }";
     std::vector<Token> replacement;
     scan_literals(candidate, path, &replacement);
     // Parse the replacement as one value, independently of the original file.
-    const auto parsed = json::Array(read_params_nix(state, candidate, path));
-    if (parsed.size() != 1 ||
-        json::Text(json::Object(parsed.front()), "type") != type)
-      fail(path, "parameter " + std::string(name) + " expects " + type);
+    const auto parsed = read_params_nix(state, candidate, path);
+    if (parsed.size() != 1 || parsed.front().parameter.value.type != type)
+      fail(path, "parameter " + std::string(name) + " expects " +
+                     std::string(parameter_type(type)));
     const auto in_literal = [&](const Token& token) {
       return token.begin >= prefix.size() &&
              token.end <= prefix.size() + literal.size() && !token.comment;

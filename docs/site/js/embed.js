@@ -8,7 +8,7 @@ if (hosts.length) {
     for (const el of hosts) {
       el.classList.add('card-embed')
       const id = el.dataset.player
-      mountPlayer(el, { demo: id, data: new URL(`../player-data/${id}.json`, import.meta.url).href, autoplay: !still })
+      mountPlayer(el, { demo: id, data: new URL(`../player-data/${id === 'card-guide' ? id : 'en-' + id}.json`, import.meta.url).href, autoplay: !still })
     }
   } catch {
     for (const el of hosts) el.hidden = true  // the steps in the text stand on their own

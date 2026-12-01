@@ -12,7 +12,7 @@ import TsugumiViewPresentation
       let openings = presentation.openings.sorted { $0.id.uuidString < $1.id.uuidString }
       let windows: [[String: Any]] = openings.map { view in
         ["session": view.id.uuidString.lowercased(), "card": ["segments": view.card],
-         "name": view.name, "type": view.type, "mode": view.mode.rawValue,
+         "name": view.name, "type": view.type.rawValue, "mode": view.mode.rawValue,
          "width": view.width, "height": view.height, "flags": view.flags,
          "audio_requested": presentation.audioRequested(session: view.id)]
       }

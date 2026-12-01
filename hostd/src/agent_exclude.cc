@@ -26,7 +26,7 @@ auto Under(const std::filesystem::path& parent,
 auto Resolve(const std::filesystem::path& path) -> std::filesystem::path {
   std::error_code error;
   const auto result = std::filesystem::weakly_canonical(path, error);
-  if (error) throw Failure("not_found", "Path not found");
+  if (error) throw Failure(FailureCode::not_found, "Path not found");
   return result;
 }
 }  // namespace
@@ -38,12 +38,13 @@ auto AgentExclude::Entries(const std::string& document)
     -> std::vector<std::string> {
   const auto fields = j::Object(document);
   if (!fields.contains("agentExclude"))
-    throw Failure("invalid_document", "tsugumi.json requires agentExclude");
+    throw Failure(FailureCode::invalid_document,
+                  "tsugumi.json requires agentExclude");
   std::vector<std::string> entries;
   for (const auto& raw : j::Array(fields.at("agentExclude"))) {
     const auto path = j::String(raw);
-    if (path.empty() || path.find('\0') != std::string::npos)
-      throw Failure("invalid_document",
+    if (path.empty() || path.contains('\0'))
+      throw Failure(FailureCode::invalid_document,
                     "agentExclude requires non-empty paths");
     entries.push_back(path);
   }
@@ -68,7 +69,7 @@ auto AgentExclude::Contains(const std::filesystem::path& path) const -> bool {
   });
 }
 auto AgentExclude::Check(const std::filesystem::path& path) const -> void {
-  if (Contains(path)) throw Failure("not_found", "Path not found");
+  if (Contains(path)) throw Failure(FailureCode::not_found, "Path not found");
 }
 auto AgentExclude::Card(const std::string& id, const std::string& prefix) const
     -> bool {
@@ -99,12 +100,12 @@ auto AgentExclude::CheckRequest(const std::string& name, const j::Members& args,
     for (const auto& segment : j::Array(j::Get(card, "segments", "[]"))) {
       const auto name = j::String(segment);
       if (!valid_name(name))
-        throw Failure("invalid_request", "Invalid Card id");
+        throw Failure(FailureCode::invalid_request, "Invalid Card id");
       if (!id.empty()) id += '/';
       id += name;
     }
     if (!recorded && !id.empty() && !Card(id))
-      throw Failure("not_found", "Card not found");
+      throw Failure(FailureCode::not_found, "Card not found");
   };
   if (args.contains("segments")) check_card(args);
   for (const auto* key : {"card", "source_card", "trigger", "target"})
@@ -121,7 +122,8 @@ auto AgentExclude::CheckArtifact(const j::Members& artifact,
     path /= j::String(segment);
   const auto label = j::Text(artifact, "label");
   const auto dot = label.find('.');
-  if (dot == label.npos) throw Failure("not_found", "Artifact not found");
+  if (dot == label.npos)
+    throw Failure(FailureCode::not_found, "Artifact not found");
   const auto invocation = j::Get(artifact, "invocation");
   path /= "@" + j::String(invocation, invocation);
   path /= label.substr(dot + 1);
@@ -229,7 +231,7 @@ auto AgentExclude::Filter(const std::string& raw, const std::string& prefix,
   }
   return j::Encode(object);
 }
-auto AgentExclude::CheckSave(const j::Members& plan, const SaveBase& base,
+auto AgentExclude::CheckSave(const SavePlan& plan, const SaveBase& base,
                              const SourcePatches& patches,
                              bool allow_template_writes) const -> void {
   auto check_source = [&](const std::string& path) {
@@ -242,7 +244,7 @@ auto AgentExclude::CheckSave(const j::Members& plan, const SaveBase& base,
       local.remove_prefix(end + 1);
     }
     if (local.starts_with("templates/"))
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "Use an approved template store operation");
   };
   const auto hidden_tree = [&](const std::string& path) {
@@ -273,7 +275,7 @@ auto AgentExclude::CheckSave(const j::Members& plan, const SaveBase& base,
       if (j::Text(old, "type") == "subgraph" &&
           j::Text(after, "type") != "subgraph" &&
           hidden_definition(path.substr(0, path.size() - 11)))
-        throw Failure("not_found", "Card not found");
+        throw Failure(FailureCode::not_found, "Card not found");
     }
     const bool project_document =
         path == "tsugumi.json" || IsExternalDocument(path, "tsugumi.json");
@@ -286,7 +288,7 @@ auto AgentExclude::CheckSave(const j::Members& plan, const SaveBase& base,
     if (path == "tsugumi.json" &&
         !DocumentsEqual(j::Get(old, "agentExclude", "null"),
                         j::Get(after, "agentExclude", "null")))
-      throw Failure("permission_denied",
+      throw Failure(FailureCode::permission_denied,
                     "Only a person can change agentExclude");
     if (project_document) {
       const auto old_graph = j::Object(j::Get(old, "canvas", "{}"));
@@ -298,7 +300,7 @@ auto AgentExclude::CheckSave(const j::Members& plan, const SaveBase& base,
             std::none_of(cards.begin(), cards.end(), [&](const auto& card) {
               return j::Text(j::Object(card), "id") == id;
             }))
-          throw Failure("not_found", "Card not found");
+          throw Failure(FailureCode::not_found, "Card not found");
       }
     }
     // A whole-document replacement cannot delete or modify hidden graph items.
@@ -331,56 +333,61 @@ auto AgentExclude::CheckSave(const j::Members& plan, const SaveBase& base,
     };
     if (!DocumentsEqual(difference(difference, before, FileText(path, before)),
                         difference(difference, bytes, FileText(path, bytes))))
-      throw Failure("not_found", "Card not found");
+      throw Failure(FailureCode::not_found, "Card not found");
   };
-  for (const auto& raw : j::Array(j::Get(plan, "changes", "[]"))) {
-    const auto change = j::Object(raw),
-               value = j::Object(j::Get(change, "value", "{}"));
-    const auto type = j::Text(change, "value_type");
-    if (type == "SetProject")
-      document("tsugumi.json", j::Text(value, "json"));
-    else if (type == "SetLayout")
-      document("layout.bin",
-               LayoutView(DecodeSourceBytes(j::Get(value, "layout", "\"\"")),
-                          {}));
-    else if (type == "PutDefinition" || type == "RemoveDefinition") {
-      const auto id = j::Text(value, "id");
-      if (!valid_name(id)) throw Failure("invalid_request", "Invalid Card id");
+  for (const auto& change : plan.changes) {
+    const auto& value = change->value;
+    if (auto project = value.AsSetProject())
+      document("tsugumi.json", project->json);
+    else if (auto layout = value.AsSetLayout())
+      document("layout.bin", LayoutView(std::string(layout->layout.begin(),
+                                                    layout->layout.end()),
+                                        {}));
+    else if (value.AsPutDefinition() || value.AsRemoveDefinition()) {
+      auto def = value.AsPutDefinition();
+      const auto& id = def ? def->id : value.AsRemoveDefinition()->id;
+      if (!valid_name(id))
+        throw Failure(FailureCode::invalid_request, "Invalid Card id");
       const auto dir = "definitions/" + id;
       Check(dir);
-      if (type == "RemoveDefinition" && hidden_definition(dir))
-        throw Failure("not_found", "Card not found");
+      if (!def && hidden_definition(dir))
+        throw Failure(FailureCode::not_found, "Card not found");
       for (const auto* file : {"_card.json", "README.md", "_comments.json"})
         Check(dir + '/' + file);
-      if (type == "PutDefinition")
-        document(dir + "/_card.json", j::Text(value, "card_json", "{}"));
-    } else if (value.contains("path")) {
-      const auto path = j::Text(value, "path");
+      if (def) document(dir + "/_card.json", def->card_json);
+    } else {
+      const auto put = value.AsPutSource();
+      const auto patch = value.AsPatchSource();
+      const auto remove = value.AsRemoveSource();
+      const auto lock = value.AsSetProjectLock();
+      if (!put && !patch && !remove && !lock)
+        throw Failure(FailureCode::invalid_request, "Missing save change");
+      const auto& path = put      ? put->path
+                         : patch  ? patch->path
+                         : remove ? remove->path
+                                  : lock->path;
       check_source(path);
-      if (type == "RemoveSource" && card_document(path)) document(path, "{}");
-      if (type == "PutSource" && IsExternalDocument(path, "layout.bin"))
-        document(path,
-                 LayoutView(DecodeSourceBytes(j::Get(value, "bytes")), {}));
-      if (type == "PutSource" &&
-          (path == "tsugumi.json" || IsExternalDocument(path, "tsugumi.json") ||
-           card_document(path)))
-        document(path, DecodeSourceBytes(j::Get(value, "bytes")));
-      if (type == "PatchSource" &&
-          (path == "tsugumi.json" || IsExternalDocument(path, "tsugumi.json") ||
-           card_document(path))) {
+      if (remove && card_document(path)) document(path, "{}");
+      if (put && IsExternalDocument(path, "layout.bin"))
+        document(
+            path,
+            LayoutView(std::string(put->bytes.begin(), put->bytes.end()), {}));
+      if (path != "tsugumi.json" && !IsExternalDocument(path, "tsugumi.json") &&
+          !card_document(path))
+        continue;
+      if (put)
+        document(path, std::string(put->bytes.begin(), put->bytes.end()));
+      if (patch) {
         if (!base.files.contains(path))
-          throw Failure("not_found", "Path not found");
+          throw Failure(FailureCode::not_found, "Path not found");
         try {
-          document(path,
-                   patches.Project(base.files.at(path),
-                                   j::Array(j::Get(value, "patches", "[]"))));
+          document(path, patches.Project(base.files.at(path), *patch));
         } catch (const text::PatchRangeError& error) {
-          throw Failure("invalid_range", error.what());
+          throw Failure(FailureCode::invalid_range, error.what());
         }
       }
     }
   }
-  for (const auto& raw : j::Array(j::Get(plan, "transfers", "[]")))
-    check_source(j::Text(j::Object(raw), "path"));
+  for (const auto& transfer : plan.transfers) check_source(transfer->path);
 }
 }  // namespace tsugumi::host

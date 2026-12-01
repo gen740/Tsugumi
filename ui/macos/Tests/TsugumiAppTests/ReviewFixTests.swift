@@ -11,14 +11,14 @@ import TsugumiRPC
   @Test func restoredRowsDrawTheHostProjectionWithoutReorderingOrParsing() throws {
     let host = Tsugumi_Agent_ConversationT()
     host.id = "conversation"
-    let step = Tsugumi_Agent_ChatRowT(); step.id = "step"; step.kind = "step"
+    let step = Tsugumi_Agent_ChatRowT(); step.id = "step"; step.kind = .step
     step.summaryJa = "2 件の操作"; step.summaryEn = "2 operations"; step.failed = 1
-    let failure = Tsugumi_Agent_ChatRowT(); failure.id = "a"; failure.kind = "tool"
-    failure.name = "project_save"; failure.arguments = "A"; failure.result = "A rejected"; failure.state = "failed"
-    let success = Tsugumi_Agent_ChatRowT(); success.id = "b"; success.kind = "tool"
-    success.name = "project_save"; success.arguments = "B"; success.result = "B saved"; success.state = "completed"
+    let failure = Tsugumi_Agent_ChatRowT(); failure.id = "a"; failure.kind = .tool
+    failure.name = "project_save"; failure.arguments = "A"; failure.result = "A rejected"; failure.state = .failed
+    let success = Tsugumi_Agent_ChatRowT(); success.id = "b"; success.kind = .tool
+    success.name = "project_save"; success.arguments = "B"; success.result = "B saved"; success.state = .completed
     step.children = [failure, success]
-    let answer = Tsugumi_Agent_ChatRowT(); answer.id = "answer"; answer.kind = "text"; answer.role = "assistant"; answer.text = "Finished"
+    let answer = Tsugumi_Agent_ChatRowT(); answer.id = "answer"; answer.kind = .text; answer.role = .assistant; answer.text = "Finished"
     host.rows = [step, answer]
     let conversation = try ServiceWire.conversation(host)
     let items = ChatController.restoredItems(conversation)
@@ -48,22 +48,6 @@ import TsugumiRPC
     queue.append(ChatController.PermissionPrompt(raw: ["fourth"]) { answered["fourth"] = $0 })
     queue.release()
     #expect(answered["third"] == [] && answered["fourth"] == [] && queue.first == nil)
-  }
-
-  @Test func scratchSelectionExcludesUnknownBytes() {
-    let a = Tsugumi_RPC_RunScratchUsageT(); a.path = "runs/a"; a.bytes = 1000
-    let b = Tsugumi_RPC_RunScratchUsageT(); b.path = "runs/b"; b.bytes = 5
-    let unknown = Tsugumi_RPC_RunScratchUsageT(); unknown.path = "unreadable"; unknown.bytes = 99; unknown.sizeUnknown = true
-    let candidates = [a, b, unknown]
-    var selection = ScratchSelection()
-    #expect(selection.rows(candidates).isEmpty)
-    selection.paths.insert(b.path)
-    #expect(selection.knownBytes(candidates) == 5 && !selection.hasUnknown(candidates))
-    selection.paths.insert(unknown.path)
-    selection.paths.insert(a.path)
-    selection.paths.remove(a.path)
-    #expect(selection.rows(candidates).map(\.path) == [b.path, unknown.path])
-    #expect(selection.knownBytes(candidates) == 5 && selection.hasUnknown(candidates))
   }
 
   @Test func stopTracksOnlyTheCurrentActiveRun() async throws {
@@ -96,9 +80,8 @@ import TsugumiRPC
     }
 
     accept("failed-stop")
-    let tab = WorkflowTab(scope: [])
     func toolbarHeight() -> CGFloat {
-      NSHostingView(rootView: CanvasRunControl(session: session, tab: tab)
+      NSHostingView(rootView: CanvasRunControl(session: session)
         .frame(width: 320)).fittingSize.height
     }
     let before = toolbarHeight()
@@ -153,7 +136,7 @@ extension SyncTests {
       let snapshot = try await agent.inspect()
       let readme = Documents.printReadme(title: "a", description: description, body: content)
       _ = try await agent.save(baseRev: snapshot.rev ?? 0, opId: UUID(), origin: "agent", changes: [
-        Change.putDefinition(id: "a", cardJSON: fixtureCardJSON(.draft), readme: readme),
+        Change.putDefinition(id: "a", card: wireCard(fixtureCardJSON(.draft)), readme: readme),
       ])
       try await waitForModel { !(session.rev <= (snapshot.rev ?? 0)) }
       #expect(session.rev > (snapshot.rev ?? 0))

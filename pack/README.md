@@ -10,6 +10,9 @@ dist/tsugumi-pack/bin/tsugumi-pack "$demos_dir/en/glowroot" --output Glowroot.ap
 open Glowroot.app
 ```
 
+tsugumi-pack packages a Project as an app. A packed app is not a workbench
+and is not part of Tsugumi's record-keeping, rerunnable runs.
+
 The exported app runs its Workflow with the definitions and parameter values
 fixed at export. The trigger can be selected with `--start` when the Project
 has multiple triggers. A PANEL view opens in the app's main window. Separate
@@ -35,17 +38,9 @@ Developer ID signing and notarization.
 ## Execution modes
 
 - **Default.** Cards run in local processes under the Darwin worker's
-  Seatbelt rules. The runtime honors `reuseWorker`. The host lends a shared
+  Seatbelt rules. The runtime honors `reuseWorker` within each run. The host lends a shared
   result mapping, then passes read-only spans into that mapping to downstream
   workers. The mapping lives as long as a reader holds it.
-- **Fast (`--fast`).** All Card libraries are loaded together at startup
-  with `RTLD_LOCAL` and stay resident. Each invocation calls the library
-  directly and borrows input spans from producer results. Independent branches
-  can run concurrently. Fast export shares a bundled copy of each declared
-  language runtime and rejects conflicting versions and multiple Go
-  libraries. Fast Cards share the process's privileges and address space.
-  Cancellation is cooperative. An invocation that runs past its hard deadline
-  terminates the packed app with a diagnostic.
 
 Packed execution trusts its bundled Cards to hand off results when they
 return. The app author fixes and ships those implementations together. The
@@ -59,6 +54,29 @@ in the app's `.tsugumi` directory there. A release export records run
 metadata and kept artifacts. A debug export also records input and output
 values for inspection. Artifacts created without the keep flag expire when
 their run ends.
+
+### Dangerously fast
+
+Pack, including this mode, is outside Tsugumi's reproducibility philosophy and
+is not a workbench.
+
+`--in-process` loads every Card's `lib/card.inprocess.so` at
+startup with `RTLD_LOCAL` and stays resident. Each invocation calls the
+library directly and borrows input spans from producer results. Independent
+branches can run concurrently. A Card's build output provides that library
+only when it is safe to load into one process with other Cards' in-process
+libraries ([Card ABI](../docs/design/CardABI.md#in-process-library));
+tsugumi-kit builds it for C++ and Rust Cards without `tools`. The exporter
+only checks that the file is there and never loads Card code to decide. If
+any Card lacks it, the in-process export is refused with a diagnostic naming those
+Cards; use the default export for them. Each library and its dependencies
+are bundled with the Card's own closure, as in the default mode. In-process Cards
+share the process's privileges and address space.
+Cancellation is cooperative. An invocation that runs past its hard deadline
+terminates the packed app with a diagnostic. `--in-process` promises none of
+Tsugumi's run guarantees: the libraries stay loaded for the life of the app,
+so what a Card keeps in memory, whatever its `reuseWorker` setting, reaches
+its later invocations and later runs.
 
 ## Debug exports
 

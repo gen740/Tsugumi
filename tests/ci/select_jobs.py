@@ -25,20 +25,52 @@ WEB = {"docs", "web-typecheck", "web-contracts", "adapters"}
 ALL = CORE | PACK | WEB | {"demos", "prompt"}
 ADAPTER_TESTS = {
     "tests/python/test_claude_code_plugin.py",
+    "tests/python/test_mcp_http.py",
     "tests/python/test_web_server.py",
     "tests/python/test_cli.py",
 }
 WEB_AGENT_ASSETS = {
-    "agent.json", "demo-skill.md", "generate.py", "mcp-transport.md", "system-prompt.md",
+    "agent.json", "generate.py",
 }
 
 
+# nix/core-source.nix's fileset without its Darwin extras. With nix/,
+# flake.{nix,lock} and vm/guest/ (which select the vm job already) these name
+# the guest image's identity (nix/guest-image.nix): a change to any of them
+# needs a new image, which only the vm job builds and publishes.
+GUEST_SOURCES = (
+    "VERSION", "CMakeLists.txt", "cmake/", "workerd/", "ui/shared/i18n/en.json", "util/", "rpc/",
+    "tsugumid/", "hostd/CMakeLists.txt", "hostd/cmake/", "hostd/src/", "hostd/cache/", "hostd/private/",
+    "hostd/agent/src/", "hostd/agent/private/", "vm/guest/CMakeLists.txt", "vm/guest/src/",
+    "client/CMakeLists.txt", "client/cmake/", "client/include/", "client/src/", "cli/CMakeLists.txt",
+    "cli/src/", "nix/card-entry.nix", "nix/worker.nix", "protocol/CMakeLists.txt", "protocol/include/",
+    "protocol/trace_codec.cc", "hostd/agent/Shared/system-prompt.md", "hostd/agent/Shared/guide-prompt.md",
+    "hostd/agent/Shared/demo-skill.md", "hostd/agent/Shared/helpers-skill.md",
+    "hostd/agent/Shared/review-skill.md", "hostd/agent/Shared/rerun-compare-skill.md",
+    "hostd/agent/Shared/project-files.md",
+    "hostd/agent/Shared/agent.json", "hostd/agent/Shared/tool-schemas/",
+    "hostd/agent/Shared/guide-script.json",
+    "hostd/agent/Shared/guide-script.en.json",
+)
+
+
+def guest_source(path):
+    if path.startswith("protocol/") and path.endswith(".fbs"):
+        return True
+    return any(path.startswith(entry) if entry.endswith("/") else path == entry for entry in GUEST_SOURCES)
+
+
 def consumers(path):
+    jobs = path_consumers(path)
+    return jobs | {"vm"} if guest_source(path) else jobs
+
+
+def path_consumers(path):
     # Repository metadata (funding, issue templates) is not built or tested.
     if path.startswith(".github/") and not path.startswith((".github/workflows/", ".github/actions/")):
         return set()
     if path.startswith("tests/core/"):
-        if path in {"tests/core/vm_lifetime_test.cc", "tests/core/cmake/vm.cmake"}:
+        if path in {"tests/core/vm_lifetime_test.cc", "tests/core/vm_guest_wire_test.cc", "tests/core/cmake/vm.cmake"}:
             return {"vm"}
         if path in {"tests/core/doubles/nix_eval.cc", "tests/core/cmake/daemon-double.cmake"}:
             return NATIVE_TESTS | {"swift", "adapters"}
@@ -118,7 +150,7 @@ def consumers(path):
             asset = path.rsplit("/", 1)[1]
             if asset in WEB_AGENT_ASSETS:
                 jobs.add("web-contracts")
-            if asset in {"agent.json", "demo-skill.md"}:
+            if asset == "agent.json":
                 jobs.add("web-typecheck")
             if asset == "helpers-skill.md":
                 jobs.add("prompt")
@@ -157,7 +189,7 @@ def consumers(path):
     return ALL
 
 
-STANDALONE = {"docs", "prompt", "web-typecheck", "vm"} | PACK
+STANDALONE = {"darwin-kit", "docs", "prompt", "web-typecheck", "vm"} | PACK
 
 
 def select(paths=None):
@@ -170,10 +202,11 @@ def select(paths=None):
         # Web consumers parallel to the cold C++ test build and RPC suites.
         "x86_64-linux": {"native-checks": NATIVE_TESTS | {"view-abi"}, "host-and-web": host_checks,
                          "kit-and-demos": {"kit", "demos"}, "remote-execution": {"remote-execution"}},
-        "aarch64-darwin": {"native-checks": NATIVE_TESTS | {"host", "view-abi"}, "swift": {"swift"},
-                           "kit": {"kit"}, "demos": {"demos"}},
+        "aarch64-darwin": {"native-checks": NATIVE_TESTS | {"host"}, "swift": {"swift"}, "demos": {"demos"}},
     }.items():
         selected = set().union(*(jobs for path, jobs in changes if system in systems_for(path)))
+        if system == "aarch64-darwin" and "kit" in selected:
+            jobs.add("darwin-kit")
         if system == "aarch64-darwin" and any(path == DEMOS_PIN for path, _ in changes):
             selected.add("demos")
         lanes = []

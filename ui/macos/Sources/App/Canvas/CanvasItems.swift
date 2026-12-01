@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TsugumiRPC
+import TsugumiViewPresentation
 
 /// Right-click menu of a Card.
 struct CardMenu: View {
@@ -32,6 +33,14 @@ struct CardMenu: View {
     Button("実行履歴…") { openWindow(id: "executions", value: ref) }
     Button("成果物…") { openWindow(id: "artifacts", value: ref) }
     Button("ログを表示") { workspace.showLog(for: cardKey) }
+    // The Card's view panels: folded away from the canvas and back (they stay open meanwhile).
+    ForEach(session.cardViews.panelOpenings.filter { key($0.card) == cardKey }, id: \.id) { view in
+      if workspace.foldedCardViews.contains(view.id) {
+        Button("表示「\(view.name)」を広げる") { workspace.foldedCardViews.remove(view.id) }
+      } else {
+        Button("表示「\(view.name)」を折りたたむ") { workspace.foldedCardViews.insert(view.id) }
+      }
+    }
     Menu("Skill を実行") {
       ForEach(AppModel.shared.chat(for: session).skills.filter(\.scoped)) { skill in
         Button("$\(skill.name) (\(skill.scope.joined(separator: ", ")))") {
@@ -52,10 +61,19 @@ struct CardMenu: View {
     Divider()
     Button("複製") { Task { tab.selection = await session.duplicate(targets, in: tab.scope) } }
       .disabled(!session.isEditable)
-    Button(session.collapsed(cardKey) ? "展開" : "折りたたむ") { session.setCollapsed(targets, !session.collapsed(cardKey)) }
     if targets.contains(where: { session.hasPortOrder($0) }) {
       Button("ポートの並びを元に戻す") { session.resetPortOrder(targets) }
         .disabled(!session.isEditable)
+    }
+    // An output feeding several inputs: its wires can branch at one point (display only).
+    ForEach(session.junctionOutputs(cardKey), id: \.self) { port in
+      if session.junction(cardKey, port) == nil {
+        Button("「\(port)」の分岐点を置く（見た目だけ）") { session.addJunction(cardKey, port) }
+          .disabled(!session.isEditable)
+      } else {
+        Button("「\(port)」の分岐点を外す") { session.setJunction(cardKey, port, at: nil) }
+          .disabled(!session.isEditable)
+      }
     }
     Button("グループ化（見た目だけ）") {
       if !tab.selection.contains(cardKey) { tab.selection = [cardKey] }

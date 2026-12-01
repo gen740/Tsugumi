@@ -10,7 +10,6 @@ struct ProjectRef: Codable, Hashable {
   var path: String
   /// Definition to show first (Card definitions window).
   var definition: String? = nil
-  var url: URL { URL(fileURLWithPath: path) }
 }
 
 struct WorkflowRef: Codable, Hashable {
@@ -142,8 +141,15 @@ final class Workspace {
   @ObservationIgnored weak var window: NSWindow?
   var session: ProjectSession?
   var cardViewPlacements: [UUID: CanvasCardViewPlacement] = [:]
+  /// Card view panels folded away from the canvas: hidden, still open and
+  /// receiving data; their places are kept for when they are unfolded.
+  var foldedCardViews: Set<UUID> = []
   /// "New project" asked for this window: its Home opens the sheet.
   var requestNewProject = false
+  /// Where that new project's save panel starts (nil: the projects folder).
+  var newProjectFolder: URL?
+  /// A folder opened from Finder or `open` that is not a Tsugumi project, shown as an alert.
+  var notAProject: URL?
   /// What this window could not do, shown as an alert.
   var alert: String?
   /// Why the changes cannot be saved, when leaving was asked for: the way out is to give them up.
@@ -158,7 +164,6 @@ final class Workspace {
   var logCard: CardKey?
   var logRunId: String?
   var logInvocation: UInt64?
-  var logStream: Tsugumi_Data_LogStream = .journal
   /// Stage whose log section to open (a click on a stage icon).
   var logStage: Stage?
   /// A Card hostd asked this window to show (PageShow), until the project has it.
@@ -200,20 +205,19 @@ final class Workspace {
     if activeTab == id { activeTab = tabs[max(0, i - 1)].id }
   }
 
-  /// Opens the log of a Card. A stage opens the stream that stage writes to
-  /// (Nix evaluation and build: stderr; execution: stdout; others: journal).
   /// The log / timeline icons: a click opens that panel, or closes it when
   /// it is already the one shown.
   func togglePanel(_ p: BottomPanel) {
     if showBottom && bottomPanel == p { showBottom = false } else { bottomPanel = p; showBottom = true }
   }
 
+  /// Opens the log of a Card (or of the whole run), with the section of
+  /// `stage` open.
   func showLog(for card: CardKey?, stage: Stage? = nil, invocation: UInt64? = nil, runId: String? = nil) {
     if let runId { logRunId = runId }
     logCard = card
     logInvocation = invocation
     logStage = stage
-    if card == nil { logStream = .journal }
     bottomPanel = .log
     showBottom = true
   }

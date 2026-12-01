@@ -50,6 +50,10 @@ struct StatusBar: View {
 
   private func bar(compact: Bool) -> some View {
     HStack(spacing: 6) {
+      if session.restartingEnvironment {
+        restarting(compact: compact)
+        Divider().frame(height: 14)
+      }
       counts(compact: compact)
       Divider().frame(height: 14)
       revision(compact: compact)
@@ -57,6 +61,17 @@ struct StatusBar: View {
       panelPicker
     }
     .fixedSize(horizontal: true, vertical: false)
+  }
+
+  /// The environment restarts to share attached folders; the project stays shown.
+  private func restarting(compact: Bool) -> some View {
+    HStack(spacing: 4) {
+      ProgressView().controlSize(.mini)
+      if !compact { Text("実行環境を再起動しています…").foregroundStyle(.secondary) }
+    }
+    .help(String(localized: "共有するフォルダが変わるため、実行環境を再起動しています"))
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(String(localized: "実行環境を再起動しています…"))
   }
 
   /// Log, timeline and terminal icons: each opens its panel, a second click closes
@@ -193,14 +208,14 @@ struct IssueList: View {
                        detail: s.failure ?? "", card: path(k), isRunFailure: true))
     }
     if let status = session.runStatus, status.state == .failed, let failure = status.failure {
-      let detail = failure.diagnostic ?? String(describing: failure.kind)
+      let detail = failure.diagnosticText ?? String(describing: failure.kind)
       if !out.contains(where: { $0.detail == detail }) {
         out.insert(Issue(error: true, title: status.state.label, detail: detail, card: nil, isRunFailure: true), at: 0)
       }
     }
     for d in session.diagnostics {
       out.append(Issue(error: d.error, title: d.message,
-                       detail: [d.card.map { session.displayPath($0) }, d.path, d.code].compactMap { $0 }.joined(separator: " · "),
+                       detail: [d.card.map { session.displayPath($0) }, d.path, d.codeName].compactMap { $0 }.joined(separator: " · "),
                        card: d.card, isRunFailure: false))
     }
     return out

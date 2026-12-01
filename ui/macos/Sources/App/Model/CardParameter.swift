@@ -8,10 +8,20 @@ struct CardParameter: Identifiable, Equatable {
   let effectiveValue: JSONValue
 
   init?(_ parameter: Tsugumi_RPC_CardParameterT) {
-    guard let value = try? JSONValue.parse(parameter.valueJson) else { return nil }
     name = parameter.name
-    type = parameter.type
-    effectiveValue = value
+    switch parameter.value?.value {
+    case let v as Tsugumi_RPC_BoolParameterT: (type, effectiveValue) = ("bool", .bool(v.value))
+    case let v as Tsugumi_RPC_IntParameterT: (type, effectiveValue) = ("int", .int(v.value))
+    case let v as Tsugumi_RPC_FloatParameterT:
+      guard let number = v.value else { return nil }
+      (type, effectiveValue) = ("float", parameterFloat(number))
+    case let v as Tsugumi_RPC_StringParameterT: (type, effectiveValue) = ("string", .string(v.value))
+    case let v as Tsugumi_RPC_BoolListParameterT: (type, effectiveValue) = ("[bool]", .array(v.value.map(JSONValue.bool)))
+    case let v as Tsugumi_RPC_IntListParameterT: (type, effectiveValue) = ("[int]", .array(v.value.map(JSONValue.int)))
+    case let v as Tsugumi_RPC_FloatListParameterT: (type, effectiveValue) = ("[float]", .array(v.value.map(parameterFloat)))
+    case let v as Tsugumi_RPC_StringListParameterT: (type, effectiveValue) = ("[string]", .array(v.value.compactMap { $0.map(JSONValue.string) }))
+    default: return nil
+    }
   }
 }
 

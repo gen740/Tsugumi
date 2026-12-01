@@ -6,7 +6,7 @@ import TsugumiRPC
 //
 // - A project's layout.bin (protocol/layout_document.fbs) and its notes'
 //   Markdown (notes/<id>.md) are one layout view, the JSON object hostd edits
-//   under "layout.bin": {flow, cards: {key: place}, boundaries: {scope: bars},
+//   under "layout.bin": {cards: {key: place}, boundaries: {scope: bars},
 //   boundary, notes: [{id, text, ...}], groups}.
 // - A Card's README.md (front matter `title` and `description`, Markdown body) and its
 //   _comments.json are one note object: {title, description, content, comments}.
@@ -33,10 +33,11 @@ enum Documents {
         ("outputs", b.outputs.map { object([("x", number($0.x)), ("y", number($0.y))]) }),
       ])
     }
-    if let flow = l.flow { view.append(("flow", .string(flow))) }
     let cards: [(String, JSONValue)] = l.cards.map { c in
-      (c.key, object([("x", number(c.x)), ("y", number(c.y)), ("collapsed", c.collapsed.map { .bool($0) }),
-                      ("inputOrder", strings(c.inputOrder)), ("outputOrder", strings(c.outputOrder))]))
+      let junctions = c.junctions.map { object([("port", .string($0.port)), ("x", number($0.x)), ("y", number($0.y))]) }
+      return (c.key, object([("x", number(c.x)), ("y", number(c.y)),
+                             ("inputOrder", strings(c.inputOrder)), ("outputOrder", strings(c.outputOrder)),
+                             ("junctions", junctions.isEmpty ? nil : .array(junctions))]))
     }
     if !cards.isEmpty { view.append(("cards", .object(cards))) }
     let boundaries: [(String, JSONValue)] = l.boundaries.compactMap { b in b.scope.map { ($0, bars(b)) } }
@@ -101,7 +102,7 @@ enum Documents {
   // MARK: - A Card's note object
 
   /// {title, description, content, comments} from a Card's README.md and _comments.json.
-  static func cardNotes(readme: String?, comments: String?) -> JSONValue? {
+  static func cardNotes(readme: String?, comments: JSONValue?) -> JSONValue? {
     var out: [(String, JSONValue)] = []
     if let readme { out.append(("readmeText", .string(readme))) }
     if let readme, let r = parseReadme(readme) {
@@ -109,7 +110,7 @@ enum Documents {
       out.append(("description", .string(r.description)))
       if !r.body.isEmpty { out.append(("content", .string(r.body))) }
     }
-    if let comments, let list = (try? JSONValue.parse(comments))?["comments"]?.array, !list.isEmpty {
+    if let list = comments?["comments"]?.array, !list.isEmpty {
       out.append(("comments", .array(list)))
     }
     return out.isEmpty ? nil : .object(out)

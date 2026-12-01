@@ -37,7 +37,29 @@ enum {
 enum {
   TSUGUMI_VIEW_HIDE_CURSOR = 1u << 0,
   TSUGUMI_VIEW_LOCK_POINTER = 1u << 1,
+  /* WINDOW: no title bar or frame. The window stays resizable at its edges
+   * and closes (minimizes) with the UI's key; the view says where it can be
+   * dragged. */
+  TSUGUMI_VIEW_UNDECORATED = 1u << 2,
+  /* WINDOW: place the window at x, y. */
+  TSUGUMI_VIEW_PLACE = 1u << 3,
 };
+
+/* How a view opens. Mode, flags, size and place apply only when a new session
+ * opens. PANEL and FULLSCREEN ignore size, place and UNDECORATED. Unknown flag
+ * bits are an error. */
+typedef struct {
+  uint32_t mode;          /* PANEL, WINDOW or FULLSCREEN */
+  uint32_t flags;         /* TSUGUMI_VIEW_* flags */
+  uint32_t width, height; /* WINDOW: initial content size in logical pixels;
+                             0,0 lets the UI choose, both or neither */
+  float x, y;             /* WINDOW with PLACE: fractions 0..1 of the visible
+                             area (the Mac: the screen of the project window;
+                             the Web: the page). The window's own point at the
+                             same fractions goes there, so 0,0 is flush top
+                             left, 1,1 flush bottom right and 0.5,0.5 centred,
+                             and the window never leaves the area. */
+} tsugumi_view_options;
 
 #define TSUGUMI_VIEW_WINDOW_CLOSED (-2)
 
@@ -50,10 +72,10 @@ typedef struct tsugumi_effects {
    * creates a new session. A headless session is presented on its next
    * open after a UI subscribes. Sends before presentation are dropped.
    * Between calls, use the last invocation's run and run-list entry.
-   * 0 ok, <0 error. Initial dimensions may be nonzero only in WINDOW mode
-   * and are in logical pixels. 0,0 lets the UI choose. */
-  int (*view_open)(void* host, const char* view, uint32_t mode, uint32_t flags,
-                   uint32_t width, uint32_t height, tsugumi_route* route,
+   * 0 ok, <0 error (an unknown mode or flag, a size with one side 0, or
+   * x, y outside 0..1 with PLACE). See tsugumi_view_options. */
+  int (*view_open)(void* host, const char* view,
+                   const tsugumi_view_options* options, tsugumi_route* route,
                    tsugumi_view_session* session);
   /* Close a window by session UUID. 0 ok (including an already closed
    * window), <0 error. Every live route receives a close event. */

@@ -1,12 +1,15 @@
 """Public RPC coverage for Card evaluation, project locks and generated schemas."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from harness.definition_evaluation import EMPTY_OUTPUTS, reload_project
-from harness.scenario import Project
-from tsugumi_client import path, text
+from harness.fixtures import add_worker
+from harness.scenario import Project, run, wait_run
+from Tsugumi.Data.RunState import RunState
+from tsugumi_client import RpcFailure, path, text
 
 
 OUTPUTS = "table Value { text:string; } table Outputs { out:Value; } root_type Outputs;"
@@ -16,6 +19,47 @@ def evaluated(client, card, expression, **options):
     result = client.call("EvaluateNixRequest", card=path(card), expression=expression, **options)
     assert not result.failure, result.failure and text(result.failure.diagnostic)
     return json.loads(text(result.json))
+
+
+@pytest.mark.environment
+def test_evaluation_reads_only_confirmed_definition_sources(client, project):
+    Project(project).card("work", {"type": "code"}, outputs=EMPTY_OUTPUTS, sources={
+        "default.nix": "{ params, inputs }: {}",
+        "message.txt": "confirmed",
+    }).save(client)
+    definition = project / "definitions/work"
+    (definition / "_comments.json").write_text('{"comments":[]}')
+    reload_project(client)
+    assert evaluated(client, "work", "toString ./.") == str(definition.resolve())
+    names = evaluated(client, "work", "builtins.attrNames (builtins.readDir ./.)")
+    assert {"default.nix", "message.txt", "_inputs.fbs"} <= set(names)
+    metadata = {"README.md", "_card.json", "_comments.json"}
+    assert all((definition / name).is_file() for name in metadata)
+    assert metadata.isdisjoint(names)
+    assert evaluated(client, "work", "builtins.pathExists ./_comments.json") is False
+    packaged = evaluated(client, "work", """
+      let source = builtins.path { path = ./.; name = "confirmed-definition"; };
+      in builtins.attrNames (builtins.readDir source)
+    """)
+    assert packaged == names
+    assert evaluated(client, "work", "builtins.readFile ./message.txt") == "confirmed"
+    generated = (definition / "_inputs.fbs").read_text()
+    (definition / "_inputs.fbs").unlink()
+    assert evaluated(client, "work", "builtins.readFile ./_inputs.fbs") == generated
+    assert not (definition / "_inputs.fbs").exists()
+
+    (definition / "unconfirmed.txt").write_text("external")
+    with pytest.raises(RpcFailure) as failure:
+        evaluated(client, "work", "builtins.attrNames (builtins.readDir ./.)")
+    assert failure.value.kind == "external_change"
+    (definition / "unconfirmed.txt").unlink()
+
+    (definition / "message.txt").write_text("external")
+    with pytest.raises(RpcFailure) as failure:
+        evaluated(client, "work", "builtins.readFile ./message.txt")
+    assert failure.value.kind == "external_change"
+    reload_project(client)
+    assert evaluated(client, "work", "builtins.readFile ./message.txt") == "external"
 
 
 @pytest.mark.environment
@@ -90,3 +134,41 @@ def test_sdk_build_handles_missing_api_and_rejects_foreign_systems(client, proje
                          expression=expression, build=True)
     assert result.failure
     assert "Nix expression must build for" in text(result.failure.diagnostic)
+
+
+def test_dependencies_inspect_the_current_output_without_building(core_factory, project, tmp_path):
+    daemon = core_factory(mocked_builds=True, mocked_worker=True)
+    client = daemon.connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "work", tmp_path / "package", [], outputs=EMPTY_OUTPUTS)
+    rev = graph.save(client).rev
+
+    def inspect():
+        return client.call("CardDependenciesRequest", card=path("work"), atRev=rev)
+
+    first = inspect()
+    assert first.rev == rev and not first.built and first.paths == []
+    output = text(first.output)
+    assert not Path(output).exists() and text(first.derivation).endswith(".drv")
+    assert first.system == client.call("ProjectInspectRequest").executionServices[0].nativeSystem
+    assert inspect().derivation == first.derivation
+    assert (daemon.gates / "full-evaluations").read_text() == "1"
+    assert not client.call("RunHistoryRequest").runs
+
+    assert wait_run(client, run(client)).state == RunState.succeeded
+    built = inspect()
+    assert built.built and built.output == first.output and built.derivation == first.derivation
+    assert [text(p) for p in built.paths] == sorted([output, output + "-dependency"])
+
+    add_worker(graph, "work", tmp_path / "new-package", [], outputs=EMPTY_OUTPUTS)
+    new_rev = graph.save(client).rev
+    with pytest.raises(RpcFailure) as stale:
+        inspect()
+    assert stale.value.kind == "revision_conflict"
+    rev = new_rev
+    edited = inspect()
+    assert edited.output != first.output and not edited.built and edited.paths == []
+    for card, expected in [("start", "invalid_request"), ("missing", "not_found")]:
+        with pytest.raises(RpcFailure) as failure:
+            client.call("CardDependenciesRequest", card=path(card))
+        assert failure.value.kind == expected

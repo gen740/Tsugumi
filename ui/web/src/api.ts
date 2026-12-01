@@ -1,5 +1,9 @@
 import { modelErrorMessage } from './i18n'
 import { pageRoutes, RouteError } from './host/routes'
+import type { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
+import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
+import { EventKind } from '../shared/gen/tsugumi/agent/event-kind'
+export { RouteError }
 // Calls to hostd (files, processes, the Agent), assembled in the page.
 
 /** The page's host routes (src/host/routes.ts): Host and Agent RPC to hostd. */
@@ -23,7 +27,8 @@ export async function api<T = any>(path: string, body?: unknown, signal?: AbortS
   try {
     v = transport ? await transport.call(path, body, signal) : await local().call(body === undefined ? 'GET' : 'POST', path, body, signal)
   } catch (e) {
-    if (e instanceof RouteError || transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: string }).code))
+    if (e instanceof RouteError) throw new RouteError(e.status, modelErrorMessage(e.message, e.code), e.code)
+    if (transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: FailureCode }).code))
     throw e
   }
   if (path === '/api/settings' && body !== undefined) emit({ type: 'settingsChanged', provider: v.chatProvider })
@@ -56,21 +61,22 @@ export async function closePageProject(_project: string) {
   return { ok: true }
 }
 
-/** Claude Code asked for access: the page on its project opens the chat. */
-async function showExternalAccess() {
+/** Claude Code waits for the person's decision, now or since before this page
+ *  opened: the page on its project shows it. */
+async function showExternalDecisions() {
   try {
-    const list = await local().core.user.call<{ requests: { id: string; state: string; conversation_id: string; project_path?: string; asked: string[]; groups?: unknown }[] }>('AccessListRequest')
-    for (const r of list.requests)
-      if (r.state === 'pending' && r.conversation_id.startsWith('external-') && r.project_path)
+    const list = await local().core.user.call<{ decisions: { id: string; state: DecisionState; conversation_id: string; project_path?: string; asked: string[]; call_id?: string }[] }>('DecisionListRequest', { pending_only: true })
+    for (const r of list.decisions)
+      if (r.state === DecisionState.pending && r.conversation_id.startsWith('external-') && r.project_path)
         emit({ type: 'chat', project: r.project_path, session: 'external',
-          event: { kind: 'permission', id: r.id, asked: r.asked, groups: r.groups, from: 'Claude Code' } })
+          event: { kind: EventKind.decision, id: r.id, asked: r.asked, call_id: r.call_id, from: 'Claude Code' } })
   } catch { /* the next change reads it again */ }
 }
 
 /** The guide's progress is the same on every page of this origin. */
 let guideChannel: BroadcastChannel | undefined
 
-/** Events of hostd and this page: page routing, settings, the guide, Claude Code's access. */
+/** Events of hostd and this page: page routing, settings, the guide, Claude Code's decisions. */
 export function onServerEvent(fn: Listener): () => void {
   listeners.add(fn)
   if (!started && transport) {
@@ -84,7 +90,7 @@ export function onServerEvent(fn: Listener): () => void {
     core.observeHost(({ type, value }) => {
       if (type === 'PageShow') emit({ type: 'agentOpen', project: value.project })
       else if (type === 'PageClosed') emit({ type: 'projectClosed', project: value.project })
-      else if (type === 'ConversationChanged' && String(value.conversation_id ?? '').startsWith('external-')) void showExternalAccess()
+      else if (type === 'ConversationChanged' && String(value.conversation_id ?? '').startsWith('external-')) void showExternalDecisions()
       else if (type === 'Disconnected') {
         lost = true
         // Events sent while the socket was down are lost: once it is back,
@@ -103,17 +109,17 @@ export function onServerEvent(fn: Listener): () => void {
       guideChannel = new BroadcastChannel('tsugumi.guide')
       guideChannel.onmessage = (m) => emit(m.data)
     }
-    void core.connectHost().then(() => report(reported)).catch(() => {})
+    void core.connectHost().then(() => { void showExternalDecisions(); return report(reported) }).catch(() => {})
   }
   return () => listeners.delete(fn)
 }
 
 /** Sends an event to the other pages of this origin too (the guide). */
-export function broadcastPages(v: unknown) {
+function broadcastPages(v: unknown) {
   guideChannel?.postMessage(v)
 }
 
-export interface SetupStatus {
+interface SetupStatus {
   tsugumid: { path: string; ok: boolean }
   worker: { path: string; ok: boolean }
   nix: { ok: boolean }
@@ -151,4 +157,25 @@ export interface FolderListing {
   parent: string | null
   project: boolean
   entries: { name: string; project: boolean }[]
+}
+
+/** The folder a new project's picker starts in: the projects folder (Status.documents),
+ * made with its missing parents; home when it cannot be made. */
+export async function projectsFolder(status: Pick<Status, 'documents' | 'home'>): Promise<string> {
+  const exists = (path: string) => api<FolderListing>(`/api/fs?path=${encodeURIComponent(path)}`).then(() => true, () => false)
+  const missing: string[] = []
+  let parent = status.documents.replace(/\/+$/, '')
+  while (parent.lastIndexOf('/') > 0 && !await exists(parent)) {
+    missing.unshift(parent.slice(parent.lastIndexOf('/') + 1))
+    parent = parent.slice(0, parent.lastIndexOf('/'))
+  }
+  try {
+    for (const name of missing) {
+      await api<FolderListing>('/api/fs/mkdir', { parent, name })
+      parent = `${parent}/${name}`
+    }
+    return status.documents
+  } catch {
+    return status.home
+  }
 }

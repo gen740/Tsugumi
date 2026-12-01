@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import TsugumiAgentClient
 import TsugumiLauncher
+import TsugumiRPC
 
 /// App-wide settings; the category on the left switches the content.
 struct ApplicationSettings: View {
@@ -33,7 +34,7 @@ struct ApplicationSettings: View {
       case .connections: return "network"
       case .binaryCaches: return "shippingbox"
       case .executionEnvironment: return "apple.terminal"
-      case .executionServices: return "network"
+      case .executionServices: return "server.rack"
       }
     }
     /// Where each pane's values are kept, said on the pane.
@@ -42,7 +43,7 @@ struct ApplicationSettings: View {
       case .executionEnvironment: return nil
       case .appearance: return String(localized: "この Mac の外観設定と、このホストの hostd の Agent 表示設定")
       case .api: return String(localized: "このホスト（設定と API キーは hostd）")
-      case .connections: return String(localized: "表示のみ（開いているプロジェクトの接続先）")
+      case .connections: return String(localized: "このホスト（Tsugumi web サーバーの設定）")
       case .binaryCaches: return String(localized: "この Mac の共有実行環境（全プロジェクト）")
       default: return String(localized: "このアプリ（この Mac のユーザー設定）")
       }
@@ -54,6 +55,26 @@ struct ApplicationSettings: View {
   /// The open project whose settings are shown (several may be open).
   @AppStorage("settings.project") private var projectPath = ""
   @Environment(AppModel.self) private var model
+
+  @State private var savedState: Tsugumi_Service_SavedStateT?
+  @State private var recoveryError: String?
+  @State private var resetting = false
+  @State private var confirmDiscard = false
+
+  private func readSavedState(discard: Bool = false) async {
+    resetting = true
+    defer { resetting = false }
+    do {
+      let request = Tsugumi_Service_SavedStateRequestT()
+      if discard, let savedState {
+        request.database = savedState.database
+        request.discard = savedState.tables
+      }
+      savedState = try await CoreHostClient.shared.hostCall(.savedstaterequest, request)
+      recoveryError = nil
+      if discard { await CorePreferences.shared.reload() }
+    } catch { recoveryError = error.localizedDescription }
+  }
 
   private var projects: [ProjectSession] { model.sessions.values.sorted { $0.scopeName([]) < $1.scopeName([]) } }
   private var project: ProjectSession? { projects.first { $0.identity.url.path == projectPath } ?? projects.first }
@@ -104,7 +125,17 @@ struct ApplicationSettings: View {
       .frame(width: 210)
       Divider()
       VStack(alignment: .leading, spacing: 0) {
-        if let pane = projectPane, let project {
+        if let database = savedState?.database, let tables = savedState?.tables, !tables.isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("保存データが古い形式のため、読み込めません。")
+            Text(verbatim: database + " — " + tables.compactMap { $0 }.joined(separator: ", "))
+            Button("表示されたデータを破棄…", role: .destructive) { confirmDiscard = true }
+              .disabled(resetting)
+              .confirmationDialog("表示されたデータを破棄して空にしますか？", isPresented: $confirmDiscard) {
+                Button("破棄する", role: .destructive) { Task { await readSavedState(discard: true) } }
+              }
+          }.padding()
+        } else if let pane = projectPane, let project {
           StorageNote(text: pane.storage(project))
           ProjectSettingsContent(pane: pane, session: project)
             .id("\(project.identity.id).\(pane.rawValue)")
@@ -121,15 +152,20 @@ struct ApplicationSettings: View {
             case .api: APISettings()
             case .connections: ConnectionSettings()
             case .binaryCaches: BinaryCacheSettings()
-            case .executionEnvironment: VMStartupLog()
+            case .executionEnvironment: ExecutionEnvironmentSettings()
             case .executionServices: ExecutionServicesSettings()
             }
           }
           .id(category)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        if let recoveryError {
+          Text(recoveryError).foregroundStyle(.red)
+          Button("再読み込み") { Task { await readSavedState() } }
+        }
       }
     }
+    .task { await readSavedState() }
     // The pane is the window's title (with the project for its panes), on the
     // window's own background, like the Card settings windows.
     .navigationTitle(projectPane.map { "\($0.title) — \(project?.scopeName([]) ?? "")" } ?? category.title)
@@ -151,14 +187,13 @@ private struct StorageNote: View {
 
 /// The settings of one project: kept in the project (or its environment).
 enum ProjectSettingsPane: String, CaseIterable, Identifiable {
-  case general, canvas, history, cache, hostPaths, secrets
+  case general, history, cache, hostPaths, secrets
   var id: String { rawValue }
   /// The settings window's selection for this pane.
   var selection: String { "project." + rawValue }
   var title: String {
     switch self {
     case .general: return String(localized: "名前と実行環境")
-    case .canvas: return "Canvas"
     case .history: return String(localized: "実行履歴")
     case .cache: return String(localized: "ビルドキャッシュ")
     case .hostPaths: return String(localized: "ホストパス")
@@ -168,7 +203,6 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
   var symbol: String {
     switch self {
     case .general: return "folder.badge.gearshape"
-    case .canvas: return "rectangle.3.group"
     case .history: return "clock.arrow.circlepath"
     case .cache: return "shippingbox"
     case .hostPaths: return "folder"
@@ -179,7 +213,6 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     let name = s.identity.url.lastPathComponent
     switch self {
     case .general: return String(localized: "このプロジェクト（\(name)/tsugumi.json）")
-    case .canvas: return String(localized: "このプロジェクト（\(name)/layout.bin）")
     case .history: return String(localized: "このプロジェクトの実行環境（\(name)/.tsugumi/runs.sqlite）")
     case .cache: return String(localized: "このプロジェクトの実行環境（VM の中）")
     case .hostPaths: return String(localized: "プロジェクトの tsugumi.json とこのホストの hostd")
@@ -216,8 +249,6 @@ private struct GeneralSettings: View {
         .fixedSize(horizontal: false, vertical: true)
       }
       Toggle("最後のウインドウを閉じたら Tsugumi を終了する", isOn: $prefs.quitAfterLastWindowClosed)
-      Stepper("並列実行数: \(prefs.maxConcurrency)", value: $prefs.maxConcurrency, in: 1...64)
-        .help("別々の Card を同時に実行する上限です（同じ Card は常に直列）。次の実行から使われます。")
       Picker("チャットの送信キー", selection: $prefs.sendKey) {
         ForEach(AppPreferences.SendKey.allCases) { Text($0.label).tag($0) }
       }
@@ -290,10 +321,6 @@ private struct AppearanceSettings: View {
         Picker("テーマ", selection: $prefs.theme) {
           ForEach(AppPreferences.Theme.allCases) { Text($0.label).tag($0) }
         }
-        Picker("新しいプロジェクトの流れの向き", selection: $prefs.flowDirection) {
-          ForEach(FlowDirection.allCases) { Text($0.label).tag($0) }
-        }
-        .help("新しく作るプロジェクトの Card を並べる向きです。開いているプロジェクトの向きは、設定の「このプロジェクト」→「Canvas」で変えます。")
         Toggle("グリッドを表示（移動時に吸着）", isOn: $prefs.showGrid)
         Slider(value: $prefs.gridSize, in: 10...60, step: 5) { Text("グリッド間隔 \(Int(prefs.gridSize))") }
         Toggle("実行中の接続線を動かす", isOn: $prefs.animateLines)
@@ -308,9 +335,9 @@ private struct AppearanceSettings: View {
       .formStyle(.grouped)
       .frame(width: 300)
       VStack(alignment: .leading, spacing: 4) {
-        Text("プレビュー（選択・ドラッグ・折りたたみ・拡大縮小を試せます。プロジェクトは変わりません）")
+        Text("プレビュー（選択・ドラッグ・拡大縮小を試せます。プロジェクトは変わりません）")
           .font(.caption).foregroundStyle(.secondary)
-        CanvasSurface(items: $items, wires: PreviewSamples.wires, flow: prefs.flowDirection, grid: prefs.showGrid,
+        CanvasSurface(items: $items, wires: PreviewSamples.wires, grid: prefs.showGrid,
                       gridSize: prefs.gridSize, animateWires: prefs.animateLines)
           .clipShape(RoundedRectangle(cornerRadius: 8))
           .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.secondary.opacity(0.3)))
@@ -485,8 +512,7 @@ private struct SkillSettings: View {
   var body: some View {
     @Bindable var prefs = prefs
     VStack(alignment: .leading, spacing: 8) {
-      InfoButton("チャットで `$名前` として使う Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。プロジェクトの `skills/` も常に読み込みます。")
-      GroupBox("フォルダ") {
+      GroupBox {
         VStack(alignment: .leading, spacing: 4) {
           if prefs.skillFolders.isEmpty {
             Text("フォルダはありません").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
@@ -507,6 +533,8 @@ private struct SkillSettings: View {
             Button("再読込") { load() }.disabled(state == .loading)
           }
         }
+      } label: {
+        InfoHeader("フォルダ", info: "チャットで `$名前` として使う Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。プロジェクトの `skills/` も常に読み込みます。")
       }
       HStack {
         TextField("Skill を検索", text: $query).textFieldStyle(.roundedBorder)
@@ -590,8 +618,12 @@ private struct APISettings: View {
   @HostStorage("agent.provider") private var provider = "anthropic"
   @HostStorage("agent.model") private var anthropicModel = ProviderConfig.anthropic.model
   @HostStorage("agent.model.openai") private var openAIModel = ProviderConfig.openAI.model
+  @HostStorage("agent.guideModel") private var anthropicGuideModel = ""
+  @HostStorage("agent.guideModel.openai") private var openAIGuideModel = ""
+  @HostStorage("agent.summaryModel") private var anthropicSummaryModel = ""
+  @HostStorage("agent.summaryModel.openai") private var openAISummaryModel = ""
   @HostStorage("agent.fixturePort") private var port = 8765
-  @HostStorage(AgentSettings.webSearchKey) private var webSearch = false
+  @HostStorage(AgentSettings.webSearchKey) private var webSearch = true
   @HostStorage("agent.webSearch.allowedDomains") private var searchAllowedDomains: [String] = []
   @HostStorage("agent.webSearch.blockedDomains") private var searchBlockedDomains: [String] = []
   @HostStorage("agent.allowUnscopedHelpers") private var allowUnscopedHelpers = false
@@ -614,10 +646,9 @@ private struct APISettings: View {
       } header: {
         InfoHeader("接続先", info: "API キーと ChatGPT のサインインは、下でそれぞれ同時に設定しておけます。チャットのモデルの一覧からも切り替えられます。チャットは任意機能です。通常の操作はすべて UI から行えます。")
       }
-      APIKeySection(id: "anthropic", config: .anthropic, model: $anthropicModel)
-      APIKeySection(id: "openai", config: .openAI, model: $openAIModel)
+      APIKeySection(config: .anthropic, model: $anthropicModel, guideModel: $anthropicGuideModel, summaryModel: $anthropicSummaryModel)
+      APIKeySection(config: .openAI, model: $openAIModel, guideModel: $openAIGuideModel, summaryModel: $openAISummaryModel)
       ChatGPTSettings()
-      ProjectPermissionSettings()
       Section {
         Toggle("範囲を指定しないヘルパーを許可する", isOn: $allowUnscopedHelpers)
       } header: {
@@ -632,7 +663,7 @@ private struct APISettings: View {
       } header: {
         InfoHeader("Web 検索", info: provider == "fixture"
              ? Text("ローカル fixture には検索がないため、オンでも使えません。")
-             : Text("オンにすると、検索語が接続先のプロバイダを通して検索サービスへ送られます。Agent は未公開のデータを検索語に入れないよう指示されていますが、確実に防げるものではありません。検索語と出典はチャットに残ります。検索には利用料がかかることがあります。"))
+             : Text("オフにすると、Agent は Web を検索しません。オンのあいだは、検索語が接続先のプロバイダを通して検索サービスへ送られます。Agent は未公開のデータを検索語に入れないよう指示されていますが、確実に防げるものではありません。検索語と出典はチャットに残ります。検索には利用料がかかることがあります。"))
       }
       Section {
         LabeledContent("状態", value: GuideController.shared.connected
@@ -655,12 +686,36 @@ private struct APISettings: View {
   }
 }
 
+/// Beside the title of the connection chosen to use: 使用中 only when it can be
+/// used, otherwise that it is chosen but not set up. Nothing while unknown.
+struct ConnectionChoiceBadge: View {
+  enum Kind: Equatable { case inUse, notSetUp }
+  static func kind(selected: Bool, ready: Bool?) -> Kind? {
+    guard selected, let ready else { return nil }
+    return ready ? .inUse : .notSetUp
+  }
+
+  let selected: Bool
+  let ready: Bool?
+  let missing: LocalizedStringKey
+
+  var body: some View {
+    switch Self.kind(selected: selected, ready: ready) {
+    case .inUse?: Text("使用中").font(.caption).foregroundStyle(.green)
+    case .notSetUp?: Text(missing).font(.caption).foregroundStyle(.orange)
+    case nil: EmptyView()
+    }
+  }
+}
+
 /// One API key connection: its key (kept by hostd: never in project files,
 /// settings or logs), its model and the models it offers.
 private struct APIKeySection: View {
-  let id: String
   let config: ProviderConfig
   @Binding var model: String
+  @Binding var guideModel: String
+  @Binding var summaryModel: String
+  private var id: String { config.provider.name }
   @HostStorage("agent.provider") private var provider = "anthropic"
   @State private var key = ""
   @State private var stored = false
@@ -676,7 +731,7 @@ private struct APIKeySection: View {
         Button("キーを保存") {
           Task {
           do {
-            try await ProviderCredentials.save(key.trimmingCharacters(in: .whitespacesAndNewlines), account: config.name)
+            try await ProviderCredentials.save(key.trimmingCharacters(in: .whitespacesAndNewlines), provider: config.provider)
             key = ""
             refresh(saved: true)
             message = String(localized: "hostd に保存しました。キーは Card やプロジェクト・設定・ログには残りません。")
@@ -687,7 +742,7 @@ private struct APIKeySection: View {
         Button("キーを削除", role: .destructive) {
           Task {
           do {
-            try await ProviderCredentials.delete(account: config.name)
+            try await ProviderCredentials.delete(config.provider)
             refresh()
             message = String(localized: "\(config.name) のキーを削除しました。")
           } catch { message = String(describing: error) }
@@ -697,7 +752,7 @@ private struct APIKeySection: View {
         Button("モデル一覧を取得") {
           Task {
             do {
-              models = try await MessagesProvider(config: AgentSettings.config(for: id)).models()
+              models = try await MessagesProvider(config: AgentSettings.config(for: config.provider)).models()
               message = String(localized: "\(models.count) 件のモデルを取得しました。")
             } catch { message = "\(error)" }
           }
@@ -710,23 +765,38 @@ private struct APIKeySection: View {
           ForEach(models, id: \.self) { Text($0).tag($0) }
         }
       }
+      PurposeModelFields(guideModel: $guideModel, summaryModel: $summaryModel)
       if let message { Text(message).font(.caption).textSelection(.enabled) }
     } header: {
       HStack {
-        Text(id == "openai" ? "OpenAI API キー" : "Anthropic API キー")
-        if provider == id { Text("使用中").font(.caption).foregroundStyle(.green) }
+        Text(config.provider == .openai ? "OpenAI API キー" : "Anthropic API キー")
+        ConnectionChoiceBadge(selected: provider == id, ready: stored, missing: "選択中・キー未設定")
       }
     }
     .onAppear {
       refresh()
-      Task { refresh(); models = (try? await CoreHostClient.shared.storedModels(id).map(\.id)) ?? [] }
+      Task { refresh(); models = (try? await CoreHostClient.shared.storedModels(config.provider).map(\.id)) ?? [] }
     }
   }
 
   private func refresh(saved: Bool = false) {
-    stored = ProviderCredentials.exists(account: config.name)
+    stored = ProviderCredentials.exists(config.provider)
     // The guide is there while the connection in use works.
     if saved { GuideController.shared.connectionSaved() } else { GuideController.shared.refreshAvailability() }
+  }
+}
+
+/// A provider's models for the guide and for the summaries of the Agent's
+/// work (the bird's speech on the Canvas).
+struct PurposeModelFields: View {
+  @Binding var guideModel: String
+  @Binding var summaryModel: String
+
+  var body: some View {
+    TextField("ガイドのモデル", text: $guideModel)
+    TextField("要約のモデル", text: $summaryModel)
+    Text("ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。")
+      .font(.caption).foregroundStyle(.secondary)
   }
 }
 
@@ -737,31 +807,38 @@ private struct ConnectionSettings: View {
   var body: some View {
     let sessions = model.sessions.values.sorted { $0.scopeName([]) < $1.scopeName([]) }
     VStack(alignment: .leading, spacing: 10) {
-      InfoButton("開いているプロジェクトの tsugumid への接続先です。127.0.0.1 にだけ公開しています。外部クライアント（別の UI・Agent）は同じ RPC 契約で接続でき、認証 token は control フォルダの server.ready（0600）にだけ置かれます。")
-      List(sessions, id: \.identity.id) { s in
-        VStack(alignment: .leading, spacing: 4) {
-          HStack {
-            Image(systemName: s.connected ? "circle.fill" : "circle").foregroundStyle(s.connected ? .green : .secondary).font(.caption)
-            Text(s.scopeName([])).bold()
-            Text(s.connected ? String(localized: "接続中") : s.environment.label).foregroundStyle(.secondary)
-          }
-          if case .ready(let ep) = s.environment {
+      McpConnectionSettings()
+      Divider()
+      AgentCommandSettings()
+      Divider()
+      InfoHeader("開いているプロジェクトの接続先", info: "開いているプロジェクトの tsugumid への接続先です。127.0.0.1 にだけ公開しています。外部クライアント（別の UI・Agent）は同じ RPC 契約で接続でき、認証 token は control フォルダの server.ready（0600）にだけ置かれます。")
+        .font(.subheadline)
+      if sessions.isEmpty {
+        Text("開いているプロジェクトはありません。プロジェクトを開くと、その接続先がここに表示されます。")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      } else {
+        List(sessions, id: \.identity.id) { s in
+          VStack(alignment: .leading, spacing: 4) {
             HStack {
-              Text(ep.url.absoluteString).font(.caption.monospaced()).textSelection(.enabled)
-              Button("コピー") { copy(ep.url.absoluteString) }.controlSize(.small)
+              Image(systemName: s.connected ? "circle.fill" : "circle").foregroundStyle(s.connected ? .green : .secondary).font(.caption)
+              Text(s.scopeName([])).bold()
+              Text(s.connected ? String(localized: "接続中") : s.environment.label).foregroundStyle(.secondary)
             }
-            let ready = model.environments.controlDir(s.identity).appendingPathComponent("server.ready").path
-            HStack {
-              Text(ready).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-              Button("パスをコピー") { copy(ready) }.controlSize(.small)
+            if case .ready(let ep) = s.environment {
+              HStack {
+                Text(ep.url.absoluteString).font(.caption.monospaced()).textSelection(.enabled)
+                Button("コピー") { copy(ep.url.absoluteString) }.controlSize(.small)
+              }
+              let ready = model.environments.controlDir(s.identity).appendingPathComponent("server.ready").path
+              HStack {
+                Text(ready).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Button("パスをコピー") { copy(ready) }.controlSize(.small)
+              }
+              Text("project_id \(ep.projectId)").font(.caption2).foregroundStyle(.secondary)
             }
-            Text("project_id \(ep.projectId)").font(.caption2).foregroundStyle(.secondary)
           }
         }
       }
-      .overlay { if sessions.isEmpty { ContentUnavailableView("開いているプロジェクトはありません", systemImage: "network.slash") } }
-      VMResourceSettings()
-      EnvironmentStorageSettings()
     }
     .padding()
   }
@@ -769,6 +846,61 @@ private struct ConnectionSettings: View {
   private func copy(_ s: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(s, forType: .string)
+  }
+}
+
+/// The setup commands that register this app's bundled `tsugumi` command
+/// (Contents/Helpers/tsugumi, build-app.sh) as an MCP server of Codex or
+/// Claude Code. It reaches this app's host (docs/codex.md).
+private struct AgentCommandSettings: View {
+  private static let command = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tsugumi").path
+  private static func setup(_ client: String) -> String { "\(client) mcp add tsugumi -- \"\(command)\" mcp" }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      InfoHeader("Codex / Claude Code から使う", info: "このアプリに入っている tsugumi コマンドを MCP サーバーとして登録すると、Codex や Claude Code がこのアプリのホストでプロジェクトを開き（tsugumi_open）、Card を作り、実行できます。作業はこのアプリのキャンバスに表示されます。アプリを閉じていても、コマンドがホストを起動します。")
+        .font(.subheadline)
+      if FileManager.default.isExecutableFile(atPath: Self.command) {
+        row("Codex", Self.setup("codex"))
+        row("Claude Code", Self.setup("claude"))
+      } else {
+        Text("このビルドには tsugumi コマンドが入っていません（ui/macos/build-app.sh で作ったアプリに入ります）。")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private func row(_ client: String, _ command: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(verbatim: client).font(.caption).foregroundStyle(.secondary)
+      HStack(alignment: .firstTextBaseline) {
+        Text(verbatim: command).font(.caption.monospaced()).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 4)
+        Button("コピー") {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(command, forType: .string)
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier("settings.agentCommand.copy.\(client)")
+      }
+    }
+  }
+}
+
+/// The shared execution environment: the VM's size and its data above the
+/// VM's start-up log.
+private struct ExecutionEnvironmentSettings: View {
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 10) {
+        VMResourceSettings()
+        EnvironmentStorageSettings()
+      }
+      .padding()
+      Divider()
+      VMStartupLog()
+    }
   }
 }
 
@@ -827,6 +959,14 @@ private struct VMResourceSettings: View {
 /// every step; on a failure the environment's files are kept and the
 /// message says what is left, so the deletion can be retried.
 private struct EnvironmentStorageSettings: View {
+  /// The confirmation of a reset, from the policy hostd sends to the VM helper.
+  static func resetConfirmation(deletesVMFolder: Bool) -> String {
+    [String(localized: "開いているプロジェクトの実行と VM を停止します。"),
+     deletesVMFolder ? String(localized: "VM フォルダのすべて（共有 Nix store、展開した VM イメージ、ログなど）を削除します。") : nil,
+     String(localized: "各プロジェクトの実行環境フォルダ（control フォルダなど）も削除します。プロジェクトの文書・成果物・保存した実行履歴（.tsugumi/runs.sqlite）とホストの /nix/store は保持します。削除した実行環境は次に開くときに作り直します。")]
+      .compactMap { $0 }.joined(separator: AppPreferences.Language.running == .en ? " " : "")
+  }
+
   @Environment(AppModel.self) private var model
   @State private var working = false
   @State private var message: String?
@@ -852,8 +992,8 @@ private struct EnvironmentStorageSettings: View {
             working = true
             Task {
               do {
-                resetConfirmation = try await model.environments.resetConfirmation(english: AppPreferences.Language.running == .en)
-                confirmReset = !resetConfirmation.isEmpty
+                resetConfirmation = Self.resetConfirmation(deletesVMFolder: try await model.environments.resetDeletesVMFolder())
+                confirmReset = true
               } catch { failed = true; message = String(describing: error) }
               working = false
             }
@@ -939,80 +1079,3 @@ private struct EnvironmentStorageSettings: View {
   }
 }
 
-/// The host supplies the project list and editable grants, including attached folders.
-private struct ProjectPermissionSettings: View {
-  @State private var projects: [PermissionProject] = []
-  @State private var error: String?
-  @State private var busy = false
-
-  private struct PermissionProject: Identifiable {
-    let id: String
-    let title: String
-    let path: String
-    let permissions: [Permission]
-  }
-  private struct Permission: Identifiable {
-    let resource: String
-    let title: String
-    let path: String
-    let access: String
-    let allowed: Bool
-    var id: String { resource + ":" + access }
-    var label: String {
-      switch access {
-      case "Read": return String(localized: "内容の読み取り")
-      case "Write": return String(localized: "内容の変更")
-      case "Run": return String(localized: "Card の実行")
-      case "Shell": return String(localized: "シェルコマンドの実行")
-      default: return access
-      }
-    }
-  }
-  var body: some View {
-    Section {
-      ForEach(projects) { project in
-        VStack(alignment: .leading) {
-          Text(project.title.isEmpty ? project.path : project.title).font(.headline)
-          Text(project.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-          ForEach(project.permissions) { permission in
-            Toggle(isOn: Binding(get: { permission.allowed }, set: { allow in
-              Task { await request(project: project, permission: permission, allow: allow) }
-            })) {
-              if permission.resource == project.id { Text(permission.label) }
-              else {
-                VStack(alignment: .leading) {
-                  Text("添付フォルダ · \(permission.title) · \(permission.label)")
-                  Text(permission.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-              }
-            }.disabled(busy)
-          }
-        }
-      }
-      if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-      Button("更新") { Task { await request() } }.disabled(busy)
-    } header: {
-      InfoHeader("Agent のプロジェクト権限", info: "プロジェクトのすべての会話とヘルパーに適用され、取り消すまで有効です。")
-    }
-    .task { await request() }
-  }
-  @MainActor private func request(project: PermissionProject? = nil, permission: Permission? = nil, allow: Bool = false) async {
-    busy = true
-    error = nil
-    defer { busy = false }
-    do {
-      var fields: [String: Any] = [:]
-      if let project, let permission {
-        fields = ["project_id": project.id, "resource_id": permission.resource, "access": permission.access, "allow": allow]
-      }
-      let value = try await CoreHostClient.shared.call(project == nil ? "ProjectPermissionsRequest" : "ProjectPermissionSetRequest", fields)
-      projects = (value["projects"] as? [[String: Any]] ?? []).map { p in
-        PermissionProject(id: p["project_id"] as? String ?? "", title: p["title"] as? String ?? "", path: p["path"] as? String ?? "",
-          permissions: (p["permissions"] as? [[String: Any]] ?? []).map { v in
-            Permission(resource: v["resource_id"] as? String ?? "", title: v["title"] as? String ?? "", path: v["path"] as? String ?? "",
-              access: v["access"] as? String ?? "", allowed: v["allowed"] as? Bool ?? false)
-          })
-      }
-    } catch { self.error = error.localizedDescription }
-  }
-}

@@ -6,18 +6,23 @@ import json
 
 import pytest
 
+from harness.file_events import TIMEOUT
+from harness.document import (
+    build_buffer, card_document, card_readme, card_table, document_fields, layout_bytes, project_table,
+)
 from harness.fixtures import mock_plan, worker_project
 from harness.native_card import native_card
 from harness.proxy import ReplyProxy
 from harness.scenario import Project, STRING_OUTPUT, wait_run
 from projects import builtin_project, start_run, wait_for_log
-from tsugumi_client import Client, RpcFailure, change, make, new_id, path, text
-from harness.document import build_buffer, card_document, card_readme, layout_bytes
+from tsugumi_client import Client, RpcFailure, change, enum_name, make, new_id, path, text
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.OperationState import OperationState
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.ReceiptValue import ReceiptValue
+from Tsugumi.RPC.RequestPayload import RequestPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
 
 
@@ -33,14 +38,14 @@ def builtin_client(builtin_daemon):
 
 
 def project_json(snapshot) -> dict:
-    return json.loads(text(snapshot.projectJson))
+    return document_fields(snapshot.project)
 
 
 def save_name(c: Client, rev: int, name: str, op: str | None = None, base_doc: dict | None = None):
     doc = dict(base_doc if base_doc is not None else project_json(c.call("ProjectInspectRequest")))
     doc["name"] = name
     return c.call("ProjectSaveRequest", baseRev=rev, opId=op or new_id(), origin="test",
-                  changes=[change("SetProject", json=json.dumps(doc))])
+                  changes=[change("SetProject", project=project_table(doc))])
 
 
 def test_lost_run_reply_can_be_recovered_without_starting_another_run(builtin_daemon):
@@ -53,7 +58,7 @@ def test_lost_run_reply_can_be_recovered_without_starting_another_run(builtin_da
         starter = builtin_daemon.connect(unix=proxy.unix)
         lost = proxy.drop_reply(50)
         starter.send("RunRequest", make("RunRequest", **fields), request_id=50)
-        lost.wait()
+        lost.wait(timeout=TIMEOUT)
         starter.close()
 
     recovered = observer.call("OperationGetRequest", opId=operation)
@@ -141,9 +146,10 @@ def test_session_requires_hello_and_matching_project(daemon):
         assert error.value.kind == "invalid_request"
         negotiated = connect().call("SessionHelloRequest")
         capabilities = {text(capability) for capability in negotiated.capabilities}
-        assert {"ViewClose", "ViewSend", "ViewCredit", "CardViewRead"} <= capabilities
-        assert not any(cap.startswith("display:") for cap in capabilities)
-        assert not any(cap.startswith("format:") for cap in capabilities)
+        assert capabilities == {
+            name.removesuffix("Request") for name in vars(RequestPayload)
+            if name.endswith("Request") and name != "CoreTraceRequest"
+        }
         with pytest.raises(RpcFailure) as error:
             connect().hello(project=new_id())
         assert error.value.kind == "permission_denied"
@@ -179,7 +185,7 @@ def test_many_large_saves_keep_their_content_and_recent_receipts_after_restart(d
             source_hash = hashlib.sha256(expected).hexdigest()
         else:
             document["name"] = "x" * 200000 + str(index)
-            changes = [change("SetProject", json=json.dumps(document))]
+            changes = [change("SetProject", project=project_table(document))]
         operation = new_id()
         operations.append(operation)
         latest = dict(baseRev=revision, opId=operation, origin="ui:test", changes=changes)
@@ -227,7 +233,7 @@ def test_oversized_latest_save_receipt_can_be_replayed_after_restart(daemon):
     previous = new_id()
     save_name(client, saved.rev, "large receipt", previous)
     request = dict(baseRev=saved.rev, opId=new_id(), origin="ui:test",
-                   changes=[change("SetProject", json=json.dumps(project_json(
+                   changes=[change("SetProject", project=project_table(project_json(
                        client.call("ProjectInspectRequest"))))],
                    operationData=b"x" * (3 << 20))
     client.call("ProjectSaveRequest", **request)
@@ -257,23 +263,28 @@ def test_operation_conflict_and_required_fields(client):
     assert e.value.kind == "invalid_request"
 
 
-def test_document_validation(client):
+def test_document_validation(client, project):
     """Invalid document fields, card paths and connections cannot be saved."""
     snap = client.open().snapshot
     doc = project_json(snap)
-    bad = [
-        json.dumps(doc)[:-1] + ', "name": "duplicate"}',
-        json.dumps(dict(doc, typo=1)),
-        json.dumps(dict(doc, canvas={"cards": [{"id": "a/b"}], "connections": []})),
-        json.dumps(dict(doc, canvas={"cards": [{"id": "x", "definition": "nope"}], "connections": []})),
-        json.dumps(dict(doc, canvas={"cards": [], "connections": [
-            {"from": {"card": "q", "port": "o"}, "to": {"card": "r", "port": "i"}}]})),
-    ]
-    for j in bad:
-        with pytest.raises(RpcFailure) as e:
+    path = project / "tsugumi.json"
+    original = path.read_bytes()
+    for invalid in [json.dumps(doc)[:-1] + ', "name": "duplicate"}',
+                    json.dumps(dict(doc, typo=1)),
+                    json.dumps(dict(doc, logLimitBytes=-1)),
+                    json.dumps(dict(doc, canvas={"cards": [{"id": "x", "definition": "nope"}], "connections": []}))]:
+        path.write_text(invalid)
+        with pytest.raises(RpcFailure) as error:
+            client.call("ProjectReloadRequest", baseRev=snap.rev, opId=new_id(), origin="t")
+        assert error.value.kind == "invalid_document"
+    path.write_bytes(original)
+    for canvas in [{"cards": [{"id": "a/b"}], "connections": []},
+                   {"cards": [], "connections": [{"from": {"card": "q", "port": "o"},
+                                                  "to": {"card": "r", "port": "i"}}]}]:
+        with pytest.raises(RpcFailure) as error:
             client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t",
-                        changes=[change("SetProject", json=j)])
-        assert e.value.kind == "invalid_document", j
+                        changes=[change("SetProject", project=project_table(dict(doc, canvas=canvas)))])
+        assert error.value.kind == "invalid_document"
 
 
 
@@ -354,11 +365,12 @@ def test_validate_revision(client):
 
 
 def test_ui_layout_fields_and_draft_outputs(client):
-    """Groups, note color/size and collapse are layout
+    """Groups, note color/size, port order and junctions are layout
     only (no execution change); a Draft has no ports, even with a schema."""
     snap = client.open().snapshot
     layout = {
-        "cards": {"src": {"x": 0, "y": 0, "collapsed": True, "inputOrder": ["b", "a"], "outputOrder": ["out"]}},
+        "cards": {"src": {"x": 0, "y": 0, "inputOrder": ["b", "a"], "outputOrder": ["out"],
+                          "junctions": [{"port": "out", "x": 40, "y": 200}]}},
         "notes": [{"id": "n", "scope": "", "text": "**memo**", "color": "blue", "x": 1, "y": 2, "width": 240, "height": 120}],
         "groups": [{"id": "g", "scope": "", "name": "G", "color": "green", "cards": ["src"],
                     "outputs": [{"card": "src", "port": "msg"}]}],
@@ -374,18 +386,18 @@ def test_ui_layout_fields_and_draft_outputs(client):
     doc["canvas"]["cards"].append({"id": "plan"})
     fbs = 'namespace d;\ntable SummaryValue { value:string; }\ntable Outputs { summary:SummaryValue; }\nroot_type Outputs;\n'
     res2 = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=json.dumps(card_document({"type": "draft"})),
+        change("PutDefinition", id="plan", card=card_table(card_document({"type": "draft"})),
                readme=card_readme("Plan", "d", "p")),
         change("PutSource", path="definitions/plan/_outputs.fbs", bytes=list(fbs.encode())),
-        change("SetProject", json=json.dumps(doc)),
+        change("SetProject", project=project_table(doc)),
     ])
     plan = next(r for r in res2.delta.resolution if [text(s) for s in r.card.segments] == ["plan"])
-    assert [text(p.name) for p in plan.outputs] == [], [(text(d.code), text(d.message)) for d in plan.diagnostics]
+    assert [text(p.name) for p in plan.outputs] == [], [(enum_name(DiagnosticCode, d.code), text(d.message)) for d in plan.diagnostics]
     assert [text(p.name) for p in plan.inputs] == []
     meta = next(d for d in res2.delta.definitionsUpsert if text(d.id) == "plan")
     assert text(meta.readme) == card_readme("Plan", "d", "p")
     v = client.call("ProjectValidateRequest", atRev=res2.rev, targets=[path("plan")])
-    assert "draft" in [text(d.code) for d in v.diagnostics]
+    assert "draft" in [enum_name(DiagnosticCode, d.code) for d in v.diagnostics]
 
 
 def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
@@ -396,18 +408,26 @@ def test_int64_values_preserve_precision_and_report_overflow(builtin_client):
     raw = b"{ n = 9223372036854775807; }"
     source = "definitions/b/params.nix"
     res = c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t",
-                 changes=[change("SetProject", json=json.dumps(doc)),
-                          change("PutDefinition", id="b", cardJson=json.dumps(card_document({"type": "code"})), readme=card_readme("B")),
+                 changes=[change("SetProject", project=project_table(doc)),
+                          change("PutDefinition", id="b", card=card_table(card_document({"type": "code"})), readme=card_readme("B")),
                           change("PutSource", path=source, bytes=raw)])
     node = next(r for r in res.delta.resolution if text(r.card.segments[0]) == "b")
-    assert "invalid_param" not in [text(x.code) for x in node.diagnostics]
-    assert json.loads(text(node.parameters[0].valueJson)) == 9223372036854775807
+    assert "invalid_param" not in [enum_name(DiagnosticCode, x.code) for x in node.diagnostics]
+    assert node.parameters[0].value.value == 9223372036854775807
     base = c.call("ProjectFileStatRequest", path=source)
     raw = raw.replace(b"9223372036854775807", b"9223372036854775808")
     bad = c.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t",
                  changes=[change("PutSource", path=source, baseHash=text(base.hash), bytes=raw)])
     node = next(r for r in bad.delta.resolution if text(r.card.segments[0]) == "b")
-    assert "invalid_param" in [text(x.code) for x in node.diagnostics]
+    assert "invalid_param" in [enum_name(DiagnosticCode, x.code) for x in node.diagnostics]
+
+
+def test_filtered_file_listing_preserves_directory_existence(builtin_client):
+    page = builtin_client.call("ProjectFileListRequest", path="definitions")
+    assert not page.entries
+    with pytest.raises(RpcFailure) as error:
+        builtin_client.call("ProjectFileListRequest", path="missing")
+    assert error.value.kind == "not_found"
 
 
 def test_explicit_false_is_not_omitted(builtin_client):
@@ -486,7 +506,7 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
     }}, outputs="table Outputs {} root_type Outputs;", plan=mock_plan([package])).save(client)
 
 
-def test_live_log_truncation_reaches_record_and_empty_streams(project, tmp_path, core_factory):
+def test_live_log_truncation_reaches_record(project, tmp_path, core_factory):
     from Tsugumi.Data.CardState import CardState
 
     daemon = core_factory(mocked_builds=True)
@@ -501,28 +521,27 @@ def test_live_log_truncation_reaches_record_and_empty_streams(project, tmp_path,
     config = project_json(snap)
     config["logLimitBytes"] = 7
     client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(config))])
+                changes=[change("SetProject", project=project_table(config))])
     run_id = start_run(client, "work", propagate=False)
     args = dict(runId=run_id, card=path("work"), invocation=1)
     limit = 7
     try:
-        stderr = wait_for_log(client, run_id, "work", LogStream.standard_error,
+        output = wait_for_log(client, run_id, "work", LogStream.output,
                               lambda log: log.logTruncatedAtBytes is not None)
-        assert stderr.logTruncatedAtBytes == limit and not stderr.truncated
+        assert output.logTruncatedAtBytes == limit and not output.truncated
         live = client.call("RunRecordRequest", **args).record.summary
         assert live.state == CardState.running
         assert live.logTruncatedAtBytes == limit
-        stdout = client.call("LogRangeRequest", **args, stream=LogStream.standard_output, tail=True)
+        stdout = client.call("LogRangeRequest", **args, stream=LogStream.output, tail=True)
         assert stdout.sizeBytes == limit and text(stdout.text) == "1234567"
-        live_stdout = client.call("LogRangeRequest", **args, stream=LogStream.standard_output, tail=True, live=True)
+        live_stdout = client.call("LogRangeRequest", **args, stream=LogStream.output, tail=True, live=True)
         assert text(live_stdout.text) == "1234567890" and live_stdout.logTruncatedAtBytes is None
     finally:
         release.touch()
     assert wait_run(client, run_id).state == RunState.succeeded
     journal = client.call("LogRangeRequest", **args, stream=LogStream.journal)
     assert journal.logTruncatedAtBytes == limit
-    for line in text(journal.text).splitlines():
-        assert " · " in line and line.endswith("Z]")
+    assert journal.sizeBytes == 0
 
 
 @pytest.mark.parametrize("project_logs,card_logs,limit,recorded", [
@@ -544,28 +563,44 @@ def test_recording_switch_and_zero_limit_leave_live_output(project, tmp_path, co
     ], recordIO="off", **settings)
     snap = client.call("ProjectInspectRequest")
     config = project_json(snap)
-    for invalid in (-1, (1 << 30) + 1):
-        with pytest.raises(RpcFailure) as failure:
-            client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
-                        changes=[change("SetProject", json=json.dumps(dict(config, logLimitBytes=invalid)))])
-        assert failure.value.kind == "invalid_document"
+    with pytest.raises(RpcFailure) as failure:
+        client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
+                        changes=[change("SetProject", project=project_table(dict(config, logLimitBytes=(1 << 30) + 1)))])
+    assert failure.value.kind == "invalid_document"
     client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(dict(config, recordLogs=project_logs,
+                changes=[change("SetProject", project=project_table(dict(config, recordLogs=project_logs,
                                                                    logLimitBytes=limit)))])
     run_id = start_run(client, "work", propagate=False)
-    args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.standard_output)
+    args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.output)
     try:
-        gate.wait()
+        gate.wait(timeout=TIMEOUT)
         client.wait_notification(lambda n: n.valueType == NotificationPayload.LogAvailable and
                                  n.value.live and text(n.value.runId) == run_id and n.value.invocation == 1)
         assert text(client.call("LogRangeRequest", **args, live=True).text).strip() == "output"
     finally:
         gate.release()
     assert wait_run(client, run_id).state == RunState.failed
-    assert text(client.call("LogRangeRequest", **args).text).strip() == recorded
+    # The failure's diagnostic follows the Card's own output.
+    assert text(client.call("LogRangeRequest", **args).text).split("\ntsugumi:")[0].strip() == recorded
     record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
     assert "record the failure summary" in text(record.summary.failure.diagnostic)
     assert record.summary.durationMs is not None and not record.outputs
+
+
+def test_stdout_and_stderr_are_one_output_stream_in_write_order(project, tmp_path, core_factory):
+    """A Card's stdout and stderr share one pipe: the log keeps the order it wrote in."""
+    client = core_factory(mocked_builds=True).connect()
+    save_logging_card(client, project, tmp_path, """
+        for (int i = 0; i < 6; ++i) {
+            FILE* to = i % 2 ? stderr : stdout;
+            fprintf(to, "%s %d\\n", i % 2 ? "err" : "out", i);
+            fflush(to);
+        }
+    """)
+    run_id = start_run(client, "work", propagate=False)
+    assert wait_run(client, run_id).state == RunState.succeeded
+    log = client.call("LogRangeRequest", runId=run_id, card=path("work"), invocation=1, stream=LogStream.output)
+    assert text(log.text) == "out 0\nerr 1\nout 2\nerr 3\nout 4\nerr 5\n"
 
 
 def test_terminal_update_after_a_carriage_return_in_an_earlier_append(project, tmp_path, core_factory):
@@ -581,12 +616,12 @@ def test_terminal_update_after_a_carriage_return_in_an_earlier_append(project, t
         fputs("雪Y", stdout);
     """)
     run_id = start_run(client, "work", propagate=False)
-    args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.standard_output)
-    wait_for_log(client, run_id, "work", LogStream.standard_output, lambda page: page.sizeBytes == 12)
+    args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.output)
+    wait_for_log(client, run_id, "work", LogStream.output, lambda page: page.sizeBytes == 12)
     initial = client.call("LogRangeRequest", **args, terminal=True, tail=True)
     assert text(initial.text) == "first\nabcdef"
     enter.touch()
-    wait_for_log(client, run_id, "work", LogStream.standard_output, lambda page: page.sizeBytes == 13)
+    wait_for_log(client, run_id, "work", LogStream.output, lambda page: page.sizeBytes == 13)
     cursor = client.call("LogRangeRequest", **args, terminal=True, offset=initial.nextOffset,
                          terminalSince=initial.rawSizeBytes)
     assert not cursor.reset and cursor.nextOffset == initial.nextOffset
@@ -614,7 +649,7 @@ def test_card_log_ui_page_sizes(project, core_factory, tmp_path):
     """)
     run_id = start_run(client, "work", propagate=False)
     assert wait_run(client, run_id).state == RunState.succeeded
-    args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.standard_output)
+    args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.output)
 
     tail = client.call("LogRangeRequest", **args, tail=True, limitBytes=tail_limit)
     # The nominal tail offset lands inside the last character of the prefix.
@@ -645,7 +680,7 @@ def test_card_log_ui_page_sizes(project, core_factory, tmp_path):
     assert start.text + reverse.text + tail.text == expected
 
     for scope in ({}, {"card": path("work")}, {"card": path("work"), "invocation": 1}):
-        last = client.call("LogRangeRequest", runId=run_id, stream=LogStream.standard_output,
+        last = client.call("LogRangeRequest", runId=run_id, stream=LogStream.output,
                            offset=len(expected) - len(b"end\n"), **scope)
         assert last.lineNumber == 3 and last.startsLine and last.text == b"end\n"
 
@@ -671,11 +706,11 @@ def test_run_logs_and_history(project, tmp_path, core_factory):
     rec = c.call("RunRecordRequest", runId=run_id, card=shown)
     assert rec.exists and rec.recordingDisabled is True
     # Read the stdout log in small chunks; never split a character.
-    whole = c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.standard_output, limitBytes=262144)
+    whole = c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.output, limitBytes=262144)
     assert text(whole.text) == message + "\n"
     pieces, off = [], 0
     while True:
-        s = c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.standard_output,
+        s = c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.output,
                    offset=off, limitBytes=7)
         pieces.append(text(s.text))
         if s.nextOffset == off:
@@ -684,16 +719,16 @@ def test_run_logs_and_history(project, tmp_path, core_factory):
         if off >= s.sizeBytes:
             break
     assert "".join(pieces) == text(whole.text)
-    tail = c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.standard_output, tail=True, limitBytes=10)
+    tail = c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.output, tail=True, limitBytes=10)
     assert text(whole.text).endswith(text(tail.text)) and tail.truncated
     inside = text(whole.text).encode().index("日".encode()) + 1  # inside a 3-byte character
     with pytest.raises(RpcFailure) as e:
-        c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.standard_output, offset=inside)
+        c.call("LogRangeRequest", runId=run_id, card=shown, invocation=1, stream=LogStream.output, offset=inside)
     assert e.value.kind == "invalid_range"
     with pytest.raises(RpcFailure):
-        c.call("LogRangeRequest", runId=run_id, stream=LogStream.standard_output, tail=True, offset=3)
+        c.call("LogRangeRequest", runId=run_id, stream=LogStream.output, tail=True, offset=3)
     journal = c.call("LogRangeRequest", runId=run_id, stream=LogStream.journal)
-    assert text(journal.text)
+    assert journal.sizeBytes == 0
     history = c.call("RunHistoryRequest")
     assert text(history.runs[0].status.runId) == run_id
     assert history.runs[0].status.state == RunState.succeeded
@@ -708,21 +743,20 @@ def test_empty_readme_keeps_the_file(client):
     readme = card_readme("Plan", "d", "the user's intent")
     card = card_document({"type": "draft"})
     res = client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=json.dumps(card), readme=readme),
-        change("SetProject", json=json.dumps(doc)),
+        change("PutDefinition", id="plan", card=card_table(card), readme=readme),
+        change("SetProject", project=project_table(doc)),
     ])
     card["symbol"] = "more"
-    blank = change("PutDefinition", id="plan", cardJson=json.dumps(card), readme="")
+    blank = change("PutDefinition", id="plan", card=card_table(card), readme="")
     # The same in a check and in a save.
-    v = client.call("ProjectValidateRequest", changes=[blank])
-    assert "invalid_document" not in [text(d.code) for d in v.diagnostics]
+    client.call("ProjectValidateRequest", changes=[blank])
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[blank])
     saved = next(d for d in res.delta.definitionsUpsert if text(d.id) == "plan")
-    assert json.loads(text(saved.cardJson))["symbol"] == "more"
+    assert document_fields(saved.card)["symbol"] == "more"
     assert text(saved.readme) == readme
     with pytest.raises(RpcFailure) as rejected:
         client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[
-            change("PutDefinition", id="plan", cardJson=json.dumps(card))])
+            change("PutDefinition", id="plan", card=card_table(card))])
     assert rejected.value.kind == "invalid_document"
 
 
@@ -735,16 +769,16 @@ def test_draft_resolution_ignores_meta_schema_and_layout(client):
     snap = client.call("ProjectInspectRequest")
     doc = project_json(snap)
     doc["canvas"]["cards"].append({"id": "plan"})
-    draft = json.dumps(card_document({"type": "draft"}))
+    draft = card_table(card_document({"type": "draft"}))
     res = client.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=draft, readme=card_readme("Plan", body="A planned port called first.")),
-        change("SetProject", json=json.dumps(doc))])
+        change("PutDefinition", id="plan", card=draft, readme=card_readme("Plan", body="A planned port called first.")),
+        change("SetProject", project=project_table(doc))])
     assert ports(res, "plan") == []
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t",
                       changes=[change("SetLayout", layout=layout_bytes({"cards": {"plan": {"x": 5, "y": 5}}}))])
     assert ports(res, "plan") == []
     res = client.call("ProjectSaveRequest", baseRev=res.rev, opId=new_id(), origin="t", changes=[
-        change("PutDefinition", id="plan", cardJson=draft, readme=card_readme("Plan", body="A planned port called second."))])
+        change("PutDefinition", id="plan", card=draft, readme=card_readme("Plan", body="A planned port called second."))])
     assert ports(res, "plan") == []
     fbs = "namespace d;\ntable {t} {{ value:string; }}\ntable Outputs {{ summary:{t}; }}\nroot_type Outputs;\n"
     prev = None

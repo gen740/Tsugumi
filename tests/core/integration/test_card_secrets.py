@@ -9,6 +9,7 @@ execution broker connection, as hostd does.
 from __future__ import annotations
 
 import socketserver
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -17,11 +18,14 @@ import pytest
 
 from harness import remote_worker as R
 from harness.daemon import StartupFailure
+from harness.definition_evaluation import local_plans
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
-from test_worker_loading import native_card
-from projects import card, run_and_wait, write_nix_project as write
+from harness.file_events import TIMEOUT, wait_for_file
+from test_worker_loading import native_card, pulse_card
+from projects import card, conn, run_and_wait, start_run, wait_invocation, wait_run, write_nix_project as write
 from tsugumi_client import path, text
+from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 
@@ -95,11 +99,12 @@ def test_secret_reaches_the_process_and_no_record(core_factory, broker, tmp_path
     assert [text(name) for name in invocation.secrets] == ["database_password"]
 
     needle = SENTINEL.encode()
-    derivations = [Path(text(e.derivation)) for e in c.call("RunEnvironmentsRequest", runId=run_id).environments]
-    assert derivations
+    plan, = local_plans(root, "use")
+    derivation = subprocess.check_output(["nix-store", "--query", "--deriver", plan], text=True).strip()
     daemon.stop()
     leaks = files_containing(root, needle) + files_containing(daemon.directory, needle)
-    leaks += [str(d) for d in derivations if needle in d.read_bytes()]
+    if needle in Path(derivation).read_bytes():
+        leaks.append(derivation)
     assert not leaks
 
 
@@ -115,7 +120,6 @@ def test_missing_secret_fails_before_the_card_runs(core_factory, broker, tmp_pat
     assert invocation.failure.kind == FailureKind.not_found
     assert "not_set" in text(invocation.failure.diagnostic)
     assert "database_password" not in text(invocation.failure.diagnostic)
-    assert not invocation.environmentId, "the Card's environment was never entered"
 
 
 @pytest.mark.parametrize("settings,message", [
@@ -134,22 +138,45 @@ def test_invalid_secret_declarations_are_reported(core_factory, broker, tmp_path
 
 
 
-def test_secret_rotation_retires_resident(core_factory, broker, tmp_path):
+def test_secret_values_are_fixed_for_the_run(core_factory, broker, tmp_path):
+    """A run reads its Card secrets once, when it starts. A value changed during
+    the run reaches none of its later invocations (its resident stays); the
+    next run sees the new value."""
     root = tmp_path / "p"
+    # In the first run the second call waits in its working directory (the
+    # only place the test and the sandboxed Card share) for the change.
     definition = native_card(r"""
         const auto* secret = std::getenv("database_password");
         if (!secret) return 1;
         static unsigned count = 0;
-        out.number(++count * 1000 + std::strlen(secret));
-    """, secrets=["database_password"], reuseWorker=True, recordIO="on")
-    write(root, {"use": definition}, [card("use", "use")], [])
+        if (++count == 1) {
+          printf("%s\n", std::getenv("HOME"));
+        } else if (count == 2 && !std::string_view(secret).ends_with("-rotated")) {
+          std::ofstream("waiting") << "second call";
+          while (!fs::exists("rotated")) usleep(10000);
+        }
+        out.number(count * 1000 + std::strlen(secret));
+    """, inputs=["pulse"], secrets=["database_password"], reuseWorker=True, recordIO="on")
+    write(root, {"pulses": pulse_card(3), "use": definition},
+          [card("pulses", "pulses"), card("use", "use")], [conn("pulses", "out", "use", "pulse")])
     client = core_factory(project_root=root).connect()
-    for count, rotates in ((1, False), (2, False), (1, True)):
-        if rotates:
-            broker[1]["database_password"] = SENTINEL + "-rotated"
-        run_id, status = run_and_wait(client, "use")
-        assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
-        invocation, = client.call("RunInvocationsRequest", runId=run_id, card=path("use")).records
-        assert invocation.workerReused == (count == 2)
-        observed = decode_scalar(read_output(client, run_id, card="use"), "uint64")
-        assert observed == count * 1000 + len(broker[1]["database_password"])
+    original = len(broker[1]["database_password"])
+    run_id = start_run(client, "pulses")
+    wait_invocation(client, run_id, "use", lambda row: row.invocation == 1 and row.state == CardState.succeeded)
+    home = Path(log(client, run_id, "use").strip())
+    wait_for_file(home / "waiting", timeout=TIMEOUT)
+    broker[1]["database_password"] = SENTINEL + "-rotated"
+    (home / "rotated").touch()
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, log(client, run_id, "use", 2)
+    observed = [decode_scalar(read_output(client, run_id, card="use", invocation=i), "uint64") for i in (1, 2, 3)]
+    assert observed == [1000 + original, 2000 + original, 3000 + original]
+    assert "a Card secret changed" not in log(client, run_id, "use", 2, inv=3)
+    assert broker[0] == [["database_password"]]
+
+    rotated = len(SENTINEL + "-rotated")
+    next_id, status = run_and_wait(client, "pulses")
+    assert status.state == RunState.succeeded, log(client, next_id, "use", 2)
+    observed = [decode_scalar(read_output(client, next_id, card="use", invocation=i), "uint64") for i in (1, 2, 3)]
+    assert observed == [1000 + rotated, 2000 + rotated, 3000 + rotated]
+    assert broker[0] == [["database_password"], ["database_password"]]

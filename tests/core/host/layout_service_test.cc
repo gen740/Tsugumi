@@ -1,4 +1,3 @@
-#include "host/layout_file.hh"
 #include "host/layout_service.hh"
 
 #include <gtest/gtest.h>
@@ -9,7 +8,9 @@
 #include <memory>
 #include <set>
 
+#include "../host/operation_fixture.hh"
 #include "agent/catalog.hh"
+#include "host/layout_file.hh"
 #include "host/layout_saving.hh"
 #include "host/save.hh"
 #include "tsugumi/util/fs.hh"
@@ -41,7 +42,6 @@ TEST(HostLayout, ValidationRejectsTheOpaqueCoreVectors) {
 auto SceneFixture(const ::tsugumi::json::Members& value) -> H::LayoutSceneT {
   namespace json = ::tsugumi::json;
   H::LayoutSceneT scene;
-  scene.flow = json::Text(value, "flow");
   scene.grid = std::stod(json::Get(value, "grid", "0"));
   scene.snap = json::Bool(json::Get(value, "snap", "false"));
   auto coordinate = [&](const auto& fields, const auto& key) {
@@ -169,13 +169,12 @@ TEST(HostLayout, ScenesPreserveLayoutConstraints) {
       const auto pair = json::Array(raw);
       const auto a = positions.at(json::String(pair[0])),
                  b = positions.at(json::String(pair[1]));
-      EXPECT_LT(scene.top_to_bottom ? a.y : a.x,
-                scene.top_to_bottom ? b.y : b.x);
+      EXPECT_LT(a.y, b.y);
     }
     std::set<std::string> affected(around.begin(), around.end());
     for (const auto& wire : scene.wires)
-      if (std::ranges::find(around, wire.from) != around.end() ||
-          std::ranges::find(around, wire.to) != around.end()) {
+      if (std::ranges::contains(around, wire.from) ||
+          std::ranges::contains(around, wire.to)) {
         affected.insert(wire.from);
         affected.insert(wire.to);
       }
@@ -204,7 +203,6 @@ TEST(HostLayout, OmittedVersionCanvasVectorsAreEmpty) {
       *flatbuffers::GetRoot<H::VersionCanvasRequest>(b.GetBufferPointer()));
   EXPECT_TRUE(result.cards.empty());
   EXPECT_TRUE(result.wires.empty());
-  EXPECT_EQ(result.flow, "leftToRight");
 }
 
 TEST(HostLayout, SchemaRejectsIncompleteAndUnknownPresentationFields) {
@@ -232,9 +230,9 @@ TEST(HostLayout, SavingClientRemovesOnlyDeletedCardReferences) {
 auto canvas(const std::string& layout) -> H::VersionCanvasT {
   flatbuffers::FlatBufferBuilder b;
   auto a = H::CreateVersionCanvasCard(b, b.CreateString("a"), 0, 0,
-                                      b.CreateString("input"));
+                                      Tsugumi::Document::CardType::code);
   auto c = H::CreateVersionCanvasCard(b, b.CreateString("b"), 0, 0,
-                                      b.CreateString("merge"), 3);
+                                      Tsugumi::Document::CardType::merge, 3);
   auto w =
       H::CreateVersionCanvasWire(b, b.CreateString("a"), b.CreateString("b"));
   const auto bytes = layout == "corrupt" ? layout : SplitLayoutView(layout).layout;
@@ -247,37 +245,29 @@ auto canvas(const std::string& layout) -> H::VersionCanvasT {
       *flatbuffers::GetRoot<H::VersionCanvasRequest>(b.GetBufferPointer()));
 }
 
-TEST(HostLayout, VersionCanvasGuessesFlowAndReadsCollapsedState) {
-  auto result = canvas(
-      R"({"cards":{"a":{"x":0,"y":0},"b":{"x":0,"y":100,"collapsed":true}}})");
-  EXPECT_EQ(result.flow, "topToBottom");
-  EXPECT_TRUE(result.cards.at(1)->collapsed);
+TEST(HostLayout, VersionCanvasReadsTheMergeFan) {
+  const auto result =
+      canvas(R"({"cards":{"a":{"x":0,"y":0},"b":{"x":0,"y":100}}})");
   EXPECT_EQ(result.cards.at(1)->fan, 3u);
-  result = canvas(
-      R"({"flow":"leftToRight","cards":{"a":{"x":0,"y":0},"b":{"x":0,"y":100}}})");
-  EXPECT_EQ(result.flow, "leftToRight");
 }
 
 TEST(HostLayout, VersionCanvasCompletesOnlyMissingPositions) {
   const auto result = canvas(
-      R"({"flow":"topToBottom","cards":{"a":{"x":407,"y":609,"collapsed":true},"b":{"collapsed":true}}})");
-  EXPECT_EQ(result.flow, "topToBottom");
+      R"({"cards":{"a":{"x":407,"y":609},"b":{}}})");
   const auto& a = *result.cards.at(0);
   const auto& b = *result.cards.at(1);
   EXPECT_DOUBLE_EQ(a.x, 407);
   EXPECT_DOUBLE_EQ(a.y, 609);
-  EXPECT_TRUE(a.collapsed);
-  EXPECT_TRUE(b.collapsed);
   EXPECT_TRUE(std::abs(a.x - b.x) >= 320 || std::abs(a.y - b.y) >= 120);
 }
 
 TEST(HostLayout, VersionCanvasFallsBackForMissingOrInvalidLayout) {
   for (const auto* layout : {"{}", "corrupt"}) {
     const auto result = canvas(layout);
-    EXPECT_EQ(result.flow, "leftToRight");
     const auto& a = *result.cards.at(0);
     const auto& b = *result.cards.at(1);
-    EXPECT_TRUE(std::abs(a.x - b.x) >= 320 || std::abs(a.y - b.y) >= 120);
+    // Rows by depth, top to bottom: the Card a feeds goes under it.
+    EXPECT_GE(b.y, a.y + 120) << layout;
   }
 }
 
@@ -301,10 +291,18 @@ TEST(HostLayout, AgentLayoutAppliesAnOperationAndEditorsKeepPureProposals) {
 
 namespace tsugumi::host {
 namespace {
+auto PreparedLayout(const std::string& arguments, const LayoutRead& read)
+    -> std::string {
+  auto fields = ::tsugumi::json::Object(arguments);
+  auto plan = ReadSavePlan(fields);
+  PrepareLayoutSave(plan, read);
+  fields["changes"] = SaveArguments(plan).at("changes");
+  return ::tsugumi::json::Encode(fields);
+}
 TEST(HostLayoutSaving, RootCleanupIsPartOfTheSameSave) {
   const auto args =
       R"({"base_rev":"7","changes":[{"value_type":"SetProject","value":{"json":"{\"canvas\":{\"cards\":[]}}"}}]})";
-  const auto saved = ::tsugumi::json::Object(PrepareLayoutSave(
+  const auto saved = ::tsugumi::json::Object(PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         if (path == "tsugumi.json")
           return LayoutFile{R"({"canvas":{"cards":[{"id":"a"}]}})", {}};
@@ -327,7 +325,7 @@ TEST(HostLayoutSaving, RootCleanupIsPartOfTheSameSave) {
 TEST(HostLayoutSaving, ExternalCleanupRetainsSourceHashGuard) {
   const auto args =
       R"({"changes":[{"value_type":"PutSource","value":{"path":"externals/child/tsugumi.json","bytes":"{\"canvas\":{\"cards\":[]}}","base_hash":"project"}}]})";
-  const auto saved = ::tsugumi::json::Object(PrepareLayoutSave(
+  const auto saved = ::tsugumi::json::Object(PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         if (path == "externals/child/tsugumi.json")
           return LayoutFile{R"({"canvas":{"cards":[{"id":"a"}]}})", "project"};
@@ -354,10 +352,10 @@ TEST(HostLayoutSaving, PatchesAreValidatedAndSourceLookalikesAreUnchanged) {
   };
   const auto invalid =
       R"({"changes":[{"value_type":"PatchSource","value":{"path":"externals/child/layout.bin","base_hash":"hash","patches":[{"offset":"1","remove":"0","text":"\"cards\":1"}]}}]})";
-  EXPECT_THROW(PrepareLayoutSave(invalid, read), LayoutFailure);
+  EXPECT_THROW(PreparedLayout(invalid, read), LayoutFailure);
   const auto source =
       R"({"changes":[{"value_type":"PutSource","value":{"path":"definitions/a/src/layout.bin","bytes":"not JSON"}}]})";
-  EXPECT_NO_THROW(PrepareLayoutSave(source, read));
+  EXPECT_NO_THROW(PreparedLayout(source, read));
   EXPECT_TRUE(
       IsExternalDocument("externals/a/externals/b/layout.bin", "layout.bin"));
   EXPECT_FALSE(IsExternalDocument("externals/a/definitions/b/src/layout.bin",
@@ -372,7 +370,7 @@ namespace {
 TEST(HostCardPlacement, ConnectedIsolatedAndBulkCardsGetFreePlaces) {
   namespace json = ::tsugumi::json;
   const std::string original =
-      R"({"cards":{"fixed":{"x":123,"y":456,"collapsed":true},"other":{"x":1300,"y":456}}})";
+      R"({"cards":{"fixed":{"x":123,"y":456},"other":{"x":1300,"y":456}}})";
   for (
       const auto* connections :
       {"[]",
@@ -423,8 +421,8 @@ TEST(HostCardPlacement, APersonsDropIsSavedWithoutAddingDerivedPositions) {
                     {"bytes",
                      json::Quote(
                          R"({"cards":{"dropped":{"x":17,"y":29}}})")}})}})})}});
-  const auto saved = json::Object(PrepareLayoutSave(
-      args, [](const std::string&) -> std::optional<LayoutFile> {
+  const auto saved = json::Object(
+      PreparedLayout(args, [](const std::string&) -> std::optional<LayoutFile> {
         return std::nullopt;
       }));
   const auto changes = json::Array(saved.at("changes"));
@@ -471,12 +469,19 @@ TEST(HostLayoutSaving, SourceSaveLeavesEveryLayoutUntouched) {
   namespace json = ::tsugumi::json;
   const auto args =
       R"({"base_rev":"7","changes":[{"value_type":"PutSource","value":{"path":"externals/one/externals/two/definitions/a/code.py","bytes":"source"}}]})";
-  const auto saved = PrepareLayoutSave(
+  const auto saved = PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         ADD_FAILURE() << "Read an unrelated file: " << path;
         return std::nullopt;
       });
-  EXPECT_EQ(json::Object(saved), json::Object(args));
+  EXPECT_EQ(ReadSavePlan(json::Object(saved))
+                .changes.at(0)
+                ->value.AsPutSource()
+                ->bytes,
+            ReadSavePlan(json::Object(args))
+                .changes.at(0)
+                ->value.AsPutSource()
+                ->bytes);
 }
 
 TEST(HostCardPlacement, DisplayRpcCompletesMissingPositions) {
@@ -486,25 +491,32 @@ TEST(HostCardPlacement, DisplayRpcCompletesMissingPositions) {
   const std::string definition = R"({"inputs":[{},{},{},{},{},{},{},{}]})";
   flatbuffers::FlatBufferBuilder builder;
   const auto input = H::CreateLayoutCompleteRequest(
-      builder, builder.CreateString(project), builder.CreateString("{}"),
-      builder.CreateString(
-          json::Encode(json::Members{{"wide", json::Quote(definition)}})));
+      builder, builder.CreateString(project), 0, 0,
+      builder.CreateVector(std::vector{H::CreateLayoutDefinitionDirect(
+          builder, "wide", definition.c_str())}));
   builder.Finish(H::CreateRequest(
       builder, H::RequestPayload::LayoutCompleteRequest, input.Union()));
   const auto result = LayoutHandle(
       *flatbuffers::GetRoot<H::Request>(builder.GetBufferPointer()), 7);
-  EXPECT_EQ(
-      H::GetMessage(result.data())
-          ->payload_as_Reply()
-          ->value_as_LayoutValidated()
-          ->json()
-          ->str(),
-      CompleteLayout(project, "{}",
-                     [&](const std::string& path) -> std::optional<LayoutFile> {
-                       if (path == "definitions/wide/_card.json")
-                         return LayoutFile{definition, {}};
-                       return std::nullopt;
-                     }));
+  const auto* positions = H::GetMessage(result.data())
+                              ->payload_as_Reply()
+                              ->value_as_LayoutCompleted()
+                              ->positions();
+  ASSERT_EQ(positions->size(), 2u);
+  const auto expected = json::Object(
+      json::Object(CompleteLayout(project, "{}",
+                                  [&](const std::string& path)
+                                      -> std::optional<LayoutFile> {
+                                    if (path == "definitions/wide/_card.json")
+                                      return LayoutFile{definition, {}};
+                                    return std::nullopt;
+                                  }))
+          .at("cards"));
+  for (auto p : *positions) {
+    const auto place = json::Object(expected.at(p->id()->str()));
+    EXPECT_EQ(p->x(), std::stod(place.at("x")));
+    EXPECT_EQ(p->y(), std::stod(place.at("y")));
+  }
 }
 }  // namespace
 }  // namespace tsugumi::host
@@ -515,7 +527,7 @@ TEST(HostLayoutSaving, RemovingAnExternalDoesNotRecreateItsLayout) {
   namespace json = ::tsugumi::json;
   const auto args =
       R"({"changes":[{"value_type":"RemoveSource","value":{"path":"externals/child/tsugumi.json","base_hash":"project"}},{"value_type":"RemoveSource","value":{"path":"externals/child/layout.bin","base_hash":"layout"}}]})";
-  const auto prepared = json::Object(PrepareLayoutSave(
+  const auto prepared = json::Object(PreparedLayout(
       args, [](const std::string& path) -> std::optional<LayoutFile> {
         if (path == "externals/child/tsugumi.json")
           return LayoutFile{R"({"canvas":{"cards":[{"id":"a"}]}})", "project"};
@@ -523,7 +535,8 @@ TEST(HostLayoutSaving, RemovingAnExternalDoesNotRecreateItsLayout) {
           return LayoutFile{R"({"cards":{"a":{"x":1,"y":2}}})", "layout"};
         return std::nullopt;
       }));
-  EXPECT_EQ(prepared.at("changes"), json::Object(args).at("changes"));
+  EXPECT_EQ(prepared.at("changes"),
+            SaveArguments(ReadSavePlan(json::Object(args))).at("changes"));
 }
 }  // namespace
 }  // namespace tsugumi::host
@@ -555,7 +568,6 @@ TEST(HostLayout, NonFiniteMeasurementsNameTheirFields) {
                                -std::numeric_limits<double>::infinity()}) {
       SCOPED_TRACE(field);
       auto scene = std::make_unique<H::LayoutSceneT>();
-      scene->flow = "topToBottom";
       auto card = std::make_unique<H::LayoutCardT>();
       card->id = "mnist";
       auto port = std::make_unique<H::LayoutPortT>();
@@ -598,33 +610,75 @@ TEST(HostLayout, MovingACardStartsAtItsDerivedPosition) {
 }
 
 TEST(HostLayout, MissingPlacesAndUnmeasuredCardsProduceFiniteCoordinates) {
-  for (const auto* flow : {"topToBottom", "leftToRight"}) {
-    for (const auto* cards :
-         {"[]", R"([{"id":"a"}])",
-          R"([{"id":"a","width":0,"height":0},{"id":"b"}])"}) {
-      SCOPED_TRACE(flow);
-      SCOPED_TRACE(cards);
-      std::vector<std::string> instances;
-      for (const auto& raw : ::tsugumi::json::Array(cards))
-        instances.push_back(::tsugumi::json::Encode(::tsugumi::json::Members{
-            {"id", ::tsugumi::json::Get(::tsugumi::json::Object(raw), "id")}}));
-      const auto document = ::tsugumi::json::Encode(::tsugumi::json::Members{
-          {"canvas", ::tsugumi::json::Encode(::tsugumi::json::Members{
-                         {"cards", ::tsugumi::json::Encode(instances)}})}});
-      const auto completed = CompleteLayout(document, "{}", {});
-      EXPECT_NO_THROW(ValidateLayout(completed));
-      const auto input = SceneFixture(
-          {{"flow", ::tsugumi::json::Quote(flow)}, {"cards", cards}});
-      for (const auto& proposal :
-           {layout::arrange(MeasuredScene(input)),
-            layout::untangle(MeasuredScene(input), {})}) {
-        for (const auto& card : proposal.cards) {
-          EXPECT_TRUE(std::isfinite(card.x));
-          EXPECT_TRUE(std::isfinite(card.y));
-        }
+  for (const auto* cards :
+       {"[]", R"([{"id":"a"}])",
+        R"([{"id":"a","width":0,"height":0},{"id":"b"}])"}) {
+    SCOPED_TRACE(cards);
+    std::vector<std::string> instances;
+    for (const auto& raw : ::tsugumi::json::Array(cards))
+      instances.push_back(::tsugumi::json::Encode(::tsugumi::json::Members{
+          {"id", ::tsugumi::json::Get(::tsugumi::json::Object(raw), "id")}}));
+    const auto document = ::tsugumi::json::Encode(::tsugumi::json::Members{
+        {"canvas", ::tsugumi::json::Encode(::tsugumi::json::Members{
+                       {"cards", ::tsugumi::json::Encode(instances)}})}});
+    const auto completed = CompleteLayout(document, "{}", {});
+    EXPECT_NO_THROW(ValidateLayout(completed));
+    const auto input = SceneFixture(
+        {{"cards", cards}});
+    for (const auto& proposal :
+         {layout::arrange(MeasuredScene(input)),
+          layout::untangle(MeasuredScene(input), {})}) {
+      for (const auto& card : proposal.cards) {
+        EXPECT_TRUE(std::isfinite(card.x));
+        EXPECT_TRUE(std::isfinite(card.y));
       }
     }
   }
+}
+}  // namespace
+}  // namespace tsugumi::host
+
+namespace tsugumi::host {
+namespace {
+TEST(HostCardPlacement, NewWiredCardsAreDrawnByDataFlowBesideTheOthers) {
+  namespace json = ::tsugumi::json;
+  // An Agent adds a chain fed by a placed Card and a separate pair, with no
+  // positions: each chain reads down the flow, nothing overlaps, and the
+  // placed Cards stay where they are.
+  const std::string project = R"({"canvas":{"cards":[
+    {"id":"source"},{"id":"other"},
+    {"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"},{"id":"f"}],
+    "connections":[
+      {"from":{"card":"source","port":"out"},"to":{"card":"a","port":"in"}},
+      {"from":{"card":"a","port":"out"},"to":{"card":"b","port":"in"}},
+      {"from":{"card":"b","port":"out"},"to":{"card":"c","port":"in"}},
+      {"from":{"card":"a","port":"out"},"to":{"card":"d","port":"in"}},
+      {"from":{"card":"e","port":"out"},"to":{"card":"f","port":"in"}}]}})";
+  const std::string layout =
+      R"({"cards":{"source":{"x":0,"y":0},"other":{"x":600,"y":0}}})";
+  const auto positions =
+      json::Object(json::Object(CompleteLayout(project, layout)).at("cards"));
+  auto at = [&](const std::string& id) {
+    const auto p = json::Object(positions.at(id));
+    return std::pair{std::stod(p.at("x")), std::stod(p.at("y"))};
+  };
+  EXPECT_EQ(at("source"), (std::pair{0.0, 0.0}));
+  EXPECT_EQ(at("other"), (std::pair{600.0, 0.0}));
+  // The host reserves at least 320 x 270 for a Card it has not measured.
+  EXPECT_GE(at("a").second, 270);
+  EXPECT_GT(at("b").second, at("a").second);
+  EXPECT_GT(at("c").second, at("b").second);
+  EXPECT_GT(at("d").second, at("a").second);
+  EXPECT_EQ(at("b").second, at("d").second);
+  EXPECT_GT(at("f").second, at("e").second);
+  for (const auto& [id, _] : positions)
+    for (const auto& [other, _] : positions) {
+      if (id >= other) continue;
+      const auto [ax, ay] = at(id);
+      const auto [bx, by] = at(other);
+      EXPECT_TRUE(std::abs(ax - bx) >= 320 || std::abs(ay - by) >= 270)
+          << id << " overlaps " << other;
+    }
 }
 }  // namespace
 }  // namespace tsugumi::host

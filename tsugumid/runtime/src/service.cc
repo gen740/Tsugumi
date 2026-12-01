@@ -9,23 +9,22 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
-#include <charconv>
 #include <cmath>
-#include <fstream>
-#ifdef __APPLE__
-#include <sys/sysctl.h>
-#endif
 #include <iterator>
+#include <map>
 #include <set>
 
 #include "execution_service.hh"
 #include "nix.hh"
 #include "nix_params.hh"
+#include "history_copy.hh"
+#include "old_project_state.hh"
 #include "packed_builds.hh"
 #include "permissions.hh"
 #include "remote_execution_service.hh"
 #include "run_scratch.hh"
 #include "scheduler.hh"
+#include "tsugumi/card_abi.h"
 #include "tsugumi/document/host_requirements.hh"
 #include "tsugumi/document/input_types.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
@@ -36,10 +35,8 @@
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
-#include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/store.hh"
 #include "version_facts.hh"
-#include "worker_selection.hh"
 
 extern const unsigned char tsugumi_rpc_bfbs[];
 
@@ -68,7 +65,6 @@ const std::map<std::string, std::string>& digest_defaults() {
       {"Tsugumi.RPC.ProjectFileReadRequest.limit_bytes", "262144"},
       {"Tsugumi.RPC.RunPlanRequest.propagate", "1"},
       {"Tsugumi.RPC.RunRequest.propagate", "1"},
-      {"Tsugumi.RPC.RunRequest.max_concurrency", "4"},
   };
   return d;
 }
@@ -109,6 +105,16 @@ void digest_scalar(const reflection::Field& f, const flatbuffers::Table& t,
 
 void digest_table(const reflection::Schema& s, const reflection::Object& obj,
                   const flatbuffers::Table& t, crypto::Sha256& h) {
+  if (obj.name()->string_view().starts_with("Tsugumi.Document.")) {
+    // A document distinguishes absent vectors from empty ones. Rebuild in
+    // schema order so retries depend on its values, not the sender's layout.
+    FBB document;
+    document.ForceDefaults(true);
+    document.Finish(flatbuffers::CopyTable(document, s, obj, t));
+    put_len(h, {reinterpret_cast<const char*>(document.GetBufferPointer()),
+                document.GetSize()});
+    return;
+  }
   std::vector<const reflection::Field*> fields(obj.fields()->begin(),
                                                obj.fields()->end());
   std::sort(fields.begin(), fields.end(),
@@ -210,52 +216,6 @@ std::string request_digest(const R::Request* req) {
 
 // ---------------------------------------------------------------------------
 
-namespace {
-
-// What a run records about its binary caches: where packages may have come
-// from, never how to authenticate there. A URL's userinfo and query string
-// (tokens, S3 profiles) are dropped; so is anything that is not one printable
-// line of a sane length.
-std::vector<std::string> configured_substituters(const stdfs::path& file) {
-  std::vector<std::string> raw;
-  if (file.empty()) {
-    raw = NixStore::substituters();
-  } else {
-    std::ifstream in(file);
-    if (!in)
-      log::error("cannot read the binary cache list " + file.string() +
-                 ": runs will record none");
-    for (std::string line; std::getline(in, line);) raw.push_back(line);
-  }
-  std::vector<std::string> urls;
-  for (auto url : raw) {
-    if (auto query = url.find_first_of("?#"); query != std::string::npos)
-      url.resize(query);
-    auto scheme = url.find("://");
-    // Native hosts can also use file and local stores. Their paths can expose
-    // private filesystem locations and do not identify a remote cache.
-    if (!url.starts_with("http://") && !url.starts_with("https://") &&
-        !url.starts_with("s3://"))
-      continue;
-    auto host = scheme + 3;
-    auto slash = url.find('/', host);
-    auto at =
-        url.rfind('@', slash == std::string::npos ? std::string::npos : slash);
-    if (at != std::string::npos && at >= host) url.erase(host, at + 1 - host);
-    if (url.size() == host || url[host] == '/') continue;
-    bool printable = !url.empty() && url.size() <= 2048 &&
-                     std::all_of(url.begin(), url.end(), [](unsigned char c) {
-                       return c > 32 && c != 127;
-                     });
-    if (printable && urls.size() < 64 &&
-        std::find(urls.begin(), urls.end(), url) == urls.end())
-      urls.push_back(url);
-  }
-  return urls;
-}
-
-}  // namespace
-
 Service::Service(ServiceOptions opts) : opts_(std::move(opts)) {
   mutation_lane_ = std::make_unique<Lane>(1);
   read_pool_ = std::make_unique<Lane>(6);
@@ -271,18 +231,22 @@ auto Service::packed_debug() const -> bool {
 }
 
 auto Service::packed_fast() const -> bool {
-  return packed_builds_ && packed_builds_->fast;
+  return packed_builds_ && packed_builds_->in_process;
 }
 
 void Service::open() {
   const auto state = opts_.application_support.empty()
                          ? stdfs::path{}
                          : opts_.application_support / ".tsugumi";
-  Versions::recover_checkout(opts_.root);
   // The Card products in a bundle already contain the export-time parameters.
   store_ = std::make_unique<Store>(StoreOptions{
       opts_.root, opts_.fault, state, opts_.packed_builds.empty()});
-  store_->open();
+  store_->open([&] {
+    Versions::recover_checkout(opts_.root, [&](const std::string& op_id) {
+      const auto receipt = store_->receipt(op_id);
+      return receipt && receipt->kind == "checkout";
+    });
+  });
   if (!opts_.packed_builds.empty()) {
     packed_builds_ = std::make_unique<PackedBuilds>(
         PackedBuilds::read(opts_.packed_builds,
@@ -293,8 +257,8 @@ void Service::open() {
       if (stdfs::canonical(folder) != folder)
         throw std::runtime_error("packed host path points outside its folder: " +
                                  folder.string());
-      // Fast Cards share an address space and the process environment.
-      if (packed_builds_->fast &&
+      // In-process Cards share an address space and the process environment.
+      if (packed_builds_->in_process &&
           ::setenv(grant_environment(name).c_str(), folder.c_str(), 1) != 0)
         throw std::runtime_error("cannot set the packed host path " + name);
     }
@@ -305,24 +269,45 @@ void Service::open() {
           : opts_.scratch_dir;
   nix_ = std::make_unique<NixRunner>(*this);
   versions_ = std::make_unique<Versions>(opts_.root);
+  // Every run starts from a version, so the folder is a repository from the
+  // moment the project opens. A packed app's definition is fixed at export.
+  if (!packed_builds_) try {
+      versions_->init();
+    } catch (const std::exception& error) {
+      throw Failed(FailureKind::persistence_failed,
+                   "the project folder cannot become a git repository: " +
+                       std::string(error.what()));
+    }
 
-  if (!packed_builds_)
-    substituters_ = configured_substituters(opts_.substituters_file);
   run_scratch_ = disk_scratch_path(opts_.run_scratch_dir.empty()
                                        ? default_run_scratch(opts_.root)
                                        : opts_.run_scratch_dir);
-  history_ = std::make_unique<History>(store_->state_dir() / "runs.sqlite",
-                                       opts_.fault, run_scratch_);
+  // No run is active yet: whatever scratch is left belongs to invocations
+  // that ended when a previous process stopped. Scratch is tmp and is cleaned
+  // up by design; to keep files, a Card mounts a host folder
+  // (grants.hostPaths).
+  if (!remove_run_scratch(run_scratch_ / "runs"))
+    log::warn("cannot erase leftover run scratch in " + run_scratch_.string());
+  // The same holds for the workers of those runs: a resident's working
+  // directory is its state, and it never reaches a run of this process.
+  if (!remove_run_scratch(run_scratch_ / "workers"))
+    log::warn("cannot erase leftover worker folders in " +
+              run_scratch_.string());
+  history_ = std::make_unique<History>(
+      history_copy::place(store_->state_dir(), opts_.history_dir),
+      opts_.fault);
+  history_->set_definitions([this](const std::optional<std::string>& commit) {
+    return run_definition(commit);
+  });
   execution_service_ =
       std::make_unique<LocalExecutionService>(*this, scratch / "workers");
   remote_execution_ =
       std::make_unique<RemoteExecutionService>(*this, remote_jobs_);
   scheduler_ = std::make_unique<Scheduler>(*this);
   scheduler_->recover_interrupted();
-  collect_unrecorded_run_files();
   if (packed_builds_) {
 #ifdef __APPLE__
-    if (packed_builds_->fast) {
+    if (packed_builds_->in_process) {
       const auto libraries = packed_builds_->libraries();
       load_fast_pack_images(*this, libraries);
     }
@@ -336,553 +321,10 @@ void Service::open() {
   fs::write_atomic(roots / ".name", opts_.root.filename().string(), 0644);
   if (opts_.usage_file.empty()) {
     if (opts_.usage_roots_dir.empty())
-      cache_usage_ = std::make_unique<CacheUsage>(
-          stdfs::path{}, stdfs::path{}, roots, run_scratch_, project_id());
+      cache_usage_ = std::make_unique<CacheUsage>(stdfs::path{}, roots,
+                                                  project_id());
     else
-      cache_usage_ = std::make_unique<CacheUsage>(opts_.usage_roots_dir,
-                                                  opts_.usage_scratch_dir);
-  }
-}
-
-auto Service::invalidate_resident(const std::string& card) -> void {
-  {
-    std::lock_guard lock(worker_selection_mutex_);
-    resident_targets_.erase(card);
-  }
-  execution_service_->invalidate(card, "the Card definition changed");
-}
-
-namespace {
-class SelectedExecution final : public PreparedExecution {
- public:
-  SelectedExecution(std::unique_ptr<PreparedExecution> execution,
-                    std::function<void()> release)
-      : execution_(std::move(execution)), release_(std::move(release)) {}
-  ~SelectedExecution() override { release_(); }
-  auto stage(const std::atomic<bool>& cancel) -> void override {
-    execution_->stage(cancel);
-  }
-  auto execute(const ExecutionRequest& request) -> ExecutionResult override {
-    return execution_->execute(request);
-  }
-
- private:
-  std::unique_ptr<PreparedExecution> execution_;
-  std::function<void()> release_;
-};
-}  // namespace
-
-namespace {
-auto unsupported_local_option(const Settings& settings,
-                              const RemoteTarget& target) -> std::string {
-#ifdef __linux__
-  if (!settings.grants.host_paths.empty() && !settings.sandbox.filesystem)
-    return "named host paths require sandbox.filesystem";
-  // Without bubblewrap only the plain worker could run, which enforces none
-  // of these: the Card fails instead of running without what it selected.
-  if (!target.namespace_isolation) {
-    if (!settings.grants.host_paths.empty())
-      return "named host paths require a Linux worker with bubblewrap";
-    if (settings.sandbox.filesystem)
-      return "sandbox.filesystem requires a Linux worker with bubblewrap";
-    if (!settings.grants.network)
-      return "a Card without grants.network requires a Linux worker with "
-             "bubblewrap to keep it off the network";
-    if (settings.sandbox.pid)
-      return "sandbox.pid requires a Linux worker with bubblewrap";
-    if (settings.sandbox.ipc)
-      return "sandbox.ipc requires a Linux worker with bubblewrap";
-    if (settings.sandbox.identity)
-      return "sandbox.identity requires a Linux worker with bubblewrap";
-  }
-#elif defined(__APPLE__)
-  if (!settings.grants.host_paths.empty())
-    return "named host paths on macOS require the shared Linux VM";
-  if ((settings.sandbox.filesystem || settings.sandbox.pid ||
-       settings.sandbox.ipc || settings.sandbox.identity ||
-       !settings.grants.network) &&
-      !worker_has_seatbelt())
-    return "the requested Card isolation requires Seatbelt";
-#endif
-  if (settings.sandbox.limits.limited() && !target.resource_limits)
-    return "sandbox.limits requires a delegated cgroup v2 subtree";
-  if (settings.grants.gui && !target.gui)
-    return "grants.gui requires a native Linux worker with an available GUI "
-           "socket";
-  return {};
-}
-
-auto effective_local_options(const Settings& settings) -> std::string {
-  std::vector<std::string_view> notes;
-  if (!settings.sandbox.filesystem
-#ifdef __APPLE__
-      && !settings.sandbox.identity
-#endif
-  ) {
-    notes.push_back(
-        "host paths and GUI endpoints can be visible with filesystem isolation "
-        "off");
-#ifndef __APPLE__
-    if (!settings.grants.network)
-      notes.push_back(
-          "network isolation does not hide filesystem Unix sockets");
-#endif
-  }
-#ifdef __APPLE__
-  if (settings.sandbox.filesystem)
-    notes.push_back(
-        "Seatbelt allows host file metadata and reads of the "
-        "full Nix store and selected system paths");
-  if (settings.grants.network &&
-      (settings.sandbox.filesystem || settings.sandbox.identity))
-    notes.push_back("Seatbelt still restricts access to the local host");
-  if (settings.grants.network && settings.sandbox.ipc)
-    notes.push_back("Seatbelt IPC isolation blocks the system DNS resolver");
-#endif
-  std::string message;
-  for (const auto note : notes) {
-    if (!message.empty()) message += ", ";
-    message += note;
-  }
-  return message;
-}
-
-auto supports_remote_options(const Settings& settings) -> bool {
-  return settings.sandbox.filesystem && settings.sandbox.pid &&
-         !settings.reuse_worker && !settings.grants.gui &&
-         settings.grants.host_paths.empty();
-}
-auto score_from_output(std::string_view output) -> std::optional<double> {
-  if (output.ends_with('\n')) output.remove_suffix(1);
-  if (const auto newline = output.rfind('\n'); newline != output.npos)
-    output.remove_prefix(newline + 1);
-  const auto first = output.find_first_not_of(" \t\r");
-  if (first == output.npos) return std::nullopt;
-  output = output.substr(first, output.find_last_not_of(" \t\r") - first + 1);
-  if (output.starts_with('+')) {
-    output.remove_prefix(1);
-    if (output.starts_with('-')) return std::nullopt;
-  }
-  double score = 0;
-  const auto [end, error] =
-      std::from_chars(output.data(), output.data() + output.size(), score);
-  if (error != std::errc{} || end != output.data() + output.size() ||
-      !std::isfinite(score))
-    return std::nullopt;
-  return score;
-}
-
-auto local_probe_life() -> std::string {
-#ifdef __linux__
-  if (auto boot = fs::read_file("/proc/sys/kernel/random/boot_id"); boot)
-    return crypto::sha256_hex(*boot);
-#elif defined(__APPLE__)
-  timeval boot{};
-  size_t size = sizeof boot;
-  if (::sysctlbyname("kern.boottime", &boot, &size, nullptr, 0) == 0)
-    return crypto::sha256_hex(std::to_string(boot.tv_sec) + ":" +
-                              std::to_string(boot.tv_usec));
-#endif
-  static const auto life = crypto::random_token(32);
-  return life;
-}
-
-auto supports_target(const Settings& settings, const RemoteTarget& target)
-    -> bool {
-  if (target.id == kLocalExecutionService)
-    return unsupported_local_option(settings, target).empty();
-  return supports_remote_options(settings) &&
-         (!settings.sandbox.limits.limited() || target.resource_limits);
-}
-}  // namespace
-
-auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
-                                 const stdfs::path& directory,
-                                 const BuildRequest& build,
-                                 std::string& observed_life,
-                                 std::string_view expected_key)
-    -> D::WorkerProbeResultT {
-  D::WorkerProbeResultT result;
-  result.worker = target.id;
-  if (!target.available || !supports_target(node.settings, target)) {
-    result.unavailable_reason =
-        target.unavailable_reason.empty()
-            ? (!target.available
-                   ? "The worker is unavailable"
-                   : "The worker cannot use the Card's sandbox or grants")
-            : target.unavailable_reason;
-    return result;
-  }
-
-  const bool local = target.id == kLocalExecutionService;
-  std::unique_ptr<PreparedExecution> prepared;
-  auto request = build;
-  request.probe_only = true;
-  request.max_implementations = 1;
-  request.timeout_seconds =
-      std::min(request.timeout_seconds.value_or(kProbeBuildTimeoutSeconds),
-               kProbeBuildTimeoutSeconds);
-  request.target = {local ? WorkerKind::native : WorkerKind::remote,
-                    target.native_system};
-  Node probe = node;
-  probe.outputs.clear();
-  probe.settings.reuse_worker = false;
-  probe.settings.timeout_seconds =
-      std::min(node.settings.timeout_seconds.value_or(kProbeTimeoutSeconds),
-               kProbeTimeoutSeconds);
-  probe.settings.build_timeout_seconds = request.timeout_seconds;
-  probe.settings.secrets.clear();
-  const auto scratch = directory.parent_path() / (".probe-" + crypto::uuid4());
-  struct Scratch {
-    stdfs::path path;
-    ~Scratch() {
-      std::error_code error;
-      stdfs::remove_all(path, error);
-    }
-  } cleanup{scratch};
-  std::string key, life, revision, retry_system;
-  request.needs_probe_build = [&](std::string_view output) {
-    result.probe = output;
-    if (!local) {
-      auto live = remote_jobs_.probe(target.id, target.server_id, build.cancel);
-      observed_life = live.probe_life;
-      if (live.native_system != request.target.system) {
-        retry_system = std::move(live.native_system);
-        return false;
-      }
-    }
-    const auto& settings = probe.settings;
-    const auto& sandbox = settings.sandbox;
-    crypto::Sha256 hash;
-    hash.update(output);
-    hash.update(json::Encode(std::vector<std::string>{
-        sandbox.filesystem ? "true" : "false", sandbox.pid ? "true" : "false",
-        sandbox.ipc ? "true" : "false", sandbox.identity ? "true" : "false",
-        settings.grants.network ? "true" : "false",
-        settings.grants.gui ? "true" : "false",
-        std::to_string(sandbox.limits.cpu_millis),
-        std::to_string(sandbox.limits.memory_bytes),
-        std::to_string(*settings.timeout_seconds),
-        std::to_string(*settings.build_timeout_seconds)}));
-    for (const auto& bind : host_path_binds(probe))
-      hash.update(json::Encode(std::vector<std::string>{
-          json::Quote(bind.name), json::Quote(bind.source),
-          json::Quote(bind.target), bind.write ? "true" : "false"}));
-    key = hash.finish_hex();
-    if (!expected_key.empty() && expected_key != key)
-      throw Failed(FailureKind::invalid_request,
-                   "The Card probe or its execution settings changed");
-    life = local ? local_probe_life() : observed_life;
-    if (remote_jobs_.enabled() && !life.empty()) {
-      try {
-        auto cached =
-            remote_jobs_.probe_lookup(target.id, key, life, build.cancel);
-        revision = std::move(cached.revision);
-        if (cached.result) {
-          result = std::move(*cached.result);
-          return false;
-        }
-      } catch (const std::exception&) {
-        if (!local || build.cancel.stop_requested()) throw;
-        // A local Card can run even when hostd cannot serve its cache.
-      }
-    }
-    prepared =
-        local ? execution_service_->prepare(probe, scratch, request)
-              : remote_execution_->prepare(target, probe, scratch, request);
-    return true;
-  };
-  try {
-    auto plan = nix().build(request);
-    if (!retry_system.empty()) {
-      request.target.system = std::exchange(retry_system, std::string{});
-      result.probe.clear();
-      plan = nix().build(request);
-      if (!retry_system.empty())
-        throw Failed(FailureKind::unsupported,
-                     "Worker system changed while evaluating the probe");
-    }
-    if (!prepared) return result;
-    std::stop_source stop;
-    std::atomic<bool> cancelled{false};
-    std::stop_callback cancel(build.cancel, [&] {
-      cancelled = true;
-      stop.request_stop();
-    });
-    // Remote admission and exchange have a separate bound from the process.
-    std::mutex timer_mutex;
-    std::condition_variable_any timer_ready;
-    std::jthread timer([&](std::stop_token done) {
-      std::unique_lock lock(timer_mutex);
-      timer_ready.wait_for(lock, done,
-                           std::chrono::seconds(kProbeBuildTimeoutSeconds +
-                                                kProbeTimeoutSeconds),
-                           [] { return false; });
-      if (!done.stop_requested()) {
-        cancelled = true;
-        stop.request_stop();
-      }
-    });
-    const auto executable = plan.implementation(0);
-    InvocationSummaryData invocation;
-    std::mutex output_mutex;
-    bool truncated = false;
-    auto outcome = prepared->execute(
-        {probe,
-         executable,
-         {},
-         {},
-         invocation,
-         scratch,
-         cancelled,
-         [&] { return cancelled.load(); },
-         stop.get_token(),
-         [&](LogStream stream, const std::string& bytes) {
-           if (stream != LogStream::standard_output &&
-               stream != LogStream::standard_error)
-             return;
-           std::lock_guard guard(output_mutex);
-           auto& destination = stream == LogStream::standard_output
-                                   ? result.stdout_text
-                                   : result.stderr_text;
-           const auto remaining = kProbeOutputBytes -
-                                  result.stdout_text.size() -
-                                  result.stderr_text.size();
-           const auto accepted = std::min<size_t>(remaining, bytes.size());
-           destination.append(bytes, 0, accepted);
-           truncated |= accepted < bytes.size();
-         },
-         {},
-         [](int64_t, int64_t) {},
-         [](const auto&) {},
-         [] {},
-         {},
-         kProbeTransportBytes,
-         {},
-         {},
-         stop.get_token()});
-    if (outcome.failure)
-      result.failure = outcome.failure->diagnostic.value_or(
-          failure_kind_name(outcome.failure->kind));
-    else if (truncated)
-      result.failure = "Probe output exceeded 8192 bytes";
-    else if (const auto score = score_from_output(result.stdout_text))
-      result.score = *score;
-    else
-      result.failure = "The last line of probe stdout must be a finite number";
-  } catch (const ExecutionDetached&) {
-    result.failure = "Probe did not finish within the measurement time limit";
-  } catch (const std::exception& error) {
-    result.failure = error.what();
-  }
-  if (build.cancel.stop_requested())
-    throw Failed(FailureKind::cancelled, "worker selection cancelled");
-  result.measured_at = now_ms();
-  result.failure.resize(
-      std::min<uint64_t>(result.failure.size(), kProbeOutputBytes));
-  if (!revision.empty()) {
-    try {
-      remote_jobs_.probe_publish(target.id, key, life, revision, result,
-                                 node.path, build.cancel);
-    } catch (const std::exception& error) {
-      log::warn("cannot cache Card probe: " + std::string(error.what()));
-    }
-  }
-  return result;
-}
-
-void Service::worker_probe_measure(RequestIn& req) {
-  const auto* request =
-      project_request(req)->value_as_WorkerProbeMeasureRequest();
-  const auto key = request->key()->string_view();
-  if (!crypto::is_sha256_hex(key))
-    throw Failed(FailureKind::invalid_request, "Invalid Card probe identity");
-  BuildRequest build;
-  build.doc = store_->current();
-  build.node = build.doc->resolution->find(wire::card_arg(request->card()));
-  if (!build.node || build.node->kind != CardType::Code ||
-      build.node->is_virtual)
-    throw Failed(FailureKind::not_found,
-                 "The Card with this probe is unavailable");
-  build.timeout_seconds = build.node->settings.build_timeout_seconds;
-  std::stop_source stop;
-  std::stop_callback disconnect(req.connection_stop,
-                                [&] { stop.request_stop(); });
-  std::stop_callback shutdown(shutdown_stop_.get_token(),
-                              [&] { stop.request_stop(); });
-  build.cancel = stop.get_token();
-  const auto targets = remote_targets(build.cancel);
-  const auto target = std::ranges::find(
-      targets, request->worker()->string_view(), &RemoteTarget::id);
-  if (target == targets.end())
-    throw Failed(FailureKind::not_found,
-                 "The worker is unavailable to this project");
-  std::string life;
-  auto result = measure_card_probe(*target, *build.node,
-                                   run_scratch() / "probe", build, life, key);
-  if (!result.unavailable_reason.empty())
-    throw Failed(FailureKind::unsupported, result.unavailable_reason);
-  if (!result.score && result.failure.empty())
-    throw Failed(FailureKind::not_found,
-                 "The Card no longer declares this probe");
-  FBB b;
-  const auto value = R::CreateWorkerProbeMeasurement(
-      b, D::WorkerProbeResult::Pack(b, &result));
-  reply(req,
-        wire::reply(b, req.request_id, R::ReplyPayload::WorkerProbeMeasurement,
-                    value.Union()));
-}
-
-auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
-                                BuildRequest& build,
-                                InvocationSummaryData& summary)
-    -> std::unique_ptr<PreparedExecution> {
-  if (packed_builds_) {
-#ifdef __APPLE__
-    if (packed_builds_->fast) {
-      build.target = {WorkerKind::native, native_system()};
-      return prepare_fast_pack_execution(*this, node);
-    }
-#endif
-    return execution_service_->prepare(node, directory, build);
-  }
-  auto targets = remote_targets(build.cancel);
-  auto& measurements = summary.worker_probes;
-  std::map<std::string, std::string> remote_lives;
-  const auto measure_targets = [&] {
-    measurements.clear();
-    remote_lives.clear();
-    bool measured = false;
-    for (const auto& target : targets) {
-      auto result = measure_card_probe(target, node, directory, build,
-                                       remote_lives[target.id]);
-      measured |= !result.probe.empty() ||
-                  result.failure.find("probe must be a derivation") !=
-                      std::string::npos;
-      measurements.push_back(std::move(result));
-    }
-    if (measured) {
-      for (auto& result : measurements)
-        if (!result.score && result.failure.empty() &&
-            result.unavailable_reason.empty())
-          result.failure = "No probe is defined for this worker's system";
-    } else {
-      for (auto& result : measurements) {
-        if (!result.unavailable_reason.empty()) continue;
-        result.failure.clear();
-        result.measured_at = 0;
-        result.score = 1.0;
-      }
-    }
-    return measured;
-  };
-  bool measured = measure_targets();
-  std::stop_callback wake(build.cancel, [&] {
-    std::lock_guard lock(worker_selection_mutex_);
-    worker_selection_cv_.notify_all();
-  });
-  const auto card = path_key(node.path);
-  std::unique_lock lock(worker_selection_mutex_);
-  if (!node.settings.reuse_worker) resident_targets_.erase(card);
-  RemoteTarget selected;
-  for (;;) {
-    if (build.cancel.stop_requested())
-      throw Failed(FailureKind::cancelled, "worker selection cancelled");
-    std::vector<WorkerCandidate> candidates;
-    for (const auto& target : targets) {
-      const auto capacity = target.id == kLocalExecutionService
-                                ? opts_.env_cpus
-                                : target.max_jobs;
-      const auto result = std::ranges::find(measurements, target.id,
-                                            &D::WorkerProbeResultT::worker);
-      candidates.push_back(
-          {target.id, !capacity || worker_slots_[target.id] < capacity,
-           target.available && supports_target(node.settings, target),
-           result != measurements.end() && result->score
-               ? std::optional<double>(*result->score)
-               : std::nullopt});
-    }
-    const auto resident = resident_targets_.find(card);
-    const auto resident_id =
-        resident == resident_targets_.end() ? std::string{} : resident->second;
-    bool worker_restarted = false;
-    for (;;) {
-      const auto choice = select_worker(candidates, measured, resident_id);
-      if (!choice.matches) {
-        std::string message =
-            measured ? "No worker received a positive probe score"
-                     : "No registered worker supports the Card's settings";
-        for (const auto& probe : measurements) {
-          message += "\n" + probe.worker + ": ";
-          if (!probe.unavailable_reason.empty())
-            message += probe.unavailable_reason;
-          else if (probe.score)
-            message += std::to_string(*probe.score);
-          else
-            message += "probe failed: " + probe.failure;
-        }
-        throw Failed(FailureKind::unsupported, std::move(message));
-      }
-      if (!choice.index) break;
-      const auto& target = targets[*choice.index];
-      if (target.id != kLocalExecutionService) {
-        lock.unlock();
-        const auto live =
-            remote_jobs_.probe(target.id, target.server_id, build.cancel);
-        lock.lock();
-        if (measured && remote_lives[target.id] != live.probe_life) {
-          worker_restarted = true;
-          break;
-        }
-        if (live.active_jobs >= live.max_jobs ||
-            worker_slots_[target.id] >= live.max_jobs) {
-          candidates[*choice.index].free = false;
-          continue;
-        }
-      }
-      selected = target;
-      break;
-    }
-    if (!selected.id.empty()) break;
-    if (!worker_restarted)
-      worker_selection_cv_.wait_for(lock, std::chrono::milliseconds(100));
-    lock.unlock();
-    const auto current = remote_targets(build.cancel);
-    const auto unchanged = [measured](const RemoteTarget& a,
-                                      const RemoteTarget& b) {
-      return a.id == b.id && a.server_id == b.server_id &&
-             a.available == b.available && a.native_system == b.native_system &&
-             a.resource_limits == b.resource_limits &&
-             (!measured || a.probe_revision == b.probe_revision);
-    };
-    if (worker_restarted || !std::ranges::equal(targets, current, unchanged)) {
-      targets = current;
-      measured = measure_targets();
-    } else {
-      targets = current;
-    }
-    lock.lock();
-  }
-  ++worker_slots_[selected.id];
-  lock.unlock();
-  auto release = [this, id = selected.id] {
-    std::lock_guard guard(worker_selection_mutex_);
-    --worker_slots_[id];
-    worker_selection_cv_.notify_all();
-  };
-  try {
-    auto execution =
-        selected.id == kLocalExecutionService
-            ? execution_service_->prepare(node, directory, build)
-            : remote_execution_->prepare(selected, node, directory, build);
-    if (node.settings.reuse_worker) {
-      std::lock_guard guard(worker_selection_mutex_);
-      resident_targets_[card] = selected.id;
-    }
-    return std::make_unique<SelectedExecution>(std::move(execution), release);
-  } catch (...) {
-    release();
-    throw;
+      cache_usage_ = std::make_unique<CacheUsage>(opts_.usage_roots_dir);
   }
 }
 
@@ -910,11 +352,14 @@ auto Service::host_path_binds(const Node& node) const
     }
     return result;
   }
-  json::Members bindings;
+  std::map<std::string, Tsugumi::State::HostPathBindingT, std::less<>>
+      bindings;
   if (!opts_.control_dir.empty())
-    if (const auto text =
-            fs::read_file(opts_.control_dir / "host-path-bindings.json"))
-      bindings = json::Object(*text);
+    if (const auto bytes =
+            fs::read_file(opts_.control_dir / "host-path-bindings.bin"))
+      if (auto file = flat::decode<Tsugumi::State::HostPathBindings>(*bytes))
+        for (auto& binding : file->bindings)
+          bindings.emplace(binding->key, std::move(*binding));
   std::vector<WorkerSpawn::Bind> result;
   for (const auto& grant : node.settings.grants.host_paths) {
     const auto key = node.project_dir + grant.name;
@@ -929,11 +374,10 @@ auto Service::host_path_binds(const Node& node) const
                        "' is unbound. Choose its folder in Project Settings > "
                        "Host Paths.",
                    hint);
-    const auto binding = json::Object(entry->second);
-    const auto path = json::Text(binding, "path");
+    const auto& path = entry->second.path;
+    const auto write = entry->second.write;
     if (!opts_.host_folders.empty() &&
-        (path.empty() ||
-         (grant.write && json::Get(binding, "write") != "true"))) {
+        (path.empty() || (grant.write && !write))) {
       hint.emplace_back("host_path_refresh", "true");
       throw Failed(FailureKind::not_found,
                    "Host path '" + grant.name +
@@ -953,7 +397,7 @@ auto Service::host_path_binds(const Node& node) const
     }
     std::error_code ec;
     if (source.empty() || !stdfs::is_directory(source, ec) ||
-        (grant.write && json::Get(binding, "write") != "true"))
+        (grant.write && !write))
       throw Failed(FailureKind::not_found,
                    "Host path '" + grant.name +
                        "' is unavailable. Choose its folder in Project "
@@ -965,133 +409,30 @@ auto Service::host_path_binds(const Node& node) const
   return result;
 }
 
-auto Service::card_secrets(const Node& node, std::stop_token stop) const
-    -> std::vector<std::pair<std::string, std::string>> {
-  const auto& names = node.settings.secrets;
-  if (names.empty()) return {};
-  if (packed_builds_)
-    throw Failed(FailureKind::unsupported,
-                 "packed apps cannot resolve Card secrets");
-  WorkerSecrets supplied;
-  auto& values = supplied.values;
-  try {
-    values = remote_jobs_.card_secrets(names, stop);
-  } catch (const std::exception& error) {
-    throw Failed(FailureKind::not_found,
-                 "the Card's secrets are unavailable (" +
-                     std::string(error.what()) +
-                     "): open the project from the Tsugumi app or Web UI");
-  }
-  WorkerSecrets result;
-  auto& ordered = result.values;
-  ordered.reserve(names.size());
-  std::string missing;
-  for (const auto& name : names) {
-    const auto found = std::ranges::find_if(
-        values, [&](const auto& value) { return value.first == name; });
-    if (found == values.end() || found->second.empty())
-      missing += (missing.empty() ? "" : ", ") + name;
-    else
-      ordered.push_back(*found);
-  }
-  if (!missing.empty())
-    throw Failed(FailureKind::not_found,
-                 "Card secret not set: " + missing +
-                     ". Set it in Settings > Card secrets, then run again",
-                 {{"secrets", missing}});
-  return std::move(result.values);
-}
-
-auto Service::remote_targets(std::stop_token stop) const
-    -> std::vector<RemoteTarget> {
-  const auto fill_local = [this](RemoteTarget& local) {
-    local.available = true;
-    local.native_system = native_system();
-    local.systems = NixRunner::execution_systems();
-    local.resource_limits = worker_limits_available();
-    local.namespace_isolation = worker_has_bwrap();
-    local.gui = opts_.gcroots_dir.empty() && worker_gui_available();
-  };
+auto Service::read_run_secrets(const std::set<std::string>& names,
+                               std::stop_token stop) const
+    -> std::shared_ptr<const RunSecrets> {
+  auto secrets = std::make_shared<RunSecrets>();
+  if (names.empty()) return secrets;
   if (packed_builds_) {
-    RemoteTarget local;
-    local.id = kLocalExecutionService;
-    fill_local(local);
-    return {std::move(local)};
+    secrets->unavailable_ = FailureData::make(
+        FailureKind::unsupported, "packed apps cannot resolve Card secrets");
+    return secrets;
   }
   try {
-    auto targets = remote_jobs_.catalog(stop);
-    auto local =
-        std::ranges::find(targets, kLocalExecutionService, &RemoteTarget::id);
-    if (local == targets.end()) {
-      RemoteTarget target;
-      target.id = kLocalExecutionService;
-      target.available = true;
-      targets.insert(targets.begin(), std::move(target));
-      local = targets.begin();
-    }
-    const bool local_available = local->available;
-    fill_local(*local);
-    local->available = local_available;
-    std::rotate(targets.begin(), local, local + 1);
-    return targets;
-  } catch (const std::exception&) {
-    RemoteTarget local;
-    local.id = kLocalExecutionService;
-    fill_local(local);
-    return {std::move(local)};
+    secrets->values_ =
+        remote_jobs_.card_secrets({names.begin(), names.end()}, stop);
+  } catch (const std::exception& error) {
+    secrets->unavailable_ = FailureData::make(
+        FailureKind::not_found,
+        "the Card's secrets are unavailable (" + std::string(error.what()) +
+            "): open the project from the Tsugumi app or Web UI");
   }
+  return secrets;
 }
 
 auto Service::start_remote_cleanup() -> void {
   scheduler_->start_remote_cleanup();
-}
-
-auto Service::execution_diagnostic(const Node& node,
-                                   const std::vector<RemoteTarget>& targets)
-    -> std::optional<Diag> {
-  const auto& settings = node.settings;
-  if (node.kind != CardType::Code) return std::nullopt;
-  const auto error = [&](std::string message) -> Diag {
-    return {true, "invalid_setting", std::move(message), node.path, {}, {}};
-  };
-  const auto unavailable = [&](const RemoteTarget& target) {
-    return error(target.unavailable_reason.empty()
-                     ? "execution service " + target.id + " is not available"
-                     : target.unavailable_reason);
-  };
-  const auto local_diagnostic =
-      [&](const RemoteTarget& target) -> std::optional<Diag> {
-    if (auto message = unsupported_local_option(settings, target);
-        !message.empty())
-      return error(std::move(message));
-    if (auto message = effective_local_options(settings); !message.empty())
-      return Diag{false,
-                  "sandbox_effective_settings",
-                  std::move(message),
-                  node.path,
-                  {},
-                  {}};
-    return std::nullopt;
-  };
-  const RemoteTarget* blocked = nullptr;
-  const RemoteTarget* local = nullptr;
-  for (const auto& target : targets) {
-    if (target.id == kLocalExecutionService) {
-      local = &target;
-      continue;
-    }
-    if (!supports_remote_options(settings) ||
-        (settings.sandbox.limits.limited() && !target.resource_limits))
-      continue;
-    if (target.available) return std::nullopt;
-    if (!blocked) blocked = &target;
-  }
-  if (local && local->available) {
-    auto diagnostic = local_diagnostic(*local);
-    if (!diagnostic || !diagnostic->error || !blocked) return diagnostic;
-  }
-  if (blocked) return unavailable(*blocked);
-  return error("no registered worker supports the Card settings");
 }
 
 void Service::shutdown() {
@@ -1102,7 +443,7 @@ void Service::shutdown() {
     shell_stopping_ = true;
     // Accepted saves drain with the mutation lane. Only a peer disconnect
     // cancels its save; stopping the service must not discard accepted edits.
-    for (const auto& [key, cancelled] : shell_cancellations_)
+    for (const auto& [_, cancelled] : shell_cancellations_)
       cancelled->store(true);
   }
   if (shell_lane_) shell_lane_->stop();
@@ -1118,61 +459,6 @@ void Service::shutdown() {
   if (mutation_lane_) mutation_lane_->stop();
   if (read_pool_) read_pool_->stop();
   cache_usage_.reset();
-}
-
-std::vector<std::string> Service::capabilities() {
-  std::vector<std::string> caps = {"SessionHello",
-                                   "ProjectActivity",
-                                   "ProjectHostRequirements",
-                                   "ProjectOpen",
-                                   "ProjectInspect",
-                                   "ProjectSave",
-                                   "ProjectReload",
-                                   "ProjectValidate",
-                                   "ProjectCacheClear",
-                                   "ProjectCacheUsage",
-                                   "RunScratchDelete",
-                                   "RunHistoryDelete",
-                                   "RunCategoryDelete",
-                                   "OperationGet",
-                                   "ProjectFileList",
-                                   "ProjectFileStat",
-                                   "ProjectFileRead",
-                                   "OutputTypes",
-                                   "InputTypes",
-                                   "EvaluateNix",
-                                   "RunPlan",
-                                   "Run",
-                                   "RunCancel",
-                                   "RunStatus",
-                                   "ProjectShell",
-                                   "RunEnvironments",
-                                   "RunEnvironmentPaths",
-                                   "RunEnvironmentUses",
-                                   "RunHistory",
-                                   "RunInvocations",
-                                   "RunLatestInvocations",
-                                   "RunRecord",
-                                   "RunValueRead",
-                                   "ArtifactList",
-                                   "ArtifactRead",
-                                   "LogRange",
-                                   "ViewClose",
-                                   "ViewSend",
-                                   "ViewCredit",
-                                   "ViewSave",
-                                   "CardViewRead",
-                                   "NixPathLockSource",
-                                   "RewriteParamLiteral",
-                                   "VersionInit",
-                                   "VersionMark",
-                                   "VersionCheckout",
-                                   "VersionGraph",
-                                   "VersionCanvas",
-                                   "VersionNote",
-                                   "VersionDiff",
-                                   "VersionComments"};
-  return caps;
 }
 
 void Service::reply(const RequestIn& req, std::string bytes) {
@@ -1203,12 +489,19 @@ std::pair<std::string, bool> Service::hello(const RequestIn& in) {
     return failure(FailureKind::permission_denied,
                    "this endpoint serves a different project");
   FBB b;
-  auto caps = capabilities();
-  std::vector<flatbuffers::Offset<flatbuffers::String>> cv;
-  for (const auto& c : caps) cv.push_back(b.CreateString(c));
-  auto r = R::CreateHelloResult(b, b.CreateString(store_->project_id()),
-                                b.CreateString(opts_.server_instance_id),
-                                b.CreateVector(cv));
+  std::vector<std::string_view> capabilities;
+  for (const auto request : R::EnumValuesRequestPayload()) {
+    if (request == R::RequestPayload::NONE ||
+        request == R::RequestPayload::CoreTraceRequest)
+      continue;
+    std::string_view name = R::EnumNameRequestPayload(request);
+    name.remove_suffix(std::string_view("Request").size());
+    capabilities.push_back(name);
+  }
+  auto r = R::CreateHelloResult(
+      b, b.CreateString(store_->project_id()),
+      b.CreateString(opts_.server_instance_id),
+      b.CreateVectorOfStrings(capabilities.begin(), capabilities.end()));
   auto response = wire::reply(b, in.request_id, R::ReplyPayload::HelloResult,
                               r.Union());
   if (h->client() == Tsugumi::Trace::Client::MacOS ||
@@ -1234,9 +527,8 @@ void Service::disconnected(ConnId conn) {
   }
   std::lock_guard<std::mutex> l(subs_mu_);
   subscriptions_.erase(conn);
-  end_views(conn);
+  stop_presenting(conn);
   ui_connections_.erase(conn);
-  if (ui_owner_ == conn) ui_owner_.reset();
 }
 
 void Service::on_lane(Lane& lane, RequestIn req,
@@ -1247,7 +539,7 @@ void Service::on_lane(Lane& lane, RequestIn req,
     std::lock_guard lock(cancellations_mu_);
     save_cancellations_[key] = req.cancelled;
   }
-  bool ok = lane.submit([this, req, fn]() mutable {
+  bool ok = req.submit(lane, [this, req, fn]() mutable {
     auto cleanup = [this, &req](void*) {
       if (!req.cancelled) return;
       std::lock_guard lock(cancellations_mu_);
@@ -1288,7 +580,6 @@ void Service::dispatch(RequestIn req) {
       case P::CardViewReadRequest:
       case P::ViewSendRequest:
       case P::ViewCreditRequest:
-      case P::ViewCloseRequest:
         break;
       case P::RunHistoryRequest:
       case P::RunInvocationsRequest:
@@ -1387,16 +678,12 @@ void Service::dispatch(RequestIn req) {
       return on_lane(m, std::move(req), &Service::cache_clear);
     case P::ProjectCacheUsageRequest:
       return on_lane(r, std::move(req), &Service::cache_usage);
-    case P::RunScratchDeleteRequest:
-      return on_lane(m, std::move(req), &Service::scratch_delete);
     case P::RunCategoryDeleteRequest:
       return on_lane(m, std::move(req), &Service::history_category_delete);
     case P::RunHistoryDeleteRequest:
       return on_lane(m, std::move(req), &Service::history_delete);
     case P::RunRequest:
       return on_lane(m, std::move(req), &Service::run);
-    case P::VersionInitRequest:
-      return on_lane(m, std::move(req), &Service::version_init);
     case P::VersionMarkRequest:
       return on_lane(m, std::move(req), &Service::version_mark);
     case P::VersionCheckoutRequest:
@@ -1432,6 +719,8 @@ void Service::dispatch(RequestIn req) {
     case P::RewriteParamLiteralRequest:
       return on_lane(r, std::move(req),
                      &Service::rewrite_param_literal_request);
+    case P::CardDependenciesRequest:
+      return on_lane(r, std::move(req), &Service::card_dependencies);
     case P::EvaluateNixRequest:
       return on_lane(r, std::move(req), &Service::evaluate_nix);
     case P::RunPlanRequest:
@@ -1450,12 +739,6 @@ void Service::dispatch(RequestIn req) {
       return on_lane(r, std::move(req), &Service::run_latest_invocations);
     case P::ProjectShellRequest:
       return dispatch_shell(std::move(req));
-    case P::RunEnvironmentsRequest:
-      return on_lane(r, std::move(req), &Service::run_environments);
-    case P::RunEnvironmentUsesRequest:
-      return on_lane(r, std::move(req), &Service::run_environment_uses);
-    case P::RunEnvironmentPathsRequest:
-      return on_lane(r, std::move(req), &Service::run_environment_paths);
     case P::RunRecordRequest:
       return on_lane(r, std::move(req), &Service::run_record);
     case P::RunValueReadRequest:
@@ -1470,8 +753,14 @@ void Service::dispatch(RequestIn req) {
       return on_lane(r, std::move(req), &Service::view_send);
     case P::ViewCreditRequest:
       return on_lane(r, std::move(req), &Service::view_credit);
-    case P::ViewCloseRequest:
-      return on_lane(r, std::move(req), &Service::view_close);
+    case P::ViewPictureRequest:
+      return on_lane(r, std::move(req), &Service::view_picture);
+    case P::RunViewPicturesRequest:
+      return on_lane(r, std::move(req), &Service::run_view_pictures);
+    case P::RunCheckpointsRequest:
+      return on_lane(r, std::move(req), &Service::run_checkpoints);
+    case P::RunViewPictureReadRequest:
+      return on_lane(r, std::move(req), &Service::run_view_picture_read);
     case P::ViewSaveRequest:
       return on_lane(r, std::move(req), &Service::view_save);
     case P::CardViewReadRequest:
@@ -1506,10 +795,6 @@ std::string Service::receipt_reply(uint64_t request_id,
     case R::ReceiptValue::ProjectCacheClearResult:
       type = R::ReplyPayload::ProjectCacheClearResult;
       tname = "Tsugumi.RPC.ProjectCacheClearResult";
-      break;
-    case R::ReceiptValue::RunScratchDeleteResult:
-      type = R::ReplyPayload::RunScratchDeleteResult;
-      tname = "Tsugumi.RPC.RunScratchDeleteResult";
       break;
     case R::ReceiptValue::RunCategoryDeleteResult:
       type = R::ReplyPayload::RunCategoryDeleteResult;
@@ -1559,44 +844,50 @@ bool Service::replay_or_join(RequestIn& req, const std::string& op_id,
                              const std::string& digest) {
   if (!crypto::is_operation_id(op_id))
     throw Failed(FailureKind::invalid_request, "invalid op_id");
+  const auto pending_digest = kind + ":" + digest;
+  const auto join_pending = [&] {
+    auto it = pending_ops_.find(op_id);
+    if (it == pending_ops_.end()) return false;
+    if (it->second.digest != pending_digest)
+      throw Failed(FailureKind::operation_conflict,
+                   "op_id is pending for a different request");
+    it->second.waiters.emplace_back(req.conn, req.request_id);
+    return true;
+  };
+  // The pending entry publishes before the durable shell uncertainty marker
+  // and disappears after the final receipt. Read them in the same order.
+  std::unique_lock lock(ops_mu_, std::defer_lock);
   if (kind == "shell") {
-    // A running shell has a durable uncertainty receipt. In this process,
-    // duplicate callers wait for its final result instead of reading that
-    // marker.
-    std::lock_guard lock(ops_mu_);
-    if (auto it = pending_ops_.find(op_id); it != pending_ops_.end()) {
-      if (it->second.digest != kind + ":" + digest)
-        throw Failed(FailureKind::operation_conflict,
-                     "op_id is pending for a different request");
-      it->second.waiters.emplace_back(req.conn, req.request_id);
-      return true;
-    }
+    lock.lock();
+    if (join_pending()) return true;
   }
   std::optional<Receipt> rc = store_->receipt(op_id);
   if (!rc) {
     auto row = history_->read(
         [&](sql::Db& db) { return History::receipt(db, op_id); });
-    if (row) rc = Receipt{op_id, row->kind, row->digest, row->bytes};
+    if (row && row->pending) {
+      if (row->kind != kind || row->digest != digest)
+        throw Failed(FailureKind::operation_conflict,
+                     "op_id is pending for a different request");
+    } else if (row) {
+      rc = Receipt{op_id, row->kind, row->digest, row->bytes};
+    }
   }
   if (rc) {
     if (rc->kind != kind || rc->digest != digest)
       throw Failed(FailureKind::operation_conflict,
                    "op_id was already used for a different request",
                    {{"op_id", op_id}});
+    // A category receipt can already exist after unlink failed. Finish its
+    // durable cleanup before acknowledging the retry.
+    if (kind == "history_category_delete")
+      history_->write_sync([](sql::Db&) {}, History::Sync::reclaim);
     reply(req, receipt_reply(req.request_id, rc->bytes, true));
     return true;
   }
-  std::lock_guard<std::mutex> l(ops_mu_);
-  auto it = pending_ops_.find(op_id);
-  if (it != pending_ops_.end()) {
-    if (it->second.digest != kind + ":" + digest)
-      throw Failed(FailureKind::operation_conflict,
-                   "op_id is pending for a different request",
-                   {{"op_id", op_id}});
-    it->second.waiters.emplace_back(req.conn, req.request_id);
-    return true;
-  }
-  pending_ops_[op_id] = Pending{kind + ":" + digest, {}};
+  if (!lock.owns_lock()) lock.lock();
+  if (join_pending()) return true;
+  pending_ops_[op_id] = Pending{pending_digest, {}};
   return false;
 }
 
@@ -1722,7 +1013,7 @@ RunStatusData Service::current_run_status() {
   if (auto s = scheduler_->active_status()) return *s;
   auto last =
       history_->read([](sql::Db& db) { return History::latest_run(db); });
-  if (last) return last->status;
+  if (last) return recorded_status(*last);
   return RunStatusData{};
 }
 
@@ -1743,7 +1034,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
   auto diags = wire::diagnostics(b, diagnostics);
   auto run = wire::run_status(b, current_run_status());
   auto pid = b.CreateString(store_->project_id());
-  auto pj = b.CreateString(doc.project_json);
+  auto pj = wire::project(b, doc);
   auto lj = b.CreateVector(reinterpret_cast<const uint8_t*>(doc.layout.data()),
                            doc.layout.size());
   std::vector<flatbuffers::Offset<R::ExecutionService>> services;
@@ -1764,7 +1055,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
 #endif
     const auto sandbox = R::CreateSandboxCapabilities(
         b, filesystem, isolation, isolation, isolation, network, target.gui,
-        host_paths, remote, remote);
+        host_paths);
     services.push_back(R::CreateExecutionService(
         b, b.CreateString(target.id), b.CreateString(target.native_system),
         b.CreateVectorOfStrings(target.systems),
@@ -1773,7 +1064,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
         target.available, target.resource_limits,
         target.max_jobs ? flatbuffers::Optional(target.max_jobs)
                         : flatbuffers::nullopt,
-        sandbox));
+        sandbox, target.capacity.cpu_millis, target.capacity.memory_bytes));
   }
   auto execution_services = b.CreateVector(services);
   flatbuffers::Offset<flatbuffers::Vector<uint8_t>> view;
@@ -1793,7 +1084,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
   sb.add_project_id(pid);
   sb.add_rev(doc.rev);
   sb.add_execution_rev(doc.execution_rev);
-  sb.add_project_json(pj);
+  sb.add_project(pj);
   sb.add_layout(lj);
   sb.add_definitions(defs_v);
   sb.add_sources(src);
@@ -1809,29 +1100,24 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
   return sb.Finish();
 }
 
-std::string Service::snapshot_reply(uint64_t request_id, const Document& doc,
-                                    const std::optional<std::string>& view_id,
-                                    bool open, const std::string& sub_id,
-                                    const ViewRecord* view) {
-  FBB b(1 << 16);
-  auto snap = snapshot(b, doc, view_id, view);
-  std::string out;
-  if (open) {
-    auto r = R::CreateOpenResult(b, snap, b.CreateString(sub_id), uint64_t(1));
-    out = wire::reply(b, request_id, R::ReplyPayload::OpenResult, r.Union());
-  } else {
-    out = wire::reply(b, request_id, R::ReplyPayload::ProjectSnapshot,
-                      snap.Union());
-  }
-  check_frame(out.size(), "the snapshot");
-  return out;
+auto Service::finish_open(FBB& b, uint64_t request_id, const Document& doc,
+                          const std::optional<std::string>& view_id,
+                          const std::string& sub_id, const ViewRecord* view,
+                          const std::string& moved) -> void {
+  const auto snap = snapshot(b, doc, view_id, view);
+  const auto open =
+      R::CreateOpenResult(b, snap, b.CreateString(sub_id), uint64_t(1),
+                          moved.empty() ? 0 : b.CreateString(moved));
+  wire::finish_reply(b, request_id, R::ReplyPayload::OpenResult, open.Union());
+  check_frame(b.GetSize(), "the snapshot");
 }
 
 void Service::check_snapshot(const Document& doc) {
   // The open envelope is larger than inspect and a view can grow independently
   // of the document. Reserve the full view payload allowed by ViewSave.
   static const ViewRecord largest_view{1, std::string(kMaxViewBytes, ' ')};
-  snapshot_reply(1, doc, kExampleId, true, kExampleId, &largest_view);
+  FBB b(1 << 16);
+  finish_open(b, 1, doc, kExampleId, kExampleId, &largest_view);
 }
 
 namespace {
@@ -1842,20 +1128,17 @@ flatbuffers::Offset<R::DocumentDelta> delta_offset(FBB& b, const Delta& d) {
   for (const auto& id : d.definitions_upsert)
     ups.push_back(wire::definition(b, id, doc.definitions.at(id)));
   auto ups_v = b.CreateVector(ups);
-  std::vector<flatbuffers::Offset<flatbuffers::String>> rem;
-  for (const auto& id : d.definitions_removed)
-    rem.push_back(b.CreateString(id));
-  auto rem_v = b.CreateVector(rem);
+  auto rem_v = b.CreateVectorOfStrings(d.definitions_removed.begin(),
+                                       d.definitions_removed.end());
   auto src_v = manifest(b, doc, &d.sources_upsert);
-  std::vector<flatbuffers::Offset<flatbuffers::String>> srem;
-  for (const auto& p : d.sources_removed) srem.push_back(b.CreateString(p));
-  auto srem_v = b.CreateVector(srem);
+  auto srem_v = b.CreateVectorOfStrings(d.sources_removed.begin(),
+                                        d.sources_removed.end());
   auto res = wire::resolution(b, *doc.resolution);
   auto diags = wire::diagnostics(b, doc.resolution->diags);
   auto op = b.CreateString(d.op_id);
   auto origin = b.CreateString(d.origin);
-  auto pj = d.project_changed ? b.CreateString(doc.project_json)
-                              : flatbuffers::Offset<flatbuffers::String>();
+  auto pj = d.project_changed ? wire::project(b, doc)
+                              : flatbuffers::Offset<Tsugumi::Document::Project>();
   auto lj = d.layout_changed
                 ? b.CreateVector(
                       reinterpret_cast<const uint8_t*>(doc.layout.data()),
@@ -1867,7 +1150,7 @@ flatbuffers::Offset<R::DocumentDelta> delta_offset(FBB& b, const Delta& d) {
   db.add_execution_rev(d.execution_rev);
   db.add_op_id(op);
   db.add_origin(origin);
-  if (d.project_changed) db.add_project_json(pj);
+  if (d.project_changed) db.add_project(pj);
   if (d.layout_changed) {
     db.add_layout(lj);
     db.add_layout_changed(true);
@@ -1979,18 +1262,16 @@ void Service::open_project(RequestIn& req) {
   // notification.
   auto doc = store_->current();
   const auto view = view_id ? load_view(*view_id) : std::nullopt;
-  std::string bytes = snapshot_reply(req.request_id, *doc, view_id, true, sub,
-                                     view ? &*view : nullptr);
+  FBB b(1 << 16);
+  const auto moved = view_id ? pending_project_move(store_->state_dir()) : "";
+  finish_open(b, req.request_id, *doc, view_id, sub, view ? &*view : nullptr,
+              moved);
+  std::string bytes(reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize());
   {
     std::lock_guard<std::mutex> l(subs_mu_);
     if (req.connection_stop.stop_requested()) return;
-    if (ui_connections_.contains(req.conn)) {
-      if (ui_owner_ && ui_owner_ != req.conn)
-        throw Failed(FailureKind::project_in_use,
-                     "the project is open in another UI connection");
-      ui_owner_ = req.conn;
-    }
-    end_views(req.conn);
+    if (!moved.empty()) acknowledge_project_move(store_->state_dir());
+    stop_presenting(req.conn);
     subscriptions_[req.conn] = sub;
     server_->subscribe(req.conn, sub, std::move(bytes));
   }
@@ -1998,8 +1279,8 @@ void Service::open_project(RequestIn& req) {
 
 namespace {
 
-std::vector<ChangeIn> decode_changes(
-    const flatbuffers::Vector<flatbuffers::Offset<R::DocumentChange>>* list) {
+auto decode_changes(
+    const flatbuffers::Vector<flatbuffers::Offset<R::DocumentChange>>* list) -> std::vector<ChangeIn> try {
   std::vector<ChangeIn> out;
   if (!list) return out;
   for (const auto* c : *list) {
@@ -2007,13 +1288,19 @@ std::vector<ChangeIn> decode_changes(
     switch (c->value_type()) {
       case R::DocumentChangeValue::SetProject:
         ch.kind = ChangeIn::Kind::SetProject;
-        ch.json = c->value_as_SetProject()->json()->str();
+        ch.json = document_text::print(*c->value_as_SetProject()->project());
         break;
       case R::DocumentChangeValue::SetProjectLock: {
         const auto* lock = c->value_as_SetProjectLock();
         ch.kind = ChangeIn::Kind::SetProjectLock;
         ch.path = lock->path()->str();
-        if (lock->json()) ch.lock_json = lock->json()->str();
+        if (const auto* update = lock->content_as_Update())
+          ch.lock_json = document_text::print(*update);
+        else if (const auto* copy = lock->content_as_LockFileCopy())
+          ch.lock_json.emplace(reinterpret_cast<const char*>(copy->bytes()->data()),
+                               copy->bytes()->size());
+        else if (lock->content_type() != R::LockContent::NONE)
+          throw Failed(FailureKind::invalid_request, "unknown lock content");
         if (lock->base_hash()) ch.base_hash = lock->base_hash()->str();
         break;
       }
@@ -2027,7 +1314,7 @@ std::vector<ChangeIn> decode_changes(
         const auto* p = c->value_as_PutDefinition();
         ch.kind = ChangeIn::Kind::PutDefinition;
         ch.id = p->id()->str();
-        ch.json = p->card_json()->str();
+        ch.json = document_text::card_input(*p->card());
         // An empty optional document is one not given (a model fills in every
         // field). Neither file is ever empty. The README and comments stay:
         // they may hold the user's intent, and leaving a field blank must not
@@ -2036,10 +1323,8 @@ std::vector<ChangeIn> decode_changes(
           ch.readme = p->readme()->str();
         ch.keep_readme =
             p->keep_readme() || (p->readme() && p->readme()->size() == 0);
-        if (p->comments_json() && p->comments_json()->size() > 0)
-          ch.comments_json = p->comments_json()->str();
-        ch.keep_comments = p->keep_comments() ||
-                           (p->comments_json() && p->comments_json()->size() == 0);
+        if (p->comments()) ch.comments_json = document_text::print(*p->comments());
+        ch.keep_comments = p->keep_comments();
         break;
       }
       case R::DocumentChangeValue::RemoveDefinition:
@@ -2083,6 +1368,8 @@ std::vector<ChangeIn> decode_changes(
     out.push_back(std::move(ch));
   }
   return out;
+} catch (const DocumentError& error) {
+  throw Failed(FailureKind::invalid_document, error.what());
 }
 
 auto require_base_rev(std::optional<uint64_t> base_rev) -> void {
@@ -2100,13 +1387,16 @@ auto RequireApprovedPermissions(
       approved.insert(permission->str());
   std::vector<std::pair<std::string, std::string>> missing;
   for (const auto& widening : permissions::widenings(before, after))
-    if (!approved.contains(widening))
+    if (!approved.erase(widening))
       missing.emplace_back("permission", widening);
   if (!missing.empty())
     throw Failed(
         FailureKind::approval_required,
         "this change widens permissions absent from approved_permissions",
         std::move(missing));
+  if (!approved.empty())
+    throw Failed(FailureKind::operation_conflict,
+                 "the approved permission targets changed");
 }
 
 }  // namespace
@@ -2170,23 +1460,18 @@ void Service::save(RequestIn& req) {
     if (opts_.fault == "save_throws")
       throw std::runtime_error("injected: not a Failed");
     // Compare permissions only when the caller requests this mechanism.
-    if (r->check_permissions() && staged.effective) {
-      store_->resolve_staged(staged);
+    const auto* approvals = r->approved_permissions();
+    if (r->check_permissions() && (staged.effective || (approvals && approvals->size()))) {
+      if (staged.effective) store_->resolve_staged(staged);
       RequireApprovedPermissions(base->resolution.get(),
-                                 *staged.doc->resolution,
-                                 r->approved_permissions());
+          staged.effective ? *staged.doc->resolution : *base->resolution, approvals);
     }
-    if (staged.effective &&
-        staged.doc->execution_fingerprint != base->execution_fingerprint) {
-      if (auto active = scheduler_->active_status())
-        throw Failed(FailureKind::busy,
-                     "a run is in progress; computational changes are rejected "
-                     "until it ends",
-                     {{"run_id", *active->run_id}});
-    }
+    // The active run keeps executing the revision it started with; only the
+    // definition files it still reads from the project folder must stay.
+    if (staged.effective) require_unread_by_run(*base, *staged.doc);
     const auto response =
         prepare_save_reply(staged, *base, r->operation_data());
-    complete_save(req, op_id, "save", digest, *base, staged, response,
+    complete_save(req, op_id, "save", digest, staged, response,
                   check_cancelled);
   } catch (const Failed& f) {
     // The caller can explicitly retry a host operation after a revision
@@ -2204,15 +1489,76 @@ void Service::save(RequestIn& req) {
   }
 }
 
+namespace {
+auto changed_sources(const Document& before, const Document& after)
+    -> std::vector<std::string> {
+  std::vector<std::string> out;
+  auto a = before.sources.begin();
+  auto b = after.sources.begin();
+  while (a != before.sources.end() || b != after.sources.end()) {
+    if (b == after.sources.end() ||
+        (a != before.sources.end() && a->first < b->first)) {
+      out.push_back((a++)->first);
+    } else if (a == before.sources.end() || b->first < a->first) {
+      out.push_back((b++)->first);
+    } else {
+      if (a->second.hash != b->second.hash) out.push_back(a->first);
+      ++a;
+      ++b;
+    }
+  }
+  return out;
+}
+
+// Files the evaluator never reads: the document supplies them to the run.
+auto evaluated_definition_file(std::string_view name) -> bool {
+  return name != "_card.json" && name != "README.md" &&
+         name != "_comments.json" && name != "_inputs.fbs";
+}
+}  // namespace
+
+void Service::require_unread_by_run(const Document& before,
+                                    const Document& after) {
+  const auto reads = scheduler_->active_reads();
+  if (!reads) return;
+  const auto refuse = [&](const std::string& path, const std::string& what,
+                          std::optional<std::string> card) {
+    std::vector<std::pair<std::string, std::string>> args{
+        {"run_id", reads->run_id}, {"path", path}};
+    if (card) args.emplace_back("card", *card);
+    throw Failed(FailureKind::busy,
+                 "run " + reads->run_id + " still reads " + what +
+                     " from the project folder; save this change after the "
+                     "run ends, or cancel the run",
+                 args);
+  };
+  for (const auto& path : changed_sources(before, after)) {
+    if (reads->locks.contains(path)) refuse(path, path, std::nullopt);
+    auto it = reads->definitions.upper_bound(path);
+    if (it == reads->definitions.begin()) continue;
+    --it;
+    if (!path.starts_with(it->first) ||
+        !evaluated_definition_file(path.substr(it->first.size())))
+      continue;
+    const auto card = path_key(it->second);
+    refuse(path, "the definition of " + card, card);
+  }
+}
+
 void Service::complete_save(RequestIn& req, const std::string& op_id,
                             const std::string& kind, const std::string& digest,
-                            const Document& base, Store::Staged& staged,
+                            Store::Staged& staged,
                             const PreparedSaveReply& response,
                             const std::function<void()>& check_cancelled) {
   store_->commit(
       staged, kind, digest, [&](const Delta*) { return response.receipt; },
       check_cancelled);
-  if (staged.delta.doc) scheduler_->document_changed(base, *staged.delta.doc);
+  publish_save(req, op_id, staged, response);
+}
+
+auto Service::publish_save(RequestIn& req, const std::string& op_id,
+                           Store::Staged& staged,
+                           const PreparedSaveReply& response) -> void {
   reply(req, receipt_reply(req.request_id, response.receipt, false));
   if (staged.delta.doc) {
     publish_delta(staged.delta, response.notification_bytes);
@@ -2238,14 +1584,14 @@ void Service::reload(RequestIn& req) {
       throw Failed(FailureKind::busy, "a run is in progress",
                    {{"run_id", *active->run_id}});
     auto staged = store_->stage_reload(op_id, r->origin()->str());
-    if (r->check_permissions() && staged.effective) {
-      store_->resolve_staged(staged);
+    const auto* approvals = r->approved_permissions();
+    if (r->check_permissions() && (staged.effective || (approvals && approvals->size()))) {
+      if (staged.effective) store_->resolve_staged(staged);
       RequireApprovedPermissions(base->resolution.get(),
-                                 *staged.doc->resolution,
-                                 r->approved_permissions());
+          staged.effective ? *staged.doc->resolution : *base->resolution, approvals);
     }
     const auto response = prepare_save_reply(staged, *base);
-    complete_save(req, op_id, "reload", digest, *base, staged, response);
+    complete_save(req, op_id, "reload", digest, staged, response);
   } catch (const Failed& f) {
     store_failure_receipt(op_id, "reload", digest, f.failure);
     throw;
@@ -2279,47 +1625,35 @@ void Service::note_run_end(const RunStatusData& s,
   if (!s.commit || !s.run_id || !s.terminal()) return;
   VersionRunNote n;
   n.run_id = *s.run_id;
-  n.state = Tsugumi::Data::EnumNameRunState(s.state);
+  n.state = s.state;
   int64_t end = s.ended_at.value_or(0);
   int64_t start = s.started_at.value_or(s.accepted_at.value_or(end));
   n.ended = Versions::iso_utc(end);
   n.seconds = end > start ? static_cast<double>(end - start) / 1000.0 : 0;
   n.facts = facts;
   try {
-    versions_->note_run(*s.commit, n);
+    if (!versions_->note_run(*s.commit, n) || !server_) return;
+    Note note;
+    note.build = std::make_shared<const Note::Build>([id = n.run_id](FBB& b) {
+      return std::pair(R::NotificationPayload::VersionRunRecorded,
+                       R::CreateVersionRunRecorded(b, b.CreateString(id)).Union());
+    });
+    server_->broadcast(std::move(note));
   } catch (const std::exception& e) {
     log::warn(std::string("versions: no note for run ") + *s.run_id + ": " +
               e.what());
   }
 }
 
-void Service::version_init(RequestIn& req) {
-  version_operation(req, [&] { return versions_->init(); });
-}
-
 void Service::version_mark(RequestIn& req) {
-  const auto* r = project_request(req)->value_as_VersionMarkRequest();
-  version_operation(req, [&] {
-    if (!versions_->enabled())
-      throw Failed(FailureKind::invalid_request,
-                   "the project is not versioned yet");
-    return versions_->mark(r->name()->str(),
-                           r->message() ? r->message()->str() : "");
-  });
-}
-
-auto Service::version_operation(RequestIn& req,
-                                const std::function<std::string()>& operation)
-    -> void {
   const auto* request = project_request(req);
-  const auto* id = request->value_as_VersionInitRequest()
-                       ? request->value_as_VersionInitRequest()->op_id()
-                       : request->value_as_VersionMarkRequest()->op_id();
-  const auto op_id = id->str();
+  const auto* r = request->value_as_VersionMarkRequest();
+  const auto op_id = r->op_id()->str();
   const auto digest = request_digest(request);
   if (replay_or_join(req, op_id, "version", digest)) return;
   try {
-    const auto commit = operation();
+    const auto commit = versions_->mark(
+        r->name()->str(), r->message() ? r->message()->str() : "");
     auto receipt = version_receipt(op_id, commit, versions_->graph(1).branch);
     history_->write_sync([&](sql::Db& db) {
       History::put_receipt(db, op_id, "version", digest, receipt);
@@ -2340,7 +1674,7 @@ void Service::version_checkout(RequestIn& req) {
   const auto* r = project_request(req)->value_as_VersionCheckoutRequest();
   std::string op_id = r->op_id()->str();
   std::string digest = request_digest(project_request(req));
-  if (replay_or_join(req, op_id, "reload", digest)) return;
+  if (replay_or_join(req, op_id, "checkout", digest)) return;
   try {
     require_base_rev(r->base_rev());
     auto base = store_->current();
@@ -2350,25 +1684,34 @@ void Service::version_checkout(RequestIn& req) {
       f.current_rev = base->rev;
       throw Failed(f);
     }
+    if (store_->halted())
+      throw Failed(FailureKind::persistence_failed,
+                   "reopen the project to recover persistence");
     if (auto active = scheduler_->active_status())
       throw Failed(FailureKind::busy, "a run is in progress",
                    {{"run_id", *active->run_id}});
-    if (!versions_->enabled())
-      throw Failed(FailureKind::invalid_request,
-                   "the project is not versioned yet");
     Store::Staged staged;
     PreparedSaveReply response;
-    versions_->checkout(r->commit()->str(), [&](const stdfs::path& target) {
+    versions_->checkout(r->commit()->str(), op_id, [&](const stdfs::path& target) {
       staged = store_->stage_reload(op_id, r->origin()->str(), target);
       response = prepare_save_reply(staged, *base);
+    }, [&] {
+      store_->commit(staged, "checkout", digest,
+                     [&](const Delta*) { return response.receipt; });
     }, opts_.fault);
-    complete_save(req, op_id, "reload", digest, *base, staged, response);
+    publish_save(req, op_id, staged, response);
   } catch (const Failed& f) {
-    store_failure_receipt(op_id, "reload", digest, f.failure);
+    if (Versions::checkout_pending(opts_.root)) {
+      store_->halt();
+      finish_op(op_id, failure_receipt(op_id, f.failure));
+    } else {
+      store_failure_receipt(op_id, "checkout", digest, f.failure);
+    }
     throw;
   } catch (const std::exception& e) {
-    auto f = FailureData::make(FailureKind::internal_error, e.what());
-    store_failure_receipt(op_id, "reload", digest, f);
+    if (Versions::checkout_pending(opts_.root)) store_->halt();
+    auto f = FailureData::make(FailureKind::persistence_failed, e.what());
+    store_failure_receipt(op_id, "checkout", digest, f);
     throw Failed(f);
   }
 }
@@ -2378,10 +1721,8 @@ auto pack_comments(FBB& b, const std::vector<comments::Change>& changes) {
   std::vector<flatbuffers::Offset<R::VersionComment>> entries;
   for (const auto& c : changes)
     entries.push_back(R::CreateVersionComment(
-        b, b.CreateString(c.card), b.CreateString(c.text),
-        b.CreateString(c.change),
-        c.resolution.empty() ? 0 : b.CreateString(c.resolution),
-        c.by.empty() ? 0 : b.CreateString(c.by),
+        b, b.CreateString(c.card), b.CreateString(c.text), c.change,
+        c.resolution.empty() ? 0 : b.CreateString(c.resolution), c.by,
         b.CreateVectorOfStrings(c.cards)));
   return b.CreateVector(entries);
 }
@@ -2393,9 +1734,7 @@ void Service::version_graph(RequestIn& req) {
                             r->include_comments());
   FBB b(1 << 16);
   auto strings = [&](const std::vector<std::string>& v) {
-    std::vector<flatbuffers::Offset<flatbuffers::String>> o;
-    for (const auto& s : v) o.push_back(b.CreateString(s));
-    return b.CreateVector(o);
+    return b.CreateVectorOfStrings(v);
   };
   std::vector<flatbuffers::Offset<R::VersionCommit>> commits;
   for (const auto& c : g.commits) {
@@ -2403,8 +1742,7 @@ void Service::version_graph(RequestIn& req) {
     for (const auto& n : c.runs) {
       const auto facts = version_facts::run(n.facts);
       runs.push_back(R::CreateVersionRun(
-          b, b.CreateString(n.run_id), b.CreateString(n.state),
-          b.CreateString(n.ended), n.seconds, 0,
+          b, b.CreateString(n.run_id), n.state, b.CreateString(n.ended), n.seconds, 0,
           facts ? R::VersionRunFacts::Pack(b, facts.get()) : 0));
     }
     const auto facts = version_facts::commit(c.message);
@@ -2417,9 +1755,9 @@ void Service::version_graph(RequestIn& req) {
         facts ? R::VersionCommitFacts::Pack(b, facts.get()) : 0,
         r->include_comments() ? pack_comments(b, c.comments) : 0));
   }
-  auto vg = R::CreateVersionGraph(b, g.enabled, b.CreateString(g.head),
-                                  b.CreateString(g.branch), g.dirty,
-                                  b.CreateVector(commits));
+  auto vg =
+      R::CreateVersionGraph(b, b.CreateString(g.head), b.CreateString(g.branch),
+                            g.dirty, b.CreateVector(commits));
   auto bytes =
       wire::reply(b, req.request_id, R::ReplyPayload::VersionGraph, vg.Union());
   check_frame(bytes.size(), "the version graph");
@@ -2432,8 +1770,8 @@ void Service::version_canvas(RequestIn& req) {
   FBB b;
   std::vector<flatbuffers::Offset<R::VersionCanvasCard>> cards;
   for (const auto& c : canvas.cards)
-    cards.push_back(R::CreateVersionCanvasCard(b, b.CreateString(c.id),
-                                               b.CreateString(c.kind), c.fan));
+    cards.push_back(
+        R::CreateVersionCanvasCard(b, b.CreateString(c.id), c.kind, c.fan));
   std::vector<flatbuffers::Offset<R::VersionCanvasWire>> wires;
   for (const auto& [from, to] : canvas.wires)
     wires.push_back(R::CreateVersionCanvasWire(b, b.CreateString(from),
@@ -2505,12 +1843,10 @@ void Service::cache_clear(RequestIn& req) {
                            : opts_.gcroots_dir;
     fs::write_atomic(roots / ".name", opts_.root.filename().string(), 0644);
     FBB b;
-    std::vector<flatbuffers::Offset<flatbuffers::String>> del;
-    std::vector<flatbuffers::Offset<flatbuffers::String>> ret;
-    for (const auto& d : result.deleted) del.push_back(b.CreateString(d));
-    for (const auto& d : result.retained) ret.push_back(b.CreateString(d));
     auto cr = R::CreateProjectCacheClearResult(
-        b, b.CreateVector(del), b.CreateVector(ret), result.freed_bytes);
+        b, b.CreateVectorOfStrings(result.deleted.begin(), result.deleted.end()),
+        b.CreateVectorOfStrings(result.retained.begin(), result.retained.end()),
+        result.freed_bytes);
     std::string receipt = finish_receipt(
         b, op_id, R::ReceiptValue::ProjectCacheClearResult, cr.Union());
     history_->write_sync([&](sql::Db& db) {
@@ -2548,78 +1884,11 @@ void Service::cache_usage(RequestIn& req) {
               (opts_.usage_roots_dir.empty() && opts_.usage_file.empty())
           ? project_id()
           : opts_.gcroots_dir.filename().string();
-  if (auto latest = history_->read(History::latest_run))
-    result.protected_run = *latest->status.run_id;
   FBB builder;
   auto value = R::ProjectCacheUsageResult::Pack(builder, &result);
   reply(req,
         wire::reply(builder, req.request_id,
                     R::ReplyPayload::ProjectCacheUsageResult, value.Union()));
-}
-
-void Service::scratch_delete(RequestIn& req) {
-  const auto* r = project_request(req)->value_as_RunScratchDeleteRequest();
-  const auto op_id = r->op_id()->str();
-  const auto digest = request_digest(project_request(req));
-  if (replay_or_join(req, op_id, "scratch_delete", digest)) return;
-  try {
-    if (scheduler_->active_status() || history_->read(History::has_remote_jobs))
-      throw Failed(FailureKind::busy,
-                   "scratch cannot be deleted while a run "
-                   "or external results are pending");
-    const auto latest = history_->read(History::latest_run);
-    const auto protected_path = latest ? "runs/" + *latest->status.run_id : "";
-    std::set<std::string> paths;
-    // Validate the complete selection before deleting any part of it.
-    for (const auto* item : *r->paths()) {
-      if (!item)
-        throw Failed(FailureKind::invalid_request, "scratch folder is missing");
-      const auto path = item->str();
-      if (!(path.starts_with("runs/") && crypto::is_run_id(path.substr(5))))
-        throw Failed(FailureKind::invalid_request, "invalid scratch folder");
-      // Canonical decimal names have no case aliases.
-      if (std::ranges::equal(path, protected_path,
-                             [](unsigned char a, unsigned char b) {
-                               return std::tolower(a) == std::tolower(b);
-                             }))
-        throw Failed(FailureKind::busy,
-                     "the latest run's scratch is kept for reruns");
-      paths.insert(path);
-    }
-    uint64_t freed = 0;
-    std::map<std::string, uint64_t> sizes;
-    try {
-      for (const auto& entry : measure_run_scratch(run_scratch_))
-        sizes[entry.path] = entry.bytes.value_or(0);
-    } catch (const std::filesystem::filesystem_error&) {
-      // Measurement is advisory; removal repairs Card-created permissions.
-    }
-    std::vector<flatbuffers::Offset<flatbuffers::String>> deleted, retained;
-    FBB b;
-    for (const auto& path : paths) {
-      if (remove_run_scratch(run_scratch_ / path)) {
-        deleted.push_back(b.CreateString(path));
-        freed += sizes[path];
-      } else
-        retained.push_back(b.CreateString(path));
-    }
-    auto result = R::CreateRunScratchDeleteResult(
-        b, b.CreateVector(deleted), b.CreateVector(retained), freed);
-    auto receipt = finish_receipt(
-        b, op_id, R::ReceiptValue::RunScratchDeleteResult, result.Union());
-    history_->write_sync([&](sql::Db& db) {
-      History::put_receipt(db, op_id, "scratch_delete", digest, receipt);
-    });
-    reply(req, receipt_reply(req.request_id, receipt, false));
-    finish_op(op_id, receipt);
-  } catch (const Failed& f) {
-    store_failure_receipt(op_id, "scratch_delete", digest, f.failure);
-    throw;
-  } catch (const std::exception& e) {
-    auto failure = FailureData::make(FailureKind::persistence_failed, e.what());
-    store_failure_receipt(op_id, "scratch_delete", digest, failure);
-    throw Failed(failure);
-  }
 }
 
 void Service::history_category_delete(RequestIn& req) {
@@ -2635,7 +1904,8 @@ void Service::history_category_delete(RequestIn& req) {
       throw Failed(FailureKind::invalid_request, "invalid run id");
     if (category != R::RunRecordCategory::Logs &&
         category != R::RunRecordCategory::Values &&
-        category != R::RunRecordCategory::Artifacts)
+        category != R::RunRecordCategory::Artifacts &&
+        category != R::RunRecordCategory::Views)
       throw Failed(FailureKind::invalid_request, "invalid run record category");
     if (scheduler_->active_status() || history_->read(History::has_remote_jobs))
       throw Failed(FailureKind::busy,
@@ -2651,12 +1921,26 @@ void Service::history_category_delete(RequestIn& req) {
         b, b.CreateString(run_id), category);
     const auto receipt = finish_receipt(
         b, op_id, R::ReceiptValue::RunCategoryDeleteResult, result.Union());
-    history_->write_sync([&](sql::Db& db) {
-      History::delete_category(db, run_id, category);
-      History::put_receipt(db, op_id, kind, digest, receipt);
-    });
+    std::unique_lock pictures(pictures_mu_, std::defer_lock);
+    if (category == R::RunRecordCategory::Views) {
+      // A picture still on its way for this run is not recorded after this.
+      pictures.lock();
+      std::lock_guard lock(subs_mu_);
+      std::erase_if(pending_pictures_, [&](const auto& entry) {
+        return entry.second.picture.run_id == run_id;
+      });
+    }
+    history_->write_sync(
+        [&](sql::Db& db) {
+          History::delete_category(db, run_id, category);
+          History::put_receipt(db, op_id, kind, digest, receipt);
+        },
+        History::Sync::reclaim);
+    if (pictures.owns_lock()) pictures.unlock();
     if (category == R::RunRecordCategory::Artifacts)
       remove_run_artifacts(run_id);
+    // The project's copy stops naming the reclaimed files.
+    history_->copy_soon();
     Note note;
     note.build = std::make_shared<const Note::Build>([run_id, category](FBB& b) {
       return std::pair(R::NotificationPayload::RunCategoryDeleteResult,
@@ -2687,15 +1971,6 @@ void Service::history_delete(RequestIn& req) {
     if (scheduler_->active_status())
       throw Failed(FailureKind::busy,
                    "run history can only be deleted while no run is active");
-    std::optional<std::vector<std::string>> run_ids;
-    if (r->restrict_to_run_ids()) {
-      run_ids.emplace();
-      if (r->run_ids())
-        for (const auto* id : *r->run_ids()) run_ids->push_back(id->str());
-    } else if (r->run_ids() && r->run_ids()->size()) {
-      throw Failed(FailureKind::invalid_request,
-                   "run_ids requires restrict_to_run_ids");
-    }
     auto sizes = [&] {
       uint64_t n = 0;
       std::error_code ec;
@@ -2704,21 +1979,47 @@ void Service::history_delete(RequestIn& req) {
         if (stdfs::is_regular_file(f, ec)) n += stdfs::file_size(f, ec);
       return n;
     };
-    uint64_t before = sizes();
+    uint64_t before = 0;
     uint64_t files = 0;
-    auto ids = history_->delete_runs(r->ended_before(), run_ids);
-    for (const auto& id : ids) {
-      if (!crypto::is_run_id(id))
-        continue;  // a run id from a copy names no folder of ours
-      const auto runs = run_scratch_ / "runs";
-      const auto scratch = runs / id;
-      if (stdfs::is_directory(stdfs::symlink_status(runs)) &&
-          stdfs::is_directory(stdfs::symlink_status(scratch))) {
-        const auto scratch_size = fs::directory_size(scratch);
-        if (remove_run_scratch(scratch)) files += scratch_size;
-      }
-      files += remove_run_artifacts(id);
-    }
+    std::vector<std::string> ids;
+    history_->write_sync(
+        [&](sql::Db& db) {
+          auto pending = db.prepare(
+              "SELECT ids, artifact_bytes, database_bytes "
+              "FROM pending_history_deletions WHERE op_id=?");
+          pending.bind(1, op_id);
+          if (pending.step()) {
+            ids.clear();
+            for (const auto& id : json::Array(pending.text(0)))
+              ids.push_back(json::String(id));
+            files = pending.u64(1);
+            before = pending.u64(2);
+            return;
+          }
+          before = sizes();
+          files = 0;
+          ids = History::delete_runs(db, r->ended_before(), &files);
+          std::vector<std::string> encoded;
+          const auto root = store_->state_dir() / "artifacts";
+          if (stdfs::is_symlink(root))
+            throw std::runtime_error("artifact storage is a symbolic link");
+          for (const auto& id : ids) {
+            encoded.push_back(json::Quote(id));
+            if (crypto::is_run_id(id) && !stdfs::is_symlink(root / id))
+              files += fs::directory_size(root / id);
+          }
+          db.prepare("INSERT INTO pending_history_deletions VALUES(?,?,?,?,?)")
+              .bind(1, op_id)
+              .bind_blob(2, History::digest_blob(digest))
+              .bind(3, json::Encode(encoded))
+              .bind(4, files)
+              .bind(5, before)
+              .run();
+        },
+        History::Sync::reclaim);
+    if (opts_.fault == "after_history_delete") ::_exit(97);
+    for (const auto& id : ids)
+      if (crypto::is_run_id(id)) remove_run_artifacts(id);
     uint64_t after = sizes();
     FBB b;
     auto dr = R::CreateRunHistoryDeleteResult(
@@ -2727,12 +2028,15 @@ void Service::history_delete(RequestIn& req) {
         b, op_id, R::ReceiptValue::RunHistoryDeleteResult, dr.Union());
     history_->write_sync([&](sql::Db& db) {
       History::put_receipt(db, op_id, "history_delete", digest, receipt);
+      db.prepare("DELETE FROM pending_history_deletions WHERE op_id=?")
+          .bind(1, op_id).run();
     });
+    history_->copy_soon();
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
     log::info("history: deleted " + std::to_string(ids.size()) + " runs");
   } catch (const Failed& f) {
-    store_failure_receipt(op_id, "history_delete", digest, f.failure);
+    finish_op(op_id, failure_receipt(op_id, f.failure));
     throw;
   } catch (const std::exception& e) {
     auto f = FailureData::make(
@@ -2758,7 +2062,11 @@ auto Service::project_host_requirements(RequestIn& req) -> void {
 
 void Service::inspect(RequestIn& req) {
   auto doc = store_->current();
-  reply(req, snapshot_reply(req.request_id, *doc, std::nullopt, false, ""));
+  FBB b(1 << 16);
+  const auto snap = snapshot(b, *doc, std::nullopt, nullptr);
+  auto bytes = wire::reply(b, req.request_id, R::ReplyPayload::ProjectSnapshot, snap.Union());
+  check_frame(bytes.size(), "the snapshot");
+  reply(req, std::move(bytes));
 }
 
 void Service::validate(RequestIn& req) {
@@ -2818,6 +2126,7 @@ void Service::operation_get(RequestIn& req) {
     throw Failed(FailureKind::invalid_request, "invalid op_id");
   std::optional<std::string> bytes;
   bool shell_receipt = false;
+  bool pending = false;
   if (auto rc = store_->receipt(op_id)) {
     if (r->save_intent() &&
         (rc->kind != "save" ||
@@ -2830,13 +2139,14 @@ void Service::operation_get(RequestIn& req) {
   if (!bytes) {
     auto row = history_->read(
         [&](sql::Db& db) { return History::receipt(db, op_id); });
-    if (row) {
+    if (row && row->pending) {
+      pending = true;
+    } else if (row) {
       bytes = row->bytes;
       shell_receipt = row->kind == "shell";
     }
   }
-  bool pending = false;
-  if (!bytes || shell_receipt) {
+  if ((!bytes && !pending) || shell_receipt) {
     std::lock_guard<std::mutex> l(ops_mu_);
     pending = pending_ops_.count(op_id) > 0;
   }
@@ -2889,8 +2199,10 @@ void Service::file_list(RequestIn& req) {
   }
   std::string prefix = path == "." ? "" : path + "/";
   std::map<std::string, bool> entries;  // path -> is_directory
+  bool exists = prefix.empty() || path == "definitions" || files.contains(path);
   for (const auto& f : files) {
-    if (!prefix.empty() && !f.starts_with(prefix)) continue;
+    if (!f.starts_with(prefix)) continue;
+    exists = true;
     std::string rest = f.substr(prefix.size());
     size_t level = 0;
     size_t pos = 0;
@@ -2907,7 +2219,7 @@ void Service::file_list(RequestIn& req) {
       if (level > depth) break;
     }
   }
-  if (!prefix.empty() && entries.empty() && !files.count(path))
+  if (!exists)
     throw Failed(FailureKind::not_found, path + " does not exist",
                  {{"path", path}});
   std::string after;
@@ -2965,24 +2277,36 @@ void Service::file_list(RequestIn& req) {
 
 namespace {
 
-// Returns the confirmed bytes of a document or source file, or nullopt.
-std::optional<std::string> confirmed_bytes(const Document& doc,
-                                           const Store& store,
-                                           const std::string& p) {
-  if (p == "tsugumi.json") return doc.project_json;
-  if (p == "layout.bin")
-    return doc.layout.empty() ? std::nullopt
-                              : std::optional<std::string>(doc.layout);
-  if (Document::is_document_file(p)) {
-    auto id = p.substr(12, p.find('/', 12) - 12);
-    auto it = doc.definitions.find(id);
+struct ConfirmedFile {
+  std::string bytes;
+  std::string hash;
+};
+
+auto confirmed_file(const Document& doc, const Store& store, const std::string& p)
+    -> std::optional<ConfirmedFile> {
+  const std::string* text = nullptr;
+  if (p == "tsugumi.json") {
+    text = &doc.project_json;
+  } else if (p == "layout.bin") {
+    if (doc.layout.empty()) return std::nullopt;
+    text = &doc.layout;
+  } else if (Document::is_document_file(p)) {
+    const auto id = p.substr(12, p.find('/', 12) - 12);
+    const auto it = doc.definitions.find(id);
     if (it == doc.definitions.end()) return std::nullopt;
-    if (p.ends_with("_card.json")) return it->second.card_json;
-    if (p.ends_with("/README.md")) return it->second.readme;
-    return it->second.comments_json;
+    if (p.ends_with("_card.json")) {
+      text = &it->second.card_json;
+    } else {
+      const auto& file = p.ends_with("/README.md") ? it->second.readme : it->second.comments_json;
+      if (!file) return std::nullopt;
+      text = &*file;
+    }
+  } else {
+    const auto it = doc.sources.find(p);
+    if (it == doc.sources.end()) return std::nullopt;
+    return ConfirmedFile{store.read_source(doc, p), it->second.hash};
   }
-  if (!doc.sources.count(p)) return std::nullopt;
-  return store.read_source(doc, p);
+  return ConfirmedFile{*text, crypto::sha256_hex(*text)};
 }
 
 }  // namespace
@@ -3007,9 +2331,9 @@ void Service::file_stat(RequestIn& req) {
   if (is_dir) {
     info = wire::source_info(b, path, D::SourceKind::directory, true,
                              std::nullopt, std::nullopt);
-  } else if (auto bytes = confirmed_bytes(*doc, *store_, path)) {
+  } else if (auto file = confirmed_file(*doc, *store_, path)) {
     info = wire::source_info(b, path, D::SourceKind::file, true,
-                             crypto::sha256_hex(*bytes), bytes->size());
+                             file->hash, file->bytes.size());
   } else {
     info = wire::source_info(b, path, D::SourceKind::file, false, std::nullopt,
                              std::nullopt);
@@ -3025,11 +2349,11 @@ void Service::file_read(RequestIn& req) {
   std::string path = r->path()->str();
   check_path_arg(path, false);
   uint32_t limit = chunk_limit(r->limit_bytes(), 262144, 1, 1u << 20);
-  std::optional<std::string> bytes = confirmed_bytes(*doc, *store_, path);
-  if (!bytes)
+  auto file = confirmed_file(*doc, *store_, path);
+  if (!file)
     throw Failed(FailureKind::not_found, path + " does not exist",
                  {{"path", path}});
-  std::string hash = crypto::sha256_hex(*bytes);
+  const auto& hash = file->hash;
   if (r->if_hash() && r->if_hash()->str() != hash)
     throw Failed(FailureKind::hash_conflict, path + " does not match if_hash",
                  {{"path", path},
@@ -3037,8 +2361,8 @@ void Service::file_read(RequestIn& req) {
                   {"actual_hash", hash}});
   uint64_t offset = r->offset().value_or(0);
   reply(req, wire::file_page(req.request_id, path.substr(path.rfind('/') + 1),
-                             wire::page_of(*bytes, offset, limit), offset,
-                             bytes->size(), hash));
+                             wire::page_of(file->bytes, offset, limit), offset,
+                             file->bytes.size(), hash));
 }
 
 void Service::nix_path_lock_source(RequestIn& req) {
@@ -3127,22 +2451,26 @@ void Service::input_types(RequestIn& req) {
 void Service::output_types(RequestIn& req) {
   const auto* r = project_request(req)->value_as_OutputTypesRequest();
   std::string text = r->text()->str();
-  std::string root;
   std::string err;
-  auto bfbs = types::schema_bfbs(text, &root, &err);
+  auto schema = types::schema_bfbs(text);
   std::optional<std::string> changed;
-  if (bfbs && r->port() && r->type_name()) {
-    changed = types::set_catalog_port(
-        text, r->port()->str(), r->type_name()->str(),
-        &err);
-    if (changed) bfbs = types::schema_bfbs(*changed, &root, &err);
+  if (schema && r->port() && r->type_name()) {
+    if (auto set = types::set_catalog_port(text, r->port()->str(),
+                                           r->type_name()->str())) {
+      changed = *std::move(set);
+      schema = types::schema_bfbs(*changed);
+    } else {
+      err = std::move(set).error();
+    }
   }
+  if (!schema && err.empty()) err = schema.error();
+  const std::string_view bfbs = schema ? std::string_view(schema->bfbs) : "";
   FBB b;
-  auto bv =
-      b.CreateVector(reinterpret_cast<const uint8_t*>(bfbs ? bfbs->data() : ""),
-                     bfbs ? bfbs->size() : 0);
-  auto rt = root.empty() ? flatbuffers::Offset<flatbuffers::String>()
-                         : b.CreateString(root);
+  auto bv = b.CreateVector(reinterpret_cast<const uint8_t*>(bfbs.data()),
+                           bfbs.size());
+  auto rt = !schema || schema->root.empty()
+                ? flatbuffers::Offset<flatbuffers::String>()
+                : b.CreateString(schema->root);
   auto tx = changed ? b.CreateString(*changed)
                     : flatbuffers::Offset<flatbuffers::String>();
   auto er = err.empty() ? flatbuffers::Offset<flatbuffers::String>()
@@ -3222,20 +2550,20 @@ auto view_text(const ViewUuid& uuid) -> std::string {
 }
 
 auto view_opened_note(std::string session, CardPath card, std::string name,
-                      std::string type, uint32_t mode, uint32_t width,
-                      uint32_t height, uint32_t flags) -> Note {
+                      D::ViewType type, uint32_t mode, uint32_t width,
+                      uint32_t height, uint32_t flags, float x, float y)
+    -> Note {
   Note note;
   note.kind = Note::Kind::ViewControl;
-  note.approx_bytes +=
-      path_key(card).size() + name.size() + type.size() + session.size();
+  note.approx_bytes += path_key(card).size() + name.size() + session.size();
   note.build = std::make_shared<const Note::Build>(
       [session = std::move(session), card = std::move(card),
-       name = std::move(name), type = std::move(type), mode, width, height,
-       flags](FBB& b) {
+       name = std::move(name), type, mode, width, height, flags, x,
+       y](FBB& b) {
         const auto value =
             R::CreateViewOpened(b, b.CreateString(session), wire::path(b, card),
-                                b.CreateString(name), b.CreateString(type),
-                                mode, width, height, flags);
+                                b.CreateString(name), type, mode, width,
+                                height, flags, x, y);
         return std::make_pair(R::NotificationPayload::ViewOpened,
                               value.Union());
       });
@@ -3332,25 +2660,41 @@ auto Service::view_control(
   if (!request.request_id || !receiver) return reply;
   switch (request.kind) {
     case ViewControlKind::open: {
-      std::lock_guard lock(subs_mu_);
-      ViewKey key{origin, request.view};
-      if (const auto existing = open_views_.find(key);
-          existing != open_views_.end()) {
+      std::unique_lock lock(subs_mu_);
+      ViewKey key{origin.card, origin.implementation, request.view};
+      const auto reuse = [&] {
+        const auto existing = open_views_.find(key);
+        if (existing == open_views_.end()) return false;
+        auto& view = view_sessions_.at(existing->second);
         reply.session = existing->second;
-        auto& view = view_sessions_.at(reply.session);
-        if (present_view(reply.session, view))
-          view.presentation_boundary = {endpoint, request.request_id};
+        present_view(reply.session, view, endpoint, request.request_id);
         reply.route =
             add_view_route(reply.session, view, origin.card, endpoint);
         reply.status = 0;
-        return reply;
-      }
+        return true;
+      };
+      if (view_run_ != origin.run_id || reuse()) return reply;
+      lock.unlock();
+      constexpr uint32_t kPointerFlags =
+          TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER;
+      constexpr uint32_t kWindowFlags =
+          TSUGUMI_VIEW_UNDECORATED | TSUGUMI_VIEW_PLACE;
+      const auto fraction = [](float v) {
+        return std::isfinite(v) && v >= 0 && v <= 1;
+      };
       if (request.view.empty() || request.mode > TSUGUMI_VIEW_FULLSCREEN ||
-          (request.flags &
-           ~(TSUGUMI_VIEW_HIDE_CURSOR | TSUGUMI_VIEW_LOCK_POINTER)) ||
+          (request.flags & ~(kPointerFlags | kWindowFlags)) ||
           (request.width == 0) != (request.height == 0) ||
-          (request.mode != TSUGUMI_VIEW_WINDOW && request.width != 0))
+          ((request.flags & TSUGUMI_VIEW_PLACE) &&
+           (!fraction(request.x) || !fraction(request.y))))
         return reply;
+      // PANEL and FULLSCREEN ignore the size, the place and the decoration.
+      const bool window = request.mode == TSUGUMI_VIEW_WINDOW;
+      const uint32_t flags = window ? request.flags : request.flags & kPointerFlags;
+      const uint32_t width = window ? request.width : 0;
+      const uint32_t height = window ? request.height : 0;
+      const bool place = flags & TSUGUMI_VIEW_PLACE;
+      const float x = place ? request.x : 0, y = place ? request.y : 0;
       const auto matches = [&](const auto& view) {
         return *view.name == request.view;
       };
@@ -3364,21 +2708,24 @@ auto Service::view_control(
       auto blob = ViewBlob::open(
           *found->blob, packed_builds_ ? packed_builds_->resources
                                        : stdfs::path(NixStore::store_dir()));
-      if (!blob) return reply;
-
+      lock.lock();
+      if (view_run_ != origin.run_id || reuse() || !blob) return reply;
       do {
         reply.session = parse_view_uuid(crypto::uuid4());
       } while (view_sessions_.contains(reply.session));
       ViewSession opening{
-          std::nullopt,
-          {},
+          origin.run_id,
           open_views_.end(),
           std::move(blob),
           view_opened_note(view_text(reply.session), origin.card, request.view,
-                           *found->type, request.mode, request.width,
-                           request.height, request.flags),
-          std::nullopt,
+                           *found->type == "dawn" ? D::ViewType::dawn
+                                                  : D::ViewType::html,
+                           request.mode, width, height, flags, x, y),
+          {},
           {}};
+      opening.mode = request.mode;
+      opening.width = width;
+      opening.height = height;
       const auto session_entry =
           view_sessions_.emplace(reply.session, std::move(opening)).first;
       auto& view = session_entry->second;
@@ -3388,7 +2735,8 @@ auto Service::view_control(
         view_sessions_.erase(session_entry);
         throw;
       }
-      present_view(reply.session, view);
+      // No frame for a new session can precede its open.
+      present_view(reply.session, view, endpoint, 0);
       reply.route = add_view_route(reply.session, view, origin.card, endpoint);
       reply.status = 0;
       return reply;
@@ -3398,7 +2746,8 @@ auto Service::view_control(
       std::lock_guard lock(subs_mu_);
       const auto found = view_sessions_.find(request.session);
       if (found != view_sessions_.end()) {
-        end_view(found->first, found->second);
+        // The Card chose to close its view: no picture.
+        end_view(found->first, found->second, false, false);
         view_sessions_.erase(found);
       }
       reply.status = 0;
@@ -3434,23 +2783,26 @@ auto Service::view_control(
   return reply;
 }
 
-auto Service::present_view(const ViewUuid& session, ViewSession& view) -> bool {
-  if (!view.pending_open || !ui_owner_) return false;
-  const auto subscriber = subscriptions_.find(*ui_owner_);
-  if (subscriber == subscriptions_.end()) return false;
+// Every UI connection subscribed to the project presents the window from its
+// first view_open after the connection subscribed. Earlier messages are not
+// replayed.
+auto Service::present_view(
+    const ViewUuid& session, ViewSession& view,
+    const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
+    uint64_t request_id) -> void {
   const auto id = view_text(session);
-  view.subscription = subscriber->second;
-  server_->open_view(subscriber->first, view.subscription, id,
-                     std::move(*view.pending_open));
-  view.conn = subscriber->first;
-  view.pending_open.reset();
-
-  std::set<std::string_view> recipients;
-  for (const auto& [_, route] : view.routes)
-    if (recipients.insert(route.card).second)
-      server_->view_note(*view.conn, view.subscription,
-                         view_recipient_note(id, route.card, true));
-  return true;
+  for (const auto& [conn, subscription] : subscriptions_) {
+    if (!ui_connections_.contains(conn) || view.presenters.contains(conn))
+      continue;
+    view.presenters.emplace(
+        conn, ViewSession::Presenter{subscription, endpoint, request_id});
+    server_->open_view(conn, subscription, id, view.opened);
+    std::set<std::string_view> recipients;
+    for (const auto& [_, route] : view.routes)
+      if (recipients.insert(route.card).second)
+        server_->view_note(conn, subscription,
+                           view_recipient_note(id, route.card, true));
+  }
 }
 
 auto Service::add_view_route(
@@ -3473,9 +2825,11 @@ auto Service::add_view_route(
     return entry.second.card == address;
   });
   view.routes.emplace(route, ViewSession::Route{address, endpoint});
-  if (first && view.conn)
-    server_->view_note(*view.conn, view.subscription,
-                       view_recipient_note(view_text(session), address, true));
+  if (first)
+    for (const auto& [conn, presenter] : view.presenters)
+      server_->view_note(
+          conn, presenter.subscription,
+          view_recipient_note(view_text(session), address, true));
   return route;
 }
 
@@ -3484,11 +2838,13 @@ auto Service::remove_view_route(
     std::map<ViewUuid, ViewSession::Route>::iterator route) -> void {
   const auto address = std::move(route->second.card);
   view.routes.erase(route);
-  if (view.conn && std::ranges::none_of(view.routes, [&](const auto& entry) {
+  if (std::ranges::none_of(view.routes, [&](const auto& entry) {
         return entry.second.card == address;
       }))
-    server_->view_note(*view.conn, view.subscription,
-                       view_recipient_note(view_text(session), address, false));
+    for (const auto& [conn, presenter] : view.presenters)
+      server_->view_note(
+          conn, presenter.subscription,
+          view_recipient_note(view_text(session), address, false));
 }
 
 auto Service::remove_view_routes(
@@ -3508,49 +2864,93 @@ auto Service::display(WorkerDisplayData display,
                       WorkerProc::DisplayCredit credit) -> void {
   std::lock_guard lock(subs_mu_);
   const auto found = view_sessions_.find(display.session);
-  if (found == view_sessions_.end() || !found->second.conn) {
+  if (found == view_sessions_.end()) {
     if (credit) credit();
     return;
   }
-  // The reopening worker can have display frames queued ahead of
-  // presentation. Its view control request may reach the relay first.
-  if (const auto& boundary = found->second.presentation_boundary;
-      boundary && display.view_request_id < boundary->request_id &&
-      !boundary->endpoint.owner_before(display.source) &&
-      !display.source.owner_before(boundary->endpoint)) {
+  // A reopening worker can have frames queued ahead of the view_open that
+  // made a connection present the window; that connection skips them.
+  std::vector<ConnId> targets;
+  for (const auto& [conn, presenter] : found->second.presenters)
+    if (display.view_request_id >= presenter.request_id ||
+        presenter.endpoint.owner_before(display.source) ||
+        display.source.owner_before(presenter.endpoint))
+      targets.push_back(conn);
+  if (targets.empty()) {
     if (credit) credit();
     return;
   }
-  server_->display(*found->second.conn, view_text(display.session),
-                   std::move(display.bytes), std::move(credit));
+  // The worker's credit returns once every presenting connection has taken
+  // the message.
+  auto remaining = std::make_shared<std::atomic<size_t>>(targets.size());
+  auto shared = std::make_shared<WorkerProc::DisplayCredit>(std::move(credit));
+  const auto id = view_text(display.session);
+  for (size_t i = 0; i < targets.size(); ++i) {
+    auto bytes =
+        i + 1 == targets.size() ? std::move(display.bytes) : display.bytes;
+    server_->display(targets[i], id, std::move(bytes), [remaining, shared] {
+      if (remaining->fetch_sub(1) == 1 && *shared) (*shared)();
+    });
+  }
 }
 
-auto Service::owned_view(const RequestIn& req, const ViewUuid& session)
+auto Service::presented_view(const RequestIn& req, const ViewUuid& session)
     -> ViewSession* {
   const auto found = view_sessions_.find(session);
   if (found == view_sessions_.end()) return nullptr;
-  const auto& view = found->second;
+  const auto presenter = found->second.presenters.find(req.conn);
   const auto subscriber = subscriptions_.find(req.conn);
-  if (view.conn != req.conn || subscriber == subscriptions_.end() ||
-      subscriber->second != view.subscription)
+  if (presenter == found->second.presenters.end() ||
+      subscriber == subscriptions_.end() ||
+      subscriber->second != presenter->second.subscription)
     throw Failed(FailureKind::permission_denied,
-                 "the view belongs to another subscription");
+                 "the view is not presented by this subscription");
   return &found->second;
 }
 
-auto Service::end_view(const ViewUuid& session, const ViewSession& view)
-    -> void {
-  if (view.conn) {
-    const auto id = view_text(session);
-    server_->close_view(*view.conn, id);
+namespace {
+// How long the core takes a picture of a view after its run ended, and how
+// large one may be.
+constexpr auto kViewPictureWait = std::chrono::seconds(10);
+constexpr size_t kViewPictureMax = 12u << 20;
+}  // namespace
+
+auto Service::end_view(const ViewUuid& session, const ViewSession& view,
+                       bool freeze, bool record) -> void {
+  const auto id = view_text(session);
+  for (const auto& [conn, presenter] : view.presenters) {
+    server_->close_view(conn, id, true);
     Note note;
     note.kind = Note::Kind::ViewControl;
     note.approx_bytes += id.size();
-    note.build = std::make_shared<const Note::Build>([id](FBB& b) {
-      const auto value = R::CreateViewClosed(b, b.CreateString(id));
-      return std::make_pair(R::NotificationPayload::ViewClosed, value.Union());
-    });
-    server_->view_note(*view.conn, view.subscription, std::move(note));
+    note.build =
+        std::make_shared<const Note::Build>([id, freeze, record](FBB& b) {
+          const auto value =
+              R::CreateViewClosed(b, b.CreateString(id), freeze, record);
+          return std::make_pair(R::NotificationPayload::ViewClosed,
+                                value.Union());
+        });
+    server_->view_note(conn, presenter.subscription, std::move(note));
+  }
+  if (record && !view.presenters.empty()) {
+    const auto& key = view.key->first;
+    PendingPicture pending;
+    pending.picture.run_id = view.run_id;
+    pending.picture.session = id;
+    pending.picture.card = path_key(key.card);
+    if (const auto* label = std::get_if<std::string>(&key.implementation))
+      pending.picture.implementation_label = *label;
+    else
+      pending.picture.implementation_index =
+          std::get<uint32_t>(key.implementation);
+    pending.picture.name = key.name;
+    pending.picture.mode = view.mode;
+    pending.picture.width = view.width;
+    pending.picture.height = view.height;
+    for (const auto& [conn, presenter] : view.presenters)
+      pending.presenters.emplace(conn, presenter.subscription);
+    pending.deadline = std::chrono::steady_clock::now() + kViewPictureWait;
+    pending_pictures_.insert_or_assign(session, std::move(pending));
   }
   for (const auto& [route, target] : view.routes)
     if (auto receiver = target.endpoint.lock())
@@ -3558,12 +2958,42 @@ auto Service::end_view(const ViewUuid& session, const ViewSession& view)
   open_views_.erase(view.key);
 }
 
-auto Service::end_views(ConnId conn) -> void {
+auto Service::begin_run_views(const std::string& run_id,
+                              std::set<std::string> record_views) -> void {
+  std::lock_guard lock(subs_mu_);
+  view_run_ = run_id;
+  view_run_records_ = std::move(record_views);
+}
+
+// The end of a run ends its sessions, whatever Cards of it still run. The
+// presenting UIs keep each view's last state as a picture; the run's end does
+// not wait for them.
+auto Service::end_run_views(const std::string& run_id) -> void {
+  std::lock_guard lock(subs_mu_);
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(pending_pictures_,
+                [&](const auto& entry) { return entry.second.deadline < now; });
+  std::set<std::string> records;
+  if (view_run_ == run_id) {
+    view_run_.reset();
+    records = std::exchange(view_run_records_, {});
+  }
+  // An exported app keeps no run history to put pictures in.
+  const bool freeze = !packed_builds_;
   std::erase_if(view_sessions_, [&](auto& entry) {
-    if (entry.second.conn != conn) return false;
-    end_view(entry.first, entry.second);
+    if (entry.second.run_id != run_id) return false;
+    end_view(entry.first, entry.second, freeze,
+             freeze && records.contains(path_key(entry.second.key->first.card)));
     return true;
   });
+}
+
+// A connection that leaves or reopens the project stops presenting its
+// windows. The sessions stay for the Cards and the other UI connections.
+auto Service::stop_presenting(ConnId conn) -> void {
+  for (auto& [session, view] : view_sessions_)
+    if (view.presenters.erase(conn))
+      server_->close_view(conn, view_text(session), false);
 }
 
 void Service::reply_view_ack(const RequestIn& req) {
@@ -3582,12 +3012,14 @@ void Service::view_send(RequestIn& req) {
                  "view message exceeds the size limit");
   {
     std::lock_guard lock(subs_mu_);
-    auto* view = owned_view(req, session);
+    auto* view = presented_view(req, session);
     if (!view) throw Failed(FailureKind::not_found, "unknown view session");
     std::set<std::shared_ptr<WorkerProc::ViewReceiver>> offered;
     bool accepted = false;
     bool full = false;
-    WorkerViewEvent event{ViewEventKind::message, {}, session,
+    WorkerViewEvent event{ViewEventKind::message,
+                          {},
+                          session,
                           std::string(bytes->begin(), bytes->end())};
     for (const auto& [route, target] : view->routes) {
       if (to != "*" && to != target.card) continue;
@@ -3607,6 +3039,107 @@ void Service::view_send(RequestIn& req) {
   reply_view_ack(req);
 }
 
+void Service::view_picture(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_ViewPictureRequest();
+  const auto session = view_uuid(*r->session());
+  const auto* png = r->png();
+  static constexpr std::string_view kSignature = "\x89PNG\r\n\x1a\n";
+  if (png->size() > kViewPictureMax || png->size() < kSignature.size() ||
+      std::string_view(reinterpret_cast<const char*>(png->data()),
+                       kSignature.size()) != kSignature)
+    throw Failed(FailureKind::invalid_request,
+                 "a view picture is a PNG of at most 12 MiB");
+  std::lock_guard pictures(pictures_mu_);
+  std::optional<History::ViewPicture> picture;
+  {
+    std::lock_guard lock(subs_mu_);
+    const auto found = pending_pictures_.find(session);
+    if (found != pending_pictures_.end()) {
+      const auto presenter = found->second.presenters.find(req.conn);
+      if (presenter == found->second.presenters.end() ||
+          presenter->second != r->subscription_id()->string_view())
+        throw Failed(FailureKind::permission_denied,
+                     "the view was not presented by this subscription");
+      if (found->second.deadline >= std::chrono::steady_clock::now())
+        picture = std::move(found->second.picture);
+      pending_pictures_.erase(found);
+    }
+  }
+  // The first picture is the record; later ones, and late ones, are ignored.
+  if (picture) {
+    picture->png.assign(reinterpret_cast<const char*>(png->data()),
+                        png->size());
+    bool recorded = false;
+    history_->write_sync([&](sql::Db& db) {
+      recorded = History::put_view_picture(db, *picture);
+    });
+    if (recorded) {
+      Note note;
+      note.build = std::make_shared<const Note::Build>(
+          [run_id = picture->run_id, id = picture->session](FBB& b) {
+            return std::pair(R::NotificationPayload::ViewPictureRecorded,
+                             R::CreateViewPictureRecorded(
+                                 b, b.CreateString(run_id), b.CreateString(id))
+                                 .Union());
+          });
+      server_->broadcast(std::move(note));
+    }
+  }
+  reply_view_ack(req);
+}
+
+void Service::run_view_pictures(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_RunViewPicturesRequest();
+  const auto run_id = r->run_id()->str();
+  const auto pictures = history_->read(
+      [&](sql::Db& db) { return History::view_pictures(db, run_id); });
+  FBB b;
+  std::vector<flatbuffers::Offset<R::RunViewPicture>> rows;
+  for (const auto& picture : pictures) {
+    const auto session = b.CreateString(picture.session);
+    const auto card = wire::path(b, path_from_key(picture.card));
+    const auto name = b.CreateString(picture.name);
+    rows.push_back(R::CreateRunViewPicture(b, session, card, name, picture.mode,
+                                           picture.width, picture.height));
+  }
+  const auto value = R::CreateRunViewPictures(b, b.CreateVector(rows));
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunViewPictures,
+                         value.Union()));
+}
+
+void Service::run_checkpoints(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_RunCheckpointsRequest();
+  const auto run_id = r->run_id()->str();
+  auto [run, reached] = history_->read([&](sql::Db& db) {
+    auto run = History::run(db, run_id);
+    if (!run)
+      throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
+    return std::pair{std::move(*run), History::checkpoints(db, run_id)};
+  });
+  with_sound(run, reached);
+  FBB b;
+  std::vector<flatbuffers::Offset<R::CheckpointReached>> rows;
+  for (const auto& checkpoint : reached)
+    rows.push_back(wire::checkpoint(b, checkpoint));
+  const auto value = R::CreateRunCheckpoints(b, b.CreateVector(rows));
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunCheckpoints,
+                         value.Union()));
+}
+
+void Service::run_view_picture_read(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_RunViewPictureReadRequest();
+  const auto png = history_->read([&](sql::Db& db) {
+    return History::view_picture(db, r->run_id()->str(), r->session()->str());
+  });
+  if (!png) throw Failed(FailureKind::not_found, "no recorded picture");
+  FBB b;
+  const auto bytes = b.CreateVector(
+      reinterpret_cast<const uint8_t*>(png->data()), png->size());
+  const auto value = R::CreateRunViewPictureContent(b, bytes);
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunViewPictureContent,
+                         value.Union()));
+}
+
 void Service::view_credit(RequestIn& req) {
   const auto* r = project_request(req)->value_as_ViewCreditRequest();
   const auto session = view_uuid(*r->session());
@@ -3614,25 +3147,13 @@ void Service::view_credit(RequestIn& req) {
     throw Failed(FailureKind::invalid_request, "invalid view credit");
   {
     std::lock_guard lock(subs_mu_);
-    if (const auto* view = owned_view(req, session)) {
-      if (view->subscription != r->subscription_id()->string_view())
+    if (const auto* view = presented_view(req, session)) {
+      if (view->presenters.at(req.conn).subscription !=
+          r->subscription_id()->string_view())
         throw Failed(FailureKind::permission_denied,
                      "invalid presenting subscription");
       server_->return_view_credit(req.conn, view_text(session), *r->credit_id(),
                                   r->bytes());
-    }
-  }
-  reply_view_ack(req);
-}
-
-void Service::view_close(RequestIn& req) {
-  const auto* r = project_request(req)->value_as_ViewCloseRequest();
-  const auto session = view_uuid(*r->session());
-  {
-    std::lock_guard lock(subs_mu_);
-    if (auto* view = owned_view(req, session)) {
-      end_view(session, *view);
-      view_sessions_.erase(session);
     }
   }
   reply_view_ack(req);

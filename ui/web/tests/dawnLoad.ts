@@ -12,6 +12,13 @@ assert.equal((exports.tsugumi_view_draw as (target: number, present: bigint) => 
 await assert.rejects(loadView(new Uint8Array([0, 1, 2])), WebAssembly.CompileError)
 await loadView(encodeView({ imports: [{ module: 'webgpu', name: 'wgpuDeviceCreateBuffer', params: [i32, i32] }] }))
 await loadView(encodeView({ imports: [{ module: 'tsugumi', name: 'tsugumi_view_read', params: [i32, i32] }] }))
+// A view may ask its window for a notification, drag regions, a size and a copy.
+await loadView(encodeView({ imports: [
+  { module: 'tsugumi', name: 'tsugumi_view_notify', params: [i32, i32, i32] },
+  { module: 'tsugumi', name: 'tsugumi_view_drag_regions', params: [i32, i32] },
+  { module: 'tsugumi', name: 'tsugumi_view_request_size', params: [i32, i32] },
+  { module: 'tsugumi', name: 'tsugumi_view_copy', params: [i32] },
+] }))
 for (const [module, name] of [
   ['env', 'foreign'], ['webgpu', 'wgpuInvalid'], ['tsugumi', 'tsugumi_view_unknown'],
 ]) {

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TsugumiLauncher
+import TsugumiRPC
 
 struct OpenVMStartupLogButton: View {
   @Environment(\.openSettings) private var openSettings
@@ -88,7 +89,7 @@ struct VMStartupLog: View {
   private var stateText: String {
     switch state {
     case .stopped: return String(localized: "停止中")
-    case .starting(let s): return String(localized: "起動中: \(EnvironmentOverlay.stageText(EnvironmentStage(vmStage: s).rawValue))")
+    case .starting(let s): return String(localized: "起動中: \(EnvironmentOverlay.stageText(Tsugumi_Host_EnvironmentStage(vmStage: s)))")
     case .running: return String(localized: "稼働中")
     case .failed(let m): return String(localized: "失敗: \(m)")
     }

@@ -3,6 +3,8 @@
 // Nix client so each connection has its own build options.
 #pragma once
 
+#include <sys/types.h>
+
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -35,6 +37,9 @@ using LockedNixPath = std::map<std::string, NixSource>;
 struct NixDefinitionScope {
   std::string directory;
   std::string card;
+  std::vector<std::string> files = {};
+  std::string generated_inputs = {};
+  std::string digest = {};
   auto operator<=>(const NixDefinitionScope&) const = default;
 };
 
@@ -63,6 +68,8 @@ struct NixCall {
   std::optional<uint32_t> cores;
   bool views_only = false;
   bool probe_only = false;
+  // probe_only: the Card declares a probe (before it is evaluated).
+  std::function<void()> on_probe_declared;
   uint32_t max_implementations = kMaxExecutionBatchSize;
   std::stop_token cancel;
   std::optional<std::chrono::steady_clock::time_point> deadline;
@@ -71,6 +78,9 @@ struct NixCall {
       on_phase;  // false: evaluating, true: building
   std::function<void(const std::string& derivation, bool active)>
       on_build;  // a derivation build starting or ending
+  // The CPU time this call's builds used so far, while they run and once
+  // more at the end; where the build client cannot see them run, never.
+  std::function<void(uint64_t cpu_ms)> on_build_cpu;
   auto evaluation_key() const -> EvaluationKey {
     return {system, definition_key.empty() ? args : definition_key};
   }
@@ -100,6 +110,26 @@ struct ExpressionResult {
   std::optional<std::string> build_error;
 };
 
+// An evaluator process that has had no request, build or run for this long
+// is stopped, and the next request starts a new one. The warm EvalStates
+// hold most of a project's memory (350-520 MiB measured after a few runs).
+// Starting again costs about a second plus one cold evaluation of each Card
+// (seconds with nixpkgs). Ten minutes keeps the state across the usual
+// edit-and-run cycle while a project left open returns its memory.
+inline constexpr std::chrono::steady_clock::duration kEvaluatorIdleStop =
+    std::chrono::minutes(10);
+
+struct NixEvaluatorOptions {
+  std::chrono::steady_clock::duration idle_stop = kEvaluatorIdleStop;
+  // Tests: called by an idle stop while it holds the request queue, before
+  // the process ends.
+  std::function<void()> stopping;
+};
+
+// The environment of the evaluator process: the core's own, without NIX_PATH,
+// with a 64 MiB initial Boehm GC heap unless GC_INITIAL_HEAP_SIZE is set.
+auto nix_evaluator_environment(char** env) -> std::vector<std::string>;
+
 inline auto sandboxed_daemon_build_allowed(bool trusted_client,
                                            std::string_view guest_sandbox)
     -> bool {
@@ -109,19 +139,28 @@ inline auto sandboxed_daemon_build_allowed(bool trusted_client,
 class NixEvaluator {
  public:
   // Must run on the main thread before other threads start (Boehm GC).
-  static void init_process();
+  static auto init_process() -> void;
   static auto run_subprocess_if_requested(int argc, char** argv) -> void;
   // Dispatch the private build-client mode before starting the evaluator.
   static auto build_client(int argc, char** argv) -> std::optional<int>;
   // `entry` is the trusted Card entry function. Each call supplies its scope.
-  explicit NixEvaluator(std::string entry);
+  explicit NixEvaluator(std::string entry, NixEvaluatorOptions options = {});
   ~NixEvaluator();
+
+  // While the returned hold lives (a run, or a build between evaluator
+  // requests) the evaluator process is not stopped for being idle.
+  auto busy() -> std::shared_ptr<void>;
+  // The evaluator process once no request uses it; -1 while there is none.
+  auto process_id() -> pid_t;
 
   // Evaluate only: writes the .drv and input paths, never builds an output.
   // Throws NixInterrupted for cancellation/deadline, otherwise runtime_error.
   auto evaluate(const NixCall& call) -> NixResult;
   // Validate observed evaluation inputs and hold both store paths before reuse.
-  auto reuse(const NixCall& call, const NixResult& result) -> bool;
+  auto reuse(const NixCall& call, const NixResult& result,
+             bool allow_unbuilt = false) -> bool;
+  auto realised_closure(const NixCall& call, const NixResult& result)
+      -> std::optional<std::vector<std::string>>;
   // On the caller's thread; cancellation, deadlines and logs cover export too.
   auto make_available(const NixCall& call,
                       const DerivationClosureTransport& transport,
@@ -136,7 +175,8 @@ class NixEvaluator {
 
  private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  // Shared with holds from busy(), which can outlive the evaluator.
+  std::shared_ptr<Impl> impl_;
 };
 
 // Thrown by NixEvaluator for a cancelled or timed out call.

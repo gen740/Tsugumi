@@ -17,30 +17,14 @@
 namespace tsugumi::host {
 namespace {
 namespace json = ::tsugumi::json;
-auto Bytes(const std::string& raw) -> std::string {
-  if (!raw.empty() && raw.front() == '"') return json::String(raw);
-  std::string text;
-  if (!raw.empty() && raw.front() == '{') {
-    if (!crypto::base64_decode(json::Text(json::Object(raw), "base64"), text))
-      throw LayoutFailure("invalid layout source bytes");
-  } else {
-    for (const auto& byte : json::Array(raw)) {
-      const auto n = json::UInt(byte, 256);
-      if (n > 255) throw LayoutFailure("invalid layout source byte");
-      text += static_cast<char>(n);
-    }
-  }
-  return text;
-}
-auto Patched(const LayoutFile& file, const json::Members& value,
+auto Patched(const LayoutFile& file, const Tsugumi::RPC::PatchSourceT& value,
              const SourcePatches& patches) -> std::string {
-  if (!file.hash || *file.hash != json::Text(value, "base_hash"))
+  if (!file.hash || *file.hash != value.base_hash)
     throw LayoutFailure("layout source hash changed");
-  const auto raw = json::Array(json::Get(value, "patches", "[]"));
-  if (raw.empty())
+  if (value.patches.empty())
     throw LayoutFailure("layout source patches must not be empty");
   try {
-    return patches.Project(file.text, raw);
+    return patches.Project(file.text, value);
   } catch (const text::PatchRangeError& error) {
     throw LayoutFailure(error.what());
   }
@@ -73,26 +57,15 @@ auto IsExternalDocument(std::string_view path, std::string_view name) -> bool {
   return external && path == name;
 }
 
-static auto TransformLayout(
-    const std::string& project, const std::string& text, const LayoutRead& read,
-    int action, const Tsugumi::Host::LayoutSceneT* measurements = nullptr,
-    const Tsugumi::Host::ProjectMoveT* move = nullptr) -> std::string {
-  auto doc = json::Object(text);
-  auto positions = json::Object(json::Get(doc, "cards", "{}"));
-  const auto graph =
-      json::Object(json::Get(json::Object(project), "canvas", "{}"));
+namespace {
+auto PlacementScene(const json::Members& graph, const LayoutRead& read,
+                    bool order_ports, std::vector<std::string>& missing,
+                    const auto& position) -> layout::Scene {
   layout::Scene scene;
-  scene.top_to_bottom = json::Text(doc, "flow", "topToBottom") == "topToBottom";
-  std::vector<std::string> missing;
-  auto number = [](const json::Members& value, const std::string& key,
-                   double fallback) {
-    return value.contains(key) ? std::stod(value.at(key)) : fallback;
-  };
   for (const auto& raw : json::Array(json::Get(graph, "cards", "[]"))) {
     const auto id = json::Text(json::Object(raw), "id");
-    const auto position = json::Object(json::Get(positions, id, "{}"));
-    if (!position.contains("x") || !position.contains("y"))
-      missing.push_back(id);
+    const auto [x, y] = position(id);
+    if (!x || !y) missing.push_back(id);
     // A host reservation is independent of a window's zoom and grid. Leave
     // room for the normal expanded Card; Arrange uses measured UI geometry.
     size_t ports = 0;
@@ -119,29 +92,21 @@ static auto TransformLayout(
     const double width =
         std::max(320.0, 64.0 * static_cast<double>(ports) + 24);
     const double height = 240 + 30.0 * static_cast<double>(ports);
-    scene.cards.push_back({id,
-                           number(position, "x", 0),
-                           number(position, "y", 0),
-                           width,
-                           height,
-                           {},
-                           {},
-                           action >= 0});
-    if (action >= 0) {
+    scene.cards.push_back(
+        {id, x.value_or(0), y.value_or(0), width, height, {}, {}, order_ports});
+    if (order_ports) {
       auto add_ports = [&](const auto& names, auto& destination, bool output) {
         size_t n = 0;
         for (const auto& name : names) {
           const auto along = 40.0 + 64.0 * static_cast<double>(n++);
-          destination.push_back(
-              {name, scene.top_to_bottom ? along : (output ? width : 0),
-               scene.top_to_bottom ? (output ? height : 0) : along});
+          destination.push_back({name, along, output ? height : 0});
         }
       };
       add_ports(incoming, scene.cards.back().inputs, false);
       add_ports(outgoing, scene.cards.back().outputs, true);
     }
   }
-  if (missing.empty() && action < 0) return text;
+  if (missing.empty() && !order_ports) return scene;
   for (const auto& raw : json::Array(json::Get(graph, "connections", "[]"))) {
     const auto w = json::Object(raw);
     const auto from = json::Object(json::Get(w, "from", "{}"));
@@ -149,6 +114,76 @@ static auto TransformLayout(
     scene.wires.push_back({json::Text(from, "card"), json::Text(from, "port"),
                            json::Text(to, "card"), json::Text(to, "port")});
   }
+  return scene;
+}
+}  // namespace
+
+auto CompletePositions(const Tsugumi::Host::LayoutCompleteRequest& request)
+    -> Tsugumi::Host::LayoutCompletedT {
+  namespace H = Tsugumi::Host;
+  std::map<std::string, std::string> definitions;
+  for (const auto* def : *request.definitions())
+    definitions.emplace("definitions/" + def->id()->str() + "/_card.json",
+                        def->document()->str());
+  using Position = std::pair<std::optional<double>, std::optional<double>>;
+  std::map<std::string, Position> positions;
+  if (request.positions())
+    for (const auto* p : *request.positions())
+      positions.emplace(p->id()->str(), Position{p->x(), p->y()});
+  std::vector<std::string> missing;
+  const auto graph = json::Object(
+      json::Get(json::Object(request.project_json()->str()), "canvas", "{}"));
+  auto scene = PlacementScene(
+      graph,
+      [&](const std::string& path) -> std::optional<LayoutFile> {
+        const auto found = definitions.find(path);
+        if (found == definitions.end()) return std::nullopt;
+        return LayoutFile{found->second, {}};
+      },
+      false, missing,
+      [&](const std::string& id) {
+        const auto found = positions.find(id);
+        return found == positions.end() ? Position{} : found->second;
+      });
+  H::LayoutCompletedT result;
+  if (missing.empty()) return result;
+  if (request.notes())
+    for (const auto* n : *request.notes())
+      scene.notes.push_back(
+          {n->id()->str(), n->x(), n->y(), n->width(), n->height()});
+  for (const auto& p : layout::place_missing(scene, missing).cards) {
+    auto place = std::make_unique<H::CardPositionT>();
+    place->id = p.id;
+    place->x = p.x;
+    place->y = p.y;
+    result.positions.push_back(std::move(place));
+  }
+  return result;
+}
+
+static auto TransformLayout(
+    const std::string& project, const std::string& text, const LayoutRead& read,
+    int action, const Tsugumi::Host::LayoutSceneT* measurements = nullptr,
+    const Tsugumi::Host::ProjectMoveT* move = nullptr) -> std::string {
+  auto doc = json::Object(text);
+  auto positions = json::Object(json::Get(doc, "cards", "{}"));
+  const auto graph =
+      json::Object(json::Get(json::Object(project), "canvas", "{}"));
+  std::vector<std::string> missing;
+  auto number = [](const json::Members& value, const std::string& key,
+                   double fallback) {
+    return value.contains(key) ? std::stod(value.at(key)) : fallback;
+  };
+  auto scene = PlacementScene(
+      graph, read, action >= 0, missing, [&](const std::string& id) {
+        const auto place = json::Object(json::Get(positions, id, "{}"));
+        const auto coord = [&](const char* key) -> std::optional<double> {
+          if (place.contains(key)) return std::stod(place.at(key));
+          return std::nullopt;
+        };
+        return std::pair{coord("x"), coord("y")};
+      });
+  if (missing.empty() && action < 0) return text;
   for (const auto& raw : json::Array(json::Get(doc, "notes", "[]"))) {
     const auto b = json::Object(raw);
     scene.notes.push_back({json::Text(b, "id"), number(b, "x", 0),
@@ -167,59 +202,54 @@ static auto TransformLayout(
   }
   if (measurements) {
     const auto measured = MeasuredScene(*measurements);
-    if (!doc.contains("flow")) scene.top_to_bottom = measured.top_to_bottom;
-    // Flow may have changed while the request travelled. Current-document
-    // geometry remains the fallback for new Cards and stale measurements.
-    if (measured.top_to_bottom == scene.top_to_bottom) {
-      scene.grid = measured.grid;
-      scene.snap = measured.snap;
-      for (auto& card : scene.cards) {
-        const auto found = std::find_if(
-            measured.cards.begin(), measured.cards.end(),
-            [&](const auto& value) { return value.id == card.id; });
-        if (found == measured.cards.end()) continue;
-        auto covers = [](const auto& required, const auto& ports) {
-          return std::all_of(
-              required.begin(), required.end(), [&](const auto& port) {
-                return std::any_of(
-                    ports.begin(), ports.end(),
-                    [&](const auto& p) { return p.name == port.name; });
-              });
-        };
-        if (!covers(card.inputs, found->inputs) ||
-            !covers(card.outputs, found->outputs))
-          continue;
-        const auto x = card.x, y = card.y;
-        card = *found;
-        card.x = x;
-        card.y = y;
-        auto saved_order = [&](auto& ports, const std::string& key) {
-          if (!positions.contains(card.id)) return;
-          const auto entry = json::Object(positions.at(card.id));
-          if (!entry.contains(key)) return;
-          std::vector<std::string> names;
-          for (const auto& raw : json::Array(entry.at(key))) {
-            const auto name = json::String(raw);
-            if (std::find(names.begin(), names.end(), name) == names.end() &&
-                std::any_of(ports.begin(), ports.end(),
-                            [&](const auto& p) { return p.name == name; }))
-              names.push_back(name);
-          }
-          for (const auto& port : ports)
-            if (std::find(names.begin(), names.end(), port.name) == names.end())
-              names.push_back(port.name);
-          for (size_t i = 0; i < ports.size(); ++i) ports[i].name = names[i];
-        };
-        saved_order(card.inputs, "inputOrder");
-        saved_order(card.outputs, "outputOrder");
-      }
-      for (auto& note : scene.notes)
-        for (const auto& size : measured.notes)
-          if (size.id == note.id) {
-            note.width = size.width;
-            note.height = size.height;
-          }
+    scene.grid = measured.grid;
+    scene.snap = measured.snap;
+    for (auto& card : scene.cards) {
+      const auto found =
+          std::find_if(measured.cards.begin(), measured.cards.end(),
+                       [&](const auto& value) { return value.id == card.id; });
+      if (found == measured.cards.end()) continue;
+      auto covers = [](const auto& required, const auto& ports) {
+        return std::all_of(
+            required.begin(), required.end(), [&](const auto& port) {
+              return std::any_of(
+                  ports.begin(), ports.end(),
+                  [&](const auto& p) { return p.name == port.name; });
+            });
+      };
+      if (!covers(card.inputs, found->inputs) ||
+          !covers(card.outputs, found->outputs))
+        continue;
+      const auto x = card.x, y = card.y;
+      card = *found;
+      card.x = x;
+      card.y = y;
+      auto saved_order = [&](auto& ports, const std::string& key) {
+        if (!positions.contains(card.id)) return;
+        const auto entry = json::Object(positions.at(card.id));
+        if (!entry.contains(key)) return;
+        std::vector<std::string> names;
+        for (const auto& raw : json::Array(entry.at(key))) {
+          const auto name = json::String(raw);
+          if (!std::ranges::contains(names, name) &&
+              std::any_of(ports.begin(), ports.end(),
+                          [&](const auto& p) { return p.name == name; }))
+            names.push_back(name);
+        }
+        for (const auto& port : ports)
+          if (!std::ranges::contains(names, port.name))
+            names.push_back(port.name);
+        for (size_t i = 0; i < ports.size(); ++i) ports[i].name = names[i];
+      };
+      saved_order(card.inputs, "inputOrder");
+      saved_order(card.outputs, "outputOrder");
     }
+    for (auto& note : scene.notes)
+      for (const auto& size : measured.notes)
+        if (size.id == note.id) {
+          note.width = size.width;
+          note.height = size.height;
+        }
     const auto boundary =
         json::Object(json::Get(json::Object(project), "boundary", "{}"));
     const auto places = json::Object(json::Get(doc, "boundary", "{}"));
@@ -243,7 +273,7 @@ static auto TransformLayout(
         !std::isfinite(move->snap) || move->snap < 0)
       throw LayoutFailure("move coordinates and grid must be finite");
     auto has = [](const auto& ids, const std::string& id) {
-      return std::find(ids.begin(), ids.end(), id) != ids.end();
+      return std::ranges::contains(ids, id);
     };
     auto snap = [&](double value) {
       return move->snap > 0 ? std::floor(value / move->snap + 0.5) * move->snap
@@ -257,11 +287,25 @@ static auto TransformLayout(
                        [&](const auto& value) { return value.id == id; });
       if (card == scene.cards.end())
         throw LayoutFailure("moved Card is missing: " + id);
+      const auto from_x = card->x, from_y = card->y;
       card->x = snap(card->x) + dx;
       card->y = snap(card->y) + dy;
       auto entry = json::Object(json::Get(positions, id, "{}"));
       entry["x"] = std::to_string(card->x);
       entry["y"] = std::to_string(card->y);
+      // Its junctions go with the Card.
+      if (entry.contains("junctions")) {
+        auto junctions = json::Array(entry.at("junctions"));
+        for (auto& raw : junctions) {
+          auto junction = json::Object(raw);
+          junction["x"] =
+              std::to_string(number(junction, "x", 0) + card->x - from_x);
+          junction["y"] =
+              std::to_string(number(junction, "y", 0) + card->y - from_y);
+          raw = json::Encode(junction);
+        }
+        entry["junctions"] = json::Encode(junctions);
+      }
       positions[id] = json::Encode(entry);
     }
     auto notes = json::Array(json::Get(doc, "notes", "[]"));
@@ -295,6 +339,31 @@ static auto TransformLayout(
     position["inputOrder"] = json::Encode(inputs);
     position["outputOrder"] = json::Encode(outputs);
     positions[order.id] = json::Encode(position);
+  }
+  if (action == 0) {
+    // Arrange places the junctions anew: those of outputs with enough inputs,
+    // and those a person placed on outputs with fewer, which it keeps.
+    std::set<layout::OutputKey> kept;
+    for (const auto& card : scene.cards) {
+      if (!positions.contains(card.id)) continue;
+      auto position = json::Object(positions.at(card.id));
+      for (const auto& raw :
+           json::Array(json::Get(position, "junctions", "[]")))
+        kept.insert({card.id, json::Text(json::Object(raw), "port")});
+      if (position.erase("junctions"))
+        positions[card.id] = json::Encode(position);
+    }
+    std::map<std::string, std::vector<std::string>> placed;
+    for (const auto& j : layout::junctions(scene, proposal, kept))
+      placed[j.card].push_back(
+          json::Encode(json::Members{{"port", json::Quote(j.port)},
+                                     {"x", std::to_string(j.x)},
+                                     {"y", std::to_string(j.y)}}));
+    for (const auto& [id, list] : placed) {
+      auto position = json::Object(json::Get(positions, id, "{}"));
+      position["junctions"] = json::Encode(list);
+      positions[id] = json::Encode(position);
+    }
   }
   if (action >= 0) {
     auto notes = json::Array(json::Get(doc, "notes", "[]"));
@@ -331,10 +400,9 @@ auto MoveProjectLayout(const std::string& project, const std::string& text,
   return TransformLayout(project, text, read, 1, move.scene.get(), &move);
 }
 
-auto PrepareLayoutSave(const std::string& arguments, const LayoutRead& read,
-                       const SourcePatches& patches) -> std::string {
-  auto args = json::Object(arguments);
-  auto changes = json::Array(json::Get(args, "changes", "[]"));
+auto PrepareLayoutSave(SavePlan& plan, const LayoutRead& read,
+                       const SourcePatches& patches) -> void {
+  auto& changes = plan.changes;
   // A layout in a change: layout.bin bytes, or its JSON view (a model writes
   // the view; it is saved as layout.bin and the notes' Markdown files).
   struct Edit {
@@ -363,37 +431,39 @@ auto PrepareLayoutSave(const std::string& arguments, const LayoutRead& read,
     return LayoutView(bytes, SplitLayoutView(current_view(prefix)).notes);
   };
   for (size_t i = 0; i < changes.size(); ++i) {
-    const auto change = json::Object(changes[i]);
-    const auto type = json::Text(change, "value_type");
-    const auto value = json::Object(json::Get(change, "value", "{}"));
-    if (type == "SetProject")
-      projects[""] = {i, json::Text(value, "json"), false};
-    if (type == "SetLayout") {
+    const auto& value = changes[i]->value;
+    if (auto project = value.AsSetProject())
+      projects[""] = {i, project->json, false};
+    if (auto layout = value.AsSetLayout()) {
       bool written = false;
-      auto view = view_of(
-          "", DecodeSourceBytes(json::Get(value, "layout", "\"\"")), written);
+      auto view =
+          view_of("", std::string(layout->layout.begin(), layout->layout.end()),
+                  written);
       layouts[""] = {i, std::move(view), false, written};
     }
-    const auto path = json::Text(value, "path");
+    const auto* put = value.AsPutSource();
+    const auto* patch = value.AsPatchSource();
+    const auto* remove = value.AsRemoveSource();
+    if (!put && !patch && !remove) continue;
+    const auto& path = put ? put->path : patch ? patch->path : remove->path;
     const bool layout = IsExternalDocument(path, "layout.bin");
     const bool project = IsExternalDocument(path, "tsugumi.json");
     if (!layout && !project) continue;
     const auto prefix = path.substr(0, path.size() - (layout ? 10 : 12));
-    if (type == "RemoveSource") {
+    if (remove) {
       if (project) deleted_projects.insert(prefix);
       if (layout) layouts[prefix] = {i, "{}", true};
       continue;
     }
-    if (type == "PatchSource" && layout)
+    if (patch && layout)
       throw LayoutFailure("layout.bin is binary; save its JSON view instead");
-    if (type != "PutSource" && type != "PatchSource") continue;
     std::string text;
-    if (type == "PutSource")
-      text = Bytes(json::Get(value, "bytes"));
+    if (put)
+      text.assign(put->bytes.begin(), put->bytes.end());
     else {
       const auto file = read(path);
       if (!file) throw LayoutFailure("missing project source for patch");
-      text = Patched(*file, value, patches);
+      text = Patched(*file, *patch, patches);
     }
     if (layout) {
       bool written = false;
@@ -426,64 +496,47 @@ auto PrepareLayoutSave(const std::string& arguments, const LayoutRead& read,
       layouts.at(prefix).validated = true;
     } else if (cleaned != old) {
       const auto i = changes.size();
-      const auto value =
-          project.source
-              ? json::Members{{"path", json::Quote(layout_path)},
-                              {"base_hash", file && file->hash
-                                                ? json::Quote(*file->hash)
-                                                : "null"}}
-              : json::Members{};
-      changes.push_back(json::Encode(json::Members{
-          {"value_type",
-           json::Quote(project.source ? "PutSource" : "SetLayout")},
-          {"value", json::Encode(value)}}));
+      if (project.source)
+        EditSource(plan, layout_path, file ? file->hash.value_or("") : "",
+                   std::string{});
+      else
+        AddChange(plan, Tsugumi::RPC::SetLayoutT{});
       layouts[prefix] = {i, cleaned, project.source, false, true};
     }
   }
   for (const auto& [prefix, layout] : layouts) {
-    auto change = json::Object(changes.at(layout.index));
-    auto value = json::Object(json::Get(change, "value"));
-    if (json::Text(change, "value_type") == "RemoveSource" &&
-        layout.view == "{}")
-      continue;
+    auto& value = changes.at(layout.index)->value;
+    if (value.AsRemoveSource() && layout.view == "{}") continue;
     const auto view =
         layout.validated ? layout.view : ValidateLayout(layout.view);
     const auto split = SplitLayoutView(view);
-    const auto bytes = json::Encode(json::Members{
-        {"base64", json::Quote(crypto::base64(split.layout))}});
     if (layout.source) {
-      value["bytes"] = bytes;
-      change["value_type"] = json::Quote("PutSource");
-      value.erase("patches");
+      Tsugumi::RPC::PutSourceT put;
+      put.path = prefix + "layout.bin";
+      if (auto previous = value.AsPutSource())
+        put.base_hash = previous->base_hash;
+      else if (auto remove = value.AsRemoveSource())
+        put.base_hash = remove->base_hash;
+      put.bytes.assign(split.layout.begin(), split.layout.end());
+      value.Set(std::move(put));
     } else {
-      value["layout"] = bytes;
+      value.AsSetLayout()->layout.assign(split.layout.begin(),
+                                         split.layout.end());
     }
-    change["value"] = json::Encode(value);
-    changes[layout.index] = json::Encode(change);
     if (!layout.written) continue;
     // A written view also says what its notes read.
     const auto before = SplitLayoutView(current_view(prefix)).notes;
     for (const auto& [id, text] : split.notes) {
       const auto was = before.find(id);
       if (was != before.end() && was->second == text) continue;
-      json::Members put{{"path", json::Quote(NotePath(prefix, id))},
-                        {"bytes", json::Quote(text)}};
-      if (was != before.end())
-        put["base_hash"] = json::Quote(crypto::sha256_hex(was->second));
-      changes.push_back(json::Encode(json::Members{
-          {"value_type", json::Quote("PutSource")},
-          {"value", json::Encode(put)}}));
+      EditSource(plan, NotePath(prefix, id),
+                 was == before.end() ? "" : crypto::sha256_hex(was->second),
+                 text);
     }
     for (const auto& [id, text] : before)
       if (!split.notes.contains(id))
-        changes.push_back(json::Encode(json::Members{
-            {"value_type", json::Quote("RemoveSource")},
-            {"value", json::Encode(json::Members{
-                          {"path", json::Quote(NotePath(prefix, id))},
-                          {"base_hash",
-                           json::Quote(crypto::sha256_hex(text))}})}}));
+        EditSource(plan, NotePath(prefix, id), crypto::sha256_hex(text),
+                   std::nullopt);
   }
-  args["changes"] = json::Encode(changes);
-  return json::Encode(args);
 }
 }  // namespace tsugumi::host

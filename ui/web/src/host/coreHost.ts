@@ -2,11 +2,15 @@
 // each on this origin (hostd checks the page's cookie), with the page's Host
 // Hello token. hostd owns the state; this keeps presentation glue only.
 import { ProviderKeys } from './providerKeys'
-import { CoreHostError, encodeRequest, decodeReply, hostMethod } from './serviceWire'
+import { encodeRequest, decodeReply, hostMethod } from './serviceWire'
 export { CoreHostError } from './serviceWire'
 import type { Environments, HostEvent } from './environment'
 import { EnvironmentPhase } from '../../shared/gen/tsugumi/host/environment-phase'
+import type { ConversationRole } from '../../shared/gen/tsugumi/agent/conversation-role'
+import type { OperationKind } from '../../shared/gen/tsugumi/agent/operation-kind'
 import type { ProviderConfig, Conversation } from './types'
+import type { ProviderName } from '../../shared/agentShared'
+import type { ProviderId } from '../../shared/gen/tsugumi/service/provider-id'
 import { openPageRpc } from '../wire/host'
 import type { Transport } from '../wire/rpc'
 
@@ -87,7 +91,7 @@ export class CoreHost {
   /** Opens the Host connection (its events start with it). */
   async connectHost() { await this.user.call('HostActivityRequest') }
 
-  async getSettings(profile: string): Promise<{ revision: string; values: { key: string; value_json: string }[] }> {
+  async getSettings(profile: string): Promise<{ revision: string; values: { key: string; value: unknown }[] }> {
     return this.user.call('SettingsGetRequest', { profile })
   }
 
@@ -98,7 +102,7 @@ export class CoreHost {
     return state.project_id
   }
 
-  async conversation(id: string, folder?: string, role?: string) {
+  async conversation(id: string, folder?: string, role?: ConversationRole) {
     return this.user.call<ConversationSnapshot>('ConversationCreateRequest', {
       conversation_id: id, project_id: folder ? await this.project(folder) : undefined, role,
     })
@@ -132,7 +136,7 @@ export class CoreHost {
 
   async provider(config: ProviderConfig) {
     return { profile: config.profile ?? 'desktop', account_profile: config.accountProfile,
-      provider_id: config.auth === 'chatgpt' ? 'chatgpt' : config.auth === 'none' ? 'fixture' : config.api === 'openAIResponses' ? 'openai' : 'anthropic', model: config.model, purpose: config.purpose, use_choices: !!config.usesChoices }
+      provider_id: config.provider, model: config.model, purpose: config.purpose, use_choices: !!config.usesChoices }
   }
 
   async configure(config: ProviderConfig, conversationId: string) {
@@ -140,14 +144,13 @@ export class CoreHost {
     await this.user.call('ConfigureRequest', { conversation_id: conversationId, provider })
   }
 
-  async storedModels(id: string): Promise<{ id: string; name: string }[]> {
+  async storedModels(id: ProviderName): Promise<{ id: string; name: string }[]> {
     return this.user.call('ModelsListRequest', { provider_id: id })
   }
 
   async models(config: ProviderConfig): Promise<{ id: string; name: string }[]> {
-    const id = config.auth === 'chatgpt' ? 'chatgpt' : config.auth === 'none' ? 'fixture' : config.api === 'openAIResponses' ? 'openai' : 'anthropic'
     const selection = await this.provider(config)
-    return this.user.call('ModelsListRequest', { provider_id: id, refresh: true, profile: selection.profile, account_profile: selection.account_profile })
+    return this.user.call('ModelsListRequest', { provider_id: config.provider, refresh: true, profile: selection.profile, account_profile: selection.account_profile })
   }
 
   async summarize(conversationId: string, config: ProviderConfig): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }> {
@@ -155,7 +158,7 @@ export class CoreHost {
   }
 }
 
-export interface InterruptedOperation { kind: string; id?: string; name?: string; arguments?: string }
+interface InterruptedOperation { kind: OperationKind; id?: string; name?: string; arguments?: string }
 
-export interface ModelBinding { providerId: string; model: string; effort?: string; fast: boolean }
-export interface ConversationSnapshot { modelBinding?: ModelBinding; interruptedOperation?: InterruptedOperation; conversation: Conversation; busy: boolean; resumable?: boolean; continuable?: boolean; project_id?: string; event_seq: bigint }
+interface ModelBinding { providerId: ProviderId; model: string; effort?: string; fast: boolean }
+interface ConversationSnapshot { modelBinding?: ModelBinding; interruptedOperation?: InterruptedOperation; conversation: Conversation; busy: boolean; resumable?: boolean; continuable?: boolean; runWake?: boolean; project_id?: string; event_seq: bigint }

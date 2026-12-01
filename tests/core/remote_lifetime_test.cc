@@ -22,6 +22,7 @@
 #include "test_document.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/workerd/card_plan.hh"
 #include "tsugumi/workerd/path_ids.hh"
 
 namespace tsugumi {
@@ -47,6 +48,40 @@ class ScopedEnvironment {
   const char* name_;
   std::optional<std::string> previous_;
 };
+
+TEST(ViewLifetime, EndedInvocationCannotReopenAnotherRunsView) {
+  const auto store = std::filesystem::temp_directory_path();
+  ScopedEnvironment mock_store("TSUGUMI_MOCK_STORE", store.string());
+  const auto blob = store / crypto::uuid4();
+  struct Cleanup {
+    std::filesystem::path file;
+    ~Cleanup() { std::filesystem::remove(file); }
+  } cleanup{blob};
+  fs::write_atomic(blob, "<p>view</p>");
+  schema::CardView page;
+  *page.blob = blob.string();
+  *page.name = "page";
+  *page.type = "html";
+  const auto receiver = std::make_shared<WorkerProc::ViewReceiver>();
+  const WorkerViewRequest request{1, ViewControlKind::open, "page"};
+  Service service({});
+  InvocationSummaryData call;
+  call.card = {"work"};
+  call.run_id = "first";
+  const Service::ViewOrigin ended(call);
+  service.begin_run_views(call.run_id, {});
+  service.end_run_views(call.run_id);
+  call.run_id = "second";
+  const Service::ViewOrigin current(call);
+  service.begin_run_views(call.run_id, {});
+  const auto live = service.view_control(current, {page}, receiver, request);
+  ASSERT_EQ(live.status, 0);
+  const auto stale = service.view_control(ended, {page}, receiver, request);
+  EXPECT_LT(stale.status, 0);
+  EXPECT_EQ(stale.route, ViewUuid{});
+  EXPECT_EQ(service.view_control(current, {page}, receiver, request).session,
+            live.session);
+}
 
 // Only the broker transport/dispatch is a double. The core and the
 // listener's journal (including touch-before-renew expiry) are production code.
@@ -183,9 +218,14 @@ class JournalBroker : public testing::Test {
                                            cancel->fingerprint)
                                   .status());
         } else if (const auto* release = q.body.AsReleaseRequest()) {
-          journal->release(Sha256Hex::parse(q.job_id).value(),
-                           release->fingerprint);
-          response = W::reply(R::AckT{});
+          try {
+            journal->release(Sha256Hex::parse(q.job_id).value(),
+                             release->fingerprint);
+            response = W::reply(R::AckT{});
+          } catch (const W::Error& error) {
+            // As the listener answers a release of a job still running.
+            response = W::failure(error.code, error.what());
+          }
         } else
           throw std::runtime_error("unexpected broker request");
         auto bytes = W::encode(std::move(response));
@@ -222,11 +262,14 @@ class JournalBroker : public testing::Test {
   std::unique_ptr<ScopedEnvironment> endpoint, capability;
 };
 
-TEST_F(JournalBroker, InterruptedCleanupKeepsUncollectedInputsResultsAndLogs) {
+// Job scratch is a working folder: every ended invocation, an interrupted one
+// included, releases it. A job that is still running is cancelled first, and
+// its release waits until the job is terminal.
+TEST_F(JournalBroker, EndedInvocationsEraseJobScratch) {
   RemoteJobClient previous;
-  const std::string completed(64, '2'), queued(64, '3'), collected(64, '4');
+  const std::string completed(64, '2'), queued(64, '3'), running(64, '4');
   std::map<std::string, std::string> fingerprints;
-  for (const auto& job : {completed, queued, collected}) {
+  for (const auto& job : {completed, queued, running}) {
     fingerprints[job] = Submit(previous, job);
     fs::write_atomic(
         journal->job_path(Sha256Hex::parse(job).value()) / "work/result/output",
@@ -238,6 +281,7 @@ TEST_F(JournalBroker, InterruptedCleanupKeepsUncollectedInputsResultsAndLogs) {
   journal->claim(Sha256Hex::parse(completed).value(), 1, 1, "boot");
   journal->finish(Sha256Hex::parse(completed).value(), R::JobState::Succeeded,
                   crypto::sha256_hex("result"), {});
+  journal->claim(Sha256Hex::parse(running).value(), 1, 1, "boot");
   ServiceOptions options;
   options.root = root / "project";
   std::filesystem::create_directories(options.root);
@@ -251,37 +295,38 @@ TEST_F(JournalBroker, InterruptedCleanupKeepsUncollectedInputsResultsAndLogs) {
   current.open();
   current.history().write_sync([&](sql::Db& db) {
     for (const auto& [job, fingerprint] : fingerprints)
-      db.prepare("INSERT INTO remote_releases VALUES(?,?,?,?,?)")
-          .bind(1, job)
+      db.prepare("INSERT INTO remote_releases VALUES(?,?,?,?)")
+          .bind_blob(1, History::digest_blob(job))
           .bind(2, "worker")
           .bind(3, journal->instance())
-          .bind(4, fingerprint)
-          .bind(5, job == collected)
+          .bind_blob(4, History::digest_blob(fingerprint))
           .run();
   });
   RemoteJobClient replacement;
   RemoteExecutionService cleanup(current, replacement);
   cleanup.release_completed();
   for (const auto& job : {completed, queued}) {
-    EXPECT_TRUE(std::filesystem::exists(
-        journal->job_path(Sha256Hex::parse(job).value()) / "blobs" /
-        crypto::sha256_hex("input")));
-    EXPECT_EQ(fs::read_file(journal->job_path(Sha256Hex::parse(job).value()) /
-                            "work/result/output"),
-              "output");
-    EXPECT_EQ(fs::read_file(journal->job_path(Sha256Hex::parse(job).value()) /
-                            "supervisor.log"),
-              "log");
-    EXPECT_FALSE(journal->claim(Sha256Hex::parse(job).value(), 2, 2, "boot"));
+    const auto id = Sha256Hex::parse(job).value();
+    EXPECT_EQ(journal->status(id).state, R::JobState::Released);
+    EXPECT_FALSE(std::filesystem::exists(journal->job_path(id) / "blobs"));
+    EXPECT_FALSE(std::filesystem::exists(journal->job_path(id) / "work"));
+    EXPECT_FALSE(
+        std::filesystem::exists(journal->job_path(id) / "supervisor.log"));
+    EXPECT_FALSE(journal->claim(id, 2, 2, "boot"));
   }
-  EXPECT_EQ(journal->status(Sha256Hex::parse(completed).value()).state,
-            R::JobState::Succeeded);
-  EXPECT_EQ(journal->status(Sha256Hex::parse(queued).value()).state,
-            R::JobState::Cancelled);
-  EXPECT_EQ(journal->status(Sha256Hex::parse(collected).value()).state,
-            R::JobState::Released);
-  EXPECT_FALSE(std::filesystem::exists(
-      journal->job_path(Sha256Hex::parse(collected).value()) / "blobs"));
+  // The running job is cancelling; its release is retried once it stops.
+  const auto running_id = Sha256Hex::parse(running).value();
+  EXPECT_EQ(journal->status(running_id).state, R::JobState::Cancelling);
+  current.history().read([&](sql::Db& db) {
+    auto rows = db.prepare("SELECT job_id FROM remote_releases");
+    ASSERT_TRUE(rows.step());
+    EXPECT_EQ(rows.blob(0), History::digest_blob(running));
+    EXPECT_FALSE(rows.step());
+  });
+  journal->finish(running_id, R::JobState::Interrupted, {}, {});
+  cleanup.release_completed();
+  EXPECT_EQ(journal->status(running_id).state, R::JobState::Released);
+  EXPECT_FALSE(std::filesystem::exists(journal->job_path(running_id) / "work"));
   current.history().read([](sql::Db& db) {
     EXPECT_FALSE(db.prepare("SELECT 1 FROM remote_releases").step());
   });

@@ -1,6 +1,8 @@
 #include <emscripten/eventloop.h>
 #include <emscripten/websocket.h>
 
+#include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -15,17 +17,37 @@ class BrowserTransport final : public Transport {
     TransportOptions options;
     TransportEvents events;
     EMSCRIPTEN_WEBSOCKET_T socket = 0;
-    int interval = 0;
+    using Clock = std::chrono::steady_clock;
+    std::optional<Clock::time_point> armed;
+    int timer = 0;
     bool opened = false;
     bool closed = false;
+
+    auto Arm() -> void {
+      if (closed) return;
+      const auto next = events.deadline ? events.deadline() : std::nullopt;
+      if (next == armed) return;
+      if (armed) emscripten_clear_timeout(timer);
+      armed = next;
+      if (!next) return;
+      const auto ms = std::chrono::ceil<std::chrono::milliseconds>(*next - Clock::now());
+      timer = emscripten_set_timeout(
+          +[](void* context) {
+            auto current = static_cast<State*>(context)->shared_from_this();
+            current->armed.reset();
+            if (current->events.tick) current->events.tick();
+            current->Arm();
+          },
+          std::clamp<int64_t>(ms.count(), 0, std::numeric_limits<int>::max()), this);
+    }
 
     auto End(Error error) -> void {
       if (closed) return;
       closed = true;
       opened = false;
-      if (interval) {
-        emscripten_clear_interval(interval);
-        interval = 0;
+      if (armed) {
+        emscripten_clear_timeout(timer);
+        armed.reset();
       }
       if (socket > 0) {
         emscripten_websocket_set_onopen_callback(socket, nullptr, nullptr);
@@ -82,6 +104,7 @@ class BrowserTransport final : public Transport {
           } else if (current->events.received) {
             current->events.received(
                 Bytes(event->data, event->data + event->numBytes));
+            current->Arm();
           }
           return true;
         });
@@ -99,13 +122,9 @@ class BrowserTransport final : public Transport {
           current->End({ErrorCode::Closed, "WebSocket connection closed"});
           return true;
         });
-    state->interval = emscripten_set_interval(
-        +[](void* context) {
-          auto current = static_cast<State*>(context)->shared_from_this();
-          if (!current->closed && current->events.tick) current->events.tick();
-        },
-        20, state.get());
   }
+
+  auto DeadlineChanged() -> void override { state_->Arm(); }
 
   auto Send(Bytes bytes) -> Error override {
     if (!state_->opened || state_->closed)

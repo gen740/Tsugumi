@@ -1,3 +1,4 @@
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
@@ -223,6 +224,43 @@ auto Read(const std::filesystem::path& path) -> std::string {
           std::istreambuf_iterator<char>()};
 }
 
+auto WaitForExit(int pid, int timeout) -> bool {
+  // An orphan stays a zombie until its new parent reaps it, so the exit
+  // event, not kill(pid, 0), says that it has ended.
+#ifdef __APPLE__
+  Descriptor queue{::kqueue()};
+  if (queue.fd < 0) throw std::runtime_error("cannot open a process watch");
+  struct kevent registration{};
+  EV_SET(&registration, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0,
+         nullptr);
+  if (::kevent(queue.fd, &registration, 1, nullptr, 0, nullptr) < 0) {
+    if (errno == ESRCH) return true;
+    throw std::runtime_error("cannot watch a fixture process");
+  }
+  const timespec limit{timeout / 1000, (timeout % 1000) * 1000000L};
+  while (true) {
+    struct kevent event{};
+    const auto received = ::kevent(queue.fd, nullptr, 0, &event, 1, &limit);
+    if (received < 0 && errno == EINTR) continue;
+    if (received < 0) throw std::runtime_error("cannot read a process event");
+    return received > 0;
+  }
+#else
+  Descriptor process{static_cast<int>(::syscall(SYS_pidfd_open, pid, 0))};
+  if (process.fd < 0) {
+    if (errno == ESRCH) return true;
+    throw std::runtime_error("cannot watch a fixture process");
+  }
+  pollfd fds[]{{process.fd, POLLIN, 0}};
+  while (true) {
+    const auto received = ::poll(fds, 1, timeout);
+    if (received < 0 && errno == EINTR) continue;
+    if (received < 0) throw std::runtime_error("cannot read a process event");
+    return received > 0;
+  }
+#endif
+}
+
 auto WaitForPath(const std::filesystem::path& path,
                  const std::function<bool()>& ready, int pid) -> bool {
   auto directory = path.parent_path();
@@ -246,6 +284,20 @@ auto Readiness(ChildProcess& process, const std::filesystem::path& path,
   if (WaitForPath(path, [&] { return std::filesystem::is_regular_file(path); },
                   process.Pid())) {
     const auto bytes = Read(path);
+    if (path.filename() == "host.ready") {
+      const auto host = flat::decode<Tsugumi::Host::HostReady>(bytes);
+      if (!host) throw std::runtime_error("invalid host readiness");
+      return json::Encode(json::Members{
+          {"endpoint", json::Quote(host->endpoint)},
+          {"unix_socket", json::Quote(host->unix_socket)},
+          {"host_socket", json::Quote(host->host_socket)},
+          {"execution_broker", json::Quote(host->execution_broker)},
+          {"user_token", json::Quote(host->user_token)},
+          {"external_token", json::Quote(host->external_token)},
+          {"server_id", json::Quote(host->server_id)},
+          {"pid", std::to_string(host->pid)},
+      });
+    }
     if (path.filename() != "server.ready") return bytes;
     const auto ready = flat::decode<Tsugumi::State::ServerReady>(bytes);
     if (!ready) throw std::runtime_error("invalid project readiness");
@@ -254,7 +306,6 @@ auto Readiness(ChildProcess& process, const std::filesystem::path& path,
         {"token", json::Quote(ready->token)},
         {"project_id", json::Quote(ready->project_id)},
         {"unix_socket", json::Quote(ready->unix_socket)},
-        {"protocol", std::to_string(ready->protocol)},
         {"pid", std::to_string(ready->pid)},
     });
   }

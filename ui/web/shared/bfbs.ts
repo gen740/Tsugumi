@@ -8,14 +8,12 @@ export enum BaseType {
   string, vector, obj, union, array, vector64,
 }
 
-export interface TypeInfo {
+interface TypeInfo {
   base: BaseType
   element: BaseType
   index: number
   /** Elements of a fixed-length array (a struct field). */
   fixedLength: number
-  /** Bytes of one element of a vector or array. */
-  elementSize: number
 }
 
 export interface Field {
@@ -23,9 +21,6 @@ export interface Field {
   type: TypeInfo
   id: number
   offset: number // vtable offset (4 + 2 * id)
-  required: boolean
-  optional: boolean
-  documentation: string[]
 }
 
 export interface BObject {
@@ -34,10 +29,9 @@ export interface BObject {
   isStruct: boolean
   /** Bytes of a struct. */
   byteSize: number
-  documentation: string[]
 }
 
-export interface EnumValue {
+interface EnumValue {
   name: string
   value: number
   unionType?: TypeInfo
@@ -46,7 +40,6 @@ export interface EnumValue {
 export interface BEnum {
   name: string
   values: EnumValue[]
-  isUnion: boolean
 }
 
 const vo = (id: number) => 4 + 2 * id
@@ -64,16 +57,6 @@ function tables(bb: ByteBuffer, t: number, id: number): number[] {
 function string(bb: ByteBuffer, t: number, id: number): string {
   const o = bb.__offset(t, vo(id))
   return o ? (bb.__string(t + o) as string) : ''
-}
-
-function strings(bb: ByteBuffer, t: number, id: number): string[] {
-  const o = bb.__offset(t, vo(id))
-  if (!o) return []
-  const n = bb.__vector_len(t + o)
-  const start = bb.__vector(t + o)
-  const out: string[] = []
-  for (let i = 0; i < n; i++) out.push(bb.__string(start + i * 4) as string)
-  return out
 }
 
 function child(bb: ByteBuffer, t: number, id: number): number | undefined {
@@ -103,8 +86,8 @@ function i64(bb: ByteBuffer, t: number, id: number) {
 }
 
 function typeInfo(bb: ByteBuffer, t: number | undefined): TypeInfo {
-  if (t === undefined) return { base: BaseType.none, element: BaseType.none, index: -1, fixedLength: 0, elementSize: 0 }
-  return { base: i8(bb, t, 0, 0), element: i8(bb, t, 1, 0), index: i32(bb, t, 2, -1), fixedLength: u16(bb, t, 3), elementSize: i32(bb, t, 5, 0) }
+  if (t === undefined) return { base: BaseType.none, element: BaseType.none, index: -1, fixedLength: 0 }
+  return { base: i8(bb, t, 0, 0), element: i8(bb, t, 1, 0), index: i32(bb, t, 2, -1), fixedLength: u16(bb, t, 3) }
 }
 
 export class BFBS {
@@ -123,14 +106,10 @@ export class BFBS {
           type: typeInfo(bb, child(bb, f, 1)),
           id: u16(bb, f, 2),
           offset: u16(bb, f, 3),
-          required: bool(bb, f, 7),
-          optional: bool(bb, f, 11),
-          documentation: strings(bb, f, 10),
         }))
         .sort((a, b) => a.id - b.id),
       isStruct: bool(bb, t, 2),
       byteSize: i32(bb, t, 4, 0),
-      documentation: strings(bb, t, 6),
     }))
     this.enums = tables(bb, root, 1).map((t) => ({
       name: string(bb, t, 0),
@@ -138,7 +117,6 @@ export class BFBS {
         const ut = child(bb, v, 3)
         return { name: string(bb, v, 0), value: i64(bb, v, 1), unionType: ut === undefined ? undefined : typeInfo(bb, ut) }
       }),
-      isUnion: bool(bb, t, 2),
     }))
   }
 

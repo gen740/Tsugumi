@@ -16,16 +16,25 @@ table Position {
   y:double = null;
 }
 
+/// Where the wires of one output split, on the canvas of the output's Card.
+/// Display only: the connections stay from that output to each input, and
+/// nothing about running changes.
+table Junction {
+  port:string (required);
+  x:double = null;
+  y:double = null;
+}
+
 /// One Card's place, by its path key ("a/b" inside a Card in Card).
 table CardPlace {
   key:string (required);
   x:double = null;
   y:double = null;
-  /// Display only; the Card still runs.
-  collapsed:bool = null;
   /// The visual order of its ports by name; connections stay unchanged.
   inputOrder:[string];
   outputOrder:[string];
+  /// Branch points of its outputs, at most one per output.
+  junctions:[Junction];
 }
 
 /// Where the inner canvas of a Card in Card shows its boundary bars ("This
@@ -69,9 +78,6 @@ table CardGroup {
 }
 
 table Layout {
-  /// The direction the Cards were laid out in: "topToBottom" or
-  /// "leftToRight".
-  flow:string;
   cards:[CardPlace];
   /// The boundary bars of the Card in Card scopes, by scope.
   boundaries:[BoundaryPlace];

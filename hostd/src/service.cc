@@ -1,21 +1,26 @@
 #include "host/service.hh"
 
+#include "host/enum_names.hh"
+
 #include <flatbuffers/flatbuffers.h>
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
+#include <set>
 #include <stop_token>
 #include <thread>
 #include <vector>
 
-#include "agent/helpers.hh"
-#include "agent/providers.hh"
-#include "agent/store.hh"
+#include "agent/link_codec.hh"
+#include "agent/scrub.hh"
 #include "agent/tools.hh"
-#include "agent/turns.hh"
 #include "agent/wire.hh"
-#include "host/access.hh"
+#include "host/agent_exclude.hh"
+#include "host/agent_process.hh"
+#include "host/conversation_host.hh"
+#include "host/decisions.hh"
 #include "host/binary_caches.hh"
 #include "host/credentials.hh"
 #include "host/debug_trace.hh"
@@ -44,24 +49,22 @@
 #include "host/wire_helpers.hh"
 #include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/log.hh"
 
 namespace tsugumi::host {
 namespace A = Tsugumi::Agent;
+using Method = Tsugumi::AgentLink::Method;
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace R = Tsugumi::RPC;
 namespace json = ::tsugumi::json;
 namespace wire = agent::wire;
 using agent::Cancelled;
-using agent::ConversationStore;
-using agent::Helpers;
-using agent::Providers;
 using agent::Tools;
-using agent::Turns;
 namespace {
 
 using host::Failure;
-auto Failed(uint64_t id, std::string_view code, std::string_view message,
+auto Failed(uint64_t id, FailureCode code, std::string_view message,
             std::string_view request = {}) -> std::string {
   S::FailureT failure;
   failure.code = code;
@@ -69,7 +72,7 @@ auto Failed(uint64_t id, std::string_view code, std::string_view message,
   failure.request_id = request;
   return wire::AgentReply(id, std::move(failure));
 }
-auto HostFailed(uint64_t id, std::string_view code, std::string_view message,
+auto HostFailed(uint64_t id, FailureCode code, std::string_view message,
                 std::string_view request = {}) -> std::string {
   S::FailureT failure;
   failure.code = code;
@@ -81,18 +84,16 @@ auto HostFailed(uint64_t id, std::string_view code, std::string_view message,
 }  // namespace
 
 struct Service::State {
-  using Conversation = ConversationStore::Conversation;
   using Project = host::ProjectRegistry::Project;
   explicit State(HostOptions o)
       : options(std::move(o)),
-        host_store(options.state_dir),
+        host_store(options.state_dir, HostStore::Open::DeferSchemaCheck),
         db(host_store.db),
         credentials(state_gate, db, shutdown.get_token()),
         registry(state_gate, db,
                  [this](const std::string& project)
                      -> std::optional<std::filesystem::path> {
-                   return conversations ? conversations->OpenedPath(project)
-                                        : std::nullopt;
+                   return OpenedProject(project);
                  }),
         host_projects(options.state_dir, options.demos_dir, &db),
         demo_references(options.demos_dir),
@@ -106,95 +107,6 @@ struct Service::State {
         environment_stops(2),
         view_requests(4),
         view_updates(1) {
-    host_settings = std::make_unique<host::Settings>(
-        options.state_dir, credentials, nullptr, host::Settings::Models{},
-        [this](std::string event) {
-          requests.submit([this, event = std::move(event)]() {
-            std::lock_guard lock(mutex);
-            events->Publish(event);
-          });
-        });
-    providers = std::make_unique<Providers>(state_gate, db, *host_settings);
-    conversations = std::make_unique<ConversationStore>(
-        state_gate, db, registry,
-        [this](std::string raw) { return Scrub(std::move(raw)); },
-        [this](const std::string& resource, Tsugumi::Service::Access access) {
-          return this->access->HasGrant(resource, access);
-        },
-        [this](const std::string& id) { return turns->running.contains(id); },
-        options.application);
-    access = std::make_unique<host::Access>(
-        state_gate, db, registry, *conversations, stopping,
-        host::Access::Dependencies{
-            .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
-            .cancel = [this](const auto& project) {
-              for (const auto& [_, call] : tools->file_calls)
-                if (call.project == project) call.stop->request_stop();
-              for (const auto& [id, job] : turns->jobs)
-                if (job.project == project && turns->running.contains(id))
-                  job.worker->request_stop();
-            }});
-    turns = std::make_unique<Turns>(
-        state_gate, db, *conversations, *providers, *host_settings, shutdown,
-        stopping, *access,
-        Turns::Dependencies{
-            .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
-            .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
-            .hooks = [this](const auto& id) { return tools->Hooks(id); },
-            .specs = [this](bool guide) { return tools->Specs(guide); },
-            .run_helper =
-                [this](const auto& id, const auto& call, size_t index,
-                       const auto& task, auto stop, const auto& authorization) {
-                  return helpers->RunHelper(id, call, index, task, stop,
-                                            authorization);
-                },
-            .cancel_file_tools =
-                [this](const auto& id) {
-                  for (const auto& [key, source] : tools->file_calls)
-                    if (key.first == id) source.stop->request_stop();
-                },
-            .exclusions =
-                [this](const auto& project, auto stop) {
-                  return tools->Exclusions(project, stop);
-                }});
-    tools = std::make_unique<Tools>(
-        state_gate, db, *conversations, *providers, *host_settings,
-        demo_references, *turns, shutdown, *access,
-        Tools::Dependencies{
-            .host_templates =
-                (options.vm.support.empty() ? options.state_dir.parent_path()
-                                            : options.vm.support) /
-                "templates",
-            .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
-            .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
-            .run_helper =
-                [this](const auto& id, const auto& call, size_t index,
-                       const auto& task, auto stop, const auto& authorization) {
-                  return helpers->RunHelper(id, call, index, task, stop,
-                                            authorization);
-                },
-            .view_windows = [this](const auto& project) {
-              return views.List(project);
-            },
-            .view_action = [this](const auto& request, auto stop) {
-              return ExecuteViewAction(request, stop);
-            }});
-    helpers = std::make_unique<Helpers>(
-        state_gate, *conversations, *providers, *host_settings, *tools, *turns,
-        *access,
-        Helpers::Dependencies{
-            .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
-            .event = [this](const auto& id,
-                            const auto& raw) { Event(id, raw); },
-        });
-    skills_service = std::make_unique<host::SkillsService>(db);
-    models = std::make_unique<host::Models>(
-        db, *host_settings, shutdown.get_token(),
-        [this](std::string raw) { return Scrub(std::move(raw)); });
-    versions = std::make_unique<host::Versions>(*tools);
     events = std::make_unique<host::HostEvents>(
         state_gate, terminal_closes, [this](uint64_t session) {
           H::HostTerminalRequestT close;
@@ -202,6 +114,85 @@ struct Service::State {
           close.session = session;
           environments->Terminal(close);
         });
+    OpenStores();
+  }
+
+  auto OpenStores(const S::SavedStateRequestT& confirmed = {}) -> void {
+    const std::vector<std::string> keep;
+    try {
+      host_store.Initialize(
+          confirmed.database == "host.sqlite" ? confirmed.discard : keep);
+      if (!options.broker_socket.empty())
+        ExecutionBroker::InitializeStore(
+            options.state_dir, confirmed.database == "execution.sqlite"
+                                   ? confirmed.discard
+                                   : keep);
+    } catch (const sql::StaleSchema& error) {
+      stale = error;
+      return;
+    }
+    stale.reset();
+    try {
+      StartServices();
+    } catch (...) {
+      startup_failed = true;
+      throw;
+    }
+  }
+
+  auto StartServices() -> void {
+    host_settings = std::make_unique<host::Settings>(
+        options.state_dir, credentials, nullptr,
+        [this](std::string event) {
+          requests.submit([this, event = std::move(event)]() {
+            std::lock_guard lock(mutex);
+            events->Publish(event);
+          });
+        });
+    host_providers = host::ProviderHostFor(db, *host_settings);
+    decisions = std::make_unique<host::Decisions>(
+        state_gate, db, registry, stopping,
+        host::Decisions::Dependencies{
+            .event = [this](const auto& id, A::EventT event) {
+              Event(id, std::move(event));
+            }});
+    tools = std::make_unique<Tools>(
+        state_gate, db, *host_settings, demo_references, shutdown, *decisions,
+        Tools::Dependencies{
+            .host_templates =
+                (options.vm.support.empty() ? options.state_dir.parent_path()
+                                            : options.vm.support) /
+                "templates",
+            .view_windows = [this](const auto& project) {
+              return views.List(project);
+            },
+            .view_action = [this](const auto& request, auto stop) {
+              return ExecuteViewAction(request, stop);
+            }});
+    tool_host = host::ToolHostFor(db, *tools);
+    agent = std::make_unique<host::AgentProcess>(
+        host::AgentProcess::Options{
+            .executable = options.agent_executable,
+            .home_sessions = options.state_dir / "sessions",
+            .application = options.application},
+        [this](Method method, const std::string& body,
+               std::stop_token stop) { return AgentCall(method, body, stop); },
+        [this] {
+          // Its project locks went with it.
+          std::lock_guard guard(opened_mutex);
+          opened.clear();
+        });
+    try {
+      agent->Start();
+    } catch (const std::exception& error) {
+      log::error(std::string("The Agent process did not start: ") +
+                 error.what());
+    }
+    skills_service = std::make_unique<host::SkillsService>(db);
+    models = std::make_unique<host::Models>(
+        db, *host_settings, shutdown.get_token(),
+        [this] { return RedactionStrings(); });
+    versions = std::make_unique<host::Versions>(*tools);
     if (!options.broker_socket.empty())
       execution_broker = std::make_unique<host::ExecutionBroker>(
           options.state_dir, options.broker_socket,
@@ -232,10 +223,40 @@ struct Service::State {
                         measured->result()->UnPack()));
               if (const auto* failure = reply->value_as_Failure();
                   failure && failure->diagnostic())
-                throw Failure("unavailable", failure->diagnostic()->str());
+                throw Failure(FailureCode::unavailable,
+                              failure->diagnostic()->str());
             }
-            throw Failure("unavailable", "Unexpected project probe reply");
-          });
+            throw Failure(FailureCode::unavailable,
+                          "Unexpected project probe reply");
+          },
+          [this] {
+            const auto support = options.vm.support.empty()
+                                     ? options.state_dir.parent_path()
+                                     : options.vm.support;
+            Tsugumi::RemoteWorker::CacheSettingsT out;
+            out.push =
+                std::make_unique<Tsugumi::RemoteWorker::CachePushSettingsT>(
+                    host_settings->CachePushSettings());
+            auto builtin =
+                std::make_unique<Tsugumi::RemoteWorker::CachePullSettingsT>();
+            builtin->endpoint = "https://tsugumi.cachix.org";
+            builtin->public_key =
+                "tsugumi.cachix.org-1:am26Q4VFWYLyJ+t+"
+                "O5j03MmMVmZ2Ifw6cbNUoLhlrhI=";
+            out.pull.push_back(std::move(builtin));
+            for (auto& pull : host::LoadBinaryCachePulls(support)) {
+              auto entry =
+                  std::make_unique<Tsugumi::RemoteWorker::CachePullSettingsT>();
+              entry->endpoint = std::move(pull.endpoint);
+              entry->public_key = std::move(pull.public_key);
+              entry->host = std::move(pull.host);
+              entry->user = std::move(pull.user);
+              entry->secret = std::move(pull.secret);
+              out.pull.push_back(std::move(entry));
+            }
+            return out;
+          },
+          options.cache_executable);
     if (!options.vm.binary.empty()) {
       options.vm.broker_socket = execution_broker->socket_path();
       options.vm.resources = [this] { return host_settings->VMResources(); };
@@ -295,6 +316,10 @@ struct Service::State {
           }
           return release;
         };
+    // A page that shows the project, or an Agent client that showed it last.
+    options.environment.holder = [this](const std::string& project) {
+      return Holder(project);
+    };
     if (execution_broker)
       environments = std::make_unique<host::Environments>(
           options.environment,
@@ -346,25 +371,33 @@ struct Service::State {
   HostOptions options;
   host::StateGate state_gate;
   host::HostStore host_store;
+  std::optional<sql::StaleSchema> stale;
+  bool startup_failed = false;
   sql::Db& db;
   std::stop_source shutdown;
   host::Credentials credentials;
   host::ProjectRegistry registry;
-  std::unique_ptr<ConversationStore> conversations;
   host::Projects host_projects;
   host::DemoReferences demo_references;
   host::Guide guide;
   std::unique_ptr<host::Settings> host_settings;
-  std::unique_ptr<Providers> providers;
-  std::unique_ptr<Turns> turns;
+  agent::ProviderHost host_providers;
   std::unique_ptr<Tools> tools;
-  std::unique_ptr<Helpers> helpers;
-  std::unique_ptr<host::Access> access;
+  agent::ToolHost tool_host;
+  // The Agent process and the project folders whose conversations it holds.
+  std::unique_ptr<host::AgentProcess> agent;
+  std::mutex opened_mutex;
+  std::map<std::string, std::filesystem::path> opened;
+  std::unique_ptr<host::Decisions> decisions;
   std::unique_ptr<host::SkillsService> skills_service;
   std::unique_ptr<host::Models> models;
   std::unique_ptr<host::Versions> versions;
   std::unique_ptr<host::HostEvents> events;
   std::unique_ptr<host::WebPages> web;
+  // The project each Agent client connection showed last (ShowRequest),
+  // until it closes it (CloseRequest) or disconnects.
+  std::mutex holds_mutex;
+  std::map<ConnId, std::string> agent_holds;
   std::unique_ptr<host::ExecutionBroker> execution_broker;
   std::unique_ptr<host::Environments> environments;
   TransportServer* server = nullptr;
@@ -386,6 +419,89 @@ struct Service::State {
   Lane view_requests;
   Lane view_updates;
   std::map<ConnId, std::stop_source> host_connection_stops;
+  // The Mac app's Quit releases the host instead of stopping it: clients that
+  // still use it keep their projects, environments and runs. The released
+  // connections' pages do not count; the watcher ends hostd once nobody else
+  // uses it. Declared last: the watcher uses the members above.
+  std::mutex release_mutex;
+  std::condition_variable_any release_changed;
+  std::set<ConnId> released;
+  bool stop_when_unused = false;
+  std::jthread release_watch;
+
+  // Another client or work in flight. Connections alone are not a use; an
+  // Agent connection's held project (ShowRequest) and a page are.
+  auto InUse() -> bool {
+    host::Environments* active;
+    {
+      std::lock_guard lock(mutex);
+      active = environments.get();
+      if (!requests.idle() ||
+          !tool_requests.idle() || !wait_requests.idle() ||
+          !terminal_requests.idle())
+        return true;
+    }
+    {
+      std::lock_guard guard(holds_mutex);
+      if (!agent_holds.empty()) return true;
+    }
+    try {
+      if (agent)
+        if (const auto busy = agent->CallRunning(Method::agent_busy);
+            busy && json::Bool(*busy))
+          return true;
+    } catch (const std::exception&) {
+      return true;  // unknown activity counts as running
+    }
+    std::set<ConnId> except;
+    {
+      std::lock_guard guard(release_mutex);
+      except = released;
+    }
+    if (web && web->OpenExcept(except)) return true;
+    return active && active->Busy();
+  }
+  auto WatchRelease(std::stop_token stop) -> void {
+    std::unique_lock lock(release_mutex);
+    while (!stop.stop_requested()) {
+      if (!release_changed.wait(lock, stop, [&] { return stop_when_unused; }))
+        return;
+      // Let the releasing app finish its requests and disconnect first.
+      if (release_changed.wait_for(lock, stop, options.release_poll,
+                                   [&] { return !stop_when_unused; }) ||
+          stop.stop_requested())
+        continue;
+      lock.unlock();
+      bool exit = false;
+      options.check_release([&] {
+        const bool used = InUse();
+        {
+          std::lock_guard guard(release_mutex);
+          if (used || !stop_when_unused) return;
+          stop_when_unused = false;
+        }
+        exit = true;
+        log::info("No client uses the host after the app released it; stopping");
+        if (options.request_exit) options.request_exit();
+      });
+      if (exit) return;
+      lock.lock();
+    }
+  }
+  auto Release(ConnId connection) -> void {
+    {
+      std::lock_guard lock(mutex);
+      if (stopping)
+        throw Failure(FailureCode::unavailable, "Host service is stopping");
+      std::lock_guard guard(release_mutex);
+      released.insert(connection);
+      stop_when_unused = true;
+      if (!release_watch.joinable())
+        release_watch =
+            std::jthread([this](std::stop_token stop) { WatchRelease(stop); });
+    }
+    release_changed.notify_all();
+  }
 
   auto ExecuteViewAction(const H::ViewActionRequestT& request,
                          std::stop_token stop) -> H::ViewActionResultT {
@@ -458,82 +574,253 @@ struct Service::State {
       events->Publish(wire::HostEvent(std::move(stopped)));
     }
   }
-  auto Scrub(std::string raw) -> std::string {
-    std::lock_guard guard(mutex);
+  auto RedactionStrings() -> std::vector<std::string> {
     auto secrets = host_settings ? host_settings->RedactionStrings()
                                  : std::vector<std::string>{};
     auto credential_secrets = credentials.Secrets();
     for (auto& secret : credential_secrets)
       secrets.push_back(std::move(secret));
-    auto plain = [&](std::string text) {
-      return host::Settings::Redact(std::move(text), secrets);
-    };
-    // Preserve protocol keys and enum values; only data strings can contain a
-    // copied credential. Replacing bytes in a serialized envelope corrupts it
-    // when a deliberately short test key coincides with a field name.
-    std::function<std::string(std::string_view)> scrub =
-        [&](std::string_view value) -> std::string {
-      if (value.starts_with('{')) {
-        auto fields = json::Object(value);
-        for (auto& [key, data] : fields)
-          if (key != "kind" && key != "role" && key != "type")
-            data = scrub(data);
-        return json::Encode(fields);
-      }
-      if (value.starts_with('[')) {
-        auto rows = json::Array(value);
-        for (auto& row : rows) row = scrub(row);
-        return json::Encode(rows);
-      }
-      if (value.starts_with('"'))
-        return json::Quote(plain(json::String(value)));
-      return std::string(value);
-    };
-    try {
-      if (raw.starts_with('{') || raw.starts_with('[')) return scrub(raw);
-    } catch (...) {
-    }
-    return plain(std::move(raw));
+    return secrets;
   }
-  auto Event(const std::string& id, const std::string& input) -> void {
-    const auto raw = Scrub(input);
+  auto Scrub(std::string raw) -> std::string {
+    std::lock_guard guard(mutex);
+    return agent::ScrubSecrets(std::move(raw), RedactionStrings());
+  }
+  // A host event for a conversation (decisions): the Agent records it. Never
+  // waits on the Agent while the state gate may be held.
+  auto Event(const std::string& id, A::EventT event) -> void {
+    auto body = json::Encode(json::Members{
+        {"conversation", json::Quote(id)}, {"event", agent::link::Encode(event)}});
+    requests.submit([this, body = std::move(body)]() mutable {
+      try {
+        if (agent) agent->Call(Method::agent_event, std::move(body));
+      } catch (const std::exception& error) {
+        log::warn(std::string("Cannot record a conversation event: ") +
+                  error.what());
+      }
+    });
+  }
+  auto OpenedProject(const std::string& project)
+      -> std::optional<std::filesystem::path> {
+    std::lock_guard guard(opened_mutex);
+    if (const auto found = opened.find(project); found != opened.end())
+      return found->second;
+    return std::nullopt;
+  }
+  auto Locked(auto&& work) {
     std::lock_guard lock(mutex);
-    const auto event = json::Object(raw);
-    const auto kind = json::Text(event, "kind");
-    if (turns->running.contains(id))
-      turns->ThoughtsFor(id)->Note(
-          kind == "helper"
-              ? json::Text(json::Object(json::Get(event, "event")), "kind")
-              : kind);
-    conversations->RecordEvent(id, raw);
-    H::ConversationChangedT notification;
-    notification.conversation_id = id;
-    if (kind == "permissionAnswered")
-      notification.answered_permission = json::Text(event, "id");
-    events->Publish(wire::HostEvent(std::move(notification)));
+    return work();
+  }
+  // The Agent's calls to the host. Calls that wait on projects, the network
+  // or the person run without the state gate, as they did in one process.
+  auto AgentCall(Method method, const std::string& body,
+                 std::stop_token stop) -> std::string {
+    namespace L = agent::link;
+    const auto in = json::Object(body.empty() ? "{}" : body);
+    const auto text = [&](std::string_view key) { return json::Text(in, key); };
+    if (method >= Method::conversation_location &&
+        method <= Method::conversation_opened) {
+      auto host = host::ConversationHostFor(db, registry);
+      if (method == Method::conversation_location)
+        return L::OptionalString(Locked([&] {
+          return host.location(text("project"));
+        }));
+      if (method == Method::conversation_locations)
+        return L::Strings(Locked([&] { return host.locations(); }));
+      if (method == Method::conversation_lookup) {
+        Locked([&] { host.lookup(text("project")); return 0; });
+        return "{}";
+      }
+      if (method == Method::conversation_allocate_id)
+        return json::Quote(Locked([&] { return host.allocate_id(); }));
+      if (method == Method::conversation_approvals)
+        return L::Encode(
+            Locked([&] { return host.approvals(text("conversation")); }));
+      if (method == Method::conversation_forget) {
+        Locked([&] { host.forget(text("conversation")); return 0; });
+        return "{}";
+      }
+      if (method == Method::conversation_opened) {
+        const auto path = L::DecodeOptionalString(json::Get(in, "path"));
+        std::lock_guard guard(opened_mutex);
+        if (path)
+          opened[text("project")] = *path;
+        else
+          opened.erase(text("project"));
+        return "{}";
+      }
+    }
+    if (method == Method::provider_selection)
+      return L::Encode(Locked(
+          [&] { return host_providers.selection(text("conversation")); }));
+    if (method == Method::provider_resolve) {
+      const auto selection = L::DecodeSelection(json::Get(in, "selection"));
+      return L::Encode(Locked([&] { return host_providers.resolve(selection); }));
+    }
+    if (method == Method::provider_token) {
+      const auto selection = L::DecodeSelection(json::Get(in, "selection"));
+      const auto config =
+          Locked([&] { return host_providers.resolve(selection); });
+      if (!config.access_token)
+        throw Failure(FailureCode::unavailable,
+                      "This provider has no account token");
+      return json::Quote(config.access_token(text("refused")));
+    }
+    if (method >= Method::turn_exclusions &&
+        method <= Method::turn_set_run_wake) {
+      if (method == Method::turn_exclusions) {
+        const auto policy = tools->Exclusions(text("project"), stop);
+        (void)policy;
+        std::string root, document = R"({"agentExclude":[]})";
+        if (!text("project").empty()) {
+          const auto base = host::CaptureSaveBase(
+              tools->InspectProject(text("project"), stop));
+          if (const auto found = base.files.find("tsugumi.json");
+              found != base.files.end())
+            document = found->second;
+          root = Locked([&] { return registry.Root(text("project")).string(); });
+        } else {
+          root = std::filesystem::current_path().string();
+        }
+        return json::Encode(json::Members{{"root", json::Quote(root)},
+                                          {"document", json::Quote(document)}});
+      }
+      auto host = host::TurnHostFor(db);
+      if (method == Method::turn_skill_sources)
+        return L::Encode(Locked([&] {
+          return host.skill_sources(text("conversation"), text("project"));
+        }));
+      if (method == Method::turn_project_trusted)
+        return Locked([&] { return host.project_trusted(text("path")); })
+                   ? "true"
+                   : "false";
+      if (method == Method::turn_folder_id)
+        return L::OptionalString(Locked(
+            [&] { return host.folder_id(text("project"), text("path")); }));
+      if (method == Method::turn_folder_path)
+        return L::OptionalString(Locked(
+            [&] { return host.folder_path(text("project"), text("id")); }));
+      if (method == Method::turn_run_wake)
+        return Locked([&] { return host.run_wake(text("conversation")); })
+                   ? "true"
+                   : "false";
+      if (method == Method::turn_set_run_wake) {
+        Locked([&] {
+          host.set_run_wake(text("conversation"),
+                            json::Bool(json::Get(in, "on")));
+          return 0;
+        });
+        return "{}";
+      }
+    }
+    if (method == Method::tool_run) {
+      const auto request = L::DecodeProjectCall(body);
+      // The receipt lives in the Agent's conversation file.
+      agent::CallRecord record;
+      const auto conversation = request.conversation;
+      const auto call = request.call.id;
+      record.receipt = [this, conversation, call]()
+          -> std::optional<agent::StoredReceipt> {
+        const auto reply = agent->Call(
+            Method::record_receipt,
+            json::Encode(json::Members{{"conversation", json::Quote(conversation)},
+                                       {"call", json::Quote(call)}}));
+        if (reply == "null") return std::nullopt;
+        return L::DecodeReceipt(reply);
+      };
+      record.put = [this, conversation](const agent::StoredReceipt& receipt) {
+        agent->Call(Method::record_put, json::Encode(json::Members{
+                                      {"conversation", json::Quote(conversation)},
+                                      {"receipt", L::Encode(receipt)}}));
+      };
+      record.remember = [this, conversation](const std::string& resource) {
+        agent->Call(Method::record_remember,
+                    json::Encode(json::Members{
+                        {"conversation", json::Quote(conversation)},
+                        {"resource", json::Quote(resource)}}));
+      };
+      return L::Encode(tool_host.run_project_tool(request, record, stop));
+    }
+    if (method == Method::tool_open_scope) {
+      tool_host.open_scope(text("conversation"), text("project"),
+                           text("identity"),
+                           L::DecodeTask(json::Get(in, "task")),
+                           json::Bool(json::Get(in, "direct")),
+                           L::DecodeStrings(json::Get(in, "completed", "[]")));
+      return "{}";
+    }
+    if (method == Method::tool_close_scope) {
+      tool_host.close_scope(text("conversation"), text("identity"));
+      return "{}";
+    }
+    if (method == Method::tool_scoped_reconcile)
+      return L::Encode(tool_host.scoped_reconcile(
+          text("conversation"), text("project"), text("identity"),
+          L::DecodeCall(json::Get(in, "call", "{}")),
+          L::DecodeOptionalResult(json::Get(in, "stored"))));
+    if (method == Method::tool_pending_approval)
+      return Locked([&] {
+               return tool_host.pending_approval(text("conversation"),
+                                                 text("call"));
+             })
+                 ? "true"
+                 : "false";
+    if (method == Method::tool_allow_unscoped)
+      return tool_host.allow_unscoped() ? "true" : "false";
+    if (method == Method::host_secrets)
+      return L::Strings(Locked([&] { return RedactionStrings(); }));
+    if (method == Method::host_changed) {
+      H::ConversationChangedT notification;
+      notification.conversation_id = text("conversation");
+      notification.answered_decision = text("answered");
+      std::lock_guard lock(mutex);
+      events->Publish(wire::HostEvent(std::move(notification)));
+      return "{}";
+    }
+    if (method == Method::host_project_call)
+      return json::Quote(tools->RawProjectCall(text("project"), text("name"),
+                                               text("arguments"), stop));
+    throw Failure(FailureCode::invalid_request,
+                  "Unknown host link method " +
+                      std::string(Tsugumi::AgentLink::EnumNameMethod(method)));
+  }
+  // An Agent RPC request answered by the Agent process, whole frames.
+  auto Relay(const RequestIn& request, bool human) -> std::string {
+    std::string body(1, human ? 1 : 0);
+    body += *request.frame;
+    return agent->Call(Method::agent_request, std::move(body),
+                       request.connection_stop);
   }
 
-  // Runs a Host project request in process, under the request mutex.
-  template <class T>
-  auto ProjectPath(T value) -> std::string {
-    H::RequestT request;
-    request.value.Set(std::move(value));
-    H::MessageT message;
-    message.payload.Set(std::move(request));
-    flatbuffers::FlatBufferBuilder b;
-    H::FinishMessageBuffer(b, H::Message::Pack(b, &message));
-    const auto reply = host_projects.Handle(
-        *H::GetMessage(b.GetBufferPointer())->payload_as_Request(), 0);
-    const auto* out = H::GetMessage(reply.data())->payload_as_Reply();
-    if (!out) throw Failure("invalid_request", "No project reply");
-    if (const auto* failure = out->value_as_Failure())
-      throw host::ProjectFailure(failure->code()->str(),
-                                 failure->message()->str());
-    if (const auto* recent = out->value_as_RecentProject())
-      return recent->path()->str();
-    if (const auto* location = out->value_as_ProjectLocation())
-      return location->path()->str();
-    throw Failure("invalid_request", "Unexpected project reply");
+  static auto SameFolder(const std::string& a, const std::string& b) -> bool {
+    std::error_code error;
+    return std::filesystem::weakly_canonical(a, error) ==
+           std::filesystem::weakly_canonical(b, error);
+  }
+  auto Holder(const std::string& project) -> Tsugumi::Service::Holder {
+    if (web && web->Shows(project)) return Tsugumi::Service::Holder::page;
+    std::lock_guard guard(holds_mutex);
+    for (const auto& [_, held] : agent_holds)
+      if (SameFolder(held, project)) return Tsugumi::Service::Holder::session;
+    return Tsugumi::Service::Holder::none;
+  }
+  auto Close(const RequestIn& request, const A::CloseRequest& p,
+             std::unique_lock<std::recursive_mutex>& lock) -> std::string {
+    const auto path = p.path()->str();
+    {
+      std::lock_guard guard(holds_mutex);
+      const auto held = agent_holds.find(request.conn);
+      if (held != agent_holds.end() && SameFolder(held->second, path))
+        agent_holds.erase(held);
+    }
+    lock.unlock();
+    A::ClosedT result;
+    result.held_by = Holder(path);
+    if (result.held_by == Tsugumi::Service::Holder::none && environments) {
+      result.stopped = environments->StopUnused(path);
+      if (!result.stopped) result.held_by = Tsugumi::Service::Holder::busy;
+    }
+    return wire::AgentReply(request.request_id, std::move(result));
   }
   auto Show(const RequestIn& request, const A::ShowRequest& p, bool human,
             std::unique_lock<std::recursive_mutex>& lock) -> std::string {
@@ -542,27 +829,31 @@ struct Service::State {
     if (p.path() && p.path()->size()) {
       const std::filesystem::path folder = p.path()->str();
       if (!folder.is_absolute())
-        throw Failure("invalid_request", "The project folder must be absolute");
-      H::HostRecentRememberRequestT remember;
-      remember.path = folder.string();
+        throw Failure(FailureCode::invalid_request,
+                      "The project folder must be absolute");
       try {
-        result.path = ProjectPath(remember);
+        result.path = host_projects.Remember(folder.string()).path;
       } catch (const host::ProjectFailure& e) {
-        if (e.code != "invalid_project" || !p.create()) throw;
-        H::HostProjectCreateRequestT create;
-        create.parent = folder.parent_path().string();
-        create.name = folder.filename().string();
-        remember.path = ProjectPath(std::move(create));
-        result.path = ProjectPath(remember);
+        if (e.code != FailureCode::invalid_project || !p.create()) throw;
+        auto location = host_projects.Create(folder.parent_path().string(),
+                                             folder.filename().string());
+        result.path = host_projects.Remember(location.path).path;
       }
     } else if (!card.empty()) {
-      throw Failure("invalid_request", "A Card is shown in a project");
+      throw Failure(FailureCode::invalid_request,
+                    "A Card is shown in a project");
     }
     lock.unlock();
     const auto url = web->Url();
+    if (!result.path.empty() && !human) {
+      // Held before the start, so that it does not give its own slot away.
+      std::lock_guard guard(holds_mutex);
+      agent_holds[request.conn] = result.path;
+    }
     if (!result.path.empty()) {
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       // The page's origin may connect to the project core.
       H::EnvironmentRequestT start;
       start.project = result.path;
@@ -572,10 +863,20 @@ struct Service::State {
         start.origins = {origin, "http://localhost" + origin.substr(origin.rfind(':'))};
       }
       const auto state = environments->Handle(start);
-      if (state.phase != H::EnvironmentPhase::Ready || state.project_id.empty())
-        throw Failure("unavailable", state.message.empty()
-                                         ? "Project core is not ready"
-                                         : state.message);
+      if (state.startup_error &&
+          state.startup_error->kind ==
+              Tsugumi::State::StartupErrorKind::stale_project_state) {
+        result.stale_project_state = true;
+        if (!human)
+          throw Failure(FailureCode::stale_project_state,
+                        state.startup_error->message +
+                            ". Ask the person to move the old state aside and "
+                            "open this project.");
+      } else if (state.phase != H::EnvironmentPhase::Ready ||
+                 state.project_id.empty())
+        throw Failure(FailureCode::unavailable,
+                      state.message.empty() ? "Project core is not ready"
+                                            : state.message);
       result.project_id = state.project_id;
     }
     const auto shown = web->Show(result.path, card, p.browser());
@@ -585,94 +886,144 @@ struct Service::State {
     result.url = human ? web->PageUrl(result.path) : url;
     return wire::AgentReply(request.request_id, std::move(result));
   }
+  struct RecoveryFailure : Failure {
+    using Failure::Failure;
+  };
+
+  auto SavedState(const S::SavedStateRequest& request, bool human)
+      -> S::SavedStateT {
+    if ((request.discard() && request.discard()->size()) ||
+        (request.database() && request.database()->size())) {
+      if (!human)
+        throw RecoveryFailure(FailureCode::permission_denied,
+                              "Only the user may discard saved state");
+      std::unique_ptr<S::SavedStateRequestT> confirmed(request.UnPack());
+      if (!stale || confirmed->database != stale->database ||
+          confirmed->discard != stale->tables)
+        throw RecoveryFailure(
+            FailureCode::conflict,
+            "Check the saved state again before discarding it");
+      OpenStores(*confirmed);
+    }
+    S::SavedStateT result;
+    if (stale) {
+      result.database = stale->database;
+      result.tables = stale->tables;
+    }
+    if (startup_failed) CheckStores();
+    return result;
+  }
+
+  auto CheckStores() const -> void {
+    if (stale) throw *stale;
+    if (startup_failed)
+      throw Failure(
+          FailureCode::unavailable,
+          "Host startup failed after resetting saved state. Restart the host.");
+  }
+
   auto Handle(const RequestIn& request, bool human) -> std::string {
     const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
+    // Ask the Agent about a conversation before taking the state gate.
+    if (const auto* list = r->value_as_DecisionListRequest();
+        list && list->conversation_id() && list->conversation_id()->size())
+      agent->Call(Method::agent_own,
+                  json::Encode(json::Members{
+                      {"conversation",
+                       json::Quote(list->conversation_id()->str())},
+                      {"human", human ? "true" : "false"}}));
+    std::string role;
+    if (const auto* configure = r->value_as_ConfigureRequest(); configure && human)
+      role = json::Text(
+          json::Object(agent->Call(
+              Method::agent_conversation,
+              json::Encode(json::Members{
+                  {"conversation",
+                   json::Quote(configure->conversation_id()->str())}}))),
+          "role");
     std::unique_lock lock(mutex);
-    if (stopping) throw Failure("unavailable", "Host service is stopping");
+    if (stopping)
+      throw Failure(FailureCode::unavailable, "Host service is stopping");
+    if (const auto* recovery = r->value_as_SavedStateRequest())
+      return wire::AgentReply(request.request_id, SavedState(*recovery, human));
+    const auto* show = r->value_as_ShowRequest();
+    if (!(show && (!show->path() || !show->path()->size()))) CheckStores();
     switch (r->value_type()) {
       case A::RequestPayload::ConfigureRequest: {
         Human(human);
         const auto* p = r->value_as_ConfigureRequest();
-        const auto conversation =
-            conversations->GetConversation(p->conversation_id()->str());
-        auto selection = json::Object(wire::SelectionJson(*p->provider()));
-        if (conversation.role == "guide")
-          selection["purpose"] = json::Quote("guide");
-        const auto raw = json::Encode(selection);
-        providers->Configure(p->conversation_id()->str(), raw);
+        S::ProviderSelectionT selection;
+        p->provider()->UnPackTo(&selection);
+        if (role == "guide") selection.purpose = S::ModelPurpose::guide;
+        host_providers.configure(p->conversation_id()->str(), selection);
         return wire::AgentReply(request.request_id, S::AcknowledgementT{});
       }
-      case A::RequestPayload::ConversationCreateRequest: {
-        return turns->ConversationResult(
-            request.request_id,
-            conversations->Create(*r->value_as_ConversationCreateRequest(),
-                                  human));
-      }
-      case A::RequestPayload::ConversationGetRequest: {
-        auto c = conversations->GetConversation(
-            r->value_as_ConversationGetRequest()->conversation_id()->str());
-        conversations->OwnConversation(c.id, human);
-        if (!human) conversations->AuthorizeHistory(c.id);
-        return turns->ConversationResult(request.request_id, c);
-      }
-      case A::RequestPayload::ConversationListRequest: {
-        return wire::AgentReply(
-            request.request_id,
-            conversations->List(*r->value_as_ConversationListRequest(), human));
-      }
-      case A::RequestPayload::ConversationDeleteRequest: {
-        Human(human);
-        const auto id =
-            r->value_as_ConversationDeleteRequest()->conversation_id()->str();
-        conversations->Delete(id);
-        for (auto call = tools->file_calls.begin();
-             call != tools->file_calls.end();) {
-          if (call->first.first != id) {
-            ++call;
-            continue;
-          }
-          call->second.stop->request_stop();
-          call = tools->file_calls.erase(call);
-        }
-        turns->jobs.erase(id);
-        turns->context_usage.erase(id);
-        turns->thoughts.erase(id);
-        return wire::AgentReply(request.request_id, S::AcknowledgementT{});
-      }
+      case A::RequestPayload::ConversationCreateRequest:
+      case A::RequestPayload::ConversationGetRequest:
+      case A::RequestPayload::ConversationListRequest:
+      case A::RequestPayload::ConversationDeleteRequest:
       case A::RequestPayload::ConversationSendRequest:
       case A::RequestPayload::ConversationActionRequest:
       case A::RequestPayload::ConversationCancelRequest:
-        return turns->Handle(request, human, lock);
-      case A::RequestPayload::EventsRequest: {
-        return wire::AgentReply(
-            request.request_id,
-            conversations->Events(*r->value_as_EventsRequest(), human));
-      }
+      case A::RequestPayload::ConversationRunWakeRequest:
+      case A::RequestPayload::ConversationSummarizeRequest:
+      case A::RequestPayload::EventsRequest:
       case A::RequestPayload::CallIdRequest:
       case A::RequestPayload::ToolCatalogRequest:
       case A::RequestPayload::ToolCallRequest:
-        return tools->Handle(request, human, lock);
+        lock.unlock();
+        return Relay(request, human);
       case A::RequestPayload::ShowRequest:
         return Show(request, *r->value_as_ShowRequest(), human, lock);
-      case A::RequestPayload::AccessRequest:
-      case A::RequestPayload::AccessResolveRequest:
-      case A::RequestPayload::AccessRevokeRequest:
-      case A::RequestPayload::AccessListRequest:
-        return access->Handle(request, human);
-      case A::RequestPayload::ConversationSummarizeRequest:
-        return turns->Handle(request, human, lock);
+      case A::RequestPayload::CloseRequest:
+        return Close(request, *r->value_as_CloseRequest(), lock);
+      case A::RequestPayload::DecisionResolveRequest:
+      case A::RequestPayload::DecisionListRequest:
+        return decisions->Handle(request, human);
       default:
-        throw Failure("invalid_request", "Unsupported Agent request");
+        throw Failure(FailureCode::invalid_request,
+                      "Unsupported Agent request");
     }
   }
   auto HandleHost(const RequestIn& request) -> std::string {
     const bool human = true;
     const auto* r = H::GetMessage(request.frame->data())->payload_as_Request();
     std::unique_lock lock(mutex);
-    if (stopping) throw Failure("unavailable", "Host service is stopping");
+    if (stopping)
+      throw Failure(FailureCode::unavailable, "Host service is stopping");
+    if (const auto* recovery = r->value_as_SavedStateRequest())
+      return wire::HostReply(request.request_id, SavedState(*recovery, human));
+    if (host::WebPages::Handles(r->value_type())) {
+      lock.unlock();
+      return web->Handle(request, *r);
+    }
+    if (r->value_as_HostReleaseRequest()) {
+      lock.unlock();
+      Release(request.conn);
+      return wire::HostReply(request.request_id, S::AcknowledgementT{});
+    }
+    if (r->value_as_HostActivityRequest()) {
+      H::HostActivityT activity;
+      activity.busy = requests.pending() > 1 || !tool_requests.idle() ||
+                      !wait_requests.idle() || !terminal_requests.idle();
+      auto* active = environments.get();
+      lock.unlock();
+      if (!activity.busy && agent) {
+        try {
+          const auto busy = agent->CallRunning(Method::agent_busy);
+          activity.busy = busy && json::Bool(*busy);
+        } catch (const std::exception&) {
+          activity.busy = true;
+        }
+      }
+      if (!activity.busy && active) activity.busy = active->Busy();
+      return wire::HostReply(request.request_id, activity);
+    }
+    CheckStores();
     if (const auto* report = r->value_as_ViewPresentationRequest()) {
       if (!events->host_connections.contains(request.conn))
-        throw Failure("disconnected", "View presentation connection closed");
+        throw Failure(FailureCode::disconnected,
+                      "View presentation connection closed");
       if (!report->closed()) registry.Root(report->project_id()->str());
       views.Report(request.conn, *report);
       return wire::HostReply(request.request_id, S::AcknowledgementT{});
@@ -697,10 +1048,10 @@ struct Service::State {
     }
     if (const auto* debug = r->value_as_HostTraceRequest()) {
       if (!trace::LaunchEnabled())
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "Host was started without RPC tracing");
       if (request.websocket)
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "RPC capture requires local host access");
       lock.unlock();
       auto result = debug_trace.Handle(request.conn, *debug, [this] {
@@ -708,19 +1059,6 @@ struct Service::State {
         return TraceTargets();
       });
       return wire::HostReply(request.request_id, std::move(result));
-    }
-    if (host::WebPages::Handles(r->value_type())) {
-      lock.unlock();
-      return web->Handle(request, *r);
-    }
-    if (r->value_as_HostActivityRequest()) {
-      H::HostActivityT activity;
-      activity.busy = !turns->running.empty() || requests.pending() > 1 ||
-                      !tool_requests.idle() || !wait_requests.idle() ||
-                      !terminal_requests.idle();
-      lock.unlock();
-      if (!activity.busy && environments) activity.busy = environments->Busy();
-      return wire::HostReply(request.request_id, activity);
     }
     if (const auto* format = r->value_as_FileFormatRequest()) {
       auto input = std::unique_ptr<H::FileFormatRequestT>(format->UnPack());
@@ -743,15 +1081,15 @@ struct Service::State {
                              tools->InputTypesQuery(project, std::move(args),
                                                     shutdown.get_token()));
     }
-    if (r->value_as_HostVersionGraphRequest() ||
-        r->value_as_HostVersionDiffRequest())
+    if (r->value_as_HostVersionGraphRequest())
       return versions->HandleHost(request, human, lock);
     if (const auto* attach = r->value_as_AttachFoldersRequest()) {
       Human(human);
       auto input = std::unique_ptr<H::AttachFoldersRequestT>(attach->UnPack());
       lock.unlock();
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       H::AttachedFoldersT result;
       auto state = environments->Attach(
           *input, [&](const auto& ready, const auto& folders) {
@@ -762,6 +1100,8 @@ struct Service::State {
               item->folder = folder;
               item->resource = "folder:" + ready.project_id + ":" +
                                crypto::sha256_hex(folder);
+              // Attaching a folder is the person giving the Agent read
+              // access to it.
               registry.AttachFolder(
                   ready.project_id, item->resource, folder,
                   std::filesystem::path(folder).filename().string());
@@ -774,42 +1114,54 @@ struct Service::State {
     }
     if (r->value_as_EnvironmentListRequest()) {
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       lock.unlock();
       return wire::HostReply(request.request_id, environments->List());
     }
     if (const auto* environment = r->value_as_EnvironmentRequest()) {
       if (environment->action() == H::EnvironmentAction::RemoveFolders &&
           environment->folders()) {
+        // A removed folder is no longer offered to the Agent, even before
+        // the environment drops the share.
         for (const auto* folder : *environment->folders()) {
-          auto resource = db.prepare(
-              "SELECT f.id FROM folders f JOIN project_paths p ON "
-              "p.id=f.project WHERE p.path=? AND f.path=?");
-          resource
+          auto forget = db.prepare(
+              "DELETE FROM folders WHERE path=?2 AND project IN (SELECT id "
+              "FROM project_paths WHERE path=?1) RETURNING project");
+          forget
               .bind(1, std::filesystem::canonical(environment->project()->str())
                            .string())
               .bind(2, folder->str());
-          if (resource.step())
-            access->Revoke(resource.text(0), S::Access::Read);
+          while (forget.step())
+            requests.submit([this, project = forget.text(0)] {
+              try {
+                if (agent)
+                  agent->CallRunning(
+                      Method::agent_stop_project_calls,
+                      json::Encode(json::Members{
+                          {"project", json::Quote(project)}}));
+              } catch (const std::exception&) {
+              }
+            });
         }
       }
       auto input =
           std::unique_ptr<H::EnvironmentRequestT>(environment->UnPack());
       lock.unlock();
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       return wire::HostReply(request.request_id, environments->Handle(*input));
     }
     if (r->value_as_HostRuntimeRequest()) {
       lock.unlock();
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       auto input = std::unique_ptr<H::HostRuntimeRequestT>(
           r->value_as_HostRuntimeRequest()->UnPack());
       auto result = environments->Runtime(*input);
       if (!options.vm.binary.empty()) {
-        result.vm_resources =
-            std::make_unique<H::VMResourcesT>(host_settings->VMResources());
         result.vm_default_resources =
             std::make_unique<H::VMResourcesT>(host::VMDefaultResources());
         result.vm_limits =
@@ -819,12 +1171,13 @@ struct Service::State {
     }
     if (const auto* terminal = r->value_as_HostTerminalRequest()) {
       if (!environments)
-        throw Failure("unavailable", "Environment service is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Environment service is not running");
       auto input = std::unique_ptr<H::HostTerminalRequestT>(terminal->UnPack());
       if (input->action != H::TerminalAction::Open &&
           (!events->terminals.contains(input->session) ||
            events->terminals.at(input->session) != request.conn))
-        throw Failure("permission_denied",
+        throw Failure(FailureCode::permission_denied,
                       "This terminal belongs to another connection");
       lock.unlock();
       auto result = environments->Terminal(*input);
@@ -849,7 +1202,8 @@ struct Service::State {
       auto* broker = execution_broker.get();
       lock.unlock();
       if (!broker)
-        throw Failure("unavailable", "Execution broker is not running");
+        throw Failure(FailureCode::unavailable,
+                      "Execution broker is not running");
       return broker->Handle(*r, request.request_id);
     }
     if (r->value_type() == H::RequestPayload::BinaryCachesGetRequest ||
@@ -858,19 +1212,14 @@ struct Service::State {
       const auto support = options.vm.support.empty()
                                ? options.state_dir.parent_path()
                                : options.vm.support;
-      H::BinaryCachesT result;
       if (const auto* put = r->value_as_BinaryCachesPutRequest()) {
-        result.caches_json = put->caches_json()->str();
-        host::SaveBinaryCaches(support, result.caches_json);
-      } else {
-        result.caches_json = host::LoadBinaryCaches(support);
+        H::BinaryCachesPutRequestT edits;
+        put->UnPackTo(&edits);
+        return wire::HostReply(request.request_id,
+                               host::SaveBinaryCaches(support, edits));
       }
-      return wire::HostReply(request.request_id, std::move(result));
-    }
-    if (r->value_type() == H::RequestPayload::ProjectPermissionsRequest ||
-        r->value_type() == H::RequestPayload::ProjectPermissionSetRequest) {
-      Human(human);
-      return access->HandleHost(*r, request.request_id);
+      return wire::HostReply(request.request_id,
+                             host::LoadBinaryCaches(support));
     }
     if (host::Settings::Handles(r->value_type())) {
       Human(human);
@@ -901,7 +1250,7 @@ struct Service::State {
       try {
         return host::LayoutHandle(*r, request.request_id);
       } catch (const host::LayoutFailure& error) {
-        throw Failure("invalid_request", error.what());
+        throw Failure(FailureCode::invalid_request, error.what());
       }
     }
     if (host::Projects::Handles(r->value_type()))
@@ -909,14 +1258,18 @@ struct Service::State {
     switch (r->value_type()) {
       case H::RequestPayload::IdentifierReserveRequest: {
         const auto* input = r->value_as_IdentifierReserveRequest();
-        const auto project = input->project_id()->str(),
-                   kind = input->kind()->str();
+        const auto project = input->project_id()->str();
         registry.Lookup(project);
-        if (kind != "note" && kind != "group" && kind != "comment")
-          throw Failure("invalid_request", "Unknown annotation kind");
+        if (input->kind() == H::IdentifierKind::unspecified ||
+            !H::EnumNameIdentifierKind(input->kind())[0])
+          throw Failure(FailureCode::invalid_request,
+                        "Unknown annotation kind");
+        // The kind's name is part of the reservation key and the id prefix.
+        const std::string kind = H::EnumNameIdentifierKind(input->kind());
+        const bool comment = input->kind() == H::IdentifierKind::comment;
         const auto scope = input->scope() ? input->scope()->str() : "";
-        if ((kind == "comment") != !scope.empty())
-          throw Failure("invalid_request",
+        if (comment != !scope.empty())
+          throw Failure(FailureCode::invalid_request,
                         "Only comments require a Card scope");
         std::vector<std::string> occupied;
         if (input->occupied())
@@ -925,7 +1278,7 @@ struct Service::State {
         H::IdentifierT result;
         result.id = host::ReserveOrdinal(
             db, "annotation:" + project + ":" + kind + ":" + scope,
-            kind == "comment" ? "" : kind + "-", occupied);
+            comment ? "" : kind + "-", occupied);
         return wire::HostReply(request.request_id, std::move(result));
       }
       case H::RequestPayload::DemoListRequest: {
@@ -942,11 +1295,8 @@ struct Service::State {
       }
       case H::RequestPayload::VersionNoteRequest:
         return versions->HandleHost(request, human, lock);
-      case H::RequestPayload::PermissionKindsRequest: {
-        const auto* p = r->value_as_PermissionKindsRequest();
-        return wire::HostReply(request.request_id,
-                               host::PermissionKinds(Text(p->language())));
-      }
+      case H::RequestPayload::PermissionKindsRequest:
+        return wire::HostReply(request.request_id, host::PermissionKinds());
 
       case H::RequestPayload::TemplateListRequest: {
         Human(human);
@@ -970,7 +1320,9 @@ struct Service::State {
         const auto* deletion = r->value_as_RunCategoryDeleteRequest();
         const auto project = deletion->project_id()->str();
         const auto* category = R::EnumNameRunRecordCategory(deletion->category());
-        if (!*category) throw Failure("invalid_request", "Unknown run record category");
+        if (!*category)
+          throw Failure(FailureCode::invalid_request,
+                        "Unknown run record category");
         json::Members args{{"run_id", json::Quote(deletion->run_id()->str())},
                            {"category", json::Quote(category)},
                            {"op_id", json::Quote(deletion->op_id()->str())}};
@@ -981,7 +1333,8 @@ struct Service::State {
             json::Encode(args), shutdown.get_token(), &bytes));
         if (json::Text(envelope, "reply") == "Failure") {
           const auto failure = json::Object(json::Get(envelope, "value"));
-          throw Failure(json::Text(failure, "kind"), json::Text(failure, "diagnostic"));
+          throw Failure(host::FailureCodeNamed(json::Text(failure, "kind")),
+                        json::Text(failure, "diagnostic"));
         }
         if (!bytes.empty()) {
           const auto* reply = R::GetMessage(bytes.data())->payload_as_Reply();
@@ -991,7 +1344,8 @@ struct Service::State {
           }
 
         }
-        throw Failure("unavailable", "Unexpected project history reply");
+        throw Failure(FailureCode::unavailable,
+                      "Unexpected project history reply");
       }
       case H::RequestPayload::ProjectOperateRequest: {
         Human(human);
@@ -1001,7 +1355,8 @@ struct Service::State {
         const auto reply = tools->OperateProject(*operation, {"ui", {}, {}, {}},
                                                  shutdown.get_token());
         if (reply.wire.empty())
-          throw Failure("unavailable", "operation returned no typed outcome");
+          throw Failure(FailureCode::unavailable,
+                        "operation returned no typed outcome");
         H::ProjectOperationResultT result;
         result.reply.reset(Tsugumi::RPC::GetMessage(reply.wire.data())
                                ->payload_as_Reply()
@@ -1028,7 +1383,7 @@ struct Service::State {
       case H::RequestPayload::ModelsListRequest:
         return models->Handle(request, human, lock);
       default:
-        throw Failure("invalid_request", "Unsupported Host request");
+        throw Failure(FailureCode::invalid_request, "Unsupported Host request");
     }
   }
 };
@@ -1056,18 +1411,18 @@ auto Service::Attach(TransportServer* server, TransportServer* host_server)
 auto Service::web() -> host::WebPages& { return *state_->web; }
 auto Service::Shutdown() -> void {
   if (!state_) return;
-  std::vector<std::shared_ptr<std::jthread>> jobs;
   {
     std::lock_guard lock(state_->mutex);
     if (state_->stopping) return;
     state_->stopping = true;
     state_->shutdown.request_stop();
-    for (const auto& [_, job] : state_->turns->jobs) {
-      job.worker->request_stop();
-      jobs.push_back(job.worker);
-    }
   }
-  state_->access->changed.notify_all();
+  // The Agent ends its turns, which stay interrupted in their files.
+  if (state_->agent) state_->agent->Stop();
+  // No Release creates a watcher once stopping is set.
+  state_->release_watch.request_stop();
+  if (state_->release_watch.joinable()) state_->release_watch.join();
+  if (state_->decisions) state_->decisions->changed.notify_all();
   if (state_->web) state_->web->Stop();
   if (state_->environments) state_->environments->Shutdown();
   if (state_->execution_broker) state_->execution_broker->Stop();
@@ -1082,8 +1437,6 @@ auto Service::Shutdown() -> void {
   state_->environment_stops.stop();
   state_->view_requests.stop();
   state_->view_updates.stop();
-  for (const auto& job : jobs)
-    if (job->joinable()) job->join();
   state_->host_settings.reset();
 }
 auto Service::hello(const RequestIn& request) -> std::pair<std::string, bool> {
@@ -1101,15 +1454,21 @@ auto Service::hello(const RequestIn& request) -> std::pair<std::string, bool> {
       !host &&
       crypto::equal_secret(p->token()->str(), state_->options.external_token);
   if (!human && !external)
-    return {
-        fail(request.request_id, host ? "permission_denied" : "unauthenticated",
-             "Invalid service credential", {}),
-        false};
+    return {fail(request.request_id,
+                 host ? FailureCode::permission_denied
+                      : FailureCode::unauthenticated,
+                 "Invalid service credential", {}),
+            false};
   {
     std::lock_guard lock(state_->mutex);
     if (host) {
-      if (p->client() != Tsugumi::Trace::Client::Trace)
+      if (p->client() != Tsugumi::Trace::Client::Trace) {
         state_->events->host_connections.insert(request.conn);
+        // A host client arriving after a release (a relaunched app, a Web UI
+        // page) uses the host: it stays until stopped or released again.
+        std::lock_guard guard(state_->release_mutex);
+        state_->stop_when_unused = false;
+      }
       state_->host_connection_stops.try_emplace(request.conn);
     } else {
       state_->events->principals[request.conn] = human;
@@ -1118,7 +1477,8 @@ auto Service::hello(const RequestIn& request) -> std::pair<std::string, bool> {
   }
   S::HelloResultT result;
   result.server_id = state_->options.server_id;
-  result.principal = human ? "user" : "external_agent";
+  result.principal =
+      human ? S::Principal::user : S::Principal::external_agent;
   return {host ? wire::HostReply(request.request_id, std::move(result))
                : wire::AgentReply(request.request_id, std::move(result)),
           true};
@@ -1168,6 +1528,12 @@ auto Service::dispatch(RequestIn request) -> void {
   auto* server = host ? state_->events->host_server : state_->server;
   const auto fail = host ? HostFailed : Failed;
   auto task = [this, request, human, host, server, fail, tool_stop]() {
+    auto cleanup = [&](void*) {
+      if (!tool_stop) return;
+      std::lock_guard lock(state_->mutex);
+      state_->tool_stops.erase({request.conn, request.request_id});
+    };
+    std::unique_ptr<void, decltype(cleanup)> guard(this, cleanup);
     std::stop_callback disconnected(request.connection_stop, [tool_stop] {
       if (tool_stop) tool_stop->request_stop();
     });
@@ -1179,8 +1545,17 @@ auto Service::dispatch(RequestIn request) -> void {
       bytes = host ? state_->HandleHost(invocation)
                    : state_->Handle(invocation, human);
     } catch (const Cancelled&) {
-      bytes = fail(request.request_id, "cancelled",
+      bytes = fail(request.request_id, FailureCode::cancelled,
                    "The operation was cancelled", {});
+    } catch (const State::RecoveryFailure& e) {
+      bytes = fail(request.request_id, e.code, e.what(), {});
+    } catch (const sql::StaleSchema& e) {
+      // Contains only application-owned schema names. Redaction itself reads
+      // the credential store, which may be the table awaiting recovery.
+      bytes = fail(request.request_id, FailureCode::stale_state,
+                   std::string(e.what()) +
+                       ". Open Settings or run tsugumi state to review it.",
+                   {});
     } catch (const host::ProjectFailure& e) {
       bytes = fail(request.request_id, e.code, state_->Scrub(e.what()), {});
     } catch (const host::ConversationLockFailure& e) {
@@ -1199,16 +1574,15 @@ auto Service::dispatch(RequestIn request) -> void {
       bytes = fail(request.request_id, e.code, state_->Scrub(e.what()),
                    e.request_id);
     } catch (const agent::ProviderError& e) {
-      const auto code = e.reason_code();
-      bytes = fail(request.request_id, code.empty() ? "invalid_request" : code,
-                   state_->Scrub(e.what()), {});
+      S::FailureT failure;
+      failure.code = e.reason_code();
+      failure.message = state_->Scrub(e.what());
+      failure.provider_code = state_->Scrub(e.provider_code());
+      bytes = host ? wire::HostReply(request.request_id, std::move(failure))
+                   : wire::AgentReply(request.request_id, std::move(failure));
     } catch (const std::exception& e) {
-      bytes = fail(request.request_id, "invalid_request",
+      bytes = fail(request.request_id, FailureCode::invalid_request,
                    state_->Scrub(e.what()), {});
-    }
-    if (tool_stop) {
-      std::lock_guard lock(state_->mutex);
-      state_->tool_stops.erase({request.conn, request.request_id});
     }
     server->reply(request.conn, std::move(bytes));
   };
@@ -1233,16 +1607,20 @@ auto Service::dispatch(RequestIn request) -> void {
       : waiting  ? state_->wait_requests
       : tool     ? state_->tool_requests
                  : state_->requests;
-  if (!lane.submit(task)) {
+  if (!request.submit(lane, std::move(task))) {
     if (tool_stop) {
       std::lock_guard lock(state_->mutex);
       state_->tool_stops.erase({request.conn, request.request_id});
     }
-    server->reply(request.conn, fail(request.request_id, "busy",
+    server->reply(request.conn, fail(request.request_id, FailureCode::busy,
                                      "Service request queue is full", {}));
   }
 }
 auto Service::disconnected(ConnId connection) -> void {
+  {
+    std::lock_guard holds(state_->holds_mutex);
+    state_->agent_holds.erase(connection);
+  }
   std::lock_guard lock(state_->mutex);
   if (auto stop = state_->connection_stops.find(connection);
       stop != state_->connection_stops.end()) {
@@ -1263,6 +1641,10 @@ auto Service::host_disconnected(ConnId connection) -> void {
     state_->views.Disconnect(connection);
   }
   if (state_->web) state_->web->Disconnected(connection);
+  {
+    std::lock_guard guard(state_->release_mutex);
+    state_->released.erase(connection);
+  }
   if (trace::LaunchEnabled())
     state_->trace_requests.submit(
         [this, connection] { state_->debug_trace.Disconnect(connection); });

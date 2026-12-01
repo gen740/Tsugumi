@@ -25,8 +25,26 @@ auto View(T value) -> std::string {
   else
     return std::to_string(value);
 }
-inline auto View(Tsugumi::Service::Access v) -> std::string {
-  return Quote(Tsugumi::Service::EnumNameAccess(v));
+inline auto View(A::EventKind value) -> std::string {
+  return Quote(A::EnumNameEventKind(value));
+}
+inline auto View(A::Role value) -> std::string {
+  return Quote(A::EnumNameRole(value));
+}
+inline auto View(A::ToolState value) -> std::string {
+  return Quote(A::EnumNameToolState(value));
+}
+inline auto View(A::HelperState value) -> std::string {
+  return Quote(A::EnumNameHelperState(value));
+}
+inline auto View(A::OperationKind value) -> std::string {
+  return Quote(A::EnumNameOperationKind(value));
+}
+inline auto View(A::DecisionState value) -> std::string {
+  return Quote(A::EnumNameDecisionState(value));
+}
+inline auto View(Tsugumi::Service::Principal value) -> std::string {
+  return Quote(Tsugumi::Service::EnumNamePrincipal(value));
 }
 inline auto Object(
     std::initializer_list<std::pair<std::string, std::string>> fields)
@@ -58,10 +76,8 @@ inline auto View(const A::ToolCatalog* value) -> std::string;
 inline auto View(const A::Image* value) -> std::string;
 inline auto View(const A::ToolResult* value) -> std::string;
 inline auto View(const A::CallId* value) -> std::string;
-inline auto View(const A::AccessResult* value) -> std::string;
-inline auto View(const A::AccessEntry* value) -> std::string;
-inline auto View(const A::Grant* value) -> std::string;
-inline auto View(const A::AccessList* value) -> std::string;
+inline auto View(const A::Decision* value) -> std::string;
+inline auto View(const A::DecisionList* value) -> std::string;
 inline auto View(const H::DemoPaths* value) -> std::string;
 inline auto View(const Tsugumi::Service::TextResult* value) -> std::string;
 inline auto View(const H::ProjectDefaults* value) -> std::string;
@@ -90,9 +106,10 @@ inline auto View(const Tsugumi::Service::HelloResult* value) -> std::string {
 }
 inline auto View(const Tsugumi::Service::Failure* value) -> std::string {
   if (!value) return "null";
-  return Object({{"code", View(value->code())},
-                 {"message", View(value->message())},
-                 {"request_id", View(value->request_id())}});
+  return Object(
+      {{"code", Quote(Tsugumi::Service::EnumNameFailureCode(value->code()))},
+       {"message", View(value->message())},
+       {"request_id", View(value->request_id())}});
 }
 inline auto View(const Tsugumi::Service::Acknowledgement* value)
     -> std::string {
@@ -106,11 +123,7 @@ inline auto View(const A::ModelMessage* value) -> std::string {
        {"content",
         (value->content_json() ? value->content_json()->str() : "null")},
        {"display", View(value->display())},
-       {"contextSummary", View(value->context_summary())},
-       {"providerContent", value->provider_content_json()
-                               ? value->provider_content_json()->str()
-                               : "null"},
-       {"providerApi", View(value->provider_api())}});
+       {"contextSummary", View(value->context_summary())}});
 }
 inline auto View(const Tsugumi::Service::Usage* value) -> std::string {
   if (!value) return "null";
@@ -165,7 +178,8 @@ inline auto View(const A::ConversationResult* value) -> std::string {
        {"continuable", View(value->continuable())},
        {"interrupted_operation", View(value->interrupted_operation())},
        {"project_id", View(value->project_id())},
-       {"event_seq", View(value->event_seq())}});
+       {"event_seq", View(value->event_seq())},
+       {"run_wake", View(value->run_wake())}});
 }
 inline auto View(const A::ConversationEntry* value) -> std::string {
   if (!value) return "null";
@@ -229,30 +243,17 @@ inline auto View(const A::CallId* value) -> std::string {
   if (!value) return "null";
   return Object({{"id", View(value->id())}});
 }
-inline auto View(const A::AccessResult* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"id", View(value->id())}});
-}
-inline auto View(const A::AccessEntry* value) -> std::string {
+inline auto View(const A::Decision* value) -> std::string {
   if (!value) return "null";
   return Object({{"id", View(value->id())},
                  {"project_id", View(value->project_id())},
                  {"conversation_id", View(value->conversation_id())},
-                 {"access", View(value->access())},
                  {"state", View(value->state())},
                  {"unavailable_reason", View(value->unavailable_reason())}});
 }
-inline auto View(const A::Grant* value) -> std::string {
+inline auto View(const A::DecisionList* value) -> std::string {
   if (!value) return "null";
-  return Object({{"id", View(value->id())},
-                 {"project_id", View(value->project_id())},
-                 {"access", View(value->access())},
-                 {"active", View(value->active())}});
-}
-inline auto View(const A::AccessList* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"requests", View(value->requests())},
-                 {"grants", View(value->grants())}});
+  return Object({{"decisions", View(value->decisions())}});
 }
 inline auto View(const H::DemoPaths* value) -> std::string {
   if (!value) return "null";

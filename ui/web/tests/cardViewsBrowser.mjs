@@ -15,7 +15,9 @@ export async function checkCardViewsInChromium(browser, web, directory) {
   if (process.env.TSUGUMI_WEB_PUBLIC_DIR) {
     const distribution = path.join(process.env.TSUGUMI_WEB_PUBLIC_DIR, 'modules')
     assert.deepEqual(await fs.readdir(distribution), ['viewer.html'])
-    assert.deepEqual(await fs.readFile(path.join(distribution, 'viewer.html')), await fs.readFile(path.join(modules, 'viewer.html')))
+    for (const name of ['viewer.html']) {
+      assert.deepEqual(await fs.readFile(path.join(distribution, name)), await fs.readFile(path.join(modules, name)))
+    }
   }
 
   const html = path.join(directory, 'card-views.html')
@@ -42,6 +44,12 @@ export async function checkDawnWorkerInChromium(browser, web, directory) {
   await fs.writeFile(html, '<!doctype html><script type="module" src="dawn-worker-test.js"></script>')
   const result = await runInChromium(browser, html, 'globalThis.dawnWorkerResult', [
     '--enable-unsafe-webgpu', '--allow-file-access-from-files',
+    ...(process.platform === 'linux' ? [
+      // The compositor needs Vulkan to share the WebGPU canvas with SwiftShader.
+      '--enable-features=Vulkan',
+      '--enable-unsafe-swiftshader', '--use-angle=swiftshader',
+      '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader',
+    ] : []),
     '--autoplay-policy=no-user-gesture-required',
   ])
   assert.equal(result, null)

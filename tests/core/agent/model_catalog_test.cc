@@ -4,6 +4,7 @@
 #include <set>
 
 #include "agent/catalog.hh"
+#include "agent/shared_catalog.hh"
 #include "host/failure.hh"
 
 namespace tsugumi::agent {
@@ -37,6 +38,14 @@ auto CheckSchema(const std::string& raw) -> void {
   }
 }
 
+TEST(ModelCatalog, LostRepliesOnlyRequireReconciliationForPossibleMutations) {
+  for (const auto* name : {"project_file_read", "artifact_list",
+                           "run_definition_paths", "card_dependencies"})
+    EXPECT_TRUE(agent::IsReadOnlyProjectRequest(name));
+  for (const auto* name : {"run", "run_cancel", "card_id", "unknown"})
+    EXPECT_FALSE(agent::IsReadOnlyProjectRequest(name));
+}
+
 TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
   const Catalog catalog;
   const auto check = [&](ModelRole role, bool can_delegate) {
@@ -45,6 +54,7 @@ TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
     for (const auto* name :
          {"project_inspect", "project_file_read", "run_record"})
       EXPECT_TRUE(unique.contains(name));
+    EXPECT_EQ(unique.contains("tools"), role != ModelRole::Guide);
     if (role == ModelRole::Guide) {
       EXPECT_TRUE(unique.contains("guide_show"));
       for (const auto* name :
@@ -67,8 +77,6 @@ TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
 TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
   const Catalog catalog;
   for (const auto& spec : catalog.AllSpecs()) CheckSchema(spec.input_schema);
-  const auto settings = json::Object(json::Get(catalog.shared(), "modelTools"));
-  const auto families = json::Object(json::Get(settings, "families"));
   for (const auto role : {ModelRole::Main, ModelRole::Helper,
                           ModelRole::ScopedHelper, ModelRole::Guide}) {
     std::set<std::string> reachable;
@@ -77,8 +85,8 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
       CheckSchema(spec.input_schema);
       ASSERT_TRUE(reachable.insert(spec.name).second);
     }
-    for (const auto& [family, ignored] : families) {
-      (void)ignored;
+    for (const auto* entry : *SharedCatalog().modelTools()->families()) {
+      const auto family = entry->name()->str();
       for (const auto& spec : catalog.FamilySpecs(family, role)) {
         CheckSchema(spec.input_schema);
         const auto name = catalog.FamilyTool(family, spec.name, role);
@@ -98,8 +106,28 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
 
 TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {
   const Catalog catalog;
-  EXPECT_EQ(catalog.FamilyTool("runs", "status", ModelRole::Guide),
-            "run_status");
+  EXPECT_EQ(catalog.FamilyTool("sdk", "dependencies", ModelRole::Main),
+            "card_dependencies");
+  EXPECT_FALSE(catalog.Find("card_dependencies")->mutating);
+  EXPECT_EQ(catalog.FamilyTool("runs", "value", ModelRole::Main),
+            "run_value_read");
+  EXPECT_EQ(catalog.FamilyTool("canvas", "layout", ModelRole::Main),
+            "project_layout");
+  // What agents call most is a core tool, not a family action.
+  const auto main = catalog.ModelSpecs(ModelRole::Main);
+  for (const auto* name :
+       {"project_shell", "run_invocations", "artifact_list", "artifact_read"})
+    EXPECT_TRUE(std::ranges::any_of(
+        main, [&](const ToolSpec& tool) { return tool.name == name; }))
+        << name;
+  // Run status, history, logs and files are core tools, also for the guide.
+  const auto guide = catalog.ModelSpecs(ModelRole::Guide);
+  for (const auto* name :
+       {"run_status", "run_history", "log_range", "artifact_list",
+        "artifact_read"})
+    EXPECT_TRUE(std::ranges::any_of(
+        guide, [&](const ToolSpec& tool) { return tool.name == name; }))
+        << name;
   const auto helper = catalog.ModelSpecs(ModelRole::ScopedHelper);
   EXPECT_TRUE(std::ranges::any_of(helper, [](const ToolSpec& tool) {
     return tool.name == "evaluate_nix";

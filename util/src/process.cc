@@ -6,6 +6,12 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <sys/event.h>
+#include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -15,8 +21,16 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
+#include <vector>
+
+extern char** environ;
 
 namespace tsugumi::proc {
 namespace {
@@ -28,6 +42,47 @@ namespace {
 // number of deliveries bounded by elapsed time and volume, not by reads.
 constexpr auto kStderrFlushInterval = std::chrono::milliseconds(50);
 constexpr size_t kStderrFlushBytes = 256 << 10;
+
+#ifndef __linux__
+std::mutex fork_mutex;
+#endif
+
+auto make_pipe(int (&fds)[2]) -> void {
+#ifdef __linux__
+  if (::pipe2(fds, O_CLOEXEC) != 0)
+    throw std::system_error(errno, std::generic_category(), "pipe2");
+#else
+  // Keep fork in this process helper out of the pipe/fcntl window.
+  std::lock_guard lock(fork_mutex);
+  if (::pipe(fds) != 0)
+    throw std::system_error(errno, std::generic_category(), "pipe");
+  if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) == 0 &&
+      ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) == 0)
+    return;
+  const int error = errno;
+  ::close(fds[0]);
+  ::close(fds[1]);
+  throw std::system_error(error, std::generic_category(), "pipe close-on-exec");
+#endif
+}
+
+auto child_exit_event(pid_t pid) -> int {
+#ifdef __APPLE__
+  const int queue = ::kqueue();
+  if (queue < 0) return -1;
+  struct kevent change;
+  EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, nullptr);
+  if (::fcntl(queue, F_SETFD, FD_CLOEXEC) == 0 &&
+      ::kevent(queue, &change, 1, nullptr, 0, nullptr) == 0)
+    return queue;
+  ::close(queue);
+  return -1;
+#elif defined(SYS_pidfd_open)
+  return static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+#else
+  return -1;
+#endif
+}
 
 #ifdef __linux__
 // Use the kernel directory records directly: libc directory streams may
@@ -103,9 +158,17 @@ pid_t spawn(const Spec& spec) {
   if (max_fd < 0) throw std::runtime_error("cannot determine descriptor limit");
 #endif
   int err_pipe[2];
-  if (::pipe(err_pipe) != 0) throw std::runtime_error("pipe failed");
-  ::fcntl(err_pipe[1], F_SETFD, FD_CLOEXEC);
+  make_pipe(err_pipe);
+#ifndef __linux__
+  std::unique_lock fork_lock(fork_mutex);
+#endif
   pid_t pid = ::fork();
+#ifndef __linux__
+  if (pid != 0)
+    fork_lock.unlock();
+  else
+    fork_lock.release();
+#endif
   if (pid < 0) {
     ::close(err_pipe[0]);
     ::close(err_pipe[1]);
@@ -125,7 +188,10 @@ pid_t spawn(const Spec& spec) {
   };
   if (pid == 0) {
     ::close(err_pipe[0]);
-    ::setpgid(0, 0);
+    if (spec.session)
+      ::setsid();
+    else
+      ::setpgid(0, 0);
     // Reset signal dispositions the daemon changed.
     ::signal(SIGPIPE, SIG_DFL);
     ::signal(SIGCHLD, SIG_DFL);
@@ -226,7 +292,7 @@ pid_t spawn(const Spec& spec) {
     fail(kOpExecve);
   }
   ::close(err_pipe[1]);
-  ::setpgid(pid, pid);
+  if (!spec.session) ::setpgid(pid, pid);
   ChildError child_err{};
   size_t got = 0;
   while (got < sizeof child_err) {
@@ -273,47 +339,57 @@ pid_t spawn(const Spec& spec) {
       if (w <= 0) break;
       written += static_cast<size_t>(w);
     }
-    ::waitpid(pid, nullptr, 0);
+    (void)wait(pid);
     throw std::runtime_error("cannot start " + spec.argv[0] + ": " +
                              std::strerror(child_err.err));
   }
   return pid;
 }
 
+auto inherited_env() -> std::vector<std::string> {
+  std::vector<std::string> out;
+  for (char** entry = environ; entry && *entry; ++entry) out.emplace_back(*entry);
+  return out;
+}
+
 void kill_group(pid_t pid, int sig) {
   if (pid > 0) ::kill(-pid, sig);
 }
 
-std::optional<int> try_wait(pid_t pid) {
-  int status = 0;
-  pid_t r = ::waitpid(pid, &status, WNOHANG);
-  if (r == pid) return status;
-  return std::nullopt;
+namespace {
+auto wait_status(pid_t pid, int flags) -> std::optional<int> {
+  int status;
+  pid_t result;
+  do {
+    result = ::waitpid(pid, &status, flags);
+  } while (result < 0 && errno == EINTR);
+  if (result == 0) return std::nullopt;
+  return result < 0 ? -1 : status;
+}
+}  // namespace
+
+auto try_wait(pid_t pid) -> std::optional<int> {
+  return wait_status(pid, WNOHANG);
 }
 
-int wait(pid_t pid) {
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-  }
-  return status;
-}
+auto wait(pid_t pid) -> int { return *wait_status(pid, 0); }
 
 Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
            std::optional<std::chrono::steady_clock::time_point> deadline,
            const std::function<void(LineChunk)>& on_stderr,
            std::optional<size_t> stderr_line_limit,
            std::chrono::milliseconds grace, LogFraming framing) {
-  int out_pipe[2] = {-1, -1};
-  int err_pipe[2] = {-1, -1};
-  if (::pipe(out_pipe) != 0) throw std::runtime_error("pipe failed");
-  if (::pipe(err_pipe) != 0) {
+  int out_pipe[2];
+  int err_pipe[2];
+  Spec spec = spec_in;
+  make_pipe(out_pipe);
+  try {
+    make_pipe(err_pipe);
+  } catch (...) {
     ::close(out_pipe[0]);
     ::close(out_pipe[1]);
-    throw std::runtime_error("pipe failed");
+    throw;
   }
-  for (int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]})
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-  Spec spec = spec_in;
   spec.stdout_fd = out_pipe[1];
   spec.stderr_fd = err_pipe[1];
   pid_t pid;
@@ -381,8 +457,10 @@ Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
   };
   bool out_open = true;
   bool err_open = true;
+  std::optional<int> exit_event;
   std::optional<std::chrono::steady_clock::time_point> kill_at;
   bool term_sent = false;
+  bool lost_child = false;
   while (true) {
     if (!out_open && !err_open) {
       if (!cancel && !deadline) break;
@@ -391,21 +469,36 @@ Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
       siginfo_t info{};
       if (::waitid(P_PID, static_cast<id_t>(pid), &info,
                    WEXITED | WNOHANG | WNOWAIT) == 0) {
-        if (info.si_pid == pid) break;
-      } else if (errno != EINTR) {
+        // Darwin can report a stopped child even with only WEXITED.
+        if (info.si_pid == pid &&
+            (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED ||
+             info.si_code == CLD_DUMPED))
+          break;
+      } else if (errno == ECHILD) {
+        lost_child = true;
         break;
       }
+      if (!exit_event) exit_event = child_exit_event(pid);
     }
-    pollfd fds[2] = {{out_open ? out_pipe[0] : -1, POLLIN, 0},
-                     {err_open ? err_pipe[0] : -1, POLLIN, 0}};
-    int timeout_ms = 100;
-    if (flush_at) {
+    pollfd fds[] = {{out_open ? out_pipe[0] : -1, POLLIN, 0},
+                    {err_open ? err_pipe[0] : -1, POLLIN, 0},
+                    {exit_event.value_or(-1), POLLIN, 0}};
+    int timeout_ms = (cancel && !term_sent) || exit_event == -1 ? 100 : -1;
+    const auto poll_until = [&](const auto& until) {
+      if (!until) return;
       const auto left = std::chrono::ceil<std::chrono::milliseconds>(
-          *flush_at - std::chrono::steady_clock::now());
-      timeout_ms =
-          static_cast<int>(std::clamp<int64_t>(left.count(), 0, timeout_ms));
+          *until - std::chrono::steady_clock::now());
+      timeout_ms = static_cast<int>(std::clamp<int64_t>(
+          left.count(), 0, timeout_ms < 0 ? INT_MAX : timeout_ms));
+    };
+    poll_until(flush_at);
+    poll_until(term_sent ? kill_at : deadline);
+    if (cancel && !term_sent && cancel->load()) timeout_ms = 0;
+    ::poll(fds, 3, timeout_ms);
+    if (fds[2].revents & (POLLERR | POLLNVAL)) {
+      ::close(*exit_event);
+      exit_event = -1;
     }
-    ::poll(fds, 2, timeout_ms);
     char buf[8192];
     if (out_open &&
         (fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
@@ -485,23 +578,181 @@ Result run(const Spec& spec_in, const std::atomic<bool>* cancel,
   if ((!lines.empty() || (framed && !pending.empty())) && !log_error) flush();
   ::close(out_pipe[0]);
   ::close(err_pipe[0]);
+  if (exit_event.value_or(-1) >= 0) ::close(*exit_event);
   // Make sure no orphaned grandchildren survive a cancelled build.
-  if (term_sent) kill_group(pid, SIGKILL);
-  res.status = wait(pid);
+  if (term_sent && !lost_child) kill_group(pid, SIGKILL);
+  res.status = lost_child ? -1 : wait(pid);
   if (log_error) std::rethrow_exception(log_error);
   return res;
 }
 
 bool exited_ok(int status) {
-  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  return status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 std::string describe(int status) {
+  if (status < 0) return "child status unavailable";
   if (WIFEXITED(status))
     return "exit status " + std::to_string(WEXITSTATUS(status));
   if (WIFSIGNALED(status))
     return std::string("signal ") + std::to_string(WTERMSIG(status));
   return "unknown status";
+}
+
+namespace {
+
+// One sample of a process tree: CPU time of `root` (when `with_root`) and of
+// every live process below it, each including the children it reaped.
+auto sample_tree(pid_t root, bool with_root) -> std::optional<uint64_t> {
+#ifdef __linux__
+  std::map<pid_t, std::vector<pid_t>> below;
+  std::map<pid_t, uint64_t> ticks;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc", ec)) {
+    const auto name = entry.path().filename().string();
+    if (name.empty() || !std::ranges::all_of(name, [](unsigned char c) {
+          return c >= '0' && c <= '9';
+        }))
+      continue;
+    std::ifstream file(entry.path() / "stat");
+    std::string line;
+    if (!std::getline(file, line)) continue;
+    // After "pid (comm)": state ppid ... utime stime cutime cstime are
+    // fields 3, 4 and 14-17 of the line.
+    const auto close = line.rfind(')');
+    if (close == line.npos) continue;
+    std::vector<std::string_view> fields;
+    std::string_view rest(line);
+    rest.remove_prefix(close + 1);
+    while (fields.size() < 15) {
+      const auto start = rest.find_first_not_of(' ');
+      if (start == rest.npos) break;
+      rest.remove_prefix(start);
+      const auto end = rest.find(' ');
+      fields.push_back(rest.substr(0, end));
+      if (end == rest.npos) break;
+      rest.remove_prefix(end);
+    }
+    if (fields.size() < 15) continue;
+    const auto number = [](std::string_view text) {
+      uint64_t value = 0;
+      for (const char c : text) {
+        if (c < '0' || c > '9') return value;
+        value = value * 10 + static_cast<uint64_t>(c - '0');
+      }
+      return value;
+    };
+    const auto pid = static_cast<pid_t>(number(name));
+    below[static_cast<pid_t>(number(fields[1]))].push_back(pid);
+    ticks[pid] = number(fields[11]) + number(fields[12]) + number(fields[13]) +
+                 number(fields[14]);
+  }
+  const auto per_second = static_cast<uint64_t>(::sysconf(_SC_CLK_TCK));
+  if (!per_second) return std::nullopt;
+  const auto own = ticks.find(root);
+  if (with_root && own == ticks.end()) return std::nullopt;
+  uint64_t total = with_root ? own->second : 0;
+  std::vector<pid_t> todo = below[root];
+  while (!todo.empty()) {
+    const auto pid = todo.back();
+    todo.pop_back();
+    total += ticks[pid];
+    const auto& next = below[pid];
+    todo.insert(todo.end(), next.begin(), next.end());
+  }
+  return total * 1000 / per_second;
+#elif defined(__APPLE__)
+  // rusage_info times are Mach absolute time units.
+  static const auto timebase = [] {
+    mach_timebase_info_data_t info{};
+    ::mach_timebase_info(&info);
+    return info;
+  }();
+  const auto own_ms = [&](pid_t pid) -> std::optional<uint64_t> {
+    rusage_info_v2 ri{};
+    if (::proc_pid_rusage(pid, RUSAGE_INFO_V2,
+                          reinterpret_cast<rusage_info_t*>(&ri)) != 0)
+      return std::nullopt;
+    const auto units = ri.ri_user_time + ri.ri_system_time +
+                       ri.ri_child_user_time + ri.ri_child_system_time;
+    if (!timebase.denom) return std::nullopt;
+    return static_cast<uint64_t>(static_cast<__uint128_t>(units) *
+                                 timebase.numer / timebase.denom / 1000000);
+  };
+  const auto children = [](pid_t parent) {
+    std::vector<pid_t> pids(64);
+    for (;;) {
+      const int bytes = ::proc_listpids(
+          PROC_PPID_ONLY, static_cast<uint32_t>(parent), pids.data(),
+          static_cast<int>(pids.size() * sizeof(pid_t)));
+      if (bytes <= 0) return std::vector<pid_t>{};
+      const auto count = static_cast<size_t>(bytes) / sizeof(pid_t);
+      if (count < pids.size()) {
+        pids.resize(count);
+        std::erase(pids, 0);
+        return pids;
+      }
+      pids.resize(pids.size() * 2);
+    }
+  };
+  uint64_t total = 0;
+  if (with_root) {
+    const auto own = own_ms(root);
+    if (!own) return std::nullopt;
+    total = *own;
+  }
+  std::vector<pid_t> todo = children(root);
+  while (!todo.empty()) {
+    const auto pid = todo.back();
+    todo.pop_back();
+    total += own_ms(pid).value_or(0);
+    const auto next = children(pid);
+    todo.insert(todo.end(), next.begin(), next.end());
+  }
+  return total;
+#else
+  (void)root;
+  (void)with_root;
+  return std::nullopt;
+#endif
+}
+
+}  // namespace
+
+uint64_t descendants_cpu_ms(pid_t root) {
+  return sample_tree(root, false).value_or(0);
+}
+
+std::optional<uint64_t> tree_cpu_ms(pid_t root) {
+  if (root <= 0) return std::nullopt;
+  return sample_tree(root, true);
+}
+
+uint64_t nix_daemon_cpu_ms(pid_t client) {
+  uint64_t total = 0;
+#ifdef __linux__
+  if (client <= 0) return 0;
+  const auto self = std::to_string(client);
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator("/proc", ec)) {
+    const auto name = entry.path().filename().string();
+    if (name.empty() || !std::ranges::all_of(name, [](unsigned char c) {
+          return c >= '0' && c <= '9';
+        }))
+      continue;
+    std::ifstream file(entry.path() / "cmdline", std::ios::binary);
+    std::string program, argument;
+    if (!std::getline(file, program, '\0')) continue;
+    std::getline(file, argument, '\0');
+    const auto base = std::filesystem::path(program).filename().string();
+    if ((base == "nix-daemon" && argument == self) ||
+        base == "nix-daemon.worker-" + self)
+      total += tree_cpu_ms(static_cast<pid_t>(std::stol(name))).value_or(0);
+  }
+#else
+  (void)client;
+#endif
+  return total;
 }
 
 }  // namespace tsugumi::proc

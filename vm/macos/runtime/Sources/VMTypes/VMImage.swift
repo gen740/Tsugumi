@@ -1,18 +1,16 @@
 import Foundation
+import TsugumiFiles
 
-/// One release-built guest archive and its manifest.
+/// One release-built guest archive and its manifest (protocol/vm_image.fbs).
 public struct VMImage: Sendable, Equatable {
+  public static let manifestName = "vm-manifest.bin"
   public let directory: URL
   public var archive: URL { directory.appendingPathComponent("tsugumi-vm.tar.gz") }
   public let version: String
 
-  private struct Manifest: Decodable {
-    let identity: String
-  }
-
   public init?(directory: URL) {
-    guard let data = try? Data(contentsOf: directory.appendingPathComponent("vm-manifest.json")),
-          let manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { return nil }
+    guard let manifest: Tsugumi_VMImage_Manifest = readFlatFile(
+      directory.appendingPathComponent(Self.manifestName), fileId: "TSVI") else { return nil }
     self.directory = directory
     version = manifest.identity
   }

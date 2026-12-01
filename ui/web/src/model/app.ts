@@ -3,12 +3,14 @@ import { permissionCatalog } from './permissions'
 // ProjectSession per project shared by all of its views, and the detail
 // windows (floating inside the page, like the macOS app's own windows).
 import { agentAppearance } from './agentAppearance'
-import { api, onServerEvent, Status } from '../api'
+import { api, onServerEvent, RouteError, Status } from '../api'
+import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { uuid } from '../wire/rpc'
 import { ChatController } from './chat'
 import { Observable } from './observable'
 import { raiseWindow, topWindow } from './windowOrder'
-import { CardKey, ProjectSession } from './session'
+import { CardKey } from './documentValues'
+import { ProjectSession } from './session'
 import { CardEditorCategory } from './workspace'
 
 export type WindowKind =
@@ -39,6 +41,7 @@ const SIZES: Record<WindowKind['kind'], [number, number]> = {
 }
 
 export class AppModel extends Observable {
+  staleHostState = false
   status?: Status
   error?: string
   /** Menu commands for Home: ⌘N asks for the new project sheet, ⌘O for the folder chooser. */
@@ -62,8 +65,10 @@ export class AppModel extends Observable {
     void agentAppearance.reload()
     try {
       this.status = await api<Status>('/api/status')
+      this.staleHostState = false
     } catch (e) {
-      this.error = String((e as Error).message ?? e)
+      this.staleHostState = e instanceof RouteError && e.code === FailureCode.stale_state
+      if (!this.staleHostState) this.error = String((e as Error).message ?? e)
     }
     this.changed()
   }
@@ -84,7 +89,6 @@ export class AppModel extends Observable {
     let s = this.sessions.get(info.key)
     if (!s) {
       s = new ProjectSession(info.path, info.key, info.path.split('/').pop() ?? info.name)
-      s.makeRepositoryOnConnect = this.fresh.delete(info.path) || this.fresh.delete(dir)
       this.sessions.set(info.key, s)
       s.start()
     }
@@ -113,31 +117,14 @@ export class AppModel extends Observable {
     await this.refresh()
   }
 
-  /** Projects made or copied here: they become git repositories when they
-   *  first connect (a demo's history file becomes its versions). */
-  private fresh = new Set<string>()
-
-  /** Whether a project was just made here, handed over to the tab that opens it (`?fresh`). */
-  takeFresh(dir: string): boolean {
-    return this.fresh.delete(dir)
-  }
-
-  markFresh(dir: string) {
-    this.fresh.add(dir)
-  }
-
   /** Copies a bundled demo into a new, editable project (the original stays untouched). */
   async copyDemo(id: string): Promise<string> {
-    const p = (await api<{ path: string }>('/api/demo/copy', { id })).path
-    this.fresh.add(p)
-    return p
+    return (await api<{ path: string }>('/api/demo/copy', { id })).path
   }
 
-  /** Creates an empty project laid out in the given direction. */
-  async createProject(parent: string, name: string, flow: string): Promise<string> {
-    const p = (await api<{ path: string }>('/api/project/create', { parent, name, flow })).path
-    this.fresh.add(p)
-    return p
+  /** Creates an empty project. */
+  async createProject(parent: string, name: string): Promise<string> {
+    return (await api<{ path: string }>('/api/project/create', { parent, name })).path
   }
 
   /** A copy of a project's saved documents and sources in a new folder. */

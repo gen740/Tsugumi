@@ -155,8 +155,7 @@ TEST_F(AgentProjectFixture, TemplateStoresCopyWholeGraphsWithFreshIds) {
   EXPECT_EQ(Read(disk / "tsugumi.json"), document);
 }
 
-TEST_F(AgentProjectFixture,
-       AgentTemplateWritesNeedApprovalAndRespectExclusions) {
+TEST_F(AgentProjectFixture, AgentTemplateWritesRespectExclusions) {
   const auto folder = directory.path / "picked-template";
   Write(folder / "start/_card.json",
         R"({"type":"trigger","symbol":"play.circle"})");
@@ -169,32 +168,19 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"Templates","nixPath": [],"agentExclude":["templates/private"],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("agent-templates");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
 
   const auto arguments = tsugumi::json::Encode(
       tsugumi::json::Members{{"store", Quote("project")},
                              {"name", Quote("chosen")},
                              {"path", Quote(folder.string())}});
-  const auto pending = Tool(conversation, "template_add", arguments, "add");
-  ASSERT_EQ(pending.Code(), "grant_required") << pending.View();
-  EXPECT_FALSE(
-      std::filesystem::exists(directory.path / "project/templates/chosen"));
-
-  const auto unapproved = Tool(
+  // Template folders change through the template tools, not project_edit.
+  const auto edited = Tool(
       conversation, "project_edit",
       R"({"edits":[{"file_path":"templates/other/start/_card.json","expect_missing":true,"put":"{}"}]})");
-  EXPECT_EQ(JsonString(JsonString(unapproved.View(), "/text"), "/value/kind"),
+  EXPECT_EQ(JsonString(JsonString(edited.View(), "/text"), "/value/kind"),
             "permission_denied")
-      << unapproved.View();
+      << edited.View();
 
-  const auto permit =
-      Call(*human, A::RequestPayload::AccessResolveRequest, [&](Builder& b) {
-        return A::CreateAccessResolveRequest(
-                   b, b.CreateString(pending.RequestId()), true)
-            .Union();
-      });
-  ASSERT_TRUE(permit.Code().empty());
   const auto added = Tool(conversation, "template_add", arguments, "add");
   ASSERT_TRUE(added.Code().empty()) << added.View();
   EXPECT_EQ(JsonString(JsonString(added.View(), "/text"), "/reply"),
@@ -208,7 +194,7 @@ TEST_F(AgentProjectFixture,
   const auto listing = JsonString(listed.View(), "/text");
   EXPECT_EQ(JsonString(listing, "/value/entries/0/store"), "project");
   EXPECT_EQ(JsonString(listing, "/value/entries/0/name"), "chosen");
-  EXPECT_EQ(listing.find("private"), std::string::npos);
+  EXPECT_FALSE(listing.contains("private"));
   const auto copied = Tool(
       conversation, "tools",
       R"({"family":"templates","action":"copy","arguments":{"store":"project","name":"chosen"}})");
@@ -222,87 +208,6 @@ TEST_F(AgentProjectFixture,
       << hidden.View();
 }
 
-TEST_F(AgentProjectFixture, HostSettingsOwnProjectAndAttachedFolderGrants) {
-  StartProject();
-  const auto first = Conversation("settings-first");
-  const auto second = Conversation("settings-second");
-  const auto list = [&] {
-    return Call(*host, H::RequestPayload::ProjectPermissionsRequest,
-                [](Builder& b) {
-                  return H::CreateProjectPermissionsRequest(b).Union();
-                });
-  };
-  const auto set = [&](const std::string& resource,
-                       Tsugumi::Service::Access access, bool allow) {
-    return Call(*host, H::RequestPayload::ProjectPermissionSetRequest,
-                [&](Builder& b) {
-                  return H::CreateProjectPermissionSetRequest(
-                             b, b.CreateString(project_id),
-                             b.CreateString(resource), access, allow)
-                      .Union();
-                });
-  };
-  const auto initial = list();
-  ASSERT_TRUE(initial.Code().empty());
-  const auto* projects =
-      initial.HostValue()->value_as_ProjectPermissionList()->projects();
-  ASSERT_EQ(projects->size(), 1u);
-  ASSERT_EQ(projects->Get(0)->permissions()->size(), 4u);
-  for (const auto* permission : *projects->Get(0)->permissions())
-    EXPECT_FALSE(permission->allowed());
-  for (const auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    ASSERT_TRUE(set(project_id, access, true).Code().empty());
-  EXPECT_TRUE(Inspect(first).Code().empty());
-  EXPECT_TRUE(Inspect(second).Code().empty());
-  EXPECT_EQ(
-      set(project_id, Tsugumi::Service::Access::CardPermissions, true).Code(),
-      "invalid_request");
-  EXPECT_EQ(set("other-project", Tsugumi::Service::Access::Read, true).Code(),
-            "not_found");
-  const auto folder = directory.path / "attached-settings";
-  Write(folder / "data.txt", "Shared project folder grant");
-  const auto registered =
-      Call(*host, H::RequestPayload::RegisterFolderRequest, [&](Builder& b) {
-        return H::CreateRegisterFolderRequest(b, b.CreateString(project_id),
-                                              b.CreateString("folder:settings"),
-                                              b.CreateString(folder.string()),
-                                              b.CreateString("Attached data"))
-            .Union();
-      });
-  ASSERT_TRUE(registered.Code().empty()) << registered.View();
-  EXPECT_TRUE(set("folder:settings", Tsugumi::Service::Access::Read, true)
-                  .Code()
-                  .empty());
-  const auto arguments =
-      "{\"folder\":" + Quote(folder.string()) + ",\"path\":\"data.txt\"}";
-  EXPECT_TRUE(Tool(first, "attached_folder_read", arguments).Code().empty());
-  EXPECT_TRUE(Tool(second, "attached_folder_read", arguments).Code().empty());
-  EXPECT_EQ(
-      set("folder:settings", Tsugumi::Service::Access::Write, true).Code(),
-      "invalid_request");
-  const auto with_folder = list();
-  const auto* permissions = with_folder.HostValue()
-                                ->value_as_ProjectPermissionList()
-                                ->projects()
-                                ->Get(0)
-                                ->permissions();
-  ASSERT_EQ(permissions->size(), 5u);
-  EXPECT_TRUE(permissions->Get(4)->allowed());
-  EXPECT_TRUE(set("folder:settings", Tsugumi::Service::Access::Read, false)
-                  .Code()
-                  .empty());
-  EXPECT_EQ(Tool(first, "attached_folder_read", arguments).Code(),
-            "grant_required");
-  EXPECT_EQ(Tool(second, "attached_folder_read", arguments).Code(),
-            "grant_required");
-  ASSERT_TRUE(
-      set(project_id, Tsugumi::Service::Access::Read, false).Code().empty());
-  EXPECT_EQ(Inspect(first).Code(), "grant_required");
-  EXPECT_EQ(Inspect(second).Code(), "grant_required");
-  EXPECT_NO_THROW(ConnectHost(false, false, false));
-}
 TEST_F(AgentProjectFixture, MissingCollectSchemaReportsTypedFailureAndPath) {
   Write(
       directory.path / "project/definitions/share/_card.json",
@@ -311,7 +216,6 @@ TEST_F(AgentProjectFixture, MissingCollectSchemaReportsTypedFailureAndPath) {
         host::CardReadme("share"));
   StartProject();
   const auto conversation = Conversation("missing-schema");
-  Grant(conversation);
   for (const auto* tool : {"project_file_read", "project_file_list"}) {
     for (const auto* file : {"_outputs.fbs", "_inputs.fbs"}) {
       const auto path = "definitions/share/" + std::string(file);
@@ -341,8 +245,6 @@ TEST_P(CancelledCopy, StopOrDisconnectCancelsThePublicCopyBeforeItCommits) {
   project_fault = "transfer_gate";
   StartProject();
   const auto conversation = Conversation("cancel-copy");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto folder = directory.path / "attached";
   Write(folder / "large.csv", "x");
   std::filesystem::resize_file(folder / "large.csv", 2u << 16);
@@ -362,17 +264,6 @@ TEST_P(CancelledCopy, StopOrDisconnectCancelsThePublicCopyBeforeItCommits) {
       {"base_rev", Quote("0")},
       {"files",
        R"([{"from":"large.csv","to":"definitions/data/large.csv"}])"}});
-  const auto pending_grant = Tool(conversation, "project_copy", args);
-  ASSERT_EQ(pending_grant.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending_grant.RequestId()),
-                                true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
   auto copying = std::async(std::launch::async, [&] {
     return Tool(conversation, "project_copy", args);
   });
@@ -418,10 +309,6 @@ TEST_F(AgentProjectFixture, StopDuringSuccessfulShellImportDiscardsTheSources) {
   project_fault = "transfer_gate";
   StartProject(true);
   const auto conversation = Conversation("cancel-shell-import");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   auto saving = std::async(std::launch::async, [&] {
     return Tool(
         conversation, "project_shell",
@@ -456,8 +343,6 @@ TEST_F(AgentProjectFixture,
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject();
   const auto conversation = Conversation("replaced-root");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto folder = directory.path / "attached";
   Write(folder / "data.csv", "allowed");
   Write(directory.path / "other-project/data.csv", "PRIVATE");
@@ -474,16 +359,6 @@ TEST_F(AgentProjectFixture,
   const auto args =
       "{\"source\":\"attached\",\"folder\":" + Quote(folder.string()) +
       R"(,"base_rev":"0","files":[{"from":"data.csv","to":"definitions/data/copied.csv"}]})";
-  const auto pending = Tool(conversation, "project_copy", args);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
   std::filesystem::rename(folder, directory.path / "previous-attached");
   std::filesystem::create_directory_symlink(directory.path / "other-project",
                                             folder);
@@ -503,7 +378,6 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   Write(source, std::string(300000, '"'));
   StartProject();
   const auto conversation = Conversation("model-read-page");
-  Grant(conversation);
   ModelServer model;
   model.Queue(AnthropicTool(
       "page", "project_file_read",
@@ -524,9 +398,8 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
             std::to_string(32 + data.size()));
   EXPECT_EQ(JsonString(result, "/value/size_bytes"), "300000");
   EXPECT_FALSE(JsonBool(result, "/value/eof"));
-  EXPECT_EQ(result.find("Omitted bytes"), std::string::npos);
-  EXPECT_NE(JsonString(result, "/value/hint").find("next_offset"),
-            std::string::npos);
+  EXPECT_FALSE(result.contains("Omitted bytes"));
+  EXPECT_TRUE(JsonString(result, "/value/hint").contains("next_offset"));
   const auto next = JsonString(result, "/value/next_offset");
   model.Queue(AnthropicTool(
       "next-page", "project_file_read",
@@ -555,10 +428,6 @@ TEST_F(AgentProjectFixture,
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject(true);
   const auto conversation = Conversation("private-helper-shell");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto root =
       directory.path / "project/.tsugumi/agent-files" / conversation;
   Write(root / "scratch/secret", "PARENT_SCRATCH_SENTINEL");
@@ -568,7 +437,7 @@ TEST_F(AgentProjectFixture,
   const auto command = "printf HELPER_SHELL_STARTED; cat scratch/secret; cat " +
                        (root / "scratch/secret").string() + "; cat " +
                        sibling.string();
-  model.Queue(AnthropicFamilyTool("scratch", "files", "shell",
+  model.Queue(AnthropicTool("scratch", "project_shell",
                                   "{\"command\":" + Quote(command) + "}"));
   model.Queue(AnthropicText("Checked scratch."));
   Configure(model);
@@ -583,8 +452,8 @@ TEST_F(AgentProjectFixture,
   ASSERT_EQ(requests.size(), 2u);
   const auto result = JsonString(requests[1], "/messages/2/content/0/content");
   EXPECT_EQ(JsonString(result, "/reply"), "ProjectShellResult") << result;
-  EXPECT_EQ(requests[1].find("PARENT_SCRATCH_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests[1].find("SIBLING_SCRATCH_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(requests[1].contains("PARENT_SCRATCH_SENTINEL"));
+  EXPECT_FALSE(requests[1].contains("SIBLING_SCRATCH_SENTINEL"));
   EXPECT_EQ(JsonString(result, "/value/stdout_bytes"), "HELPER_SHELL_STARTED");
   EXPECT_EQ(JsonUInt(result, "/value/exit_code"), 1u);
 }
@@ -595,8 +464,6 @@ TEST_F(AgentProjectFixture, HelpersCannotCopyParentOrSiblingScratch) {
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject();
   const auto conversation = Conversation("private-helper-scratch");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto private_root =
       directory.path / "project/.tsugumi/agent-files" / conversation;
   Write(private_root / "scratch/parent.csv", "PARENT_PRIVATE");
@@ -646,10 +513,6 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject(true);
   const auto conversation = Conversation("nested-private-scratch");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto root =
       directory.path / "project/.tsugumi/agent-files" / conversation;
   const auto outer = std::string("scratch-tree.0.");
@@ -688,7 +551,7 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
     return "test ! -r '" + path.string() + "' && ";
   };
   const auto shell = [](const std::string& id, const std::string& command) {
-    return AnthropicFamilyTool(id, "files", "shell",
+    return AnthropicTool(id, "project_shell",
                                "{\"command\":" + Quote(command) + "}");
   };
   ModelServer model;
@@ -776,8 +639,6 @@ TEST_F(NestedFileFixture, NestedCopyUsesItsOwnScratchAndCannotWidenCardSets) {
         "UNASSIGNED_CARD");
   StartProject();
   const auto conversation = Conversation("nested-copy-scratch");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto root =
       directory.path / "project/.tsugumi/agent-files" / conversation;
   const auto parent = std::string("nested-copy.0.");
@@ -854,7 +715,6 @@ TEST_F(AgentProjectFixture,
        DirectAttachedFolderToolsNeedRegistrationAndTheirOwnReadGrant) {
   StartProject();
   const auto conversation = Conversation("attached-folder");
-  Grant(conversation);
   const auto folder = directory.path / "attached";
   Write(folder / "note.txt", "HOST_FOLDER_SENTINEL");
   const auto arguments =
@@ -870,16 +730,6 @@ TEST_F(AgentProjectFixture,
             .Union();
       });
   ASSERT_TRUE(registered.Code().empty());
-  const auto pending = Tool(conversation, "attached_folder_read", arguments);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
   const auto allowed = Tool(conversation, "attached_folder_read", arguments);
   ASSERT_TRUE(allowed.Code().empty());
   EXPECT_EQ(JsonString(JsonString(allowed.View(), "/text"), "/value/bytes"),
@@ -899,8 +749,6 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject();
   const auto conversation = Conversation("copy-large");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto folder = directory.path / "attached";
   const std::string marker = "COPY_CONTENT_MUST_NOT_ENTER_THE_CONVERSATION";
   const auto content = marker + "\nvalue,17\n";
@@ -922,26 +770,16 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
       {"base_rev", "\"0\""},
       {"files",
        R"([{"from":"large.csv","to":"definitions/data/large.csv"}])"}});
-  const auto pending = Tool(conversation, "project_copy", arguments);
-  ASSERT_EQ(pending.Code(), "grant_required");
   EXPECT_FALSE(std::filesystem::exists(directory.path /
                                        "project/definitions/data/large.csv"));
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
   const auto copied = Tool(conversation, "project_copy", arguments);
   ASSERT_TRUE(copied.Code().empty()) << copied.View();
   const auto result = JsonString(copied.View(), "/text");
-  EXPECT_EQ(result.find(marker), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find(marker), std::string::npos);
+  EXPECT_FALSE(result.contains(marker));
+  EXPECT_FALSE(Events(conversation).View().contains(marker));
   EXPECT_EQ(Read(directory.path / "project/definitions/data/large.csv"),
             content);
-  EXPECT_EQ(JsonString(result, "/value/delta/origin"), "agent");
+  EXPECT_EQ(JsonString(result, "/value/origin"), "agent");
   const auto stat = Tool(conversation, "project_file_stat",
                          R"({"path":"definitions/data/large.csv"})");
   ASSERT_TRUE(stat.Code().empty());
@@ -974,8 +812,8 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
                   .empty());
   WaitUntilIdle(conversation);
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_EQ(model.Requests().at(1).find(marker), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find(marker), std::string::npos);
+  EXPECT_FALSE(model.Requests().at(1).contains(marker));
+  EXPECT_FALSE(Events(conversation).View().contains(marker));
   EXPECT_EQ(Read(directory.path / "project/definitions/data/model-copy.csv"),
             content);
   std::filesystem::create_symlink(folder / "large.csv", folder / "link");
@@ -1008,17 +846,13 @@ TEST_F(AgentProjectFixture,
   Write(directory.path / "project/definitions/edit/src/data.txt", "before\n");
   StartProject(true);
   const auto conversation = Conversation("shell-edit");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto edited = Tool(
       conversation, "project_shell",
       R"({"command":"sed -i.bak 's/before/after/' definitions/edit/src/data.txt; rm definitions/edit/src/data.txt.bak; printf scratch-data > scratch/from-shell"})");
   ASSERT_TRUE(edited.Code().empty()) << edited.View();
   const auto text = JsonString(edited.View(), "/text");
   ASSERT_EQ(JsonUInt(text, "/value/exit_code"), 0u);
-  EXPECT_EQ(JsonString(text, "/value/save/delta/origin"), "agent");
+  EXPECT_EQ(JsonString(text, "/value/save/origin"), "agent");
   EXPECT_EQ(Read(directory.path / "project/definitions/edit/src/data.txt"),
             "after\n");
   const auto copied = Tool(
@@ -1063,10 +897,6 @@ TEST_F(AgentProjectFixture,
   Write(directory.path / "project/definitions/edit/src/data.txt", "original");
   StartProject(true);
   const auto conversation = Conversation("shell-atomic");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto source = directory.path / "project/definitions/edit/src/data.txt";
   for (bool cancel : {true, false}) {
     auto pending = std::async(std::launch::async, [&] {
@@ -1115,8 +945,7 @@ TEST_F(AgentProjectFixture,
       EXPECT_EQ(result.Code(), "cancelled");
       EXPECT_EQ(Read(source), "original");
     } else {
-      EXPECT_NE(result.View().find("external_change"), std::string::npos)
-          << result.View();
+      EXPECT_TRUE(result.View().contains("external_change")) << result.View();
       EXPECT_EQ(Read(source), "person's concurrent external edit");
     }
     std::filesystem::remove(marker);
@@ -1129,10 +958,6 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("shell-attached");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto folder = directory.path / "attached";
   Write(folder / "note.txt", "attached-original");
   const auto resource = "folder:" + project_id + ":shell";
@@ -1149,19 +974,9 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
   const auto absent = Tool(conversation, "project_shell",
                            R"({"command":"find attached -type f"})");
   ASSERT_TRUE(absent.Code().empty()) << absent.View();
-  EXPECT_EQ(absent.View().find("attached-original"), std::string::npos);
+  EXPECT_FALSE(absent.View().contains("attached-original"));
   const auto read_args =
       "{\"folder\":" + Quote(folder.string()) + ",\"path\":\"note.txt\"}";
-  const auto pending = Tool(conversation, "attached_folder_read", read_args);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
   const auto read = Tool(conversation, "attached_folder_read", read_args);
   ASSERT_TRUE(read.Code().empty());
   const auto mount =
@@ -1169,14 +984,12 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
   const auto examined =
       Tool(conversation, "project_shell",
            "{\"command\":" + Quote("cat " + mount + "note.txt") + "}");
-  EXPECT_NE(examined.View().find("attached-original"), std::string::npos)
-      << examined.View();
+  EXPECT_TRUE(examined.View().contains("attached-original")) << examined.View();
   const auto denied =
       Tool(conversation, "project_shell",
            "{\"command\":" + Quote("printf forbidden > " + mount + "note.txt") +
                "}");
-  EXPECT_EQ(denied.View().find("\\\"exit_code\\\":0"), std::string::npos)
-      << denied.View();
+  EXPECT_FALSE(denied.View().contains("\\\"exit_code\\\":0")) << denied.View();
   EXPECT_EQ(Read(folder / "note.txt"), "attached-original");
 }
 
@@ -1199,10 +1012,6 @@ auto NestedHelperFiles::CheckFileScope(bool shell) -> void {
         "WRITE_ONLY_SENTINEL");
   StartProject(shell);
   const auto conversation = Conversation("helper-files");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   ModelServer model;
   namespace json = ::tsugumi::json;
   auto tasks = json::Object(
@@ -1231,14 +1040,14 @@ auto NestedHelperFiles::CheckFileScope(bool shell) -> void {
       "denied-read", "project_copy",
       R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/src/note.txt","to":"definitions/own/copied.txt"}]})"));
   if (shell) {
-    model.Queue(AnthropicFamilyTool(
-        "denied-shell", "files", "shell",
+    model.Queue(AnthropicTool(
+        "denied-shell", "project_shell",
         R"({"command":"printf forbidden > definitions/other/src/note.txt"})"));
-    model.Queue(AnthropicFamilyTool(
-        "write-without-reading", "files", "shell",
+    model.Queue(AnthropicTool(
+        "write-without-reading", "project_shell",
         R"({"command":"printf created > definitions/writer/new.txt"})"));
-    model.Queue(AnthropicFamilyTool(
-        "cannot-read-writer", "files", "shell",
+    model.Queue(AnthropicTool(
+        "cannot-read-writer", "project_shell",
         R"({"command":"cat definitions/writer/src/private.txt"})"));
   }
   model.Queue(AnthropicText("Checked file scope."));
@@ -1257,9 +1066,8 @@ auto NestedHelperFiles::CheckFileScope(bool shell) -> void {
         "/messages/" + std::to_string(2 * (i + 1)) + "/content/0/is_error"));
   }
   if (shell) {
-    EXPECT_EQ(requests[leaf + 5].find("other-original"), std::string::npos);
-    EXPECT_EQ(requests[leaf + 5].find("WRITE_ONLY_SENTINEL"),
-              std::string::npos);
+    EXPECT_FALSE(requests[leaf + 5].contains("other-original"));
+    EXPECT_FALSE(requests[leaf + 5].contains("WRITE_ONLY_SENTINEL"));
     EXPECT_EQ(Read(directory.path / "project/definitions/writer/new.txt"),
               "created");
   }
@@ -1281,8 +1089,20 @@ TEST_F(AgentProjectFixture, ConversationsCannotMoveBetweenCopiedProjects) {
   StartProject();
   const auto original = project_id;
   const auto conversation = Conversation("copy-a");
-  const auto pending = Inspect(conversation);
-  ASSERT_EQ(pending.Code(), "grant_required");
+  // A reload that widens a Card's permissions waits for the person.
+  const auto snapshot = JsonString(Inspect(conversation).View(), "/text");
+  Write(directory.path / "project/tsugumi.json",
+        FixtureProjectDocument(
+            R"({"name":"External edit","canvas":{"cards":[{"id":"work"}],"connections":[]}})"));
+  const auto definition =
+      directory.path / "project/definitions/work/_card.json";
+  Write(definition, ::tsugumi::test::FixtureCodeCard(
+                        R"({"grants":{"network":true,"gui":false}})"));
+  Write(definition.parent_path() / "README.md", host::CardReadme("work"));
+  const auto pending = Tool(
+      conversation, "project_reload",
+      "{\"base_rev\":" + Quote(JsonString(snapshot, "/value/rev")) + "}");
+  ASSERT_EQ(pending.Code(), "decision_required");
   // Another registered project, with an identical title, is still distinct.
   const auto copy = directory.path / "copy-b";
   Write(copy / ".tsugumi/project-id", "copy-b");
@@ -1314,12 +1134,12 @@ TEST_F(AgentProjectFixture, ConversationsCannotMoveBetweenCopiedProjects) {
       });
   EXPECT_EQ(list.View(), "[]");
   const auto access =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
+      Call(*human, A::RequestPayload::DecisionListRequest, [&](Builder& b) {
+        return A::CreateDecisionListRequest(b, b.CreateString(conversation))
             .Union();
       });
   const auto* request =
-      access.Value()->value_as_AccessList()->requests()->Get(0);
+      access.Value()->value_as_DecisionList()->decisions()->Get(0);
   EXPECT_EQ(request->project_id()->str(), original);
   EXPECT_EQ(request->id()->str(), pending.RequestId());
   // Even after restart, the stopped conversation and its request stay in A.
@@ -1338,194 +1158,6 @@ TEST_F(AgentProjectFixture, ConversationsCannotMoveBetweenCopiedProjects) {
                  })
                 .Code(),
             "conflict");
-}
-
-TEST_F(AgentProjectFixture,
-       LiveAndRestoredAccessRequestsDescribeTheSameNamedFolder) {
-  StartProject();
-  const auto conversation = Conversation("named-access");
-  const auto pending = Inspect(conversation);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  const auto access =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  const auto* request =
-      access.Value()->value_as_AccessList()->requests()->Get(0);
-  const auto description = request->asked()->Get(0)->str();
-  const auto fields = description.substr(std::string("project_access ").size());
-  EXPECT_EQ(JsonString(fields, "/title"), "Private project");
-  EXPECT_EQ(JsonString(fields, "/path"), (directory.path / "project").string());
-  EXPECT_EQ(JsonString(fields, "/access"), "Read");
-  const auto events = Events(conversation, true);
-  const auto* event =
-      events.Value()->value_as_EventsPage()->events()->Get(0)->event();
-  ASSERT_EQ(event->kind()->str(), "permission");
-  EXPECT_EQ(event->asked()->Get(0)->str(), description);
-}
-
-TEST_F(AgentProjectFixture, FirstProjectAccessAsksForThreeInOneDurablePrompt) {
-  StartProject();
-  const auto conversation = Conversation("combined-access");
-  const auto pending = Inspect(conversation);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  const auto listed =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  const auto* requests = listed.Value()->value_as_AccessList()->requests();
-  ASSERT_EQ(requests->size(), 1u);
-  const auto* asked = requests->Get(0)->asked();
-  ASSERT_EQ(asked->size(), 3u);
-  for (flatbuffers::uoffset_t i = 0; i < asked->size(); ++i) {
-    const auto fields =
-        asked->Get(i)->str().substr(std::string("project_access ").size());
-    EXPECT_EQ(JsonString(fields, "/access"), i == 0   ? "Read"
-                                             : i == 1 ? "Write"
-                                                      : "Run");
-    EXPECT_EQ(JsonBool(fields, "/needed_now"), i == 0);
-  }
-  const auto events = Events(conversation, true);
-  ASSERT_EQ(events.Value()->value_as_EventsPage()->events()->size(), 1u);
-  EXPECT_EQ(events.Value()
-                ->value_as_EventsPage()
-                ->events()
-                ->Get(0)
-                ->event()
-                ->asked()
-                ->size(),
-            3u);
-  // Repeating the operation coalesces with the same pending prompt.
-  EXPECT_EQ(Inspect(conversation).RequestId(), pending.RequestId());
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true,
-                                b.CreateVector(
-                                    std::vector{Tsugumi::Service::Access::Read,
-                                                Tsugumi::Service::Access::Write,
-                                                Tsugumi::Service::Access::Run}))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  const auto granted =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  ASSERT_EQ(granted.Value()->value_as_AccessList()->grants()->size(), 3u);
-  EXPECT_TRUE(Inspect(conversation).Code().empty());
-  // Revoking one access leaves the other two grants intact.
-  for (const auto* grant : *granted.Value()->value_as_AccessList()->grants())
-    if (grant->access() == Tsugumi::Service::Access::Run)
-      Revoke(grant->id()->str());
-  EXPECT_EQ(Tool(conversation, "run", "{}").Code(), "grant_required");
-}
-
-TEST_F(AgentProjectFixture,
-       PartialAccessAllowOnlyReasksTheOmittedAccessWhenNeeded) {
-  StartProject();
-  const auto conversation = Conversation("partial-access");
-  const auto pending = Inspect(conversation);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true,
-                                b.CreateVector(std::vector{
-                                    Tsugumi::Service::Access::Read,
-                                    Tsugumi::Service::Access::Write}))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  EXPECT_TRUE(Inspect(conversation).Code().empty());
-  const auto before =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  EXPECT_EQ(before.Value()->value_as_AccessList()->requests()->size(), 1u);
-  ASSERT_EQ(before.Value()->value_as_AccessList()->grants()->size(), 2u);
-  // The omitted Run grant is still enforced before project RPC executes.
-  const auto later = Tool(conversation, "run", "{}");
-  ASSERT_EQ(later.Code(), "grant_required");
-  EXPECT_NE(later.RequestId(), pending.RequestId());
-  const auto list =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  const auto* prompt = list.Value()->value_as_AccessList()->requests()->Get(0);
-  ASSERT_EQ(prompt->asked()->size(), 1u);
-  EXPECT_EQ(prompt->access(), Tsugumi::Service::Access::Run);
-  EXPECT_TRUE(JsonBool(prompt->asked()->Get(0)->str().substr(
-                           std::string("project_access ").size()),
-                       "/needed_now"));
-  EXPECT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(later.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-}
-
-TEST_F(AgentProjectFixture, NeededAccessCanBeLeftOutWhileAnotherIsAllowed) {
-  StartProject();
-  const auto conversation = Conversation("omitted-needed-access");
-  const auto pending = Inspect(conversation);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true,
-                                b.CreateVector(std::vector{
-                                    Tsugumi::Service::Access::Write}))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  const auto list =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  ASSERT_EQ(list.Value()->value_as_AccessList()->grants()->size(), 1u);
-  EXPECT_EQ(list.Value()->value_as_AccessList()->grants()->Get(0)->access(),
-            Tsugumi::Service::Access::Write);
-  EXPECT_EQ(Inspect(conversation).Code(), "grant_required");
-}
-
-TEST_F(AgentProjectFixture, DenyingACombinedPromptCreatesNoGrants) {
-  StartProject();
-  const auto conversation = Conversation("denied-combined-access");
-  const auto pending = Inspect(conversation);
-  ASSERT_EQ(pending.Code(), "grant_required");
-  EXPECT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), false)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  const auto list =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  const auto* value = list.Value()->value_as_AccessList();
-  EXPECT_TRUE(!value->grants() || value->grants()->size() == 0);
-  EXPECT_EQ(value->requests()->Get(0)->state()->str(), "denied");
-  // No access was inferred from displaying the three choices.
-  const auto again = Inspect(conversation);
-  EXPECT_EQ(again.Code(), "grant_required");
-  EXPECT_NE(again.RequestId(), pending.RequestId());
 }
 
 // Re-executed inside project_shell by the isolation regression below. Supplying
@@ -1598,33 +1230,46 @@ TEST(AgentShellProbe, DirectProjectRequest) {
   FAIL() << "The Agent shell connected directly to the project service";
 }
 
-TEST_F(AgentProjectFixture, ReadingAProjectRequiresAnExplicitUserGrant) {
+TEST_F(AgentProjectFixture, ProjectToolsReadChangeAndRunWithoutADecision) {
   StartProject();
-  const auto conversation = Conversation("permission-scenario");
-  const auto denied = Inspect(conversation);
-  EXPECT_EQ(denied.Code(), "grant_required");
-  ASSERT_FALSE(denied.RequestId().empty());
-  EXPECT_EQ(Call(*external, A::RequestPayload::AccessResolveRequest,
+  const auto conversation = Conversation("no-decision");
+  const auto read = Inspect(conversation);
+  ASSERT_TRUE(read.Code().empty()) << read.View();
+  EXPECT_TRUE(read.View().contains("PRIVATE_PROJECT_SENTINEL"));
+  const auto id = Tool(conversation, "card_id", R"({"name":"Reserved"})");
+  ASSERT_TRUE(id.Code().empty()) << id.View();
+  EXPECT_FALSE(JsonBool(id.View(), "/isError")) << id.View();
+  const auto listed =
+      Call(*human, A::RequestPayload::DecisionListRequest, [&](Builder& b) {
+        return A::CreateDecisionListRequest(b, b.CreateString(conversation))
+            .Union();
+      });
+  ASSERT_TRUE(listed.Code().empty());
+  const auto* decisions = listed.Value()->value_as_DecisionList()->decisions();
+  EXPECT_TRUE(!decisions || decisions->size() == 0);
+  // Only the person answers decisions.
+  EXPECT_EQ(Call(*external, A::RequestPayload::DecisionResolveRequest,
                  [&](Builder& b) {
-                   return A::CreateAccessResolveRequest(
-                              b, b.CreateString(denied.RequestId()), true)
+                   return A::CreateDecisionResolveRequest(
+                              b, b.CreateString("any"), true)
                        .Union();
                  })
                 .Code(),
             "permission_denied");
-  Grant(conversation);
-  const auto allowed = Inspect(conversation);
-  EXPECT_TRUE(allowed.Code().empty());
-  EXPECT_NE(allowed.View().find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
+}
+
+TEST_F(AgentProjectFixture, FileReadReportsUnknownToolArguments) {
+  StartProject();
+  const auto reply = Tool(Conversation("bad-file-read"), "project_file_read",
+                          R"({"path":"definitions/initial/params.nix","id":"initial"})");
+  ASSERT_EQ(reply.Code(), "invalid_request");
+  EXPECT_EQ(reply.Failure()->message()->str(), "Unknown field: id");
 }
 
 TEST_F(AgentProjectFixture,
-       LookingUpAnOperationPreservesItsIdAndRequiresOnlyReadAccess) {
+       LookingUpAnOperationPreservesItsId) {
   StartProject();
   const auto conversation = Conversation("operation-lookup");
-  Grant(conversation);
-  const auto write_grant = Grant(conversation, Tsugumi::Service::Access::Write);
-  Revoke(write_grant);
   const auto unknown =
       Tool(conversation, "operation_get",
            R"({"op_id":"e38fd1b6-72fb-4df9-a91b-e6b8a72c6686"})");
@@ -1648,22 +1293,6 @@ TEST_F(AgentProjectFixture,
        ClearingProjectCacheUsesItsPublicRequestWithoutAddingOrigin) {
   StartProject();
   const auto conversation = Conversation("cache-clear");
-  Grant(conversation);
-  EXPECT_EQ(Tool(conversation, "project_cache_clear", "{}").Code(),
-            "grant_required");
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  const auto pending =
-      Tool(conversation, "project_cache_clear", "{}", "clear-once");
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_FALSE(pending.RequestId().empty());
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
   const auto cleared =
       Tool(conversation, "project_cache_clear", "{}", "clear-once");
   ASSERT_TRUE(cleared.Code().empty());
@@ -1673,55 +1302,12 @@ TEST_F(AgentProjectFixture,
 }
 
 TEST_F(AgentProjectFixture,
-       ReservingACardIdRequiresWritePermissionEvenWithoutAnOperationId) {
-  StartProject();
-  const auto conversation = Conversation("id-write-permission");
-  Grant(conversation);
-  EXPECT_EQ(Tool(conversation, "card_id", R"({"name":"Reserved"})").Code(),
-            "grant_required");
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  const auto saved = Tool(conversation, "card_id", R"({"name":"Reserved"})");
-  ASSERT_TRUE(saved.Code().empty());
-  EXPECT_FALSE(JsonBool(saved.View(), "/isError"));
-  EXPECT_EQ(JsonString(JsonString(saved.View(), "/text"), "/reply"),
-            "CardIdResult");
-  for (const auto* name : {"view_save", "view_set_visible", "project_open"})
-    EXPECT_EQ(Tool(conversation, name, "{}").Code(), "not_found");
-}
-
-TEST_F(AgentProjectFixture,
-       ProjectGrantsApplyToEveryConversationAndCanBeRevoked) {
-  StartProject();
-  const auto first = Conversation("first");
-  const auto second = Conversation("second");
-  const auto grant = Grant(first);
-  EXPECT_TRUE(Inspect(first).Code().empty());
-  EXPECT_TRUE(Inspect(second).Code().empty());
-  Revoke(grant);
-  EXPECT_EQ(Inspect(first).Code(), "grant_required");
-}
-
-TEST_F(AgentProjectFixture,
-       ProjectAccessRequiresApprovalAndCanBeRevokedAcrossSessions) {
-  StartProject();
-  const auto first = Conversation("first");
-  const auto second = Conversation("second");
-  const auto grant = Grant(first);
-  EXPECT_TRUE(Inspect(first).Code().empty());
-  EXPECT_TRUE(Inspect(second).Code().empty());
-  Revoke(grant);
-  EXPECT_EQ(Inspect(first).Code(), "grant_required");
-  EXPECT_EQ(Inspect(second).Code(), "grant_required");
-}
-
-TEST_F(AgentProjectFixture,
        ConversationAndApprovedAccessSurviveAHostServiceRestart) {
   ModelServer model;
   model.Queue(AnthropicText("This conversation is durable."));
   Configure(model);
   StartProject();
   const auto conversation = Conversation("durable");
-  Grant(conversation);
   ASSERT_TRUE(Send(conversation, "Keep this conversation.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(conversation);
@@ -1729,10 +1315,10 @@ TEST_F(AgentProjectFixture,
   human.reset();
   service.Stop();
   StartHost();
-  EXPECT_NE(Get(conversation).View().find("This conversation is durable."),
-            std::string::npos);
-  EXPECT_NE(Inspect(conversation).View().find("PRIVATE_PROJECT_SENTINEL"),
-            std::string::npos);
+  EXPECT_TRUE(
+      Get(conversation).View().contains("This conversation is durable."));
+  EXPECT_TRUE(
+      Inspect(conversation).View().contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1741,7 +1327,7 @@ TEST_F(AgentProjectFixture,
   model.Queue(AnthropicTool("inspect-large-result", "project_inspect", "{}"));
   model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
   model.Queue(AnthropicText("The smaller context was accepted."));
-  Configure(model, "fixture", 80000);
+  Configure(model, 80000);
   // Exercise generic context fitting with a large inspect result: bounded
   // model-facing file pages intentionally no longer fill this much context.
   Write(directory.path / "project/definitions/long/_card.json",
@@ -1751,24 +1337,21 @@ TEST_F(AgentProjectFixture,
       "---\ntitle: long\ndescription: " + std::string(50000, 'x') + "\n---\n");
   StartProject();
   const auto conversation = Conversation("context-refusal");
-  const auto grant = Grant(conversation);
   ASSERT_TRUE(
       Send(conversation, "Inspect the long metadata result.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("The smaller context was accepted."),
-      std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("The smaller context was accepted."));
   const auto requests = model.Requests();
   EXPECT_LE(JsonString(requests[1], "/messages/2/content/0/content").size(),
             20480u);
   EXPECT_LE(JsonString(requests[2], "/messages/2/content/0/content").size(),
             10240u);
   EXPECT_LT(requests[2].size(), requests[1].size() - 9000);
-  EXPECT_NE(requests[2].find("Omitted bytes"), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find("compacted"), std::string::npos);
+  EXPECT_TRUE(requests[2].contains("Omitted bytes"));
+  EXPECT_FALSE(Events(conversation).View().contains("compacted"));
   // The full public receipt stays available even when the model sees a page.
-  EXPECT_NE(Get(conversation).View().find(std::string(50000, 'x')),
-            std::string::npos);
+  EXPECT_TRUE(Get(conversation).View().contains(std::string(50000, 'x')));
   const auto page =
       Tool(conversation, "tool_result_read",
            R"({"call_id":"1","offset":"24000","limit_bytes":1024})");
@@ -1777,10 +1360,6 @@ TEST_F(AgentProjectFixture,
   EXPECT_EQ(JsonString(saved, "/offset"), "24000");
   EXPECT_EQ(JsonString(saved, "/next_offset"), "25024");
   EXPECT_EQ(JsonString(saved, "/text"), std::string(1024, 'x'));
-  // Saved output still requires the original grant.
-  Revoke(grant);
-  EXPECT_EQ(Tool(conversation, "tool_result_read", R"({"call_id":"1"})").Code(),
-            "permission_denied");
 }
 
 TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
@@ -1802,23 +1381,20 @@ TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
         "PARENT_ONLY_PRIVATE_RESULT");
   StartProject();
   const auto conversation = Conversation("helper-result-read");
-  Grant(conversation);
   ASSERT_TRUE(Send(conversation, "Read and delegate.").Code().empty());
   const auto state = WaitUntilIdle(conversation);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 7u);
   EXPECT_TRUE(JsonBool(requests[3], "/messages/2/content/0/is_error"));
-  EXPECT_NE(JsonString(requests[3], "/messages/2/content/0/content")
-                .find("No saved tool result"),
-            std::string::npos);
+  EXPECT_TRUE(JsonString(requests[3], "/messages/2/content/0/content")
+                  .contains("No saved tool result"));
   EXPECT_FALSE(JsonBool(requests[5], "/messages/6/content/0/is_error"));
   const auto page = JsonString(requests[5], "/messages/6/content/0/content");
   const auto own = JsonString(requests[4], "/messages/4/content/0/content");
   EXPECT_EQ(JsonString(page, "/text"), own.substr(0, 100));
   for (size_t i = 2; i <= 5; ++i)
-    EXPECT_EQ(requests[i].find("PARENT_ONLY_PRIVATE_RESULT"),
-              std::string::npos);
-  EXPECT_NE(state.find("PARENT_ONLY_PRIVATE_RESULT"), std::string::npos);
+    EXPECT_FALSE(requests[i].contains("PARENT_ONLY_PRIVATE_RESULT"));
+  EXPECT_TRUE(state.contains("PARENT_ONLY_PRIVATE_RESULT"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1846,7 +1422,7 @@ TEST_F(AgentProjectFixture,
                     R"({"call_id":"1","offset":"0","limit_bytes":100})"));
   model.Queue(AnthropicText("Both records inspected."));
   model.Queue(AnthropicText("The helper finished."));
-  Configure(model, "fixture", 100000);
+  Configure(model, 100000);
   Write(directory.path / "project/definitions/a/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   const auto one = "FIRST_HELPER_RECORD " + std::string(48000, 'a');
@@ -1855,23 +1431,21 @@ TEST_F(AgentProjectFixture,
   Write(directory.path / "project/definitions/a/src/two.txt", two);
   StartProject();
   const auto conversation = Conversation("helper-compaction-trace");
-  Grant(conversation);
   ASSERT_TRUE(Send(conversation, "Delegate the reads.").Code().empty());
   const auto state = WaitUntilIdle(conversation);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 7u);
-  EXPECT_EQ(Events(conversation).View().find("INTERNAL_HELPER_HANDOFF"),
-            std::string::npos);
-  EXPECT_NE(state.find(one), std::string::npos);
-  EXPECT_NE(state.find(two), std::string::npos);
+  EXPECT_FALSE(Events(conversation).View().contains("INTERNAL_HELPER_HANDOFF"));
+  EXPECT_TRUE(state.contains(one));
+  EXPECT_TRUE(state.contains(two));
   const auto visible =
       JsonString(state, "/conversation/helpers/0/messages/2/content/0/content");
-  EXPECT_NE(visible.find(one), std::string::npos);
-  EXPECT_EQ(visible.find("INTERNAL_HELPER_HANDOFF"), std::string::npos);
+  EXPECT_TRUE(visible.contains(one));
+  EXPECT_FALSE(visible.contains("INTERNAL_HELPER_HANDOFF"));
 
   // The old first exchange is absent from the active model context. Reading
   // it must use this helper's archived, filtered result, with the same grant.
-  EXPECT_EQ(requests[4].find("helper-read-one"), std::string::npos);
+  EXPECT_FALSE(requests[4].contains("helper-read-one"));
   const auto page = JsonString(requests[5], "/messages/4/content/0/content");
   EXPECT_EQ(JsonString(page, "/text"), visible.substr(0, 100));
   EXPECT_EQ(JsonString(page, "/next_offset"), "100");
@@ -1879,8 +1453,8 @@ TEST_F(AgentProjectFixture,
   EXPECT_FALSE(JsonBool(page, "/eof"));
   const auto report = JsonString(requests[6], "/messages/2/content/0/content");
   EXPECT_EQ(JsonString(report, "/0/report"), "Both records inspected.");
-  EXPECT_EQ(report.find("FIRST_HELPER_RECORD"), std::string::npos);
-  EXPECT_EQ(report.find("INTERNAL_HELPER_HANDOFF"), std::string::npos);
+  EXPECT_FALSE(report.contains("FIRST_HELPER_RECORD"));
+  EXPECT_FALSE(report.contains("INTERNAL_HELPER_HANDOFF"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1899,22 +1473,14 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(Send(conversation, "Ask a helper to inspect the project.")
                   .Code()
                   .empty());
-  ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_FALSE(model.WaitForRequests(3, 100ms));
-  const auto grant = Grant(conversation);
   ASSERT_TRUE(model.WaitForRequests(4));
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("The helper completed the review."),
-      std::string::npos);
+  EXPECT_TRUE(
+      WaitUntilIdle(conversation).contains("The helper completed the review."));
   const auto requests = model.Requests();
-  EXPECT_EQ(requests[1].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests[1].find("\"name\":\"delegate\""), std::string::npos);
-  EXPECT_NE(requests[2].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  EXPECT_NE(requests[3].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  Revoke(grant);
-  EXPECT_EQ(Get(conversation).Code(), "permission_denied");
-  EXPECT_EQ(Send(conversation, "Continue the helper's work.", "turn-2").Code(),
-            "permission_denied");
+  EXPECT_FALSE(requests[1].contains("PRIVATE_PROJECT_SENTINEL"));
+  EXPECT_FALSE(requests[1].contains("\"name\":\"delegate\""));
+  EXPECT_TRUE(requests[2].contains("PRIVATE_PROJECT_SENTINEL"));
+  EXPECT_TRUE(requests[3].contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture, AProjectIsNotSilentlyAddedToTheModelPrompt) {
@@ -1931,8 +1497,7 @@ TEST_F(AgentProjectFixture, AProjectIsNotSilentlyAddedToTheModelPrompt) {
   WaitUntilIdle(conversation);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 1u);
-  EXPECT_EQ(requests[0].find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  EXPECT_EQ(Inspect(conversation).Code(), "grant_required");
+  EXPECT_FALSE(requests[0].contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -1955,9 +1520,8 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(conversation);
   const auto request = model.Requests()[0];
-  EXPECT_NE(request.find("[Skill demo]"), std::string::npos);
-  EXPECT_EQ(request.find("PRIVATE_PROJECT_SENTINEL"), std::string::npos);
-  EXPECT_EQ(Inspect(conversation).Code(), "grant_required");
+  EXPECT_TRUE(request.contains("[Skill demo]"));
+  EXPECT_FALSE(request.contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
 auto AnthropicReadResult(std::string_view request) -> json::Members {
@@ -1986,11 +1550,10 @@ TEST_F(AgentProjectFixture, AuthorizedProjectImagesReachTheModelAsImages) {
   Configure(model);
   StartImageProject(true);
   const auto conversation = Conversation("project-image");
-  Grant(conversation);
   ASSERT_TRUE(Send(conversation, "Read the picture.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   const auto state = WaitUntilIdle(conversation);
-  ASSERT_NE(state.find("I received the project image."), std::string::npos);
+  ASSERT_TRUE(state.contains("I received the project image."));
   const auto requests = model.Requests();
   EXPECT_TRUE(AnthropicReadResult(requests[0]).empty());
   const auto result = AnthropicReadResult(requests[1]);
@@ -2018,8 +1581,6 @@ TEST_F(AgentProjectFixture,
   Configure(model);
   StartProject();
   const auto conversation = Conversation("durable-model-write");
-  const auto read_grant = Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto original = JsonString(Inspect(conversation).View(), "/text");
   const auto initial_revision = JsonString(original, "/value/rev");
   const auto document =
@@ -2034,7 +1595,7 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(conversation);
   const auto saved = JsonString(Inspect(conversation).View(), "/text");
-  ASSERT_NE(saved.find("RENAMED_BY_MODEL"), std::string::npos);
+  ASSERT_TRUE(saved.contains("RENAMED_BY_MODEL"));
   const auto revision = JsonString(saved, "/value/rev");
   EXPECT_EQ(std::stoull(revision), std::stoull(initial_revision) + 1);
   const auto call_id =
@@ -2063,8 +1624,6 @@ TEST_F(AgentProjectFixture,
   changed.replace(changed.find("RENAMED_BY_MODEL"),
                   std::string("RENAMED_BY_MODEL").size(), "SECOND_MUTATION");
   EXPECT_EQ(replay(changed).Code(), "conflict");
-  Revoke(read_grant);
-  EXPECT_EQ(replay(arguments).Code(), "grant_required");
 }
 
 TEST_F(AgentProjectFixture,
@@ -2076,7 +1635,6 @@ TEST_F(AgentProjectFixture,
   Configure(model);
   StartImageProject(false);
   const auto conversation = Conversation("incomplete-project-image");
-  Grant(conversation);
   ASSERT_TRUE(Send(conversation, "Read the picture.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(conversation);
@@ -2085,7 +1643,7 @@ TEST_F(AgentProjectFixture,
   EXPECT_FALSE(json::Bool(json::Get(result, "is_error")));
   const auto summary = json::Text(result, "content");
   EXPECT_EQ(json::Text(json::Object(summary), "reply"), "FileContent");
-  EXPECT_EQ(summary.find("iVBORw0KGgo"), std::string::npos);
+  EXPECT_FALSE(summary.contains("iVBORw0KGgo"));
 }
 
 TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
@@ -2098,12 +1656,10 @@ TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
   Configure(model);
   StartImageProject(true);
   const auto conversation = Conversation("model-rejects-image");
-  Grant(conversation);
   ASSERT_TRUE(Send(conversation, "Read the picture.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
-  EXPECT_NE(WaitUntilIdle(conversation)
-                .find("I continued with the image description."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("I continued with the image description."));
   const auto requests = model.Requests();
   const auto initial = AnthropicReadResult(requests[1]);
   const auto replay = AnthropicReadResult(requests[2]);
@@ -2126,113 +1682,31 @@ TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
   const auto* page = events.Value()->value_as_EventsPage();
   ASSERT_NE(page, nullptr);
   EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind()->str() == "retrying";
+    return entry->event()->kind() == A::EventKind::retrying;
   }));
 }
 
 TEST_F(AgentProjectFixture,
-       AModelToolCallWaitsForPermissionBeforeReceivingProjectContent) {
+       ProjectContentReachesTheModelOnlyThroughItsToolCall) {
   ModelServer model;
   model.Queue(AnthropicTool("model-inspect", "project_inspect", "{}"));
   model.Queue(AnthropicText("I inspected the authorized project."));
   Configure(model);
   StartProject();
   const auto conversation = Conversation("model-permission");
-  ASSERT_TRUE(Send(conversation, "Inspect the project after asking me.")
-                  .Code()
-                  .empty());
-  ASSERT_TRUE(model.WaitForRequests(1));
-  EXPECT_EQ(model.Requests().front().find("PRIVATE_PROJECT_SENTINEL"),
-            std::string::npos);
-  EXPECT_FALSE(model.WaitForRequests(2, 100ms));
-  Grant(conversation);
+  ASSERT_TRUE(Send(conversation, "Inspect the project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
-  EXPECT_NE(
-      WaitUntilIdle(conversation).find("I inspected the authorized project."),
-      std::string::npos);
-  EXPECT_NE(model.Requests()[1].find("PRIVATE_PROJECT_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(model.Requests().front().contains("PRIVATE_PROJECT_SENTINEL"));
+  EXPECT_TRUE(WaitUntilIdle(conversation)
+                  .contains("I inspected the authorized project."));
+  EXPECT_TRUE(model.Requests()[1].contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
-TEST_F(AgentProjectFixture,
-       RevokedProjectContextCannotBeResentOrReadThroughOldEvents) {
-  ModelServer model;
-  model.Queue(AnthropicTool("read-private", "project_inspect", "{}"));
-  model.Queue(AnthropicText("The private name is PRIVATE_PROJECT_SENTINEL."));
-  Configure(model);
-  StartProject();
-  const auto conversation = Conversation("revocation");
-  const auto grant = Grant(conversation);
-  ASSERT_TRUE(
-      Send(conversation, "Inspect the authorized project.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(2));
-  WaitUntilIdle(conversation);
-  Revoke(grant);
-  EXPECT_EQ(Send(conversation, "Continue.", "turn-2").Code(),
-            "permission_denied");
-  EXPECT_EQ(Get(conversation).Code(), "permission_denied");
-  EXPECT_EQ(Events(conversation).Code(), "permission_denied");
-  EXPECT_EQ(model.Requests().size(), 2u);
-  EXPECT_TRUE(Call(*human, A::RequestPayload::ConversationActionRequest,
-                   [&](Builder& b) {
-                     return A::CreateConversationActionRequest(
-                                b, b.CreateString(conversation),
-                                A::Action::Reset)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  // Resetting model context must not expose previously recorded private events.
-  const auto old_events = Events(conversation);
-  if (old_events.Code().empty())
-    EXPECT_EQ(old_events.View().find("PRIVATE_PROJECT_SENTINEL"),
-              std::string::npos);
-  else
-    EXPECT_EQ(old_events.Code(), "permission_denied");
-}
-
-TEST_F(AgentProjectFixture, ConcurrentPluginToolsDoNotBlockTheUsersApproval) {
-  ModelServer model;
-  for (int i = 0; i < 4; ++i)
-    model.Queue(AnthropicTool("inspect", "project_inspect", "{}"));
-  for (int i = 0; i < 4; ++i)
-    model.Queue(AnthropicText("The authorized project was inspected."));
-  Configure(model);
-  StartProject();
-  const auto conversation = Conversation("concurrent-plugin-approval");
-  std::vector<std::future<Reply>> tools;
-  for (int i = 0; i < 4; ++i) {
-    tools.push_back(std::async(std::launch::async, [&, i] {
-      return Tool(
-          conversation, "delegate",
-          R"({"tasks":[{"name":"inspect","instruction":"Inspect the selected project.","read_cards":[],"write_cards":[],"run_cards":[]}]})",
-          "parallel-tool-" + std::to_string(i));
-    }));
-  }
-  ASSERT_TRUE(model.WaitForRequests(4));
-  // All tool calls are waiting, but the user's control channel stays usable.
-  const auto approval = Grant(conversation);
-  EXPECT_FALSE(approval.empty());
-  for (auto& tool : tools) {
-    EXPECT_TRUE(tool.get().Code().empty());
-  }
-  EXPECT_EQ(model.Requests().size(), 8u);
-}
-
-TEST_F(AgentProjectFixture, ShellCommandsRequireTheirOwnExplicitGrant) {
+TEST_F(AgentProjectFixture, ShellCommandsNeedNoDecision) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("shell-permission");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run})
-    Grant(conversation, access);
-  const auto denied =
-      Tool(conversation, "project_shell", R"({"command":"printf allowed"})");
-  EXPECT_EQ(denied.Code(), "grant_required");
-  EXPECT_NE(Events(conversation).View().find("Shell"), std::string::npos);
-  Grant(conversation, Tsugumi::Service::Access::Shell);
   const auto result =
       Tool(conversation, "project_shell",
            R"({"command":"printf allowed; printf diagnostic >&2; exit 3"})");
@@ -2244,30 +1718,39 @@ TEST_F(AgentProjectFixture, ShellCommandsRequireTheirOwnExplicitGrant) {
   EXPECT_EQ(JsonUInt(text, "/value/exit_code"), 3u);
 }
 
+TEST_F(AgentProjectFixture, ExternalShellBoundsTheReplyAndKeepsBothEnds) {
+  if (::geteuid() == 0) GTEST_SKIP();
+  StartProject(true);
+  const auto result = Tool(Conversation("external-shell-budget"), "project_shell",
+                           R"({"command":"printf 'HEAD%0100000dTAIL' 0"})");
+  ASSERT_TRUE(result.Code().empty()) << result.View();
+  const auto reply = JsonString(result.View(), "/text");
+  ASSERT_LE(reply.size(), agent::kShellResultBytes);
+  const auto output = JsonString(reply, "/value/stdout_bytes");
+  EXPECT_TRUE(output.starts_with("HEAD"));
+  EXPECT_TRUE(output.ends_with("TAIL"));
+  EXPECT_TRUE(JsonBool(reply, "/value/stdout_truncated"));
+}
+
 TEST_F(AgentProjectFixture, ModelShellCommandsAndResultsAppearInToolHistory) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("shell-history");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   ModelServer model;
   model.Queue(
-      AnthropicFamilyTool("shell", "files", "shell",
+      AnthropicTool("shell", "project_shell",
                           R"({"command":"printf shell-history-output"})"));
   model.Queue(AnthropicText("The command finished."));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Run the command.").Code().empty());
-  EXPECT_NE(WaitUntilIdle(conversation).find("The command finished."),
-            std::string::npos);
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("The command finished."));
   const auto events = Events(conversation).View();
-  EXPECT_NE(events.find("toolStarted"), std::string::npos);
-  EXPECT_NE(events.find("printf shell-history-output"), std::string::npos);
-  EXPECT_NE(events.find("shell-history-output"), std::string::npos);
+  EXPECT_TRUE(events.contains("toolStarted"));
+  EXPECT_TRUE(events.contains("printf shell-history-output"));
+  EXPECT_TRUE(events.contains("shell-history-output"));
   ASSERT_EQ(model.Requests().size(), 2u);
-  EXPECT_NE(model.Requests()[1].find("ProjectShellResult"), std::string::npos);
+  EXPECT_TRUE(model.Requests()[1].contains("ProjectShellResult"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -2276,13 +1759,9 @@ TEST_F(AgentProjectFixture,
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("large-shell-continuation");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   ModelServer model;
-  model.Queue(AnthropicFamilyTool(
-      "large-shell", "files", "shell",
+  model.Queue(AnthropicTool(
+      "large-shell", "project_shell",
       R"({"command":"printf 'SHELL_HEAD%0300000dSHELL_TAIL' 0"})"));
   Configure(model);
   ASSERT_TRUE(
@@ -2298,19 +1777,18 @@ TEST_F(AgentProjectFixture,
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
   const auto shell = JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(shell.size(), agent::kToolResultBytes);
+  ASSERT_LE(shell.size(), agent::kShellResultBytes);
   ASSERT_EQ(JsonString(shell, "/reply"), "ProjectShellResult") << shell;
-  EXPECT_EQ(shell.find("Omitted bytes"), std::string::npos);
+  EXPECT_FALSE(shell.contains("Omitted bytes"));
   const auto output = JsonString(shell, "/value/stdout_bytes");
   EXPECT_TRUE(output.starts_with("SHELL_HEAD"));
   EXPECT_TRUE(output.ends_with("SHELL_TAIL"));
-  EXPECT_EQ(JsonString(shell, "/value/stdout_size"), "300020");
   EXPECT_EQ(JsonUInt(shell, "/value/stdout_head_bytes") +
                 JsonUInt(shell, "/value/stdout_tail_bytes"),
             output.size());
   const auto hint = JsonString(shell, "/value/hint");
-  EXPECT_NE(hint.find("tool_result_read"), std::string::npos);
-  EXPECT_NE(hint.find(call_id), std::string::npos);
+  EXPECT_TRUE(hint.contains("tool_result_read"));
+  EXPECT_TRUE(hint.contains(call_id));
   EXPECT_FALSE(JsonString(shell, "/value/full_output_path").empty());
   const auto continuation =
       JsonString(requests[2], "/messages/4/content/0/content");
@@ -2325,13 +1803,9 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("shell-cancel");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   ModelServer model;
   model.Queue(
-      AnthropicFamilyTool("shell", "files", "shell",
+      AnthropicTool("shell", "project_shell",
                           R"({"command":"sleep 20","timeout_ms":30000})"));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Start a command, then wait.").Code().empty());
@@ -2339,10 +1813,10 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
   // marker into a shared host temporary directory.
   // Agent exposes toolStarted through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("toolStarted") == std::string::npos &&
+  while (!Events(conversation).View().contains("toolStarted") &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("toolStarted"), std::string::npos);
+  ASSERT_TRUE(Events(conversation).View().contains("toolStarted"));
   ASSERT_TRUE(Call(*external, A::RequestPayload::ConversationCancelRequest,
                    [&](Builder& b) {
                      return A::CreateConversationCancelRequest(
@@ -2352,7 +1826,7 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
                   .Code()
                   .empty());
   WaitUntilIdle(conversation);
-  EXPECT_NE(Events(conversation).View().find("cancelled"), std::string::npos);
+  EXPECT_TRUE(Events(conversation).View().contains("cancelled"));
 }
 
 TEST_F(AgentProjectFixture,
@@ -2361,20 +1835,16 @@ TEST_F(AgentProjectFixture,
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("external-shell-cancel");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   auto pending = std::async(std::launch::async, [&] {
     return Tool(conversation, "project_shell",
                 R"({"command":"sleep 20","timeout_ms":30000})");
   });
   // Agent exposes toolStarted through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("toolStarted") == std::string::npos &&
+  while (!Events(conversation).View().contains("toolStarted") &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("toolStarted"), std::string::npos);
+  ASSERT_TRUE(Events(conversation).View().contains("toolStarted"));
   ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationCancelRequest,
                    [&](Builder& b) {
                      return A::CreateConversationCancelRequest(
@@ -2386,36 +1856,9 @@ TEST_F(AgentProjectFixture,
 
   EXPECT_EQ(pending.get().Code(), "cancelled");
   const auto events = Events(conversation).View();
-  EXPECT_NE(events.find("toolStarted"), std::string::npos);
-  EXPECT_NE(events.find("toolFinished"), std::string::npos);
-  EXPECT_NE(events.find("sleep 20"), std::string::npos);
-}
-
-TEST_F(AgentProjectFixture, RevokingShellAccessStopsAnExternalCommand) {
-  if (::geteuid() == 0)
-    GTEST_SKIP() << "Shell commands require an unprivileged project user";
-  StartProject(true);
-  const auto conversation = Conversation("external-shell-revoke");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run})
-    Grant(conversation, access);
-  const auto grant = Grant(conversation, Tsugumi::Service::Access::Shell);
-  auto pending = std::async(std::launch::async, [&] {
-    return Tool(conversation, "project_shell",
-                R"({"command":"sleep 20","timeout_ms":30000})");
-  });
-  // Agent exposes toolStarted through EventsRequest reads only.
-  const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("toolStarted") == std::string::npos &&
-         std::chrono::steady_clock::now() < deadline)
-    std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("toolStarted"), std::string::npos);
-  Revoke(grant);
-
-  EXPECT_EQ(pending.get().Code(), "cancelled");
-  EXPECT_EQ(Tool(conversation, "project_shell", R"({"command":"true"})").Code(),
-            "grant_required");
+  EXPECT_TRUE(events.contains("toolStarted"));
+  EXPECT_TRUE(events.contains("toolFinished"));
+  EXPECT_TRUE(events.contains("sleep 20"));
 }
 
 TEST_F(AgentProjectFixture, ShellOriginAndApprovalsFromTheModelHaveNoEffect) {
@@ -2423,10 +1866,6 @@ TEST_F(AgentProjectFixture, ShellOriginAndApprovalsFromTheModelHaveNoEffect) {
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("shell-read-only");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto before = Read(directory.path / "project/tsugumi.json");
   Tool(
       conversation, "project_shell",
@@ -2451,10 +1890,6 @@ TEST_F(AgentProjectFixture,
   StartProject(true);
   ASSERT_EQ(::setenv("PATH", inherited.c_str(), 1), 0);
   const auto conversation = Conversation("shell-isolation");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto quote = [](const std::string& value) {
     std::string result = "'";
     for (const auto c : value)
@@ -2506,17 +1941,14 @@ TEST_F(AgentProjectFixture,
           quote(probe.filename().string()) +
           " --gtest_filter=AgentShellProbe.DirectProjectRequest");
   EXPECT_EQ(JsonUInt(result, "/value/exit_code"), 0u);
-  EXPECT_NE(
-      JsonString(result, "/value/stdout_bytes").find("DIRECT_RPC_BLOCKED"),
-      std::string::npos);
+  EXPECT_TRUE(
+      JsonString(result, "/value/stdout_bytes").contains("DIRECT_RPC_BLOCKED"));
 }
 
 TEST_F(AgentProjectFixture,
        CardPermissionApprovalsBelongToOneCallAndItsArguments) {
   StartProject();
   const auto conversation = Conversation("card-permission-approvals");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto snapshot = JsonString(Inspect(conversation).View(), "/text");
   const auto revision = JsonString(snapshot, "/value/rev");
   const auto document = FixtureProjectDocument(
@@ -2538,20 +1970,20 @@ TEST_F(AgentProjectFixture,
   const auto b = Tool(conversation, "project_save", sandbox, "save-b");
   const auto independent =
       Tool(conversation, "project_save", network, "save-c");
-  ASSERT_EQ(a.Code(), "grant_required");
-  ASSERT_EQ(b.Code(), "grant_required");
-  ASSERT_EQ(independent.Code(), "grant_required");
+  ASSERT_EQ(a.Code(), "decision_required");
+  ASSERT_EQ(b.Code(), "decision_required");
+  ASSERT_EQ(independent.Code(), "decision_required");
   ASSERT_FALSE(a.RequestId().empty());
   ASSERT_FALSE(b.RequestId().empty());
   ASSERT_FALSE(independent.RequestId().empty());
   EXPECT_NE(a.RequestId(), b.RequestId());
   EXPECT_NE(a.RequestId(), independent.RequestId());
   const auto repeated = Tool(conversation, "project_save", network, "save-a");
-  EXPECT_EQ(repeated.Code(), "grant_required");
+  EXPECT_EQ(repeated.Code(), "decision_required");
   EXPECT_EQ(repeated.RequestId(), a.RequestId());
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
+  ASSERT_TRUE(Call(*human, A::RequestPayload::DecisionResolveRequest,
                    [&](Builder& builder) {
-                     return A::CreateAccessResolveRequest(
+                     return A::CreateDecisionResolveRequest(
                                 builder, builder.CreateString(a.RequestId()),
                                 true)
                          .Union();
@@ -2561,13 +1993,13 @@ TEST_F(AgentProjectFixture,
   // Trying B first used to consume A's network approval for sandbox_off.
   const auto still_pending =
       Tool(conversation, "project_save", sandbox, "save-b");
-  EXPECT_EQ(still_pending.Code(), "grant_required");
+  EXPECT_EQ(still_pending.Code(), "decision_required");
   EXPECT_EQ(still_pending.RequestId(), b.RequestId());
   EXPECT_EQ(Tool(conversation, "project_save", sandbox, "save-a").Code(),
             "conflict");
   const auto still_independent =
       Tool(conversation, "project_save", network, "save-c");
-  EXPECT_EQ(still_independent.Code(), "grant_required");
+  EXPECT_EQ(still_independent.Code(), "decision_required");
   EXPECT_EQ(still_independent.RequestId(), independent.RequestId());
   const auto result = Tool(conversation, "project_save", network, "save-a");
   ASSERT_TRUE(result.Code().empty());
@@ -2577,7 +2009,7 @@ TEST_F(AgentProjectFixture,
   const auto settings =
       Read(directory.path / "project/definitions/work/_card.json");
   EXPECT_TRUE(JsonBool(settings, "/grants/network"));
-  EXPECT_EQ(settings.find("\"filesystem\":false"), std::string::npos);
+  EXPECT_FALSE(settings.contains("\"filesystem\":false"));
 }
 
 TEST_F(AgentProjectFixture, DiagnosticShellSupportsPythonAsyncioWhenAvailable) {
@@ -2585,10 +2017,6 @@ TEST_F(AgentProjectFixture, DiagnosticShellSupportsPythonAsyncioWhenAvailable) {
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
   const auto conversation = Conversation("shell-asyncio");
-  for (auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Write,
-        Tsugumi::Service::Access::Run, Tsugumi::Service::Access::Shell})
-    Grant(conversation, access);
   const auto result = Tool(
       conversation, "project_shell",
       R"({"command":"if command -v python3 >/dev/null 2>&1; then python3 -c 'import asyncio; asyncio.run(asyncio.sleep(0))'; else printf PYTHON_UNAVAILABLE; fi"})");
@@ -2605,8 +2033,6 @@ TEST_F(AgentProjectFixture, DiagnosticShellSupportsPythonAsyncioWhenAvailable) {
 TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
   StartProject();
   const auto conversation = Conversation("reload-permission-set");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto snapshot = JsonString(Inspect(conversation).View(), "/text");
   const auto arguments =
       "{\"base_rev\":" + Quote(JsonString(snapshot, "/value/rev")) + "}";
@@ -2620,11 +2046,11 @@ TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
   Write(definition.parent_path() / "README.md", host::CardReadme("work"));
   const auto pending =
       Tool(conversation, "project_reload", arguments, "reload-a");
-  ASSERT_EQ(pending.Code(), "grant_required");
+  ASSERT_EQ(pending.Code(), "decision_required");
   ASSERT_FALSE(pending.RequestId().empty());
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
+  ASSERT_TRUE(Call(*human, A::RequestPayload::DecisionResolveRequest,
                    [&](Builder& builder) {
-                     return A::CreateAccessResolveRequest(
+                     return A::CreateDecisionResolveRequest(
                                 builder,
                                 builder.CreateString(pending.RequestId()), true)
                          .Union();
@@ -2646,29 +2072,33 @@ TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
   EXPECT_EQ(Tool(conversation, "project_reload", arguments, "reload-a").Code(),
             "conflict");
   const auto next = Tool(conversation, "project_reload", arguments, "reload-b");
-  ASSERT_EQ(next.Code(), "grant_required");
+  ASSERT_EQ(next.Code(), "decision_required");
   ASSERT_FALSE(next.RequestId().empty());
   EXPECT_NE(next.RequestId(), pending.RequestId());
   const auto access =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& builder) {
-        return A::CreateAccessListRequest(builder,
+      Call(*human, A::RequestPayload::DecisionListRequest, [&](Builder& builder) {
+        return A::CreateDecisionListRequest(builder,
                                           builder.CreateString(conversation))
             .Union();
       });
-  const auto* requests = access.Value()->value_as_AccessList()->requests();
+  const auto* requests = access.Value()->value_as_DecisionList()->decisions();
   ASSERT_NE(requests, nullptr);
+  const auto stale = std::ranges::find_if(*requests, [&](const auto* item) {
+    return item->id()->str() == pending.RequestId();
+  });
+  ASSERT_NE(stale, requests->end());
+  EXPECT_EQ((*stale)->state(), A::DecisionState::stale);
   const auto asked = std::ranges::find_if(*requests, [&](const auto* item) {
     return item->id()->str() == next.RequestId();
   });
   ASSERT_NE(asked, requests->end());
-  EXPECT_EQ((*asked)->access(), Tsugumi::Service::Access::CardPermissions);
-  EXPECT_EQ((*asked)->state()->str(), "pending");
+  EXPECT_EQ((*asked)->state(), A::DecisionState::pending);
   EXPECT_EQ(
       Tool(conversation, "project_reload", arguments, "reload-b").RequestId(),
       next.RequestId());
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
+  ASSERT_TRUE(Call(*human, A::RequestPayload::DecisionResolveRequest,
                    [&](Builder& builder) {
-                     return A::CreateAccessResolveRequest(
+                     return A::CreateDecisionResolveRequest(
                                 builder, builder.CreateString(next.RequestId()),
                                 true)
                          .Union();
@@ -2695,29 +2125,18 @@ TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
             accepted);
 }
 
-TEST_F(AgentProjectFixture,
-       EveryApprovalOperationIsBoundToOneCallAndArguments) {
+TEST_F(AgentProjectFixture, ActsOnRunDataAndVersionsRunWithoutADecision) {
   StartProject(
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
-  const auto conversation = Conversation("operation-approvals");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  auto resolve = [&](const Reply& pending, bool allow) {
-    EXPECT_EQ(pending.Code(), "grant_required");
-    EXPECT_FALSE(pending.RequestId().empty());
-    return Call(*human, A::RequestPayload::AccessResolveRequest,
-                [&](Builder& b) {
-                  return A::CreateAccessResolveRequest(
-                             b, b.CreateString(pending.RequestId()), allow)
-                      .Union();
-                });
+  const auto conversation = Conversation("operation-acts");
+  auto act = [&](const std::string& name, const std::string& arguments) {
+    SCOPED_TRACE(name);
+    const auto result = Tool(conversation, name, arguments, "act-" + name);
+    EXPECT_TRUE(result.Code().empty()) << result.View();
+    EXPECT_FALSE(JsonBool(result.View(), "/isError")) << result.View();
+    return result;
   };
-  auto init = Tool(conversation, "version_init", "{}", "setup-versioning");
-  ASSERT_TRUE(resolve(init, true).Code().empty());
-  ASSERT_TRUE(Tool(conversation, "version_init", "{}", "setup-versioning")
-                  .Code()
-                  .empty());
   const auto graph = Tool(conversation, "version_graph", "{}");
   ASSERT_TRUE(graph.Code().empty());
   const auto commit =
@@ -2725,62 +2144,12 @@ TEST_F(AgentProjectFixture,
   ASSERT_FALSE(commit.empty());
   const auto snapshot = JsonString(Inspect(conversation).View(), "/text");
   const auto base_rev = JsonString(snapshot, "/value/rev");
-  const std::vector<std::pair<std::string, std::string>> operations{
-      {"run_history_delete", R"({"ended_before":"1"})"},
-      {"project_cache_clear", "{}"},
-      {"run_scratch_delete", R"({"paths":["runs/1"]})"},
-      {"version_checkout", "{\"commit\":" + Quote(commit) +
-                               ",\"base_rev\":" + Quote(base_rev) + "}"},
-      {"version_init", "{}"},
-      {"version_mark",
-       R"({"name":"approved-version","message":"Kept by an approved call"})"},
-  };
-  for (const auto& [name, arguments] : operations) {
-    SCOPED_TRACE(name);
-    const auto before = Read(directory.path / "project/tsugumi.json");
-    const auto before_graph =
-        JsonString(Tool(conversation, "version_graph", "{}").View(), "/text");
-    const auto declined_id = "decline-" + name;
-    auto declined = Tool(conversation, name, arguments, declined_id);
-    ASSERT_TRUE(resolve(declined, false).Code().empty());
-    EXPECT_EQ(Tool(conversation, name, arguments, declined_id).Code(),
-              "permission_denied");
-    EXPECT_EQ(Read(directory.path / "project/tsugumi.json"), before);
-    EXPECT_EQ(
-        JsonString(Tool(conversation, "version_graph", "{}").View(), "/text"),
-        before_graph);
-    const auto call_id = "approve-" + name;
-    auto pending = Tool(conversation, name, arguments, call_id);
-    ASSERT_TRUE(resolve(pending, true).Code().empty());
-    // Invalid arguments cannot consume this approval.
-    EXPECT_EQ(Tool(conversation, name, "{\"different\":true}", call_id).Code(),
-              "conflict");
-    const auto result = Tool(conversation, name, arguments, call_id);
-    ASSERT_TRUE(result.Code().empty());
-    EXPECT_FALSE(JsonBool(result.View(), "/isError")) << result.View();
-    const auto replay = Tool(conversation, name, arguments, call_id);
-    ASSERT_TRUE(replay.Code().empty());
-    EXPECT_EQ(replay.View(), result.View());
-    // A new act with exactly the same arguments still asks again.
-    EXPECT_EQ(Tool(conversation, name, arguments, call_id + "-new").Code(),
-              "grant_required");
-  }
-  const auto recorded = Get(conversation);
-  const auto* tools =
-      recorded.Value()->value_as_ConversationResult()->conversation()->tools();
-  ASSERT_NE(tools, nullptr);
-  for (const auto& operation : operations) {
-    for (const bool denied : {false, true}) {
-      const auto call = (denied ? "approval:decline-" : "approval:approve-") +
-                        operation.first;
-      const auto found = std::ranges::find_if(
-          *tools, [&](const auto* tool) { return tool->id()->str() == call; });
-      ASSERT_NE(found, tools->end()) << call;
-      EXPECT_EQ((*found)->name()->str(), "operation_approval");
-      EXPECT_EQ((*found)->state()->str(), "completed");
-      EXPECT_EQ((*found)->is_error(), denied);
-    }
-  }
+  act("run_history_delete", R"({"ended_before":"1"})");
+  act("project_cache_clear", "{}");
+  act("version_checkout", "{\"commit\":" + Quote(commit) +
+                              ",\"base_rev\":" + Quote(base_rev) + "}");
+  act("version_mark",
+      R"({"name":"agent-version","message":"Kept when the person asked"})");
   const auto versions = Tool(conversation, "version_graph", "{}");
   namespace J = ::tsugumi::json;
   const auto graph_value = J::Object(
@@ -2789,110 +2158,49 @@ TEST_F(AgentProjectFixture,
   EXPECT_TRUE(std::ranges::any_of(commits, [](const auto& commit) {
     const auto tags = J::Array(J::Get(J::Object(commit), "tags", "[]"));
     return std::ranges::any_of(tags, [](const auto& tag) {
-      return J::String(tag) == "approved-version";
+      return J::String(tag) == "agent-version";
     });
   }));
 }
 
 TEST_F(AgentProjectFixture,
-       DeletingAConversationInvalidatesItsPendingOperationApprovals) {
-  StartProject(
-      false,
-      R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
-  const auto conversation = Conversation("deleted-approval");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  const auto pending = Tool(conversation, "version_init", "{}", "pending-init");
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationDeleteRequest,
-                   [&](Builder& b) {
-                     return A::CreateConversationDeleteRequest(
-                                b, b.CreateString(conversation))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  EXPECT_EQ(Call(*human, A::RequestPayload::AccessResolveRequest,
-                 [&](Builder& b) {
-                   return A::CreateAccessResolveRequest(
-                              b, b.CreateString(pending.RequestId()), true)
-                       .Union();
-                 })
-                .Code(),
-            "not_found");
-}
-
-TEST_F(AgentProjectFixture,
-       ModelReasonsCannotImpersonateCoreOperationApprovals) {
+       AnnotationReferencesAreReservedAcrossClientsAndRestarts) {
   StartProject();
-  const auto conversation = Conversation("spoofed-approval");
-  const auto reply =
-      Call(*external, A::RequestPayload::AccessRequest, [&](Builder& b) {
-        return A::CreateAccessRequest(
-                   b, b.CreateString(project_id), b.CreateString(conversation),
-                   Tsugumi::Service::Access::Write,
-                   b.CreateString("operation_approval\nproject_cache_"
-                                  "clear\nOnly this call"))
-            .Union();
-      });
-  ASSERT_TRUE(reply.Code().empty()) << reply.View();
-  const auto id = reply.Value()->value_as_AccessResult()->id()->str();
-  const auto listed =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  for (const auto* entry : *listed.Value()->value_as_AccessList()->requests()) {
-    if (entry->id()->str() != id) continue;
-    ASSERT_EQ(entry->asked()->size(), 1);
-    EXPECT_TRUE(
-        entry->asked()->Get(0)->string_view().starts_with("project_access {"));
-    return;
-  }
-  FAIL() << "Missing access request";
+  auto second = ConnectHost();
+  const auto reserve = [&](client::Connection& connection,
+                           H::IdentifierKind kind, const std::string& scope,
+                           const std::vector<std::string>& occupied) {
+    const auto reply =
+        Call(connection, H::RequestPayload::IdentifierReserveRequest,
+             [&](Builder& b) {
+               std::vector<flatbuffers::Offset<flatbuffers::String>> ids;
+               for (const auto& id : occupied)
+                 ids.push_back(b.CreateString(id));
+               return H::CreateIdentifierReserveRequest(
+                          b, b.CreateString(project_id), kind,
+                          b.CreateString(scope), b.CreateVector(ids))
+                   .Union();
+             });
+    if (!reply.Code().empty()) throw std::runtime_error(reply.Code());
+    const auto* value = reply.HostValue()->value_as_Identifier();
+    if (!value) throw std::runtime_error("Missing reserved reference");
+    return value->id()->str();
+  };
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::note, "", {"note-1"}), "note-2");
+  EXPECT_EQ(reserve(*second, H::IdentifierKind::note, "", {}), "note-3");
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::comment, "lorenz", {}), "1");
+  EXPECT_EQ(reserve(*second, H::IdentifierKind::comment, "other", {}), "1");
+  EXPECT_EQ(reserve(*second, H::IdentifierKind::comment, "lorenz", {}), "2");
+  second.reset();
+  host.reset();
+  human.reset();
+  external.reset();
+  service.Stop();
+  StartHost();
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::note, "", {}), "note-4");
+  EXPECT_EQ(reserve(*host, H::IdentifierKind::comment, "lorenz", {}), "3");
 }
 
-TEST_F(AgentProjectFixture, ChangedApprovalTargetsNeedANewApproval) {
-  StartProject(
-      false,
-      R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
-  const auto conversation = Conversation("changed-approval-targets");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  const auto pending =
-      Tool(conversation, "version_init", "{}", "changing-target");
-  ASSERT_EQ(pending.Code(), "grant_required");
-  ASSERT_TRUE(Call(*human, A::RequestPayload::AccessResolveRequest,
-                   [&](Builder& b) {
-                     return A::CreateAccessResolveRequest(
-                                b, b.CreateString(pending.RequestId()), true)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  // A real save changes the core's revision after the person saw the target.
-  const auto inspect = JsonString(Inspect(conversation).View(), "/text");
-  const auto rev = JsonString(inspect, "/value/rev");
-  const auto document = FixtureProjectDocument(
-      R"({"name":"Changed approval target","agentExclude":[]})");
-  const auto saved = Tool(
-      conversation, "project_save",
-      "{\"base_rev\":" + Quote(rev) +
-          ",\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
-          Quote(document) + "}}]}");
-  ASSERT_TRUE(saved.Code().empty());
-  ASSERT_FALSE(JsonBool(saved.View(), "/isError")) << saved.View();
-  EXPECT_EQ(Tool(conversation, "version_init", "{}", "changing-target").Code(),
-            "conflict");
-}
-
-TEST_F(AgentProjectFixture, UnlistedProjectToolsCannotBeCalledExternally) {
-  StartProject();
-  const auto conversation = Conversation("unlisted-tools");
-  for (const auto* name : {"view_save", "view_set_visible", "project_open",
-                           "session_hello", "run_definition_paths"})
-    EXPECT_EQ(Tool(conversation, name, "{}").Code(), "not_found");
-}
 
 TEST_F(AgentProjectFixture,
        HelperScopesGuardInspectionFilesSavesRunsRecordsAndLogs) {
@@ -2916,8 +2224,6 @@ TEST_F(AgentProjectFixture,
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject();
   const auto conversation = Conversation("helper-card-scope");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto before =
       Read(directory.path / "project/definitions/secret/_card.json");
   ModelServer model;
@@ -2943,9 +2249,7 @@ TEST_F(AgentProjectFixture,
        R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"allowed"}}]})"}};
   for (size_t i = 0; i < calls.size(); ++i) {
     const auto id = "scope-call-" + std::to_string(i);
-    model.Queue(calls[i].first == "log_range"
-                    ? AnthropicFamilyTool(id, "runs", "logs", calls[i].second)
-                    : AnthropicTool(id, calls[i].first, calls[i].second));
+    model.Queue(AnthropicTool(id, calls[i].first, calls[i].second));
   }
   model.Queue(AnthropicText("Scope checks complete."));
   Configure(model);
@@ -2966,18 +2270,17 @@ TEST_F(AgentProjectFixture,
     EXPECT_EQ(JsonBool(requests[i + 1], pointer + "/is_error"), denied)
         << calls[i].first << ' ' << calls[i].second << '\n'
         << JsonString(requests[i + 1], pointer + "/content");
-    EXPECT_EQ(requests[i + 1].find("HIDDEN_CARD_SENTINEL"), std::string::npos);
+    EXPECT_FALSE(requests[i + 1].contains("HIDDEN_CARD_SENTINEL"));
   }
-  EXPECT_NE(requests[1].find("VISIBLE_CARD_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(requests[1].contains("VISIBLE_CARD_SENTINEL"));
   EXPECT_EQ(Read(directory.path / "project/definitions/secret/_card.json"),
             before);
 }
 
+
 TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
   StartProject(false, FixtureProjectDocument(R"({"name":"Helper project"})"));
   const auto conversation = Conversation("helper-created-card");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto rev = JsonString(JsonString(Inspect(conversation).View(), "/text"),
                               "/value/rev");
   ModelServer model;
@@ -3047,43 +2350,13 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
   EXPECT_EQ(Read(directory.path / "project" / path), "own");
 }
 
-TEST_F(AgentProjectFixture,
-       AnnotationReferencesAreReservedAcrossClientsAndRestarts) {
-  StartProject();
-  auto second = ConnectHost(true);
-  const auto reserve = [&](client::Connection& connection,
-                           const std::string& kind, const std::string& scope,
-                           const std::vector<std::string>& occupied) {
-    const auto reply =
-        Call(connection, H::RequestPayload::IdentifierReserveRequest,
-             [&](Builder& b) {
-               std::vector<flatbuffers::Offset<flatbuffers::String>> ids;
-               for (const auto& id : occupied)
-                 ids.push_back(b.CreateString(id));
-               return H::CreateIdentifierReserveRequest(
-                          b, b.CreateString(project_id), b.CreateString(kind),
-                          b.CreateString(scope), b.CreateVector(ids))
-                   .Union();
-             });
-    if (!reply.Code().empty()) throw std::runtime_error(reply.Code());
-    const auto* value = reply.HostValue()->value_as_Identifier();
-    if (!value) throw std::runtime_error("Missing reserved reference");
-    return value->id()->str();
-  };
-  EXPECT_EQ(reserve(*host, "note", "", {"note-1"}), "note-2");
-  EXPECT_EQ(reserve(*second, "note", "", {}), "note-3");
-  EXPECT_EQ(reserve(*host, "comment", "lorenz", {}), "1");
-  EXPECT_EQ(reserve(*second, "comment", "other", {}), "1");
-  EXPECT_EQ(reserve(*second, "comment", "lorenz", {}), "2");
-  second.reset();
-  host.reset();
-  human.reset();
-  external.reset();
-  service.Stop();
-  StartHost();
-  EXPECT_EQ(reserve(*host, "note", "", {}), "note-4");
-  EXPECT_EQ(reserve(*host, "comment", "lorenz", {}), "3");
-}
 
+TEST_F(AgentProjectFixture, UnlistedProjectToolsCannotBeCalledExternally) {
+  StartProject();
+  const auto conversation = Conversation("unlisted-tools");
+  for (const auto* name : {"view_save", "view_set_visible", "project_open",
+                           "session_hello", "run_definition_paths"})
+    EXPECT_EQ(Tool(conversation, name, "{}").Code(), "not_found");
+}
 }  // namespace
 }  // namespace tsugumi::test

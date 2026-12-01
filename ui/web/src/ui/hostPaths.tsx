@@ -3,9 +3,9 @@ import * as H from '../../shared/gen/tsugumi/host'
 import { arr, get, obj, str } from '../../shared/json'
 import { L } from '../i18n'
 import { validName } from '../model/names'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
+import { s, rpcErrorText } from '../wire/rpc'
 import { Button, Form, Row, Section, Select, TextField } from './controls'
 import { FolderPicker } from './sidebar'
 
@@ -42,7 +42,7 @@ export function HostPathPrompt({ session }: { session: ProjectSession }) {
     session.changed()
   }} onResult={promise => {
     void promise.then(() => { session.notice = L('フォルダを割り当てました。もう一度実行してください。') },
-      error => { session.notice = errorText(error) }).finally(() => session.changed())
+      error => { session.notice = rpcErrorText(error) }).finally(() => session.changed())
   }} />
 }
 
@@ -61,7 +61,7 @@ export function HostPathsSettings({ session }: { session: ProjectSession }) {
     void hostCall<H.HostPathBindingsT>(H.RequestPayload.HostPathListRequest,
       new H.HostPathListRequestT(project), H.ReplyPayload.HostPathBindings).then(
       result => { if (current) setBindings(result) },
-      error => { if (current) setProblem(errorText(error)) })
+      error => { if (current) setProblem(rpcErrorText(error)) })
     return () => { current = false }
   }, [project, session.connected])
 
@@ -82,13 +82,13 @@ export function HostPathsSettings({ session }: { session: ProjectSession }) {
       })
       setName('')
       setDescription('')
-    } catch (error) { setProblem(errorText(error)) }
+    } catch (error) { setProblem(rpcErrorText(error)) }
     finally { setBusy(false) }
   }
   const adopt = (promise: Promise<H.HostPathBindingsT>) => {
     setBusy(true)
     setProblem(undefined)
-    void promise.then(setBindings, error => setProblem(errorText(error))).finally(() => setBusy(false))
+    void promise.then(setBindings, error => setProblem(rpcErrorText(error))).finally(() => setBusy(false))
   }
 
   return <Form>

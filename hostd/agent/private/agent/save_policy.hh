@@ -4,13 +4,14 @@
 
 #include "host/comments.hh"
 #include "host/save.hh"
+#include "host/save_plan.hh"
 
 namespace tsugumi::agent {
 struct AgentSave {
-  json::Members arguments;
-  std::string comments;
+  host::SavePlan plan;
+  std::vector<comments::Change> comments;
 };
-auto PrepareAgentSave(json::Members arguments, const host::SaveBase& base,
+auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
                       const host::SaveRead& read,
                       const comments::ReserveComment& reserve = {},
                       const host::SourcePatches& patches = {}) -> AgentSave;

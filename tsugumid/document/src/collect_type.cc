@@ -14,20 +14,19 @@ auto collect_schema_declarations() -> std::string_view {
   return card.substr(card.find(kNamespace));
 }
 
-auto collect_output_type(std::string& error) -> types::TypeRef {
+auto collect_output_type() -> std::expected<types::TypeRef, std::string> {
   try {
     static const auto type = [] {
       std::string text = "include \"tsugumi/artifact.fbs\";\n";
       text += collect_schema_declarations();
-      std::string error;
-      auto compiled = types::compile(text, "tsugumi.builtin.Collected", &error);
-      if (!compiled) throw std::logic_error("Collected type failed: " + error);
+      auto compiled = types::compile(text, "tsugumi.builtin.Collected");
+      if (!compiled)
+        throw std::logic_error("Collected type failed: " + compiled.error());
       return *compiled;
     }();
     return type;
   } catch (const std::exception& e) {
-    error = e.what();
-    return nullptr;
+    return std::unexpected(e.what());
   }
 }
 

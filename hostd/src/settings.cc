@@ -11,8 +11,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
-#include <chrono>
+#include <charconv>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -20,31 +21,27 @@
 #include <thread>
 #include <vector>
 
+#include "agent/shared_catalog.hh"
 #include "agent/wire.hh"
 #include "host/credentials.hh"
 #include "host/descriptor.hh"
 #include "host/models.hh"
+#include "host/mcp_oauth.hh"
 #include "host/skills.hh"
+#include "host/structured_value.hh"
 #include "tsugumi/util/c_handle.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/sqlite.hh"
-
-extern const unsigned char tsugumi_agent_settings[];
-extern const unsigned long tsugumi_agent_settings_size;
+#include "tsugumi/util/text.hh"
+#include "tsugumi/util/time.hh"
 
 namespace tsugumi::host {
+namespace HS = Tsugumi::HostState;
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace j = ::tsugumi::json;
 namespace {
-auto Text(const flatbuffers::String* p) -> std::string {
-  return p ? p->str() : "";
-}
-auto Now() -> uint64_t {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
 auto B64(std::string s) -> std::string {
   auto out = crypto::base64(s);
   std::replace(out.begin(), out.end(), '+', '-');
@@ -234,7 +231,8 @@ auto Verify(const std::string& token, const std::string& issuer,
     for (const auto& item : j::Array(j::Get(claims, "aud")))
       audience |= j::String(item) == client;
   if (!verified || j::Text(claims, "iss") != issuer || !audience ||
-      j::UInt(j::Get(claims, "exp")) * 1000 + 120000 < Now() ||
+      j::UInt(j::Get(claims, "exp")) * 1000 + 120000 <
+          static_cast<uint64_t>(now_ms()) ||
       j::Text(claims, "nonce") != nonce || j::Text(claims, "sub").empty())
     throw std::runtime_error("ID token verification failed");
   return claims;
@@ -267,27 +265,191 @@ class SqlSecrets final : public SecretStore {
  private:
   sql::Db& db_;
 };
-auto Defaults() -> j::Members {
-  return {{"agent.provider", j::Quote("anthropic")},
-          {"agent.model", j::Quote("claude-sonnet-5-5")},
-          {"agent.model.openai", j::Quote("gpt-6.1-sol")},
-          {"agent.model.chatgpt", j::Quote("gpt-6.1-sol")},
-          {"agent.fixturePort", "8765"},
-          {"agent.effort", j::Quote("")},
-          {"agent.fastModel", j::Quote("")},
-          {"agent.webSearch", "false"},
-          {"agent.webSearch.allowedDomains", "[]"},
-          {"agent.webSearch.blockedDomains", "[]"},
-          {"agent.animateWork", "true"},
-          {"agent.allowUnscopedHelpers", "false"},
-          {"agent.skillFolders", "[]"},
-          {"agent.trustedFolders", "[]"},
-          {"vm.cpus", "0"},
-          {"vm.memoryGiB", "0"},
-          {"vm.storeGiB", "0"},
-          {"app.language", j::Quote("ja")}};
+using SettingValues = std::map<std::string, H::StructuredValueT>;
+auto Setting(H::ValueKind kind, std::string text = {}) -> H::StructuredValueT {
+  H::StructuredValueT value;
+  value.kind = kind;
+  value.text = std::move(text);
+  return value;
+}
+// A scalar has no children, and only object members carry keys. Enforce
+// these invariants before applying the size limit to the visible value.
+auto HasSettingShape(const H::StructuredValueT& value, bool member = false)
+    -> bool {
+  using enum H::ValueKind;
+  if ((!member && !value.key.empty()) ||
+      (value.kind != String && value.kind != Number && !value.text.empty()))
+    return false;
+  if (value.kind != Array && value.kind != Object)
+    return value.children.empty();
+  return std::ranges::all_of(value.children, [&](const auto& child) {
+    return child && HasSettingShape(*child, value.kind == Object);
+  });
+}
+// A text setting of Values(): Defaults() holds every key, and updates keep
+// each key's kind.
+auto TextSetting(const SettingValues& values, const std::string& key)
+    -> std::string {
+  const auto& value = values.at(key);
+  if (value.kind != H::ValueKind::String)
+    throw std::runtime_error("Expected a text setting");
+  return value.text;
+}
+auto UIntSetting(const H::StructuredValueT& value, uint64_t fallback = 0)
+    -> uint64_t {
+  if (value.kind != H::ValueKind::Number) return fallback;
+  uint64_t result;
+  const auto end = value.text.data() + value.text.size();
+  const auto [ptr, error] = std::from_chars(value.text.data(), end, result);
+  return error == std::errc{} && ptr == end ? result : fallback;
+}
+auto Defaults() -> const SettingValues& {
+  static const SettingValues defaults{
+      {"agent.provider", Setting(H::ValueKind::String, "anthropic")},
+      {"agent.model", Setting(H::ValueKind::String, "claude-sonnet-5-5")},
+      {"agent.model.openai", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.model.chatgpt", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.guideModel", Setting(H::ValueKind::String, "claude-haiku-5-5")},
+      {"agent.guideModel.openai", Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.guideModel.chatgpt",
+       Setting(H::ValueKind::String, "gpt-6.1-luna")},
+      {"agent.summaryModel", Setting(H::ValueKind::String, "claude-haiku-5-5")},
+      {"agent.summaryModel.openai",
+       Setting(H::ValueKind::String, "gpt-6.1-sol")},
+      {"agent.summaryModel.chatgpt",
+       Setting(H::ValueKind::String, "gpt-6.1-luna")},
+      {"agent.fixturePort", Setting(H::ValueKind::Number, "8765")},
+      {"agent.effort", Setting(H::ValueKind::String, "")},
+      {"agent.fastModel", Setting(H::ValueKind::String, "")},
+      {"agent.webSearch", Setting(H::ValueKind::BooleanTrue)},
+      {"agent.webSearch.allowedDomains", Setting(H::ValueKind::Array)},
+      {"agent.webSearch.blockedDomains", Setting(H::ValueKind::Array)},
+      {"agent.animateWork", Setting(H::ValueKind::BooleanTrue)},
+      {"agent.allowUnscopedHelpers", Setting(H::ValueKind::BooleanFalse)},
+      {"agent.skillFolders", Setting(H::ValueKind::Array)},
+      {"agent.trustedFolders", Setting(H::ValueKind::Array)},
+      {"vm.cpus", Setting(H::ValueKind::Number, "0")},
+      {"vm.memoryGiB", Setting(H::ValueKind::Number, "0")},
+      {"vm.storeGiB", Setting(H::ValueKind::Number, "0")},
+      {"app.language", Setting(H::ValueKind::String, "ja")}};
+  return defaults;
+}
+// The settings that choose each provider's models, by purpose. The local
+// fixture serves one model, "fixture", for every purpose.
+struct ProviderModelKeys {
+  S::ProviderId provider;
+  const char* chat;
+  const char* guide;
+  const char* summary;
+};
+constexpr std::array kProviderModelKeys{
+    ProviderModelKeys{S::ProviderId::anthropic, "agent.model",
+                      "agent.guideModel", "agent.summaryModel"},
+    ProviderModelKeys{S::ProviderId::openai, "agent.model.openai",
+                      "agent.guideModel.openai", "agent.summaryModel.openai"},
+    ProviderModelKeys{S::ProviderId::chatgpt, "agent.model.chatgpt",
+                      "agent.guideModel.chatgpt", "agent.summaryModel.chatgpt"},
+};
+auto IsModelSetting(std::string_view key) -> bool {
+  return std::ranges::any_of(kProviderModelKeys, [&](const auto& keys) {
+    return key == keys.chat || key == keys.guide || key == keys.summary;
+  });
+}
+auto ModelSetting(const SettingValues& values, S::ProviderId provider,
+                  S::ModelPurpose purpose) -> std::string {
+  if (provider == S::ProviderId::fixture) return "fixture";
+  const auto* keys = std::ranges::find(kProviderModelKeys, provider,
+                                       &ProviderModelKeys::provider);
+  if (keys == kProviderModelKeys.end())
+    throw std::runtime_error("Unknown provider");
+  switch (purpose) {
+    case S::ModelPurpose::none: return TextSetting(values, keys->chat);
+    case S::ModelPurpose::guide: return TextSetting(values, keys->guide);
+    case S::ModelPurpose::summary: return TextSetting(values, keys->summary);
+  }
+  throw std::runtime_error("Unknown model purpose");
+}
+// The API base of a provider that has a fixed one: ChatGPT uses the account's
+// resource, the fixture the agent.fixturePort on this machine.
+auto ProviderBaseURL(S::ProviderId provider) -> std::string {
+  switch (provider) {
+    case S::ProviderId::anthropic: return "https://api.anthropic.com";
+    case S::ProviderId::openai: return "https://api.openai.com";
+    default: throw std::runtime_error("The provider has no fixed endpoint");
+  }
+}
+auto SecretKey(const std::string& profile, S::ProviderId provider)
+    -> std::string {
+  return profile + ":" + S::EnumNameProviderId(provider);
 }
 constexpr std::string_view kCardSecret = "card-secret/";
+constexpr char kCachePushTarget[] = "cache.pushTarget";
+constexpr char kCachePushUser[] = "cache-push/user";
+constexpr char kCachePushSecret[] = "cache-push/secret";
+
+auto ValidateCachePushTarget(const H::CachePushTargetT& target) -> void {
+  using Kind = H::CachePushKind;
+  const auto& endpoint = target.endpoint;
+  const auto& name = target.cache_name;
+  if (target.kind == Kind::Own) {
+    if (endpoint.empty() && name.empty()) return;
+    throw std::runtime_error("The built-in cache needs no endpoint or name");
+  }
+  if (target.kind == Kind::Attic || target.kind == Kind::Cachix) {
+    if (name.empty() || name.size() > 128 || name.front() == '-' ||
+        !std::ranges::all_of(name, [](unsigned char c) {
+          return c < 128 && (std::isalnum(c) || c == '-' || c == '_');
+        }))
+      throw std::runtime_error("Invalid cache name");
+  } else if (target.kind != Kind::NixCopy || !name.empty()) {
+    throw std::runtime_error("Invalid cache push target");
+  }
+  if (target.kind == Kind::Cachix) {
+    if (endpoint.empty()) return;
+    throw std::runtime_error("Cachix needs only the cache name");
+  }
+  if (endpoint.size() > 2048 || endpoint.find_first_of("?#") != endpoint.npos ||
+      !std::ranges::all_of(endpoint, [](unsigned char c) {
+        return c > 32 && c < 127 && c != '\\' && c != '"';
+      }))
+    throw std::runtime_error("Invalid cache endpoint");
+
+  const auto url = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(
+      curl_url(), curl_url_cleanup);
+  if (!url || endpoint.find("://") == endpoint.npos ||
+      curl_url_set(url.get(), CURLUPART_URL, endpoint.c_str(),
+                   CURLU_NON_SUPPORT_SCHEME | CURLU_DISALLOW_USER))
+    throw std::runtime_error("Invalid cache endpoint");
+  if (endpoint.starts_with("https://")) return;
+  if (target.kind == Kind::NixCopy &&
+      (endpoint.starts_with("http://") || endpoint.starts_with("s3://") ||
+       endpoint.starts_with("file:///")))
+    return;
+  throw std::runtime_error("Unsupported cache endpoint scheme");
+}
+
+auto ValidateCachePushCredentials(const H::CachePushTargetT& target,
+                                  const std::string& user,
+                                  const std::string& secret) -> void {
+  if (user.empty() && secret.empty()) return;
+  using Kind = H::CachePushKind;
+  const auto printable = [](const auto& value) {
+    return value.size() <= 4096 &&
+           std::ranges::all_of(value, [](unsigned char c) {
+             return c > 32 && c < 127 && c != '"' && c != '\\' && c != '#';
+           });
+  };
+  if (secret.empty() || !printable(user) || !printable(secret))
+    throw std::runtime_error("Invalid cache credentials");
+  if ((target.kind == Kind::Attic || target.kind == Kind::Cachix) &&
+      user.empty())
+    return;
+  if (target.kind == Kind::NixCopy && !user.empty() &&
+      (target.endpoint.starts_with("https://") ||
+       target.endpoint.starts_with("s3://")))
+    return;
+  throw std::runtime_error("Credentials do not match the cache push target");
+}
 // One project's Card secrets: card-secret/<project id>/<name>. A project id
 // is a short identifier, so it never contains '/'.
 auto CardSecretPrefix(const std::string& project) -> std::string {
@@ -314,10 +476,9 @@ auto ValidHostPathScope(std::string_view scope) -> bool {
   }
   return true;
 }
-auto IsSetting(const j::Members& defaults, const std::string& key) -> bool {
+auto IsSetting(const SettingValues& defaults, const std::string& key) -> bool {
   return defaults.contains(key) || key == "agent.drawThoughts" ||
-         key == "agent.drawThoughtsAsked" || key == "agent.thoughtModel" ||
-         key == "agent.thoughtModel.openai" || key == "agent.speechModel.chatgpt";
+         key == "agent.drawThoughtsAsked";
 }
 }  // namespace
 struct Settings::State {
@@ -327,7 +488,9 @@ struct Settings::State {
   std::recursive_mutex& mutex;
   std::unique_ptr<SecretStore> secrets;
   struct AttemptResult {
-    std::string profile, state = "pending", message, welcome, client;
+    std::string profile;
+    H::SignInState state = H::SignInState::pending;
+    std::string message, welcome, client;
     bool plan_enabled = false;
   };
   struct Attempt {
@@ -340,20 +503,18 @@ struct Settings::State {
   std::map<std::string, std::unique_ptr<Attempt>> active_attempts;
   std::map<std::string, AttemptResult> attempt_results;
   std::map<std::string, std::string> latest;
-  Models models;
   std::function<void(std::string)> publish;
   std::condition_variable_any attempt_finished;
   bool stopping = false;
   std::jthread reaper;
   State(const std::filesystem::path& dir, Credentials& credential_store,
-        std::unique_ptr<SecretStore> store, Models model_list,
+        std::unique_ptr<SecretStore> store,
         std::function<void(std::string)> event_sink)
       : directory(dir),
         credentials(credential_store),
         db(credentials.db),
         mutex(credentials.gate.mutex),
         secrets(std::move(store)),
-        models(std::move(model_list)),
         publish(std::move(event_sink)) {
     if (!secrets) secrets = std::make_unique<SqlSecrets>(db);
   }
@@ -377,7 +538,7 @@ struct Settings::State {
       }
       auto& attempt = *finished->second;
       const auto profile = attempt.result.profile;
-      const bool notify = attempt.result.state != "cancelled";
+      const bool notify = attempt.result.state != H::SignInState::cancelled;
       attempt_results.emplace(finished->first, std::move(attempt.result));
       auto worker = std::move(attempt.worker);
       active_attempts.erase(finished);  // Releases the authorization material.
@@ -401,39 +562,90 @@ struct Settings::State {
     query.step();
     return query.text(0);
   }
-  auto Values(const std::string& surface = {}) -> j::Members {
+  auto CachePushTarget() -> H::CachePushTargetT {
+    H::CachePushTargetT target;
+    auto query = db.prepare(
+        "SELECT value FROM setting_values WHERE scope='' AND key=?");
+    query.bind(1, kCachePushTarget);
+    if (query.step()) {
+      target = flat::decode<H::CachePushTarget>(query.blob(0)).value();
+    }
+    target.has_credentials = !secrets->Get(kCachePushSecret).empty();
+    return target;
+  }
+  auto SetCachePushTarget(const H::CachePushTargetPutRequest& input)
+      -> H::CachePushTargetT {
+    H::CachePushTargetT target;
+    target.kind = input.kind();
+    target.endpoint = flatbuffers::GetString(input.endpoint());
+    target.cache_name = flatbuffers::GetString(input.cache_name());
+    ValidateCachePushTarget(target);
+    auto user = flatbuffers::GetString(input.credential_user());
+    auto secret = flatbuffers::GetString(input.credential_secret());
+    ValidateCachePushCredentials(target, user, secret);
+    if (input.clear_credentials() && !secret.empty())
+      throw std::runtime_error("Choose whether to replace or clear credentials");
+    const auto previous = CachePushTarget();
+    const bool same = previous.kind == target.kind &&
+                      previous.endpoint == target.endpoint &&
+                      previous.cache_name == target.cache_name;
+    sql::Transaction transaction(db);
+    if (!secret.empty()) {
+      if (user.empty())
+        secrets->Erase(kCachePushUser);
+      else
+        secrets->Put(kCachePushUser, user);
+      secrets->Put(kCachePushSecret, secret);
+    } else if (!same || input.clear_credentials()) {
+      secrets->Erase(kCachePushUser);
+      secrets->Erase(kCachePushSecret);
+    }
+    db.prepare("INSERT OR REPLACE INTO setting_values VALUES('',?,?)")
+        .bind(1, kCachePushTarget)
+        .bind_blob(2, flat::encode<H::CachePushTarget>(target))
+        .run();
+    transaction.commit();
+    target.has_credentials =
+        !secret.empty() || (same && !input.clear_credentials() &&
+                            previous.has_credentials);
+    return target;
+  }
+  auto Values(const std::string& surface = {}) -> SettingValues {
     auto values = Defaults();
     auto query = db.prepare(
         "SELECT key,value FROM setting_values WHERE scope IN ('',?)");
     query.bind(1, surface);
-    const auto defaults = Defaults();
+    const auto& defaults = Defaults();
     while (query.step())
       if (IsSetting(defaults, query.text(0)))
-        values[query.text(0)] = query.text(1);
+        values[query.text(0)] =
+            flat::decode<H::StructuredValue>(query.blob(1)).value();
     return values;
   }
   auto Get(const std::string& surface) -> H::SettingsT {
     auto values = Values(surface);
-    std::vector<std::string> roots;
+    auto& roots = values.at("agent.trustedFolders");
+    roots.children.clear();
     for (const auto& path : host::TrustedFolders(db))
-      roots.push_back(j::Quote(path));
-    values["agent.trustedFolders"] = j::Encode(roots);
+      roots.children.push_back(std::make_unique<H::StructuredValueT>(
+          Setting(H::ValueKind::String, path)));
     H::SettingsT out;
     out.revision = Revision();
     for (const auto& [k, v] : values) {
       auto item = std::make_unique<H::SettingT>();
       item->key = k;
-      item->value_json = v;
+      const auto bytes = flat::encode<H::StructuredValue>(v);
+      item->value.assign(bytes.begin(), bytes.end());
       out.values.push_back(std::move(item));
     }
     return out;
   }
   auto Account(const std::string& profile, const std::string& id)
-      -> j::Members {
-    auto q = db.prepare("SELECT json FROM accounts WHERE profile=? AND id=?");
+      -> HS::AccountT {
+    auto q = db.prepare("SELECT record FROM accounts WHERE profile=? AND id=?");
     q.bind(1, profile).bind(2, id);
     if (!q.step()) throw std::runtime_error("Unknown ChatGPT account");
-    return j::Object(q.text(0));
+    return flat::decode<HS::Account>(q.blob(0)).value();
   }
   template <typename Event>
   auto Publish(const std::string& profile) -> void {
@@ -443,50 +655,55 @@ struct Settings::State {
     publish(agent::wire::HostEvent(std::move(event)));
   }
   auto SaveAccount(const std::string& profile, const std::string& id,
-                   const j::Members& value) -> void {
-    const auto encoded = j::Encode(value);
-    auto old = db.prepare("SELECT json FROM accounts WHERE profile=? AND id=?");
+                   const HS::AccountT& value) -> void {
+    const auto encoded = flat::encode<HS::Account>(value);
+    auto old = db.prepare("SELECT record FROM accounts WHERE profile=? AND id=?");
     old.bind(1, profile).bind(2, id);
-    if (old.step() && old.text(0) == encoded) return;
+    if (old.step() && old.blob(0) == encoded) return;
     auto q = db.prepare("INSERT OR REPLACE INTO accounts VALUES(?,?,?)");
-    q.bind(1, profile).bind(2, id).bind(3, encoded).run();
+    q.bind(1, profile).bind(2, id).bind_blob(3, encoded).run();
     Publish<H::ProviderChangedT>(profile);
   }
-  auto ProviderStatus(const std::string& profile, const std::string& id)
+  auto ProviderStatus(const std::string& profile, S::ProviderId id)
       -> H::ProviderStatusT {
     H::ProviderStatusT out;
     out.id = id;
-    if (id == "chatgpt") {
-      auto q = db.prepare("SELECT json FROM accounts WHERE profile=?");
+    if (id == S::ProviderId::fixture) {
+      out.configured = true;
+      return out;
+    }
+    if (id == S::ProviderId::chatgpt) {
+      auto q = db.prepare("SELECT record FROM accounts WHERE profile=?");
       q.bind(1, profile);
       while (q.step()) {
-        const auto v = j::Object(q.text(0));
-        if (j::Bool(j::Get(v, "active"))) {
-          if (!j::Bool(j::Get(v, "signed_in"))) {
-            out.code = "chatgpt_sign_in_required";
+        const auto v = flat::decode<HS::Account>(q.blob(0)).value();
+        if (v.active) {
+          if (!v.signed_in) {
+            out.code = S::FailureCode::chatgpt_sign_in_required;
             out.message = "Sign in to ChatGPT again";
-          } else if (!j::Bool(j::Get(v, "plan_enabled"))) {
-            out.code = "chatgpt_plan_disabled";
+          } else if (!v.plan_enabled) {
+            out.code = S::FailureCode::chatgpt_plan_disabled;
             out.message =
                 "The ChatGPT plan is not enabled for this registration";
           }
         }
-        out.configured |= j::Bool(j::Get(v, "active")) &&
-                          j::Bool(j::Get(v, "signed_in")) &&
-                          j::Bool(j::Get(v, "plan_enabled"));
+        out.configured |= v.active &&
+                          v.signed_in &&
+                          v.plan_enabled;
       }
       if (out.configured) {
-        out.source = "oauth";
-        out.code.clear();
+        out.source = H::ProviderSource::oauth;
+        out.code = S::FailureCode::unspecified;
         out.message.clear();
       } else if (out.message.empty()) {
         out.message = "Sign in to ChatGPT first";
       }
       return out;
     }
-    out.configured = !secrets->Get(profile + ":" + id).empty();
-    if (out.configured) out.source = "hostd";
-    if (id == "fixture") out.configured = true;
+    if (id != S::ProviderId::anthropic && id != S::ProviderId::openai)
+      throw std::runtime_error("Unknown provider");
+    out.configured = !secrets->Get(SecretKey(profile, id)).empty();
+    if (out.configured) out.source = H::ProviderSource::hostd;
     if (!out.configured) out.message = "No API key configured";
     return out;
   }
@@ -500,56 +717,56 @@ struct Settings::State {
   auto Status(const std::string& profile, const std::string& attempt)
       -> H::SignInStatusT {
     H::SignInStatusT out;
-    out.state = "idle";
+    out.state = H::SignInState::idle;
     const auto selected = attempt.empty() && latest.contains(profile)
                               ? latest.at(profile)
                               : attempt;
     if (!selected.empty()) {
       const auto* a = FindAttemptResult(selected);
       if (!a || a->profile != profile) {
-        out.state = "failed";
+        out.state = H::SignInState::failed;
         out.message = "Sign-in was interrupted; try again";
       } else {
         out.attempt_id = selected;
         out.state = a->state;
         out.message = a->message;
         out.welcome = a->welcome;
-        if (a->state == "complete") {
+        if (a->state == H::SignInState::complete) {
           out.client_id = a->client;
           out.plan_enabled = a->plan_enabled;
         }
       }
     }
     auto q = db.prepare(
-        "SELECT id,json FROM accounts WHERE profile=? ORDER BY rowid");
+        "SELECT id,record FROM accounts WHERE profile=? ORDER BY rowid");
     q.bind(1, profile);
     while (q.step()) {
-      const auto v = j::Object(q.text(1));
+      const auto v = flat::decode<HS::Account>(q.blob(1)).value();
       auto a = std::make_unique<H::AccountT>();
       a->client_id = q.text(0);
-      a->email = j::Text(v, "email");
-      a->signed_in = j::Bool(j::Get(v, "signed_in"));
-      a->plan_enabled = j::Bool(j::Get(v, "plan_enabled"));
-      a->active = j::Bool(j::Get(v, "active"));
+      a->email = v.email;
+      a->signed_in = v.signed_in;
+      a->plan_enabled = v.plan_enabled;
+      a->active = v.active;
       out.accounts.push_back(std::move(a));
     }
     return out;
   }
   auto Choose(const std::string& profile, const std::string& id) -> void {
-    auto q = db.prepare("SELECT id,json FROM accounts WHERE profile=?");
+    auto q = db.prepare("SELECT id,record FROM accounts WHERE profile=?");
     q.bind(1, profile);
-    std::vector<std::pair<std::string, j::Members>> rows;
+    std::vector<std::pair<std::string, HS::AccountT>> rows;
     while (q.step()) {
-      auto v = j::Object(q.text(1));
-      v["active"] = q.text(0) == id ? "true" : "false";
+      auto v = flat::decode<HS::Account>(q.blob(1)).value();
+      v.active = q.text(0) == id;
       rows.emplace_back(q.text(0), v);
     }
     for (const auto& [key, v] : rows) SaveAccount(profile, key, v);
   }
   auto Cancel(Attempt& attempt) -> void {
-    if (attempt.result.state != "pending") return;
+    if (attempt.result.state != H::SignInState::pending) return;
     attempt.worker.request_stop();
-    attempt.result.state = "cancelled";
+    attempt.result.state = H::SignInState::cancelled;
   }
   auto Begin(const H::SignInBeginRequest& p) -> H::SignInBeginT {
     auto attempt = std::make_unique<Attempt>();
@@ -561,26 +778,26 @@ struct Settings::State {
       if (const auto previous = active_attempts.find(current->second);
           previous != active_attempts.end()) {
         previous_attempt = previous->second.get();
-        const auto& state = previous_attempt->result.state;
-        if (state == "committing" || (state == "pending" && !p.replace_pending()))
+        if (previous_attempt->result.state == H::SignInState::pending &&
+            !p.replace_pending())
           throw std::runtime_error("Sign-in is already in progress");
       }
     }
     const auto id = crypto::uuid4();
-    a->client = Text(p.client_id());
-    a->issuer = Text(p.issuer());
+    a->client = flatbuffers::GetString(p.client_id());
+    a->issuer = flatbuffers::GetString(p.issuer());
     if (a->issuer.empty()) a->issuer = "https://auth.openai.com";
     while (a->issuer.ends_with('/')) a->issuer.pop_back();
-    a->resource = Text(p.resource());
+    a->resource = flatbuffers::GetString(p.resource());
     if (a->resource.empty()) a->resource = "https://api.openai.com/v1";
     if (!URLAllowed(a->issuer) || !URLAllowed(a->resource))
       throw std::runtime_error("Sign-in requires HTTPS or loopback");
-    j::Members previous;
+    HS::AccountT previous;
     if (!a->client.empty()) {
       previous = Account(profile, a->client);
-      if (j::Text(previous, "issuer") != a->issuer)
+      if (previous.issuer != a->issuer)
         throw std::runtime_error("Account issuer mismatch");
-      a->subject = j::Text(previous, "subject");
+      a->subject = previous.subject;
     }
 #ifdef __linux__
     Descriptor listener(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
@@ -633,8 +850,8 @@ struct Settings::State {
         {"nonce", a->nonce},
         {"code_challenge_method", "S256"},
         {"code_challenge", B64(binary)}};
-    if (!previous.empty() && !j::Text(previous, "email").empty())
-      query["login_hint"] = j::Text(previous, "email");
+    if (!previous.email.empty())
+      query["login_hint"] = previous.email;
     else
       query["agent_name_hint"] = "Tsugumi";
     if (p.consent()) query["prompt"] = "consent";
@@ -765,17 +982,16 @@ struct Settings::State {
         const bool plan =
             (" " + scope + " ").find(" chatgpt.tokens.use.direct ") !=
             std::string::npos;
-        j::Members credential = t;
-        credential["scope"] = j::Quote(scope);
-        credential["token_endpoint"] =
-            j::Quote(a->issuer + "/api/accounts/oauth/token");
-        credential["revocation_endpoint"] =
-            j::Quote(a->issuer + "/api/accounts/oauth/revoke");
-        credential["resource"] = j::Quote(a->resource);
-        // The issuer may omit expires_in; preserve the documented token
-        // lifetime.
-        credential["expires_at_ms"] = std::to_string(
-            Now() + j::UInt(j::Get(t, "expires_in"), 3600) * 1000);
+        HS::CredentialT credential;
+        credential.access_token = j::Text(t, "access_token");
+        credential.refresh_token = j::Text(t, "refresh_token");
+        credential.id_token = j::Text(t, "id_token");
+        credential.scope = scope;
+        credential.token_endpoint = a->issuer + "/api/accounts/oauth/token";
+        credential.revocation_endpoint = a->issuer + "/api/accounts/oauth/revoke";
+        credential.resource = a->resource;
+        credential.expires_at_ms = static_cast<uint64_t>(now_ms()) +
+                                   j::UInt(j::Get(t, "expires_in"), 3600) * 1000;
         std::lock_guard operation(credentials.credential_mutex);
         std::lock_guard guard(mutex);
         if (stop.stop_requested())
@@ -784,29 +1000,29 @@ struct Settings::State {
         credentials.Save(a->client, credential);
         bool welcomed = false;
         try {
-          welcomed = j::Bool(
-              j::Get(Account(a->result.profile, a->client), "welcomed"));
+          welcomed = Account(a->result.profile, a->client).welcomed;
         } catch (...) {
         }
-        SaveAccount(a->result.profile, a->client,
-                    {{"issuer", j::Quote(a->issuer)},
-                     {"resource", j::Quote(a->resource)},
-                     {"subject", j::Get(claims, "sub")},
-                     {"email", j::Get(claims, "email", j::Quote(""))},
-                     {"signed_in", "true"},
-                     {"plan_enabled", plan ? "true" : "false"},
-                     {"welcomed", welcomed ? "true" : "false"}});
+        HS::AccountT account;
+        account.issuer = a->issuer;
+        account.resource = a->resource;
+        account.subject = j::Text(claims, "sub");
+        account.email = j::Text(claims, "email");
+        account.signed_in = true;
+        account.plan_enabled = plan;
+        account.welcomed = welcomed;
+        SaveAccount(a->result.profile, a->client, account);
         Choose(a->result.profile, a->client);
         tx.commit();
-        a->result.state = "complete";
+        a->result.state = H::SignInState::complete;
         a->result.client = a->client;
         a->result.plan_enabled = plan;
         if (plan && !welcomed) a->result.welcome = a->client;
       } catch (...) {
         listener.reset();
         std::lock_guard guard(mutex);
-        if (a->result.state != "cancelled") {
-          a->result.state = "failed";
+        if (a->result.state != H::SignInState::cancelled) {
+          a->result.state = H::SignInState::failed;
           a->result.message = "Sign-in failed; try again";
         }
       }
@@ -827,17 +1043,19 @@ struct Settings::State {
   }
 };
 Settings::Settings(const std::filesystem::path& d, Credentials& credentials,
-                   std::unique_ptr<SecretStore> store, Models models,
+                   std::unique_ptr<SecretStore> store,
                    std::function<void(std::string)> publish)
-    : state_(std::make_unique<State>(
-          d, credentials, std::move(store), std::move(models),
-          std::move(publish))) {}
+    : state_(std::make_unique<State>(d, credentials, std::move(store),
+                                     std::move(publish))) {}
 Settings::~Settings() = default;
 auto Settings::Handles(H::RequestPayload type) -> bool {
+  if (HandlesMcpOAuth(type)) return true;
   switch (type) {
     case H::RequestPayload::ModelSelectionRequest:
     case H::RequestPayload::SettingsGetRequest:
     case H::RequestPayload::SettingsUpdateRequest:
+    case H::RequestPayload::CachePushTargetGetRequest:
+    case H::RequestPayload::CachePushTargetPutRequest:
     case H::RequestPayload::ProviderSetRequest:
     case H::RequestPayload::ProviderStatusRequest:
     case H::RequestPayload::SignInBeginRequest:
@@ -856,18 +1074,25 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
   auto& s = *state_;
   std::unique_lock lock(s.mutex);
   try {
+    if (HandlesMcpOAuth(request.value_type())) return McpOAuth(s.db, request, id);
     switch (request.value_type()) {
       case H::RequestPayload::ModelSelectionRequest: {
         const auto& p = *request.value_as_ModelSelectionRequest();
         lock.unlock();
         H::ModelSelectionT result;
         result.provider = std::make_unique<S::ProviderSelectionT>(
-            ModelSelection(p.profile()->str(), p.purpose()->str()));
+            ModelSelection(p.profile()->str(), p.purpose()));
         return agent::wire::HostReply(id, std::move(result));
       }
       case H::RequestPayload::SettingsGetRequest:
         return agent::wire::HostReply(
             id, s.Get(request.value_as_SettingsGetRequest()->profile()->str()));
+      case H::RequestPayload::CachePushTargetGetRequest:
+        return agent::wire::HostReply(id, s.CachePushTarget());
+      case H::RequestPayload::CachePushTargetPutRequest:
+        return agent::wire::HostReply(
+            id,
+            s.SetCachePushTarget(*request.value_as_CachePushTargetPutRequest()));
       case H::RequestPayload::SettingsUpdateRequest: {
         const auto& p = *request.value_as_SettingsUpdateRequest();
         sql::Transaction tx(s.db);
@@ -875,44 +1100,57 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         if (surface.empty()) throw std::runtime_error("Missing settings surface");
         if (s.Revision() != p.revision()->string_view()) {
           S::FailureT f;
-          f.code = "conflict";
+          f.code = S::FailureCode::conflict;
           f.message = "Settings changed; read the latest revision";
           return agent::wire::HostReply(id, std::move(f));
         }
         if (const auto* expected = p.chatgpt_account()) {
           const auto account = s.Account(expected->profile()->str(),
                                          expected->client_id()->str());
-          if (!j::Bool(j::Get(account, "active")) ||
-              !j::Bool(j::Get(account, "signed_in")) ||
-              !j::Bool(j::Get(account, "plan_enabled"))) {
+          if (!account.active ||
+              !account.signed_in ||
+              !account.plan_enabled) {
             S::FailureT f;
-            f.code = "chatgpt_account_changed";
+            f.code = S::FailureCode::chatgpt_account_changed;
             f.message =
                 "The ChatGPT account has changed. Sign in again to finish "
                 "setup.";
             return agent::wire::HostReply(id, std::move(f));
           }
         }
-        const auto defaults = Defaults();
-        auto values = s.Values(surface);
+        const auto& defaults = Defaults();
         if (p.changes())
           for (const auto* item : *p.changes()) {
             const auto key = item->key()->str();
-            auto value = item->value_json()->str();
-            if (value.size() > 65536 || key == "agent.oauthHostID" ||
+            const auto* bytes = item->value();
+            auto decoded = flat::decode<H::StructuredValue>(
+                {reinterpret_cast<const char*>(bytes->data()), bytes->size()});
+            if (!decoded || !HasSettingShape(*decoded))
+              throw std::runtime_error("Invalid setting");
+            auto& value = *decoded;
+            // The existing limit counts bytes in the setting's text form. It
+            // also applies to settings with an open-ended value.
+            const auto encoded = StructuredText(value);
+            if (encoded.size() > 65536 || !text::valid_utf8(encoded) ||
                 !(key.starts_with("agent.") || key.starts_with("vm.") ||
                   key == "app.language"))
               throw std::runtime_error("Invalid setting");
-            j::Object("{\"value\":" + value + "}");
+            const auto entries = [&]() -> auto& {
+              if (value.kind != H::ValueKind::Array)
+                throw std::runtime_error("Expected an array");
+              return value.children;
+            };
             if (!IsSetting(defaults, key))
               throw std::runtime_error("Unknown setting");
-            if (key == "app.language" && j::String(value) != "ja" &&
-                j::String(value) != "en")
+            if (key == "app.language" &&
+                (value.kind != H::ValueKind::String ||
+                 (value.text != "ja" && value.text != "en")))
               throw std::runtime_error("Unknown language");
             if (key == "agent.trustedFolders") {
               std::vector<std::string> folders;
-              for (const auto& raw : j::Array(value))
-                folders.push_back(j::String(raw));
+              for (const auto& entry : entries())
+                folders.push_back(
+                    entry->kind == H::ValueKind::String ? entry->text : "");
               host::SetTrustedFolders(s.db, folders);
               continue;
             }
@@ -922,52 +1160,59 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                   key == "vm.cpus"        ? std::pair{1u, limits.cpus}
                   : key == "vm.memoryGiB" ? std::pair{2u, limits.memory_gib}
                                           : std::pair{16u, limits.store_gib};
-              const auto n = j::UInt(value, UINT64_MAX);
+              const auto n = UIntSetting(value, UINT64_MAX);
               if (n != 0 && (n < low || n > high))
                 throw std::runtime_error("VM size out of range");
-              value = std::to_string(n);
+              value.text = std::to_string(n);
             }
             if (key == "agent.skillFolders")
-              for (const auto& folder : j::Array(value)) {
-                const auto entry = j::Object(folder);
-                if (j::Text(entry, "path").empty() ||
-                    (j::Get(entry, "enabled") != "true" &&
-                     j::Get(entry, "enabled") != "false"))
+              for (const auto& folder : entries()) {
+                if (folder->kind != H::ValueKind::Object)
+                  throw std::runtime_error("Invalid skill folder");
+                const auto member =
+                    [&](std::string_view name) -> const H::StructuredValueT* {
+                  const auto found = std::ranges::find(
+                      folder->children, name,
+                      [](const auto& child) -> std::string_view {
+                        return child->key;
+                      });
+                  return found == folder->children.end() ? nullptr
+                                                         : found->get();
+                };
+                const auto* path = member("path");
+                const auto* enabled = member("enabled");
+                if (!path || path->kind != H::ValueKind::String ||
+                    path->text.empty() || !enabled ||
+                    (enabled->kind != H::ValueKind::BooleanTrue &&
+                     enabled->kind != H::ValueKind::BooleanFalse))
                   throw std::runtime_error("Invalid skill folder");
               }
             if (key == "agent.webSearch.allowedDomains" ||
                 key == "agent.webSearch.blockedDomains") {
-              std::vector<std::string> domains;
-              for (const auto& raw : j::Array(value)) {
-                auto domain = j::String(raw);
-                std::ranges::transform(domain, domain.begin(), [](char c) {
-                  return static_cast<char>(
-                      std::tolower(static_cast<unsigned char>(c)));
-                });
-                if (domain.empty() ||
+              for (auto& entry : entries()) {
+                auto& domain = entry->text;
+                if (entry->kind != H::ValueKind::String || domain.empty() ||
                     domain.find_first_of(" \t\r\n/:") != domain.npos)
                   throw std::runtime_error("Invalid web search domain");
-                domains.push_back(j::Quote(domain));
+                domain = text::lowercase(std::move(domain));
               }
-              value = j::Encode(domains);
             }
             if ((key == "agent.webSearch" || key == "agent.drawThoughts" ||
                  key == "agent.drawThoughtsAsked" ||
                  key == "agent.animateWork" ||
                  key == "agent.allowUnscopedHelpers") &&
-                value != "true" && value != "false")
+                value.kind != H::ValueKind::BooleanTrue &&
+                value.kind != H::ValueKind::BooleanFalse)
               throw std::runtime_error("Expected a boolean setting");
-            if ((key == "agent.provider" || key.starts_with("agent.model") ||
+            if ((key == "agent.provider" || IsModelSetting(key) ||
                  key == "agent.effort" || key == "agent.fastModel") &&
-                (value.empty() || value.front() != '"'))
+                value.kind != H::ValueKind::String)
               throw std::runtime_error("Expected a text setting");
-
-            if (key == "agent.provider" && j::String(value) != "anthropic" &&
-                j::String(value) != "openai" && j::String(value) != "chatgpt" &&
-                j::String(value) != "fixture")
-              throw std::runtime_error("Unknown provider");
+            if (IsModelSetting(key) && value.text.empty())
+              throw std::runtime_error("Choose a model");
+            if (key == "agent.provider") (void)agent::ProviderNamed(value.text);
             if (key == "agent.fixturePort" &&
-                (j::UInt(value) < 1 || j::UInt(value) > 65535))
+                (UIntSetting(value) < 1 || UIntSetting(value) > 65535))
               throw std::runtime_error("Invalid fixture port");
             if (key.find("secret") != key.npos ||
                 key.find("token") != key.npos ||
@@ -978,9 +1223,8 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
                 "INSERT OR REPLACE INTO setting_values VALUES(?,?,?)");
             write.bind(1, key == "agent.skillFolders" ? surface : "")
                 .bind(2, key)
-                .bind(3, value)
+                .bind_blob(3, flat::encode<H::StructuredValue>(value))
                 .run();
-            values[key] = value;
           }
         s.db.exec("UPDATE settings_revision SET revision=revision+1");
         tx.commit();
@@ -988,47 +1232,27 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       }
       case H::RequestPayload::ProviderSetRequest: {
         const auto& p = *request.value_as_ProviderSetRequest();
-        const auto profile = p.profile()->str(), provider = p.id()->str(),
-                   key = profile + ":" + provider;
-        if (p.provider() && p.provider()->api_key()) {
-          const auto secret = p.provider()->api_key()->str();
-          if (secret.empty() || secret.find_first_of("\r\n") != secret.npos ||
-              secret.find('\0') != secret.npos)
-            throw std::runtime_error("Invalid API key");
-        }
-        if (provider != "anthropic" && provider != "openai" &&
-            provider != "fixture")
+        const auto profile = p.profile()->str();
+        const auto provider = p.id();
+        if (provider != S::ProviderId::anthropic &&
+            provider != S::ProviderId::openai)
           throw std::runtime_error("Unknown keyed provider");
+        const auto key = SecretKey(profile, provider);
         const auto before = s.ProviderStatus(profile, provider);
         if (p.remove()) {
           s.secrets->Erase(key);
-          auto q =
-              s.db.prepare("DELETE FROM provider_connections WHERE profile=? AND id=?");
-          q.bind(1, profile).bind(2, provider).run();
-        } else if (p.provider()) {
-          auto value = j::Object(agent::wire::ProviderJson(*p.provider()));
-          const auto endpoint = j::Text(value, "baseURL");
-          if (endpoint.empty() && j::Text(value, "model").empty()) {
-            auto old = s.db.prepare(
-                "SELECT json FROM provider_connections WHERE profile=? AND id=?");
-            old.bind(1, profile).bind(2, provider);
-            value = old.step() ? j::Object(old.text(0)) : j::Members{};
-          }
-          if (!endpoint.empty() && !URLAllowed(endpoint))
-            throw std::runtime_error("Provider requires HTTPS or loopback");
-          const auto secret = Text(p.provider()->api_key());
-          if (!secret.empty()) s.secrets->Put(key, secret);
-          value.erase("credential");
-          value.erase("apiKey");
-          value.erase("credential_id");
-          auto q =
-              s.db.prepare("INSERT OR REPLACE INTO provider_connections VALUES(?,?,?)");
-          q.bind(1, profile).bind(2, provider).bind(3, j::Encode(value)).run();
+        } else {
+          const auto secret = p.provider()
+                                  ? flatbuffers::GetString(p.provider()->api_key())
+                                  : std::string{};
+          if (secret.empty() || secret.find_first_of("\r\n") != secret.npos ||
+              secret.find('\0') != secret.npos)
+            throw std::runtime_error("Invalid API key");
+          s.secrets->Put(key, secret);
         }
         const auto after = s.ProviderStatus(profile, provider);
         if (before.configured != after.configured ||
-            before.message != after.message ||
-            before.endpoint != after.endpoint || before.source != after.source)
+            before.message != after.message || before.source != after.source)
           s.Publish<H::ProviderChangedT>(profile);
         return agent::wire::HostReply(id, after);
       }
@@ -1040,7 +1264,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       case H::RequestPayload::HostPathSetRequest: {
         const auto& p = *request.value_as_HostPathSetRequest();
         const auto project = p.project_id()->str();
-        const auto scope = Text(p.scope());
+        const auto scope = flatbuffers::GetString(p.scope());
         const auto name = p.name()->str();
         if (!crypto::is_short_id(project))
           throw std::runtime_error("Invalid project id");
@@ -1055,8 +1279,8 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
               .bind(3, name)
               .run();
         } else {
-          const auto input = Text(p.path());
-          if (input.find('\0') != std::string::npos ||
+          const auto input = flatbuffers::GetString(p.path());
+          if (input.contains('\0') ||
               !std::filesystem::path(input).is_absolute())
             throw std::runtime_error("Choose an absolute folder on this host");
           std::error_code ec;
@@ -1084,7 +1308,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         if (p.remove()) {
           s.secrets->Erase(prefix + name);
         } else {
-          const auto value = Text(p.value());
+          const auto value = flatbuffers::GetString(p.value());
           if (value.empty() || value.size() > 65536 ||
               value.find('\0') != value.npos)
             throw std::runtime_error("Invalid Card secret value");
@@ -1100,7 +1324,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       case H::RequestPayload::ProviderStatusRequest: {
         const auto& p = *request.value_as_ProviderStatusRequest();
         return agent::wire::HostReply(
-            id, s.ProviderStatus(p.profile()->str(), p.id()->str()));
+            id, s.ProviderStatus(p.profile()->str(), p.id()));
       }
       case H::RequestPayload::SignInBeginRequest:
         return agent::wire::HostReply(
@@ -1108,14 +1332,17 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
       case H::RequestPayload::SignInStatusRequest: {
         const auto& p = *request.value_as_SignInStatusRequest();
         return agent::wire::HostReply(
-            id, s.Status(p.profile()->str(), Text(p.attempt_id())));
+            id, s.Status(p.profile()->str(),
+                         flatbuffers::GetString(p.attempt_id())));
       }
       case H::RequestPayload::SignInActionRequest: {
         const auto& p = *request.value_as_SignInActionRequest();
-        const auto profile = p.profile()->str(), client = Text(p.client_id()),
-                   action = p.action()->str(), attempt = Text(p.attempt_id());
+        const auto profile = p.profile()->str();
+        const auto client = flatbuffers::GetString(p.client_id());
+        const auto action = p.action();
+        const auto attempt = flatbuffers::GetString(p.attempt_id());
         bool revoked = false;
-        if (action == "cancel") {
+        if (action == H::SignInAction::cancel) {
           const auto* result = s.FindAttemptResult(attempt);
           if (!result || result->profile != profile)
             throw std::runtime_error("Unknown sign-in attempt");
@@ -1124,10 +1351,10 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             s.Cancel(*it->second);
         } else {
           auto value = s.Account(profile, client);
-          if (action == "select")
+          if (action == H::SignInAction::select)
             s.Choose(profile, client);
-          else if (action == "welcomed") {
-            value["welcomed"] = "true";
+          else if (action == H::SignInAction::welcomed) {
+            value.welcomed = true;
             s.SaveAccount(profile, client, value);
             const auto clear_welcome = [&](State::AttemptResult& result) {
               if (result.profile == profile && result.welcome == client)
@@ -1136,7 +1363,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             for (auto& [_, active] : s.active_attempts)
               clear_welcome(active->result);
             for (auto& [_, result] : s.attempt_results) clear_welcome(result);
-          } else if (action == "signout") {
+          } else if (action == H::SignInAction::signout) {
             for (auto& [_, active] : s.active_attempts)
               if (active->result.profile == profile) s.Cancel(*active);
             lock.unlock();
@@ -1148,7 +1375,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
             sql::Transaction tx(s.db);
             auto remove = s.db.prepare("DELETE FROM credentials WHERE id=?");
             remove.bind(1, client).run();
-            value["signed_in"] = "false";
+            value.signed_in = false;
             s.SaveAccount(profile, client, value);
             tx.commit();
           } else
@@ -1164,7 +1391,7 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
     }
   } catch (...) {
     S::FailureT f;
-    f.code = "invalid_request";
+    f.code = S::FailureCode::invalid_request;
     f.message = "Host settings operation failed";
     return agent::wire::HostReply(id, std::move(f));
   }
@@ -1176,9 +1403,14 @@ auto Settings::RedactionStrings() -> std::vector<std::string> {
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
   std::vector<std::string> secrets;
-  auto rows = s.db.prepare("SELECT profile,id FROM provider_connections");
-  while (rows.step()) {
-    auto secret = s.secrets->Get(rows.text(0) + ":" + rows.text(1));
+  // API keys are "<profile>:<provider>"; Card and cache secrets have no ':'.
+  for (const auto& key : s.secrets->Keys("")) {
+    const auto colon = key.rfind(':');
+    if (colon == key.npos ||
+        !std::ranges::contains(std::array{"anthropic", "openai"},
+                               std::string_view(key).substr(colon + 1)))
+      continue;
+    auto secret = s.secrets->Get(key);
     if (secret.empty()) continue;
     const auto encoded = j::Quote(secret);
     auto escaped = encoded.substr(1, encoded.size() - 2);
@@ -1234,10 +1466,40 @@ auto Settings::CardSecretValues(const std::string& project,
   }
   return out;
 }
+auto Settings::CachePushSettings()
+    -> Tsugumi::RemoteWorker::CachePushSettingsT {
+  auto& s = *state_;
+  std::lock_guard lock(s.mutex);
+  const auto stored = s.CachePushTarget();
+  using Kind = Tsugumi::RemoteWorker::CacheTargetKind;
+  Tsugumi::RemoteWorker::CachePushSettingsT result;
+  switch (stored.kind) {
+    case H::CachePushKind::Own:
+      result.kind = Kind::Own;
+      break;
+    case H::CachePushKind::Attic:
+      result.kind = Kind::Attic;
+      break;
+    case H::CachePushKind::Cachix:
+      result.kind = Kind::Cachix;
+      break;
+    case H::CachePushKind::NixCopy:
+      result.kind = Kind::NixCopy;
+      break;
+  }
+  result.endpoint = stored.endpoint;
+  result.cache_name = stored.cache_name;
+  if (stored.has_credentials) {
+    result.user = s.secrets->Get(kCachePushUser);
+    result.secret = s.secrets->Get(kCachePushSecret);
+  }
+  return result;
+}
 auto Settings::AllowUnscopedHelpers() -> bool {
   std::lock_guard lock(state_->mutex);
   const auto values = state_->Values();
-  return j::Bool(j::Get(values, "agent.allowUnscopedHelpers"));
+  return values.at("agent.allowUnscopedHelpers").kind ==
+         H::ValueKind::BooleanTrue;
 }
 
 namespace {
@@ -1271,7 +1533,7 @@ auto Settings::VMResources() -> H::VMResourcesT {
   const auto values = state_->Values();
   auto out = VMDefaultResources();
   const auto pick = [&](const char* key, uint32_t& field) {
-    if (const auto n = j::UInt(j::Get(values, key, "0")))
+    if (const auto n = UIntSetting(values.at(key)))
       field = static_cast<uint32_t>(n);
   };
   pick("vm.cpus", out.cpus);
@@ -1281,13 +1543,13 @@ auto Settings::VMResources() -> H::VMResourcesT {
 }
 auto Settings::Language() -> std::string {
   std::lock_guard lock(state_->mutex);
-  return j::Text(state_->Values(), "app.language", "ja");
+  return TextSetting(state_->Values(), "app.language");
 }
 
 auto Settings::ModelSelection(const std::string& profile,
-                              const std::string& purpose)
+                              S::ModelPurpose purpose)
     -> S::ProviderSelectionT {
-  if (purpose != "guide" && purpose != "summary")
+  if (purpose != S::ModelPurpose::guide && purpose != S::ModelPurpose::summary)
     throw std::runtime_error("Unknown model purpose");
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
@@ -1295,163 +1557,109 @@ auto Settings::ModelSelection(const std::string& profile,
   S::ProviderSelectionT out;
   out.profile = profile;
   out.purpose = purpose;
-  out.provider_id = j::Text(values, "agent.provider", "anthropic");
-  const auto& id = out.provider_id;
-  out.model = j::Text(values, id == "chatgpt"  ? "agent.model.chatgpt"
-                              : id == "openai" ? "agent.model.openai"
-                                               : "agent.model");
-  if (id == "fixture")
-    out.model = "fixture";
-  else if (id == "chatgpt") {
-    const auto override = j::Text(values, "agent.speechModel.chatgpt");
-    if (!override.empty())
-      out.model = override;
-    else {
-      const auto offered =
-          s.models ? s.models() : host::Models::StoredChatGPTModels(s.db);
-      const auto version = [](const std::string& model) {
-        std::vector<int> parts;
-        int n = -1;
-        for (const auto c : model) {
-          if (c >= '0' && c <= '9')
-            n = (n < 0 ? 0 : n) * 10 + c - '0';
-          else if (n >= 0) {
-            parts.push_back(n);
-            n = -1;
-          }
-        }
-        if (n >= 0) parts.push_back(n);
-        return parts;
-      };
-      std::string newest;
-      for (const auto& model : offered)
-        if (model.find("luna") != model.npos &&
-            (newest.empty() || version(newest) < version(model)))
-          newest = model;
-      if (std::find(offered.begin(), offered.end(), "gpt-6.1-luna") !=
-          offered.end())
-        out.model = "gpt-6.1-luna";
-      else if (!newest.empty())
-        out.model = newest;
-    }
-  } else {
-    if (id == "anthropic") out.model = "claude-haiku-5-5";
-    if (purpose == "summary") {
-      const auto model =
-          j::Text(values, id == "openai" ? "agent.thoughtModel.openai"
-                                         : "agent.thoughtModel");
-      if (!model.empty()) out.model = model;
-    }
-  }
+  out.provider_id = agent::ProviderNamed(TextSetting(values, "agent.provider"));
+  out.model = ModelSetting(values, out.provider_id, purpose);
   return out;
 }
 
-auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
-  const auto purpose = j::Text(selection, "purpose");
-  if (!purpose.empty()) {
+auto Settings::Resolve(const S::ProviderSelectionT& selection) -> agent::ProviderConfig {
+  const auto purpose = selection.purpose;
+  if (purpose != S::ModelPurpose::none) {
     const auto selected =
-        ModelSelection(j::Text(selection, "profile", "desktop"), purpose);
+        ModelSelection(selection.profile.empty() ? "desktop" : selection.profile, purpose);
     auto resolved = selection;
-    resolved.erase("purpose");
-    resolved["provider_id"] = j::Quote(selected.provider_id);
-    resolved["model"] = j::Quote(selected.model);
-    resolved["use_choices"] = "false";
+    resolved.purpose = S::ModelPurpose::none;
+    resolved.provider_id = selected.provider_id;
+    resolved.model = selected.model;
+    resolved.use_choices = false;
     return Resolve(resolved);
   }
   auto& s = *state_;
   std::lock_guard lock(s.mutex);
-  auto profile = j::Text(selection, "profile");
+  auto profile = selection.profile;
   if (profile.empty()) profile = "desktop";
   const auto values = s.Values();
-  auto id = j::Text(selection, "provider_id");
-  if (id.empty()) id = j::Text(values, "agent.provider", "anthropic");
-  if (id != "anthropic" && id != "openai" && id != "chatgpt" && id != "fixture")
-    throw std::runtime_error("Unknown provider");
-  agent::ProviderConfig c;
-  c.api = id == "openai" || id == "chatgpt"
-              ? agent::ProviderAPI::OpenAIResponses
-              : agent::ProviderAPI::AnthropicMessages;
-  c.auth = id == "chatgpt"   ? agent::ProviderAuth::ChatGPT
-           : id == "fixture" ? agent::ProviderAuth::None
-                             : agent::ProviderAuth::ApiKey;
-  c.base_url = id == "anthropic" ? "https://api.anthropic.com"
-                                 : "https://api.openai.com";
-  c.model = j::Text(values, id == "openai"    ? "agent.model.openai"
-                            : id == "chatgpt" ? "agent.model.chatgpt"
-                                              : "agent.model");
-  if (c.model.empty())
-    c.model = j::Text(Defaults(), id == "openai"    ? "agent.model.openai"
-                                  : id == "chatgpt" ? "agent.model.chatgpt"
-                                                    : "agent.model");
-  c.max_tokens = 32768;
-  uint32_t input_limit_tokens = 0;
-  if (id == "fixture") {
-    c.base_url =
-        "http://127.0.0.1:" +
-        std::to_string(j::UInt(j::Get(values, "agent.fixturePort"), 8765));
-    c.model = "fixture";
+  // A conversation nobody configured uses the chosen provider (agent.provider).
+  const auto id =
+      selection.provider_id == S::ProviderId::none
+          ? agent::ProviderNamed(TextSetting(values, "agent.provider"))
+          : selection.provider_id;
+  auto c = agent::ForProvider(id);
+  if (id == S::ProviderId::fixture) {
+    const auto port = UIntSetting(values.at("agent.fixturePort"));
+    if (port < 1 || port > 65535)
+      throw std::runtime_error("Invalid fixture port");
+    c.base_url = "http://127.0.0.1:" + std::to_string(port);
+  } else if (id != S::ProviderId::chatgpt) {
+    c.base_url = ProviderBaseURL(id);
   }
-  auto q = s.db.prepare("SELECT json FROM provider_connections WHERE profile=? AND id=?");
-  q.bind(1, profile).bind(2, id);
-  if (q.step()) {
-    const auto v = j::Object(q.text(0));
-    if (!j::Text(v, "baseURL").empty()) c.base_url = j::Text(v, "baseURL");
-    if (!j::Text(v, "model").empty()) c.model = j::Text(v, "model");
-    input_limit_tokens = j::UInt(j::Get(v, "contextLimit"), input_limit_tokens);
-    c.max_tokens = j::UInt(j::Get(v, "maxTokens"), c.max_tokens);
-  }
-  if (!j::Text(selection, "model").empty())
-    c.model = j::Text(selection, "model");
-  c.web_search = j::Bool(j::Get(values, "agent.webSearch"));
+  c.model = selection.model.empty()
+                ? ModelSetting(values, id, S::ModelPurpose::none)
+                : selection.model;
+  c.web_search = values.at("agent.webSearch").kind == H::ValueKind::BooleanTrue;
   for (const auto& domain :
-       j::Array(j::Get(values, "agent.webSearch.allowedDomains", "[]")))
-    c.search_allowed_domains.push_back(j::String(domain));
+       values.at("agent.webSearch.allowedDomains").children)
+    c.search_allowed_domains.push_back(domain->text);
   for (const auto& domain :
-       j::Array(j::Get(values, "agent.webSearch.blockedDomains", "[]")))
-    c.search_blocked_domains.push_back(j::String(domain));
-  if (j::Bool(j::Get(selection, "use_choices"))) {
-    const auto table = j::Object(
-        std::string_view(reinterpret_cast<const char*>(tsugumi_agent_settings),
-                         tsugumi_agent_settings_size));
-    const auto options = j::Object(j::Get(table, "modelOptions"));
-    const auto connections = j::Object(j::Get(options, "connections"));
-    if (connections.contains(id)) {
-      const auto connection = j::Object(connections.at(id));
-      const auto selected = j::Text(values, "agent.effort");
-      for (const auto& raw : j::Array(j::Get(connection, "effort", "[]"))) {
-        const auto group = j::Object(raw);
-        bool offered = false;
-        for (const auto& model : j::Array(j::Get(group, "models", "[]")))
-          offered |= j::String(model) == c.model;
-        if (offered)
-          for (const auto& level : j::Array(j::Get(group, "levels", "[]")))
-            if (j::String(level) == selected) c.effort = selected;
-      }
-      c.fast = j::Object(j::Get(connection, "fast", "{}")).contains(c.model) &&
-               j::Text(values, "agent.fastModel") == c.model;
+       values.at("agent.webSearch.blockedDomains").children)
+    c.search_blocked_domains.push_back(domain->text);
+  if (selection.use_choices) {
+    const auto* options = agent::SharedCatalog().modelOptions();
+    const auto contains = [](const auto* names, const std::string& name) {
+      return names && std::ranges::any_of(*names, [&](const auto* value) {
+               return value->string_view() == name;
+             });
+    };
+    const Tsugumi::AgentCatalog::Connection* connection = nullptr;
+    if (options->connections())
+      for (const auto* candidate : *options->connections())
+        if (candidate->provider() == id) connection = candidate;
+    if (connection) {
+      const auto selected = TextSetting(values, "agent.effort");
+      if (connection->effort())
+        for (const auto* group : *connection->effort())
+          if (contains(group->models(), c.model) &&
+              contains(group->levels(), selected))
+            c.effort = selected;
+      const bool fast_offered =
+          connection->fast() &&
+          std::ranges::any_of(*connection->fast(), [&](const auto* price) {
+            return price->model()->string_view() == c.model;
+          });
+      c.fast =
+          fast_offered && TextSetting(values, "agent.fastModel") == c.model;
       if (c.effort == "xhigh" || c.effort == "max")
-        c.max_tokens = std::max<uint32_t>(
-            c.max_tokens, j::UInt(j::Get(options, "largeOutputTokens"), 64000));
+        c.max_tokens =
+            std::max<uint32_t>(c.max_tokens, options->largeOutputTokens());
     }
   }
   if (c.auth == agent::ProviderAuth::ApiKey) {
     const auto status = s.ProviderStatus(profile, id);
     if (!status.configured) throw std::runtime_error(status.message);
-    c.credential = s.secrets->Get(profile + ":" + id);
+    c.credential = s.secrets->Get(SecretKey(profile, id));
   }
   if (c.auth == agent::ProviderAuth::ChatGPT) {
-    auto account_profile = j::Text(selection, "account_profile");
+    auto account_profile = selection.account_profile;
     if (account_profile.empty()) account_profile = profile;
     const auto status = s.Status(account_profile, "");
     std::string client;
     for (const auto& a : status.accounts)
       if (a->active && a->signed_in && a->plan_enabled) client = a->client_id;
     if (client.empty()) {
-      const auto status = s.ProviderStatus(account_profile, "chatgpt");
-      throw agent::ProviderError(status.message, false, 0, {}, status.code);
+      const auto status = s.ProviderStatus(account_profile, id);
+      agent::ProviderError failure(status.message);
+      if (status.code != S::FailureCode::unspecified)
+        failure.code = S::EnumNameFailureCode(status.code);
+      throw failure;
     }
-    c.base_url = j::Text(s.Account(account_profile, client), "resource",
-                         "https://api.openai.com/v1");
+    c.base_url = s.Account(account_profile, client).resource;
+    // Sign-in records the account's API resource.
+    if (c.base_url.empty()) {
+      agent::ProviderError failure("Sign in to ChatGPT again");
+      failure.code = S::EnumNameFailureCode(
+          S::FailureCode::chatgpt_sign_in_required);
+      throw failure;
+    }
     c.access_token = [state = state_.get(), client](std::string_view stale) {
       return state->credentials.AccessToken(
           client, stale, [state](const std::string& profile) {
@@ -1460,17 +1668,14 @@ auto Settings::Resolve(const j::Members& selection) -> agent::ProviderConfig {
     };
   }
   const auto window = host::Models::ContextWindowTokens(
-      s.db, id, c.model, profile, j::Text(selection, "account_profile"));
+      s.db, S::EnumNameProviderId(id), c.model, profile,
+      selection.account_profile);
   const auto margin =
       window / 20;  // Reserve 5% for estimation/protocol overhead.
   if (c.max_tokens >= window - margin)
     throw std::runtime_error(
         "The reply token limit leaves no model input room");
   c.context_limit_tokens = window - c.max_tokens - margin;
-  // An explicit input budget may lower the model budget, never enlarge it.
-  if (input_limit_tokens)
-    c.context_limit_tokens =
-        std::min(c.context_limit_tokens, input_limit_tokens);
   return c;
 }
 }  // namespace tsugumi::host

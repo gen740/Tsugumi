@@ -41,9 +41,33 @@ struct ExecutionResult {
   bool auxiliary_logs_truncated = false;
 };
 
+// The values of a run's Card secrets, read once when the run starts and held
+// only in memory for the run's lifetime: every invocation of the run sees the
+// same values, a change in Settings reaches the next run, and the values are
+// cleared when the run ends. Nothing here is written to disk.
+class RunSecrets {
+ public:
+  RunSecrets() = default;
+  RunSecrets(const RunSecrets&) = delete;
+  auto operator=(const RunSecrets&) -> RunSecrets& = delete;
+  ~RunSecrets();
+  // The values `node` declares, in its order. Throws Failed, before anything
+  // of the Card runs, when one was not set or could not be read at run start.
+  auto card(const Node& node) const
+      -> std::vector<std::pair<std::string, std::string>>;
+
+ private:
+  friend class Service;
+  std::vector<std::pair<std::string, std::string>> values_;
+  // Why the values could not be read when the run started.
+  std::optional<FailureData> unavailable_;
+};
+
 // One invocation handed to a backend.
 struct ExecutionRequest {
   const Node& node;
+  // The run's secret values, fixed when it started.
+  const RunSecrets& secrets;
   const CardBuild& build;
   const std::vector<Value>& inputs;
   const std::vector<InputSourceData>& sources;
@@ -75,10 +99,13 @@ struct ExecutionRequest {
   // required outputs, their types and their paths. Throws Failed on rejection.
   std::function<void(workerd::InvocationResult&)> validate = {};
   uint64_t log_limit_bytes = kInvocationLogLimitBytes;
-  std::function<void(std::string_view, std::string_view, uint64_t, uint64_t)>
+  std::function<void(TransferDirection, std::string_view, uint64_t, uint64_t)>
       transfer = {};
   std::function<void(int64_t, int64_t)> on_remote_validation = {};
   std::stop_token stop = {};
+  // Records the core's own notice about this invocation in the run journal.
+  // The Card's output holds only what the Card wrote.
+  std::function<void(const char* event, const std::string&)> journal = {};
 };
 
 // Thrown by execute() when shutdown stops waiting for remote execution.
@@ -115,13 +142,15 @@ class LocalExecutionService final {
   // Ends every worker before the build cache is cleared.
   auto clear() -> void;
   auto invalidate(const std::string& card, const std::string& reason) -> void;
+  // The run has ended: its workers end with their working directories.
+  auto end_run(const std::string& run_id) -> void;
 
  private:
   Service& service_;
   workerd::LocalWorkers workers_;
   std::mutex secrets_mutex_;
   std::string secrets_salt_;
-  std::map<std::string, std::string> secret_versions_;
+  std::map<std::string, std::string> secret_versions_;  // run, Card
 #ifdef __linux__
   std::mutex closure_mutex_;
   std::map<std::string, std::vector<std::string>> worker_closures_;

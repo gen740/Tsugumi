@@ -26,15 +26,22 @@ struct Spec {
   int stderr_fd = -1;  // parent fd to dup onto 2 (-1: /dev/null)
   std::optional<uid_t> uid;
   std::optional<gid_t> gid;
+  // A new session (setsid) instead of only a new process group: the child
+  // outlives the caller's terminal.
+  bool session = false;
 };
 
 // Starts the child in its own process group. Throws on failure.
 pid_t spawn(const Spec& spec);
+// This process's own environment as Spec::env entries, for a child that is
+// meant to inherit it.
+auto inherited_env() -> std::vector<std::string>;
 // Sends `sig` to the whole process group of `pid`.
 void kill_group(pid_t pid, int sig);
-// Non-blocking wait; returns exit status when finished.
-std::optional<int> try_wait(pid_t pid);
-int wait(pid_t pid);
+// Both waits return -1 when the child status is unavailable. Only a running
+// child returns nullopt from try_wait.
+auto try_wait(pid_t pid) -> std::optional<int>;
+auto wait(pid_t pid) -> int;
 
 struct LineChunk {
   std::span<const std::string> lines;
@@ -70,5 +77,22 @@ Result run(const Spec& spec, const std::atomic<bool>* cancel,
 
 bool exited_ok(int status);
 std::string describe(int status);
+
+// CPU time (user and system, ms) of the processes below `root`: the live ones
+// and the children each of them has reaped. `root` itself is not counted.
+// Linux reads /proc, macOS libproc. A process that left the tree by being
+// reparented (an orphan) is no longer counted.
+uint64_t descendants_cpu_ms(pid_t root);
+// `root`'s own CPU time and that of the children it reaped, plus
+// descendants_cpu_ms(root); nullopt when `root` cannot be read.
+std::optional<uint64_t> tree_cpu_ms(pid_t root);
+
+// The CPU time of the nix-daemon processes serving `client`'s store
+// connections, with the builders below them and those they reaped (tree_cpu_ms
+// of each). nix-daemon names such a process by its client's pid as the daemon
+// sees it: in argv[1] (Nix 2.34) or as `nix-daemon.worker-<pid>` (Nix 2.36).
+// Found only in a /proc that shows the daemon's processes, with `client` in
+// that /proc's PID namespace; elsewhere 0. Linux only.
+uint64_t nix_daemon_cpu_ms(pid_t client);
 
 }  // namespace tsugumi::proc

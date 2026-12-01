@@ -26,7 +26,8 @@ import pytest
 
 from conftest import CLI, HOSTD, WEB_ROOT, BUILD, WORKER, NIX, write_project, write_card
 from test_claude_code_plugin import isolated_environment, stop_resident_services
-from harness.file_events import process_file, wait_for_file
+from harness.control import read_host_ready
+from harness.file_events import TIMEOUT, process_file, wait_for_file
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "cli" / "install.sh"
@@ -529,8 +530,9 @@ def test_recent_projects_are_owned_by_the_host_core(vm_server):
     with closing(page_host(port, cookie)) as host:
         assert host.call("HostRecentListRequest").projects == []
         host.call("HostRecentRememberRequest", path=str(project))
-        saved = json.loads((tmp / "host-core" / "recent-projects.json").read_text())
-        assert saved[0]["path"] == str(project.resolve())
+        from Tsugumi.HostState.RecentProjects import RecentProjects
+        saved = RecentProjects.GetRootAs((tmp / "host-core" / "recent-projects.bin").read_bytes())
+        assert string(saved.Projects(0).Path()) == str(project.resolve())
         host.call("HostRecentRememberRequest", path=str(other))
         host.call("HostRecentRememberRequest", path=str(project))
         recents = [string(p.path) for p in host.call("HostRecentListRequest").projects]
@@ -567,6 +569,7 @@ def test_bare_tsugumi_prints_its_usage(tmp_path):
 
 @needs_cli
 @pytest.mark.skipif(sys.platform != "darwin", reason="the Mac support folders")
+@pytest.mark.package_smoke
 def test_a_build_from_source_uses_the_dev_apps_support_folder(tmp_path):
     """Like the app built from source (AppChannel.swift), only a release shares the release app's folder."""
     env = isolated_environment(tmp_path, TSUGUMI_WEB_ROOT=str(tmp_path / "page"), TSUGUMI_HOSTD=str(tmp_path / "hostd"))
@@ -582,6 +585,56 @@ def test_a_build_from_source_uses_the_dev_apps_support_folder(tmp_path):
     support = Path(env["HOME"]) / "Library/Application Support"
     assert args[args.index("--state-dir") + 1] == str(support / "Tsugumi-dev/host-core")
     assert not (support / "Tsugumi").exists()
+
+
+@needs_cli
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Mac app's bundle")
+@pytest.mark.parametrize("channel, folder", [("dev", "Tsugumi-dev"), ("release", "Tsugumi")])
+def test_the_command_in_the_mac_app_starts_the_apps_own_host(tmp_path, channel, folder):
+    """Contents/Helpers/tsugumi starts hostd as the app does (CoreHostClient.swift):
+    the app's binaries, page, demos and guest, the support folder of the
+    channel its Info.plist names, and no flag from the caller."""
+    contents = tmp_path.resolve() / "Some Name.app/Contents"
+    for sub in ("Helpers", "MacOS", "Resources/web"):
+        (contents / sub).mkdir(parents=True)
+    (contents / "Resources/web/index.html").write_text("")
+    (contents / "Info.plist").write_text(textwrap.dedent(f"""\
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>Tsugumi Test</string>
+          <key>CFBundleDisplayName</key><string>Tsugumi Test</string>
+          <key>CFBundleIdentifier</key><string>app.tsugumi.test</string>
+          <key>CFBundleShortVersionString</key><string>9.8.7</string>
+          <key>TsugumiChannel</key><string>{channel}</string>
+        </dict></plist>
+        """))
+    command = contents / "Helpers/tsugumi"
+    shutil.copy2(CLI, command)
+    executable(contents / "MacOS/tsugumi-hostd", f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path / "args"}"\n')
+    env = isolated_environment(tmp_path)
+    for key in ("TSUGUMI_HOST_STATE", "TSUGUMI_SUPPORT_DIR", "TSUGUMI_WEB_DATA", "TSUGUMI_WEB_ROOT", "TSUGUMI_HOSTD",
+                "TSUGUMI_REPO", "TSUGUMID", "TSUGUMI_DEMOS_DIR"):
+        env.pop(key, None)
+    r = subprocess.run([str(command), "web", "--no-browser"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and "did not start" in r.stderr
+    args = (tmp_path / "args").read_text().splitlines()
+    value = lambda flag: args[args.index(flag) + 1]
+    support = Path(env["HOME"]) / "Library/Application Support" / folder
+    resources = contents / "Resources"
+    assert value("--state-dir") == str(support / "host-core")
+    assert value("--application-name") == "Tsugumi Test"
+    assert value("--repo-root") == str(resources)
+    assert value("--demos-dir") == str(resources / "demos")
+    assert value("--web-root") == str(resources / "web")
+    assert value("--vmhost") == str(contents / "MacOS/tsugumi-vmhost")
+    assert value("--vm-support") == str(support)
+    assert value("--vm-image") == str(resources / "tsugumi-vm")
+    assert "--tsugumid" not in args and "--worker" not in args
+    r = subprocess.run([str(command), "--version"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and r.stdout.strip() == "9.8.7"
+    r = subprocess.run([str(command), "update"], capture_output=True, text=True, env=env)
+    assert r.returncode == 1 and "update or remove the app" in r.stderr
 
 
 @needs_server
@@ -606,8 +659,9 @@ def test_a_copy_of_a_read_only_demo_can_be_edited(tmp_path):
     try:
         _, port, query = page_url(web(env).stdout)
         (tmp_path / "projects").mkdir()
+        from Tsugumi.Host.Language import Language
         with closing(page_host(port, page_cookie(port, query["key"][0]))) as host:
-            copy = Path(string(host.call("HostDemoCopyRequest", id="d", parent=str(tmp_path / "projects"), language="ja").path))
+            copy = Path(string(host.call("HostDemoCopyRequest", id="d", parent=str(tmp_path / "projects"), language=Language.Ja).path))
         assert not (copy / ".tsugumi").exists()
         (copy / "new").mkdir()
         (copy / "definitions" / "c" / "new").mkdir()
@@ -620,6 +674,7 @@ def test_a_copy_of_a_read_only_demo_can_be_edited(tmp_path):
 
 
 @needs_server
+@pytest.mark.package_smoke
 def test_a_second_run_shows_the_project_on_the_running_host(tmp_path):
     stubs = tmp_path / "stubs"
     stubs.mkdir()
@@ -632,12 +687,12 @@ def test_a_second_run_shows_the_project_on_the_running_host(tmp_path):
     try:
         _, port, _ = page_url(web(env).stdout)
         state = tmp_path / "host-core"
-        pid = json.loads((state / "host.ready").read_text())["pid"]
+        pid = read_host_ready(state / "host.ready")["pid"]
         r = subprocess.run([str(CLI), "web", str(project)], capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode == 0, r.stderr
-        assert json.loads((state / "host.ready").read_text())["pid"] == pid
+        assert read_host_ready(state / "host.ready")["pid"] == pid
         # No page is attached: hostd opens the Web UI with the system's opener.
-        wait_for_file(opened)
+        wait_for_file(opened, timeout=TIMEOUT)
         shown = urlparse(opened.read_text().strip())
         assert shown.port == port
         assert parse_qs(shown.query)["project"] == [str(project.resolve())]
@@ -671,7 +726,7 @@ def test_in_wsl_the_page_opens_in_the_browser_of_windows(tmp_path):
     try:
         r = subprocess.run([str(CLI), "web"], capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode == 0, r.stderr
-        wait_for_file(opened)
+        wait_for_file(opened, timeout=TIMEOUT)
         handler, url = opened.read_text().splitlines()
         assert handler == "url.dll,FileProtocolHandler"
         shown = urlparse(url)
@@ -747,10 +802,10 @@ def test_lock_update_pins_a_local_archive_through_the_agent_tool(tmp_path):
                 return
             assert updated.stdout, updated.stderr
             request = json.loads(updated.stdout)
-            assert request["code"] == "grant_required", updated.stdout + updated.stderr
+            assert request["code"] == "decision_required", updated.stdout + updated.stderr
             user = UserAgent(tmp_path)
             try:
-                user.call("AccessResolveRequest", request_id=request["request_id"], allow=True)
+                user.call("DecisionResolveRequest", request_id=request["request_id"], allow=True)
             finally:
                 user.close()
         pytest.fail(updated.stdout + updated.stderr)

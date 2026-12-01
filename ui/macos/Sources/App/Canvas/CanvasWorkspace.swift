@@ -10,34 +10,47 @@ struct CanvasWorkspace: View {
   @Bindable var tab: WorkflowTab
   let showsCardViews: Bool
   @State private var bottomControlsHeight: CGFloat = 0
+  @State private var topControlsHeight: CGFloat = 0
 
   var body: some View {
-    GraphCanvas(workspace: workspace, session: session, tab: tab, showsCardViews: showsCardViews,
-                bottomControlsHeight: bottomControlsHeight)
-      .overlay(alignment: .topTrailing) {
-        VStack(alignment: .trailing, spacing: 8) {
-          if let notice = session.notice {
-            noticeBanner(notice) { session.notice = nil }
+    // The canvas runs up to the window's top edge, under the title bar and the
+    // top strip's capsules; the controls here stay in the area below them. The
+    // strip's empty space moves the window (WindowDragArea over it), so the
+    // canvas shows there but is not panned from there.
+    ZStack {
+      GraphCanvas(workspace: workspace, session: session, tab: tab, showsCardViews: showsCardViews,
+                  topControlsHeight: topControlsHeight, bottomControlsHeight: bottomControlsHeight)
+        .ignoresSafeArea(.container, edges: .top)
+      Color.clear
+        .overlay(alignment: .topTrailing) {
+          VStack(alignment: .trailing, spacing: 8) {
+            if let notice = session.notice {
+              noticeBanner(notice) { session.notice = nil }
+            }
+            if let error = session.stopError {
+              noticeBanner(.error(error))
+            }
+            HStack(spacing: 8) {
+              CanvasDraftControls(workspace: workspace, session: session, tab: tab).fixedSize()
+              CanvasCommentControls(workspace: workspace, session: session, tab: tab).fixedSize()
+            }
           }
-          if let error = session.stopError {
-            noticeBanner(.error(error))
-          }
-          HStack(spacing: 8) {
-            CanvasDraftControls(workspace: workspace, session: session, tab: tab).fixedSize()
-            CanvasCommentControls(workspace: workspace, session: session, tab: tab).fixedSize()
-          }
+          .padding(10)
         }
-        .padding(10)
-      }
-    // At narrow widths the status moves above the left controls.
-    .overlay(alignment: .bottom) {
-      CanvasBottomControls {
-        viewControls.fixedSize()
-      } status: {
-        StatusBar(workspace: workspace, session: session, tab: tab)
-      }
-      .padding(10)
-      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomControlsHeight = $0 }
+        // At narrow widths the status moves above the left controls.
+        .overlay(alignment: .bottom) {
+          CanvasBottomControls {
+            viewControls.fixedSize()
+          } status: {
+            StatusBar(workspace: workspace, session: session, tab: tab)
+          }
+          .padding(10)
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomControlsHeight = $0 }
+        }
+    }
+    // How far the window's top strip reaches over the canvas (0 under a tab bar).
+    .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: {
+      topControlsHeight = $0 > 0 ? TopStrip.height(safeTop: $0) : 0
     }
   }
 
@@ -119,13 +132,16 @@ struct CanvasBreadcrumbs: View {
 
 extension View {
   func workbenchToolbarCapsule() -> some View {
-    padding(.horizontal, 10).frame(height: 34)
+    padding(.horizontal, 10).frame(height: TopStrip.capsuleHeight)
       .background(.regularMaterial, in: Capsule())
   }
 }
 
 /// A Card view's contents are laid out in world units. The enclosing canvas
 /// supplies its position and scale, including during a live camera gesture.
+/// One surface: a thin title line (dragging it moves the panel, a double
+/// click shows the view in a window) over the view. It has no close button:
+/// the Card's menu folds it away.
 struct CanvasCardPanel: View {
   let presentation: CardViewPresentation
   let opening: CardViewOpening
@@ -134,20 +150,21 @@ struct CanvasCardPanel: View {
   let onRelease: (CGSize) -> Void
 
   var body: some View {
-    CardViewPanel(presentation: presentation, id: opening.id) {
-      HStack(spacing: 6) {
-        Image(systemName: "line.3.horizontal")
-          .foregroundStyle(.secondary)
-          .frame(width: 24, height: 24)
-        Text(verbatim: "\(opening.card.joined(separator: "/")) / \(opening.name)")
-          .font(.callout)
-          .lineLimit(1)
-        Spacer(minLength: 0)
-      }
-      .overlay {
-        CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease)
-          .accessibilityHidden(true)
-      }
+    VStack(spacing: 0) {
+      Text(verbatim: "\(opening.card.joined(separator: "/")) / \(opening.name)")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20, alignment: .leading)
+        .overlay {
+          CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease,
+                             onDoubleClick: { presentation.detachPanel(opening.id) })
+            .accessibilityHidden(true)
+        }
+        .help("ドラッグで移動、ダブルクリックで別ウインドウに表示")
+      CardViewPanelContent(presentation: presentation, id: opening.id)
     }
     .background(.regularMaterial)
     .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -162,6 +179,7 @@ private struct CardViewDragHandle: NSViewRepresentable {
   let onPress: () -> Void
   let onDrag: (CGSize) -> Void
   let onRelease: (CGSize) -> Void
+  let onDoubleClick: () -> Void
 
   func makeNSView(context: Context) -> Handle { Handle() }
 
@@ -169,12 +187,14 @@ private struct CardViewDragHandle: NSViewRepresentable {
     view.onPress = onPress
     view.onDrag = onDrag
     view.onRelease = onRelease
+    view.onDoubleClick = onDoubleClick
   }
 
   final class Handle: NSView {
     var onPress: (() -> Void)?
     var onDrag: ((CGSize) -> Void)?
     var onRelease: ((CGSize) -> Void)?
+    var onDoubleClick: (() -> Void)?
     private var origin: CGPoint?
     private var dragInProgress: ((CGSize) -> Void)?
     private var finishDrag: ((CGSize) -> Void)?
@@ -182,6 +202,11 @@ private struct CardViewDragHandle: NSViewRepresentable {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+      if event.clickCount == 2 {
+        origin = nil
+        onDoubleClick?()
+        return
+      }
       origin = event.locationInWindow
       dragInProgress = onDrag
       finishDrag = onRelease
@@ -217,7 +242,7 @@ struct ChatToggle: View {
       .help(open ? "チャットを閉じる（\(AppPreferences.shared.shortcut(.toggleChat).label)）"
                  : "チャットを開く（\(AppPreferences.shared.shortcut(.toggleChat).label)）")
       .accessibilityLabel(open ? "チャットを閉じる" : "チャットを開く")
-      .guideTarget("chat")
+      .guideTarget("chat", radius: open ? 8 : TopStrip.capsuleHeight / 2)
       .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
         guideFrame = frame
         stage?.corner = frame
@@ -226,12 +251,12 @@ struct ChatToggle: View {
   }
 }
 
-/// Run / stop, the run's state and its elapsed time. Per-Card counts and details are on the Cards, in the
-/// history and on the timeline (a share of finished Cards says nothing about
-/// a run with loops, so there is no progress bar).
+/// The run's state and its elapsed time. A run starts and stops from the start
+/// Card's button and the Workflow menu (⌘R, ⌘.). Per-Card counts and details
+/// are on the Cards, in the history and on the timeline (a share of finished
+/// Cards says nothing about a run with loops, so there is no progress bar).
 struct CanvasRunControl: View {
   let session: ProjectSession
-  let tab: WorkflowTab
   /// Shown as running: from the start, and for a moment after a quick run,
   /// so a short run reads as one step instead of a flicker.
   @State private var shownActive = false
@@ -242,31 +267,8 @@ struct CanvasRunControl: View {
     let label = session.stopRequested ? String(localized: "停止を要求中")
       : (shownActive && !session.runActive ? Tsugumi_Data_RunState.running.label : state.label)
     HStack(spacing: 8) {
-      Button {
-        if session.runActive { Task { await session.cancelRun() } } else { RunActions.runAll(session, scope: tab.scope) }
-      } label: {
-        Image(systemName: shownActive ? "stop.fill" : "play.fill")
-          .frame(width: 24, height: 24)
-          .background(Circle().strokeBorder(lineWidth: 1))
-      }
-      .buttonStyle(.borderless)
-      .foregroundStyle(shownActive ? Color.red : Color.accentColor)
-      .guideTarget("run")
-      .disabled(shownActive ? !session.canStopRun : !session.connected)
-      .accessibilityLabel(shownActive ? "停止" : "実行")
-      .help(shownActive ? tip(String(localized: "Workflow の実行を停止（チャットの回答停止とは別の操作です）"), .stop)
-                        : tip(String(localized: "文書の Workflow 全体を開始 Card から実行（未保存の変更は先に保存します）"), .run))
-      Divider().frame(height: 16)
       HStack(spacing: 6) {
-        Group {
-          if shownActive {
-            ProgressView().controlSize(.mini)
-          } else {
-            Image(systemName: state.symbol).foregroundStyle(state.color)
-          }
-        }
-        .frame(width: 15, height: 15)
-        .accessibilityHidden(true)
+        RunStateIndicator(active: shownActive, waiting: session.runActive && session.runOnlyWaits, state: state)
         SwiftUI.TimelineView(.periodic(from: .now, by: session.runActive ? 0.03 : 1)) { _ in
           Text(elapsed).monospacedDigit().foregroundStyle(.secondary).fixedSize()
         }
@@ -275,6 +277,10 @@ struct CanvasRunControl: View {
       .accessibilityElement(children: .combine)
       .accessibilityLabel(label)
       .accessibilityValue(elapsed)
+      // Saved while it runs: the run keeps the revision it started with.
+      if session.runActive, let s = session.runStatus, let rev = s.rev, let executed = s.executionRev, executed != session.executionRev {
+        Text("実行中の版: rev \(rev)（編集は次の実行に反映）").font(.caption).foregroundStyle(.secondary).fixedSize()
+      }
     }
     .font(.callout)
     .workbenchToolbarCapsule()
@@ -309,6 +315,26 @@ struct CanvasRunControl: View {
     guard let s = session.runStatus, let start = s.acceptedAt ?? s.startedAt else { return formatDuration(0) }
     let end = s.endedAt ?? (session.runActive ? session.coreNow() : start)
     return formatDuration(Double(max(0, end - start)) / 1000)
+  }
+}
+
+/// The run's indicator: the gear while it runs (still while it only waits),
+/// the last run's state symbol otherwise.
+struct RunStateIndicator: View {
+  let active: Bool
+  var waiting = false
+  let state: Tsugumi_Data_RunState
+
+  var body: some View {
+    Group {
+      if active {
+        RunGear(size: 15, waiting: waiting)
+      } else {
+        Image(systemName: state.symbol).foregroundStyle(state.color)
+      }
+    }
+    .frame(width: 15, height: 15)
+    .accessibilityHidden(true)
   }
 }
 

@@ -2,7 +2,7 @@
 
 /* ---- workspace and floating controls ---- */
 .cv-workspace { position: relative; flex: 1; min-height: 280px; min-width: 0; overflow: hidden; }
-.cv-top { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; align-items: flex-start; gap: 8px; pointer-events: none; z-index: 20; }
+.cv-top { position: absolute; top: var(--canvas-inset, 14px); left: var(--canvas-leading, 14px); right: var(--canvas-inset, 14px); display: flex; align-items: flex-start; gap: 8px; pointer-events: none; z-index: 20; }
 .cv-bottom { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; align-items: flex-end; gap: 8px; pointer-events: none; z-index: 20; }
 .cv-top > *, .cv-bottom > * { pointer-events: auto; }
 .cv-top > .cv-spacer, .cv-bottom > .cv-spacer { flex: 1; min-width: 0; pointer-events: none; }
@@ -17,6 +17,8 @@
 .cv-stop-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--red); white-space: normal; overflow-wrap: anywhere; }
 .cv-drafts { gap: 8px; }
 .cv-actions { gap: 4px; padding: 4px 8px !important; }
+/* Its buttons are round, so a pressed or hovered one is no square inside the capsule. */
+.cv-actions .btn-icon:not(.guide-nest-button) { width: 24px; padding: 0; justify-content: center; border-radius: 999px; }
 .cv-view-controls { gap: 2px; padding: 3px 8px; }
 .cv-view-controls .vdivider, .cv-run .vdivider { height: 16px; align-self: center; }
 
@@ -29,6 +31,10 @@
 @keyframes cv-dash { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -14; } }
 .cv-marquee { position: absolute; background: color-mix(in srgb, var(--accent) 8%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); pointer-events: none; }
 .cv-cut { position: absolute; transform: translate(-50%, -50%); z-index: 5; }
+/* Where one output's wires split: display only, dragged to move the branches. */
+.cv-junction { position: absolute; transform: translate(-50%, -50%); box-sizing: border-box; border-radius: 50%; background: var(--secondary); border: 2px solid var(--text-bg); cursor: move; }
+.cv-junction.lit { background: var(--orange); }
+.cv-junction::before { content: ''; position: absolute; inset: var(--hit, -5px); border-radius: 50%; }
 /* The file the Agent is writing, by its Card (dark in both themes, as the code it shows). */
 .cv-writing { position: absolute; box-sizing: border-box; padding: calc(var(--s) * 10px); overflow: hidden; pointer-events: none; z-index: 40;
   border-radius: calc(var(--s) * 8px); border: 1px solid color-mix(in srgb, var(--bird, var(--tsugumi-cream)) 55%, transparent); background: #171717; color: rgba(255, 255, 255, 0.88);
@@ -57,20 +63,30 @@
 .cv-state { display: inline-flex; align-items: center; flex: none; white-space: nowrap; }
 .cv-comments { position: absolute; transform: translate(-70%, -50%); display: inline-flex; align-items: center; justify-content: center; border: 0; background: var(--accent); color: #fff; font-weight: 600; pointer-events: auto; cursor: pointer; font-variant-numeric: tabular-nums; }
 .cv-comments:disabled { cursor: default; opacity: 1; }
-.cv-collapse { border: 0; background: none; padding: 0 1px; display: inline-flex; align-items: center; cursor: pointer; flex: none; }
 .cv-draft-text { flex: none; box-sizing: border-box; overflow: hidden; }
 .cv-draft-text span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cv-draft-text.placeholder { opacity: 0.6; }
 .cv-draft-edit { flex: none; box-sizing: border-box; display: flex; flex-direction: column; pointer-events: auto; }
 .cv-draft-edit textarea { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; resize: none; outline: none; border: 0; padding: 0; margin: 0; overflow: auto; font-family: inherit; color: var(--secondary); background: none; scrollbar-width: thin; }
-.cv-draft-name { flex: 1; min-width: 0; font-weight: 600; pointer-events: auto; outline: none; border: 0; background: none; color: inherit; padding: 0; }
-.cv-draft-problem { color: var(--red); flex: none; }
 .cv-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
-.cv-result { display: flex; align-items: center; flex: none; white-space: nowrap; overflow: hidden; min-width: 0; }
-.cv-result span { overflow: hidden; text-overflow: ellipsis; }
-.cv-stage-row { display: flex; align-items: center; flex: none; min-width: 0; }
 .cv-start { flex-direction: row; align-items: center; box-sizing: border-box; }
 .cv-start-run { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #fff; cursor: pointer; }
+.cv-start-run.cv-start-stop { background: var(--red); }
+.cv-checkpoint .cv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cv-checkpoint-reached { color: var(--accent); }
+.cv-checkpoint-time { color: var(--accent); font-weight: 600; }
+/* The run gear: one tooth (45°) per step, 0.22 s eased turn then a hold, 0.45 s a step (RunGear in the Mac app). */
+.run-gear { flex: none; display: block; }
+.cv-start-status { flex: none; display: inline-flex; align-items: center; }
+.run-gear path { transform-origin: 0 0; animation: run-gear-step 0.45s infinite; }
+.run-gear-waiting { opacity: 0.45; }
+.run-gear-waiting path { animation: none; }
+@keyframes run-gear-step {
+  0% { transform: rotate(0deg); animation-timing-function: ease-in-out; }
+  48.89% { transform: rotate(45deg); }
+  100% { transform: rotate(45deg); }
+}
+@media (prefers-reduced-motion: reduce) { .run-gear path { animation: none; } }
 .cv-start-run:disabled { background: var(--secondary); cursor: inherit; pointer-events: none; }
 .cv-routing-icon { position: absolute; display: inline-flex; pointer-events: auto; }
 .cv-port-label { position: absolute; transform: translateY(-50%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; line-height: 1.2; }
@@ -81,13 +97,21 @@
 .cv-port-out { border-radius: 50%; background: var(--accent); display: block; }
 .cv-port-in { display: block; background: var(--control-bg); border: 1.4px solid var(--secondary); box-sizing: border-box; }
 
-/* stage strip */
-.cv-stages { display: flex; align-items: center; width: 100%; min-width: 0; }
+/* An ordinary Card's face: name and status line, stage circles on the right. */
+.cv-face { display: flex; align-items: center; flex: none; box-sizing: border-box; min-width: 0; }
+.cv-face-text { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.cv-face-name { display: flex; align-items: flex-start; min-width: 0; }
+.cv-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.cv-face-marks { display: inline-flex; align-items: center; flex: none; }
+.cv-status-line { display: block; }
+.cv-dots { position: relative; display: flex; flex-direction: column; align-items: center; flex: none; }
+.cv-dot { display: block; box-sizing: border-box; border-radius: 50%; border-style: solid; background: var(--control-bg); position: relative; }
+.cv-dot-mark { display: block; flex: none; overflow: visible; }
+.cv-dot-running { animation: cv-spin 1s linear infinite; }
+.cv-dot-waiting { border-style: dashed; }
+@keyframes cv-spin { to { transform: rotate(360deg); } }
 .cv-stage { position: relative; border: 0; padding: 0; background: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; }
 .cv-stage:disabled { cursor: default; opacity: 1; }
-.cv-stage-badge { position: absolute; border-radius: 50%; display: inline-flex; color: #fff; line-height: 0; }
-.cv-stage-badge .icon path { stroke-width: 2.6; }
-.cv-stage-arrow { display: inline-flex; color: color-mix(in srgb, var(--secondary) 60%, transparent); flex: none; }
 
 /* params */
 
@@ -112,7 +136,13 @@
 /* ---- hover bubble and search ---- */
 .cv-bubble-host { position: absolute; pointer-events: none; z-index: 30; }
 .cv-bubble { max-width: 340px; padding: 10px; border-radius: 9px; display: flex; flex-direction: column; gap: 5px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12); }
-.cv-clamp8 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+.cv-bubble-host.takes { pointer-events: auto; }
+.cv-bubble-host.takes .cv-bubble { max-height: calc(100vh - 80px); overflow: auto; }
+.cv-bubble-stages { display: flex; flex-direction: column; gap: 3px; }
+.cv-bubble-stage { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cv-bubble-failure { user-select: text; overflow-wrap: anywhere; }
+.cv-bubble-link { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; align-self: flex-start; }
+.cv-bubble-link:hover { text-decoration: underline; }
 .cv-issue { display: flex; gap: 4px; align-items: flex-start; }
 .cv-issue .icon { margin-top: 1px; }
 .cv-find { position: absolute; top: 52px; left: 50%; transform: translateX(-50%); width: 320px; padding: 8px; border-radius: 9px; display: flex; flex-direction: column; gap: 4px; z-index: 25; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12); }
@@ -132,6 +162,20 @@
 .view-window-page, .view-window:fullscreen { inset: 0; width: 100%; height: 100%; border-radius: 0; }
 .view-window.minimized { visibility: hidden; pointer-events: none; }
 .view-window-error { margin: 4px 8px; }
+/* A window the Card opened undecorated: no title line or frame; resizable by
+   transparent edge handles, minimized by Esc or the corner button on hover. */
+.view-window .float-body { position: relative; }
+.view-window.undecorated { border: 0; }
+.view-drag-region { position: absolute; z-index: 2; cursor: move; touch-action: none; }
+.view-edge { position: absolute; z-index: 3; touch-action: none; }
+.view-edge-n, .view-edge-s { left: 6px; right: 6px; height: 6px; cursor: ns-resize; }
+.view-edge-e, .view-edge-w { top: 6px; bottom: 6px; width: 6px; cursor: ew-resize; }
+.view-edge-n { top: -3px; } .view-edge-s { bottom: -3px; } .view-edge-e { right: -3px; } .view-edge-w { left: -3px; }
+.view-edge-ne, .view-edge-nw, .view-edge-se, .view-edge-sw { width: 10px; height: 10px; }
+.view-edge-ne { top: -3px; right: -3px; cursor: nesw-resize; } .view-edge-sw { bottom: -3px; left: -3px; cursor: nesw-resize; }
+.view-edge-nw { top: -3px; left: -3px; cursor: nwse-resize; } .view-edge-se { bottom: -3px; right: -3px; cursor: nwse-resize; }
+.view-window-corner-minimize { position: absolute; z-index: 4; top: 6px; right: 6px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: var(--control-bg); color: var(--label); display: flex; align-items: center; justify-content: center; opacity: 0; }
+.view-window.undecorated:hover .view-window-corner-minimize, .view-window-corner-minimize:focus-visible { opacity: 0.9; }
 .view-window-buttons { display: flex; gap: 2px; min-width: 32px; justify-content: flex-end; }
 .view-window-button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--secondary); display: flex; align-items: center; justify-content: center; }
 .view-window-button:hover { background: var(--control-bg); color: var(--label); }
@@ -143,6 +187,9 @@
 .card-view p { margin: 4px 8px; }
 .card-view iframe { display: block; border: 0; width: 100%; flex: 1; min-height: 0; }
 .card-view iframe[hidden] { display: none; }
+.card-view-picture { align-items: center; justify-content: center; overflow: hidden; background: var(--text-bg); }
+.card-view-picture img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; }
+.view-window-picture { flex: none; margin-inline-start: 8px; white-space: nowrap; }
 .dawn-view-surface { position: relative; flex: 1; min-height: 0; }
 .dawn-view-surface canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .dawn-view-text { position: absolute; box-sizing: border-box; border: 0; padding: 0; resize: none; overflow: hidden; opacity: 0; pointer-events: none; }

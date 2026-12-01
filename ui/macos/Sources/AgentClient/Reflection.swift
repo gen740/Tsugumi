@@ -39,7 +39,6 @@ public struct BFBS {
   }
 
   public struct Enum {
-    public let name: String
     public let values: [EnumValue]
   }
 
@@ -108,7 +107,7 @@ public struct BFBS {
     let values = tables(t, 1).map { v in
       EnumValue(name: string(v, 0), value: scalar(v, 1, Int64(0)), unionType: child(v, 3).map(type))
     }
-    return Enum(name: string(t, 0), values: values)
+    return Enum(values: values)
   }
 }
 

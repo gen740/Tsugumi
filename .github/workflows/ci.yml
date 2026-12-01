@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -28,7 +28,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          selection=$(python3 tests/ci/select_jobs.py --event "$EVENT" --base "$BASE" --head "$HEAD" ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '--stacked' || '' }})
+          selection=$(python3 tests/ci/select_jobs.py --event "$EVENT" --base "$BASE" --head "$HEAD" ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'dev' && '--stacked' || '' }})
           echo "$selection" | jq .
           echo "selection=$selection" >> "$GITHUB_OUTPUT"
 
@@ -53,6 +53,14 @@ jobs:
       system: ${{ matrix.system }}
       runner: ${{ matrix.runner }}
       tests: ${{ toJSON(matrix.tests) }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.actor != 'dependabot[bot]' && secrets.CACHIX_AUTH_TOKEN || '' }}
+
+  darwin-kit:
+    name: Darwin kit
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.selection)['darwin-kit'] }}
+    uses: ./.github/workflows/ci-darwin-kit.yml
     secrets:
       CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && github.actor != 'dependabot[bot]' && secrets.CACHIX_AUTH_TOKEN || '' }}
 
@@ -111,7 +119,7 @@ jobs:
 
   result:
     name: CI
-    needs: [changes, static, platform, web-typecheck, vm, pack-native, prompt, docs]
+    needs: [changes, static, platform, darwin-kit, web-typecheck, vm, pack-native, prompt, docs]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:

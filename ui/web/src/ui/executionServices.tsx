@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react'
-import { L } from '../i18n'
+import { Fragment, useEffect, useState } from 'react'
+import { L, language } from '../i18n'
 import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
-import { errorText } from '../model/session'
+import { s, rpcErrorText } from '../wire/rpc'
 import { Button, Form, Row, Section, Spinner, TextField, Value } from './controls'
 
 const executionServices = (type: H.RequestPayload, value: H.RequestT['value']) =>
@@ -16,16 +15,44 @@ const registration = (entry: H.ExecutionServiceT): Registration => ({
   workerPublicKey: s(entry.workerPublicKey),
 })
 
+/** The worker's own HTTPS dashboard, in the UI language. The browser opens it in a
+ * tab of its own: its certificate is self-signed, so the browser asks to trust it
+ * once; compare it with the fingerprint shown here and in the worker's log. */
+const dashboardUrl = (entry: H.ExecutionServiceT) => {
+  const url = s(entry.capabilities?.dashboardUrl)
+  return url.startsWith('https://') ? `${url}?lang=${language()}` : ''
+}
+const fingerprint = (sha256: string) => sha256.toUpperCase().match(/../g)?.join(':') ?? ''
+
+/** What settings say about a worker hostd found built from another revision;
+ *  undefined for a worker this Tsugumi can use. */
+export const outdatedText = (entry: H.ExecutionServiceT, contract: number): string | undefined =>
+  entry.outdated
+    ? L('このワーカーは古い版です（契約 {0}、この Tsugumi は {1}）。ワーカーを同じ版で作り直して再起動し、「接続を確認して更新」を押してください。',
+      String(entry.capabilities?.workerContract ?? 0), String(contract))
+    : undefined
+
+/** What settings say about a service whose stored record hostd cannot read;
+ *  undefined when it can. */
+const recordErrorText = (entry: H.ExecutionServiceT): string | undefined =>
+  s(entry.recordError)
+    ? L('保存された記録を読めません（{0}）。「接続を確認して更新」を押すと記録し直します。', s(entry.recordError))
+    : undefined
+
+/** How the list shows a service: its name, and its id only when the two differ. */
+const serviceLabel = (name: string, id: string) => !name || name === id ? id : `${name} (${id})`
+
 export function ExecutionServicesSettings({ changed }: { changed: () => void }) {
   const [hostPublicKey, setHostPublicKey] = useState('')
-  function adopt(state: H.ExecutionServicesT) { setEntries(state.services); setHostPublicKey(s(state.hostPublicKey)) }
+  const [contract, setContract] = useState(0)
+  function adopt(state: H.ExecutionServicesT) { setEntries(state.services); setHostPublicKey(s(state.hostPublicKey)); setContract(state.workerContract) }
   const [entries, setEntries] = useState<H.ExecutionServiceT[]>([])
   const [edit, setEdit] = useState<Registration>()
   const [original, setOriginal] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string>()
   const [message, setMessage] = useState<string>()
-  useEffect(() => { void executionServices(H.RequestPayload.ExecutionServicesRequest, new H.ExecutionServicesRequestT()).then(adopt, (e) => setProblem(errorText(e))) }, [])
+  useEffect(() => { void executionServices(H.RequestPayload.ExecutionServicesRequest, new H.ExecutionServicesRequestT()).then(adopt, (e) => setProblem(rpcErrorText(e))) }, [])
 
   function choose(entry: Registration, id?: string) {
     const { name, endpoint, workerPublicKey, id: serviceId } = entry
@@ -46,7 +73,7 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
     setProblem(undefined)
     setMessage(undefined)
     try { await action() }
-    catch (e) { setProblem(errorText(e)) }
+    catch (e) { setProblem(rpcErrorText(e)) }
     finally { setBusy(false) }
   }
   const remeasure = (id: string | null) => void perform(async () => {
@@ -65,11 +92,16 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
         <Button disabled={!hostPublicKey} onClick={() => void perform(async () => { await navigator.clipboard.writeText(hostPublicKey) })}>{L('公開鍵をコピー')}</Button></Row>
     </Section>
     <Section title={L('実行サービス')}>
-      {entries.map((entry) => <Row key={s(entry.id)}>
-        <Button kind="borderless" disabled={busy} onClick={() => choose(registration(entry), s(entry.id))}>{s(entry.name)} ({s(entry.id)})</Button>
+      {entries.map((entry) => <Fragment key={s(entry.id)}><Row>
+        <Button kind="borderless" disabled={busy} onClick={() => choose(registration(entry), s(entry.id))}>{serviceLabel(s(entry.name), s(entry.id))}</Button>
         <span className="secondary">{s(entry.capabilities!.nativeSystem)}</span>
         <Button small disabled={busy} onClick={() => remeasure(s(entry.id))}>{L('測り直す')}</Button>
-      </Row>)}
+        {s(entry.id) !== 'local' && dashboardUrl(entry) &&
+          <Button small disabled={busy} onClick={() => window.open(dashboardUrl(entry), '_blank', 'noopener,noreferrer')}>{L('ダッシュボードを開く')}</Button>}
+      </Row>
+      {outdatedText(entry, contract) && <Row><span className="caption selectable" style={{ color: 'var(--red)' }}>{outdatedText(entry, contract)}</span></Row>}
+      {recordErrorText(entry) && <Row><span className="caption selectable" style={{ color: 'var(--red)' }}>{recordErrorText(entry)}</span></Row>}
+      </Fragment>)}
       <Row><Button disabled={busy} onClick={() => remeasure(null)}>{L('すべて測り直す')}</Button></Row>
       <Row><Button icon="plus" disabled={busy} onClick={() => choose({ id: '', name: '', endpoint: '', workerPublicKey: '' })}>{L('実行サービスを追加')}</Button></Row>
     </Section>
@@ -83,10 +115,17 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
         <TextField value={edit.workerPublicKey} mono disabled={busy || edit.id === 'local'} onChange={(value) => update('workerPublicKey', value)} />
       </Row>
       {caps && <>
+        {s(caps.workerLabel) && <Value label={L('ワーカーの表示名')} value={s(caps.workerLabel)} />}
+        {s(caps.dashboardCertificateSha256) && <Value label={L('ダッシュボードの証明書（SHA-256）')}
+          value={fingerprint(s(caps.dashboardCertificateSha256))} />}
         <Value label={L('CPU アーキテクチャ')} value={caps.systems.join(', ')} />
         <Value label={L('隔離方式')} value={L('PID 名前空間')} />
-        <Value label={L('CPU とメモリの上限')} value={caps.resourceLimits ? L('対応') : L('非対応')} />
+        <Value label={L('CPU 容量（コア）')} value={String(caps.cpuCapacityMillis / 1000)} />
+        <Value label={L('メモリ容量（GiB）')} value={(Number(caps.memoryCapacityBytes) / 2 ** 30).toLocaleString()} />
+        <Value label={L('使用量の強制上限')} value={caps.resourceLimits ? L('対応') : L('非対応')} />
         <Value label={L('最大同時ジョブ数')} value={String(caps.maxConcurrentJobs)} />
+        <Value label={L('ワーカー契約')} value={String(caps.workerContract)} />
+        <Value label={L('リビジョン')} value={s(caps.revision) || L('不明')} />
       </>}
       <Row>
         <Button kind="prominent" disabled={!valid || busy} onClick={() => void perform(async () => {
@@ -95,8 +134,12 @@ export function ExecutionServicesSettings({ changed }: { changed: () => void }) 
           const registered = next.services.find((entry) => s(entry.id) === edit.id)
           if (!registered) throw Error(L('実行サービスを登録できませんでした。'))
           adopt(next)
-          choose(registration(registered), s(registered.id))
-          setMessage(edit.id === 'local' ? L('保存しました。') : original ? L('接続を確認しました。') : L('公開鍵を登録しました。authorized_keys にホストの公開鍵を追加してから接続を確認してください。'))
+          // A new registration closes the form, so its values cannot be registered twice.
+          if (original) choose(registration(registered), s(registered.id))
+          else { setEdit(undefined); setOriginal(undefined) }
+          const outdated = original && edit.id !== 'local' ? outdatedText(registered, next.workerContract) : undefined
+          if (outdated) setProblem(outdated)
+          else setMessage(edit.id === 'local' ? L('保存しました。') : original ? L('接続を確認しました。') : L('公開鍵を登録しました。authorized_keys にホストの公開鍵を追加してから接続を確認してください。'))
           changed()
         })}>{edit.id === 'local' ? L('保存') : original ? L('接続を確認して更新') : L('登録')}</Button>
         {original && original !== 'local' && <Button kind="destructive" disabled={busy} onClick={() => void perform(async () => {

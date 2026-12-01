@@ -12,19 +12,23 @@ add_library(tsugumi_host_core STATIC
   ${_tsugumi_host_agent_sources}
   ${_tsugumi_host_transport_sources}
   ${_tsugumi_host_util_sources}
-  ${PROJECT_SOURCE_DIR}/hostd/src/access.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/decisions.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/store.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/process_lock.cc
   ${_tsugumi_host_settings_sources}
+  ${PROJECT_SOURCE_DIR}/hostd/src/demo_index.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/demo_references.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/agent_exclude.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/registry.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/conversation_host.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/agent_process.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/attached_folder.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/input_types.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/format.cc
   ${_tsugumi_host_versions_sources}
   ${PROJECT_SOURCE_DIR}/hostd/src/comments.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/save.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/save_plan.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/file_miss.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/project_edit.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/project_operations.cc
@@ -65,6 +69,12 @@ add_executable(tsugumi-hostd ${PROJECT_SOURCE_DIR}/hostd/src/main.cc)
 target_include_directories(tsugumi-hostd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/private)
 target_link_libraries(tsugumi-hostd PRIVATE tsugumi_host_core)
 install(TARGETS tsugumi-hostd RUNTIME DESTINATION bin)
+# The Agent process hostd starts, supervises and restarts.
+add_executable(tsugumi-agentd ${PROJECT_SOURCE_DIR}/hostd/agent/src/agentd_main.cc)
+target_include_directories(tsugumi-agentd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/private ${CMAKE_CURRENT_SOURCE_DIR}/agent/private)
+target_link_libraries(tsugumi-agentd PRIVATE tsugumi_host_core)
+install(TARGETS tsugumi-agentd RUNTIME DESTINATION bin)
+add_dependencies(tsugumi-hostd tsugumi-agentd)
 install(FILES ${TSUGUMI_GEN_DIR}/bfbs/agent.bfbs ${TSUGUMI_GEN_DIR}/bfbs/host.bfbs ${TSUGUMI_GEN_DIR}/bfbs/tsugumi.bfbs
   DESTINATION share/tsugumi/protocol)
 

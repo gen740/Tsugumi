@@ -11,8 +11,8 @@ namespace D = Tsugumi::Data;
 
 namespace {
 
-auto display_note(std::string session, std::string bytes, uint64_t credit)
-    -> Note {
+auto display_note(std::string session, std::string bytes,
+                  flatbuffers::Optional<uint64_t> credit) -> Note {
   Note note;
   note.kind = Note::Kind::Display;
   note.approx_bytes = bytes.size() + session.size() + 1024;
@@ -60,6 +60,7 @@ struct Server::State : RequestSink {
   };
   struct Credit {
     std::string subscription;
+    bool closing = false;
     size_t used = 0;
     std::map<uint64_t, size_t> messages;
     size_t queued = 0;
@@ -161,7 +162,7 @@ void Server::stop() {
   state_->transport.stop();
   {
     std::lock_guard lock(state_->relay_mutex);
-    for (const auto& [key, credit] : state_->credits) State::discard(credit);
+    for (const auto& [_, credit] : state_->credits) State::discard(credit);
     state_->credits.clear();
   }
 }
@@ -199,11 +200,31 @@ auto Server::view_note(ConnId conn, const std::string& subscription, Note note)
   });
 }
 
-auto Server::close_view(ConnId conn, const std::string& session) -> void {
+auto Server::close_view(ConnId conn, const std::string& session, bool deliver)
+    -> void {
   std::lock_guard lock(state_->relay_mutex);
   const auto found = state_->credits.find({conn, session});
   if (found == state_->credits.end()) return;
-  State::discard(found->second);
+  auto& credit = found->second;
+  if (deliver) {
+    if (credit.closing) return;
+    credit.closing = true;
+    for (auto* queue : {&credit.pending, &credit.ingress}) {
+      for (auto& item : *queue) {
+        if (item.complete) item.complete();
+        view_note(conn, credit.subscription,
+                  display_note(session, std::move(item.bytes), flatbuffers::nullopt));
+      }
+      queue->clear();
+    }
+    // Earlier sends still consult their credit on the transport lane.
+    state_->transport.ordered(conn, [this, key = found->first] {
+      std::lock_guard lock(state_->relay_mutex);
+      state_->credits.erase(key);
+    });
+    return;
+  }
+  State::discard(credit);
   state_->credits.erase(found);
 }
 
@@ -216,7 +237,8 @@ auto Server::display(ConnId conn, const std::string& session, std::string bytes,
                      std::function<void()> complete) -> void {
   std::lock_guard lock(state_->relay_mutex);
   const auto found = state_->credits.find({conn, session});
-  if (found == state_->credits.end() || bytes.size() > TSUGUMI_MESSAGE_MAX) {
+  if (found == state_->credits.end() || found->second.closing ||
+      bytes.size() > TSUGUMI_MESSAGE_MAX) {
     if (complete) complete();
     return;
   }

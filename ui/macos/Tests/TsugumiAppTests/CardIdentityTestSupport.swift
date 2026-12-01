@@ -20,7 +20,7 @@ import TsugumiLauncher
     let normalized = name.lowercased().replacingOccurrences(of: #"[^a-z0-9_]+"#, with: "_", options: .regularExpression)
       .replacingOccurrences(of: #"^[^a-z]+"#, with: "", options: .regularExpression)
     let stem = normalized.isEmpty ? "card" : normalized
-    let used = prefix.isEmpty ? Set(session.definitionDrafts.keys).union(session.cards(in: []).compactMap { $0["id"]?.string })
+    let used = prefix.isEmpty ? Set(session.confirmedDefinitionDrafts.keys).union(session.cards(in: []).compactMap { $0["id"]?.string })
       : Set(session.external(prefix)?.definitions.keys.map { $0 } ?? [])
     var id = String(stem.prefix(64))
     var n = 2
@@ -33,10 +33,11 @@ import TsugumiLauncher
     return id
   }
   var references: [String: Set<String>] = [:]
-  session.referenceIdProvider = { kind, scope, occupied in
+  session.referenceIdProvider = { identifierKind, scope, occupied in
+    let kind = String(describing: identifierKind)
     let key = kind + ":" + scope
     var used = (references[key] ?? []).union(occupied)
-    let prefix = kind == "comment" ? "" : kind + "-"
+    let prefix = identifierKind == .comment ? "" : kind + "-"
     var number = used.count + 1
     while used.contains(prefix + String(number)) { number += 1 }
     let id = prefix + String(number)
@@ -55,9 +56,10 @@ func fixtureCardJSON(_ kind: CardKind, _ fields: [(String, JSONValue)] = []) -> 
 
 func fixtureProjectJSON(_ fields: String = "{}") -> String {
   var project: JSONValue = .object([
-    ("formatVersion", .int(1)), ("name", .string("t")), ("nixPath", .array([])),
+    ("name", .string("t")), ("nixPath", .array([])),
     ("trackedPaths", .array([])), ("agentExclude", .array([])), ("recordLogs", .bool(true)), ("recordIO", .bool(false)),
     ("logLimitBytes", .int(134217728)), ("outputLimitBytes", .int(68719476736)), ("outputLimitEntries", .int(1000)),
+    ("runWorkerLimit", .int(4096)), ("maxConcurrency", .int(4)), ("nixJobs", .int(0)), ("nixCores", .int(0)),
     ("canvas", .object([("cards", .array([])), ("connections", .array([]))])),
   ])
   for (key, value) in (try! JSONValue.parse(fields)).object ?? [] { project[key] = value }
@@ -72,10 +74,10 @@ func fixtureProjectJSON(_ fields: String = "{}") -> String {
   session.prepareLayout = { _, layout, _ in layout }
   let snapshot = Tsugumi_RPC_ProjectSnapshotT()
   let ids = cards.map { #"{"id":"\#($0.id)"}"# }.joined(separator: ",")
-  snapshot.rev = 0; snapshot.projectJson = fixtureProjectJSON(#"{"canvas":{"cards":[\#(ids)],"connections":[]}}"#)
+  snapshot.rev = 0; snapshot.project = wireProject(fixtureProjectJSON(#"{"canvas":{"cards":[\#(ids)],"connections":[]}}"#))
   snapshot.layout = fixtureLayout(layout)
   snapshot.definitions = cards.map { card in
-    let definition = Tsugumi_RPC_DefinitionT(); definition.id = card.id; definition.cardJson = card.card
+    let definition = Tsugumi_RPC_DefinitionT(); definition.id = card.id; definition.card = wireCard(card.card)
     definition.readme = Documents.printReadme(title: card.id, description: "", body: "")
     return definition
   }
@@ -87,16 +89,21 @@ func fixtureProjectJSON(_ fields: String = "{}") -> String {
 func fixtureLayout(_ text: String) -> [UInt8] {
   guard let view = try? JSONValue.parse(text) else { return [] }
   var layout = Tsugumi_Layout_LayoutT()
-  layout.flow = view["flow"]?.string
   layout.boundary = nil
   layout.cards = (view["cards"]?.object ?? []).map { id, placement in
     let card = Tsugumi_Layout_CardPlaceT()
     card.key = id
     card.x = placement["x"]?.double
     card.y = placement["y"]?.double
-    card.collapsed = placement["collapsed"]?.bool
     card.inputOrder = placement["inputOrder"]?.array?.compactMap(\.string) ?? []
     card.outputOrder = placement["outputOrder"]?.array?.compactMap(\.string) ?? []
+    card.junctions = (placement["junctions"]?.array ?? []).map { value in
+      let junction = Tsugumi_Layout_JunctionT()
+      junction.port = value["port"]?.string ?? ""
+      junction.x = value["x"]?.double
+      junction.y = value["y"]?.double
+      return junction
+    }
     return card
   }
   layout.notes = (view["notes"]?.array ?? []).map { value in
@@ -124,4 +131,16 @@ func fixtureLayout(_ text: String) -> [UInt8] {
   let root = Tsugumi_Layout_Layout.pack(&builder, obj: &layout)
   Tsugumi_Layout_Layout.finish(&builder, end: root)
   return builder.sizedByteArray
+}
+
+func wireProject(_ text: String) -> Tsugumi_Document_ProjectT {
+  Tsugumi_Document_ProjectT(fileValue: try! JSONValue.parse(text))
+}
+
+func wireCard(_ text: String) -> Tsugumi_Document_CardT {
+  Tsugumi_Document_CardT(fileValue: try! JSONValue.parse(text))
+}
+
+func wireComments(_ text: String) -> Tsugumi_Document_CommentsT {
+  Tsugumi_Document_CommentsT(fileValue: try! JSONValue.parse(text))
 }

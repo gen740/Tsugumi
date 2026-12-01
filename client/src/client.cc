@@ -175,7 +175,7 @@ struct Connection::State {
   auto Deadline() -> std::optional<std::chrono::steady_clock::time_point> {
     std::lock_guard lock(mutex);
     std::optional<std::chrono::steady_clock::time_point> deadline;
-    for (const auto& [id, request] : pending)
+    for (const auto& [_, request] : pending)
       if (request.deadline && (!deadline || *request.deadline < *deadline))
         deadline = request.deadline;
     return deadline;
@@ -285,6 +285,9 @@ struct Connection::State {
       Invoke(completion, {{}, std::move(error)});
       return 0;
     }
+    if (timeout.count() > 0) {
+      if (auto current = transport.lock()) current->DeadlineChanged();
+    }
     return id;
   }
 };
@@ -294,9 +297,9 @@ auto TransportConfiguration(const Options& options) -> TransportOptions {
   auto result = static_cast<const TransportOptions&>(options);
   if (result.subprotocol.empty())
     result.subprotocol =
-        options.protocol == Protocol::Agent  ? "tsugumi.agent.v1"
-        : options.protocol == Protocol::Host ? "tsugumi.host.v1"
-                                             : "tsugumi.rpc.v1";
+        options.protocol == Protocol::Agent  ? "tsugumi.agent.v0"
+        : options.protocol == Protocol::Host ? "tsugumi.host.v0"
+                                             : "tsugumi.rpc.v0";
   return result;
 }
 }  // namespace

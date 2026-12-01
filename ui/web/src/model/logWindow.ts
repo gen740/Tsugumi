@@ -13,21 +13,23 @@ const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 export const decodeLog = (text: LogSliceT['text']) =>
   typeof text === 'string' ? text : decoder.decode(text ?? undefined)
 
-export async function readLogFile(size: number, read: (offset: bigint) => Promise<LogSliceT>): Promise<Blob> {
+export async function readLogFile(first: LogSliceT, read: (offset: bigint) => Promise<LogSliceT>): Promise<Blob> {
   const chunks: Uint8Array<ArrayBuffer>[] = []
+  const size = first.sizeBytes ?? 0n
   let offset = 0n
+  let slice = first
   while (offset < size) {
-    const slice = await read(offset)
     const next = slice.nextOffset ?? offset
     if (slice.offset !== offset || !(slice.text instanceof Uint8Array) || next - offset !== BigInt(slice.text.length) || next <= offset)
       throw new Error('Invalid log range while exporting')
-    chunks.push(slice.text.slice())
+    chunks.push(slice.text.slice(0, Number(size - offset)))
     offset = next
+    if (offset < size) slice = await read(offset)
   }
-  return new Blob(chunks).slice(0, size, 'text/plain')
+  return new Blob(chunks, { type: 'text/plain' })
 }
 
-export type LogForm = 'terminal' | 'journal'
+export type LogForm = 'terminal' | 'journal' | 'saveStages'
 export interface LogSlice {
   text: string
   offset: number
@@ -89,7 +91,7 @@ function page(slice: LogSlice, form: LogForm): Page {
   let lf = slice.text.indexOf('\n', start)
   while (lf >= 0) {
     const raw = slice.text.slice(start, lf)
-    const line = form === 'terminal' ? raw : journalLine(raw)
+    const line = form === 'saveStages' ? journalLine(raw) : raw
     const cells = form === 'terminal' ? cellCount(raw) : 0
     if (cells >= FRAGMENT_CELLS) {
       for (const part of terminalFragments(raw, projectedOffset, true)) {
@@ -98,7 +100,7 @@ function page(slice: LogSlice, form: LogForm): Page {
       block = undefined
     } else if (line !== undefined) {
       if (!block || block.lines.length === BLOCK_LINES || (line.length > 4096 && block.lines.length > 0)) {
-        block = { first: number, key: `lines:${number}`, lines: [], numbers: form === 'journal' ? [] : undefined }
+        block = { first: number, key: `lines:${number}`, lines: [], numbers: form === 'saveStages' ? [] : undefined }
         body.push(block)
       }
       block.lines.push(line)
@@ -205,7 +207,7 @@ export class LogWindow {
     const add = (key: string, number: number, raw: string) => {
       const previous = this.boundaryBlocks.get(key)
       const text = previous?.raw === raw ? previous.block.lines[0]
-        : this.form === 'terminal' ? raw : journalLine(raw)
+        : this.form === 'saveStages' ? journalLine(raw) : raw
       if (text === undefined) return
       const block = previous?.raw === raw ? previous.block : { key, first: number, lines: [text] }
       blocks.push(block)
@@ -215,7 +217,7 @@ export class LogWindow {
       const line = pieces
       pieces = []
       const first = line[0], last = line.at(-1)
-      if (!first || (this.form === 'journal' && (!first.starts || !last?.ends))) return
+      if (!first || (this.form !== 'terminal' && (!first.starts || !last?.ends))) return
       const text = line.map((piece) => piece.text).join('')
       const long = this.form === 'terminal' && cellCount(text) >= FRAGMENT_CELLS
       if (long) {

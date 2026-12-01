@@ -11,6 +11,11 @@ namespace R = Tsugumi::RemoteWorker;
 namespace P = Tsugumi::RPC;
 namespace S = Tsugumi::Service;
 
+// What a reader shows of a captured frame (tsugumi trace).
+auto Text(const Content& content) -> std::string {
+  return Render(content.bytes).value_or("");
+}
+
 auto Bytes(flatbuffers::FlatBufferBuilder& builder) -> std::string {
   return {reinterpret_cast<const char*>(builder.GetBufferPointer()),
           builder.GetSize()};
@@ -31,7 +36,7 @@ auto Request(T value, uint64_t id = 7) -> std::string {
 auto FailureReply() -> std::string {
   flatbuffers::FlatBufferBuilder builder;
   S::FailureT error;
-  error.code = "invalid_request";
+  error.code = S::FailureCode::invalid_request;
   error.message = "No such request";
   H::ReplyT reply;
   reply.value.Set(std::move(error));
@@ -91,13 +96,13 @@ TEST_F(RpcTrace, TraceRecordsMetadataAndCorrelatesRepliesWithoutContent) {
   EXPECT_EQ(entries[0].request_id, 7);
   EXPECT_EQ(entries[0].bytes, request.size());
   EXPECT_GT(entries[0].unix_micros, 0);
-  EXPECT_TRUE(entries[0].content.json.empty());
+  EXPECT_TRUE(entries[0].content.bytes.empty());
   EXPECT_EQ(entries[1].direction, Direction::Reply);
   EXPECT_EQ(entries[1].type, "Failure");
   EXPECT_EQ(entries[1].request_id, 7);
   EXPECT_EQ(entries[1].failure, "invalid_request");
   EXPECT_TRUE(entries[1].elapsed_micros.has_value());
-  EXPECT_TRUE(entries[1].content.json.empty());
+  EXPECT_TRUE(entries[1].content.bytes.empty());
 }
 
 TEST_F(RpcTrace, SnapshotWatchWakesOnceUntilTheNextRead) {
@@ -128,8 +133,7 @@ TEST_F(RpcTrace, CaptureDecodesAndClearsContentOnModeChange) {
   ObserveFrame(Request(settings));
   auto entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_NE(entries[0].content.json.find("\"profile\": \"desktop\""),
-            std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("\"profile\": \"desktop\""));
   const auto captured = entries.back().sequence;
   SetMode(Mode::Trace);
   const auto delta = Read({}, captured);
@@ -137,13 +141,13 @@ TEST_F(RpcTrace, CaptureDecodesAndClearsContentOnModeChange) {
   EXPECT_EQ(delta.cleared_through, captured);
   entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_TRUE(entries[0].content.json.empty());
+  EXPECT_TRUE(entries[0].content.bytes.empty());
   EXPECT_EQ(entries[0].type, "SettingsGetRequest");
 
   SetMode(Mode::Capture);
   ObserveFrame(Request(settings));
   SetMode(Mode::Off);
-  EXPECT_TRUE(Entries().back().content.json.empty());
+  EXPECT_TRUE(Entries().back().content.bytes.empty());
 }
 
 TEST_F(RpcTrace, CaptureDecodesSparseProjectUnionTags) {
@@ -161,8 +165,7 @@ TEST_F(RpcTrace, CaptureDecodesSparseProjectUnionTags) {
 
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 1);
-  EXPECT_NE(entries[0].content.json.find("ProjectActivityRequest"),
-            std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("ProjectActivityRequest"));
 }
 
 TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
@@ -174,10 +177,9 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
 
   H::ProviderSetRequestT provider;
   provider.profile = "desktop";
-  provider.id = "openai";
+  provider.id = Tsugumi::Service::ProviderId::openai;
   provider.provider = std::make_unique<H::ProviderInputT>();
   provider.provider->api_key = "private-api-key";
-  provider.provider->model = "test-model";
   ObserveFrame(Request(provider));
 
   H::SettingsUpdateRequestT settings;
@@ -185,21 +187,26 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
   settings.revision = "host:0";
   auto change = std::make_unique<H::SettingT>();
   change->key = "credential";
-  change->value_json = "\"opaque-secret\"";
+  H::StructuredValueT secret;
+  secret.kind = H::ValueKind::String;
+  secret.text = "opaque-secret";
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(H::StructuredValue::Pack(builder, &secret));
+  change->value.assign(builder.GetBufferPointer(),
+                       builder.GetBufferPointer() + builder.GetSize());
   settings.changes.push_back(std::move(change));
   ObserveFrame(Request(settings));
 
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 3);
-  EXPECT_NE(entries[0].content.json.find("MacOS"), std::string::npos);
-  EXPECT_NE(entries[1].content.json.find("test-model"), std::string::npos);
-  EXPECT_NE(entries[2].content.json.find("credential"), std::string::npos);
-  EXPECT_EQ(entries[0].content.json.find("private-host-token"),
-            std::string::npos);
-  EXPECT_EQ(entries[1].content.json.find("private-api-key"), std::string::npos);
-  EXPECT_EQ(entries[2].content.json.find("opaque-secret"), std::string::npos);
+  EXPECT_TRUE(Text(entries[0].content).contains("MacOS"));
+  EXPECT_TRUE(Text(entries[1].content).contains("desktop"));
+  EXPECT_TRUE(Text(entries[2].content).contains("credential"));
+  EXPECT_FALSE(entries[0].content.bytes.contains("private-host-token"));
+  EXPECT_FALSE(entries[1].content.bytes.contains("private-api-key"));
+  EXPECT_FALSE(entries[2].content.bytes.contains("opaque-secret"));
   for (const auto& entry : entries)
-    EXPECT_STREQ(entry.content.omission, "redacted");
+    EXPECT_EQ(entry.content.omission, Omission::redacted);
 }
 
 TEST_F(RpcTrace, RemoteBrokerCapabilityIsRedacted) {
@@ -221,9 +228,9 @@ TEST_F(RpcTrace, RemoteBrokerCapabilityIsRedacted) {
   ASSERT_EQ(entries.size(), 1);
   EXPECT_EQ(entries[0].type, "ProbeRequest");
   EXPECT_FALSE(entries[0].request_id);
-  EXPECT_NE(entries[0].content.json.find("ProbeRequest"), std::string::npos);
-  EXPECT_EQ(entries[0].content.json.find("private-"), std::string::npos);
-  EXPECT_STREQ(entries[0].content.omission, "redacted");
+  EXPECT_TRUE(Text(entries[0].content).contains("ProbeRequest"));
+  EXPECT_FALSE(entries[0].content.bytes.contains("private-"));
+  EXPECT_EQ(entries[0].content.omission, Omission::redacted);
 }
 
 TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
@@ -247,21 +254,21 @@ TEST_F(RpcTrace, CapsMetadataAndContentIndependently) {
   size_t total = 0;
   bool evicted = false;
   for (const auto& entry : entries) {
-    total += entry.content.json.size();
-    evicted |= std::string_view(entry.content.omission) == "evicted";
+    total += entry.content.bytes.size();
+    evicted |= entry.content.omission == Omission::evicted;
   }
   EXPECT_LE(total, kMaxContentBytes);
   EXPECT_TRUE(evicted);
   const auto delta = Read({}, entries.back().sequence);
   EXPECT_TRUE(delta.entries.empty());
   EXPECT_GT(delta.evicted_through, delta.cleared_through);
-  EXPECT_FALSE(entries.back().content.json.empty());
+  EXPECT_FALSE(entries.back().content.bytes.empty());
 
   settings.profile.resize(kMaxFrameToDecode + 1, 'a');
   ObserveFrame(Request(settings));
   entries = Entries();
-  EXPECT_STREQ(entries.back().content.omission, "size");
-  EXPECT_TRUE(entries.back().content.json.empty());
+  EXPECT_EQ(entries.back().content.omission, Omission::size);
+  EXPECT_TRUE(entries.back().content.bytes.empty());
 }
 
 }  // namespace

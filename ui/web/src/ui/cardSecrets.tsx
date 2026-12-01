@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react'
 import { L } from '../i18n'
 import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
-import { errorText, ProjectSession } from '../model/session'
+import { s, rpcErrorText } from '../wire/rpc'
+import { ProjectSession } from '../model/session'
 import { useObserve } from '../model/observable'
 import { Button, Empty, Form, Row, Section, Spinner, TextField } from './controls'
 
@@ -26,14 +26,14 @@ export function CardSecretsSettings({ session }: { session: ProjectSession }) {
   const adopt = (list: H.CardSecretListT) => setNames(list.names.map((n) => s(n)))
   useEffect(() => {
     if (!project) return
-    void cardSecrets(H.RequestPayload.CardSecretListRequest, new H.CardSecretListRequestT(project)).then(adopt, (e) => setProblem(errorText(e)))
+    void cardSecrets(H.RequestPayload.CardSecretListRequest, new H.CardSecretListRequestT(project)).then(adopt, (e) => setProblem(rpcErrorText(e)))
   }, [project])
   async function perform(action: () => Promise<void>) {
     setBusy(true)
     setProblem(undefined)
     setMessage(undefined)
     try { await action() }
-    catch (e) { setProblem(errorText(e)) }
+    catch (e) { setProblem(rpcErrorText(e)) }
     finally { setBusy(false) }
   }
   const valid = validName(name) && value.length > 0

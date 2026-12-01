@@ -27,26 +27,25 @@ auto Value(const OperationReply& reply) -> json::Members {
   const auto envelope = json::Object(reply.json);
   const auto value = json::Object(json::Get(envelope, "value", "{}"));
   if (json::Text(envelope, "reply") == "Failure")
-    throw Failure(json::Text(value, "kind"), json::Text(value, "diagnostic"));
+    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
+                  json::Text(value, "diagnostic"));
   return value;
 }
-auto Bytes(const std::string& value) -> std::string {
+auto DecodeFilePageBytes(const std::string& value) -> std::string {
   if (value.starts_with('"')) return json::String(value);
   std::string decoded;
   if (!crypto::base64_decode(json::Text(json::Object(value), "base64"),
                              decoded))
-    throw Failure("invalid_request", "invalid file bytes");
+    throw Failure(FailureCode::invalid_request, "invalid file bytes");
   return decoded;
 }
-auto Change(const std::string& kind, json::Members value) -> std::string {
-  return json::Encode(json::Members{{"value_type", json::Quote(kind)},
-                                    {"value", json::Encode(value)}});
-}
+
 auto Prefix(const std::string& path) -> std::string {
   if (path.empty()) return {};
   if (!fs::valid_relative_path(path) ||
       !IsExternalDocument(path + "/tsugumi.json", "tsugumi.json"))
-    throw Failure("invalid_path", "project_path must name an external project");
+    throw Failure(FailureCode::invalid_path,
+                  "project_path must name an external project");
   return path + '/';
 }
 auto ReadLayouts(TemplateFiles files) -> TemplateFiles {
@@ -92,7 +91,7 @@ auto UpdatedLock(const std::string& path, const std::string& project,
                  const OperationCall& call) -> std::string {
   const auto declarations = NixPath(project);
   if (!name.empty() && !declarations.contains(name))
-    throw Failure("not_found", "Undeclared nixPath name " + name);
+    throw Failure(FailureCode::not_found, "Undeclared nixPath name " + name);
   std::map<std::string, std::string> locked;
   if (old) {
     for (auto& raw : json::Array(json::Object(*old).at("entries"))) {
@@ -102,11 +101,8 @@ auto UpdatedLock(const std::string& path, const std::string& project,
   }
   for (const auto& [key, entry] : declarations) {
     if (!name.empty() && name != key) continue;
+    // An explicit update re-resolves the URL even when it is unchanged.
     const auto url = json::Object(entry).at("url");
-    if (const auto found = locked.find(key);
-        found != locked.end() &&
-        json::Text(json::Object(found->second), "url") == json::String(url))
-      continue;
     auto source = Value(call("nix_path_lock_source", {{"url", url}}));
     source.emplace("name", json::Quote(key));
     source.emplace("url", url);
@@ -119,18 +115,16 @@ auto UpdatedLock(const std::string& path, const std::string& project,
 }
 
 // Expand transformations into guarded file edits against this inspection only.
-auto Prepare(
-    const H::ProjectOperationBodyUnion& body, const SaveBase& base,
-    const EditFileRead& read,
-    const std::function<void(const std::string&)>& authorize,
-    const OperationContext& context, const OperationCall& call)
-    -> json::Members {
+auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
+             const EditFileRead& read,
+             const std::function<void(const std::string&)>& authorize,
+             const OperationContext& context, const OperationCall& call)
+    -> SavePlan {
   if (const auto* edits = body.AsProjectEdits())
     return PrepareProjectEdits(*edits, base, read, authorize);
   if (const auto* replacement = body.AsProjectReplaceDocuments()) {
-    if (replacement->expected_rev !=
-        json::UInt(json::Get(base.snapshot, "rev")))
-      throw Failure("revision_conflict",
+    if (replacement->expected_rev != base.revision)
+      throw Failure(FailureCode::revision_conflict,
                     "Raw document revision changed; reload before applying");
     H::ProjectEditsT edits;
     for (const auto& document : replacement->documents) {
@@ -159,8 +153,7 @@ auto Prepare(
         continue;
       edits.edits.push_back(std::move(entry));
     }
-    if (edits.edits.empty())
-      return {{"base_rev", json::Get(base.snapshot, "rev")}, {"changes", "[]"}};
+    if (edits.edits.empty()) return NewSavePlan(base.revision);
     return PrepareProjectEdits(edits, base, read, authorize);
   }
   EditFiles staged, originals;
@@ -187,14 +180,16 @@ auto Prepare(
   auto empty = [&](const std::string& prefix) {
     for (const auto& path : paths)
       if (path.starts_with(prefix))
-        throw Failure("value_conflict", "destination already exists: " + path);
+        throw Failure(FailureCode::value_conflict,
+                      "destination already exists: " + path);
     for (const auto& [path, value] : staged)
       if (value && path.starts_with(prefix))
-        throw Failure("value_conflict", "destination already exists: " + path);
+        throw Failure(FailureCode::value_conflict,
+                      "destination already exists: " + path);
   };
   auto required = [&](const std::string& path) {
     const auto bytes = get(path);
-    if (!bytes) throw Failure("not_found", path);
+    if (!bytes) throw Failure(FailureCode::not_found, path);
     return *bytes;
   };
   std::string prefix;
@@ -219,16 +214,16 @@ auto Prepare(
   else if (const auto* update = body.AsProjectUpdateNixPathLock())
     prefix = Prefix(update->project_path);
   else if (const auto* parameter = body.AsProjectRewriteParamLiteral()) {
-    const auto at_rev = json::Get(base.snapshot, "rev");
-    const auto rev = json::UInt(json::String(at_rev, at_rev));
-    if (!parameter->expected_rev || *parameter->expected_rev != rev)
-      throw Failure("revision_conflict", "Card settings revision changed");
+    const auto at_rev = json::Quote(std::to_string(base.revision));
+    if (!parameter->expected_rev || *parameter->expected_rev != base.revision)
+      throw Failure(FailureCode::revision_conflict,
+                    "Card settings revision changed");
     if (!parameter->card || parameter->card->segments.empty())
-      throw Failure("invalid_request", "Choose a Card");
+      throw Failure(FailureCode::invalid_request, "Choose a Card");
     std::vector<std::string> segments;
     for (const auto& segment : parameter->card->segments) {
       if (!valid_name(segment))
-        throw Failure("invalid_request", "Invalid Card id");
+        throw Failure(FailureCode::invalid_request, "Invalid Card id");
       segments.push_back(json::Quote(segment));
     }
     const auto card =
@@ -241,38 +236,32 @@ auto Prepare(
     const auto file = json::Text(rewritten, "path");
     if (authorize) authorize(file);
     const auto hash = json::Text(rewritten, "base_hash");
-    const auto same_source = [&](const std::string& raw) {
-      const auto source = json::Object(raw);
-      return json::Text(source, "path") == file &&
-             json::Text(source, "hash") == hash;
-    };
-    if (hash.empty() || !std::ranges::any_of(
-                            json::Array(json::Get(base.snapshot, "sources", "[]")),
-                            same_source))
-      throw Failure("source_changed", file + " changed during the edit");
+    const auto found = base.sources.find(file);
+    if (hash.empty() || found == base.sources.end() ||
+        found->second.hash != hash)
+      throw Failure(FailureCode::source_changed,
+                    file + " changed during the edit");
     const auto replacement = json::Text(rewritten, "text");
-    std::vector<std::string> changes;
+    auto plan = NewSavePlan(base.revision);
     if (crypto::sha256_hex(replacement) != hash)
-      changes.push_back(Change("PutSource", {{"path", json::Quote(file)},
-                                             {"base_hash", json::Quote(hash)},
-                                             {"bytes", json::Quote(replacement)}}));
-    return {{"base_rev", at_rev}, {"changes", json::Encode(changes)}};
+      EditSource(plan, file, hash, replacement);
+    return plan;
   } else if (const auto* add = body.AsTemplateAdd()) {
     if (!TemplateName(add->name) || !context.read_template_source)
-      throw Failure("invalid_request", "Cannot add this template");
+      throw Failure(FailureCode::invalid_request, "Cannot add this template");
     const auto destination = "templates/" + add->name + '/';
     empty(destination);
     const auto contents = context.read_template_source(*add);
     for (const auto& [path, bytes] : contents.files)
       put(destination + path, bytes);
   } else
-    throw Failure("invalid_request", "missing operation body");
+    throw Failure(FailureCode::invalid_request, "missing operation body");
   const auto project = required(prefix + "tsugumi.json");
   if (const auto* update = body.AsProjectUpdateNixPathLock()) {
     const auto path = prefix + "tsugumi.lock";
     const auto previous = get(path);
     put(path, UpdatedLock(path, project, previous, update->name, call));
-    return ProjectSaveChanges(base, originals, staged, {});
+    return ProjectSaveChanges(base, originals, staged, {}, LockWrite::UpdatePins);
   }
   const auto layout_path = prefix + "layout.bin";
   auto read_layout = [&] { return get(layout_path).value_or("{}"); };
@@ -305,7 +294,7 @@ auto Prepare(
   auto place = [&](const std::string& id, double x, double y,
                    bool automatic = false) {
     if (!valid_name(id))
-      throw Failure("invalid_request", "invalid Card id: " + id);
+      throw Failure(FailureCode::invalid_request, "invalid Card id: " + id);
     auto root = json::Object(required(prefix + "tsugumi.json"),
                              prefix + "tsugumi.json");
     auto graph = json::Object(json::Get(root, "canvas", "{}"),
@@ -314,7 +303,8 @@ auto Prepare(
                              prefix + "tsugumi.json.canvas.cards");
     for (const auto& raw : cards)
       if (json::Text(json::Object(raw), "id") == id)
-        throw Failure("value_conflict", "Card already exists: " + id);
+        throw Failure(FailureCode::value_conflict,
+                      "Card already exists: " + id);
     cards.push_back(json::Encode(json::Members{{"id", json::Quote(id)}}));
     graph["cards"] = json::Encode(cards);
     root["canvas"] = json::Encode(graph);
@@ -422,9 +412,9 @@ auto Prepare(
     if (selection->action == H::ProjectSelectionAction::Place) {
       for (const auto& id : selection->cards) {
         if (!valid_name(id))
-          throw Failure("invalid_request", "Invalid Card id");
+          throw Failure(FailureCode::invalid_request, "Invalid Card id");
         if (!get(prefix + "definitions/" + id + "/_card.json"))
-          throw Failure("target_missing", "Definition: " + id);
+          throw Failure(FailureCode::target_missing, "Definition: " + id);
         place(id, selection->x, selection->y);
       }
     } else {
@@ -432,7 +422,7 @@ auto Prepare(
                                       selection->cards.end());
       for (const auto& id : ids)
         if (!valid_name(id))
-          throw Failure("invalid_request", "invalid Card id: " + id);
+          throw Failure(FailureCode::invalid_request, "invalid Card id: " + id);
       auto root = json::Object(project, prefix + "tsugumi.json");
       auto graph = json::Object(json::Get(root, "canvas", "{}"),
                                 prefix + "tsugumi.json.canvas");
@@ -445,7 +435,7 @@ auto Prepare(
       if (definitions) {
         for (const auto& raw : cards)
           if (ids.contains(json::Text(json::Object(raw), "id")))
-            throw Failure("value_conflict",
+            throw Failure(FailureCode::value_conflict,
                           "Cannot delete a placed definition");
       }
       if (deleting || definitions) {
@@ -468,10 +458,9 @@ auto Prepare(
         }
         auto wires = json::Array(json::Get(graph, "connections", "[]"),
                                  prefix + "tsugumi.json.canvas.connections");
-        const auto selected_wires = json::Array(
-            selection->connections_json.empty() ? "[]"
-                                                : selection->connections_json,
-            "connections_json");
+        std::vector<std::string> selected_wires;
+        for (const auto& wire : selection->connections)
+          selected_wires.push_back(StructuredText(*wire));
         for (const auto& raw : selected_wires) {
           const auto wire = json::Object(raw);
           for (const auto* side : {"from", "to"}) {
@@ -479,7 +468,8 @@ auto Prepare(
             const auto port = json::Text(end, "port");
             if (!valid_name(json::Text(end, "card")) ||
                 (!port.empty() && !valid_name(port)))
-              throw Failure("invalid_request", "Invalid wire endpoint");
+              throw Failure(FailureCode::invalid_request,
+                            "Invalid wire endpoint");
           }
         }
         std::erase_if(wires, [&](const auto& raw) {
@@ -537,8 +527,7 @@ auto Prepare(
                   json::Object(raw, prefix + "layout.bin.notes[" +
                                         std::to_string(note_index++) + "]"),
                   "id");
-              return std::find(selection->notes.begin(), selection->notes.end(),
-                               id) != selection->notes.end();
+              return std::ranges::contains(selection->notes, id);
             });
             layout["notes"] = json::Encode(notes);
           }
@@ -579,7 +568,8 @@ auto Prepare(
   } else if (const auto* connect = body.AsProjectConnect()) {
     json::Members definitions;
     for (const auto& id : {connect->from_card, connect->to_card}) {
-      if (!valid_name(id)) throw Failure("invalid_request", "Invalid Card id");
+      if (!valid_name(id))
+        throw Failure(FailureCode::invalid_request, "Invalid Card id");
       const auto path = prefix + "definitions/" + id + "/_card.json";
       if (base.files.contains(path))
         definitions[id] =
@@ -600,7 +590,7 @@ auto Prepare(
   } else if (const auto* copy = body.AsProjectTemplateCopy()) {
     if (!TemplateName(copy->name) || !std::isfinite(copy->x) ||
         !std::isfinite(copy->y))
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "Invalid template selection or position");
     DocumentTemplate contents;
     if (copy->store == H::TemplateStore::Host) {
@@ -611,14 +601,12 @@ auto Prepare(
       if (authorize) authorize(source);
       size_t count = 0;
       uint64_t size = 0;
-      for (const auto& raw :
-           json::Array(json::Get(base.snapshot, "sources", "[]"))) {
-        const auto entry = json::Object(raw);
-        if (!json::Text(entry, "path").starts_with(source)) continue;
-        const auto bytes = json::Get(entry, "size_bytes");
-        const auto length = json::UInt(json::String(bytes, bytes));
+      for (const auto& [path, info] : base.sources) {
+        if (!path.starts_with(source)) continue;
+        const auto length = info.size_bytes.value_or(0);
         if (length > kTemplateBytes - size || ++count > kTemplateEntries)
-          throw Failure("resource_limit", "Template exceeds the copy limit");
+          throw Failure(FailureCode::resource_limit,
+                        "Template exceeds the copy limit");
         size += length;
       }
       TemplateFiles files;
@@ -626,10 +614,10 @@ auto Prepare(
            it != paths.end() && it->starts_with(source); ++it)
         files.emplace(it->substr(source.size()), required(*it));
       if (files.empty())
-        throw Failure("not_found", "Project template not found");
+        throw Failure(FailureCode::not_found, "Project template not found");
       contents = CheckTemplate(std::move(files));
     } else {
-      throw Failure("invalid_request", "Unknown template store");
+      throw Failure(FailureCode::invalid_request, "Unknown template store");
     }
 
     const auto layout =
@@ -656,7 +644,7 @@ auto Prepare(
                                    {"project_path", json::Quote(prefix)}}));
         const auto id = json::Text(result, "id");
         if (!valid_name(id))
-          throw Failure("unavailable", "No Card id was allocated");
+          throw Failure(FailureCode::unavailable, "No Card id was allocated");
         return id;
       };
       const auto id = context.reserve_template_id
@@ -664,7 +652,8 @@ auto Prepare(
                           : allocate();
       copied_ids.emplace(old, id);
       const auto to = prefix + "definitions/" + id + '/';
-      if (!valid_name(id)) throw Failure("invalid_request", "Invalid Card id");
+      if (!valid_name(id))
+        throw Failure(FailureCode::invalid_request, "Invalid Card id");
       empty(to);
       empty(prefix + "externals/" + id + '/');
       for (auto it = contents.files.lower_bound(old + '/');
@@ -681,7 +670,8 @@ auto Prepare(
       x += copy->x;
       y += copy->y;
       if (!std::isfinite(x) || !std::isfinite(y))
-        throw Failure("invalid_document", "Template placement is out of range");
+        throw Failure(FailureCode::invalid_document,
+                      "Template placement is out of range");
       place(id, x, y, true);
       write_position(id, std::to_string(x), std::to_string(y), std::move(position));
     }
@@ -691,7 +681,7 @@ auto Prepare(
     if (!wires.empty()) copy_wires(wires, copied_ids);
   } else if (const auto* imported = body.AsProjectImport()) {
     if (!valid_name(imported->id))
-      throw Failure("invalid_request", "Invalid Card id");
+      throw Failure(FailureCode::invalid_request, "Invalid Card id");
     empty(prefix + "definitions/" + imported->id + '/');
     const auto destination = prefix + "externals/" + imported->id + '/';
     empty(destination);
@@ -702,7 +692,7 @@ auto Prepare(
     place(imported->id, imported->x, imported->y);
   } else if (const auto* copy = body.AsProjectCopy()) {
     if (copy->items.empty())
-      throw Failure("invalid_request", "choose Cards to copy");
+      throw Failure(FailureCode::invalid_request, "choose Cards to copy");
     const auto state = document_state(base.files);
     const auto layout = copy->copy_connections ? read_layout() : "{}";
     const auto positions = copy->copy_connections ? displayed_positions(layout)
@@ -712,7 +702,7 @@ auto Prepare(
     std::map<std::string, std::string> copied_ids;
     for (const auto& item : copy->items) {
       if (!valid_name(item->id))
-        throw Failure("invalid_request", "invalid copy item");
+        throw Failure(FailureCode::invalid_request, "invalid copy item");
       const auto to = prefix + "definitions/" + item->id + '/';
       empty(to);
       empty(prefix + "externals/" + item->id + '/');
@@ -729,7 +719,7 @@ auto Prepare(
       if (imported) {
         if ((!item->demo.empty() && (!context.demo || !item->folder.empty())) ||
             copy->copy_connections || !valid_name(item->from))
-          throw Failure("invalid_request",
+          throw Failure(FailureCode::invalid_request,
                         "Choose a source project and a Card id");
         source_root = item->demo.empty() ? std::filesystem::path(item->folder)
                                          : context.demo(item->demo);
@@ -745,7 +735,7 @@ auto Prepare(
       }
       const auto& source_files = imported ? imported_files : base.files;
       if (!source_files.contains(from + "_card.json") && !is_external)
-        throw Failure("not_found", "Card not found");
+        throw Failure(FailureCode::not_found, "Card not found");
       std::vector<std::string> closure{from};
       if (!is_external) {
         if (json::Text(json::Object(source_files.at(from + "_card.json")),
@@ -778,12 +768,14 @@ auto Prepare(
       double x = item->x, y = item->y;
       if (copy->copy_connections) {
         if (!item->from.starts_with(prefix + "definitions/"))
-          throw Failure("invalid_request", "duplicate Cards in the same scope");
+          throw Failure(FailureCode::invalid_request,
+                        "duplicate Cards in the same scope");
         const auto old = item->from.substr(
             prefix.size() + 12, item->from.size() - prefix.size() - 13);
         copied_ids[old] = item->id;
         if (!positions.contains(old))
-          throw Failure("not_found", "Card is missing from the canvas: " + old);
+          throw Failure(FailureCode::not_found,
+                        "Card is missing from the canvas: " + old);
         const auto position = json::Object(positions.at(old));
         auto previous = json::Object(json::Get(saved, old, "{}"));
         if (!previous.contains("x") || !previous.contains("y"))
@@ -844,8 +836,7 @@ auto Prepare(
     put(destination + "layout.bin",
         json::Encode(json::Members{{"cards", json::Encode(inner_positions)}}));
     auto selected = [&](const std::string& id) {
-      return std::find(subgraph->cards.begin(), subgraph->cards.end(), id) !=
-             subgraph->cards.end();
+      return std::ranges::contains(subgraph->cards, id);
     };
     for (const auto& field : {"cards", "boundaries"}) {
       auto entries = json::Object(json::Get(outer_layout, field, "{}"),
@@ -890,13 +881,13 @@ auto Prepare(
     put(prefix + "layout.bin", json::Encode(outer_layout));
   } else if (const auto* move = body.AsProjectMove()) {
     if (!std::ranges::all_of(move->cards, valid_name))
-      throw Failure("invalid_request", "Invalid Card id");
+      throw Failure(FailureCode::invalid_request, "Invalid Card id");
     put(layout_path,
         MoveProjectLayout(project, read_layout(), read_geometry, *move));
   } else if (const auto* layout = body.AsProjectLayout()) {
     if (layout->action != H::ProjectLayoutAction::Arrange &&
         layout->action != H::ProjectLayoutAction::Untangle)
-      throw Failure("invalid_request", "unknown layout action");
+      throw Failure(FailureCode::invalid_request, "unknown layout action");
     put(layout_path,
         ArrangeProjectLayout(project, read_layout(), read_geometry,
                              layout->action == H::ProjectLayoutAction::Untangle,
@@ -918,7 +909,8 @@ auto Prepare(
          it != paths.end() && it->starts_with(dir); ++it) {
       original(*it);
       if (!staged.contains(*it) || staged.at(*it))
-        throw Failure("invalid_request", dir + ": definition root is required");
+        throw Failure(FailureCode::invalid_request,
+                      dir + ": definition root is required");
     }
     removed_definitions.insert(dir.substr(12, dir.size() - 13));
   }
@@ -926,71 +918,58 @@ auto Prepare(
 }
 // Preserve policy/placement changes relative to the bytes explicitly authored
 // by this operation, so even an exact whitespace replacement is retained.
-auto Authored(const json::Members& plan, SaveBase base) -> SaveBase {
-  for (const auto& raw : json::Array(json::Get(plan, "changes", "[]"))) {
-    const auto change = json::Object(raw);
-    const auto type = json::Text(change, "value_type");
-    const auto value = json::Object(json::Get(change, "value", "{}"));
-    if (type == "SetProject")
-      base.files["tsugumi.json"] = json::Text(value, "json");
-    else if (type == "PutDefinition") {
-      const auto dir = "definitions/" + json::Text(value, "id") + '/';
-      for (const auto& [key, file] : {std::pair{"card_json", "_card.json"},
-                                      {"readme", "README.md"},
-                                      {"comments_json", "_comments.json"}})
-        if (value.contains(key)) {
-          const auto text = json::Text(value, key);
-          if (text.empty())
-            base.files.erase(dir + file);
-          else
-            base.files[dir + file] = text;
-        }
-    } else if (type == "PutSource" &&
-               base.files.contains(json::Text(value, "path")))
-      base.files[json::Text(value, "path")] = Bytes(json::Get(value, "bytes"));
+auto Authored(const SavePlan& plan, SaveBase base) -> SaveBase {
+  for (const auto& change : plan.changes) {
+    const auto& value = change->value;
+    if (auto project = value.AsSetProject())
+      base.files["tsugumi.json"] = project->json;
+    else if (auto def = value.AsPutDefinition()) {
+      const auto dir = "definitions/" + def->id + '/';
+      const auto set = [&](const char* file, const std::string& text) {
+        if (text.empty())
+          base.files.erase(dir + file);
+        else
+          base.files[dir + file] = text;
+      };
+      set("_card.json", def->card_json);
+      if (def->readme) set("README.md", def->readme->text);
+      if (def->comments) set("_comments.json", def->comments->text);
+    } else if (auto put = value.AsPutSource();
+               put && base.files.contains(put->path))
+      base.files[put->path].assign(put->bytes.begin(), put->bytes.end());
   }
   return base;
 }
-// Policy and placement may return re-encoded JSON. Only their changed spans
-// belong to this operation; every other document byte remains the original.
-auto Preserve(json::Members plan, const SaveBase& base) -> json::Members {
-  auto changes = json::Array(json::Get(plan, "changes", "[]"));
-  for (auto& raw : changes) {
-    auto change = json::Object(raw);
-    auto value = json::Object(json::Get(change, "value", "{}"));
-    const auto type = json::Text(change, "value_type");
-    auto preserve = [&](const std::string& path, const std::string& key) {
-      if (base.files.contains(path) && value.contains(key) &&
-          json::Get(value, key) != "null")
-        value[key] = json::Quote(
-            PreserveProjectBytes(base.files.at(path), json::Text(value, key)));
+
+void Preserve(SavePlan& plan, const SaveBase& base) {
+  for (auto& change : plan.changes) {
+    auto& value = change->value;
+    auto preserve = [&](const std::string& path, std::string& text) {
+      if (auto it = base.files.find(path); it != base.files.end())
+        text = PreserveProjectBytes(it->second, text);
     };
-    if (type == "SetProject")
-      preserve("tsugumi.json", "json");
-    else if (type == "PutDefinition") {
-      const auto dir = "definitions/" + json::Text(value, "id") + '/';
-      for (const auto& [key, name] : {std::pair{"card_json", "_card.json"},
-                                      {"comments_json", "_comments.json"}})
-        preserve(dir + name, key);
-    } else if (type == "PutSource" &&
-               base.files.contains(json::Text(value, "path")) &&
-               !IsExternalDocument(json::Text(value, "path"), "layout.bin")) {
-      const auto path = json::Text(value, "path");
-      value["bytes"] = json::Quote(PreserveProjectBytes(
-          base.files.at(path), Bytes(json::Get(value, "bytes"))));
+    if (auto project = value.AsSetProject())
+      preserve("tsugumi.json", project->json);
+    else if (auto def = value.AsPutDefinition()) {
+      const auto dir = "definitions/" + def->id + '/';
+      preserve(dir + "_card.json", def->card_json);
+      if (def->comments) preserve(dir + "_comments.json", def->comments->text);
+    } else if (auto put = value.AsPutSource();
+               put && base.files.contains(put->path) &&
+               !IsExternalDocument(put->path, "layout.bin")) {
+      auto text = std::string(put->bytes.begin(), put->bytes.end());
+      preserve(put->path, text);
+      put->bytes.assign(text.begin(), text.end());
     }
-    change["value"] = json::Encode(value);
-    raw = json::Encode(change);
   }
-  plan["changes"] = json::Encode(changes);
-  return plan;
 }
 }  // namespace
 
-auto SubmitProjectSave(json::Members plan, const SaveBase& base,
+auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
                        const SourcePatches& patches, const OperationCall& call,
-                       const SavePreparation& preparation) -> SubmittedSave {
-  std::string comments;
+                       const SaveCall& save, const SavePreparation& preparation)
+    -> SubmittedSave {
+  std::vector<comments::Change> comments;
   if (preparation.stamp_agent) {
     auto stamped = agent::PrepareAgentSave(
         std::move(plan), base,
@@ -998,33 +977,50 @@ auto SubmitProjectSave(json::Members plan, const SaveBase& base,
           return Value(call(method, args));
         },
         preparation.reserve_comment, patches);
-    plan = std::move(stamped.arguments);
+    plan = std::move(stamped.plan);
     comments = std::move(stamped.comments);
   }
-  plan = json::Object(PrepareLayoutSave(
-      json::Encode(plan),
+  PrepareLayoutSave(
+      plan,
       [&](const std::string& path) -> std::optional<LayoutFile> {
         const auto file = base.files.find(path);
         if (file == base.files.end()) return std::nullopt;
-        for (const auto& raw :
-             json::Array(json::Get(base.snapshot, "sources", "[]"))) {
-          const auto source = json::Object(raw);
-          if (json::Text(source, "path") == path)
-            return LayoutFile{file->second, json::Text(source, "hash")};
-        }
+        if (const auto found = base.sources.find(path);
+            found != base.sources.end())
+          return LayoutFile{file->second, found->second.hash};
         return LayoutFile{file->second, std::nullopt};
       },
-      patches));
+      patches);
   preparation.finish(plan);
-  return {call("project_save", plan), std::move(comments)};
+  return {save(plan), std::move(comments)};
+}
+
+auto ProjectOperations::ReadSaveBase(const OperationReply& result) -> SaveBase {
+  namespace R = Tsugumi::RPC;
+  flatbuffers::Verifier verifier(
+      reinterpret_cast<const uint8_t*>(result.wire.data()), result.wire.size());
+  if (R::VerifyMessageBuffer(verifier)) {
+    if (const auto* reply =
+            R::GetMessage(result.wire.data())->payload_as_Reply()) {
+      if (const auto* snapshot = reply->value_as_ProjectSnapshot())
+        return CaptureSaveBase(*snapshot);
+      if (const auto* failure = reply->value_as_Failure())
+        throw Failure(FailureCodeOf(failure->kind()),
+                      flatbuffers::GetString(failure->diagnostic()));
+    }
+  }
+  throw Failure(FailureCode::unavailable,
+                "Project inspection returned no snapshot");
 }
 
 auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
                                 const OperationContext& context,
-                                const OperationCall& call) -> OperationReply {
+                                const OperationCall& call, const SaveCall& save,
+                                BaseReader* read_base) -> OperationReply {
   if (const auto* reload = operation.body.AsProjectReload()) {
     if (context.origin != "ui")
-      throw Failure("invalid_request", "External reload is a human action");
+      throw Failure(FailureCode::invalid_request,
+                    "External reload is a human action");
     std::vector<std::string> approved;
     for (const auto& permission : reload->approved_permissions)
       approved.push_back(json::Quote(permission));
@@ -1041,34 +1037,31 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
   const auto status =
       Value(call("operation_get", {{"op_id", json::Quote(operation.op_id)},
                                    {"save_intent", json::Quote(intent)}}));
-  if (json::Text(status, "state") == "completed")
-    return call("project_save", {{"op_id", json::Quote(operation.op_id)},
-                                 {"save_intent", json::Quote(intent)},
-                                 {"base_rev", "0"},
-                                 {"origin", json::Quote(context.origin)},
-                                 {"changes", "[]"}});
+  if (json::Text(status, "state") == "completed") {
+    auto replay = NewSavePlan(0);
+    replay.op_id = operation.op_id;
+    replay.save_intent = intent;
+    replay.origin = context.origin;
+    return save(replay);
+  }
   try {
-    const auto snapshot = Value(call("project_inspect", {}));
-    const auto base = CaptureSaveBase(snapshot);
+    const auto base = read_base(call("project_inspect", {}));
     auto read = [&](const std::string& path) -> std::optional<std::string> {
-      std::string hash;
-      for (const auto& raw :
-           json::Array(json::Get(snapshot, "sources", "[]"))) {
-        const auto source = json::Object(raw);
-        if (json::Text(source, "path") == path)
-          hash = json::Text(source, "hash");
-      }
+      const auto info = base.sources.find(path);
+      if (info == base.sources.end()) return std::nullopt;
+      const auto& hash = info->second.hash;
       if (hash.empty()) return std::nullopt;
       std::string bytes;
       uint64_t offset = 0;
       for (;;) {
-        const auto page = Value(
-            call("project_file_read", {{"path", json::Quote(path)},
-                                       {"at_rev", json::Get(snapshot, "rev")},
-                                       {"if_hash", json::Quote(hash)},
-                                       {"offset", std::to_string(offset)},
-                                       {"limit_bytes", "1048576"}}));
-        const auto chunk = Bytes(json::Get(page, "bytes"));
+        const auto page =
+            Value(call("project_file_read",
+                       {{"path", json::Quote(path)},
+                        {"at_rev", json::Quote(std::to_string(base.revision))},
+                        {"if_hash", json::Quote(hash)},
+                        {"offset", std::to_string(offset)},
+                        {"limit_bytes", "1048576"}}));
+        const auto chunk = DecodeFilePageBytes(json::Get(page, "bytes"));
         bytes += chunk;
         if (json::Bool(json::Get(page, "eof"))) break;
         const auto next = json::Get(page, "next_offset");
@@ -1076,52 +1069,52 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
       }
       return bytes;
     };
-    auto plan = Prepare(
+    auto edits = Prepare(
         operation.body, base, read,
         [&](const auto& path) {
           if (context.authorize_file) context.authorize_file(path, base);
         },
         context, call);
-    if (json::Array(plan.at("changes")).empty())
-      plan["changes"] = json::Encode(std::vector<std::string>{
-          Change("SetProject",
-                 {{"json", json::Quote(base.files.at("tsugumi.json"))}})});
-    const auto authored = Authored(plan, base);
-    plan["op_id"] = json::Quote(operation.op_id);
-    plan["origin"] = json::Quote(context.origin);
+    if (edits.changes.empty()) {
+      Tsugumi::HostSave::SaveProjectT project;
+      project.json = base.files.at("tsugumi.json");
+      AddChange(edits, std::move(project));
+    }
+    const auto authored = Authored(edits, base);
+    edits.op_id = operation.op_id;
+    edits.origin = context.origin;
     const SourcePatches patches;
     const SavePreparation preparation{
         .stamp_agent =
             context.origin == "agent" && operation.body.AsProjectEdits(),
         .reserve_comment = {},
-        .finish = [&](auto& prepared) {
-          prepared = Preserve(std::move(prepared), authored);
-          if (context.authorize) context.authorize(prepared, base);
-          prepared["check_permissions"] =
-              context.origin == "agent" ? "true" : "false";
-          prepared["save_intent"] = json::Quote(intent);
+        .finish = [&](SavePlan& changes) {
+          Preserve(changes, authored);
+          if (context.authorize) context.authorize(changes, base);
+          changes.check_permissions = context.origin == "agent";
+          changes.save_intent = intent;
           if (context.origin == "ui" &&
               !operation.body.AsProjectUpdateNixPathLock()) {
             // Opaque to the core, carried in its save reply and replay.
-            const auto inverse = ReverseProjectChanges(prepared, base, read);
+            const auto inverse = ReverseProjectChanges(changes, base, read);
             flatbuffers::FlatBufferBuilder undo;
             undo.Finish(H::ProjectEdits::Pack(undo, &inverse));
-            prepared["operation_data"] = json::Encode(json::Members{
-                {"base64",
-                 json::Quote(crypto::base64(std::string(
-                     reinterpret_cast<const char*>(undo.GetBufferPointer()),
-                     undo.GetSize())))}});
+            changes.operation_data.assign(
+                undo.GetBufferPointer(),
+                undo.GetBufferPointer() + undo.GetSize());
           }
         }};
-    return SubmitProjectSave(std::move(plan), base, patches, call, preparation)
+    return SubmitProjectSave(std::move(edits), base, patches, call, save,
+                             preparation)
         .reply;
   } catch (const Failure& failure) {
-    if (context.origin == "ui" && (failure.code == "value_conflict" ||
-                                   failure.code == "source_changed")) {
+    if (context.origin == "ui" &&
+        (failure.code == FailureCode::value_conflict ||
+         failure.code == FailureCode::source_changed)) {
       // Host guards fail before a core save. UIs receive the same typed
       // operation outcome as a conflict returned by core.
       Tsugumi::Data::FailureT value;
-      value.kind = failure.code == "value_conflict"
+      value.kind = failure.code == FailureCode::value_conflict
                        ? Tsugumi::Data::FailureKind::value_conflict
                        : Tsugumi::Data::FailureKind::source_changed;
       value.diagnostic = failure.what();
@@ -1136,7 +1129,7 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
           json::Encode(json::Members{
               {"reply", json::Quote("Failure")},
               {"value", json::Encode(json::Members{
-                            {"kind", json::Quote(failure.code)},
+                            {"kind", json::Quote(FailureName(failure.code))},
                             {"diagnostic", json::Quote(failure.what())}})}}),
           std::string(reinterpret_cast<const char*>(builder.GetBufferPointer()),
                       builder.GetSize())};
@@ -1147,11 +1140,11 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
   } catch (const ProjectFailure& failure) {
     throw Failure(failure.code, failure.what());
   } catch (const DocumentError& failure) {
-    throw Failure("invalid_document", failure.what());
+    throw Failure(FailureCode::invalid_document, failure.what());
   } catch (const LayoutFailure& failure) {
-    throw Failure("invalid_document", failure.what());
+    throw Failure(FailureCode::invalid_document, failure.what());
   } catch (const std::exception& failure) {
-    throw Failure("validation_failed", failure.what());
+    throw Failure(FailureCode::validation_failed, failure.what());
   }
 }
 }  // namespace tsugumi::host

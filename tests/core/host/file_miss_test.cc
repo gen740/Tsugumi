@@ -20,7 +20,7 @@ TEST(FileMiss, BuiltinSchemasDescribeTheCardFilesAndResolvedTypeTool) {
       const auto diagnostic = DescribeFileMiss(
           "definitions/share/" + std::string(file), Snapshot(kind), {});
       EXPECT_FALSE(diagnostic.empty());
-      EXPECT_NE(diagnostic.find("share"), std::string::npos);
+      EXPECT_TRUE(diagnostic.contains("share"));
     }
   }
 }
@@ -38,12 +38,12 @@ TEST(FileMiss, LargeFoldersHaveABoundedListAndTotal) {
   size_t listed = 0;
   for (int i = 0; i < 100; ++i) {
     const auto file = "__fixture_" + std::to_string(i) + "__";
-    if (diagnostic.find(file) != std::string::npos) ++listed;
+    if (diagnostic.contains(file)) ++listed;
   }
   EXPECT_GT(listed, 0u);
   EXPECT_LT(listed, sources.size());
-  EXPECT_NE(diagnostic.find(std::to_string(sources.size() + 2)),
-            std::string::npos) << diagnostic;
+  EXPECT_TRUE(diagnostic.contains(std::to_string(sources.size() + 2)))
+      << diagnostic;
   EXPECT_EQ(DescribeFileMiss("definitions/share/__fixture_0__", snapshot, {}),
             "");
   EXPECT_EQ(DescribeFileMiss("definitions/absent/missing", snapshot, {}), "");

@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "project_path": {
+      "type": "string"
+    },
+    "from_card": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "from_port": {
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9_]{0,63})?$"
+    },
+    "to_card": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "to_port": {
+      "type": "string",
+      "pattern": "^([a-z][a-z0-9_]{0,63})?$"
+    }
+  },
+  "required": [
+    "from_card",
+    "from_port",
+    "to_card",
+    "to_port"
+  ],
+  "additionalProperties": false
+}

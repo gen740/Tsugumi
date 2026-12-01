@@ -12,6 +12,7 @@
 namespace tsugumi::agent {
 namespace {
 using host::Failure;
+using host::FailureCode;
 
 // The core's graph limit is larger; 500 versions is several months of saves.
 constexpr uint32_t kScannedVersions = 500;
@@ -27,9 +28,7 @@ auto Strings(const std::string& raw) -> std::vector<std::string> {
 }
 
 auto Quoted(const std::vector<std::string>& values) -> std::string {
-  std::vector<std::string> out;
-  for (const auto& value : values) out.push_back(json::Quote(value));
-  return json::Encode(out);
+  return json::Encode(values | std::views::transform(json::Quote));
 }
 
 auto CardPath(const std::string& key) -> std::string {
@@ -38,7 +37,7 @@ auto CardPath(const std::string& key) -> std::string {
     const auto end = std::min(key.find('/', start), key.size());
     const auto segment = std::string_view(key).substr(start, end - start);
     if (!valid_name(segment))
-      throw Failure("invalid_request", "Invalid Card path: " + key);
+      throw Failure(FailureCode::invalid_request, "Invalid Card path: " + key);
     segments.push_back(json::Quote(segment));
     start = end + 1;
   }
@@ -50,10 +49,6 @@ auto Covers(const std::string& card, const std::string& key) -> bool {
   return key == card || key.starts_with(card + "/");
 }
 
-auto ContentHash(const json::Members& value) -> std::string {
-  return json::Text(value, "content_hash");
-}
-
 struct Output {
   std::string kind;
   std::string type;
@@ -62,6 +57,7 @@ struct Output {
 
 struct Observation {
   bool recorded = false;
+  bool outputs_available = false;
   std::string json;  // what the result reports for this record
   std::map<std::string, Output> outputs;
 };
@@ -70,6 +66,26 @@ class Finder {
  public:
   Finder(const ProjectRead& read, std::string observe)
       : read_(read), observe_(std::move(observe)) {}
+
+  auto ContentHash(const json::Members& value) -> std::string {
+    const auto artifacts = json::Array(json::Get(value, "artifacts", "[]"));
+    const auto direct = json::Text(value, "root_type") == "tsugumi.Artifact";
+    if (!direct && artifacts.empty()) return json::Text(value, "content_hash");
+    if (!direct || artifacts.size() != 1) return {};
+    const auto id = json::Text(json::Object(artifacts.front()), "id");
+    if (id.empty()) return {};
+    try {
+      const auto page = read_("artifact_list", {{"artifact_ids", Quoted({id})}});
+      for (const auto& raw : json::Array(json::Get(page, "artifacts", "[]"))) {
+        const auto artifact = json::Object(raw);
+        if (json::Text(artifact, "artifact_id") == id)
+          return json::Text(artifact, "tree_hash");
+      }
+    } catch (const Failure&) {
+      // The stored value can outlive the artifact or access to it.
+    }
+    return {};
+  }
 
   auto Observe(const std::string& run) -> const Observation& {
     if (const auto found = seen_.find(run); found != seen_.end())
@@ -96,10 +112,10 @@ class Finder {
                                     {"follow_latest", "true"}});
     } catch (const Failure& failure) {
       return seen_[run] = unverified(
-                 failure.code == "not_found"
+                 failure.code == FailureCode::not_found
                      ? "The run's record is not kept (deleted or never "
                        "recorded)"
-                     : failure.code + ": " + failure.what());
+                     : host::FailureName(failure.code) + ": " + failure.what());
     }
     if (!json::Bool(json::Get(record, "exists"), true))
       return seen_[run] = unverified("This Card did not run in this run");
@@ -113,7 +129,10 @@ class Finder {
     out["state"] = json::Get(summary, "state", "null");
     out["link"] = json::Quote("run:" + run + "/" + observe_ + "#" + number);
     std::vector<std::string> notes;
-    if (json::Bool(json::Get(record, "recording_disabled")))
+    observation.outputs_available =
+        !json::Bool(json::Get(record, "recording_disabled")) &&
+        json::Bool(json::Get(invocation, "record_io"), true);
+    if (!observation.outputs_available)
       notes.push_back("Outputs are not recorded for this Card");
     std::vector<std::string> outputs;
     for (const auto& raw : json::Array(json::Get(invocation, "outputs", "[]"))) {
@@ -146,7 +165,9 @@ class Finder {
       json::Members row{{"port", json::Quote(port)}};
       const auto a = before.outputs.find(port), b = after.outputs.find(port);
       std::string result = "changed", why;
-      if (a == before.outputs.end())
+      if (!after.outputs_available)
+        result = "unknown", why = "outputs were not recorded";
+      else if (a == before.outputs.end())
         why = "absent before";
       else if (b == after.outputs.end())
         why = "absent after";
@@ -182,12 +203,27 @@ auto RunsNewestFirst(const json::Members& commit) -> std::vector<json::Members> 
   });
   return runs;
 }
+
+// Whether a run covered the whole trial without saved inputs. Only such a run
+// settles a result; a partial run checks or explores.
+struct Extent {
+  bool whole = false;
+  bool saved_inputs = false;
+  [[nodiscard]] auto Settles() const -> bool { return whole && !saved_inputs; }
+};
+
+auto RunExtent(const json::Members& run) -> Extent {
+  const auto facts = json::Object(json::Get(run, "facts", "{}"));
+  return {json::Bool(json::Get(facts, "whole")),
+          json::Bool(json::Get(facts, "saved_inputs"))};
+}
 }  // namespace
 
 auto FindVersions(const json::Members& args, const ProjectRead& read)
     -> std::string {
   const auto card = json::Text(args, "card");
-  if (card.empty()) throw Failure("invalid_request", "card is required");
+  if (card.empty())
+    throw Failure(FailureCode::invalid_request, "card is required");
   const auto observe = json::Text(args, "observe", card);
   (void)CardPath(card);
   (void)CardPath(observe);
@@ -204,12 +240,6 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
                        {"card_link", json::Quote("card:" + card)},
                        {"observe", json::Quote(observe)}};
   std::vector<std::string> unverified;
-  if (!json::Bool(json::Get(graph, "enabled"))) {
-    result["candidates"] = "[]";
-    result["unverified"] = Quoted(
-        {"The project has no version history, so changes are not recorded"});
-    return json::Encode(result);
-  }
   std::vector<json::Members> commits;
   std::map<std::string, size_t> index;
   for (const auto& raw : json::Array(json::Get(graph, "commits", "[]"))) {
@@ -223,8 +253,8 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
                          " versions were scanned");
 
   Finder finder(read, observe);
-  // The nearest first-parent ancestor's newest run that recorded `observe`:
-  // the trial before the change.
+  // The nearest first-parent ancestor's newest whole run (without saved
+  // inputs) that recorded `observe`: the trial before the change.
   auto before = [&](const json::Members& commit)
       -> std::optional<std::pair<std::string, std::string>> {
     auto parents = Strings(json::Get(commit, "parents", "[]"));
@@ -233,8 +263,9 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
       if (found == index.end()) return std::nullopt;
       const auto& parent = commits[found->second];
       for (const auto& run : RunsNewestFirst(parent)) {
+        if (!RunExtent(run).Settles()) continue;
         const auto id = json::Text(run, "run_id");
-        if (finder.Observe(id).recorded)
+        if (finder.Observe(id).outputs_available)
           return std::pair{json::Text(parent, "id"), id};
       }
       parents = Strings(json::Get(parent, "parents", "[]"));
@@ -246,13 +277,12 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
   bool more = false;
   for (const auto& commit : commits) {
     bool touched = false;
-    for (const auto& key : Strings(json::Get(commit, "changed", "[]")))
-      touched = touched || Covers(card, key);
-    if (!touched) continue;
-    if (candidates.size() == wanted) {
-      more = true;
-      break;
+    bool enclosing_workflow = false;
+    for (const auto& key : Strings(json::Get(commit, "changed", "[]"))) {
+      touched |= Covers(card, key);
+      enclosing_workflow |= key.empty() || card.starts_with(key + "/");
     }
+    if (!touched && !enclosing_workflow) continue;
     const auto id = json::Text(commit, "id");
     json::Members candidate{{"commit", json::Quote(id)}};
     for (const auto* field : {"message", "summary", "time", "tags"})
@@ -272,6 +302,7 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
         for (const auto& kind : Strings(json::Get(change, "kinds", "[]")))
           found.insert(kind);
       }
+      if (!touched && found.empty()) continue;
       if (!kinds.empty() &&
           std::none_of(found.begin(), found.end(),
                        [&](const auto& kind) { return kinds.contains(kind); }))
@@ -280,9 +311,13 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
     } catch (const Failure& failure) {
       // Only files that are not part of the run definition changed, or the
       // record could not be read: the kinds are not known.
-      if (!kinds.empty()) continue;
+      if (!touched || !kinds.empty()) continue;
       notes.push_back("How it changed is not known: " +
                       std::string(failure.what()));
+    }
+    if (candidates.size() == wanted) {
+      more = true;
+      break;
     }
     const auto earlier = before(commit);
     const Observation* baseline = nullptr;
@@ -295,8 +330,8 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
           {"observed", baseline->json}});
     } else {
       notes.push_back(
-          "No earlier version's run recorded the observed Card, so there is "
-          "nothing to compare against");
+          "No earlier version's whole run recorded the observed Card, so "
+          "there is nothing to compare against");
     }
     std::vector<std::string> runs;
     for (const auto& run : RunsNewestFirst(commit)) {
@@ -305,6 +340,9 @@ auto FindVersions(const json::Members& args, const ProjectRead& read)
                         {"link", json::Quote("run:" + run_id)}};
       for (const auto* field : {"state", "ended"})
         if (run.contains(field)) row[field] = run.at(field);
+      const auto extent = RunExtent(run);
+      row["whole"] = extent.whole ? "true" : "false";
+      row["saved_inputs"] = extent.saved_inputs ? "true" : "false";
       const auto& observed = finder.Observe(run_id);
       auto observation = json::Object(observed.json);
       if (baseline && baseline->recorded && observed.recorded)

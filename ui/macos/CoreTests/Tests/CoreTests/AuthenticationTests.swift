@@ -52,12 +52,12 @@ import TsugumiTestSupport
     let client = CoreHostClient()
     let p = Tsugumi_Host_ProviderInputT()
     p.apiKey = "NATIVE_SECRET_SENTINEL"
-    let reply = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": "anthropic",
+    let reply = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": Tsugumi_Service_ProviderId.anthropic,
       "provider": p])
     #expect(reply["configured"] as? Bool == true)
-    #expect(reply["source"] as? String == "hostd")
+    #expect(reply["source"] as? Tsugumi_Host_ProviderSource == .hostd)
     #expect(!String(describing: reply).contains(p.apiKey!))
-    let removed = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": "anthropic",
+    let removed = try await client.call("ProviderSetRequest", ["profile": "native-test", "id": Tsugumi_Service_ProviderId.anthropic,
       "remove": true])
     #expect(removed["configured"] as? Bool == false)
   }
@@ -89,7 +89,7 @@ private final class AuthenticationFixture {
     } ?? directory.path
     daemon.arguments = ["--state-dir", state.path,
                         "--socket-dir", directory.appendingPathComponent("b").path,
-                        "--usage-scratch-dir", URL(fileURLWithPath: canonical).appendingPathComponent("scratch").path,
+                        "--run-scratch-root", URL(fileURLWithPath: canonical).appendingPathComponent("scratch").path,
                         "--unix", directory.appendingPathComponent("agent.sock").path,
                         "--listen", "127.0.0.1:0"]
     daemon.standardOutput = FileHandle.nullDevice

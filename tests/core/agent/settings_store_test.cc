@@ -15,6 +15,8 @@
 #include "host/skills.hh"
 #include "host/store.hh"
 #include "oauth_provider.hh"
+#include "settings_values.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::test {
@@ -50,6 +52,55 @@ class MemorySecrets final : public host::SecretStore {
     return keys;
   }
 };
+TEST(HostSettingsStore, CachePushTargetKeepsCredentialsWriteOnly) {
+  TemporaryDirectory directory;
+  host::StateGate gate;
+  host::HostStore store{directory.path};
+  host::Credentials credentials{gate, store.db, {}};
+  host::Settings settings(directory.path, credentials);
+  constexpr std::string_view token = "fixture-cache-token";
+  auto call = [&](auto value) {
+    flatbuffers::FlatBufferBuilder b;
+    H::RequestT request;
+    request.value.Set(std::move(value));
+    b.Finish(H::Request::Pack(b, &request));
+    auto reply = settings.Handle(
+        *flatbuffers::GetRoot<H::Request>(b.GetBufferPointer()), 1);
+    EXPECT_FALSE(reply.contains(token));
+    return std::unique_ptr<H::ReplyT>(
+        H::GetMessage(reply.data())->payload_as_Reply()->UnPack());
+  };
+  auto reply = call(H::CachePushTargetGetRequestT{});
+  ASSERT_NE(reply->value.AsCachePushTarget(), nullptr);
+  EXPECT_EQ(reply->value.AsCachePushTarget()->kind, H::CachePushKind::Own);
+  EXPECT_FALSE(reply->value.AsCachePushTarget()->has_credentials);
+
+  H::CachePushTargetPutRequestT put;
+  put.kind = H::CachePushKind::Attic;
+  put.endpoint = "https://attic.example";
+  put.cache_name = "team";
+  put.credential_secret = token;
+  reply = call(put);
+  ASSERT_NE(reply->value.AsCachePushTarget(), nullptr);
+  EXPECT_TRUE(reply->value.AsCachePushTarget()->has_credentials);
+  auto rows = store.db.prepare("SELECT value FROM secrets");
+  ASSERT_TRUE(rows.step());
+  EXPECT_EQ(rows.text(0), token);
+  EXPECT_FALSE(rows.step());
+
+  put.credential_secret.clear();
+  reply = call(put);
+  ASSERT_NE(reply->value.AsCachePushTarget(), nullptr);
+  EXPECT_TRUE(reply->value.AsCachePushTarget()->has_credentials);
+  put.endpoint = "https://user:fixture-cache-token@attic.example";
+  EXPECT_NE(call(put)->value.AsFailure(), nullptr);
+
+  put.endpoint = "https://other.example";
+  reply = call(put);
+  ASSERT_NE(reply->value.AsCachePushTarget(), nullptr);
+  EXPECT_FALSE(reply->value.AsCachePushTarget()->has_credentials);
+  EXPECT_FALSE(store.db.prepare("SELECT value FROM secrets").step());
+}
 TEST(HostSettingsStore, SignInSetupFailureClosesListener) {
   TemporaryDirectory directory;
   host::StateGate gate;
@@ -90,7 +141,7 @@ TEST(HostSettingsStore, SignInCompletionNotifiesAfterWorkerExit) {
   std::promise<bool> completed;
   auto completion = completed.get_future();
   host::Settings settings(directory.path, credentials,
-                          std::make_unique<MemorySecrets>(), {},
+                          std::make_unique<MemorySecrets>(),
                           [&](const std::string& bytes) {
     if (std::this_thread::get_id() == caller) return;
     const auto* event = H::GetMessage(bytes.data())->payload_as_Event();
@@ -141,7 +192,7 @@ TEST(HostSettingsStore, SignInCompletionNotifiesAfterWorkerExit) {
   const auto* result = H::GetMessage(reply.data())->payload_as_Reply()
                            ->value_as_SignInStatus();
   ASSERT_NE(result, nullptr);
-  EXPECT_EQ(result->state()->str(), "complete");
+  EXPECT_EQ(result->state(), H::SignInState::complete);
   EXPECT_EQ(result->client_id()->str(), "fixture-client");
   EXPECT_EQ(result->welcome()->str(), "fixture-client");
   EXPECT_TRUE(result->plan_enabled());
@@ -155,7 +206,7 @@ TEST(HostSettingsStore,
   std::vector<std::string> changed;
   host::Settings service(
       directory.path, credentials,
-      std::make_unique<MemorySecrets>(), {},
+      std::make_unique<MemorySecrets>(),
       [&](const std::string& bytes) {
         const auto* event = H::GetMessage(bytes.data())->payload_as_Event();
         ASSERT_NE(event, nullptr);
@@ -166,7 +217,7 @@ TEST(HostSettingsStore,
   const auto put = [&](bool remove) {
     H::ProviderSetRequestT value;
     value.profile = "desktop";
-    value.id = "anthropic";
+    value.id = Tsugumi::Service::ProviderId::anthropic;
     value.remove = remove;
     value.provider = std::make_unique<H::ProviderInputT>();
     value.provider->api_key = "FIXTURE_KEY";
@@ -217,10 +268,10 @@ TEST(HostSettingsStore, AgentAnimationIsValidatedAndSurvivesReopening) {
                                  ->value_as_Settings()
                                  ->values())
       if (item->key()->str() == "agent.animateWork")
-        return item->value_json()->str();
+        return SettingText({item->value()->data(), item->value()->size()});
     return std::string{};
   };
-  auto update = [&](const std::string& raw) {
+  auto update = [&](std::vector<uint8_t> bytes) {
     const auto before = get();
     H::SettingsUpdateRequestT value;
     value.profile = "desktop";
@@ -231,19 +282,28 @@ TEST(HostSettingsStore, AgentAnimationIsValidatedAndSurvivesReopening) {
                          ->str();
     auto item = std::make_unique<H::SettingT>();
     item->key = "agent.animateWork";
-    item->value_json = raw;
+    item->value = std::move(bytes);
     value.changes.push_back(std::move(item));
     H::RequestT request;
     request.value.Set(std::move(value));
     return call(std::move(request));
   };
   EXPECT_EQ(animation(get()), "true");
-  const auto invalid = update(Quote("false"));
+  const auto invalid = update(SettingBytes(Quote("false")));
   EXPECT_NE(
       H::GetMessage(invalid.data())->payload_as_Reply()->value_as_Failure(),
       nullptr);
   EXPECT_EQ(animation(get()), "true");
-  EXPECT_EQ(animation(update("false")), "false");
+  H::StructuredValueT hidden;
+  hidden.kind = H::ValueKind::BooleanFalse;
+  hidden.text.assign(65537, 'x');
+  const auto bytes = flat::encode<H::StructuredValue>(hidden);
+  const auto malformed = update({bytes.begin(), bytes.end()});
+  EXPECT_NE(
+      H::GetMessage(malformed.data())->payload_as_Reply()->value_as_Failure(),
+      nullptr);
+  EXPECT_EQ(animation(get()), "true");
+  EXPECT_EQ(animation(update(SettingBytes("false"))), "false");
   service.reset();
   service = make();
   EXPECT_EQ(animation(get()), "false");
@@ -264,7 +324,7 @@ TEST(HostSettingsStore,
     Tsugumi::Host::ProviderInputT value;
     value.api_key = secret;
     const auto p = H::CreateProviderSetRequest(
-        b, b.CreateString("desktop"), b.CreateString("anthropic"),
+        b, b.CreateString("desktop"), Tsugumi::Service::ProviderId::anthropic,
         Tsugumi::Host::ProviderInput::Pack(b, &value));
     const auto req =
         H::CreateRequest(b, H::RequestPayload::ProviderSetRequest, p.Union());
@@ -284,8 +344,8 @@ TEST(HostSettingsStore,
   EXPECT_EQ(config.credential, "STORE_SECRET_SENTINEL");
   EXPECT_EQ(service.Redact("echo STORE_SECRET_SENTINEL"), "echo [redacted]");
   EXPECT_EQ(service
-                .Resolve({{"profile", Quote("desktop")},
-                          {"provider_id", Quote("anthropic")}})
+                .Resolve({.profile = "desktop",
+                          .provider_id = Tsugumi::Service::ProviderId::anthropic})
                 .credential,
             "STORE_SECRET_SENTINEL");
   observed->fail = true;
@@ -326,7 +386,7 @@ TEST(HostSettingsStore, VMSizeFollowsTheDefaultsUntilSetWithinLimits) {
                          ->str();
     auto item = std::make_unique<H::SettingT>();
     item->key = key;
-    item->value_json = raw;
+    item->value = SettingBytes(raw);
     value.changes.push_back(std::move(item));
     H::RequestT request;
     request.value.Set(std::move(value));
@@ -373,14 +433,13 @@ class HostPolicyTest : public ::testing::Test {
   host::Credentials credentials{settings_gate, settings_store.db, {}};
   std::unique_ptr<host::Settings> service;
   MemorySecrets* secrets = nullptr;
-  std::vector<std::string> models;
   std::string revision;
   auto Open() -> void {
     auto store = std::make_unique<MemorySecrets>();
     secrets = store.get();
     service = std::make_unique<host::Settings>(
         directory.path, credentials,
-        std::move(store), [this] { return models; });
+        std::move(store));
     revision = ReadSettingsRevision(*service);
   }
   template <typename T>
@@ -401,7 +460,7 @@ class HostPolicyTest : public ::testing::Test {
     request.revision = revision;
     auto change = std::make_unique<H::SettingT>();
     change->key = key;
-    change->value_json = Quote(value);
+    change->value = SettingBytes(Quote(value));
     request.changes.push_back(std::move(change));
     const auto reply = Call(std::move(request));
     ASSERT_NE(reply->value.AsSettings(), nullptr);
@@ -410,11 +469,11 @@ class HostPolicyTest : public ::testing::Test {
   auto Status() -> H::ProviderStatusT {
     H::ProviderStatusRequestT request;
     request.profile = "desktop";
-    request.id = "anthropic";
+    request.id = Tsugumi::Service::ProviderId::anthropic;
     return *Call(std::move(request))->value.AsProviderStatus();
   }
   auto Resolve() -> agent::ProviderConfig {
-    return service->Resolve({{"profile", Quote("desktop")}});
+    return service->Resolve({.profile = "desktop"});
   }
 };
 TEST_F(HostPolicyTest, HostPathBindingsAreScopedAndSurviveReopening) {
@@ -457,62 +516,80 @@ TEST_F(HostPolicyTest, KeysAreStoredInHostdAndStatusAgreesWithResolution) {
   }
   H::ProviderSetRequestT request;
   request.profile = "desktop";
-  request.id = "anthropic";
+  request.id = Tsugumi::Service::ProviderId::anthropic;
   request.provider = std::make_unique<Tsugumi::Host::ProviderInputT>();
   request.provider->api_key = "STORED_KEY";
   ASSERT_NE(Call(std::move(request))->value.AsProviderStatus(), nullptr);
   EXPECT_EQ(secrets->values["desktop:anthropic"], "STORED_KEY");
   EXPECT_TRUE(Status().configured);
-  EXPECT_EQ(Status().source, "hostd");
+  EXPECT_EQ(Status().source, H::ProviderSource::hostd);
   EXPECT_EQ(Resolve().credential, "STORED_KEY");
   H::ProviderSetRequestT remove;
   remove.profile = "desktop";
-  remove.id = "anthropic";
+  remove.id = Tsugumi::Service::ProviderId::anthropic;
   remove.remove = true;
   ASSERT_NE(Call(std::move(remove))->value.AsProviderStatus(), nullptr);
   EXPECT_FALSE(Status().configured);
 }
-TEST_F(HostPolicyTest, GuideAndSummaryUseSettingsAndHostCatalog) {
+TEST_F(HostPolicyTest, GuideAndSummaryModelsAreVisibleSettings) {
+  using Tsugumi::Service::ModelPurpose;
   Open();
-  EXPECT_EQ(service->ModelSelection("desktop", "guide").model,
-            "claude-haiku-5-5");
-  Set("agent.thoughtModel", "custom-thought");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
-            "custom-thought");
-  EXPECT_EQ(service->ModelSelection("desktop", "guide").model,
-            "claude-haiku-5-5");
+  const auto selected = [&](ModelPurpose purpose) {
+    return service->ModelSelection("desktop", purpose).model;
+  };
+  EXPECT_EQ(selected(ModelPurpose::guide), "claude-haiku-5-5");
+  EXPECT_EQ(selected(ModelPurpose::summary), "claude-haiku-5-5");
+  Set("agent.summaryModel", "custom-summary");
+  EXPECT_EQ(selected(ModelPurpose::summary), "custom-summary");
+  EXPECT_EQ(selected(ModelPurpose::guide), "claude-haiku-5-5");
   secrets->values["desktop:anthropic"] = "STORED_KEY";
-  auto config = service->Resolve({{"profile", Quote("desktop")},
-                                  {"purpose", Quote("summary")},
-                                  {"model", Quote("ignored-client-model")}});
-  EXPECT_EQ(config.model, "custom-thought");
+  auto config = service->Resolve({.profile = "desktop",
+                                  .model = "ignored-client-model",
+                                  .purpose = ModelPurpose::summary});
+  EXPECT_EQ(config.model, "custom-summary");
   Set("agent.provider", "openai");
-  Set("agent.thoughtModel.openai", "small-openai");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
-            "small-openai");
-  EXPECT_NE(service->ModelSelection("desktop", "guide").model, "small-openai");
+  EXPECT_EQ(selected(ModelPurpose::guide), "gpt-6.1-sol");
+  Set("agent.guideModel.openai", "small-openai");
+  EXPECT_EQ(selected(ModelPurpose::guide), "small-openai");
+  EXPECT_EQ(selected(ModelPurpose::summary), "gpt-6.1-sol");
   Set("agent.provider", "chatgpt");
-  const auto fallback = service->ModelSelection("desktop", "guide").model;
-  EXPECT_FALSE(fallback.empty());
-  models = {"gpt-6-luna", "gpt-5.6-luna", "gpt-6.10-luna"};
-  EXPECT_EQ(service->ModelSelection("desktop", "guide").model, "gpt-6.10-luna");
-  models.push_back("gpt-6.1-luna");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
-            "gpt-6.1-luna");
-  Set("agent.speechModel.chatgpt", "speech-override");
+  EXPECT_EQ(selected(ModelPurpose::guide), "gpt-6.1-luna");
+  Set("agent.summaryModel.chatgpt", "gpt-6.1-terra");
   H::ModelSelectionRequestT request;
   request.profile = "desktop";
-  request.purpose = "guide";
+  request.purpose = ModelPurpose::summary;
   const auto reply = Call(std::move(request));
   ASSERT_NE(reply->value.AsModelSelection(), nullptr);
-  EXPECT_EQ(reply->value.AsModelSelection()->provider->model,
-            "speech-override");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model,
-            "speech-override");
-  EXPECT_THROW(service->ModelSelection("desktop", "unknown"),
+  EXPECT_EQ(reply->value.AsModelSelection()->provider->provider_id,
+            Tsugumi::Service::ProviderId::chatgpt);
+  EXPECT_EQ(reply->value.AsModelSelection()->provider->model, "gpt-6.1-terra");
+  EXPECT_THROW(service->ModelSelection("desktop", ModelPurpose::none),
                std::runtime_error);
   Set("agent.provider", "fixture");
-  EXPECT_EQ(service->ModelSelection("desktop", "summary").model, "fixture");
+  EXPECT_EQ(selected(ModelPurpose::summary), "fixture");
+  // A model setting is never empty, and the retired hidden keys are gone.
+  for (const auto* key : {"agent.model", "agent.guideModel.openai",
+                          "agent.summaryModel.chatgpt"}) {
+    H::SettingsUpdateRequestT empty;
+    empty.profile = "desktop";
+    empty.revision = revision;
+    auto change = std::make_unique<H::SettingT>();
+    change->key = key;
+    change->value = SettingBytes(Quote(""));
+    empty.changes.push_back(std::move(change));
+    EXPECT_NE(Call(std::move(empty))->value.AsFailure(), nullptr) << key;
+  }
+  for (const auto* key : {"agent.thoughtModel", "agent.thoughtModel.openai",
+                          "agent.speechModel.chatgpt", "agent.oauthHostID"}) {
+    H::SettingsUpdateRequestT hidden;
+    hidden.profile = "desktop";
+    hidden.revision = revision;
+    auto change = std::make_unique<H::SettingT>();
+    change->key = key;
+    change->value = SettingBytes(Quote("hidden"));
+    hidden.changes.push_back(std::move(change));
+    EXPECT_NE(Call(std::move(hidden))->value.AsFailure(), nullptr) << key;
+  }
 }
 
 // These requests use the real runtime and external streaming HTTP provider.
@@ -522,14 +599,13 @@ class ContextBudget : public testing::Test {
   agent::ProviderConfig config;
   agent::ContextUsage context;
   std::vector<agent::Message> messages;
-  std::vector<std::string> events;
+  std::vector<Tsugumi::Agent::EventKind> events;
   agent::RuntimeHooks hooks;
   ContextBudget() {
     config.base_url = model.URL();
     config.auth = agent::ProviderAuth::None;
     config.model = "fixture";
     config.context_limit_tokens = 200000;
-    hooks.authorize_context = [](const auto&) {};
     hooks.checkpoint = [](const auto&) {};
     hooks.event = [this](const auto& event) { events.push_back(event.kind); };
   }
@@ -548,7 +624,7 @@ class ContextBudget : public testing::Test {
     ASSERT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
   }
   auto Compacted() -> bool {
-    return std::find(events.begin(), events.end(), "compacted") != events.end();
+    return std::ranges::contains(events, Tsugumi::Agent::EventKind::compacted);
   }
 };
 
@@ -571,7 +647,7 @@ TEST_F(ContextBudget,
   EXPECT_EQ(result.outcome, agent::RunOutcome::Failed);
   EXPECT_EQ(calls, 1);
   EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(result.error.find("HOST_IDENTITY_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(result.error.contains("HOST_IDENTITY_SENTINEL"));
   EXPECT_FALSE(messages.back().content.size());
 }
 
@@ -630,6 +706,11 @@ TEST_F(ContextBudget, ConsecutiveRequestsHaveByteIdenticalCachedPrefixes) {
     Run("stable system", {{"z_read", "last", "{}"}, {"read", "read", "{}"}});
     const auto requests = model.Requests();
     ASSERT_EQ(requests.size(), start + 3);
+    if (api == agent::ProviderAPI::OpenAIResponses) {
+      // Responses keeps nothing at the provider and streams its reply.
+      EXPECT_FALSE(JsonBool(requests[start], "/store"));
+      EXPECT_TRUE(JsonBool(requests[start], "/stream"));
+    }
     for (size_t step = start; step < start + 2; ++step) {
       const auto first = ::tsugumi::json::Object(requests[step]);
       const auto second = ::tsugumi::json::Object(requests[step + 1]);
@@ -715,7 +796,7 @@ TEST_F(ContextBudget,
   std::string visible;
   hooks.event = [&](const auto& event) {
     events.push_back(event.kind);
-    if (event.kind == "text") visible += event.text;
+    if (event.kind == Tsugumi::Agent::EventKind::text) visible += event.text;
   };
   Run("system", {{"read", "read", "{}"}});
   ASSERT_TRUE(Compacted());
@@ -827,8 +908,8 @@ TEST_F(ContextBudget,
   EXPECT_LT(rewrites, 7u);  // Rewriting each step would defeat prefix caching.
   const auto omitted =
       JsonString(requests.back(), "/messages/2/content/0/content");
-  EXPECT_NE(omitted.find("inspect {\"card\":\"a\"}"), std::string::npos);
-  EXPECT_NE(omitted.find("tool_result_read"), std::string::npos);
+  EXPECT_TRUE(omitted.contains("inspect {\"card\":\"a\"}"));
+  EXPECT_TRUE(omitted.contains("tool_result_read"));
   for (const auto& message : messages)
     for (const auto& block : message.content)
       if (block.type == "tool_result") EXPECT_GT(block.text.size(), 40000u);
@@ -851,7 +932,7 @@ TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
   std::string visible;
   hooks.event = [&](const auto& event) {
     events.push_back(event.kind);
-    if (event.kind == "text" || event.kind == "toolInput")
+    if (event.kind == Tsugumi::Agent::EventKind::text || event.kind == Tsugumi::Agent::EventKind::toolInput)
       visible += event.text;
   };
   model.Queue(AnthropicText("INTERNAL_HANDOFF"));
@@ -863,9 +944,9 @@ TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
   EXPECT_EQ(messages.back().content[0].text, std::string(180, 'r'));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 1u);
-  EXPECT_NE(requests[0].find("signed-block"), std::string::npos);
-  EXPECT_NE(requests[0].find("unchanged system"), std::string::npos);
-  EXPECT_NE(requests[0].find("\"name\":\"inspect\""), std::string::npos);
+  EXPECT_TRUE(requests[0].contains("signed-block"));
+  EXPECT_TRUE(requests[0].contains("unchanged system"));
+  EXPECT_TRUE(requests[0].contains("\"name\":\"inspect\""));
   EXPECT_EQ(JsonString(requests[0], "/output_config/effort"), "max");
   // A failed continuation leaves the durable transcript untouched.
   const auto saved = agent::SerializeMessages(messages);
@@ -875,7 +956,7 @@ TEST_F(ContextBudget, CompactionKeepsRecentTokensAndReplaysSignedThinking) {
                                {{"inspect", "Inspect", "{}"}}, {}, hooks),
       agent::ProviderError);
   EXPECT_EQ(agent::SerializeMessages(messages), saved);
-  EXPECT_NE(original.find("signed-block"), std::string::npos);
+  EXPECT_TRUE(original.contains("signed-block"));
 }
 
 TEST_F(ContextBudget, OverLimitConversationSummarizesOnlyTheFittingPast) {
@@ -921,8 +1002,8 @@ TEST_F(ContextBudget, OverLimitConversationSummarizesOnlyTheFittingPast) {
   ASSERT_EQ(requests.size(), 2u);
   EXPECT_LT(requests[0].size(), config.context_limit_tokens);
   EXPECT_LT(requests[1].size(), config.context_limit_tokens);
-  EXPECT_EQ(requests[0].find("LATEST_REQUEST"), std::string::npos);
-  EXPECT_NE(requests[0].find("past-signature"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("LATEST_REQUEST"));
+  EXPECT_TRUE(requests[0].contains("past-signature"));
   EXPECT_EQ(JsonString(requests[0], "/messages/3/content/1/id"), "past-call");
   EXPECT_EQ(JsonString(requests[0], "/messages/4/content/0/tool_use_id"),
             "past-call");
@@ -958,8 +1039,8 @@ TEST_F(ContextBudget, BoundedSummariesKeepParallelResultsWithSignedThinking) {
   Run("system", {{"inspect", "Inspect", "{}"}});
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
-  EXPECT_EQ(requests[0].find("parallel-signature"), std::string::npos);
-  EXPECT_NE(requests[1].find("parallel-signature"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("parallel-signature"));
+  EXPECT_TRUE(requests[1].contains("parallel-signature"));
   EXPECT_EQ(JsonString(requests[1], "/messages/1/content/1/id"), "first");
   EXPECT_EQ(JsonString(requests[1], "/messages/1/content/2/id"), "second");
   EXPECT_EQ(JsonString(requests[1], "/messages/2/content/0/tool_use_id"),
@@ -1008,17 +1089,30 @@ TEST_F(ContextBudget, OversizedToolExchangeFailsAfterCappingWithoutRetrying) {
   EXPECT_EQ(agent::SerializeMessages(messages), original);
 }
 
+auto StoreModelWindow(sql::Db& db, std::string_view provider,
+                      std::string_view profile, std::string_view account,
+                      std::string id, uint32_t tokens) -> void {
+  namespace HS = Tsugumi::HostState;
+  HS::ModelCatalogT catalog;
+  auto& model =
+      catalog.models.emplace_back(std::make_unique<HS::CatalogModelT>());
+  model->id = std::move(id);
+  model->context_window_tokens = tokens;
+  db.prepare("INSERT OR REPLACE INTO model_lists VALUES(?,?,?,?)")
+      .bind(1, provider)
+      .bind(2, profile)
+      .bind(3, account)
+      .bind_blob(4, flat::encode<HS::ModelCatalog>(catalog))
+      .run();
+}
+
 TEST(HostContextWindow, CatalogOverridesTheFallbackBudget) {
   TemporaryDirectory directory;
   host::HostStore home(directory.path);
   host::StateGate settings_gate;
   host::Credentials credentials{settings_gate, home.db, {}};
   auto& db = home.db;
-  auto insert = db.prepare("INSERT INTO model_lists VALUES(?,?,?)");
-  insert.bind(1, "fixture")
-      .bind(2, host::Models::CatalogConnection("fixture", "desktop"))
-      .bind(3, R"([{"id":"fixture-model","contextWindowTokens":100000}])")
-      .run();
+  StoreModelWindow(db, "fixture", "desktop", "desktop", "fixture-model", 100000);
   auto secrets = std::make_unique<MemorySecrets>();
   secrets->values["desktop:anthropic"] = "TEST_KEY";
   secrets->values["desktop:openai"] = "TEST_KEY";
@@ -1026,15 +1120,11 @@ TEST(HostContextWindow, CatalogOverridesTheFallbackBudget) {
       directory.path, credentials,
       std::move(secrets));
   const auto fallback = settings.Resolve({}).context_limit_tokens;
-  auto catalog = db.prepare("INSERT INTO model_lists VALUES(?,?,?)");
-  catalog.bind(1, "anthropic")
-      .bind(2, host::Models::CatalogConnection("anthropic", "desktop"))
-      .bind(3, R"([{"id":"claude-sonnet-5-5","contextWindowTokens":100000}])")
-      .run();
+  StoreModelWindow(db, "anthropic", "desktop", "desktop", "claude-sonnet-5-5", 100000);
   const auto override_budget = settings.Resolve({}).context_limit_tokens;
   EXPECT_LT(override_budget, fallback);
   const auto config = settings.Resolve(
-      {{"provider_id", Quote("fixture")}, {"model", Quote("fixture-model")}});
+      {.provider_id = Tsugumi::Service::ProviderId::fixture, .model = "fixture-model"});
   EXPECT_EQ(config.context_limit_tokens, override_budget);
   EXPECT_EQ(host::Models::ContextWindowTokens(db, "fixture", "fixture-model"),
             100000u);
@@ -1059,14 +1149,10 @@ TEST(HostContextWindow, ReportedWindowsBelongToTheSelectedConnection) {
   for (const auto* provider : {"anthropic", "chatgpt"})
     for (const auto* profile : {"desktop", "web"})
       for (const auto* account : {"first", "second"}) {
-        auto insert = home.db.prepare(
-            "INSERT OR REPLACE INTO model_lists VALUES(?,?,?)");
-        insert.bind(1, provider)
-            .bind(2, host::Models::CatalogConnection(provider, profile, account))
-            .bind(3, "[{\"id\":\"shared-model\",\"contextWindowTokens\":" +
-                         std::to_string(window(provider, profile, account)) +
-                         "}]")
-            .run();
+        StoreModelWindow(
+            home.db, provider, profile,
+            std::string_view(provider) == "chatgpt" ? account : profile,
+            "shared-model", window(provider, profile, account));
         EXPECT_EQ(host::Models::ContextWindowTokens(
                       home.db, provider, "shared-model", profile, account),
                   window(provider, profile, account));
@@ -1074,19 +1160,18 @@ TEST(HostContextWindow, ReportedWindowsBelongToTheSelectedConnection) {
   for (const auto* profile : {"web", "desktop", "web"}) {
     const auto expected = window("anthropic", profile, "");
     EXPECT_EQ(settings
-                  .Resolve({{"profile", Quote(profile)},
-                            {"provider_id", Quote("anthropic")},
-                            {"model", Quote("shared-model")}})
+                  .Resolve({.profile = profile,
+                            .provider_id = Tsugumi::Service::ProviderId::anthropic,
+                            .model = "shared-model"})
                   .context_limit_tokens,
               expected - 32768u - expected / 20);
   }
   EXPECT_EQ(host::Models::ContextWindowTokens(home.db, "anthropic",
                                               "shared-model", "other", "first"),
             128000u);
-  EXPECT_EQ(host::Models::CatalogConnection("chatgpt", "desktop"),
-            host::Models::CatalogConnection("chatgpt", "desktop", "desktop"));
-  EXPECT_EQ(host::Models::StoredChatGPTModels(home.db),
-            std::vector<std::string>{"shared-model"});
+  StoreModelWindow(home.db, "chatgpt", "desktop", "desktop", "default", 654321);
+  EXPECT_EQ(host::Models::ContextWindowTokens(home.db, "chatgpt", "default", ""),
+            654321u);
 }
 
 }  // namespace
@@ -1114,7 +1199,7 @@ TEST(HostSettingsStore,
     value.revision = revision;
     auto item = std::make_unique<H::SettingT>();
     item->key = "agent.trustedFolders";
-    item->value_json = raw;
+    item->value = SettingBytes(raw);
     value.changes.push_back(std::move(item));
     request.value.Set(std::move(value));
     flatbuffers::FlatBufferBuilder builder;

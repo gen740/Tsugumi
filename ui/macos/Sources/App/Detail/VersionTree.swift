@@ -8,9 +8,17 @@ extension Tsugumi_RPC_VersionGraphT {
 extension Tsugumi_RPC_VersionCommitT {
   var parentIds: [String] { parents.compactMap { $0 } }
   var runList: [Tsugumi_RPC_VersionRunT] { runs.compactMap { $0 } }
+  /// The runs that settle a result: whole runs that did not reuse saved inputs.
+  var wholeRunList: [Tsugumi_RPC_VersionRunT] { runList.filter(\.settles) }
   var tagList: [String] { tags.compactMap { $0 } }
   var branchList: [String] { branches.compactMap { $0 } }
   var changedList: [String] { changed.compactMap { $0 } }
+}
+
+extension Tsugumi_RPC_VersionRunT {
+  /// Only a whole run that did not reuse saved inputs settles a result; any
+  /// other run checks or explores and never gets the completed-trial mark.
+  var settles: Bool { facts.map { $0.whole && !$0.savedInputs } ?? false }
 }
 
 /// Lanes of a version graph, newest first: each commit's column and, for each
@@ -70,17 +78,14 @@ struct VersionMiniMapLayout {
     var y: Double
     var kind = CardKind.code
     var fan = 0
-    var collapsed = false
 
     /// A Card as far as a version says: its shape and the size the canvas gives
     /// it with one port on each side and no parameters, never more than it
     /// really takes, so what does not overlap on the canvas does not overlap here.
     var data: CardNodeData {
       func ports(_ n: Int) -> [PortData] { (0..<n).map { PortData(name: "p\($0)") } }
-      var d = CardNodeData(title: id, kind: kind, summary: nil,
-                           inputs: ports(kind == .merge ? fan : 1), outputs: ports(1))
-      d.collapsed = collapsed
-      return d
+      return CardNodeData(title: id, kind: kind, summary: nil,
+                          inputs: ports(kind == .merge ? fan : 1), outputs: ports(1))
     }
   }
   struct Placed {
@@ -96,8 +101,8 @@ struct VersionMiniMapLayout {
   var height = 0.0
   var named = false
 
-  init(_ cards: [Card], flow: FlowDirection, width: Double, height maxHeight: Double) {
-    let placed = cards.map { (card: $0, g: CardGeometry($0.data, flow: flow)) }
+  init(_ cards: [Card], width: Double, height maxHeight: Double) {
+    let placed = cards.map { (card: $0, g: CardGeometry($0.data)) }
     guard let left = cards.map(\.x).min(), let top = cards.map(\.y).min(),
           let right = placed.map({ $0.card.x + $0.g.size.width }).max(),
           let bottom = placed.map({ $0.card.y + $0.g.size.height }).max() else { return }
@@ -126,8 +131,8 @@ struct VersionMiniMap: View {
   var body: some View {
     let cards = canvas.cards.compactMap { $0 }
     let map = VersionMiniMapLayout(
-      cards.map { .init(id: $0.id, x: $0.x, y: $0.y, kind: CardKind.named($0.kind), fan: Int($0.fan), collapsed: $0.collapsed) },
-      flow: canvas.flow == "topToBottom" ? .topToBottom : .leftToRight, width: Self.width, height: Self.maxHeight)
+      cards.map { .init(id: $0.id, x: $0.x, y: $0.y, kind: CardKind.named($0.kind), fan: Int($0.fan)) },
+      width: Self.width, height: Self.maxHeight)
     let touched = Set(changed.map { String($0.split(separator: "/").first ?? "") })
     Canvas { g, _ in
       for w in canvas.wires.compactMap({ $0 }) {
@@ -185,7 +190,7 @@ struct VersionTreeView: View {
     VStack(spacing: 0) {
       header(g)
       Divider()
-      if let g, g.enabled {
+      if let g {
         HSplitView {
           tree(g)
             .coordinateSpace(name: Self.treeSpace)
@@ -193,28 +198,13 @@ struct VersionTreeView: View {
             .frame(minWidth: 420)
           detail(g).frame(minWidth: 260, idealWidth: 320)
         }
-      } else if g != nil {
-        ContentUnavailableView {
-          Label("版管理されていません", systemImage: "point.3.connected.trianglepath.dotted")
-        } description: {
-          Text("このプロジェクトを git のリポジトリにすると、実行するたびにその版が残り、いつでも前の版から始め直せます。")
-        } actions: {
-          Button("版管理を始める") { act { try await session.makeRepository() } }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
     .task { await session.refreshVersions() }
     .onChange(of: session.rev) { Task { await session.refreshVersions() } }
-    .onChange(of: session.lastFinished) {
-      // The run's note is written as the run ends: read it a moment later.
-      Task {
-        try? await Task.sleep(for: .milliseconds(600))
-        await session.refreshVersions()
-      }
-    }
+    .onChange(of: session.versionGraphRevision) { Task { await session.refreshVersions() } }
     .alert("版を操作できませんでした", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
       Button("OK") { error = nil }
     } message: { Text(error ?? "") }
@@ -256,7 +246,7 @@ struct VersionTreeView: View {
   private func header(_ g: Tsugumi_RPC_VersionGraphT?) -> some View {
     HStack(spacing: 10) {
       Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
-      if let g, g.enabled {
+      if let g {
         Text(g.branch.map { String(localized: "枝: \($0)") } ?? String(localized: "枝の外（次の変更で新しい枝）"))
           .font(.callout)
         if g.dirty || session.dirty {
@@ -270,7 +260,7 @@ struct VersionTreeView: View {
         message = ""
         naming = true
       }
-      .disabled(!(g?.enabled ?? false) || !session.connected)
+      .disabled(g == nil || !session.connected)
       Button { Task { await session.refreshVersions() } } label: { Image(systemName: "arrow.clockwise") }
         .help("読み直す")
     }
@@ -377,11 +367,16 @@ struct VersionTreeView: View {
         let c = commits[i]
         let center = CGPoint(x: x(r.lane), y: y(i))
         let rect = CGRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12)
-        if let state = c.runList.last?.state {
+        let whole = c.wholeRunList
+        if let state = whole.last?.state {
           g.fill(Path(ellipseIn: rect), with: .color(Self.stateColor(state)))
         } else {
           g.fill(Path(ellipseIn: rect), with: .color(Color(nsColor: .windowBackgroundColor)))
           g.stroke(Path(ellipseIn: rect), with: .color(Self.laneColor(r.lane)), lineWidth: 2)
+        }
+        if whole.count < c.runList.count {
+          g.stroke(Path(ellipseIn: rect.insetBy(dx: -2.5, dy: -2.5)), with: .color(.secondary),
+                   style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
         }
         if c.id == head {
           g.stroke(Path(ellipseIn: rect.insetBy(dx: -4, dy: -4)), with: .color(.accentColor), lineWidth: 2)
@@ -394,24 +389,26 @@ struct VersionTreeView: View {
     [Color.blue, .purple, .teal, .pink, .indigo, .brown][lane % 6].opacity(0.75)
   }
 
-  static func stateColor(_ s: String) -> Color {
+  static func stateColor(_ s: Tsugumi_Data_RunState) -> Color {
     switch s {
-    case "succeeded": return .green
-    case "failed": return .red
+    case .succeeded: return .green
+    case .failed: return .red
     default: return .gray
     }
   }
 
-  static func stateLabel(_ s: String) -> String {
+  static func stateLabel(_ s: Tsugumi_Data_RunState) -> String {
     switch s {
-    case "succeeded": return String(localized: "成功")
-    case "failed": return String(localized: "失敗")
-    case "cancelled": return String(localized: "停止")
-    default: return s
+    case .succeeded: return String(localized: "成功")
+    case .failed: return String(localized: "失敗")
+    case .cancelled: return String(localized: "停止")
+    default: return s.label
     }
   }
 
-  static func secondsText(_ seconds: Double) -> String { String(format: "%.1f 秒", seconds) }
+  static func secondsText(_ seconds: Double) -> String {
+    String(localized: "\(String(format: "%.1f", seconds)) 秒")
+  }
 
   private func row(_ c: Tsugumi_RPC_VersionCommitT, head: Bool) -> some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -430,12 +427,16 @@ struct VersionTreeView: View {
           .font(.caption2).foregroundStyle(.secondary)
       }
       HStack(spacing: 8) {
-        let runs = c.runList
-        if let last = runs.last {
-          let ok = runs.filter { $0.state == "succeeded" }.count
-          let ng = runs.filter { $0.state == "failed" }.count
-          Text("実行 \(runs.count) 回（成功 \(ok)・失敗 \(ng)）· 最後: \(Self.stateLabel(last.state))")
+        let whole = c.wholeRunList
+        let partial = c.runList.count - whole.count
+        if let last = whole.last {
+          let ok = whole.filter { $0.state == .succeeded }.count
+          let ng = whole.filter { $0.state == .failed }.count
+          Text("全体の実行 \(whole.count) 回（成功 \(ok)・失敗 \(ng)）· 最後: \(Self.stateLabel(last.state))")
             .font(.caption).foregroundStyle(Self.stateColor(last.state))
+        }
+        if partial > 0 {
+          Text("部分実行 \(partial) 回（未確定）").font(.caption).foregroundStyle(.secondary)
         }
         if !c.changedList.isEmpty {
           Text(Self.changedText(c.changedList.map { versionCardTitle($0, commit: c.id) })).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -498,8 +499,13 @@ struct VersionTreeView: View {
             Text("実行の結果").font(.subheadline.weight(.semibold))
             ForEach(Array(c.runList.enumerated()), id: \.offset) { _, r in
               HStack {
-                Circle().fill(Self.stateColor(r.state)).frame(width: 8, height: 8)
+                if r.settles {
+                  Circle().fill(Self.stateColor(r.state)).frame(width: 8, height: 8)
+                } else {
+                  Circle().stroke(Color.secondary, style: StrokeStyle(lineWidth: 1, dash: [2, 2])).frame(width: 8, height: 8)
+                }
                 Text(Self.stateLabel(r.state))
+                if !r.settles { Text("部分実行・未確定").foregroundStyle(.secondary) }
                 Text(Self.secondsText(r.seconds)).foregroundStyle(.secondary)
                 Spacer()
                 Text(r.ended ?? "").font(.caption2.monospaced()).foregroundStyle(.secondary)

@@ -5,7 +5,8 @@ namespace Tsugumi.Version;
 
 table Run {
   run_id:string (required);
-  state:string (required);
+  /// succeeded, failed or cancelled.
+  state:Tsugumi.Data.RunState;
   ended:string (required);
   seconds:double;
   facts:[ubyte] (nested_flatbuffer: "Tsugumi.RPC.VersionRunFacts");
@@ -14,4 +15,23 @@ table Run {
 /// refs/notes/tsugumi. refs/notes/tsugumi-record stores RPC.VersionChanges.
 table Runs {
   runs:[Run];
+}
+
+/// Durable intent for recovering an interrupted version checkout.
+table CheckoutMove {
+  path:string (required);
+  original:bool;
+  target:bool;
+}
+
+table CheckoutJournal {
+  op_id:string (required);
+  scratch:string (required);
+  from:string;
+  to:string (required);
+  branch:string;
+  branch_before:string;
+  saved:string;
+  had_index:bool;
+  moves:[CheckoutMove] (required);
 }

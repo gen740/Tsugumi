@@ -158,7 +158,6 @@ struct ProjectSettingsContent: View {
   var body: some View {
     switch pane {
     case .general: GeneralProjectSettings(session: session)
-    case .canvas: CanvasProjectSettings(session: session)
     case .history: RunHistorySettings(session: session)
     case .cache: CacheSettings(session: session)
     case .hostPaths: HostPathsSettings(session: session)
@@ -309,28 +308,34 @@ private struct GeneralProjectSettings: View {
   @State private var agentExclude = ""
   @State private var recording: [String: Bool] = [:]
   @State private var limits: [String: String] = [:]
-  private let recordingKeys = ["recordLogs", "recordIO"]
-  private let limitFields: [(key: String, label: LocalizedStringKey, max: UInt64)] = [
-    ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 1073741824),
-    ("outputLimitBytes", "出力の保存上限（バイト）", .max),
-    ("outputLimitEntries", "出力の保存件数上限", .max),
+  private let recordingKeys = ["recordLogs", "recordIO", "recordViews", "pushOutputs"]
+  private let limitFields: [(key: String, label: LocalizedStringKey, min: UInt64, max: UInt64, help: LocalizedStringKey)] = [
+    ("logLimitBytes", "呼び出しごとのログ上限（バイト）", 0, 1073741824, "0〜1073741824。0 の場合もログは実行中に表示されます。"),
+    ("outputLimitBytes", "出力の保存上限（バイト）", 0, .max, ""),
+    ("outputLimitEntries", "出力の保存件数上限", 0, .max, ""),
+    ("runWorkerLimit", "実行ごとのワーカー呼び出し上限", 0, .max, ""),
+    ("maxConcurrency", "並列実行数", 1, 64, "同時に動かす呼び出しの上限です。1〜64。実行は開始したときの値を使います。"),
+    ("nixJobs", "Nix のジョブ数", 0, .max, "Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。"),
+    ("nixCores", "Nix のコア数", 0, .max, "Nix のビルドが同時に動かすジョブ数と、1 つのビルドが使うコア数です。0 は環境の Nix 設定を使います。実行は開始したときの値を使います。"),
   ]
 
   private func recordingValues(_ project: JSONValue) -> [String: Bool] {
     Dictionary(uniqueKeysWithValues: recordingKeys.compactMap { key in
-      project[key]?.bool.map { (key, $0) }
+      (project[key]?.bool ?? (key == "pushOutputs" || key == "recordViews" ? true : nil)).map { (key, $0) }
     })
   }
 
   private func limitValues(_ project: JSONValue) -> [String: String] {
-    Dictionary(uniqueKeysWithValues: limitFields.map { ($0.key, project[$0.key]?.numberText ?? "") })
+    Dictionary(uniqueKeysWithValues: limitFields.map { field in
+      (field.key, project[field.key]?.numberText ?? "")
+    })
   }
 
   private var validLimits: Bool {
     limitFields.allSatisfy { field in
       guard let text = limits[field.key], let value = UInt64(text),
             text.utf8.allSatisfy({ (48...57).contains($0) }) else { return false }
-      return value <= field.max
+      return value >= field.min && value <= field.max
     }
   }
 
@@ -370,17 +375,20 @@ private struct GeneralProjectSettings: View {
         Section {
           recordingToggle("recordLogs", "標準出力と標準エラーを記録")
           recordingToggle("recordIO", "入出力の値を記録")
+          recordingToggle("recordViews", "実行終了時のビューの画像を記録")
           ForEach(limitFields.indices, id: \.self) { i in
             let field = limitFields[i]
             TextField(field.label, text: Binding(get: { limits[field.key] ?? "" }, set: { limits[field.key] = $0 }))
-              .help(field.key == "logLimitBytes" ? "0〜1073741824。0 の場合もログは実行中に表示されます。" : "")
+              .help(field.help)
           }
-        } header: { Text("記録の既定値") } footer: {
+        } header: { Text("実行と記録の設定") } footer: {
           Text("実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。").font(.caption).foregroundStyle(.secondary)
+        }
+        Section("バイナリキャッシュ") {
+          recordingToggle("pushOutputs", "ビルド出力をキャッシュに送信")
         }
         TrustedFoldersSettings()
         LabeledContent("場所", value: session.identity.url.path)
-        LabeledContent("ファイル形式", value: session.project["formatVersion"]?.numberText ?? "")
         NixPathSettings(session: session)
       }
       .formStyle(.grouped)
@@ -443,23 +451,6 @@ private struct GeneralProjectSettings: View {
   }
 }
 
-/// How the project's Cards are laid out (layout.bin, applied at once).
-private struct CanvasProjectSettings: View {
-  let session: ProjectSession
-
-  var body: some View {
-    Form {
-      Picker("流れの向き", selection: Binding(get: { session.flow }, set: { session.setFlow($0) })) {
-        ForEach(FlowDirection.allCases) { Text($0.label).tag($0) }
-      }
-      .help("このプロジェクトの Card を並べた向きです（layout.bin に保存され、すぐ反映されます）。線の引き方と「整列」がこの向きに合わせます。")
-      Label("変えると Card の配置と線が合わなくなることがあります（「整列」で並べ直せます）。", systemImage: "exclamationmark.triangle")
-        .font(.caption).foregroundStyle(.orange)
-    }
-    .formStyle(.grouped)
-  }
-}
-
 private struct RunHistorySettings: View {
   let session: ProjectSession
   enum Scope: Hashable { case all, before }
@@ -479,7 +470,7 @@ private struct RunHistorySettings: View {
           }
           if scope == .before { DatePicker("日時", selection: $before) }
         } header: {
-          InfoHeader("削除", info: "実行記録、保存した値、ログ、実行が所有する成果物（.tsugumi/artifacts/<run>）と scratch を削除します。実行中は削除できません。")
+          InfoHeader("削除", info: "実行記録、保存した値、ログ、実行が所有する成果物（.tsugumi/artifacts/<run>）を削除します。実行中は削除できません。")
         }
       }
       .formStyle(.grouped)
@@ -516,28 +507,9 @@ private struct RunHistorySettings: View {
   }
 }
 
-/// A selection can include an unreadable folder, whose bytes do not count as zero.
-struct ScratchSelection {
-  var paths: Set<String> = []
-  func rows(_ candidates: [Tsugumi_RPC_RunScratchUsageT]) -> [Tsugumi_RPC_RunScratchUsageT] { candidates.filter { paths.contains($0.path) } }
-  func knownBytes(_ candidates: [Tsugumi_RPC_RunScratchUsageT]) -> UInt64 { rows(candidates).filter { !$0.sizeUnknown }.reduce(0) { $0 + $1.bytes } }
-  func hasUnknown(_ candidates: [Tsugumi_RPC_RunScratchUsageT]) -> Bool { rows(candidates).contains { $0.sizeUnknown } }
-}
-
 private struct CacheSettings: View {
   let session: ProjectSession
   @Environment(AppModel.self) private var model
-  @State private var scratchSelection: [String] = []
-  @State private var selectedScratch = ScratchSelection()
-  @State private var confirmScratch = false
-  @State private var scratchResult: Tsugumi_RPC_RunScratchDeleteResultT?
-  private var scratchCandidates: [Tsugumi_RPC_RunScratchUsageT] {
-    (session.cacheUsage?.projects.compactMap { $0 }.first {
-      $0.project == session.cacheUsage?.currentProject
-    }?.runScratch.compactMap { $0 } ?? []).filter {
-      $0.path != "runs/" + (session.cacheUsage?.protectedRun ?? "")
-    }
-  }
   private struct CacheProject {
     let id: String
     let name: String
@@ -579,7 +551,6 @@ private struct CacheSettings: View {
                 Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
               }
               LabeledContent("ビルドキャッシュ", value: bytes(project.buildBytes))
-              LabeledContent("実行の scratch（合計）", value: bytes(project.scratchBytes))
               LabeledContent("root の最終使用", value: project.lastUsed.map { Date(timeIntervalSince1970: Double($0) / 1000).formatted() } ?? String(localized: "不明"))
               if let error = project.error { Text(error).font(.caption).textSelection(.enabled) }
             }
@@ -587,34 +558,7 @@ private struct CacheSettings: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
       } label: {
-        InfoHeader("キャッシュ使用量", info: Text("このプロジェクトの Card のビルド結果の登録（Nix の GC root）と、作業用のビルドファイルを削除します。共有 Nix store にある実体は消さず、アプリ設定の「共有 store を掃除」で登録のないものとして削除されます。文書・実行履歴・保持した成果物は削除しません。次回の実行では評価し直し、store に残っていればビルドせずに使います。"), Text("実行中は削除できません。"), Text("ビルドキャッシュは NAR サイズの概算、scratch はリンクをたどらずに合計したファイルサイズです。共有する依存関係は各プロジェクトにも含まれるため、ビルドの内訳の和と合計は異なります。設定を開いたときに計測します。"))
-      }
-      GroupBox {
-        VStack(alignment: .leading, spacing: 4) {
-          ForEach(scratchCandidates, id: \.path) { item in
-            HStack {
-              Toggle(item.path, isOn: Binding(get: { selectedScratch.paths.contains(item.path) }, set: {
-                if $0 { selectedScratch.paths.insert(item.path) } else { selectedScratch.paths.remove(item.path) }
-              }))
-              Spacer()
-              Text(item.sizeUnknown ? String(localized: "不明") : bytes(item.bytes))
-            }
-          }
-          LabeledContent("削除対象の合計", value: bytes(selectedScratch.knownBytes(scratchCandidates)))
-          if selectedScratch.hasUnknown(scratchCandidates) { Text("合計は容量不明のフォルダを除きます。").font(.caption).foregroundStyle(.secondary) }
-          Button("選択した scratch を削除…", role: .destructive) {
-            scratchSelection = selectedScratch.rows(scratchCandidates).map(\.path)
-            confirmScratch = true
-          }.disabled(working || session.runActive || !session.connected || selectedScratch.rows(scratchCandidates).isEmpty)
-          if let r = scratchResult {
-            LabeledContent("解放", value: bytes(r.freedBytes))
-            if !r.retained.isEmpty {
-              Text(String(localized: "削除できず残ったフォルダ") + ": " + r.retained.compactMap { $0 }.joined(separator: ", "))
-            }
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-      } label: {
-        InfoHeader("このプロジェクトの過去の scratch", info: "過去の scratch は自動では削除しません。削除するフォルダと容量を確認してください。最新の実行の scratch は再実行のため残します。保持した記録・成果物・最後の入力は別に残ります。")
+        InfoHeader("キャッシュ使用量", info: Text("このプロジェクトの Card のビルド結果の登録（Nix の GC root）と、作業用のビルドファイルを削除します。共有 Nix store にある実体は消さず、アプリ設定の「共有 store を掃除」で登録のないものとして削除されます。文書・実行履歴・保持した成果物は削除しません。次回の実行では評価し直し、store に残っていればビルドせずに使います。"), Text("実行中は削除できません。"), Text("ビルドキャッシュは NAR サイズの概算です。共有する依存関係は各プロジェクトにも含まれるため、ビルドの内訳の和と合計は異なります。設定を開いたときに計測します。"))
       }
       if let r = result {
         GroupBox("結果") {
@@ -636,18 +580,6 @@ private struct CacheSettings: View {
       async let usage: Void = session.refreshCacheUsage()
       async let names: Void = loadEnvironmentNames()
       _ = await (usage, names)
-    }
-    .confirmationDialog("選択した過去の scratch を削除しますか？", isPresented: $confirmScratch) {
-      Button("削除", role: .destructive) {
-        working = true
-        message = nil
-        Task {
-          do { scratchResult = try await session.deleteRunScratch(paths: scratchSelection); selectedScratch.paths = [] }
-          catch { message = String(localized: "削除できませんでした: \(String(describing: error))") }
-          working = false
-        }
-      }
-      Button("キャンセル", role: .cancel) {}
     }
     .confirmationDialog("ビルドキャッシュを削除しますか？", isPresented: $confirm, titleVisibility: .visible,
                         presenting: clearTarget) { target in

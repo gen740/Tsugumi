@@ -363,7 +363,7 @@ private struct GuideOfferBubble: View {
       case .fields:
         Text("どんな分野に興味がありますか？").fixedSize(horizontal: false, vertical: true)
         GuideFlow(spacing: 6) {
-          ForEach(fields, id: \.self) { f in chip(String(localized: String.LocalizationValue(f))) { guide.offerStep = .field(f) } }
+          ForEach(fields, id: \.self) { f in chip(f) { guide.offerStep = .field(f) } }
         }
         GuideReplyField(text: $text, placeholder: String(localized: "興味のあること（例: 画像処理）")) { guide.answerInterest($0) }
           .focused($focused)
@@ -373,7 +373,7 @@ private struct GuideOfferBubble: View {
         }
         .controlSize(.small)
       case .field(let f):
-        Text("「\(String(localized: String.LocalizationValue(f)))」のデモです。どれを見ますか？").fixedSize(horizontal: false, vertical: true)
+        Text("「\(f)」のデモです。どれを見ますか？").fixedSize(horizontal: false, vertical: true)
         GuideFlow(spacing: 6) {
           ForEach(model.demos.filter { $0.field == f }) { d in chip(d.title) { guide.pickDemo(d) } }
         }
@@ -719,8 +719,8 @@ struct GuidePerformer {
       if session != nil { window?.home() }
       guide.actionFinished("show_demos", project: session?.identity.url.path)
     case .run:
-      guard let s = session, let tab, s.connected, !s.runActive else { return }
-      RunActions.runAll(s, scope: tab.scope)
+      guard let s = session, tab != nil, s.connected, !s.runActive else { return }
+      RunActions.runAll(s)
       guide.actionFinished("run_requested", project: s.identity.url.path)
     case .stop:
       guard let s = session, s.runActive else { return }
@@ -835,7 +835,6 @@ private struct GuidePanel: View {
   let perform: GuidePerformer
   var docked = false
   @Environment(\.guideWindow) private var window
-  @Environment(\.openSettings) private var openSettings
   @State private var text = ""
   @FocusState private var focused: Bool
 
@@ -1142,7 +1141,7 @@ struct GuideSetupView: View {
     guard !k.isEmpty, !working, chatGPT.signingIn == nil else { return }
     Task {
     do {
-      try await ProviderCredentials.save(k, account: config.name)
+      try await ProviderCredentials.save(k, provider: config.provider)
     } catch {
       message = String(localized: "キーを保存できませんでした: \(String(describing: error))")
       return

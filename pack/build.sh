@@ -53,7 +53,9 @@ nix develop "$repo" -c bash -eu -c '
   install -m 644 "$TSUGUMI_WASMTIME_LICENSE" "$native/view-licenses/wasmtime/LICENSE"
 ' pack-build "$repo" "$native" "$sdk"
 
-swift_cmd=(env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" TSUGUMI_CLIENT_LIB_DIR="$native/client" swift build -c release --scratch-path "$native/swift" --package-path "$repo/pack/launcher")
+# The launcher's FlatBuffers bindings (protocol/pack.fbs) take flatc from Nix.
+flatc_bin="$(nix build --no-link --print-out-paths "$repo#flatc")/bin"
+swift_cmd=(env -i HOME="$HOME" PATH="$flatc_bin:/usr/bin:/bin:/usr/sbin:/sbin" TSUGUMI_CLIENT_LIB_DIR="$native/client" swift build -c release --scratch-path "$native/swift" --package-path "$repo/pack/launcher")
 "${swift_cmd[@]}" --product tsugumi-pack
 cp "$("${swift_cmd[@]}" --show-bin-path)/tsugumi-pack" "$dist/bin/tsugumi-pack"
 mkdir -p "$dist/Frameworks"

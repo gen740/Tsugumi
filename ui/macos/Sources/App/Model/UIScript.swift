@@ -26,7 +26,7 @@ import TsugumiAgentClient
 ///                                   left, right, up, down, delete, forwarddelete, escape;
 ///                                   a press and release, or only the one half)
 ///   winsize <w> <h> <window title>  home | demos (Home's demo list)
-///   open versions                   makerepo (the project becomes a repository)
+///   open versions
 ///   hoverversion <row>              (what the pointer on that row of the version tree opens)
 ///   add <template> <x> <y>          wire <index>   chatsample
 ///   chatsend <text>                 waitchat
@@ -36,15 +36,21 @@ import TsugumiAgentClient
 ///   menu <item title>               (presses the menu bar's item)
 ///   newproject                      (the new project sheet, as ⌘N in the window steps act on)
 ///   openproject <folder>            (as the open panel of the window in front answers)
+///   openexternal <path>             (as Finder's "Open With" hands it to the window in front)
 ///   window <n>                      (later steps act on the n-th main window)
 ///   mainwindows                     (a line per main window: its project, connection, run, unsaved edits)
 ///   closewindow                     (as the window's close button)
+///   viewdetach <card path>          (its view panel opens in a window, as the panel's window button)
+///   viewclose <card path>           (as the close button of that Card's view window)
+///   viewfold | viewunfold <card path>  (as the Card menu's fold / unfold of its view panels)
+///   views                           (a line per open Card view: panel or window, and where its panel is)
 ///   offlineedit <card> <param> <v>  (every open project loses its environment and gets an edit; then the app quits, with them unsaved)
 ///   answer <n>                      (presses the n-th button of the next alert: a quit's question)
 ///   modelmenu [capture name]        (lists the chat's model menu; with a name, a picture of the window)
 ///   modelpick <item title>          (presses that item of the chat's model menu)
 ///   guideshow <json>                (the bird does what a guide_show with these arguments asks)
 ///   guideclose                      (its bubble is closed; it flies home)
+///   guidesetup [close]              (Home shows the first start's key sheet, which scripts otherwise never see)
 ///   stopenv                         (stops the project's environment: without it, it keeps its place in the shared VM)
 ///   (points from the window's top-left; sent to the window like a real
 ///   mouse event, so AppKit and SwiftUI handle them as they would a click)
@@ -55,7 +61,7 @@ final class UIScript {
 
   enum Request: Equatable {
     case card(CardRef), definitions(ProjectRef), versions(ProjectRef), workflowSettings(ProjectRef), settings, explainer, debug
-    case project(URL), newProject
+    case project(URL), newProject, openExternal(URL)
   }
 
   /// The keys `key` can press, by name: virtual key codes of the ANSI layout.
@@ -77,6 +83,8 @@ final class UIScript {
   }()
 
   var request: Request?
+  /// Home shows the first start's sheet (`guidesetup`), quiet as scripts are.
+  var guideSetup = false
   /// Whether a canvas has the keyboard focus (reported by `state`).
   @ObservationIgnored var canvasFocused = false
   /// The main window steps act on (`window <n>`; the first one there is until then).
@@ -112,10 +120,8 @@ final class UIScript {
     Task { await shared.run(text.split(separator: "\n").map(String.init)) }
   }
 
-  /// A line for the script's log from elsewhere in the app (what a step caused).
-  func note(_ s: String) { say(s) }
-
-  private func say(_ s: String) {
+  /// Write a line to the UI script's log.
+  func say(_ s: String) {
     log?.write(Data((s + "\n").utf8))
     try? log?.synchronize()
   }
@@ -169,7 +175,6 @@ final class UIScript {
           win.setFrame(f, display: true, animate: false)
         }
       case "select": workspace?.active?.selection = [w[1]]
-      case "makerepo": if let s = session { try? await s.makeRepository() }
       case "arrange": if let s = session, let t = workspace?.active { await s.arrange(t.scope) }
       case "open":
         guard let ref else { break }
@@ -195,8 +200,10 @@ final class UIScript {
         // Another client changes a Card's settings (its _card.json) while this window holds edits.
         if let s = session, let rpc = s.rpc, var card = s.confirmedDefinitions[w[1]] {
           card[w[2]] = .string(w.dropFirst(3).joined(separator: " "))
+          let definition = Tsugumi_Document_CardT(fileValue: card)
+          guard definition.fileValue[w[2]] == card[w[2]] else { break }
           _ = try? await rpc.save(baseRev: s.rev, opId: UUID(), origin: "script:other",
-                                  changes: [Change.putDefinition(id: w[1], cardJSON: card.serialized(), keepNotes: true)])
+                                  changes: [Change.putDefinition(id: w[1], card: definition, keepNotes: true)])
         }
       case "marquee":
         // The items a Shift + drag over these world coordinates selects (the script cannot hold Shift).
@@ -215,6 +222,7 @@ final class UIScript {
       case "home": if let w = workspace { AppModel.shared.leaveProject(in: w) }
       case "newproject": request = .newProject
       case "openproject": request = .project(URL(fileURLWithPath: w.dropFirst().joined(separator: " ")))
+      case "openexternal": request = .openExternal(URL(fileURLWithPath: w.dropFirst().joined(separator: " ")))
       case "window":
         let list = AppModel.shared.mainWindows
         if let n = Int(w[1]), list.indices.contains(n) {
@@ -257,6 +265,26 @@ final class UIScript {
         }
         requestQuit()
       case "closewindow": workspace?.window?.performClose(nil)
+      case "viewdetach":
+        if let views = session?.cardViews, let o = views.panelOpenings.first(where: { key($0.card) == w[1] }) {
+          views.detachPanel(o.id)
+        }
+      case "viewclose":
+        let views = session?.cardViews
+        let window = views?.openings.lazy.filter { key($0.card) == w[1] }.compactMap { views?.window(of: $0.id) }.first
+        say("viewclose \(w[1]) \(window?.windowNumber ?? -1)")
+        window?.performClose(nil)
+      case "viewfold", "viewunfold":
+        for o in session?.cardViews.panelOpenings ?? [] where key(o.card) == w[1] {
+          if w[0] == "viewfold" { workspace?.foldedCardViews.insert(o.id) } else { workspace?.foldedCardViews.remove(o.id) }
+        }
+      case "views":
+        let panels = Set(session?.cardViews.panelOpenings.map(\.id) ?? [])
+        for o in session?.cardViews.openings ?? [] {
+          let placed = workspace?.cardViewPlacements[o.id].map { "/\($0.scope) \(Int($0.rect.minX)),\(Int($0.rect.minY)) \(Int($0.rect.width))x\(Int($0.rect.height))" }
+          let state = !panels.contains(o.id) ? "window" : workspace?.foldedCardViews.contains(o.id) == true ? "folded" : "panel"
+          say("view \(key(o.card)) \(o.name) \(state) \(placed ?? "-")")
+        }
       case "menu":
         let title = w.dropFirst().joined(separator: " ")
         func press(_ menu: NSMenu) -> Bool {
@@ -315,8 +343,7 @@ final class UIScript {
         // changed Cards and wires together; `thought` adds a sample line.
         if let s = session, let t = workspace?.active {
           let ids = s.cards(in: t.scope).compactMap { $0["id"]?.string }
-          let across = s.flow == .leftToRight
-          let order = ids.sorted { let a = s.position(key(t.scope + [$0])), b = s.position(key(t.scope + [$1])); return across ? a.x < b.x : a.y < b.y }
+          let order = ids.sorted { s.position(key(t.scope + [$0])).y < s.position(key(t.scope + [$1])).y }
           let p = s.presence
           p.name = { [weak s] k in s?.nodeData(k).title ?? k }
           p.turnStarted()
@@ -410,6 +437,7 @@ final class UIScript {
         // guideshow <json>: the chat's Tsugumi calls guide_show with these arguments, as a model would.
         if let s = session { GuideController.shared.chatShow(AppModel.shared.chat(for: s), arguments: w.dropFirst().joined(separator: " ")) }
       case "guideclose": GuideController.shared.dismissBubble()
+      case "guidesetup": guideSetup = w.count < 2 || w[1] != "close"
       case "setting":
         // setting <key> <json>: a host setting (the settings live in the host service, not in
         // UserDefaults, so a launch argument cannot set them), e.g. `setting agent.model.chatgpt "gpt-6.1-terra"`.
@@ -417,12 +445,13 @@ final class UIScript {
         if w.count > 2, let data = raw.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) {
           CorePreferences.shared.set(value, forKey: w[1])
           await CorePreferences.shared.reload()
-          say("setting \(w[1])=\(CorePreferences.shared.data(forKey: w[1]).flatMap { String(data: $0, encoding: .utf8) } ?? "-")")
+          let data = CorePreferences.shared.object(forKey: w[1]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+          say("setting \(w[1])=\(data.flatMap { String(data: $0, encoding: .utf8) } ?? "-")")
         } else {
           say("setting: expected <key> <json>")
         }
       case "permission":
-        // permission allow|deny [minutes]: answers the Agent's next access or approval prompt
+        // permission allow|deny [minutes]: answers the next decision the Agent waits for
         // (waiting for it to come up) and writes what was asked.
         if let s = session {
           let chat = AppModel.shared.chat(for: s)
@@ -517,7 +546,7 @@ final class UIScript {
           s.cameras[k] = c
         }
       case "fit": NotificationCenter.default.post(name: .canvasFitAll, object: workspace?.active?.id)
-      case "run": if let s = session, let t = workspace?.active { RunActions.runAll(s, scope: t.scope) }
+      case "run": if let s = session, workspace?.active != nil { RunActions.runAll(s) }
       // runcard <card id>: the Card and what it feeds, as "Run from here" does (for graphs without a trigger).
       case "runcard": if let s = session { RunActions.run(s, card: key([w[1]]), propagate: true) }
       case "waitrun":

@@ -5,7 +5,6 @@
 
 #include "agent/context.hh"
 #include "agent/tools.hh"
-#include "host/access.hh"
 #include "host/failure.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
@@ -16,6 +15,7 @@
 namespace tsugumi::agent {
 namespace {
 using host::Failure;
+using host::FailureCode;
 namespace H = Tsugumi::Host;
 const std::set<std::string> kProtected{
     "tsugumi.json", "layout.bin",   "_card.json",  "README.md",
@@ -59,8 +59,14 @@ auto FileResultForModel(std::string_view raw, size_t limit,
   const auto reply = json::Text(envelope, "reply");
   if (reply != "ProjectShellResult" && reply != "FileContent")
     return ClipMiddle(raw, limit, reference);
-  const auto original_value = json::Get(envelope, "value", "{}");
+  const auto original_value = json::Object(json::Get(envelope, "value", "{}"));
   const bool shell = reply == "ProjectShellResult";
+  const auto incomplete = [&](const json::Members& value) {
+    return shell ? json::Bool(json::Get(value, "stdout_truncated")) ||
+                       json::Bool(json::Get(value, "stderr_truncated"))
+                 : !json::Bool(json::Get(value, "eof"), true);
+  };
+  if (raw.size() <= limit && !incomplete(original_value)) return std::string(raw);
   auto bytes = [](const std::string& encoded) {
     if (encoded.starts_with('"')) return json::String(encoded);
     std::string decoded;
@@ -70,15 +76,15 @@ auto FileResultForModel(std::string_view raw, size_t limit,
     return decoded;
   };
   auto encode = [](const std::string& data) {
-    return text::valid_utf8(data) && data.find('\0') == std::string::npos
+    return text::valid_utf8(data) && !data.contains('\0')
                ? json::Quote(data)
                : json::Encode(json::Members{
                      {"base64", json::Quote(crypto::base64(data))}});
   };
   // Budget encoded bytes, including JSON escaping or base64, for both streams
   // and metadata. The same rule also fits a smaller overflow-recovery request.
-  for (size_t page_bytes = limit / 4;; page_bytes /= 2) {
-    auto value = json::Object(original_value);
+  for (size_t page_bytes = limit;; page_bytes /= 2) {
+    auto value = original_value;
     for (const auto* field : {"bytes", "stdout_bytes", "stderr_bytes"}) {
       if (!value.contains(field)) continue;
       const auto original = bytes(value.at(field));
@@ -115,7 +121,7 @@ auto FileResultForModel(std::string_view raw, size_t limit,
         value["eof"] = "false";
       }
     }
-    value["hint"] =
+    if (incomplete(value)) value["hint"] =
         json::Quote(shell ? "For more output, " + std::string(reference) +
                                 "; full_output_path holds the complete .stdout "
                                 "and .stderr files."
@@ -126,11 +132,16 @@ auto FileResultForModel(std::string_view raw, size_t limit,
     envelope["value"] = json::Encode(value);
     if (json::Encode(envelope).size() > limit && shell) {
       // A save can have thousands of changed files. Keep its outcome and
-      // totals; the saved result and project_inspect expose the complete
-      // manifest.
+      // totals. The saved result retains the complete manifest.
       const auto files = json::Array(json::Get(value, "changed_files", "[]"));
-      value["changed_files_count"] = std::to_string(files.size());
-      value["changed_files"] = "[]";
+      if (!files.empty()) {
+        value["changed_files_count"] = std::to_string(files.size());
+        value["changed_files"] = "[]";
+        const auto output_hint = json::Text(value, "hint");
+        value["hint"] = json::Quote(output_hint.empty()
+            ? "For the complete changed-file list, " + std::string(reference)
+            : output_hint + " The saved result also lists all changed files.");
+      }
       if (value.contains("save")) {
         const auto save = json::Object(value.at("save"));
         json::Members summary;
@@ -138,9 +149,6 @@ auto FileResultForModel(std::string_view raw, size_t limit,
           if (save.contains(key)) summary[key] = save.at(key);
         value["save"] = json::Encode(summary);
       }
-      value["hint"] = json::Quote(
-          json::Text(value, "hint") +
-          " Use project_inspect for the complete changed-file manifest.");
       envelope["value"] = json::Encode(value);
     }
     const auto shaped = json::Encode(envelope);
@@ -161,7 +169,7 @@ auto Tools::FileOperation(const std::string& conversation,
   };
   check_cancelled();
   if (name == "project_copy" && !args.contains("base_rev"))
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "project_copy requires base_rev from project_inspect");
   if (args.contains("base_rev")) {
     const auto raw = json::String(args.at("base_rev"), args.at("base_rev"));
@@ -169,18 +177,19 @@ auto Tools::FileOperation(const std::string& conversation,
     const auto number =
         std::from_chars(raw.data(), raw.data() + raw.size(), parsed);
     if (number.ec != std::errc{} || number.ptr != raw.data() + raw.size())
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "base_rev must be an unsigned decimal integer");
   }
   const auto inspected = host::CaptureSaveBase(InspectProject(project, stop));
   const auto policy = ExclusionsFor(project, inspected);
   policy.Check("tsugumi.json");
-  const auto snapshot = json::Object(policy.Filter(json::Encode(inspected.snapshot)));
+  const auto snapshot =
+      json::Object(policy.Filter(json::Encode(inspected.tool_view)));
   const auto revision = json::Get(snapshot, "rev");
   if (args.contains("base_rev") &&
       json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))) !=
           json::UInt(json::String(revision, revision)))
-    throw Failure("revision_conflict",
+    throw Failure(FailureCode::revision_conflict,
                   "The document changed since base_rev; inspect and retry");
   std::filesystem::path root;
   {
@@ -217,49 +226,35 @@ auto Tools::FileOperation(const std::string& conversation,
       item->x = std::stod(json::Get(args, "x", "0"));
       item->y = std::stod(json::Get(args, "y", "0"));
       if (attached_card ? item->folder.empty() : item->demo.empty())
-        throw Failure("invalid_request", attached_card ? "folder is required"
-                                                       : "demo is required");
+        throw Failure(FailureCode::invalid_request, attached_card
+                                                        ? "folder is required"
+                                                        : "demo is required");
       copy.items.push_back(std::move(item));
       request.body.Set(std::move(copy));
     }
     host::OperationContext context;
     context.origin = "agent";
     context.authorize_file = [&](const auto& path, const auto& base) {
-      host::AgentExclude(root, json::Text(base.snapshot, "project_json"))
-          .Check(path);
+      host::AgentExclude(root, base.files.at("tsugumi.json")).Check(path);
     };
     context.authorize = [&](auto& plan, const auto& base) {
-      host::AgentExclude(root, json::Text(base.snapshot, "project_json"))
+      host::AgentExclude(root, base.files.at("tsugumi.json"))
           .CheckSave(plan, base);
       if (args.contains("approved_permissions"))
-        plan["approved_permissions"] = args.at("approved_permissions");
+        for (const auto& p : json::Array(args.at("approved_permissions")))
+          plan.approved_permissions.push_back(json::String(p));
       if (boundary && boundary->scoped())
         boundary->CheckCurrentSave(
-            plan,
-            HelperReader(conversation, stop, json::Get(base.snapshot, "rev"),
-                         boundary->authorization(), &base));
+            plan, HelperReader(project, stop,
+                               std::to_string(base.revision), &base));
     };
     return OperateProject(request, context, stop).json;
   }
   const auto read_scope =
-      HelperReader(conversation, stop, revision,
-                   boundary ? boundary->authorization() : std::nullopt,
-                   &inspected);
+      HelperReader(project, stop, revision, &inspected);
   auto check = [&](const std::string& path, bool writing) {
     policy.Check(path);
-    if (!boundary || !boundary->scoped()) return;
-    if (writing)
-      boundary->Check(
-          "project_save",
-          {{"changes",
-            json::Encode(std::vector<std::string>{json::Encode(json::Members{
-                {"value_type", json::Quote("PutSource")},
-                {"value", json::Encode(json::Members{
-                              {"path", json::Quote(path)}})}})})}},
-          read_scope);
-    else
-      boundary->Check("project_file_read", {{"path", json::Quote(path)}},
-                      read_scope);
+    if (boundary) boundary->CheckFile(path, writing, read_scope);
   };
   const auto private_path = ".tsugumi/agent-files/" + conversation +
                             (boundary && !boundary->scratch_identity().empty()
@@ -293,13 +288,14 @@ auto Tools::FileOperation(const std::string& conversation,
     check_cancelled();
     if (!SourcePath(path))
       throw Failure(
-          "permission_denied",
+          FailureCode::permission_denied,
           "Files go into an existing Card's sources (definitions/<id>/<file>); "
           "copy a whole Card with card + id: " +
               path);
     const auto card = CardRoot(path);
     if (!hashes.contains(card + "/_card.json"))
-      throw Failure("not_found", "Destination Card does not exist: " + card);
+      throw Failure(FailureCode::not_found,
+                    "Destination Card does not exist: " + card);
     check(path, true);
     json::Members transfer{{"path", json::Quote(path)},
                            {"from", json::Quote(from)}};
@@ -317,7 +313,7 @@ auto Tools::FileOperation(const std::string& conversation,
     const auto files = json::Array(json::Get(args, "files", "[]"));
     if (files.empty())
       throw Failure(
-          "invalid_request",
+          FailureCode::invalid_request,
           "Supply a non-empty explicit list of files with from and to paths");
     std::set<std::string> destinations;
     for (const auto& raw : files) {
@@ -325,10 +321,11 @@ auto Tools::FileOperation(const std::string& conversation,
       const auto file = json::Object(raw);
       const auto from = json::Text(file, "from"), to = json::Text(file, "to");
       if (!destinations.insert(to).second)
-        throw Failure("invalid_request", "Duplicate destination: " + to);
+        throw Failure(FailureCode::invalid_request,
+                      "Duplicate destination: " + to);
       if (!SourcePath(to))
         throw Failure(
-            "permission_denied",
+            FailureCode::permission_denied,
             "Files go into an existing Card's sources "
             "(definitions/<id>/<file>); copy a whole Card with card + id: " +
                 to);
@@ -347,27 +344,29 @@ auto Tools::FileOperation(const std::string& conversation,
             const auto type =
                 std::filesystem::symlink_status(root / from, error);
             if (!error && std::filesystem::is_directory(type))
-              throw Failure("invalid_path",
+              throw Failure(FailureCode::invalid_path,
                             from +
                                 " is a folder; list its files or copy the "
                                 "whole Card with card + id");
             if (!error && std::filesystem::exists(type) &&
                 !std::filesystem::is_regular_file(type))
               throw Failure(
-                  "invalid_path",
+                  FailureCode::invalid_path,
                   from +
                       " is not a regular file; choose a regular file to copy");
           }
-          throw Failure("not_found", "Not a confirmed Card source: " + from);
+          throw Failure(FailureCode::not_found,
+                        "Not a confirmed Card source: " + from);
         }
         stage(to, from, "", hashes.at(from));
       } else if (source == "scratch") {
         policy.Check(root / scratch_path / from);
         if (!fs::valid_relative_path(from))
-          throw Failure("invalid_path", "Invalid scratch path: " + from);
+          throw Failure(FailureCode::invalid_path,
+                        "Invalid scratch path: " + from);
         stage(to, scratch_path + '/' + from);
       } else
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "source must be attached, card or scratch");
     }
   } else {
@@ -379,7 +378,7 @@ auto Tools::FileOperation(const std::string& conversation,
     // data.
     if (std::filesystem::exists(work))
       throw Failure(
-          "outcome_unknown",
+          FailureCode::outcome_unknown,
           "This shell workspace already exists; inspect its previous outcome");
     std::filesystem::create_directories(work / "attached");
     std::filesystem::create_directories(work / "scratch");
@@ -430,7 +429,7 @@ auto Tools::FileOperation(const std::string& conversation,
         }
       }
       if (!matches)
-        throw Failure("external_change",
+        throw Failure(FailureCode::external_change,
                       "Reload external edits before running shell: " + path);
       initial[path] = disk_hash;
       bool may_write = SourcePath(path, true);
@@ -461,9 +460,6 @@ auto Tools::FileOperation(const std::string& conversation,
           "SELECT id,path FROM folders WHERE project=? ORDER BY path");
       folders.bind(1, project);
       while (folders.step()) {
-        if (!access_service.HasGrant(folders.text(0),
-                                     Tsugumi::Service::Access::Read))
-          continue;
         const auto folder = folders.text(1);
         if (policy.Contains(folder)) continue;
         const auto tag = crypto::sha256_hex(folder).substr(0, 16);
@@ -529,12 +525,6 @@ auto Tools::FileOperation(const std::string& conversation,
     output["full_output_path"] = json::Quote((root / output_path).string());
     output["changed_files"] = "[]";
     shell_result["value"] = json::Encode(output);
-    {
-      std::lock_guard lock(mutex);
-      for (const auto& resource : folder_resources) {
-        conversations->RememberResource(conversation, resource);
-      }
-    }
     if (stop.stop_requested()) throw Cancelled();
     if (json::Get(output, "exit_code", "-1") != "0" ||
         json::Bool(json::Get(output, "cancelled")) ||
@@ -548,7 +538,7 @@ auto Tools::FileOperation(const std::string& conversation,
       const auto listing = fs::list_beneath(work, area);
       if (!listing.links.empty() || !listing.special.empty())
         throw Failure(
-            "invalid_path",
+            FailureCode::invalid_path,
             "Shell sources cannot contain symbolic links or special files");
       for (const auto& rel : listing.files) {
         const auto path = std::string(area) + '/' + rel;
@@ -561,7 +551,7 @@ auto Tools::FileOperation(const std::string& conversation,
         if (initial.contains(path) && initial.at(path) == digest.finish_hex())
           continue;
         if (!SourcePath(path, true))
-          throw Failure("permission_denied",
+          throw Failure(FailureCode::permission_denied,
                         "Shell changed a structural file: " + path);
         stage(path, work_path + '/' + path);
       }
@@ -569,7 +559,7 @@ auto Tools::FileOperation(const std::string& conversation,
     for (const auto& [path, hash] : initial)
       if (!seen.contains(path)) {
         if (!SourcePath(path, true))
-          throw Failure("permission_denied",
+          throw Failure(FailureCode::permission_denied,
                         "Shell removed a structural file: " + path);
         check(path, true);
         removals.push_back(json::Encode(json::Members{
@@ -592,7 +582,8 @@ auto Tools::FileOperation(const std::string& conversation,
           {"changes", json::Encode(removals)},
           {"transfers", json::Encode(transfers)}};
   if (stop.stop_requested()) throw Cancelled();
-  auto saved = json::Object(SaveProject(project, args, stop));
+  auto saved =
+      json::Object(SaveProject(project, host::ReadSavePlan(args), stop));
   if (json::Text(saved, "reply") == "Failure") {
     if (scratch_copy) {
       auto failure = json::Object(json::Get(saved, "value", "{}"));

@@ -9,6 +9,7 @@
 
 #include "agent/provider.hh"
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/protocol/remote_worker_generated.h"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::host {
@@ -33,9 +34,8 @@ auto VMDefaultResources() -> Tsugumi::Host::VMResourcesT;
 auto VMResourceLimits() -> Tsugumi::Host::VMResourcesT;
 class Settings {
  public:
-  using Models = std::function<std::vector<std::string>()>;
   Settings(const std::filesystem::path& directory, Credentials& credentials,
-           std::unique_ptr<SecretStore> secrets = {}, Models models = {},
+           std::unique_ptr<SecretStore> secrets = {},
            std::function<void(std::string)> publish = {});
   ~Settings();
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;
@@ -51,6 +51,8 @@ class Settings {
   auto CardSecretValues(const std::string& project,
                         const std::vector<std::string>& names)
       -> std::vector<std::pair<std::string, std::string>>;
+  // Only the broker's authenticated execution path reads publishing secrets.
+  auto CachePushSettings() -> Tsugumi::RemoteWorker::CachePushSettingsT;
   auto HostPaths(const std::string& project)
       -> Tsugumi::Host::HostPathBindingsT;
   auto AllowUnscopedHelpers() -> bool;
@@ -58,9 +60,10 @@ class Settings {
   // takes VMDefaultResources' value.
   auto VMResources() -> Tsugumi::Host::VMResourcesT;
   auto Language() -> std::string;
-  auto ModelSelection(const std::string& profile, const std::string& purpose)
+  auto ModelSelection(const std::string& profile,
+                      Tsugumi::Service::ModelPurpose purpose)
       -> Tsugumi::Service::ProviderSelectionT;
-  auto Resolve(const ::tsugumi::json::Members& selection)
+  auto Resolve(const Tsugumi::Service::ProviderSelectionT& selection)
       -> agent::ProviderConfig;
 
  private:

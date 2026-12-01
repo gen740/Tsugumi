@@ -82,6 +82,19 @@ final class CardEditorModel {
     return ends
   }
 
+  var limitWorkers: [Tsugumi_RPC_ExecutionServiceT] {
+    let folders = definition?["grants"]?["hostPaths"]?.array ?? []
+    let gui = definition?["grants"]?["gui"]?.bool == true
+    let filesystem = definition?["sandbox"]?["filesystem"]?.bool == true
+    return session.executionServices.filter { worker in
+      guard worker.available, worker.resourceLimits,
+            let system = systems.contains(worker.nativeSystem) ? worker.nativeSystem : systems.first,
+            worker.systems.contains(system) else { return false }
+      if gui && worker.sandbox?.gui != true || !folders.isEmpty && !(filesystem && worker.sandbox?.hostPaths == true) { return false }
+      return worker.kind == .local || (filesystem && definition?["sandbox"]?["pid"]?.bool == true && definition?["reuseWorker"]?.bool != true)
+    }
+  }
+
   var implementation: String { definitionKind(definition).rawValue }
 
   func implementAs(_ value: String) {
@@ -320,7 +333,7 @@ final class CardEditorModel {
       return false
     }
     let executable = kind == .code
-    let hasMaxRuns = executable || [.merge, .collect].contains(kind)
+    let hasMaxRuns = executable || [.merge, .collect, .checkpoint].contains(kind)
     if executable && (systems.isEmpty || Set(systems).count != systems.count || !systems.allSatisfy(cardSystems.contains)) {
       message = String(localized: "対応システムを重複なしで 1 つ以上選択してください。")
       return false
@@ -334,6 +347,13 @@ final class CardEditorModel {
       || executable && (!uint(definition?["timeoutSeconds"]) || !uint(definition?["buildTimeoutSeconds"])
         || !(0...256).contains(limits?["cpu"]?.double ?? .nan) || !uint(limits?["memoryMiB"], max: 1048576)) {
       message = String(localized: "設定の数値を有効な範囲で入力してください。")
+      return false
+    }
+    if executable, limits != baseDefinition?["sandbox"]?["limits"],
+       let cpu = limits?["cpu"]?.double, let mib = limits?["memoryMiB"]?.uint64,
+       cpu > 0 || mib > 0,
+       !limitWorkers.contains(where: { ceil(cpu * 1000) <= Double($0.cpuCapacityMillis) && mib << 20 <= $0.memoryCapacityBytes }) {
+      message = String(localized: "この CPU とメモリの上限を適用できるワーカーがありません。")
       return false
     }
     let def = definition, m = meta, k = cardKey
@@ -415,7 +435,6 @@ final class CardEditorModel {
 
 struct CardSettingsEditor: View {
   @Environment(\.dismiss) private var dismiss
-  @Environment(\.openWindow) private var openWindow
   let session: ProjectSession
   let ref: CardRef
   @State private var model: CardEditorModel?
@@ -452,7 +471,7 @@ struct CardSettingsEditor: View {
     switch m.kind {
     case .code: return CardEditorCategory.allCases
     case .draft, .invalid: return [.general, .notes]
-    case .subgraph: return [.general, .ports, .executions, .notes]
+    case .subgraph, .checkpoint: return [.general, .ports, .executions, .notes]
     default: return [.general, .ports, .log, .executions, .artifacts, .notes]
     }
   }
@@ -543,7 +562,7 @@ struct CardSettingsEditor: View {
 }
 
 /// The Card as the canvas draws it, from the working copy (unapplied changes
-/// included). It can be selected, dragged, collapsed and zoomed; nothing here
+/// included). It can be selected, dragged and zoomed; nothing here
 /// changes the project.
 struct CardPreview: View {
   let session: ProjectSession
@@ -551,7 +570,7 @@ struct CardPreview: View {
   @State private var items: [CanvasItem] = []
 
   var body: some View {
-    CanvasSurface(items: $items, wires: [], flow: session.flow, grid: AppPreferences.shared.showGrid,
+    CanvasSurface(items: $items, wires: [], grid: AppPreferences.shared.showGrid,
                   gridSize: AppPreferences.shared.gridSize, fitKey: model.cardKey)
       .onAppear(perform: refresh)
       .onChange(of: model.definition) { refresh() }
@@ -579,7 +598,7 @@ struct CardPreview: View {
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
     case nil:
-      if session.saving {
+      if session.dirty {
         Label("解決中…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary)
           .padding(.horizontal, 6).padding(.vertical, 3)
           .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
@@ -588,7 +607,6 @@ struct CardPreview: View {
   }
 
   private func refresh() {
-    let collapsed = items.first?.data.collapsed ?? session.collapsed(model.cardKey)
     var outputs: [PortData]?
     switch model.editedOutputs {
     case .ports(let p)?: outputs = p
@@ -596,7 +614,7 @@ struct CardPreview: View {
     case nil: outputs = nil
     }
     let data = session.nodeData(model.cardKey, definition: model.definition, notes: model.meta,
-                                collapsed: collapsed, outputs: outputs)
+                                outputs: outputs)
     if items.isEmpty {
       items = [CanvasItem(id: model.cardKey, data: data, origin: .zero)]
     } else {
@@ -636,7 +654,7 @@ private struct GeneralCategory: View {
       if model.session.kind(model.cardKey) == .draft {
         Section {
           Picker("種類", selection: Binding(get: { model.implementation }, set: { model.implementAs($0) })) {
-            ForEach(["draft", "code", "trigger", "merge", "collect"], id: \.self) { value in
+            ForEach(["draft", "code", "trigger", "merge", "collect", "checkpoint"], id: \.self) { value in
               if value == "code" {
                 Text("コード").tag(value)
               } else {
@@ -647,6 +665,9 @@ private struct GeneralCategory: View {
         } header: { Text("Draft を手動で実装") }
           footer: { Text("定義と wire の実ポート名を同じ適用で保存します。コード Card はソースと出力スキーマも作成してください。") }
       }
+      if model.kind == .checkpoint, model.definition != nil {
+        CheckpointSettings(model: model)
+      }
       if definitionKind(model.definition) == model.session.kind(model.cardKey) {
         let parameters = model.session.resolution[model.cardKey]?.parameters ?? []
         if !parameters.isEmpty {
@@ -655,7 +676,7 @@ private struct GeneralCategory: View {
           }
         }
       }
-      if executable || [.merge, .collect].contains(model.kind) {
+      if executable || [.merge, .collect, .checkpoint].contains(model.kind) {
         Section("実行") {
           numberField("maxRuns", label: "最大発火回数")
             .help("実行リスト内の呼び出しはまとめて 1 回の発火として数えます。")
@@ -666,7 +687,7 @@ private struct GeneralCategory: View {
             Toggle("worker の状態を残す", isOn: Binding(
               get: { model.definition?["reuseWorker"]?.bool == true },
               set: { model.definition?["reuseWorker"] = .bool($0) }))
-              .help("オン: 読み込んだ worker を次の呼び出しや次の実行でも使い、状態（static 変数など）を残します。オフ: 呼び出しごとに新しい worker です。")
+              .help("オン: 読み込んだ worker をその実行の次の呼び出しでも使い、状態（static 変数など）を残します。worker は実行の一部で、実行とともに終わります。オフ: 呼び出しごとに新しい worker です。")
             Toggle("ファイルアクセスを制限", isOn: Binding(
               get: { model.definition?["sandbox"]?["filesystem"]?.bool == true },
               set: { if $0 { setNested("sandbox", "filesystem", .bool(true)) } else { confirmSandboxOff = true } }))
@@ -737,8 +758,16 @@ private struct GeneralCategory: View {
       Label("このプロジェクトのフォルダで作成時刻を取得できないため、外部の実行サービスを使用できません。", systemImage: "exclamationmark.triangle")
         .font(.caption)
     }
-    executionResource("cpu", label: "CPU 上限（コア）").help("0 = 上限なし")
-    executionResource("memoryMiB", label: "メモリ上限（MiB）").help("0 = 上限なし")
+    let limits = model.definition?["sandbox"]?["limits"]
+    let cpu = limits?["cpu"]?.double ?? 0
+    let memory = limits?["memoryMiB"]?.double ?? 0
+    let workers = model.limitWorkers
+    let maxCPU = workers.filter { Double($0.memoryCapacityBytes) >= memory * 1048576 }
+      .map { Double($0.cpuCapacityMillis) / 1000 }.max() ?? 0
+    let maxMemory = workers.filter { Double($0.cpuCapacityMillis) >= ceil(cpu * 1000) }
+      .map { Double($0.memoryCapacityBytes >> 20) / 1024 }.max() ?? 0
+    executionResource("cpu", label: "CPU 使用量の強制上限（コア）", maximum: min(256, maxCPU))
+    executionResource("memoryMiB", label: "メモリ使用量の強制上限（GiB）", maximum: min(1024, maxMemory))
   }
 
   private func setNested(_ group: String, _ key: String, _ value: JSONValue) {
@@ -753,14 +782,29 @@ private struct GeneralCategory: View {
       set: { setNested(group, key, .bool($0)) }))
   }
 
-  private func executionResource(_ name: String, label: LocalizedStringKey) -> some View {
-    CardLimitField(label: label, text: Binding(
-      get: { numberText(model.definition?["sandbox"]?["limits"]?[name]) },
-      set: { value in
-        var limits = JSONValue.object(model.definition?["sandbox"]?["limits"]?.object ?? [])
-        limits[name] = cardNumber(value, fractional: name == "cpu")
-        setNested("sandbox", "limits", limits)
-      }))
+  @ViewBuilder
+  private func executionResource(_ name: String, label: LocalizedStringKey, maximum: Double) -> some View {
+    let current = model.definition?["sandbox"]?["limits"]?[name]
+    if maximum > 0 || current?.double != 0 {
+      let memory = name == "memoryMiB"
+      CardLimitField(label: label, text: Binding(
+        get: {
+          if memory, let mib = current?.double { return String(mib / 1024) }
+          return numberText(current)
+        },
+        set: { text in
+          let value = cardNumber(text, fractional: true)
+          var limits = JSONValue.object(model.definition?["sandbox"]?["limits"]?.object ?? [])
+          if memory {
+            limits[name] = (value.double.flatMap { UInt64(exactly: $0 * 1024) }).map { .number(String($0)) } ?? .string(text)
+          } else {
+            limits[name] = value
+          }
+          setNested("sandbox", "limits", limits)
+        }))
+      Text("最大 \(maximum.formatted(.number.precision(.fractionLength(0...10))))（0 = 上限なし）")
+        .font(.caption).foregroundStyle(.secondary)
+    }
   }
 
   private func limitField(_ name: String, label: LocalizedStringKey) -> some View {
@@ -988,12 +1032,18 @@ private struct PortsCategory: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       OutputPortsSection(model: model)
-      if [.code, .merge, .collect].contains(model.kind) {
+      if [.code, .merge, .collect, .checkpoint].contains(model.kind) {
         Section {
-          if model.kind == .code { recordingOverride("recordLogs", label: "標準出力と標準エラーを記録") }
-          recordingOverride("recordIO", label: "入出力の値を記録")
+          if model.kind == .code { projectOverride("recordLogs", label: "標準出力と標準エラーを記録") }
+          projectOverride("recordIO", label: "入出力の値を記録")
+          if model.kind == .code { projectOverride("recordViews", label: "実行終了時のビューの画像を記録") }
         } header: { Text("記録と成果物") } footer: {
           Text("実行の要約は常に記録します。成果物は常に保存され、残すかどうかは Card が成果物を作るときに選びます。残さない成果物は実行の終了時に削除されます。").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if model.kind == .code {
+        Section("バイナリキャッシュ") {
+          projectOverride("pushOutputs", label: "ビルド出力をキャッシュに送信")
         }
       }
     }
@@ -1006,9 +1056,9 @@ private struct PortsCategory: View {
     model.definition?["inputs"] = .array(inputs)
   }
 
-  private func recordingOverride(_ name: String, label: LocalizedStringKey) -> some View {
+  private func projectOverride(_ name: String, label: LocalizedStringKey) -> some View {
     Picker(label, selection: Binding(
-      get: { model.definition?[name]?.string ?? "" },
+      get: { model.definition?[name]?.string ?? RecordSetting.project.rawValue },
       set: { model.definition?[name] = .string($0) })) {
       Text("プロジェクト設定に従う").tag(RecordSetting.project.rawValue)
       Text("オン").tag(RecordSetting.on.rawValue)
@@ -1346,7 +1396,7 @@ private struct SourceCategory: View {
       .frame(minWidth: 170, idealWidth: 220, maxWidth: 360)
       VStack(spacing: 0) {
         if model.openFiles.count > 1 { tabs }
-        editorPane(files: files)
+        editorPane()
       }
       .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1508,7 +1558,7 @@ private struct SourceCategory: View {
     .overlay(alignment: .bottom) { Divider() }
   }
 
-  @ViewBuilder private func editorPane(files: [String]) -> some View {
+  @ViewBuilder private func editorPane() -> some View {
     VStack(spacing: 0) {
       if let selected = model.shownFile, selected.hasPrefix(Self.sdkPrefix) {
         header(selected, generatedFile: true)

@@ -13,6 +13,7 @@
 
 #include "tsugumi/document/definition_values.hh"
 #include "tsugumi/document/types.hh"
+#include "tsugumi/util/time.hh"
 #include "tsugumi/workerd/view.hh"
 namespace tsugumi {
 using FailureKind = Tsugumi::Data::FailureKind;
@@ -22,8 +23,7 @@ using Phase = Tsugumi::Data::Phase;
 using StageOutcome = Tsugumi::Data::StageOutcome;
 using LogStream = Tsugumi::Data::LogStream;
 using RemoteExecutionState = Tsugumi::Data::RemoteExecutionState;
-
-int64_t now_ms();
+using ExecutionActivity = Tsugumi::Data::ExecutionActivity;
 
 struct FailureData {
   FailureKind kind = FailureKind::internal_error;

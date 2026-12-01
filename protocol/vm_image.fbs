@@ -1,0 +1,25 @@
+// vm-manifest.bin: the manifest beside a release-built guest archive.
+// vm/guest/tools/vm-artifact.py writes and verifies it (through flatc and
+// this schema); the macOS app reads the identity (VMImage.swift).
+
+namespace Tsugumi.VMImage;
+
+file_identifier "TSVI";
+file_extension "bin";
+
+table File {
+  name:string (required, key);
+  /// Lowercase hex SHA-256 of the file's bytes.
+  sha256:string (required);
+}
+
+table Manifest {
+  /// The guest definition the archive was built from (its vm-version).
+  identity:string (required);
+  system:string (required);
+  /// The source revision CI or the local build assembled it from.
+  revision:string (required);
+  files:[File];
+}
+
+root_type Manifest;

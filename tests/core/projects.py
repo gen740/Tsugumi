@@ -147,15 +147,31 @@ def builtin_project(root: Path, text: str = "hello", extra_cards=(), extra_conns
           locked=test_lock_entries())
 
 
-def start_run(c, card_path, propagate: bool = True, concurrency: int | None = 4) -> str:
-    """Starts a run from a Card ("id", "outer/inner" or a list of ids); its run_id."""
+def set_project_settings(c, **fields):
+    """Saves root project settings, which a run reads when it starts."""
+    from harness.document import document_fields, project_table
+    from tsugumi_client import change
+    snap = c.call("ProjectInspectRequest")
+    doc = document_fields(snap.project) | fields
+    c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="test",
+           changes=[change("SetProject", project=project_table(doc))])
+
+
+def set_max_concurrency(c, limit: int):
+    """Saves the root project's maxConcurrency."""
+    set_project_settings(c, maxConcurrency=limit)
+
+
+def start_run(c, card_path, propagate: bool = True, concurrency: int | None = None) -> str:
+    """Starts a run from a Card ("id", "outer/inner" or a list of ids); its run_id.
+    concurrency first saves it as the project's maxConcurrency."""
     c.ensure_subscription()
+    if concurrency:
+        set_max_concurrency(c, concurrency)
     segments = card_path.split("/") if isinstance(card_path, str) else list(card_path)
     rev = c.call("ProjectInspectRequest").rev
-    extra = {"maxConcurrency": concurrency} if concurrency else {}
     c.ensure_subscription()
-    acc = c.call("RunRequest", baseRev=rev, opId=new_id(), origin="test", card=path(*segments), propagate=propagate,
-                 **extra)
+    acc = c.call("RunRequest", baseRev=rev, opId=new_id(), origin="test", card=path(*segments), propagate=propagate)
     return text(acc.run.runId)
 
 

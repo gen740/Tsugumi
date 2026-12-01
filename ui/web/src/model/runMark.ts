@@ -1,7 +1,7 @@
 import { L } from '../i18n'
 import type { R } from '../wire/rpc'
 
-export const RUN_MARKS = { partial: L('部分実行'), derived: L('部分実行の結果を使用') }
+const RUN_MARKS = { partial: L('部分実行'), derived: L('部分実行の結果を使用') }
 
 /** Map the core's run provenance to a localized mark. Do not infer it from
  *  propagation: downstream runs can use saved inputs too. */

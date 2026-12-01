@@ -8,8 +8,11 @@ import { useEffect, useRef, useState } from 'react'
 import * as R from '../../shared/gen/tsugumi/rpc'
 import { CardGeometry, CardNodeData } from '../model/canvasKit'
 import { useObserve } from '../model/observable'
-import { FlowDirection } from '../model/prefs'
-import { cardKindNamed, CardKind, commentChange, ProjectSession } from '../model/session'
+import { cardKindNamed, CardKind } from '../model/cardDefinition'
+import { commentChange } from '../model/cardComments'
+import { ProjectSession } from '../model/session'
+import { D } from '../wire/rpc'
+import { CardType, CommentActor } from '../../shared/gen/tsugumi/document'
 import { Button, Confirm, Empty, Sheet, TextField } from './controls'
 import { Icon } from './icons'
 import { L } from '../i18n'
@@ -23,7 +26,7 @@ interface Row { lane: number; edges: Edge[] }
 
 /** Lanes of a version graph, newest first: each commit's column and, for each
  *  parent, the column its line runs down before it turns into the parent. */
-export function versionLayout(commits: { id: string; parents: string[] }[]): { rows: Row[]; lanes: number } {
+function versionLayout(commits: { id: string; parents: string[] }[]): { rows: Row[]; lanes: number } {
   const waiting: (string | null)[] = []
   const rowOf = new Map(commits.map((c, i) => [c.id, i]))
   const laneOf = new Map<string, number>()
@@ -61,8 +64,11 @@ export function versionLayout(commits: { id: string; parents: string[] }[]): { r
 }
 
 const LANE_COLORS = ['#3b82f6', '#a855f7', '#14b8a6', '#ec4899', '#6366f1', '#a16207']
-const stateColor = (s?: string | null) => (s === 'succeeded' ? 'var(--green)' : s === 'failed' ? 'var(--red)' : 'var(--secondary)')
-const stateLabel = (s?: string | null) => (s === 'succeeded' ? L('成功') : s === 'failed' ? L('失敗') : s === 'cancelled' ? L('停止') : s ?? '')
+const stateColor = (s: D.RunState) => (s === D.RunState.succeeded ? 'var(--green)' : s === D.RunState.failed ? 'var(--red)' : 'var(--secondary)')
+const stateLabel = (s: D.RunState) => (s === D.RunState.succeeded ? L('成功') : s === D.RunState.failed ? L('失敗') : s === D.RunState.cancelled ? L('停止') : D.RunState[s])
+/** Only a whole run that did not reuse saved inputs settles a result; any
+ *  other run checks or explores and never gets the completed-trial mark. */
+const settles = (r: R.VersionRunT) => !!r.facts?.whole && !r.facts.savedInputs
 const str = (v: string | Uint8Array | null | undefined) => (v == null ? '' : typeof v === 'string' ? v : new TextDecoder().decode(v))
 const list = (v: (string | Uint8Array | null)[] | undefined) => (v ?? []).map(str)
 
@@ -71,7 +77,7 @@ function changedText(changed: string[]) {
   return L('変更: {0}{1}', names.slice(0, 4).join('、'), names.length > 4 ? L(' ほか {0}', names.length - 4) : '')
 }
 
-export interface MiniMapCard { id: string; x: number; y: number; kind: CardKind; fan: number; collapsed: boolean }
+export interface MiniMapCard { id: string; x: number; y: number; kind: CardKind; fan: number }
 
 /** A Card as far as a version says: its shape and the size the canvas gives it
  *  with one port on each side and no parameters, never more than it really
@@ -80,17 +86,17 @@ function miniMapCardData(c: MiniMapCard): CardNodeData {
   const ports = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `p${i}` }))
   return {
     title: c.id, kind: c.kind, inputs: ports(c.kind === 'merge' ? c.fan : 1), outputs: ports(1),
-    invocation: 0n, runContinues: false, errors: [], warnings: [], collapsed: c.collapsed,
+    invocation: 0n, runContinues: false, errors: [], warnings: [],
   }
 }
 
 /** Where a version's Cards go in a minimap at most width x height, each with
  *  the outline it has on the canvas: the whole graph fitted and centered
  *  across, the box's height, and whether a Card is wide enough for its name. */
-export function miniMapLayout(cards: MiniMapCard[], flow: FlowDirection, width: number, height: number) {
+export function miniMapLayout(cards: MiniMapCard[], width: number, height: number) {
   const PAD = 8
   if (cards.length === 0) return { cards: [], height: 0, named: false }
-  const placed = cards.map((c) => ({ c, g: new CardGeometry(miniMapCardData(c), flow) }))
+  const placed = cards.map((c) => ({ c, g: new CardGeometry(miniMapCardData(c)) }))
   const left = Math.min(...cards.map((c) => c.x)), top = Math.min(...cards.map((c) => c.y))
   const spanX = Math.max(...placed.map(({ c, g }) => c.x + g.size.width)) - left, spanY = Math.max(...placed.map(({ c, g }) => c.y + g.size.height)) - top
   const k = Math.min((width - PAD * 2) / spanX, (height - PAD * 2) / spanY, 0.3)
@@ -113,8 +119,8 @@ const MAP_H = 132
 /** A version's Cards and how they connect; those it changed stand out. */
 function MiniMap({ canvas, changed, cardTitle }: { canvas: H.VersionCanvasT; changed: string[]; cardTitle: (id: string) => string }) {
   const cards = canvas.cards.filter((c): c is H.VersionCanvasCardT => !!c)
-    .map((c) => ({ id: str(c.id), x: c.x, y: c.y, kind: cardKindNamed(str(c.kind)), fan: c.fan, collapsed: c.collapsed }))
-  const map = miniMapLayout(cards, str(canvas.flow) === 'topToBottom' ? 'topToBottom' : 'leftToRight', MAP_W, MAP_H)
+    .map((c) => ({ id: str(c.id), x: c.x, y: c.y, kind: c.kind === CardType.unspecified ? 'invalid' : cardKindNamed(CardType[c.kind]), fan: c.fan }))
+  const map = miniMapLayout(cards, MAP_W, MAP_H)
   const at = new Map(map.cards.map((c) => [c.id, c]))
   const touched = new Set(changed.map((k) => k.split('/')[0]))
   return (
@@ -179,7 +185,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
   const [pointed, setPointed] = useState<string>()
   const [hovered, setHovered] = useState<string>()
   const treeRef = useRef<HTMLDivElement>(null)
-  useEffect(() => { void session.refreshVersions() }, [session, session.rev])
+  useEffect(() => { void session.refreshVersions() }, [session, session.rev, session.runStatus?.commit, session.versionGraphRevision])
   useEffect(() => {
     setHovered(undefined)
     if (!pointed) return
@@ -193,11 +199,6 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
   useEffect(() => {
     if (selected) void session.loadVersionNote(selected)
   }, [session, selected])
-  // The run's note is written as the run ends: read it a moment later.
-  useEffect(() => {
-    const t = setTimeout(() => void session.refreshVersions(), 600)
-    return () => clearTimeout(t)
-  }, [session, session.runActive])
   const act = (f: () => Promise<void>) => void f().catch((e) => setError(String(e?.message ?? e)))
   const g = session.versionGraph
   // What failed is said over any of the views below.
@@ -210,15 +211,6 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
     )
   }
   if (!g) return <Empty title={L('版を読み込んでいます…')} />
-  if (!g.enabled) {
-    return (
-      <Empty title={L('版管理されていません')}
-        description={L('このプロジェクトを git のリポジトリにすると、実行するたびにその版が残り、いつでも前の版から始め直せます。')}>
-        <Button kind="prominent" onClick={() => act(() => session.makeRepository())}>{L('版管理を始める')}</Button>
-        {failure}
-      </Empty>
-    )
-  }
   const commits = g.commits.filter((c): c is R.VersionCommitT => !!c)
   const layout = versionLayout(commits.map((c) => ({ id: str(c.id), parents: list(c.parents) })))
   const head = str(g.head)
@@ -266,12 +258,14 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
               {layout.rows.map((r, i) => {
                 const c = commits[i]
                 const runs = (c.runs ?? []).filter((x): x is R.VersionRunT => !!x)
-                const last = runs[runs.length - 1]
+                const whole = runs.filter(settles)
+                const last = whole[whole.length - 1]
                 return (
                   <g key={str(c.id)}>
                     {last
-                      ? <circle cx={x(r.lane)} cy={y(i)} r={6} fill={stateColor(str(last.state))} />
+                      ? <circle cx={x(r.lane)} cy={y(i)} r={6} fill={stateColor(last.state)} />
                       : <circle cx={x(r.lane)} cy={y(i)} r={6} fill="var(--bg, #fff)" stroke={LANE_COLORS[r.lane % LANE_COLORS.length]} strokeWidth={2} />}
+                    {whole.length < runs.length && <circle cx={x(r.lane)} cy={y(i)} r={8.5} fill="none" stroke="var(--secondary)" strokeWidth={1} strokeDasharray="2 2" />}
                     {str(c.id) === head && <circle cx={x(r.lane)} cy={y(i)} r={10} fill="none" stroke="var(--accent)" strokeWidth={2} />}
                   </g>
                 )
@@ -281,9 +275,11 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
               {commits.map((c) => {
                 const id = str(c.id)
                 const runs = (c.runs ?? []).filter((x): x is R.VersionRunT => !!x)
-                const last = runs[runs.length - 1]
-                const ok = runs.filter((x) => str(x.state) === 'succeeded').length
-                const ng = runs.filter((x) => str(x.state) === 'failed').length
+                const whole = runs.filter(settles)
+                const last = whole[whole.length - 1]
+                const ok = whole.filter((x) => x.state === D.RunState.succeeded).length
+                const ng = whole.filter((x) => x.state === D.RunState.failed).length
+                const partial = runs.length - whole.length
                 return (
                   <div key={id} className={`version-row${selected === id ? ' selected' : ''}`} style={{ height: ROW }}>
                     <div className="row gap6">
@@ -294,7 +290,8 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                       <span className="caption secondary">{ago(Number(c.time ?? 0n))}</span>
                     </div>
                     <div className="row gap8 caption">
-                      {last && <span style={{ color: stateColor(str(last.state)) }}>{L('実行 {0} 回（成功 {1}・失敗 {2}）· 最後: {3}', runs.length, ok, ng, stateLabel(str(last.state)))}</span>}
+                      {last && <span style={{ color: stateColor(last.state) }}>{L('全体の実行 {0} 回（成功 {1}・失敗 {2}）· 最後: {3}', whole.length, ok, ng, stateLabel(last.state))}</span>}
+                      {partial > 0 && <span className="secondary">{L('部分実行 {0} 回（未確定）', partial)}</span>}
                       {list(c.changed).length > 0 && <span className="secondary ellipsis">{changedText(list(c.changed).map(card => versionCardTitle(session, id, card)))}</span>}
                     </div>
                   </div>
@@ -319,7 +316,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
               {str(sel.message).split('\n').slice(1).join('\n').trim() && (
                 <div className="selectable" style={{ whiteSpace: 'pre-wrap' }}>{str(sel.message).split('\n').slice(1).join('\n').trim()}</div>
               )}
-              <div className="caption mono">版 {str(sel.id).slice(0, 12)}</div>
+              <div className="caption mono">{L('版 {0}', str(sel.id).slice(0, 12))}</div>
               <div className="caption">{new Date(Number(sel.time ?? 0n)).toLocaleString()}</div>
               {list(sel.changed).length > 0 && <div className="caption">{changedText(list(sel.changed).map(card => versionCardTitle(session, str(sel.id), card)))}</div>}
               {(session.versionComments.get(str(sel.id)) ?? []).length > 0 && (
@@ -327,7 +324,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                   <div style={{ fontWeight: 600 }}>{L('コメント')}</div>
                   {(session.versionComments.get(str(sel.id)) ?? []).filter((x): x is VersionCommentT => !!x).map((c, i) => (
                     <div key={i} className="col caption">
-                      <div className="secondary">{versionCardTitle(session, str(sel.id), str(c.card))} · {commentChange(str(c.change), str(c.by) || undefined)}</div>
+                      <div className="secondary">{versionCardTitle(session, str(sel.id), str(c.card))} · {commentChange(R.CommentChange[c.change], c.by === CommentActor.none ? undefined : CommentActor[c.by])}</div>
                       <div className="selectable" style={{ whiteSpace: 'pre-wrap' }}>{str(c.text)}</div>
                       {str(c.resolution) && <div className="secondary selectable">{str(c.resolution)}</div>}
                       {list(c.cards).length > 0 && <div className="secondary selectable">{L('変更した Card: {0}', list(c.cards).map(card => versionCardTitle(session, str(sel.id), card)).join(L('、')))}</div>}
@@ -341,9 +338,12 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                   {(sel.runs ?? []).filter((x): x is R.VersionRunT => !!x).map((r, i) => (
                     <div key={i} className="col caption">
                       <div className="row gap6">
-                        <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(str(r.state)) }} />
-                        <span>{stateLabel(str(r.state))}</span>
-                        <span className="secondary">{r.seconds.toFixed(1)} 秒</span>
+                        {settles(r)
+                          ? <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(r.state) }} />
+                          : <span style={{ width: 6, height: 6, borderRadius: 4, border: '1px dashed var(--secondary)' }} />}
+                        <span>{stateLabel(r.state)}</span>
+                        {!settles(r) && <span className="secondary">{L('部分実行・未確定')}</span>}
+                        <span className="secondary">{L('{0} 秒', r.seconds.toFixed(1))}</span>
                         <span className="flex1" />
                         <span className="secondary mono">{str(r.ended)}</span>
                       </div>

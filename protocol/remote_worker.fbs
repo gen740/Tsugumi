@@ -10,6 +10,14 @@ namespace Tsugumi.RemoteWorker;
 attribute "trace_secret";
 
 enum JobState:ubyte { Missing, Uploading, Queued, Running, Cancelling, Succeeded, Failed, Cancelled, Interrupted, Released }
+// What a running job is doing. StoreWait: another invocation holds the
+// worker's Nix store, and this one waits for it. Preparing: it holds the store
+// and checks its closure. Building and Substituting: Nix builds or fetches
+// the derivation or path named in the detail; a fetch of a closure path by
+// path adds "done/total · bytes / bytes" to the name. Card: the Card runs.
+// Pushing: after the Card ran, the job uploads its build outputs that no pull
+// cache serves; the detail is the path and the same progress.
+enum JobActivity:ubyte { Unspecified, StoreWait, Preparing, Building, Substituting, Card, Pushing }
 enum ErrorCode:ubyte { Invalid, Unauthorized, InstanceChanged, RegistrationChanged, Rejected, NotFound, Busy, Internal }
 table ProbeRequest {}
 table PutBlobRequest { digest:string (required); total:ulong; offset:ulong; bytes:[ubyte] (required); }
@@ -21,8 +29,9 @@ table JobSpec {
   filesystem:bool = true; pid:bool = true; ipc:bool = true; identity:bool = true;
   network:bool;
   card_probe:bool;
-  // Core recording policy for captured stdout and stderr bytes. Zero keeps
-  // live transport available and disables persisted stdout/stderr.
+  // Core recording policy for the Card's captured output bytes (stdout and
+  // stderr, one stream). Zero keeps live transport available and disables
+  // persisted output.
   log_limit_bytes:ulong;
   // Names of the Card secrets the Card's process receives. Their values are
   // never part of the spec: they arrive in a JobSecretsRequest just before the
@@ -31,10 +40,17 @@ table JobSpec {
   // Output budget for new artifacts (forwards do not count).
   output_limit_bytes:ulong = 68719476736;
   output_limit_entries:ulong = 1000;
+  push_outputs:bool;
+  cache_revision:string;
 }
 // Spec bytes are a FlatBuffer rooted at JobSpec. Keeping the exact buffer
 // makes the fingerprint independent of packing and supports uncertain submits.
-table SubmitRequest { spec:[ubyte] (required); }
+table SubmitRequest {
+  spec:[ubyte] (required);
+  // Filled by the authenticated host broker for the worker. It is not part of
+  // the spec or the job journal.
+  caches:CacheSettings (trace_secret);
+}
 // The core's cursor into the job's combined log (work/result/logs, a sequence
 // of size-prefixed LogEntry buffers): the number of bytes it has already
 // received. A reply carries at most
@@ -65,6 +81,38 @@ table CardProbePublish {
   card:[string];
 }
 table CardProbeCached { revision:string (required); result:Tsugumi.Data.WorkerProbeResult; }
+enum CacheTargetKind:ubyte { Own, Attic, Cachix, NixCopy }
+// Transient settings from hostd. The job journal holds no cache credentials.
+table CachePushSettings {
+  kind:CacheTargetKind;
+  endpoint:string;
+  cache_name:string;
+  user:string (trace_secret);
+  secret:string (trace_secret);
+}
+table CacheSettingsRequest {}
+table CachePullSettings {
+  endpoint:string (required);
+  public_key:string (required);
+  host:string;
+  user:string (trace_secret);
+  secret:string (trace_secret);
+}
+table CacheSettings {
+  push:CachePushSettings (required, trace_secret);
+  pull:[CachePullSettings] (trace_secret);
+  own_signing_key:string;
+  revision:string;
+}
+enum CacheMethod:ubyte { Head, Get, Put }
+// On the private broker lane. PUT waits for a CacheFile reply with 100 before
+// writing its raw body. GET receives a CacheFile reply before its raw body.
+table CacheFileRequest {
+  method:CacheMethod;
+  path:string (required);
+  size:ulong;
+}
+table CacheFile { status:ushort; size:ulong; }
 table CardSecret { name:string (required); value:string (required, trace_secret); }
 // Broker-local: the values of the Card secrets one invocation declares, read
 // from hostd's secret store just before the call, within the project the
@@ -92,7 +140,7 @@ table JobArtifactRequest {
   fingerprint:string (required); id:string (required); found:bool;
   files:[InvocationFile]; directories:[string];
 }
-union RequestBody { ProbeRequest, PutBlobRequest, GetBlobRequest, SubmitRequest, StatusRequest, CancelRequest, ReleaseRequest, CatalogRequest, CardSecretsRequest, JobSecretsRequest, ViewSendRequest, JobArtifactRequest, CardProbeLookup, CardProbePublish }
+union RequestBody { ProbeRequest, PutBlobRequest, GetBlobRequest, SubmitRequest, StatusRequest, CancelRequest, ReleaseRequest, CatalogRequest, CardSecretsRequest, JobSecretsRequest, ViewSendRequest, JobArtifactRequest, CardProbeLookup, CardProbePublish, CacheSettingsRequest, CacheFileRequest }
 table Request {
   service:string; instance_id:string;
   project_scope:string; job_id:string;
@@ -103,11 +151,24 @@ table Request {
 table Capabilities {
   server_id:string (required); instance_id:string; native_system:string (required);
   systems:[string] (required); resource_limits:bool; max_jobs:uint;
-  // Zero means no advertised contract. Writers explicitly send contract 20.
-  worker_contract:uint;
+  // A worker probe must advertise its contract, including zero.
+  worker_contract:uint = null;
   probe_life:string;
   active_jobs:uint;
-  requires_filesystem:bool = true; requires_pid:bool = true;
+  // The worker's display name from its settings; empty when unset.
+  label:string;
+  // The worker's dashboard: an HTTPS listener on the same address, and the
+  // SHA-256 of its certificate (DER, lowercase hex) for clients that pin it.
+  dashboard_port:ushort;
+  dashboard_certificate_sha256:string;
+  // The source revision the worker was built from (the flake's revision),
+  // empty when the build does not say. Shown to people; never compared.
+  revision:string;
+  // Total worker capacity, including visible cgroup ceilings. Not a reservation.
+  cpu_capacity_millis:uint; memory_capacity_bytes:ulong;
+  // Keep worker_contract's field id: hostd reads it from a worker built from
+  // another revision to say it is out of date. Other fields change freely
+  // before v1.0; verifying a service again stores its current capabilities.
 }
 // The host decides availability and supplies its reason; the core only carries it.
 table Target { id:string (required); available:bool; capabilities:Capabilities (required); unavailable_reason:string; probe_revision:string; }
@@ -130,11 +191,19 @@ table JobStatus { state:JobState; fingerprint:string; result_sha256:string; diag
   // with a JobArtifactRequest.
   artifact_wanted:string;
   // Replayed until a status request includes the matching reply.
-  view_request:Tsugumi.Worker.WorkerViewRequest (trace_secret); }
+  view_request:Tsugumi.Worker.WorkerViewRequest (trace_secret);
+  cache_settings_wanted:bool;
+  // What the running job is doing now (work/activity), and the name of the
+  // derivation or path it builds or substitutes.
+  activity:JobActivity; activity_detail:string;
+  // The derivations Nix builds for it now, and the CPU time its process tree
+  // (Nix builds and the Card) has used so far, sampled every few seconds.
+  building:[string]; cpu_ms:ulong = null;
+}
 table Ack {}
 table Failure { code:ErrorCode; message:string (required); }
 table CardSecrets { secrets:[CardSecret] (required); }
-union ReplyBody { Capabilities, Catalog, BlobChunk, JobStatus, Ack, Failure, CardSecrets, CardProbeCached }
+union ReplyBody { Capabilities, Catalog, BlobChunk, JobStatus, Ack, Failure, CardSecrets, CardProbeCached, CacheSettings, CacheFile }
 table Reply { body:ReplyBody (required); }
 // Private host broker envelope. Never accepted by or forwarded to a worker.
 table BrokerRequest { capability:string (required, trace_secret); request:Request (required); }
@@ -151,25 +220,34 @@ table ResultManifest { invocation_result_sha256:string (required); outputs:[Resu
 /// The invocation blob (JobSpec.invocation_sha256): what to stage and run.
 table InvocationFile { path:string (required); sha256:string (required); size:ulong; }
 table Invocation {
-  call_sha256:string (required); archive_sha256:string (required);
+  call_sha256:string (required);
   implementation_index:ulong;
 }
 /// The result's environment member: the Card's build environment.
-table ResultEnvironment { paths:[string]; directories:[string]; built:bool; log_truncated:bool; }
+table ResultEnvironment {
+  /// The worker obtained the runtime closure, including on a cache hit.
+  realized:bool;
+  directories:[string]; built:bool;
+  /// Used for the run journal warning if publishing failed.
+  push_error:string;
+}
+/// The job's work/activity: what it is doing now, replaced as it changes.
+table JobProgress { activity:JobActivity; detail:string; building:[string]; cpu_ms:ulong = null; }
 /// One entry of the result's logs member: a LogStream value and its bytes.
 /// The member is a sequence of entries, each a uint32 little-endian size and
 /// then its buffer.
-table LogEntry { stream:ubyte; text:[ubyte]; }
+table LogEntry { stream:Tsugumi.Data.LogStream; text:[ubyte]; }
 /// A job's state in the worker's journal (jobs/<id>/state).
 table JournalState {
   state:JobState; fingerprint:string; result:string; diagnostic:string;
   pid:ulong; start:ulong; boot:string; core_life_id:string;
 }
 root_type Message;
-file_identifier "TSR1";
+file_identifier "TSR0";
 
 // Published after the listener binds, for launcher and test discovery.
 table WorkerReady {
   port:ushort;
   pid:ulong;
+  dashboard_port:ushort;
 }

@@ -5,10 +5,19 @@ public struct ExecutionServiceCapabilities: Codable, Equatable, Sendable {
   public let serverId: String
   public let nativeSystem: String
   public let systems: [String]
-  public let isolation: String
   public let resourceLimits: Bool
+  public var cpuCapacityMillis: UInt32 = 0
+  public var memoryCapacityBytes: UInt64 = 0
   public let maxConcurrentJobs: Int
   public let workerContract: Int
+  /// The display name from the worker's own settings; empty when unset.
+  public var workerLabel: String = ""
+  /// The worker's HTTPS dashboard and the SHA-256 of its certificate, which
+  /// the dashboard view pins. Empty before the worker is verified.
+  public var dashboardURL: String = ""
+  public var dashboardCertificateSHA256: String = ""
+  /// The source revision the worker was built from; empty when it does not say.
+  public var revision: String = ""
 }
 
 public struct ExecutionProbeMeasurement: Codable, Equatable, Sendable {
@@ -25,6 +34,16 @@ public struct ExecutionServiceConnection: Codable, Identifiable, Equatable, Send
   public let workerPublicKey: String
   public let probes: [ExecutionProbeMeasurement]
   public let capabilities: ExecutionServiceCapabilities
+  /// The worker reported a different contract to hostd. Runs cannot use it.
+  public let outdated: Bool
+  /// Why hostd cannot read what it stored about the worker; empty when it can.
+  public var recordError: String = ""
+
+  /// How a list shows the service: its name, and its id only when the two differ.
+  public var label: String { Self.label(name: name, id: id) }
+  public static func label(name: String, id: String) -> String {
+    name.isEmpty || name == id ? id : "\(name) (\(id))"
+  }
 }
 
 public struct ExecutionServiceRegistration: Sendable {
@@ -39,6 +58,8 @@ public struct ExecutionServiceRegistration: Sendable {
 public struct ExecutionServicesState: Codable, Sendable {
   public let services: [ExecutionServiceConnection]
   public let hostPublicKey: String
+  /// The worker contract this Tsugumi speaks.
+  public let workerContract: Int
 }
 
 /// Settings adapter only: validation, probing, persistence and secrets live in hostd.
@@ -74,8 +95,12 @@ public enum ExecutionServices {
           probe.map { ExecutionProbeMeasurement(probe: $0.probe ?? "", score: $0.score, failure: $0.failure, measuredAt: $0.measuredAt) }
         },
         capabilities: ExecutionServiceCapabilities(serverId: c.serverId, nativeSystem: c.nativeSystem,
-          systems: c.systems.compactMap { $0 }, isolation: c.isolation ?? "", resourceLimits: c.resourceLimits,
-          maxConcurrentJobs: Int(c.maxConcurrentJobs), workerContract: Int(c.workerContract)))
-    }, hostPublicKey: value.hostPublicKey)
+          systems: c.systems.compactMap { $0 }, resourceLimits: c.resourceLimits,
+          cpuCapacityMillis: c.cpuCapacityMillis, memoryCapacityBytes: c.memoryCapacityBytes,
+          maxConcurrentJobs: Int(c.maxConcurrentJobs), workerContract: Int(c.workerContract),
+          workerLabel: c.workerLabel ?? "", dashboardURL: c.dashboardUrl ?? "",
+          dashboardCertificateSHA256: c.dashboardCertificateSha256 ?? "",
+          revision: c.revision ?? ""), outdated: service.outdated, recordError: service.recordError ?? "")
+    }, hostPublicKey: value.hostPublicKey, workerContract: Int(value.workerContract))
   }
 }

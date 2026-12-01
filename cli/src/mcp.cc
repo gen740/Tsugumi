@@ -1,14 +1,17 @@
 // The Claude Code plugin's MCP server: newline-delimited JSON-RPC on stdio.
 // It forwards calls to hostd's Agent socket as the external principal. The
-// tool catalog, execution, conversations and access decisions are hostd's.
+// tool catalog, execution, conversations and the person's decisions are hostd's.
 #include "mcp.hh"
 
+#include <algorithm>
 #include <atomic>
+#include <future>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <optional>
-#include <thread>
+#include <string_view>
+#include <stop_token>
 
 #include "agent_tools.hh"
 #include "launch.hh"
@@ -20,15 +23,15 @@ namespace tsugumi::cli {
 namespace {
 namespace C = tsugumi::client;
 
-constexpr const char* kVersions[] = {"2025-06-18", "2025-03-26", "2024-11-05"};
+constexpr const char* kVersions[] = {"2025-06-18", "2025-11-25", "2025-03-26", "2024-11-05"};
 
 auto OpenTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_open")},
       {"description",
-       json::Quote("Opens a Tsugumi project (a folder with tsugumi.json) in the Tsugumi web UI, starting the web UI "
-                   "host when none runs, and makes it the project the other tools work on. The first call also "
-                   "returns the rules for working with them.")},
+       json::Quote("Opens a Tsugumi project (a folder with tsugumi.json) where the user watches it (a Tsugumi app "
+                   "window or web UI page), starting the Tsugumi host when none runs, and makes it the project the "
+                   "other tools work on. The first call also returns the rules for working with them.")},
       {"inputSchema",
        json::Encode(json::Members{
            {"type", json::Quote("object")},
@@ -39,12 +42,21 @@ auto OpenTool() -> std::string {
                                {"description", json::Quote("The project folder (absolute, or relative to the Claude Code project).")}})},
                 {"create", json::Encode(json::Members{
                                {"type", json::Quote("boolean")},
-                               {"description", json::Quote("Make a new empty project in this folder when it has no tsugumi.json (the folder must not exist yet).")}})},
+                               {"description", json::Quote("Create a project in a new or empty folder.")}})},
                 {"browser", json::Encode(json::Members{
                                 {"type", json::Quote("boolean")},
-                                {"description", json::Quote("Open a browser window when no web UI page is open (default true).")}})}})},
+                                {"description", json::Quote("Open a window when none is free to show the project: the Tsugumi app for the command bundled in it, else a browser (default true).")}})}})},
            {"required", json::Encode(std::vector<std::string>{json::Quote("folder")})},
            {"additionalProperties", "false"}})}});
+}
+
+auto CloseTool() -> std::string {
+  return json::Encode(json::Members{
+      {"name", json::Quote("tsugumi_close")},
+      {"description",
+       json::Quote("Closes the project tsugumi_open opened. Its environment stops, freeing its place in the shared "
+                   "VM, unless a window shows it or a run is going on.")},
+      {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
 }
 
 auto ResultJson(const Content& c) -> std::string {
@@ -58,63 +70,70 @@ auto ResultJson(const Content& c) -> std::string {
   return json::Encode(out);
 }
 
-class Server {
+// A failed tool call keeps the shape of a project reply, so that a caller
+// parsing every result as JSON can read its kind.
+auto FailureContent(const std::string& kind, const std::string& diagnostic) -> Content {
+  return {json::Encode(json::Members{
+              {"reply", json::Quote("Failure")},
+              {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
+                                                   {"diagnostic", json::Quote(diagnostic)}})}}),
+          true,
+          {}};
+}
+
+class Server final : public McpSession {
  public:
   explicit Server(Launch launch) : tools_(std::move(launch)) {}
 
-  auto Run() -> int {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-      if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
-      json::Members message;
-      try {
-        message = json::Object(line);
-      } catch (...) {
-        Reply("null", {}, R"({"code":-32700,"message":"parse error"})");
-        continue;
-      }
-      Handle(std::move(message));
+  auto Submit(json::Members message, McpReply send) -> void override {
+    std::lock_guard guard(submit_);
+    std::erase_if(workers_, [](auto& worker) {
+      return worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+    Handle(std::move(message), std::move(send));
+  }
+
+  ~Server() override {
+    {
+      std::lock_guard lock(mutex_);
+      for (auto& [_, stop] : calls_) stop.request_stop();
     }
-    // stdin closed: Claude Code ended. In-flight calls end with the process.
-    std::lock_guard lock(mutex_);
-    for (const auto& [_, call] : calls_) AgentTools::Cancel(call.agent, call.request);
-    return 0;
+    for (auto& worker : workers_) worker.get();
   }
 
  private:
-  auto Reply(const std::string& id, const std::string& result, const std::string& error = {}) -> void {
+  static auto Reply(const McpReply& send, const std::string& id, const std::string& result, const std::string& error = {}) -> void {
     json::Members out{{"jsonrpc", json::Quote("2.0")}, {"id", id}};
     if (!error.empty())
       out["error"] = error;
     else
       out["result"] = result;
-    std::lock_guard lock(output_);
-    std::cout << json::Encode(out) << '\n' << std::flush;
+    send(json::Encode(out));
   }
 
   auto Failure(int code, const std::string& message) -> std::string {
     return json::Encode(json::Members{{"code", std::to_string(code)}, {"message", json::Quote(message)}});
   }
 
-  auto Handle(json::Members m) -> void {
+  auto Handle(json::Members m, McpReply send) -> void {
     const auto id = json::Get(m, "id");
     const bool request = id != "null";
     try {
-      Dispatch(m, id, request);
+      Dispatch(m, id, request, send);
     } catch (const std::exception& e) {
       // Malformed params: an error for a request, nothing for a notification.
-      if (request) Reply(id, {}, Failure(-32602, std::string("invalid params: ") + e.what()));
+      if (request) Reply(send, id, {}, Failure(-32602, std::string("invalid params: ") + e.what()));
     }
   }
 
-  auto Dispatch(const json::Members& m, const std::string& id, bool request) -> void {
+  auto Dispatch(const json::Members& m, const std::string& id, bool request, const McpReply& send) -> void {
     const auto method = json::Text(m, "method");
     const auto params = json::Get(m, "params", "{}");
     if (method == "notifications/cancelled") {
       const auto cancelled = json::Get(json::Object(params), "requestId");
       std::lock_guard lock(mutex_);
       if (auto found = calls_.find(cancelled); found != calls_.end())
-        AgentTools::Cancel(found->second.agent, found->second.request);
+        found->second.request_stop();
       return;
     }
     if (method == "initialize") {
@@ -122,50 +141,67 @@ class Server {
       std::string version = kVersions[0];
       for (const auto* v : kVersions)
         if (asked == v) version = v;
-      return Reply(id, json::Encode(json::Members{
+      return Reply(send, id, json::Encode(json::Members{
                            {"protocolVersion", json::Quote(version)},
                            {"capabilities", R"({"tools":{}})"},
                            {"serverInfo", R"({"name":"tsugumi","version":"0"})"},
                            {"instructions", json::Quote(kInitialInstructions)}}));
     }
-    if (method == "ping") return Reply(id, "{}");
+    if (method == "ping") return Reply(send, id, "{}");
     if (method == "tools/list") {
       // Listing may start the host; the stdin loop keeps reading meanwhile.
-      std::thread([this, id] {
+      workers_.push_back(std::async(std::launch::async, [this, id, send] {
         try {
-          Reply(id, json::Encode(json::Members{{"tools", Tools()}}));
+          Reply(send, id, json::Encode(json::Members{{"tools", Tools()}}));
         } catch (const std::exception& e) {
-          Reply(id, {}, Failure(-32603, e.what()));
+          Reply(send, id, {}, Failure(-32603, e.what()));
         }
-      }).detach();
+      }));
       return;
     }
     if (method == "tools/call") {
       // Each call runs on its own; a run that waits must not hold the others.
-      std::thread([this, id, params] {
+      std::stop_source stop;
+      {
+        std::lock_guard lock(mutex_);
+        if (!calls_.emplace(id, stop).second)
+          throw std::runtime_error("duplicate active request ID");
+      }
+      workers_.push_back(std::async(std::launch::async, [this, id, params, stop, send] {
         Content result;
         try {
           const auto p = json::Object(params);
-          result = Call(id, json::Text(p, "name"), json::Get(p, "arguments", "{}"));
+          result = Call(stop.get_token(), json::Text(p, "name"), json::Get(p, "arguments", "{}"));
+        } catch (const RpcFailure& e) {
+          result = FailureContent(FailureName(e.code), e.what());
         } catch (const std::exception& e) {
-          result = {e.what(), true, {}};
+          // The host connection broke or the host restarted: the next call
+          // connects again.
+          result = FailureContent("unavailable", e.what());
         }
         {
           std::lock_guard lock(mutex_);
           calls_.erase(id);
         }
-        Reply(id, ResultJson(result));
-      }).detach();
+        Reply(send, id, ResultJson(result));
+      }));
       return;
     }
     // Other notifications need no answer.
-    if (request) Reply(id, {}, Failure(-32601, "method not found: " + method));
+    if (request) Reply(send, id, {}, Failure(-32601, "method not found: " + method));
   }
 
   auto Tools() -> std::string {
-    std::vector<std::string> tools = {OpenTool()};
+    // A client resends this list every turn. Of the Agent operations it lists
+    // what an outside agent reads about the person's side (decisions and
+    // conversations); the others stay callable and are `tsugumi agent` commands.
+    constexpr std::string_view kListed[] = {"agent_decision_list", "agent_conversation_list",
+                                            "agent_conversation_get"};
+    std::vector<std::string> tools = {OpenTool(), CloseTool()};
     for (const auto& tool : tools_.Catalog())
-      tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
+      if (!tool.name.starts_with("agent_") ||
+          std::ranges::contains(kListed, tool.name))
+        tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
                                                  {"description", json::Quote(tool.description)},
                                                  {"inputSchema", tool.input_schema}}));
     return json::Encode(tools);
@@ -179,51 +215,85 @@ class Server {
     const auto dir = (std::filesystem::path(base ? base : std::filesystem::current_path().string()) / folder)
                          .lexically_normal();
     const bool create = json::Bool(json::Get(a, "create"));
+    const bool browser = json::Bool(json::Get(a, "browser"), true);
     AgentTools::Shown o;
     try {
-      o = tools_.Show(dir.string(), create, json::Bool(json::Get(a, "browser"), true));
+      o = tools_.Show(dir.string(), create, browser);
     } catch (const RpcFailure& e) {
-      if (e.code == "invalid_project" && !create)
-        return {std::string(e.what()) + " Pass create: true to make a new project there.", true, {}};
+      if (e.code == FailureCode::invalid_project && !create)
+        return FailureContent(FailureName(e.code),
+                              std::string(e.what()) +
+                                  ". To create a project, choose a new or "
+                                  "empty folder and pass create: true.");
       throw;
     }
-    std::string where = "The open web UI page shows it now.";
+    // No page URL: it opens only with the key the host gives the page it opens itself.
+    const auto open_it = "the person can watch it in the Tsugumi app or open it with `tsugumi web " + o.path + "`.";
+    std::string where = "An open Tsugumi window or page shows it now; " + open_it;
     if (!o.shown)
-      where = o.opened ? "A browser window opens it."
-                          : "No web UI page is free to show it (a page on another project keeps that project); the "
-                            "user opens it with `tsugumi web` (or call tsugumi_open again without "
-                            "browser: false).";
-    auto text = "Opened " + o.path + " in the Tsugumi web UI (" + o.url +
-                "). " + where + " Opening a project does not grant Agent access to its contents.";
+      where = o.app      ? "The Tsugumi app opens it in a window."
+              : o.opened ? "A browser window opens it; " + open_it
+              : !browser ? "No Tsugumi window or page shows it (one on another project keeps that project, "
+                           "and browser: false opens none); " + open_it + " The project tools work on it either way."
+                         : "No Tsugumi window or page is free to show it (one on another project keeps that "
+                           "project); " + open_it + " The project tools work on it either way.";
+    auto text = "Opened " + o.path + " in Tsugumi. " + where;
     if (!rules_sent_.exchange(true)) text += "\n\n" + std::string(kInstructions);
     return {text, false, {}};
   }
 
-  auto Call(const std::string& mcp_id, const std::string& name, const std::string& args) -> Content {
+  auto Close() -> Content {
+    const auto closed = tools_.Close();
+    if (!closed) return {"No project is open.", false, {}};
+    const auto& by = closed->held_by;
+    return {"Closed " + closed->path + (closed->stopped ? "; its environment stopped." :
+                                        by == Tsugumi::Service::Holder::page    ? "; a Tsugumi window or page still shows it." :
+                                        by == Tsugumi::Service::Holder::session ? "; another session still has it open." :
+                                                          "; its environment keeps running until its run ends."),
+            false,
+            {}};
+  }
+
+  auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
     if (name == "tsugumi_open") return Open(args);
+    if (name == "tsugumi_close") return Close();
+    std::optional<std::stop_callback<std::function<void()>>> cancel;
     return tools_.Call(name, args, [&](const std::shared_ptr<C::Connection>& agent, uint64_t request) {
-      std::lock_guard lock(mutex_);
-      calls_[mcp_id] = Pending{agent, request};
+      cancel.emplace(stop, [agent, request] { AgentTools::Cancel(agent, request); });
     });
   }
 
-  struct Pending {
-    std::weak_ptr<C::Connection> agent;
-    uint64_t request;
-  };
-
   AgentTools tools_;
   std::mutex mutex_;
-  std::mutex output_;
+  std::mutex submit_;
   std::atomic<bool> rules_sent_{false};
-  std::map<std::string, Pending> calls_;
+  std::map<std::string, std::stop_source> calls_;
+  std::vector<std::future<void>> workers_;
 };
 
 }  // namespace
 
+auto NewMcpSession(Launch launch) -> std::unique_ptr<McpSession> {
+  return std::make_unique<Server>(std::move(launch));
+}
+
 auto RunMcp(const std::filesystem::path& executable) -> int {
-  Server server(LaunchFromEnvironment(executable, "tsugumi mcp"));
-  return server.Run();
+  std::mutex output;
+  auto write = [&](std::string bytes) {
+    std::lock_guard guard(output);
+    std::cout << bytes << '\n' << std::flush;
+  };
+  auto server = NewMcpSession(LaunchFromEnvironment(executable, "tsugumi mcp"));
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+    try {
+      server->Submit(json::Object(line), write);
+    } catch (const json::DecodeFailure&) {
+      write(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}})");
+    }
+  }
+  return 0;
 }
 
 }  // namespace tsugumi::cli

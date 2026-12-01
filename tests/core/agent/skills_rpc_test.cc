@@ -2,8 +2,10 @@
 #include <sys/stat.h>
 
 #include <set>
+#include <sstream>
 
 #include "project_fixture.hh"
+#include "settings_values.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/sqlite.hh"
 
@@ -27,7 +29,7 @@ class SkillsFixture : public AgentProjectFixture {
         *host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
           const auto item =
               H::CreateSetting(b, b.CreateString("agent.trustedFolders"),
-                               b.CreateString(encoded));
+                               b.CreateVector(SettingBytes(encoded)));
           return H::CreateSettingsUpdateRequest(
                      b, b.CreateString("desktop"),
                      b.CreateString(before.HostValue()
@@ -41,7 +43,7 @@ class SkillsFixture : public AgentProjectFixture {
   auto Trust(const std::filesystem::path& path, bool web = false,
              H::ProjectTrustDecision decision =
                  H::ProjectTrustDecision::Unknown) -> H::ProjectTrustDecision {
-    auto connection = web ? ConnectHost(true) : nullptr;
+    auto connection = web ? ConnectHost() : nullptr;
     const auto reply =
         Call(connection ? *connection : *host,
              H::RequestPayload::ProjectTrustRequest, [&](Builder& b) {
@@ -60,7 +62,7 @@ class SkillsFixture : public AgentProjectFixture {
   auto List(const std::vector<std::string>& folders = {}, bool project = true,
             bool websocket = false, const std::string& conversation = {})
       -> Reply {
-    auto connection = websocket ? ConnectHost(true) : nullptr;
+    auto connection = websocket ? ConnectHost() : nullptr;
     return Call(
         connection ? *connection : *host, H::RequestPayload::SkillsListRequest,
         [&](Builder& b) {
@@ -90,35 +92,11 @@ class SkillsFixture : public AgentProjectFixture {
                   return A::ConversationSendRequest::Pack(b, &request).Union();
                 });
   }
-  auto AccessList(const std::string& conversation, const std::string& id = {})
-      -> Reply {
-    return Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-      return A::CreateAccessListRequest(b, b.CreateString(conversation),
-                                        id.empty() ? 0 : b.CreateString(id))
+  auto Decisions(const std::string& conversation) -> Reply {
+    return Call(*human, A::RequestPayload::DecisionListRequest, [&](Builder& b) {
+      return A::CreateDecisionListRequest(b, b.CreateString(conversation))
           .Union();
     });
-  }
-  auto WaitForSkillApproval(const std::string& conversation) -> std::string {
-    // Agent RPC exposes status through snapshot reads.
-    const auto deadline = std::chrono::steady_clock::now() + 8s;
-    do {
-      const auto list = AccessList(conversation);
-      const auto* requests = list.Value()->value_as_AccessList()->requests();
-      if (requests)
-        for (const auto* item : *requests)
-          if (item->access() == Tsugumi::Service::Access::HelperScope &&
-              item->state()->string_view() == "pending")
-            return item->id()->str();
-      std::this_thread::sleep_for(10ms);
-    } while (std::chrono::steady_clock::now() < deadline);
-    throw std::runtime_error("No pending Skill approval");
-  }
-  auto Approve(const std::string& id) -> Reply {
-    return Call(
-        *human, A::RequestPayload::AccessResolveRequest, [&](Builder& b) {
-          return A::CreateAccessResolveRequest(b, b.CreateString(id), true)
-              .Union();
-        });
   }
   auto Resume(const std::string& conversation) -> Reply {
     return Call(*human, A::RequestPayload::ConversationActionRequest,
@@ -170,7 +148,7 @@ TEST_F(SkillsFixture,
       });
   for (const auto* item : *settings.HostValue()->value_as_Settings()->values())
     if (item->key()->str() == "agent.trustedFolders")
-      EXPECT_EQ(item->value_json()->str(),
+      EXPECT_EQ(SettingText({item->value()->data(), item->value()->size()}),
                 "[" + Quote(std::filesystem::canonical(root).string()) + "]");
   for (const auto web : {false, true}) {
     EXPECT_EQ(Trust(root, web), H::ProjectTrustDecision::Trusted);
@@ -228,7 +206,6 @@ TEST_F(SkillsFixture, FolderTrustIsAppliedAndRevokedAtTheModelBoundary) {
         "---\nalways: true\n---\nFOLDER_SKILL_SENTINEL");
   ASSERT_TRUE(Roots({directory.path.string()}).Code().empty());
   const auto conversation = Conversation("folder-trust");
-  Grant(conversation);
   model.Queue(AnthropicText("Applied."));
   ASSERT_TRUE(Send(conversation, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
@@ -239,13 +216,11 @@ TEST_F(SkillsFixture, FolderTrustIsAppliedAndRevokedAtTheModelBoundary) {
   EXPECT_EQ(request.find("FOLDER_SKILL_SENTINEL", at + 1), std::string::npos);
   ASSERT_TRUE(Roots({}).Code().empty());
   const auto next = Conversation("after-folder-removal");
-  Grant(next);
   model.Queue(AnthropicText("No automatic project Skill."));
   ASSERT_TRUE(Send(next, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(next);
-  EXPECT_EQ(model.Requests()[1].find("FOLDER_SKILL_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(model.Requests()[1].contains("FOLDER_SKILL_SENTINEL"));
 }
 
 TEST_F(SkillsFixture, TrustIsUnknownUntilAnsweredAndPersistsAcrossHostRestart) {
@@ -329,16 +304,13 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
         "---\nalways: true\n---\nPROJECT_AUTOMATIC_POLICY");
   StartProject();
   const auto untrusted = Conversation("untrusted-skills");
-  Grant(untrusted);
   model.Queue(AnthropicText("Untrusted project opened."));
   ASSERT_TRUE(Send(untrusted, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(untrusted);
-  EXPECT_NE(model.Requests()[0].find("[Skill helpers]"), std::string::npos);
-  EXPECT_EQ(model.Requests()[0].find("PROJECT_HELPERS_POLICY"),
-            std::string::npos);
-  EXPECT_EQ(model.Requests()[0].find("PROJECT_AUTOMATIC_POLICY"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[0].contains("[Skill helpers]"));
+  EXPECT_FALSE(model.Requests()[0].contains("PROJECT_HELPERS_POLICY"));
+  EXPECT_FALSE(model.Requests()[0].contains("PROJECT_AUTOMATIC_POLICY"));
   model.Queue(AnthropicText("The explicitly named Skill applied."));
   ASSERT_TRUE(
       Call(*external, A::RequestPayload::ConversationSendRequest,
@@ -354,8 +326,7 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
           .empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(untrusted);
-  EXPECT_NE(model.Requests()[1].find("PROJECT_HELPERS_POLICY"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[1].contains("PROJECT_HELPERS_POLICY"));
 
   ASSERT_TRUE(
       Call(*host, H::RequestPayload::ProjectTrustRequest,
@@ -369,16 +340,13 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
           .Code()
           .empty());
   const auto trusted = Conversation("trusted-skills");
-  Grant(trusted);
   model.Queue(AnthropicText("Trusted Skills applied."));
   ASSERT_TRUE(Send(trusted, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
   WaitUntilIdle(trusted);
 
-  EXPECT_NE(model.Requests()[2].find("PROJECT_HELPERS_POLICY"),
-            std::string::npos);
-  EXPECT_NE(model.Requests()[2].find("PROJECT_AUTOMATIC_POLICY"),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests()[2].contains("PROJECT_HELPERS_POLICY"));
+  EXPECT_TRUE(model.Requests()[2].contains("PROJECT_AUTOMATIC_POLICY"));
 }
 
 TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
@@ -404,11 +372,10 @@ TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
   for (const auto* skill : *skills)
     if (skill->name()->str() == "automatic") {
       found = true;
-      EXPECT_EQ(skill->status()->str(), "invalid_scope");
+      EXPECT_EQ(skill->status(), H::SkillStatus::invalid_scope);
     }
   ASSERT_TRUE(found);
   const auto conversation = Conversation("invalid-automatic-scope");
-  Grant(conversation);
   const auto sent = Send(conversation, "Read this project.");
   ASSERT_TRUE(sent.Code().empty());
   WaitUntilIdle(conversation);
@@ -416,7 +383,7 @@ TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
   const auto* page = events.Value()->value_as_EventsPage();
   ASSERT_NE(page, nullptr);
   EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind()->str() == "error";
+    return entry->event()->kind() == A::EventKind::error;
   }));
   EXPECT_TRUE(model.Requests().empty());
 }
@@ -436,7 +403,6 @@ TEST_F(SkillsFixture, RevokingTrustStopsFurtherAutomaticProjectSkillRequests) {
   };
   ASSERT_TRUE(decide(H::ProjectTrustDecision::Trusted).Code().empty());
   const auto conversation = Conversation("revoke-skill-trust");
-  Grant(conversation);
   model.Queue(AnthropicTool("list-demos", "demo_list", "{}"), true);
   ASSERT_TRUE(
       Send(conversation, "Read the available examples.").Code().empty());
@@ -448,7 +414,7 @@ TEST_F(SkillsFixture, RevokingTrustStopsFurtherAutomaticProjectSkillRequests) {
   const auto* page = events.Value()->value_as_EventsPage();
   ASSERT_NE(page, nullptr);
   EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind()->str() == "error";
+    return entry->event()->kind() == A::EventKind::error;
   }));
   EXPECT_EQ(model.Requests().size(), 1u);
 }
@@ -463,7 +429,7 @@ TEST_F(SkillsFixture, NoProjectStillHasDemoAndMissingFoldersHaveStatus) {
       List({(directory.path / "missing").string()}, false, true);
   const auto* result = missing.HostValue()->value_as_SkillsList();
   ASSERT_EQ(ListSize(result->folders()), 1u);
-  EXPECT_EQ(result->folders()->Get(0)->status()->str(), "unreadable");
+  EXPECT_EQ(result->folders()->Get(0)->status(), H::SkillStatus::unreadable);
 }
 TEST_F(SkillsFixture, FrontMatterAndFallbackNamesAreAssociatedWithTheirFiles) {
   const auto root = directory.path / "project/skills";
@@ -488,10 +454,9 @@ TEST_F(SkillsFixture, FrontMatterAndFallbackNamesAreAssociatedWithTheirFiles) {
   EXPECT_EQ(Named(list, "Card-review-")->description()->str(),
             "Review outputs");
   EXPECT_EQ(Named(list, "c")->path()->str(), (root / "c.MD").string());
-  EXPECT_EQ(Named(list, "c")->status()->str(), "invalid_scope");
-  EXPECT_EQ(
-      std::string(reply.bytes.begin(), reply.bytes.end()).find("BODY_SENTINEL"),
-      std::string::npos);
+  EXPECT_EQ(Named(list, "c")->status(), H::SkillStatus::invalid_scope);
+  EXPECT_FALSE(std::string(reply.bytes.begin(), reply.bytes.end())
+                   .contains("BODY_SENTINEL"));
 }
 TEST_F(SkillsFixture, SwiftUnicodeNamesWhitespaceAndCRLFBehavior) {
   const auto root = directory.path / "project/skills";
@@ -529,14 +494,14 @@ TEST_F(SkillsFixture, StrictSizeBoundaryAndUnreadableFilesAndFolders) {
   const auto* result = reply.HostValue()->value_as_SkillsList();
   const auto* list = result->skills();
   ASSERT_GE(ListSize(list), 7u);
-  EXPECT_EQ(list->Get(4)->status()->str(), "ready");
-  EXPECT_EQ(list->Get(5)->status()->str(), "too_large");
-  EXPECT_EQ(list->Get(6)->status()->str(), "too_large");
+  EXPECT_EQ(list->Get(4)->status(), H::SkillStatus::ready);
+  EXPECT_EQ(list->Get(5)->status(), H::SkillStatus::too_large);
+  EXPECT_EQ(list->Get(6)->status(), H::SkillStatus::too_large);
   // Root can read the mode-0000 file and traverse the locked folder.
   if (::geteuid() != 0) {
     ASSERT_EQ(ListSize(list), 8u);
-    EXPECT_EQ(list->Get(7)->status()->str(), "unreadable");
-    EXPECT_EQ(result->folders()->Get(1)->status()->str(), "unreadable");
+    EXPECT_EQ(list->Get(7)->status(), H::SkillStatus::unreadable);
+    EXPECT_EQ(result->folders()->Get(1)->status(), H::SkillStatus::unreadable);
   }
 }
 TEST_F(SkillsFixture,
@@ -583,8 +548,6 @@ TEST_F(SkillsFixture,
                 ->Get(4)
                 ->attachment_folder(),
             nullptr);
-  Grant(one);
-  Grant(two);
   const auto send = [&](const std::string& conversation) {
     return Call(
         *external, A::RequestPayload::ConversationSendRequest, [&](Builder& b) {
@@ -603,18 +566,17 @@ TEST_F(SkillsFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(two);
   const auto requests = model.Requests();
-  EXPECT_NE(requests[0].find("FIRST_A_SENTINEL"), std::string::npos);
-  EXPECT_NE(requests[0].find("FIRST_B_SENTINEL"), std::string::npos);
+  EXPECT_TRUE(requests[0].contains("FIRST_A_SENTINEL"));
+  EXPECT_TRUE(requests[0].contains("FIRST_B_SENTINEL"));
 
-  EXPECT_EQ(requests[0].find("SECOND_SENTINEL"), std::string::npos);
-  EXPECT_NE(requests[1].find("SECOND_SENTINEL"), std::string::npos);
-  EXPECT_EQ(requests[1].find("FIRST_A_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(requests[0].contains("SECOND_SENTINEL"));
+  EXPECT_TRUE(requests[1].contains("SECOND_SENTINEL"));
+  EXPECT_FALSE(requests[1].contains("FIRST_A_SENTINEL"));
 }
 
-TEST_F(AgentProjectFixture,
-       CustomSkillContentsNeedPermissionBeforeEnteringTheModelPrompt) {
+TEST_F(AgentProjectFixture, SelectedCustomSkillContentsEnterTheModelPrompt) {
   ModelServer model;
-  model.Queue(AnthropicText("I received the authorized skill."));
+  model.Queue(AnthropicText("I received the selected skill."));
   Configure(model);
   Write(directory.path / "project/skills/private-skill.md",
         "PRIVATE_SKILL_SENTINEL\nFollow the user's selected skill.");
@@ -626,57 +588,27 @@ TEST_F(AgentProjectFixture,
             .Union();
       });
   ASSERT_TRUE(discovery.Code().empty());
-  const auto conversation = Conversation("custom-skill-permission");
-  auto selected_skill = [&] {
-    return Call(
-        *external, A::RequestPayload::ConversationSendRequest, [&](Builder& b) {
-          const auto skills =
-              b.CreateVector(std::vector{b.CreateString("private-skill")});
-          return A::CreateConversationSendRequest(
-                     b, b.CreateString(conversation),
-                     b.CreateString("selected-skill"),
-                     b.CreateString("Use my selected skill."), 0, 0, skills)
-              .Union();
-        });
-  };
-  ASSERT_TRUE(selected_skill().Code().empty());
-  EXPECT_FALSE(model.WaitForRequests(1, 100ms));
-  // Agent exposes these permission transitions through snapshot reads only.
-  const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (Events(conversation).View().find("permission") == std::string::npos &&
-         std::chrono::steady_clock::now() < deadline)
-    std::this_thread::sleep_for(10ms);
-  ASSERT_NE(Events(conversation).View().find("permission"), std::string::npos);
-  external.reset();
-  human.reset();
-  service.Stop(true);
-  StartHost();
-  const auto interrupted = Get(conversation).View();
-  EXPECT_TRUE(JsonBool(interrupted, "/resumable"));
-  EXPECT_TRUE(JsonBool(interrupted, "/continuable"));
-  ASSERT_TRUE(Call(*external, A::RequestPayload::ConversationActionRequest,
+  const auto conversation = Conversation("custom-skill");
+  ASSERT_TRUE(Call(*external, A::RequestPayload::ConversationSendRequest,
                    [&](Builder& b) {
-                     return A::CreateConversationActionRequest(
+                     const auto skills = b.CreateVector(
+                         std::vector{b.CreateString("private-skill")});
+                     return A::CreateConversationSendRequest(
                                 b, b.CreateString(conversation),
-                                A::Action::Resume)
+                                b.CreateString("selected-skill"),
+                                b.CreateString("Use my selected skill."), 0, 0,
+                                skills)
                          .Union();
                    })
                   .Code()
                   .empty());
-  EXPECT_FALSE(model.WaitForRequests(1, 100ms));
-  const auto grant = Grant(conversation);
   ASSERT_TRUE(model.WaitForRequests(1));
   const auto completed = WaitUntilIdle(conversation);
   EXPECT_FALSE(JsonBool(completed, "/resumable"));
-  EXPECT_FALSE(JsonBool(completed, "/continuable"));
   EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(model.Requests()[0].find("PRIVATE_SKILL_SENTINEL"),
-            std::string::npos);
-  Revoke(grant);
-  EXPECT_EQ(Send(conversation, "Continue with that skill.", "turn-2").Code(),
-            "permission_denied");
+  EXPECT_TRUE(model.Requests()[0].contains("PRIVATE_SKILL_SENTINEL"));
 }
-TEST_F(SkillsFixture, DirectSkillStartsOneHelperAfterOneExactScopePrompt) {
+TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   ModelServer model;
   model.Queue(AnthropicTool(
       "try-write", "project_save",
@@ -686,109 +618,66 @@ TEST_F(SkillsFixture, DirectSkillStartsOneHelperAfterOneExactScopePrompt) {
       "clock."));
   const auto conversation = DirectSkill(model);
   ASSERT_TRUE(ScopedSend(conversation, "direct-turn").Code().empty());
-  const auto approval = WaitForSkillApproval(conversation);
-  EXPECT_TRUE(model.Requests().empty());
-  ASSERT_TRUE(Approve(approval).Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
   WaitUntilIdle(conversation);
-  EXPECT_EQ(Get(conversation).Code(), "permission_denied");
   const auto snapshot = Get(conversation, true);
   const auto* helpers = snapshot.Value()
                             ->value_as_ConversationResult()
                             ->conversation()
                             ->helpers();
   ASSERT_EQ(ListSize(helpers), 1u);
-  namespace J = ::tsugumi::json;
-  const auto scope = J::Object(helpers->Get(0)->spec_json()->str());
-  const auto readable = J::Array(J::Get(scope, "read_cards"));
-  ASSERT_EQ(readable.size(), 1u);
-  EXPECT_EQ(J::String(readable.front()), "selected");
-  EXPECT_TRUE(J::Array(J::Get(scope, "write_cards")).empty());
-  EXPECT_EQ(helpers->Get(0)->state()->str(), "completed");
+  const auto* scope = helpers->Get(0)->spec();
+  ASSERT_NE(scope->read_cards(), nullptr);
+  ASSERT_EQ(ListSize(scope->read_cards()->cards()), 1u);
+  EXPECT_EQ(scope->read_cards()->cards()->Get(0)->str(), "selected");
+  ASSERT_NE(scope->write_cards(), nullptr);
+  EXPECT_EQ(ListSize(scope->write_cards()->cards()), 0u);
+  EXPECT_EQ(helpers->Get(0)->state(), A::HelperState::completed);
   EXPECT_NE(helpers->Get(0)->result_json(), nullptr);
   EXPECT_EQ(model.Requests().size(),
             2u);  // Only the helper; no parent model turn.
-  EXPECT_NE(model.Requests()[0].find("INSPECT_SKILL_SENTINEL"),
-            std::string::npos);
-  EXPECT_NE(model.Requests()[1].find(R"("is_error":true)"), std::string::npos);
-  const auto access =
-      Call(*human, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-        return A::CreateAccessListRequest(b, b.CreateString(conversation))
-            .Union();
-      });
-  EXPECT_EQ(ListSize(access.Value()->value_as_AccessList()->grants()), 0u);
-  EXPECT_EQ(ListSize(access.Value()->value_as_AccessList()->requests()), 1u);
+  EXPECT_TRUE(model.Requests()[0].contains("INSPECT_SKILL_SENTINEL"));
+  // The scope, not a decision, keeps the helper from writing.
+  EXPECT_TRUE(model.Requests()[1].contains(R"("is_error":true)"));
+  EXPECT_EQ(ListSize(Decisions(conversation)
+                         .Value()
+                         ->value_as_DecisionList()
+                         ->decisions()),
+            0u);
   model.Queue(AnthropicText("Second scoped result."));
   ASSERT_TRUE(ScopedSend(conversation, "second-turn").Code().empty());
-  const auto second = WaitForSkillApproval(conversation);
-  EXPECT_NE(second, approval);
-  ASSERT_TRUE(Approve(second).Code().empty());
   WaitUntilIdle(conversation);
   ASSERT_EQ(model.Requests().size(), 3u);
-  EXPECT_EQ(model.Requests().back().find("uses a clock"), std::string::npos);
-  EXPECT_EQ(
-      Send(conversation, "Use the previous report.", "normal-turn").Code(),
-      "permission_denied");
-  Grant(conversation);
-  EXPECT_TRUE(Get(conversation).Code().empty());
+  EXPECT_FALSE(model.Requests().back().contains("uses a clock"));
 }
-TEST_F(SkillsFixture, CancellingBeforeOrAfterApprovalInvalidatesTheSkillTurn) {
+TEST_F(SkillsFixture, CancellingARunningSkillTurnInvalidatesIt) {
   ModelServer model;
   const auto conversation = DirectSkill(model);
-  for (const bool approved : {false, true}) {
-    ASSERT_TRUE(ScopedSend(conversation, approved ? "allowed" : "pending")
-                    .Code()
-                    .empty());
-    const auto approval = WaitForSkillApproval(conversation);
-    if (!approved) {
-      EXPECT_EQ(Events(conversation).View().find("INSPECT_SKILL_SENTINEL"),
-                std::string::npos);
-      const auto external_access = Call(
-          *external, A::RequestPayload::AccessListRequest, [&](Builder& b) {
-            return A::CreateAccessListRequest(b, b.CreateString(conversation),
-                                              b.CreateString(approval))
-                .Union();
-          });
-      ASSERT_TRUE(external_access.Code().empty());
-      EXPECT_EQ(
-          ListSize(external_access.Value()->value_as_AccessList()->requests()),
-          0u);
-    }
-    if (approved) {
-      model.Queue(AnthropicText("Cancelled answer."), true);
-      ASSERT_TRUE(Approve(approval).Code().empty());
-      ASSERT_TRUE(model.WaitForRequests(2));
-    }
-    ASSERT_TRUE(CancelSkill(conversation).Code().empty());
-    if (approved) model.Release();
-    const auto idle = WaitUntilIdle(conversation);
-    EXPECT_FALSE(JsonBool(idle, "/resumable"));
-    const auto access = AccessList(conversation, approval);
-    const auto* items = access.Value()->value_as_AccessList()->requests();
-    ASSERT_EQ(ListSize(items), 1u);
-    EXPECT_EQ(items->Get(0)->state()->string_view(), "cancelled");
-    EXPECT_EQ(Approve(approval).Code(), "conflict");
-    EXPECT_EQ(Resume(conversation).Code(), "conflict");
-    if (!approved) {
-      model.Queue(AnthropicText("Ordinary conversation after cancellation."));
-      ASSERT_TRUE(
-          Send(conversation, "An ordinary message", "ordinary").Code().empty());
-      ASSERT_TRUE(model.WaitForRequests(1));
-      WaitUntilIdle(conversation);
-      EXPECT_EQ(Get(conversation).Code(), "");
-    }
-  }
+  model.Queue(AnthropicText("Cancelled answer."), true);
+  ASSERT_TRUE(ScopedSend(conversation, "cancelled").Code().empty());
+  ASSERT_TRUE(model.WaitForRequests(1));
+  ASSERT_TRUE(CancelSkill(conversation).Code().empty());
+  model.Release();
+  const auto idle = WaitUntilIdle(conversation);
+  EXPECT_FALSE(JsonBool(idle, "/resumable"));
+  EXPECT_EQ(Resume(conversation).Code(), "conflict");
+  model.Queue(AnthropicText("Ordinary conversation after cancellation."));
+  ASSERT_TRUE(
+      Send(conversation, "An ordinary message", "ordinary").Code().empty());
+  ASSERT_TRUE(model.WaitForRequests(2));
+  WaitUntilIdle(conversation);
   EXPECT_EQ(model.Requests().size(), 2u);
 }
 
-TEST_F(SkillsFixture, ResumeRejectsAChangedSkillEvenWithResidentRead) {
+TEST_F(SkillsFixture, ResumeRejectsAChangedSkill) {
   ModelServer model;
   const auto conversation = DirectSkill(model);
-  Grant(conversation);
+  model.Queue(AnthropicText("Held answer."), true);
   ASSERT_TRUE(
       ScopedSend(conversation, "selected-by-name", false).Code().empty());
-  WaitForSkillApproval(conversation);
-  service.Stop(true);
+  ASSERT_TRUE(model.WaitForRequests(1));
+  CrashHost();
+  model.Release();
   StartHost();
 
   const auto path = directory.path / "project/skills/inspect.md";
@@ -796,7 +685,7 @@ TEST_F(SkillsFixture, ResumeRejectsAChangedSkillEvenWithResidentRead) {
   EXPECT_EQ(Resume(conversation).Code(), "conflict");
   Write(path, "---\nname: inspect\nscope: [read]\n---\nChanged instructions");
   EXPECT_EQ(Resume(conversation).Code(), "conflict");
-  EXPECT_TRUE(model.Requests().empty());
+  EXPECT_EQ(model.Requests().size(), 1u);
   ASSERT_TRUE(CancelSkill(conversation).Code().empty());
 }
 
@@ -808,15 +697,6 @@ TEST_F(SkillsFixture, RetryingFailedAttachmentPreparationRestoresTheSend) {
   const std::string resource = "folder:test-attachment";
   const auto folder = directory.path / "attached-for-retry";
   Write(folder / "note.txt", "A host attachment");
-  auto set_read = [&] {
-    return Call(
-        *host, H::RequestPayload::ProjectPermissionSetRequest, [&](Builder& b) {
-          return H::CreateProjectPermissionSetRequest(
-                     b, b.CreateString(project_id), b.CreateString(resource),
-                     Tsugumi::Service::Access::Read, true)
-              .Union();
-        });
-  };
   ASSERT_TRUE(
       Call(*human, A::RequestPayload::ConversationSendRequest,
            [&](Builder& b) {
@@ -841,65 +721,65 @@ TEST_F(SkillsFixture, RetryingFailedAttachmentPreparationRestoresTheSend) {
                    })
                   .Code()
                   .empty());
-  ASSERT_TRUE(set_read().Code().empty());
   model.Queue(AnthropicText("Attachment received."));
   ASSERT_TRUE(Resume(conversation).Code().empty());
   WaitUntilIdle(conversation);
   ASSERT_EQ(model.Requests().size(), 1u);
-  EXPECT_NE(model.Requests().front().find(folder.filename().string()),
-            std::string::npos);
+  EXPECT_TRUE(model.Requests().front().contains(folder.filename().string()));
 }
 
-TEST_F(SkillsFixture, InterruptedSkillRetainsApprovalAndCommitsItsAnswerOnce) {
+TEST_F(SkillsFixture, InterruptedSkillCommitsItsAnswerOnce) {
   ModelServer model;
   const auto conversation = DirectSkill(model);
+  model.Queue(AnthropicText("Lost answer."), true);
   ASSERT_TRUE(ScopedSend(conversation, "recovered").Code().empty());
-  const auto approval = WaitForSkillApproval(conversation);
-  service.Stop(true);
-  const auto path = directory.path / "project/.tsugumi/agent.sqlite";
-  std::string messages_before, pending_frame;
-  uint64_t message_index = 0;
-  {
-    sql::Db db(path.string());
-    auto messages = db.prepare("SELECT messages FROM conversations WHERE id=?");
-    messages.bind(1, conversation);
-    ASSERT_TRUE(messages.step());
-    messages_before = messages.text(0);
-    auto frame = db.prepare(
-        "SELECT frame,message_index FROM conversation_turns WHERE "
-        "conversation=? AND id='recovered'");
-    frame.bind(1, conversation);
-    ASSERT_TRUE(frame.step());
-    pending_frame = frame.blob(0);
-    message_index = frame.u64(1);
+  ASSERT_TRUE(model.WaitForRequests(1));
+  CrashHost();
+  model.Release();
+  const auto path =
+      directory.path / "project/.tsugumi/sessions" / (conversation + ".jsonl");
+  // The parent's messages and pending turn as the file had them.
+  std::vector<std::string> messages_before;
+  json::Members pending_turn;
+  for (std::istringstream lines(Read(path)); !lines.eof();) {
+    std::string line;
+    std::getline(lines, line);
+    if (line.empty()) continue;
+    for (const auto& raw :
+         line.starts_with('[') ? json::Array(line) : std::vector{line}) {
+      const auto record = json::Object(raw);
+      const auto type = json::Text(record, "type");
+      if (type == "messages") {
+        messages_before.resize(std::min<size_t>(
+            messages_before.size(), json::UInt(json::Get(record, "from"))));
+        for (auto& message : json::Array(json::Get(record, "messages")))
+          messages_before.push_back(std::move(message));
+      } else if (type == "turn" && json::Text(record, "id") == "recovered") {
+        pending_turn = record;
+      }
+    }
   }
+  ASSERT_NE(json::Get(pending_turn, "frame"), "null");
   StartHost();
   EXPECT_TRUE(JsonBool(Get(conversation, true).View(), "/resumable"));
-  // Approval can be answered on an interrupted turn before resuming it.
-  ASSERT_TRUE(Approve(approval).Code().empty());
   model.Queue(AnthropicText("RECOVERED_SKILL_ANSWER"));
   ASSERT_TRUE(Resume(conversation).Code().empty());
   const auto idle = WaitUntilIdle(conversation);
   EXPECT_FALSE(JsonBool(idle, "/resumable"));
-  ASSERT_EQ(model.Requests().size(), 1u);
+  ASSERT_EQ(model.Requests().size(), 2u);
 
   // Reconstruct the durable state between the helper commit and the parent
-  // commit. The completed helper and its approval stay in the real stores.
-  service.Stop(true);
-  {
-    sql::Db db(path.string());
-    sql::Transaction tx(db);
-    auto parent = db.prepare("UPDATE conversations SET messages=? WHERE id=?");
-    parent.bind(1, messages_before).bind(2, conversation).run();
-    auto turn = db.prepare(
-        "UPDATE conversation_turns SET state='running',frame=?,message_index=? "
-        "WHERE conversation=? AND id='recovered'");
-    turn.bind_blob(1, pending_frame)
-        .bind(2, message_index)
-        .bind(3, conversation)
-        .run();
-    tx.commit();
-  }
+  // commit. The completed helper stays in the real store.
+  CrashHost();
+  pending_turn["state"] = json::Quote("running");
+  Write(path, Read(path) + "[" +
+                  json::Encode(json::Members{
+                      {"type", json::Quote("messages")},
+                      {"from", "0"},
+                      {"messages", json::Encode(messages_before)},
+                      {"archive", "false"},
+                      {"updated", "1"}}) +
+                  "," + json::Encode(pending_turn) + "]\n");
   StartHost();
   ASSERT_TRUE(Resume(conversation).Code().empty());
   WaitUntilIdle(conversation);
@@ -913,7 +793,7 @@ TEST_F(SkillsFixture, InterruptedSkillRetainsApprovalAndCommitsItsAnswerOnce) {
   EXPECT_EQ(
       JsonString(completed.View(), "/conversation/messages/1/content/0/text"),
       "RECOVERED_SKILL_ANSWER");
-  EXPECT_EQ(model.Requests().size(), 1u);
+  EXPECT_EQ(model.Requests().size(), 2u);
 }
 }  // namespace
 }  // namespace tsugumi::test

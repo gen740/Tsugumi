@@ -5,14 +5,17 @@ require a particular number of evaluations or builds, including on reversion.
 """
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 import flatbuffers
 
+from Tsugumi.RPC.LockContent import LockContent
+from harness.document import card_readme, card_table, document_fields, lock_table, project_table
 from harness.definition_evaluation import (
-    EMPTY_OUTPUTS, completed_definition, edit_json, reload_project, synthetic_run, synthetic_sources,
+    EMPTY_OUTPUTS, completed_definition, edit_json, local_plans, reload_project, synthetic_run, synthetic_sources,
 )
 from harness.host import Host
 from harness.nix_path import test_lock_entries as fixture_locks, write_lock
@@ -53,13 +56,36 @@ def definition(**extra):
     return {"type": "code", "sandbox": {"filesystem": False}, "reuseWorker": True, **extra}
 
 
+def test_minimal_card_saves_and_runs_with_default_settings(core_factory, project):
+    client = core_factory().connect()
+    before = client.call("ProjectInspectRequest")
+    document = document_fields(before.project)
+    document["canvas"]["cards"].append({"id": "work"})
+    files = sources(expression('"minimal Card ran"'))
+    files["_outputs.fbs"] = EMPTY_OUTPUTS
+    saved = client.call("ProjectSaveRequest", baseRev=before.rev, opId=new_id(), origin="ui:test",
+                        changes=[change("SetProject", project=project_table(document)),
+                                 change("PutDefinition", id="work", card=card_table({"type": "code"}),
+                                        readme=card_readme("Work")),
+                                 *(change("PutSource", path=f"definitions/work/{name}",
+                                          bytes=content.encode()) for name, content in files.items())])
+    assert saved.rev == before.rev + 1
+    output, plans, _ = completed_definition(client, project)
+    assert "minimal Card ran" in output
+    dependencies = client.call("CardDependenciesRequest", card=path("work"), atRev=saved.rev)
+    plan, = plans
+    assert dependencies.built and text(dependencies.output) == str(plan)
+    requisites = subprocess.check_output(["nix-store", "--query", "--requisites", plan], text=True)
+    assert [text(p) for p in dependencies.paths] == sorted(requisites.splitlines())
+
+
 @pytest.mark.parametrize("probe_body,score,diagnostic", [
     ("printf 'reading complete\\n0\\n'", 0, None),
     ("printf 'reading complete\\n-4.25\\n'", -4.25, None),
     ("printf 'reading complete\\n5\\n'; exit 2", None, "exited with status 2"),
     ("printf 'reading complete\\n5 MHz\\n'", None, "must be a finite number"),
 ])
-def test_local_probe_failure_and_ineligible_scores_are_recorded(
+def test_local_probe_failure_and_ineligible_scores_explain_rejection(
         core_factory, project, probe_body, score, diagnostic):
     client = core_factory().connect()
     Project(project).card("work", definition(recordLogs="off", recordIO="off"),
@@ -71,19 +97,66 @@ def test_local_probe_failure_and_ineligible_scores_are_recorded(
     run_id = run(client, "work", propagate=False)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed
-    assert "No worker received a positive probe score" in text(status.failure.diagnostic)
+    assert "the Card was not started" in text(status.failure.diagnostic)
+    assert "no worker received a positive probe score" in text(status.failure.diagnostic)
     assert "local:" in text(status.failure.diagnostic)
+    args = {text(a.key): text(a.value) for a in status.failure.args}
+    assert args == {"stage": "worker_selection",
+                    "worker:local": "not_positive" if score is not None else "failed"}
     record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
     assert not record.recordIo
-    measurement, = record.workerProbes
-    assert measurement.score == score, (text(measurement.failure), text(measurement.stderrText))
-    assert (text(measurement.stdoutText) or "").startswith("reading complete\n"), (
-        text(measurement.failure), text(measurement.stderrText)
-    )
-    if diagnostic is None:
-        assert measurement.failure is None
-    else:
-        assert diagnostic in text(measurement.failure)
+    if diagnostic:
+        assert diagnostic in text(status.failure.diagnostic)
+
+
+# The evaluation that times out never finishes: about 10^10 additions.
+ENDLESS = ("builtins.foldl' (a: i: builtins.foldl' (b: j: b + 1) a "
+           "(builtins.genList (x: x) 100000)) 0 (builtins.genList (x: x) 100000)")
+
+
+@pytest.mark.parametrize("probe,settings,diagnostic", [
+    ('throw "the probe cannot be evaluated"', {}, "the probe cannot be evaluated"),
+    ("builtins.seq (" + ENDLESS + ") null", {"buildTimeoutSeconds": 1}, "buildTimeoutSeconds"),
+], ids=["evaluation-fails", "evaluation-times-out"])
+def test_probe_evaluation_failure_leaves_no_worker_eligible(
+        core_factory, project, probe, settings, diagnostic):
+    client = core_factory().connect()
+    Project(project).card("work", definition(recordLogs="off", recordIO="off", **settings),
+                          outputs=EMPTY_OUTPUTS, sources={
+        "default.nix": ARGUMENTS + """{
+          run = throw ("run-was-" + "evaluated");
+          probe = """ + probe + "; }",
+    }).save(client)
+    run_id = run(client, "work", propagate=False)
+    status = wait_run(client, run_id)
+    assert status.state == RunState.failed
+    message = text(status.failure.diagnostic)
+    assert "the Card was not started" in message, message
+    assert diagnostic in message, message
+    assert status.failure.kind == FailureKind.unsupported
+    # Nix's trace quotes the definition's source: the marker is only whole when thrown.
+    assert "run-was-evaluated" not in message, message
+
+
+def test_a_probe_that_times_out_is_named_as_the_reason_the_card_did_not_start(
+        core_factory, project):
+    client = core_factory().connect()
+    Project(project).card("work", definition(), outputs=EMPTY_OUTPUTS, sources={
+        "default.nix": ARGUMENTS + """{
+          run = throw "the timed-out worker must never evaluate run";
+          probe = pkgs.writeShellScriptBin "probe" ''
+            echo measuring
+            ${pkgs.coreutils}/bin/sleep 60
+          ''; }""",
+    }).save(client)
+    run_id = run(client, "work", propagate=False)
+    status = wait_run(client, run_id)
+    assert status.state == RunState.failed
+    diagnostic = text(status.failure.diagnostic)
+    assert "the Card was not started" in diagnostic
+    assert "local: the probe timed out after 5 s" in diagnostic
+    args = {text(a.key): text(a.value) for a in status.failure.args}
+    assert args == {"stage": "worker_selection", "worker:local": "timeout", "timeout:local": "5"}
 
 
 def test_settings_remeasure_local_probes_without_starting_a_card_run(
@@ -142,7 +215,7 @@ def test_missing_params_file_evaluates_to_empty_set(core_factory, project):
     "entry", "import", "read-file", "file-added", "file-removed", "nix-param",
     "param-name", "output-schema",
 ])
-def test_changed_input_replaces_the_recorded_definition(core_factory, project, changed_input):
+def test_changed_input_runs_the_new_definition(core_factory, project, changed_input):
     """An input edit changes output and identity, and drops the old resident."""
     settings = definition()
     outputs = EMPTY_OUTPUTS
@@ -183,7 +256,7 @@ def test_changed_input_replaces_the_recorded_definition(core_factory, project, c
         first, second = "outputs.out.First\n", "outputs.out.Second\n"
     client = core_factory().connect()
     Project(project).card("work", settings, outputs=outputs, sources={**synthetic_sources(), **files}).save(client)
-    before = completed_definition(client)
+    before = completed_definition(client, project)
     assert before[0] == first
 
     target = project / "definitions/work" / changed_file
@@ -193,14 +266,14 @@ def test_changed_input_replaces_the_recorded_definition(core_factory, project, c
     else:
         target.write_text(replacement)
     reload_project(client)
-    after = completed_definition(client)
+    after = completed_definition(client, project)
     assert after[0] == second
-    assert after[1] != before[1]
-    assert after[2].workerReused is False
+    assert after[1] - before[1]
     if original is not None:
         target.write_bytes(original)
         reload_project(client)
-        assert completed_definition(client)[:2] == before[:2]
+        output, plans, _ = completed_definition(client, project)
+        assert output == first and plans == after[1]
 
 
 @pytest.mark.parametrize("case", ["missing", "changed"])
@@ -237,11 +310,12 @@ def test_explicit_lock_returns_a_revision_and_hash(core_factory, project):
     assert text(result.narHash) == pin["narHash"]
     assert json.loads(target.read_text()) == {"entries": []}
 
-    locked = json.dumps({"entries": [dict(pin, url=url)]})
+    locked = {"entries": [dict(pin, url=url)]}
     old = next(info for info in snapshot.sources if info.path == b"tsugumi.lock")
     client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProjectLock", path="tsugumi.lock", json=locked, baseHash=text(old.hash))])
-    assert json.loads(target.read_text()) == json.loads(locked)
+                changes=[change("SetProjectLock", path="tsugumi.lock", contentType=LockContent.Update,
+                                content=lock_table(locked), baseHash=text(old.hash))])
+    assert json.loads(target.read_text()) == locked
     evaluated = client.call("EvaluateNixRequest", card=path("work"),
                             expression="builtins.baseNameOf <nixpkgs/flake.nix>")
     assert evaluated.failure is None, evaluated.failure and text(evaluated.failure.diagnostic)
@@ -309,18 +383,17 @@ def test_connected_input_change_replaces_downstream_definition(core_factory, pro
                  "_outputs": EMPTY_OUTPUTS, "_nix": expression(value)},
     }, [card("producer", "producer"), card("work", "work")], [conn("producer", "out", "work", "data")], files)
     client = core_factory().connect()
-    before = completed_definition(client, start="producer")
+    before = completed_definition(client, project, start="producer")
     target = project / "definitions/producer" / ("default.nix" if dependency_input == "export" else "_outputs.fbs")
     original = target.read_text()
     target.write_text(original.replace('"first"', '"second"') if dependency_input == "export"
                       else original.replace("First", "Second"))
     reload_project(client)
-    after = completed_definition(client, start="producer")
+    after = completed_definition(client, project, start="producer")
     expected = ("first\n", "second\n") if dependency_input == "export" else (
         "inputs.data.First\n", "inputs.data.Second\n")
     assert (before[0], after[0]) == expected
-    assert after[1] != before[1]
-    assert after[2].workerReused is False
+    assert after[1] - before[1]
 
 
 @pytest.mark.parametrize("list_run", [False, True])
@@ -342,21 +415,19 @@ def test_run_and_explicit_views_are_in_the_plan_closure(core_factory, project, l
         entry, **{"notes.html": "<!doctype html><p>View</p>"})).save(client)
     run_id = run(client)
     assert wait_run(client, run_id).state == RunState.succeeded
-    environment, = client.call("RunEnvironmentsRequest", runId=run_id).environments
-    plan_path = Path(text(environment.manifest))
+    plan_path, = local_plans(project)
     plan = json.loads(plan_path.read_text())
     assert set(plan) == {"runs", "views"}
     assert len(plan["runs"]) == (2 if list_run else 1)
-    assert all((Path(package) / "lib/main.so").is_file() for package in plan["runs"])
+    assert all((Path(package) / "lib/card.so").is_file() for package in plan["runs"])
     assert [(view["name"], view["type"]) for view in plan["views"]] == (
         [("second", "html"), ("first", "dawn")] if list_run else [])
     if list_run:
         assert Path(plan["views"][0]["blob"]).read_text() == "<!doctype html><p>View</p>"
         records = client.call("RunInvocationsRequest", runId=run_id, card=path("work")).records
         assert [text(row.implementationLabel) or "" for row in records] == ["first", "second"]
-    paths = client.call("RunEnvironmentPathsRequest", runId=run_id, environmentId=text(environment.id),
-                        limit=500).paths
-    assert {str(plan_path), *plan["runs"], *(view["blob"] for view in plan["views"])} <= set(map(text, paths))
+    paths = subprocess.check_output(["nix-store", "--query", "--requisites", plan_path], text=True).splitlines()
+    assert {str(plan_path), *plan["runs"], *(v["blob"] for v in plan["views"])} <= set(paths)
 
 
 @pytest.mark.parametrize("body, message", [
@@ -412,11 +483,11 @@ def test_root_and_external_cards_resolve_their_own_projects(core_factory, projec
     edit_json(external / "tsugumi.json", lambda doc: doc.update(nixPath=declarations(external_lock)))
     write_lock(external, external_lock)
     client = core_factory().connect()
-    assert completed_definition(client, card="outer/work", start="producer")[0] == "independent\n"
+    assert completed_definition(client, project, card="outer/work", start="producer")[0] == "independent\n"
 
 
 def test_target_system_change_selects_new_packages_and_definition(core_factory, project):
-    """Changing an available execution system changes the package set and recorded identity."""
+    """Changing an available execution system changes the package set and worker."""
     client = core_factory().connect()
     service, = client.call("ProjectInspectRequest").executionServices
     native = text(service.nativeSystem)
@@ -425,17 +496,16 @@ def test_target_system_change_selects_new_packages_and_definition(core_factory, 
         pytest.skip("requires a second local system with binfmt_misc and Nix extra-platforms (shared VM)")
     Project(project).card("work", definition(), outputs=EMPTY_OUTPUTS,
                           sources=sources(expression("builtins.currentSystem"))).save(client)
-    before = completed_definition(client)
+    before = completed_definition(client, project)
     assert before[0] == native + "\n"
     edit_json(project / "definitions/work/_card.json", lambda card: card.update(systems=[foreign]))
     reload_project(client)
-    after = completed_definition(client)
-    assert after[0] == foreign + "\n" and after[1] != before[1]
-    assert text(after[2].executionSystem) == foreign
-    plan = json.loads(Path(after[1][1]).read_text())
+    after = completed_definition(client, project)
+    assert after[0] == foreign + "\n"
+    foreign_plan, = after[1] - before[1]
+    plan = json.loads(foreign_plan.read_text())
     assert plan["worker"].endswith("/bin/tsugumi-worker")
     assert Path(plan["worker"]).is_file()
-    assert after[2].workerReused is False
 
 
 def test_process_environment_is_not_an_implicit_definition_input(core_factory, project, monkeypatch):
@@ -445,7 +515,7 @@ def test_process_environment_is_not_an_implicit_definition_input(core_factory, p
           [card("work", "work")], [], {"definitions/work/" + name: content
                                        for name, content in synthetic_sources().items()})
     monkeypatch.setenv("TSUGUMI_EVALUATION_SECRET", "first")
-    assert completed_definition(core_factory().connect())[0] == "masked:\n"
+    assert completed_definition(core_factory().connect(), project)[0] == "masked:\n"
 
 
 def test_impure_file_read_cannot_fall_back_to_an_old_definition(core_factory, project, tmp_path):
@@ -453,7 +523,7 @@ def test_impure_file_read_cannot_fall_back_to_an_old_definition(core_factory, pr
     client = core_factory().connect()
     Project(project).card("work", definition(), outputs=EMPTY_OUTPUTS,
                           sources=sources(expression('"first"'))).save(client)
-    assert completed_definition(client)[0] == "first\n"
+    assert completed_definition(client, project)[0] == "first\n"
     outside = tmp_path / "outside.txt"
     outside.write_text("must not reach Nix")
     (project / "definitions/work/default.nix").write_text(expression(
@@ -463,5 +533,23 @@ def test_impure_file_read_cannot_fall_back_to_an_old_definition(core_factory, pr
     status = wait_run(client, run_id)
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.nix_failed
-    record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
-    assert not text(record.summary.environmentId)
+
+
+def test_local_tools_come_from_the_definition(core_factory, project):
+    """A Card runs the tools it declared to its builder, including on cached runs."""
+    from harness.real_cards import DEFINITION_TOOLS_NIX, TXT
+    from harness.observations import decode_scalar, read_output
+
+    client = core_factory().connect()
+    Project(project).card("work", {"type": "code", "sandbox": {"filesystem": False}, "recordIO": "on"},
+                          outputs=TXT, sources={"default.nix": DEFINITION_TOOLS_NIX}).save(client)
+    observed = []
+    for _ in range(2):
+        run_id = run(client)
+        status = wait_run(client, run_id)
+        assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
+        search, tool = decode_scalar(read_output(client, run_id)).split(";")
+        assert ":" not in search and search.endswith("/bin")
+        assert Path(tool).name == "jq"
+        observed.append((search, tool))
+    assert observed[0] == observed[1]

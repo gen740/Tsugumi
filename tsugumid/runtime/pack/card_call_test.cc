@@ -1,8 +1,9 @@
+#include "card_call.hh"
+
 #include <array>
 #include <cstdio>
+#include <print>
 #include <stdexcept>
-
-#include "card_call.hh"
 
 using tsugumi::pack::CardImage;
 using tsugumi::pack::OutputPort;
@@ -74,7 +75,7 @@ int main(int argc, char** argv) {
     rejects([&] { invoke(expected, false); },
             "Card invocation exceeded its deadline");
   } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
+    std::println(stderr, "{}", error.what());
     return 1;
   }
 }

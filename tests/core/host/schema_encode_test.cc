@@ -46,8 +46,7 @@ TEST(SchemaDecode, EveryCardStatesAKnownType) {
       FAIL() << text;
     } catch (const DocumentError& error) {
       EXPECT_EQ(error.code, "invalid_document");
-      EXPECT_NE(std::string(error.what()).find(message), std::string::npos)
-          << error.what();
+      EXPECT_TRUE(std::string(error.what()).contains(message)) << error.what();
       EXPECT_EQ(error.args.at("path"), "definitions/x/_card.json");
     }
   }

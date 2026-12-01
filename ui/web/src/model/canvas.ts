@@ -6,7 +6,10 @@ import { D } from '../wire/rpc'
 import { Camera, CardGeometry, CardNodeData, fitCamera, isDraftWire, NEW_PORT, Pt, Rect, union, WireRouter } from './canvasKit'
 import { Observable } from './observable'
 import { ShortcutAction } from './prefs'
-import { portTypeName, CardKey, DefinitionTemplate, key, path, ProjectSession } from './session'
+import { portTypeName, CardKey, key, path } from './documentValues'
+import { JunctionPlace } from './junctions'
+import { ProjectSession } from './session'
+import { DefinitionTemplate } from './cardDefinition'
 import type { WorkflowTab } from './workspace'
 import { L } from '../i18n'
 
@@ -48,6 +51,7 @@ export interface SceneDrag {
   /** The selection on the move: its Cards. */
   cards?: { keys: Set<CardKey>; dx: number; dy: number }
   boundary?: { input: boolean; dx: number; dy: number }
+  junction?: { card: CardKey; port: string; dx: number; dy: number }
 }
 
 const LIVE = [D.CardState.waiting, D.CardState.ready, D.CardState.preparing, D.CardState.running]
@@ -63,15 +67,14 @@ const contains = (r: Rect, p: Pt) => p.x >= r.x && p.x <= r.x + r.width && p.y >
 
 /** Everything a canvas draws and hit-tests, computed once per update. */
 export class Scene {
-  readonly flow
   readonly cardKeys: CardKey[]
   private datas = new Map<CardKey, CardNodeData>()
   private geos = new Map<CardKey, CardGeometry>()
   private _boundary?: Boundary | null
   private _wires?: RoutedWire[]
+  private _junctions?: JunctionPlace[]
 
   constructor(readonly session: ProjectSession, readonly scope: string[], readonly selectedConnection?: number, readonly drag: SceneDrag = {}) {
-    this.flow = session.flow
     this.cardKeys = session.cards(scope).map((c) => str(get(c, 'id'))).filter((x): x is string => !!x).map((id) => key([...scope, id]))
   }
 
@@ -87,7 +90,7 @@ export class Scene {
   geometry(k: CardKey): CardGeometry {
     let g = this.geos.get(k)
     if (!g) {
-      g = new CardGeometry(this.data(k), this.flow)
+      g = new CardGeometry(this.data(k))
       this.geos.set(k, g)
     }
     return g
@@ -178,6 +181,29 @@ export class Scene {
     return { top, bottom, inputs: ports(ins, top, false), outputs: ports(outs, bottom, true) }
   }
 
+  /** The junctions of the scope (world units), following a Card or a junction being dragged. */
+  get junctions(): JunctionPlace[] {
+    if (this._junctions) return this._junctions
+    this._junctions = this.session.junctions(this.scope).map((j) => {
+      const base = this.session.placedPosition(j.card), now = this.origin(j.card), d = this.drag.junction
+      const own = d && d.card === j.card && d.port === j.port ? d : undefined
+      return { ...j, at: { x: j.at.x + now.x - base.x + (own?.dx ?? 0), y: j.at.y + now.y - base.y + (own?.dy ?? 0) } }
+    })
+    return this._junctions
+  }
+
+  /** How a junction is drawn: as its most lit wire (a value on its way, or carried). */
+  junctionStyle(j: JunctionPlace): WireStyle {
+    const rank: WireStyle[] = ['normal', 'carried', 'active']
+    let best = 0
+    for (const c of this.session.connections(this.scope)) {
+      const fc = str(get(c, 'from', 'card')), tc = str(get(c, 'to', 'card'))
+      if (!fc || !tc || key([...this.scope, fc]) !== j.card || (str(get(c, 'from', 'port')) ?? NEW_PORT) !== j.port) continue
+      best = Math.max(best, rank.indexOf(this.style(j.card, j.port, key([...this.scope, tc]))))
+    }
+    return rank[best]
+  }
+
   /** Every wire of the scope, routed once and used for drawing, hover and clicks alike. */
   get wires(): RoutedWire[] {
     if (this._wires) return this._wires
@@ -188,12 +214,17 @@ export class Scene {
     if (b) obstacles.push(b.top, b.bottom)
     // Routed together: a wire's path must not depend on the order of the connections.
     const ends: { a: Pt; b: Pt; wire: Omit<RoutedWire, 'd' | 'pts'> }[] = []
+    // An output with a junction: its wires branch there, and one trunk joins it to the output.
+    const junctions = new Map(this.junctions.map((j) => [`${j.card}\0${j.port}`, j.at]))
+    const trunks = new Map<string, [CardKey, string, Pt]>()
     s.connections(this.scope).forEach((c, i) => {
       const fc = str(get(c, 'from', 'card')), tc = str(get(c, 'to', 'card'))
       if (!fc || !tc) return
       const fp = str(get(c, 'from', 'port')) ?? NEW_PORT, tp = str(get(c, 'to', 'port')) ?? NEW_PORT
       const fk = key([...this.scope, fc]), tk = key([...this.scope, tc])
-      ends.push({ a: this.portWorld(fk, fp, true), b: this.portWorld(tk, tp, false), wire: {
+      const junction = junctions.get(`${fk}\0${fp}`)
+      if (junction) trunks.set(`${fk}\0${fp}`, [fk, fp, junction])
+      ends.push({ a: junction ?? this.portWorld(fk, fp, true), b: this.portWorld(tk, tp, false), wire: {
         connection: i, style: i === this.selectedConnection ? 'selected' : this.style(fk, fp, tk),
         dotted: isDraftWire(kind, fk, tk), ...s.executionWire(fk, fp),
       } })
@@ -213,7 +244,12 @@ export class Scene {
         } })
       }
     }
-    const routes = new WireRouter(this.flow, obstacles).routeAll(ends)
+    for (const [fk, fp, at] of trunks.values()) {
+      ends.push({ a: this.portWorld(fk, fp, true), b: at, wire: {
+        style: this.style(fk, fp, undefined), dotted: isDraftWire(kind, fk), executionList: s.executionWire(fk, fp).executionList,
+      } })
+    }
+    const routes = new WireRouter(obstacles).routeAll(ends)
     const out: RoutedWire[] = ends.map((e, i) => ({ ...e.wire, d: routes[i].d, pts: routes[i].pts }))
     this._wires = out
     return out
@@ -350,8 +386,6 @@ export class CanvasController extends Observable implements CanvasOverlay {
   details?: CardKey
   /** Bumped to ask the canvas to focus its search field. */
   findRequest = 0
-  /** The canvas has the keyboard focus: its single-key shortcuts work there. */
-  focused = false
 
   constructor(readonly session: ProjectSession, readonly tab: WorkflowTab) {
     super()
@@ -439,6 +473,11 @@ export class CanvasController extends Observable implements CanvasOverlay {
     if (!r || this.size.width <= 0) return
     const c = fitCamera(r, this.size, { top: 52, left: 8, bottom: 48, right: 8 }, 1.2, 24)
     if (c) this.setCamera(c)
+  }
+
+  /** Arrange, then show all of the arranged graph (not where the view was). */
+  async arrange() {
+    if (this.session.connected && await this.session.arrange(this.tab.scope)) this.fitAll()
   }
 
   /** A scope shown for the first time (no saved camera) shows its whole flow. */
@@ -564,12 +603,6 @@ export class CanvasController extends Observable implements CanvasOverlay {
     t.setSelection([])
   }
 
-  toggleCollapse() {
-    const sel = [...this.tab.selection]
-    if (!sel.length) return
-    this.session.setCollapsed(sel, !sel.every((k) => this.session.collapsed(k)))
-  }
-
   async duplicateSelection() {
     if (!this.session.isEditable || !this.tab.selection.size) return
     this.tab.setSelection(await this.session.duplicate(this.tab.selection, this.tab.scope))
@@ -597,9 +630,8 @@ export class CanvasController extends Observable implements CanvasOverlay {
       case 'actualSize': this.actualSize(); return true
       case 'zoomIn': this.zoomIn(); return true
       case 'zoomOut': this.zoomOut(); return true
-      case 'arrange': if (this.session.connected) this.session.arrange(this.tab.scope); return true
+      case 'arrange': void this.arrange(); return true
       case 'group': this.toggleGroup(); return true
-      case 'toggleCollapse': this.toggleCollapse(); return true
       case 'duplicate': void this.duplicateSelection(); return true
       case 'addNote': this.addNote(); return true
       case 'find': this.find(); return true

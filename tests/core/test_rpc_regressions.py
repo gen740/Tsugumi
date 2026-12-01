@@ -17,8 +17,6 @@ def test_changed_card_package_replaces_a_resident_worker(project, core_factory, 
         run_id = run(client)
         assert wait_run(client, run_id).state == RunState.succeeded
         assert decode_scalar(read_output(client, run_id)) == name
-        record, = client.call("RunInvocationsRequest", runId=run_id, card=path("work")).records
-        assert not record.workerReused
 
 
 def test_invalid_artifact_is_a_run_failure_not_a_service_crash(project, core_factory, tmp_path):

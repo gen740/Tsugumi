@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -15,14 +16,32 @@
 #include "host/service.hh"
 #include "host/wire_endpoint.hh"
 #include "tsugumi/client/client.hh"
+#include "tsugumi/document/document.hh"
 #include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::test {
 namespace {
 using namespace std::chrono_literals;
+namespace A = Tsugumi::Agent;
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
+
+// hostd's host socket ends a connection with host_disconnected (main.cc).
+class HostSink final : public RequestSink {
+ public:
+  explicit HostSink(host::Service& host) : host_(host) {}
+  auto hello(const RequestIn& r) -> std::pair<std::string, bool> override {
+    return host_.hello(r);
+  }
+  auto dispatch(RequestIn r) -> void override { host_.dispatch(std::move(r)); }
+  auto disconnected(ConnId connection) -> void override {
+    host_.host_disconnected(connection);
+  }
+
+ private:
+  host::Service& host_;
+};
 
 class RuntimeDouble final : public host::EnvironmentProcess {
  public:
@@ -42,7 +61,6 @@ class RuntimeDouble final : public host::EnvironmentProcess {
                                   ".tsugumi/project-id");
     if (!id) throw std::runtime_error("Host did not prepare project identity");
     Tsugumi::State::ServerReadyT ready;
-    ready.protocol = 1;
     ready.pid = 42;
     ready.endpoint = "ws://localhost:1/rpc";
     ready.token = "fixture";
@@ -79,17 +97,25 @@ class RuntimeDouble final : public host::EnvironmentProcess {
 class VMLifetime : public ::testing::Test {
  protected:
   std::shared_ptr<RuntimeDouble> runtime = std::make_shared<RuntimeDouble>();
+  std::promise<void> exit_signal;
+  std::future<void> exited = exit_signal.get_future();
+  std::mutex check_mutex;
+  std::condition_variable check_changed;
+  bool checking = false, allow_check = false;
+  unsigned checks = 0;
   std::unique_ptr<host::Service> service;
-  std::unique_ptr<TransportServer> server;
+  std::unique_ptr<HostSink> sink;
+  std::unique_ptr<TransportServer> server, agent_server;
   std::filesystem::path directory;
-  client::Options options;
+  client::Options options, agent_options;
   auto SetUp() -> void override {
     char pattern[] = "/tmp/t-life-XXXXXX";
     const auto* made = ::mkdtemp(pattern);
     ASSERT_NE(made, nullptr);
     directory = made;
     std::filesystem::create_directories(directory / "project/.tsugumi");
-    fs::write_atomic(directory / "project/tsugumi.json", "{}", 0600);
+    fs::write_atomic(directory / "project/tsugumi.json",
+                     initial_project_json("project", {}), 0600);
     host::HostOptions config;
     config.state_dir = directory / "state";
     // Use the production preparation: the store and broker require a private,
@@ -104,20 +130,47 @@ class VMLifetime : public ::testing::Test {
     config.environment.socket_directory = directory / "sockets";
     config.environment.run_scratch_directory = directory / "scratch";
     config.environment.process = runtime;
+    config.release_poll = 20ms;
+    config.check_release = [this](const auto& check) {
+      std::unique_lock lock(check_mutex);
+      checking = true;
+      check_changed.notify_all();
+      check_changed.wait(lock, [&] { return allow_check; });
+      check();
+      ++checks;
+      check_changed.notify_all();
+    };
+    config.request_exit = [this] { exit_signal.set_value(); };
     service = std::make_unique<host::Service>(config);
+    sink = std::make_unique<HostSink>(*service);
     ServerOptions listen;
     HostEndpoint(listen);
     listen.unix_path = (directory / "s").string();
     options.endpoint = "unix:" + listen.unix_path;
     options.protocol = client::Protocol::Host;
-    server = std::make_unique<TransportServer>(listen, service.get());
-    service->Attach(nullptr, server.get());
+    server = std::make_unique<TransportServer>(listen, sink.get());
+    ServerOptions agent_listen;
+    AgentEndpoint(agent_listen);
+    agent_listen.unix_path = (directory / "a").string();
+    agent_options.endpoint = "unix:" + agent_listen.unix_path;
+    agent_options.protocol = client::Protocol::Agent;
+    agent_server =
+        std::make_unique<TransportServer>(agent_listen, service.get());
+    service->Attach(agent_server.get(), server.get());
     server->start();
+    agent_server->start();
   }
   auto TearDown() -> void override {
+    {
+      std::lock_guard lock(check_mutex);
+      allow_check = true;
+    }
+    check_changed.notify_all();
     if (service) service->Shutdown();
     if (server) server->stop();
+    if (agent_server) agent_server->stop();
     server.reset();
+    agent_server.reset();
     service.reset();
     std::filesystem::remove_all(directory);
   }
@@ -153,6 +206,61 @@ class VMLifetime : public ::testing::Test {
     hello.token = "user";
     Call(*connection, hello);
     return connection;
+  }
+  // An external Agent (tsugumi mcp) that shows the project holds it.
+  auto ConnectAgent() -> std::unique_ptr<client::Connection> {
+    auto connection = std::make_unique<client::Connection>(agent_options);
+    if (auto error = connection->Start().get())
+      throw std::runtime_error(error.message);
+    S::HelloRequestT hello;
+    hello.token = "external";
+    AgentCall(*connection, hello);
+    A::ShowRequestT show;
+    show.path = (directory / "project").string();
+    show.browser = false;
+    AgentCall(*connection, show);
+    return connection;
+  }
+  template <class T>
+  auto AgentCall(client::Connection& connection, T value) -> void {
+    auto result =
+        connection
+            .Call(
+                [value = std::move(value)](uint64_t id) mutable {
+                  A::RequestT request;
+                  request.value.Set(value);
+                  A::MessageT message;
+                  message.request_id = id;
+                  message.payload.Set(std::move(request));
+                  flatbuffers::FlatBufferBuilder b;
+                  A::FinishMessageBuffer(b, A::Message::Pack(b, &message));
+                  return client::Bytes(b.GetBufferPointer(),
+                                       b.GetBufferPointer() + b.GetSize());
+                },
+                2s)
+            .get();
+    if (result.error) throw std::runtime_error(result.error.message);
+    const auto* reply = A::GetMessage(result.bytes.data())->payload_as_Reply();
+    if (const auto* failure = reply->value_as_Failure())
+      throw std::runtime_error(failure->message()->str());
+  }
+  auto Page(client::Connection& connection, std::string page) -> void {
+    H::HostPageRequestT request;
+    request.page = std::move(page);
+    request.project = (directory / "project").string();
+    Call(connection, request);
+  }
+  auto Release(client::Connection& connection) -> void {
+    Call(connection, H::HostReleaseRequestT{});
+  }
+  auto AllowChecks() -> void {
+    std::unique_lock lock(check_mutex);
+    allow_check = true;
+    check_changed.notify_all();
+    ASSERT_TRUE(check_changed.wait_for(lock, 5s, [&] { return checks > 0; }));
+  }
+  auto WaitForExit() -> bool {
+    return exited.wait_for(5s) == std::future_status::ready;
   }
   auto Busy(client::Connection& connection) -> bool {
     const auto bytes = Call(connection, H::HostActivityRequestT{});
@@ -212,6 +320,67 @@ TEST_F(VMLifetime, RunningHostRequestCountsAfterItsQueueIsEmpty) {
   service->Shutdown();
   EXPECT_TRUE(runtime->stopped);
   EXPECT_NO_THROW(pending.get());
+}
+// The app's Quit releases the host; it does not stop another client's run,
+// its project environment or the VM (2026-11-29: an MCP run ended with
+// "tsugumid restarted while the run was active").
+TEST_F(VMLifetime, ReleaseKeepsAnotherClientsRunningWork) {
+  auto app = Connect(), other = Connect();
+  Start(*other);
+  runtime->busy = true;
+  Page(*app, "window");
+  Release(*app);
+  app.reset();
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
+  EXPECT_TRUE(runtime->running);
+  EXPECT_FALSE(runtime->stopped);
+  runtime->busy = false;
+  EXPECT_TRUE(WaitForExit());
+}
+TEST_F(VMLifetime, ReleaseKeepsAProjectAnAgentHolds) {
+  auto agent = ConnectAgent();
+  auto app = Connect();
+  Start(*app);
+  Release(*app);
+  app.reset();
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
+  EXPECT_TRUE(runtime->running);
+  agent.reset();
+  EXPECT_TRUE(WaitForExit());
+}
+TEST_F(VMLifetime, ReleaseKeepsAnotherClientsPage) {
+  auto app = Connect(), other = Connect();
+  Start(*app);
+  Page(*app, "window");
+  Page(*other, "tab");
+  Release(*app);
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
+  other.reset();
+  EXPECT_TRUE(WaitForExit());
+  EXPECT_FALSE(runtime->stopped);  // main's Shutdown stops it afterwards
+}
+TEST_F(VMLifetime, ReleaseOfAnUnusedHostEndsIt) {
+  auto app = Connect(), idle = Connect();
+  Start(*app);
+  Page(*app, "window");
+  Release(*app);
+  AllowChecks();
+  EXPECT_TRUE(WaitForExit());
+}
+TEST_F(VMLifetime, HostClientArrivingAfterReleaseKeepsIt) {
+  auto app = Connect();
+  Release(*app);
+  {
+    std::unique_lock lock(check_mutex);
+    ASSERT_TRUE(check_changed.wait_for(lock, 5s, [&] { return checking; }));
+  }
+  auto relaunched = Connect();
+  app.reset();
+  AllowChecks();
+  EXPECT_EQ(exited.wait_for(0s), std::future_status::timeout);
 }
 TEST(VMLifetimeLane, QueuedAndRunningTasksCountAsWork) {
   Lane lane(1);

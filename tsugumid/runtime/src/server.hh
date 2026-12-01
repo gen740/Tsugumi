@@ -38,7 +38,11 @@ class Server {
                  const std::string& session, Note note) -> void;
   auto view_note(ConnId conn, const std::string& subscription, Note note)
       -> void;
-  auto close_view(ConnId conn, const std::string& session) -> void;
+  // Stops relaying a session to a connection. With `deliver`, messages the
+  // relay already accepted still go out first, past the connection's credit
+  // window; otherwise they are dropped.
+  auto close_view(ConnId conn, const std::string& session, bool deliver)
+      -> void;
   static auto notification(flatbuffers::FlatBufferBuilder& b,
                            std::string_view subscription, uint64_t seq,
                            Tsugumi::RPC::NotificationPayload type,

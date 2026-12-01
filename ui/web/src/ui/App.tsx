@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // The main window: initial setup when the host needs it, then the project
 // chooser, then the workbench tabs of the opened project. Keyboard shortcuts
 // are routed here to the active project and tab (the macOS menu commands);
@@ -9,7 +10,6 @@ import { guide } from '../model/guide'
 import { canvasFor } from '../model/canvas'
 import { useObserve } from '../model/observable'
 import { eventBinding, isMac, prefs } from '../model/prefs'
-import { errorText } from '../model/session'
 import { Workspace } from '../model/workspace'
 import { runAll } from './actions'
 import { Button, Empty, MenuHost, Sheet, Spinner, TextField } from './controls'
@@ -17,9 +17,11 @@ import { GuideFlyer, GuideInvite, GuideSetupSheet, setGuideWindow } from './guid
 import { ProjectChooser, SetupView } from './home'
 import { FolderPicker } from './sidebar'
 import { HostPathPrompt } from './hostPaths'
+import { CheckpointNotices } from './checkpointNotices'
 import { WindowHost } from './windows'
 import { WorkflowTabs } from './workbench'
 import { L } from '../i18n'
+import { EventKind } from '../../shared/gen/tsugumi/agent/event-kind'
 import { viewOwnsKeys } from '../dawn/input'
 
 const isTextInput = (el: Element | null) =>
@@ -58,7 +60,6 @@ export function App() {
       const u = new URL(location.href)
       u.searchParams.set('project', s.dir)
       if (!scope) u.searchParams.delete('scope')
-      u.searchParams.delete('fresh')
       u.searchParams.delete('selected')
       history.replaceState(null, '', u)
     } catch (e) {
@@ -71,7 +72,6 @@ export function App() {
       void guide.refresh()
       // `?project=<folder>` (or the server's launch argument) opens that project.
       const p = params.get('project') ?? app.status?.launchProject
-      if (p && params.has('fresh')) app.markFresh(p)
       if (p && !app.setupNeeded) void open(p, detached ? detachedScope!.split('/').filter(Boolean) : undefined)
       // `?new` is another tab's ⌘N: this tab's Home opens the sheet.
       if (params.has('new')) {
@@ -123,10 +123,7 @@ export function App() {
     if (!workspace.session) return open(dir)
     if (workspace.session.dir === dir) return
     const q = new URLSearchParams({ project: dir })
-    const fresh = app.takeFresh(dir)
-    if (fresh) q.set('fresh', '')
     if (window.open(`${location.pathname}?${q}`, '_blank')) return
-    if (fresh) app.markFresh(dir)
     await openReplacing(dir)
   }
 
@@ -161,7 +158,7 @@ export function App() {
     }
     return onServerEvent((e) => {
       if (e.type === 'agentOpen' && !workspace.session) void commands.current.openProject(e.project)
-      if (e.type === 'chat' && e.session === 'external' && e.event?.kind === 'permission' && workspace.session?.dir === e.project) workspace.set('showChat', true)
+      if (e.type === 'chat' && e.session === 'external' && e.event?.kind === EventKind.decision && workspace.session?.dir === e.project) workspace.set('showChat', true)
     })
   }, [])
 
@@ -252,7 +249,11 @@ export function App() {
   }, [])
 
   let body: JSX.Element
-  if (!app.status) {
+  if (app.staleHostState) {
+    body = <Empty title={L('保存データが古い形式のため、読み込めません。')} icon="gearshape">
+      <Button onClick={() => app.openWindow(undefined, { kind: 'appSettings' })}>{L('設定')}</Button>
+    </Empty>
+  } else if (!app.status) {
     body = app.error ? <Empty title={L('サーバーに接続できません')} icon="network.slash" description={app.error}><Button onClick={() => void app.refresh()}>{L('再試行')}</Button></Empty>
       : <div className="center-fill"><Spinner /></div>
   } else if (app.setupNeeded) {
@@ -268,6 +269,7 @@ export function App() {
       <WindowHost />
       <MenuHost />
       {workspace.session && <HostPathPrompt session={workspace.session} />}
+      <CheckpointNotices workspace={workspace} />
       {!detached && <GuideFlyer />}
       {!detached && !app.setupNeeded && app.status && <GuideSetupSheet />}
       {!detached && <GuideInvite />}
@@ -336,7 +338,7 @@ function DuplicateProjectSheet({ dir, onClose, onError, onCreated }: { dir: stri
               onCreated(made)
             } catch (e) {
               onClose()
-              onError(L('複製できませんでした: ') + errorText(e))
+              onError(L('複製できませんでした: ') + rpcErrorText(e))
             }
           }} />
       )}

@@ -8,12 +8,15 @@
 #include "agent/providers.hh"
 #include "agent/text.hh"
 #include "agent/wire.hh"
-#include "host/access.hh"
+#include "host/enum_names.hh"
 #include "host/failure.hh"
 #include "host/settings.hh"
 #include "host/skills.hh"
+#include "host/state_file.hh"
 #include "host/wire_helpers.hh"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
@@ -28,7 +31,9 @@ extern const unsigned long tsugumi_agent_demo_skill_size;
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 namespace S = Tsugumi::Service;
+namespace H = Tsugumi::Host;
 using host::Failure;
+using host::FailureCode;
 namespace {
 using host::Human;
 using host::Text;
@@ -55,20 +60,17 @@ auto Turns::System(bool guide) -> std::string {
          kSystem;
 }
 
-Turns::Turns(host::StateGate& gate, sql::Db& database, ConversationStore& store,
-             Providers& selections, host::Settings& settings,
-             std::stop_source& stop, bool& stopping, host::Access& access,
+Turns::Turns(host::StateGate& gate, TurnHost host, ConversationStore& store,
+             Providers& selections, std::stop_source& stop, bool& stopping,
              Dependencies dependencies)
     : mutex(gate.mutex),
-      db(database),
+      host_access(std::move(host)),
       conversations(&store),
       providers(&selections),
-      host_settings(&settings),
       shutdown(stop),
       stopping(stopping),
-      access_service(access),
       dependencies(std::move(dependencies)),
-      preparation(gate.mutex, {database, store}) {}
+      preparation(gate.mutex, {host_access, store}) {}
 
 auto Turns::ThoughtsFor(const std::string& id)
     -> std::shared_ptr<ThoughtSchedule> {
@@ -94,40 +96,34 @@ auto Turns::ScrubSend(const std::string& frame) -> std::string {
 }
 
 // This is presentation state only. Reconciliation still uses tool receipts.
-auto Turns::RecordOperation(const std::string& id, const std::string& kind,
+auto Turns::RecordOperation(const std::string& id, A::OperationKind kind,
                             const std::string& call, const std::string& name,
                             const std::string& arguments) -> void {
   std::lock_guard lock(mutex);
-  auto q = conversations->ConversationDatabase(id).prepare(
-      "UPDATE conversation_turns SET operation=? WHERE conversation=? "
-      "AND state='running'");
-  q.bind(1, dependencies.scrub(json::Encode(
-                json::Members{{"kind", json::Quote(kind)},
-                              {"id", json::Quote(call)},
-                              {"name", json::Quote(name)},
-                              {"arguments", json::Quote(arguments)}})))
-      .bind(2, id)
-      .run();
+  const auto operation = dependencies.scrub(
+      json::Encode(json::Members{{"kind", json::Quote(A::EnumNameOperationKind(kind))},
+                                 {"id", json::Quote(call)},
+                                 {"name", json::Quote(name)},
+                                 {"arguments", json::Quote(arguments)}}));
+  for (auto turn : conversations->State(id).turns)
+    if (turn.state == "running") {
+      turn.operation = operation;
+      conversations->PutTurn(id, turn);
+    }
 }
 
 auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
     -> std::string {
-  auto seq = conversations->ConversationDatabase(c.id).prepare(
-      "SELECT coalesce(max(seq),0) FROM events WHERE conversation=?");
-  seq.bind(1, c.id);
-  seq.step();
-  auto latest = conversations->ConversationDatabase(c.id).prepare(
-      "SELECT state,operation,approval_digest FROM conversation_turns WHERE "
-      "conversation=? "
-      "ORDER BY rowid DESC LIMIT 1");
-  latest.bind(1, c.id);
-  const auto state = latest.step() ? latest.text(0) : "";
+  const auto& stored = conversations->State(c.id);
+  const auto latest =
+      stored.turns.empty() ? StoredTurn{} : stored.turns.back();
+  const auto& state = latest.state;
   const bool busy = running.contains(c.id);
-  // A finalization failure can leave the durable row in its running state.
+  // A finalization failure can leave the durable turn in its running state.
   const bool resumable = !busy && (state == "interrupted" || state == "running");
   const bool continuable =
       resumable || (!busy && (state == "cancelled" || state == "failed") &&
-                    latest.is_null(2));
+                    !latest.approval_digest);
   A::ConversationResultT result;
   result.conversation =
       std::make_unique<A::ConversationT>(conversations->ConversationData(c));
@@ -135,37 +131,46 @@ auto Turns::ConversationResult(uint64_t request_id, const Conversation& c)
   result.resumable = resumable;
   result.continuable = continuable;
   if (resumable) {
-    const auto operation = json::Object(latest.text(1));
+    const auto operation = json::Object(latest.operation);
     result.interrupted_operation = std::make_unique<A::InterruptedOperationT>();
     auto& saved = *result.interrupted_operation;
-    saved.kind = json::Text(operation, "kind");
+    saved.kind = host::EnumNamed(A::EnumValuesOperationKind(),
+                                 A::EnumNameOperationKind,
+                                 json::Text(operation, "kind"));
     saved.id = json::Text(operation, "id");
     saved.name = json::Text(operation, "name");
     saved.arguments_json = json::Text(operation, "arguments");
   }
   result.project_id = c.project;
-  result.event_seq = seq.u64(0);
-  auto binding = conversations->ConversationDatabase(c.id).prepare(
-      "SELECT provider,model,effort,fast FROM model_bindings WHERE "
-      "conversation=?");
-  binding.bind(1, c.id);
-  if (binding.step()) {
+  result.event_seq = conversations->LastEventSeq(c.id);
+  result.run_wake = RunWake(c.id);
+  if (const auto& binding = conversations->State(c.id).binding) {
     result.model_binding = std::make_unique<A::ModelBindingT>();
-    result.model_binding->provider_id = binding.text(0);
-    result.model_binding->model = binding.text(1);
-    result.model_binding->effort = binding.text(2);
-    result.model_binding->fast = binding.i64(3) != 0;
+    result.model_binding->provider_id = binding->provider;
+    result.model_binding->model = binding->model;
+    result.model_binding->effort = binding->effort;
+    result.model_binding->fast = binding->fast;
   }
   return wire::AgentReply(request_id, std::move(result));
+}
+
+// A conversation-scoped host setting; the conversation's own records stay
+// unchanged.
+auto Turns::RunWake(const std::string& id) -> bool {
+  std::lock_guard lock(mutex);
+  return host_access.run_wake(id);
+}
+
+auto Turns::SetRunWake(const std::string& id, bool on) -> void {
+  std::lock_guard lock(mutex);
+  host_access.set_run_wake(id, on);
 }
 
 auto Turns::Summarize(const ProviderConfig& config,
                       const std::string& instruction,
                       std::vector<Message> messages) -> std::string {
-  access_service.AuthorizeContext(messages);
   auto result = StreamReply(config, instruction, messages, {},
                             shutdown.get_token(), [](const ModelEvent&) {});
-  access_service.AuthorizeContext(messages);
   std::string text;
   for (const auto& block : result.message.content)
     if (block.type == "text") text += block.text;
@@ -179,24 +184,8 @@ auto Turns::Summarize(const ProviderConfig& config,
 
 auto Turns::SkillCatalog(const Conversation& c)
     -> std::pair<std::string, Tsugumi::Host::SkillsListT> {
-  struct Sources {
-    std::string path;
-    std::vector<std::string> folders;
-    bool trusted;
-  };
   const auto sources = preparation.with([&](auto& state) {
-    auto root = state.db.prepare("SELECT path FROM project_paths WHERE id=?");
-    root.bind(1, c.project);
-    auto path = root.step() ? root.text(0) : "";
-    auto catalog = state.db.prepare(
-        "SELECT folders FROM skill_catalogs WHERE conversation=? AND path=?");
-    catalog.bind(1, c.id).bind(2, path);
-    std::vector<std::string> folders;
-    if (catalog.step())
-      for (const auto& item : json::Array(catalog.text(0)))
-        folders.push_back(json::String(item));
-    const bool trusted = host::ProjectTrusted(state.db, path);
-    return Sources{std::move(path), std::move(folders), trusted};
+    return state.host.skill_sources(c.id, c.project);
   });
   return {sources.path,
           host::ListSkills(sources.path, sources.folders, sources.trusted)};
@@ -220,7 +209,8 @@ auto Turns::SkillContent(const std::string& id,
         dependencies.exclusions) {
       if (!exclusions) exclusions = dependencies.exclusions(c.project, stop);
       if (exclusions->Contains(skill->path)) {
-        if (!automatic) throw Failure("not_found", "Skill not found");
+        if (!automatic)
+          throw Failure(FailureCode::not_found, "Skill not found");
         continue;
       }
     }
@@ -229,11 +219,14 @@ auto Turns::SkillContent(const std::string& id,
         skill->source_folder ==
             (std::filesystem::path(path) / "skills").string())
       *trusted_project = path;
-    if (skill->status != "ready")
-      throw Failure("unavailable", "The selected Skill is " + skill->status +
-                                       (skill->status == "invalid_scope"
-                                            ? ": " + skill->description
-                                            : ""));
+    if (skill->status != H::SkillStatus::ready)
+      throw Failure(
+          FailureCode::unavailable,
+          "The selected Skill is " +
+              std::string(H::EnumNameSkillStatus(skill->status)) +
+              (skill->status == H::SkillStatus::invalid_scope
+                   ? ": " + skill->description
+                   : ""));
     std::string bytes;
     if (skill->path.starts_with("builtin:")) {
       bytes = host::BundledSkill(skill->path);
@@ -246,16 +239,12 @@ auto Turns::SkillContent(const std::string& id,
       std::string resource = c.project;
       if (!in_project)
         resource = preparation.with([&](auto& state) {
-          auto folder = state.db.prepare(
-              "SELECT id FROM folders WHERE project=? AND path=?");
-          folder.bind(1, c.project).bind(2, skill->source_folder);
-          if (!folder.step())
-            throw Failure("permission_denied",
+          auto folder = state.host.folder_id(c.project, skill->source_folder);
+          if (!folder)
+            throw Failure(FailureCode::permission_denied,
                           "The user has not attached this Skill folder");
-          return folder.text(0);
+          return *folder;
         });
-      access_service.Require(resource, id, S::Access::Read, true, stop,
-                             "Read the Skill " + skill->name);
       bytes = host::ReadSkill(in_project ? path : skill->source_folder,
                               skill->path);
       result.resource_ids.push_back(resource);
@@ -263,34 +252,28 @@ auto Turns::SkillContent(const std::string& id,
     result.text += "\n[Skill " + skill->name + "]\n" + bytes;
   }
   if (!automatic && !names.empty())
-    throw Failure("invalid_request", "Unknown selected Skill");
+    throw Failure(FailureCode::invalid_request, "Unknown selected Skill");
   return result;
 }
 
 auto Turns::AutomaticSkills(const std::string& id, std::stop_token stop,
                             RuntimeHooks& hooks) -> std::string {
   std::string trusted_project;
-  auto automatic = SkillContent(id, {}, true, stop, &trusted_project);
-  auto text = automatic.text;
-  hooks.authorize_context =
-      [this, authorize = std::move(hooks.authorize_context),
-       automatic = std::move(automatic), trusted_project](const auto& context) {
-        if (!trusted_project.empty()) {
-          std::lock_guard lock(mutex);
-          if (!host::ProjectTrusted(db, trusted_project))
-            throw Failure("permission_denied",
-                          "Project Skill trust was revoked; start a new turn");
-        }
-        auto with_skills = context;
-        with_skills.push_back(
-            {"user", {automatic}, {}, {}, ProviderAPI::AnthropicMessages});
-        authorize(with_skills);
-      };
+  auto text = SkillContent(id, {}, true, stop, &trusted_project).text;
+  if (!trusted_project.empty()) {
+    hooks.check_project_trust = [this, project = std::move(trusted_project)] {
+      std::lock_guard lock(mutex);
+      if (!host_access.project_trusted(project))
+        throw Failure(FailureCode::permission_denied,
+                      "Project Skill trust was revoked; start a new turn");
+    };
+  }
   return text;
 }
 
 auto Turns::ScopedSkillTask(const A::ConversationSendRequest* p,
-                            const Conversation& c) -> std::string {
+                            const Conversation& c)
+    -> std::optional<A::HelperTaskT> {
   if ((!p->skill_names() || p->skill_names()->size() == 0) &&
       Text(p->scoped_skill()).empty())
     return {};
@@ -300,9 +283,8 @@ auto Turns::ScopedSkillTask(const A::ConversationSendRequest* p,
     for (const auto* name : *p->skill_names()) names.push_back(name->str());
   if (p->selected_cards())
     for (const auto* card : *p->selected_cards()) cards.push_back(card->str());
-  const auto selected = host::SelectScopedSkill(
-      skills, names, Text(p->scoped_skill()), cards, p->text()->str());
-  return selected ? json::Encode(*selected) : std::string{};
+  return host::SelectScopedSkill(skills, names, Text(p->scoped_skill()), cards,
+                                 p->text()->str());
 }
 
 auto Turns::PrepareSend(const A::ConversationSendRequest* p,
@@ -310,13 +292,9 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
   const auto c = preparation.with([&](auto& state) {
     return state.conversations.GetConversation(p->conversation_id()->str());
   });
-  auto require = [&](const std::string& resource, const std::string& reason) {
-    access_service.Require(resource, c.id, S::Access::Read, true, stop, reason);
-  };
   std::vector<std::string> resources;
   if ((p->selected_cards() && p->selected_cards()->size()) ||
       (p->selected_displays() && p->selected_displays()->size())) {
-    require(c.project, "Use selected project references in the conversation");
     resources.push_back(c.project);
   }
   std::string text = p->text()->str();
@@ -344,19 +322,16 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
     std::optional<host::AgentExclude> exclusions;
     for (const auto* resource : *p->attached_resources()) {
       const auto path = preparation.with([&](auto& state) {
-        auto folder = state.db.prepare(
-            "SELECT path FROM folders WHERE id=? AND project=?");
-        folder.bind(1, resource->str()).bind(2, c.project);
-        if (!folder.step())
-          throw Failure("permission_denied",
+        auto folder = state.host.folder_path(c.project, resource->str());
+        if (!folder)
+          throw Failure(FailureCode::permission_denied,
                         "Attached resource is not registered for this project");
-        return folder.text(0);
+        return *folder;
       });
       if (!exclusions && !c.project.empty() && dependencies.exclusions)
         exclusions = dependencies.exclusions(c.project, stop);
       if (exclusions && exclusions->Contains(path))
-        throw Failure("not_found", "Folder not found");
-      require(resource->str(), "Read the attached folder");
+        throw Failure(FailureCode::not_found, "Folder not found");
       resources.push_back(resource->str());
       text += "\n[User-authorized attached folder] " + path;
     }
@@ -369,145 +344,131 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
 
 auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                   const std::string& text, A::Action action,
-                  std::string pending_frame, const std::string& display)
-    -> void {
+                  std::string pending_frame, const std::string& display,
+                  const std::string& note) -> void {
   auto c = conversations->GetConversation(id);
-  auto& store = conversations->ConversationDatabase(id);
   auto digest_frame = pending_frame;
   if (!digest_frame.empty())
     A::GetMutableMessage(digest_frame.data())->mutate_request_id(0);
   const auto digest =
       crypto::sha256_hex(digest_frame.empty() ? text : digest_frame);
   if (!turn.empty()) {
-    auto old = store.prepare(
-        "SELECT digest FROM conversation_turns WHERE conversation=? AND id=?");
-    old.bind(1, id).bind(2, turn);
-    if (old.step()) {
-      if (old.text(0) != digest)
-        throw Failure("conflict", "The turn ID was reused for another message");
+    if (const auto* old = conversations->State(id).Turn(turn)) {
+      if (old->digest != digest)
+        throw Failure(FailureCode::conflict,
+                      "The turn ID was reused for another message");
       return;
     }
   }
   if (running.contains(id))
-    throw Failure("busy", "The conversation is already running");
+    throw Failure(FailureCode::busy, "The conversation is already running");
   const auto config = providers->ForConversation(id);
   auto messages = ParseMessages(c.messages);
   if (!text.empty() || !pending_frame.empty()) {
     ContentBlock block;
     block.text = text;
-    messages.push_back(
-        {"user", {block}, display, {}, ProviderAPI::AnthropicMessages});
+    // A host note describes project records: it needs the project's grant.
+    if (!note.empty()) block.resource_ids = {c.project};
+    Message message{"user", {block}, display, {},
+                    ProviderAPI::AnthropicMessages};
+    message.note = note;
+    messages.push_back(std::move(message));
   }
   if (messages.empty())
-    throw Failure("invalid_request", "The conversation has no messages");
+    throw Failure(FailureCode::invalid_request,
+                  "The conversation has no messages");
   size_t pending_index = messages.size() - 1;
   auto active_turn = turn;
   std::optional<std::string> approval_digest;
-  {
-    auto previous = store.prepare(
-        "SELECT id,state,action,frame,message_index,approval_digest "
-        "FROM conversation_turns WHERE conversation=? ORDER BY rowid DESC "
-        "LIMIT 1");
-    previous.bind(1, id);
-    if (previous.step()) {
-      auto state = previous.text(1);
+  if (const auto& turns = conversations->State(id).turns; !turns.empty()) {
+    const auto previous = turns.back();
+    {
+      auto state = previous.state;
       if (state == "running") state = "interrupted";
-      const bool has_frame = !previous.is_null(3);
-      const bool scoped = !previous.is_null(5);
+      const bool has_frame = previous.frame.has_value();
+      const bool scoped = previous.approval_digest.has_value();
       const bool resume = turn.empty() && action == A::Action::Resume;
       if (state == "interrupted" && has_frame && !resume)
-        throw Failure("busy", "Resume or cancel the pending message first");
+        throw Failure(FailureCode::busy,
+                      "Resume or cancel the pending message first");
       if (resume && scoped && state != "interrupted")
-        throw Failure("conflict",
+        throw Failure(FailureCode::conflict,
                       "Resend the message to start a new Skill turn");
       if (resume &&
           (state == "interrupted" || (state == "failed" && has_frame))) {
-        active_turn = previous.text(0);
-        action = static_cast<A::Action>(previous.i64(2));
+        active_turn = previous.id;
+        action = static_cast<A::Action>(previous.action);
         if (has_frame) {
-          pending_frame = previous.blob(3);
-          pending_index = previous.u64(4);
+          pending_frame = *previous.frame;
+          pending_index = previous.message_index.value_or(0);
         }
-        if (scoped) approval_digest = previous.text(5);
+        if (scoped) approval_digest = previous.approval_digest;
       }
     }
   }
-  std::string task;
+  std::optional<A::HelperTaskT> task;
   if (!pending_frame.empty()) {
     if (!turn.empty()) pending_frame = ScrubSend(pending_frame);
     flatbuffers::Verifier verifier(
         reinterpret_cast<const uint8_t*>(pending_frame.data()),
         pending_frame.size());
     if (!A::VerifyMessageBuffer(verifier) || pending_index >= messages.size())
-      throw Failure("invalid_request", "The pending message is damaged");
+      throw Failure(FailureCode::invalid_request,
+                    "The pending message is damaged");
     const auto* request =
         A::GetMessage(pending_frame.data())->payload_as_Request();
     if (!request || !request->value_as_ConversationSendRequest())
-      throw Failure("invalid_request",
+      throw Failure(FailureCode::invalid_request,
                     "The pending message has an invalid operation");
     try {
       task = ScopedSkillTask(request->value_as_ConversationSendRequest(), c);
     } catch (const std::exception& error) {
       if (!approval_digest) throw;
       throw Failure(
-          "conflict",
+          FailureCode::conflict,
           "The pending Skill is unavailable. Cancel and resend the message: " +
               std::string(error.what()));
     }
-    const auto current =
-        task.empty() ? std::nullopt : std::optional{crypto::sha256_hex(task)};
+    const auto current = task ? std::optional{crypto::sha256_hex(
+                                    flat::encode<A::HelperTask>(*task))}
+                              : std::nullopt;
     if (turn.empty() && approval_digest != current)
-      throw Failure("conflict",
+      throw Failure(FailureCode::conflict,
                     "The pending Skill changed. Cancel and resend the message");
     approval_digest = current;
   }
-  if (approval_digest)
-    Human(human);
-  else
-    access_service.AuthorizeContext(messages);
-  sql::Transaction tx(store);
-  auto binding = store.prepare(
-      "INSERT OR REPLACE INTO model_bindings VALUES(?,?,?,?,?)");
-  binding.bind(1, id)
-      .bind(2, config.auth == ProviderAuth::ChatGPT         ? "chatgpt"
-               : config.auth == ProviderAuth::None          ? "fixture"
-               : config.api == ProviderAPI::OpenAIResponses ? "openai"
-                                                            : "anthropic")
-      .bind(3, config.model)
-      .bind(4, config.effort)
-      .bind(5, config.fast ? 1 : 0)
-      .run();
+  if (approval_digest) Human(human);
+  ConversationStore::Batch tx(*conversations, id);
+  conversations->SetBinding(
+      id, {config.provider, config.model, config.effort, config.fast});
   conversations->SaveMessages(id, messages);
   if (turn.empty() && !active_turn.empty()) {
-    auto q = store.prepare(
-        "UPDATE conversation_turns SET state='running' "
-        "WHERE conversation=? AND id=?");
-    q.bind(1, id).bind(2, active_turn).run();
+    auto resumed = *conversations->State(id).Turn(active_turn);
+    resumed.state = "running";
+    conversations->PutTurn(id, resumed);
   } else {
-    if (active_turn.empty()) {
-      auto counter = store.prepare(
-          "SELECT count(*) FROM conversation_turns WHERE conversation=?");
-      counter.bind(1, id).step();
-      active_turn = "action-" + std::to_string(counter.i64(0) + 1);
+    if (active_turn.empty())
+      active_turn = "action-" +
+                    std::to_string(conversations->State(id).turns.size() + 1);
+    StoredTurn started;
+    started.id = active_turn;
+    started.digest = digest;
+    started.state = "running";
+    started.action = static_cast<int64_t>(action);
+    if (!pending_frame.empty()) {
+      started.frame = pending_frame;
+      started.message_index = pending_index;
     }
-    auto q = store.prepare(
-        "INSERT INTO conversation_turns VALUES(?,?,?,'running',?,'{}',?,?,?)");
-    q.bind(1, id)
-        .bind(2, active_turn)
-        .bind(3, digest)
-        .bind(4, static_cast<int>(action));
-    if (!pending_frame.empty())
-      q.bind_blob(5, pending_frame).bind(6, static_cast<uint64_t>(pending_index));
-    q.bind(7, approval_digest).run();
+    started.approval_digest = approval_digest;
+    conversations->PutTurn(id, started);
   }
-  RecordOperation(id, !pending_frame.empty()         ? "preparing"
-                      : action == A::Action::Compact ? "compact"
-                                                     : "model");
-  if (c.title.empty() && !text.empty()) {
-    auto q = store.prepare("UPDATE conversations SET title=? WHERE id=?");
-    q.bind(1, Excerpt(dependencies.scrub(text), 0, 160)).bind(2, id).run();
-  }
-  tx.commit();
+  RecordOperation(id, !pending_frame.empty() ? A::OperationKind::preparing
+                      : action == A::Action::Compact
+                          ? A::OperationKind::compact
+                          : A::OperationKind::model);
+  if (c.title.empty() && !text.empty() && note.empty())
+    conversations->SetTitle(id, Excerpt(dependencies.scrub(text), 0, 160));
+  tx.Commit();
   // Once a job clears running, it never needs the mutex again. Reap it
   // from a different thread before launching more work.
   std::erase_if(jobs,
@@ -529,15 +490,13 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               std::string final_state = "finished";
               try {
                 if (approval_digest) {
-                  const auto authorization = access_service.AuthorizeTurn(
-                      project, id, turn, *approval_digest, task, stop);
-                  RecordOperation(id, "model");
-                  const auto result = json::Object(dependencies.run_helper(
-                      id, turn, 0, task, stop, authorization));
+                  RecordOperation(id, A::OperationKind::model);
+                  const auto result = json::Object(
+                      dependencies.run_helper(id, turn, 0, *task, stop, true));
                   if (stop.stop_requested()) throw Cancelled();
                   if (const auto error = json::Text(result, "error");
                       !error.empty())
-                    throw Failure("helper_failed", error);
+                    throw Failure(FailureCode::helper_failed, error);
                   auto answer = Helpers::LastAnswer(
                       ParseMessages(json::Get(result, "messages", "[]")));
                   if (!answer.content.empty()) {
@@ -554,31 +513,30 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                     std::lock_guard lock(mutex);
                     if (stop.stop_requested()) throw Cancelled();
                     messages[pending_index].content = {std::move(block)};
-                    auto& store = conversations->ConversationDatabase(id);
-                    sql::Transaction tx(store);
+                    ConversationStore::Batch tx(*conversations, id);
                     conversations->SaveMessages(
                         id, messages, ConversationStore::SaveMode::PrepareSend);
-                    auto pending = store.prepare(
-                        "UPDATE conversation_turns SET "
-                        "frame=NULL,message_index=NULL "
-                        "WHERE conversation=? AND id=?");
-                    pending.bind(1, id).bind(2, turn).run();
-                    tx.commit();
+                    auto prepared = *conversations->State(id).Turn(turn);
+                    prepared.frame.reset();
+                    prepared.message_index.reset();
+                    conversations->PutTurn(id, prepared);
+                    tx.Commit();
                   }
-                  RecordOperation(
-                      id, action == A::Action::Compact ? "compact" : "model");
+                  RecordOperation(id, action == A::Action::Compact
+                                          ? A::OperationKind::compact
+                                          : A::OperationKind::model);
                   auto hooks = dependencies.hooks(id);
-                  const auto system = System(role == "guide") +
+                  const auto system = System(role == A::ConversationRole::guide) +
                                       AutomaticSkills(id, stop, hooks);
                   if (action == A::Action::Compact) {
                     Runtime().Compact(config, system, messages,
-                                      dependencies.specs(role == "guide"), stop,
+                                      dependencies.specs(role == A::ConversationRole::guide), stop,
                                       hooks, context.get());
                     *context = {};
                   } else {
                     const auto result =
                         Runtime().Run(config, system, messages,
-                                      dependencies.specs(role == "guide"), stop,
+                                      dependencies.specs(role == A::ConversationRole::guide), stop,
                                       hooks, context.get());
                     if (result.outcome == RunOutcome::Cancelled)
                       final_state = "cancelled";
@@ -592,28 +550,25 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               } catch (const std::exception& error) {
                 final_state = "failed";
                 try {
-                  dependencies.event(
-                      id, json::Encode(json::Members{
-                              {"kind", json::Quote("error")},
-                              {"code", json::Quote(RuntimeErrorCode(error))},
-                              {"message", json::Quote(error.what())}}));
+                  auto event = wire::Event(A::EventKind::error);
+                  auto failure = RuntimeErrorCode(error);
+                  event.code = failure.code;
+                  event.provider_code = std::move(failure.provider_code);
+                  event.message = error.what();
+                  dependencies.event(id, std::move(event));
                 } catch (...) {
                   // Event storage can fail for the same reason as the turn.
                 }
               }
               std::lock_guard lock(mutex);
               if (stop.stop_requested()) {
-                auto previous = conversations->ConversationDatabase(id).prepare(
-                    "SELECT state FROM conversation_turns WHERE conversation=? "
-                    "AND id=?");
-                previous.bind(1, id).bind(2, turn);
+                const auto* previous = conversations->State(id).Turn(turn);
                 const bool explicitly_cancelled =
-                    previous.step() && previous.text(0) == "cancelled";
+                    previous && previous->state == "cancelled";
                 final_state = stopping && !explicitly_cancelled ? "interrupted"
                                                                 : "cancelled";
               }
-              auto& store = conversations->ConversationDatabase(id);
-              sql::Transaction tx(store);
+              ConversationStore::Batch tx(*conversations, id);
               if (approval_digest && final_state == "finished")
                 conversations->SaveMessages(id, messages);
               // A preparation failure leaves the original send available for
@@ -622,27 +577,26 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
               const bool retain_frame =
                   final_state == "interrupted" ||
                   (final_state == "failed" && !approval_digest);
-              auto q = store.prepare(
-                  "UPDATE conversation_turns SET state=?1,"
-                  "frame=CASE WHEN ?2 THEN frame END,"
-                  "message_index=CASE WHEN ?2 THEN message_index END "
-                  "WHERE conversation=?3 AND id=?4");
-              q.bind(1, final_state)
-                  .bind(2, retain_frame)
-                  .bind(3, id)
-                  .bind(4, turn)
-                  .run();
-              tx.commit();
-              if (final_state == "cancelled")
-                access_service.CancelTurnApproval(id, turn);
-              dependencies.event(id, R"({"kind":"finished"})");
+              if (const auto* stored = conversations->State(id).Turn(turn)) {
+                auto ended = *stored;
+                ended.state = final_state;
+                if (!retain_frame) {
+                  ended.frame.reset();
+                  ended.message_index.reset();
+                }
+                conversations->PutTurn(id, ended);
+              }
+              tx.Commit();
+              dependencies.event(id, wire::Event(A::EventKind::finished));
               running.erase(id);
+              if (dependencies.turn_ended) dependencies.turn_ended(id);
             } catch (...) {
               std::lock_guard lock(mutex);
               running.erase(id);
+              if (dependencies.turn_ended) dependencies.turn_ended(id);
               try {
                 log::error("Agent turn failed during finalization");
-                dependencies.event(id, R"({"kind":"finished"})");
+                dependencies.event(id, wire::Event(A::EventKind::finished));
               } catch (...) {
                 // The durable turn is still recoverable if the database is
                 // unavailable.
@@ -663,19 +617,15 @@ auto Turns::SummaryReply(uint64_t id, std::string_view raw) -> std::string {
 auto Turns::AddUsage(const std::string& conversation, const Usage& usage)
     -> void {
   std::lock_guard lock(mutex);
-  auto old = conversations->ConversationDatabase(conversation)
-                 .prepare("SELECT json FROM usage WHERE conversation=?");
-  old.bind(1, conversation);
-  auto values = old.step() ? json::Object(old.text(0)) : json::Members{};
+  const auto& old = conversations->State(conversation).usage;
+  auto values = old.empty() ? json::Members{} : json::Object(old);
   for (const auto& [key, count] : std::vector<std::pair<std::string, uint64_t>>{
            {"inputTokens", usage.input_tokens},
            {"outputTokens", usage.output_tokens},
            {"cacheReadTokens", usage.cache_read_tokens},
            {"cacheWriteTokens", usage.cache_write_tokens}})
     values[key] = std::to_string(json::UInt(json::Get(values, key)) + count);
-  auto save = conversations->ConversationDatabase(conversation)
-                  .prepare("INSERT OR REPLACE INTO usage VALUES(?,?)");
-  save.bind(1, conversation).bind(2, json::Encode(values)).run();
+  conversations->SetUsage(conversation, json::Encode(values));
 }
 
 auto Turns::Handle(const RequestIn& request, bool human,
@@ -686,7 +636,7 @@ auto Turns::Handle(const RequestIn& request, bool human,
     case A::RequestPayload::ConversationSendRequest: {
       auto p = r->value_as_ConversationSendRequest();
       if (p->turn_id()->size() == 0 || p->turn_id()->size() > 256)
-        throw Failure("invalid_request",
+        throw Failure(FailureCode::invalid_request,
                       "A turn needs a nonempty ID of at most 256 bytes");
       conversations->OwnConversation(p->conversation_id()->str(), human);
       if (p->scoped_skill()) Human(human);
@@ -700,18 +650,24 @@ auto Turns::Handle(const RequestIn& request, bool human,
     case A::RequestPayload::ConversationActionRequest: {
       auto p = r->value_as_ConversationActionRequest();
       if (p->action() > A::Action::MAX)
-        throw Failure("invalid_request", "Unknown conversation action");
+        throw Failure(FailureCode::invalid_request,
+                      "Unknown conversation action");
       const auto id = p->conversation_id()->str();
       conversations->OwnConversation(id, human);
       if (p->action() == A::Action::Reset) {
         Human(human);
         if (running.contains(id))
-          throw Failure("busy", "Cancel before clearing the conversation");
+          throw Failure(FailureCode::busy,
+                        "Cancel before clearing the conversation");
+        ConversationStore::Batch tx(*conversations, id);
         conversations->SaveMessages(id, {});
-        auto turns = conversations->ConversationDatabase(id).prepare(
-            "UPDATE conversation_turns SET state='finished',frame=NULL,"
-            "message_index=NULL WHERE conversation=?");
-        turns.bind(1, id).run();
+        for (auto cleared : conversations->State(id).turns) {
+          cleared.state = "finished";
+          cleared.frame.reset();
+          cleared.message_index.reset();
+          conversations->PutTurn(id, cleared);
+        }
+        tx.Commit();
       } else
         Start(human, id, {}, {}, p->action());
       return wire::AgentReply(request.request_id, S::AcknowledgementT{});
@@ -720,20 +676,28 @@ auto Turns::Handle(const RequestIn& request, bool human,
       const auto id =
           r->value_as_ConversationCancelRequest()->conversation_id()->str();
       conversations->OwnConversation(id, human);
-      auto& store = conversations->ConversationDatabase(id);
-      auto cancelled = store.prepare(
-          "UPDATE conversation_turns SET "
-          "state='cancelled',frame=NULL,message_index=NULL "
-          "WHERE conversation=? AND state IN ('running','interrupted') "
-          "RETURNING id");
-      cancelled.bind(1, id);
-      std::vector<std::string> cancelled_turns;
-      while (cancelled.step()) cancelled_turns.push_back(cancelled.text(0));
-      for (const auto& turn : cancelled_turns)
-        access_service.CancelTurnApproval(id, turn);
+      {
+        ConversationStore::Batch tx(*conversations, id);
+        for (auto cancelled : conversations->State(id).turns)
+          if (cancelled.state == "running" || cancelled.state == "interrupted") {
+            cancelled.state = "cancelled";
+            cancelled.frame.reset();
+            cancelled.message_index.reset();
+            conversations->PutTurn(id, cancelled);
+          }
+        tx.Commit();
+      }
       if (auto found = jobs.find(id); found != jobs.end())
         found->second.worker->request_stop();
       dependencies.cancel_file_tools(id);
+      return wire::AgentReply(request.request_id, S::AcknowledgementT{});
+    }
+    case A::RequestPayload::ConversationRunWakeRequest: {
+      Human(human);
+      const auto* p = r->value_as_ConversationRunWakeRequest();
+      const auto id = p->conversation_id()->str();
+      conversations->OwnConversation(id, human);
+      SetRunWake(id, p->run_wake());
       return wire::AgentReply(request.request_id, S::AcknowledgementT{});
     }
     case A::RequestPayload::ConversationSummarizeRequest: {
@@ -745,14 +709,13 @@ auto Turns::Handle(const RequestIn& request, bool human,
       if (!thought->Begin(running.contains(id)))
         return SummaryReply(request.request_id, R"({"text":"","usage":{}})");
       try {
-        auto selection = p->provider()
-                             ? json::Object(wire::SelectionJson(*p->provider()))
-                             : json::Members{};
-        if (!p->provider()) {
+        Tsugumi::Service::ProviderSelectionT selection;
+        if (p->provider())
+          p->provider()->UnPackTo(&selection);
+        else
           selection = providers->Selection(id);
-        }
-        selection["purpose"] = json::Quote("summary");
-        auto config = host_settings->Resolve(selection);
+        selection.purpose = Tsugumi::Service::ModelPurpose::summary;
+        auto config = providers->Resolve(selection);
         auto messages = ParseMessages(c.messages);
         if (config.auth == ProviderAuth::None) {
           thought->End();
@@ -775,7 +738,7 @@ auto Turns::Handle(const RequestIn& request, bool human,
       }
     }
     default:
-      throw Failure("invalid_request", "Unsupported turn request");
+      throw Failure(FailureCode::invalid_request, "Unsupported turn request");
   }
 }
 }  // namespace tsugumi::agent

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.document import card_document, card_readme
 from projects import SINK, card, conn, put, write
+from harness.document import card_document, card_readme, card_table
 from tsugumi_client import RpcFailure, change, new_id, path, text
 
 EVENTS_FBS = "table Events { value:string; }\ntable Outputs { events:Events (required); }\nroot_type Outputs;\n"
@@ -61,7 +61,7 @@ def test_put_definition_can_keep_the_readme(tmp_path, core_factory):
     snap = c.call("ProjectInspectRequest")
     card = {"type": "code", "maxRuns": 2}
     c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="t",
-           changes=[change("PutDefinition", id="load", cardJson=json.dumps(card_document(card)), keepReadme=True, keepComments=True)])
+           changes=[change("PutDefinition", id="load", card=card_table(card_document(card)), keepReadme=True, keepComments=True)])
     assert bytes(c.call("ProjectFileReadRequest", path="definitions/load/README.md").bytes).decode() == readme
     assert json.loads(bytes(c.call("ProjectFileReadRequest", path="definitions/load/_card.json").bytes))["maxRuns"] == 2
 
@@ -93,8 +93,8 @@ def test_param_literal_rewrite_preserves_bytes_and_checks_conflicts(tmp_path, co
     saved = c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="ui:test", changes=[edit])
     assert source.read_bytes() == expected
     node = next(n for n in saved.delta.resolution if n.card.segments == [b"load"])
-    assert [(p.name, p.type, p.valueJson) for p in node.parameters] == [
-        (b"flag", b"bool", b"true"), (b"value", b"string", b'"after"'),
+    assert [(p.name, p.value.value) for p in node.parameters] == [
+        (b"flag", True), (b"value", b"after"),
     ]
     with pytest.raises(RpcFailure) as stale:
         c.call("RewriteParamLiteralRequest", literal='"stale"', **fields)

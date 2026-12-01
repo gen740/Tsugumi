@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tasks"
+  ],
+  "properties": {
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "instruction"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique helper name.",
+            "maxLength": 128
+          },
+          "instruction": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Task, Card ids, requirements and shared decisions; the helper receives no parent conversation."
+          },
+          "read_cards": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Readable Card paths; empty means none."
+          },
+          "write_cards": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Writable Card paths; empty means none."
+          },
+          "run_cards": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Executable Card paths, including every Card in the run plan; empty means none."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum descendant depth."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum children over this helper's lifetime."
+          }
+        }
+      }
+    }
+  }
+}

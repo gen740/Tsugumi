@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // Chat: session list or the conversation (answers, progress, input, model
 // and send/stop). Usable docked beside the canvas or in its own window.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -8,10 +9,12 @@ import { ModelListRefresher } from '../model/modelLists'
 import { ChatController, ChatItem, refLabel, Skill, USAGE_URL } from '../model/chat'
 import { chatFollowsAfterScroll } from '../model/chatFollow'
 import { useObserve } from '../model/observable'
-import { permissionCatalog, defaultPermissionSelection, parsePermission, permissionInfo } from '../model/permissions'
+import { permissionCatalog, defaultPermissionSelection, operationSummary, parseOperationApproval, parsePermission, permissionInfo } from '../model/permissions'
 import { isMac, prefs } from '../model/prefs'
-import { CardKey, commentChange, errorText, key, path, ProjectSession } from '../model/session'
-import { AGENT, modelOptions, savedComments, helperScopeLabel, projectAccessNeededNow } from '../../shared/agentShared'
+import { CardKey, key, path } from '../model/documentValues'
+import { ProjectSession } from '../model/session'
+import { commentChange } from '../model/cardComments'
+import { AGENT, modelOptions, savedComments } from '../../shared/agentShared'
 import { WorkflowTab } from '../model/workspace'
 import { Button, copyText, Empty, MenuButton, Sheet, showMenu, Spinner } from './controls'
 import { Icon } from './icons'
@@ -22,7 +25,8 @@ import { ChatChoices, GuideNest } from './guide'
 import { guide } from '../model/guide'
 import { FolderPicker } from './sidebar'
 import { L, language } from '../i18n'
-import type { ChatRow, AccessGroup } from '../../shared/chatPresentation'
+import type { ChatRow, HelperScope } from '../../shared/chatPresentation'
+import { ChatRowKind, ChatRowState } from '../../shared/gen/tsugumi/agent'
 
 export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSession; chat: ChatController; detached: boolean; tab?: WorkflowTab }) {
   useObserve(chat, session, tab, prefs)
@@ -38,6 +42,7 @@ export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSe
         <MenuButton icon="ellipsis.circle" help={L('その他')} items={() => [
           // Only for the conversation that is open, never from the list.
           !showList && { label: L('会話を圧縮'), disabled: chat.busy || chat.items.length < 6, action: () => chat.compact() },
+          !showList && { label: L('Agent が始めた実行が終わったら続ける'), checked: chat.runWake, action: () => chat.setRunWake(!chat.runWake) },
           !showList && 'divider',
           { label: L('Skill を再読込'), action: () => void chat.reloadSkills() },
           !detached && { label: L('別ウインドウで開く'), action: () => app.openWindow(session, { kind: 'chat' }) },
@@ -48,6 +53,12 @@ export function ChatPanel({ session, chat, detached, tab }: { session: ProjectSe
       {showList ? <SessionList chat={chat} onPick={() => setShowList(false)} /> : <Conversation session={session} chat={chat} tab={tab} />}
     </div></EvidenceContext.Provider>
   )
+}
+
+/** The Cards a helper may read, change and run. */
+export function helperScope(scope: HelperScope | undefined): string {
+  const list = (cards: string[] | undefined) => cards === undefined ? L('制限なし') : cards.length ? cards.join(', ') : L('なし')
+  return [L('読む Card: {0}', list(scope?.read)), L('変更する Card: {0}', list(scope?.write)), L('実行する Card: {0}', list(scope?.run))].join(', ')
 }
 
 /** Why Fast mode cannot be chosen for the model in use. */
@@ -62,14 +73,14 @@ export function PermissionHost({ session }: { session: ProjectSession }) {
   const chat = app.chat(session)
   useObserve(chat)
   const p = chat.permission
-  return p ? <PermissionPrompt key={p.id} asked={p.asked} groups={p.groups} from={p.from} callId={p.call_id} onAnswer={(allow, selected) => chat.answerPermission(allow, p.id, selected)} /> : null
+  return p ? <PermissionPrompt key={p.id} asked={p.asked} from={p.from} callId={p.call_id} onAnswer={(allow) => chat.answerPermission(allow, p.id)} /> : null
 }
 
-/** Presents core-owned access and operation requests.
+/** Presents a decision the core waits for, or a reload's widenings.
  *  Return allows and Esc declines. */
-export function PermissionPrompt({ asked, groups = [], from, callId, reload = false, onAnswer }: { asked: string[]; groups?: AccessGroup[]; from?: string; callId?: string; reload?: boolean; onAnswer: (allow: boolean, selected?: string[]) => void }) {
+export function PermissionPrompt({ asked, from, callId, reload = false, onAnswer }: { asked: string[]; from?: string; callId?: string; reload?: boolean; onAnswer: (allow: boolean, selected?: string[]) => void }) {
   const who = from ?? 'Agent'
-  const [selected, setSelected] = useState(() => defaultPermissionSelection(asked).filter(r => !r.startsWith('project_access ') || projectAccessNeededNow(r)))
+  const [selected, setSelected] = useState(() => defaultPermissionSelection(asked))
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       // A button with the focus answers for itself.
@@ -80,16 +91,14 @@ export function PermissionPrompt({ asked, groups = [], from, callId, reload = fa
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
   }, [onAnswer, selected])
-  const operation = asked.find((r) => r.startsWith('project_access operation_approval\n'))?.split('operation_approval\n').slice(1).join('operation_approval\n')
-  const access = asked.filter((r) => r.startsWith('project_access '))
+  const operation = asked.find((r) => r.startsWith('operation_approval\n'))?.split('operation_approval\n').slice(1).join('operation_approval\n')
   return (
     <Sheet width={460} onClose={() => onAnswer(false)} backdropCloses={false}>
       <div className="sheet-body permission-prompt">
-        <div className="title2"><Icon name="hand.raised" /> {reload ? L('外部の変更が Card の権限を広げます') : operation ? L('{0} がこの操作の承認を求めています', who) : access.length ? L('{0} がアクセスの許可を求めています', who) : L('{0} が Card の権限を広げようとしています', who)}</div>
-        {!groups.length && <p className="secondary">{reload ? L('表示された権限を許可して、外部の変更を読み込みますか？') : operation ? L('表示された対象への、この操作だけを承認します。次の操作には再び承認が必要です。拒否すると何も変更しません。') : access.length ? L('表示された対象へのアクセスを許可します。読み取った内容は接続先のモデルに送信される場合があります。') : L('許可すると、この保存が行われます。許可しなければ何も保存されず、{0} には理由を説明するよう伝えます。', who)}</p>}
-        {callId && <p className="caption secondary mono">{callId}</p>}
-        <PermissionRequests asked={asked} groups={groups} selected={selected} onSelect={(request, on) => setSelected(on ? [...selected, request] : selected.filter(r => r !== request))} />
-        {!!groups.length && <p className="secondary caption">{L('読み取った内容は接続先のモデルに送信される場合があります。')}</p>}
+        <div className="title2"><Icon name="hand.raised" /> {reload ? L('外部の変更が Card の権限を広げます') : operation ? L('{0} がこの操作の承認を求めています', who) : L('{0} が Card の権限を広げようとしています', who)}</div>
+        <p className="secondary">{reload ? L('表示された権限を許可して、外部の変更を読み込みますか？') : operation ? L('表示された対象への、この操作だけを承認します。次の操作には再び承認が必要です。拒否すると何も変更しません。') : L('許可すると、この保存が行われます。許可しなければ何も保存されず、{0} には理由を説明するよう伝えます。', who)}</p>
+        {callId && !operation && <p className="caption secondary mono">{callId}</p>}
+        <PermissionRequests asked={asked} callId={callId} selected={selected} onSelect={(request, on) => setSelected(on ? [...selected, request] : selected.filter(r => r !== request))} />
         <div className="row end gap8">
           <Button onClick={() => onAnswer(false)}>{L('許可しない')}</Button>
           <Button kind="prominent" onClick={() => onAnswer(true, selected)}>{L('許可する')}</Button>
@@ -100,29 +109,20 @@ export function PermissionPrompt({ asked, groups = [], from, callId, reload = fa
 }
 
 /** The exact widenings listed before approval, shared by reload and Agent saves. */
-export function PermissionRequests({ asked, groups = [], selected, onSelect }: { asked: string[]; groups?: AccessGroup[]; selected?: string[]; onSelect?: (request: string, on: boolean) => void }) {
+export function PermissionRequests({ asked, callId, selected, onSelect }: { asked: string[]; callId?: string; selected?: string[]; onSelect?: (request: string, on: boolean) => void }) {
   useObserve(permissionCatalog)
   useEffect(() => { void permissionCatalog.load() }, [])
   const requests = asked.map(parsePermission).filter(r => r !== undefined)
-  const operation = asked.find(r => r.startsWith('project_access operation_approval\n'))?.split('operation_approval\n').slice(1).join('operation_approval\n')
-  const access = asked.filter(r => r.startsWith('project_access '))
+  const operation = parseOperationApproval(asked)
   return (
         <ul className="permission-list">
-          {operation && <li><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 360, overflow: 'auto' }}>{operation.split('\n').map((line) => {
-            try { return JSON.stringify(JSON.parse(line), null, 2) } catch { return line }
-          }).join('\n')}</pre></li>}
-          {!operation && groups.map((g, i) => <li key={i} style={{ display: 'block' }}>
-            <strong>{g.title}</strong>
-            <div className="caption secondary" title={g.path}>{g.displayPath} · {L('プロジェクト全体・取り消すまで')}</div>
-            {g.lines.map(line => <label key={line.request} style={{ display: 'flex', alignItems: 'baseline', gap: 8, whiteSpace: 'normal', marginTop: 6 }}>
-              {onSelect && <input type="checkbox" checked={selected?.includes(line.request) ?? false} onChange={e => onSelect(line.request, e.target.checked)} />}
-              <span>{accessOperation(line.operation)}</span>
-              {line.neededNow && <span className="secondary caption">{L('今の操作に必要')}</span>}
-            </label>)}
-          </li>)}
-          {!operation && access.filter(r => !groups.some(g => g.lines.some(l => l.request === r))).map(r => <li key={r}>
-            <label style={{ whiteSpace: 'pre-wrap' }}>{onSelect && <input type="checkbox" checked={selected?.includes(r) ?? false} onChange={e => onSelect(r, e.target.checked)} />}{helperScopeLabel(r)}</label>
-          </li>)}
+          {operation && <li className="operation-approval" style={{ display: 'block' }}>
+            {operationSummary(operation).map((line, i) => <div key={i} className="selectable">{line}</div>)}
+            <details>
+              <summary className="caption secondary">{L('詳細')}</summary>
+              <pre className="caption mono selectable" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 300, overflow: 'auto' }}>{(callId ? callId + '\n' : '') + operation.detail}</pre>
+            </details>
+          </li>}
           {requests.map((r) => (
             <li key={r.raw}>
               {onSelect && <input type="checkbox" aria-label={`${r.card}: ${permissionInfo(r.kind).label}`} checked={selected?.includes(r.raw) ?? false}
@@ -152,7 +152,7 @@ function SessionList({ chat, onPick }: { chat: ChatController; onPick: () => voi
           <div key={x.id} className="list-row clickable col-start" onClick={() => open(x.id)}
             onContextMenu={(e) => showMenu(e, [{ label: L('削除'), destructive: true, action: () => void chat.delete(x.id) }])}>
             <div className="ellipsis" style={{ fontWeight: x.id === chat.currentId ? 600 : 400 }}>{x.title}</div>
-            <div className="caption secondary">{new Date(x.updatedAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })} · {x.messages} 件</div>
+            <div className="caption secondary">{new Date(x.updatedAt).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })} · {L('{0} 件', x.messages)}</div>
           </div>
         ))}
         {!chat.sessions.length && <Empty title={L('会話はまだありません')} icon="bubble.left" />}
@@ -268,7 +268,7 @@ function Conversation({ session, chat, tab }: { session: ProjectSession; chat: C
 
 /** What the agent is doing right now (no internal reasoning, only the step). */
 function currentStep(items: ChatItem[]): string {
-  const step = [...items].reverse().find(x => x.presentation?.kind === 'step' && x.presentation.state === 'running')?.presentation
+  const step = [...items].reverse().find(x => x.presentation?.kind === ChatRowKind.step && x.presentation.state === ChatRowState.running)?.presentation
   if (step) return language() === 'en' ? step.summaryEn : step.summaryJa
   const t = [...items].reverse().find((x) => x.role === 'tool' && x.tool?.ok === undefined)
   if (t?.tool) return toolStep(t.tool.name, t.text).running
@@ -286,7 +286,7 @@ function Row({ item, streaming, session, tab }: { item: ChatItem; streaming: boo
     case 'step': case 'helper':
       return item.presentation ? <StructuredRow row={item.presentation} session={session} tab={tab} /> : null
     case 'note':
-      return <div className="chat-note caption secondary"><Icon name="rectangle.compress.vertical" size={11} />{item.text}</div>
+      return <div className="chat-note caption secondary"><Icon name={item.presentation?.name === 'run_ended' ? 'flag.checkered' : 'rectangle.compress.vertical'} size={11} />{item.text}</div>
     default:
       return streaming ? <StreamingText text={item.text} /> : <div style={{ opacity: op }}><ChatMarkdown text={item.text} />{!item.archived && findings(item.text).map((f, i) => <div key={i} className="row gap8"><span className="caption">{f.target.file}:{f.target.lineStart}-{f.target.lineEnd}</span><Button disabled={!session.isEditable} onClick={() => { void session.addComment(key(f.target.card!), f.text, true).catch(e => session.cardEditFailed(e)) }}>{L('指摘をコメントに残す')}</Button></div>)}</div>
   }
@@ -461,7 +461,7 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
               const r = e.currentTarget.getBoundingClientRect()
               // Every connection set up, with its models: choosing one switches to it.
               const items = (list: typeof connections) => {
-                const current = chat.provider.plan ? 'chatgpt' : chat.provider.api === 'openAIResponses' ? 'openai' : 'anthropic'
+                const current = chat.provider.provider
                 const model = chat.provider.model
                 const options = modelOptions(current, model)
                 const { effort, fast } = chat.provider
@@ -538,7 +538,7 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
                   await chat.attach(toAttach)
                   setToAttach(undefined)
                 } catch (e) {
-                  setAttachError(errorText(e))
+                  setAttachError(rpcErrorText(e))
                 } finally {
                   setAttaching(false)
                 }
@@ -571,7 +571,7 @@ export function toolStep(name: string, args: string, display = (k: CardKey) => k
     : n === 'project_cache_clear' ? [L('ビルドキャッシュを削除しています'), L('ビルドキャッシュを削除')]
     : n === 'version_find' ? [L('過去の試行を探しています'), L('過去の試行を探しました')]
     : n === 'version_checkout' ? [L('版を切り替えています'), L('版を切替')]
-    : n === 'version_init' || n === 'version_mark' ? [L('版を記録しています'), L('版を記録')]
+    : n === 'version_mark' ? [L('版を記録しています'), L('版を記録')]
     : n === 'card_id' ? [L('Card の識別子を予約しています'), L('Card の識別子を予約')]
     : n === 'artifact_list' ? [L('出力を一覧しています'), L('出力を一覧')]
     : n === 'project_file_list' ? [L('ファイルを一覧しています'), L('ファイルを一覧')]
@@ -593,28 +593,24 @@ export function toolStep(name: string, args: string, display = (k: CardKey) => k
   return { card, running: running + t + '…', done: done + t }
 }
 
-function accessOperation(name: string): string {
-  return name === 'Read' ? L('内容の読み取り') : name === 'Write' ? L('内容の変更') : name === 'Run' ? L('Card の実行')
-    : name === 'CardPermissions' ? L('Card の権限の変更') : name === 'Shell' ? L('シェルコマンドの実行') : name
-}
-function taskState(state: string): string {
-  return state === 'queued' ? L('待機中') : state === 'running' ? L('作業中') : state === 'completed' ? L('終わりました') : state === 'interrupted' ? L('止めました') : L('失敗')
+function taskState(state: ChatRowState): string {
+  return state === ChatRowState.queued ? L('待機中') : state === ChatRowState.running ? L('作業中') : state === ChatRowState.completed ? L('終わりました') : state === ChatRowState.interrupted ? L('止めました') : L('失敗')
 }
 export function StructuredRow({ row, session, tab }: { row: ChatRow; session: ProjectSession; tab?: WorkflowTab }) {
   const en = language() === 'en'
-  const grouped = row.kind === 'step' || row.kind === 'helper'
-  const tool: ChatItem = { presentation: row, id: row.id, role: 'tool', text: row.arguments + (row.result ? '\n→ ' + row.result : ''), tool: { name: row.name, ok: row.state === 'running' ? undefined : row.state === 'completed' } }
+  const grouped = row.kind === ChatRowKind.step || row.kind === ChatRowKind.helper
+  const tool: ChatItem = { presentation: row, id: row.id, role: 'tool', text: row.arguments + (row.result ? '\n→ ' + row.result : ''), tool: { name: row.name, ok: row.state === ChatRowState.running ? undefined : row.state === ChatRowState.completed } }
   return <div className="chat-structure" style={{ opacity: row.archived ? .6 : 1 }}>
     {grouped ? <>
       <details><summary className="caption" style={{ color: row.failed ? 'var(--red)' : undefined }}>
-        {row.kind === 'step' ? (en ? row.summaryEn : row.summaryJa) : `${row.name} · ${taskState(row.state)}${en ? row.summaryEn : row.summaryJa}`}
+        {row.kind === ChatRowKind.step ? (en ? row.summaryEn : row.summaryJa) : `${row.name} · ${taskState(row.state)}${en ? row.summaryEn : row.summaryJa}`}
       </summary><div style={{ paddingLeft: 12 }}>
         {row.children.map(child => <StructuredRow key={child.id} row={child} session={session} tab={tab} />)}
         {row.instruction && <details><summary className="caption">{L('指示の全文')}</summary><div className="selectable wrap-pre caption">{row.instruction}</div></details>}
       </div></details>
-      {row.kind === 'helper' && <><div className="caption secondary">{en ? row.scopeEn : row.scopeJa}</div>{row.text && <ChatMarkdown text={row.text} />}</>}
-      {row.children.filter(c => c.kind === 'tool' && c.state === 'failed').map(c => <div key={c.id} className="caption selectable wrap-pre" style={{ color: 'var(--red)' }}>{en ? c.summaryEn : c.summaryJa}</div>)}
-    </> : row.kind === 'tool' ? <><ToolRow item={tool} session={session} tab={tab} />{row.state === 'recovered' && <div className="caption secondary">{L('再試行で成功')}</div>}</> : <ChatMarkdown text={row.text} />}
+      {row.kind === ChatRowKind.helper && <><div className="caption secondary">{helperScope(row.scope)}</div>{row.text && <ChatMarkdown text={row.text} />}</>}
+      {row.children.filter(c => c.kind === ChatRowKind.tool && c.state === ChatRowState.failed).map(c => <div key={c.id} className="caption selectable wrap-pre" style={{ color: 'var(--red)' }}>{en ? c.summaryEn : c.summaryJa}</div>)}
+    </> : row.kind === ChatRowKind.tool ? <><ToolRow item={tool} session={session} tab={tab} />{row.state === ChatRowState.recovered && <div className="caption secondary">{L('再試行で成功')}</div>}</> : <ChatMarkdown text={row.text} />}
     {!!row.links.length && <Markdown text={row.links.map(l => `[${l.title}](${l.url})`).join(' · ')} renderLink={evidenceLink} />}
   </div>
 }
@@ -625,20 +621,36 @@ function Linked({ text }: { text: string }) {
     (i % 2 ? <a key={i} href={part} target="_blank" rel="noreferrer noopener">{part}</a> : part))}</>
 }
 
+/** A tool call unfolded: its arguments and the result, JSON laid out to read. */
+function toolCallDetail(args: string, result: string): string {
+  const readable = (text: string) => {
+    try {
+      const v = JSON.parse(text)
+      if (v && typeof v === 'object') return JSON.stringify(v, null, 2).split('\\n').join('\n')
+    } catch { /* shown as written */ }
+    return text
+  }
+  const clip = (text: string) => text.split('\n').slice(0, 40).join('\n')
+  return L('引数') + '\n' + clip(readable(args)) + (result ? '\n' + L('結果') + '\n' + clip(readable(result)) : '')
+}
+
 /** A folded tool step: one line saying what was done; details on demand. */
 function ToolRow({ item, session, tab }: { item: ChatItem; session: ProjectSession; tab?: WorkflowTab }) {
   const [open, setOpen] = useState(false)
   const step = toolStep(item.tool?.name ?? '', item.text, k => session.displayPath(path(k)))
   const title = item.presentation && (language() === 'en' ? item.presentation.summaryEn : item.presentation.summaryJa)
   const ok = item.tool?.ok
+  // Stopped before its result came back: neither running nor failed.
+  const interrupted = item.presentation?.state === ChatRowState.interrupted
   return (
     <div className="chat-tool">
       <div className="row gap6 center">
         <span className="tool-mark">
-          {ok === undefined ? <Spinner small /> : <Icon name={ok ? 'checkmark.circle' : 'xmark.circle.fill'} style={{ color: ok ? 'var(--secondary)' : 'var(--red)' }} />}
+          {interrupted ? <Icon name="pause.circle" style={{ color: 'var(--secondary)' }} />
+            : ok === undefined ? <Spinner small /> : <Icon name={ok ? 'checkmark.circle' : 'xmark.circle.fill'} style={{ color: ok ? 'var(--secondary)' : 'var(--red)' }} />}
         </span>
-        <span className="caption ellipsis" style={{ color: ok === false ? 'var(--red)' : 'var(--secondary)' }}>
-          {title || (ok === undefined ? step.running : step.done + (ok ? '' : L('：失敗')))}
+        <span className="caption ellipsis" style={{ color: ok === false && !interrupted ? 'var(--red)' : 'var(--secondary)' }}>
+          {title || (interrupted ? step.done + L('：止めました') : ok === undefined ? step.running : step.done + (ok ? '' : L('：失敗')))}
         </span>
         {step.card && tab && session.instance(step.card) && (
           <button type="button" className="link caption" onClick={() => {
@@ -658,7 +670,9 @@ function ToolRow({ item, session, tab }: { item: ChatItem; session: ProjectSessi
           {!!c.cards?.length && L('（変更した Card: {0}）', c.cards.map(k => session.displayPath(path(k))).join('、'))}
         </div>
       ))}
-      {open && <pre className="tool-detail selectable">{item.tool?.name === 'web_search' ? <Linked text={item.text} /> : item.text.split('\n').slice(0, 40).join('\n')}</pre>}
+      {open && (item.tool?.name !== 'web_search' && item.presentation
+        ? <pre className="tool-detail selectable">{toolCallDetail(item.presentation.arguments, item.presentation.result)}</pre>
+        : <pre className="tool-detail selectable">{item.tool?.name === 'web_search' ? <Linked text={item.text} /> : item.text.split('\n').slice(0, 40).join('\n')}</pre>)}
     </div>
   )
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tsugumi/protocol/agent_generated.h"
+
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -12,28 +14,28 @@
 #include <vector>
 
 #include "agent/provider.hh"
-#include "host/authorization.hh"
 #include "host/state_gate.hh"
+#include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::host {
 class Settings;
 }
-namespace tsugumi::host {
-struct Access;
-}
 namespace tsugumi::agent {
 struct ConversationStore;
 struct Providers;
-struct Tools;
+struct ToolDispatch;
 struct Turns;
 struct Helpers {
   struct Dependencies {
     std::function<std::string(std::string)> scrub;
-    std::function<void(const std::string&, const std::string&)> event;
+    std::function<std::vector<std::string>()> redaction_strings;
+    std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
+    // The person's setting that allows helpers without Card sets.
+    std::function<bool()> allow_unscoped = [] { return false; };
   };
   Helpers(host::StateGate& gate, ConversationStore& conversations,
-          Providers& providers, host::Settings& settings, Tools& tools,
-          Turns& turns, host::Access& access, Dependencies dependencies);
+          Providers& providers, ToolDispatch& tools, Turns& turns,
+          Dependencies dependencies);
   static auto LastAnswer(const std::vector<Message>& messages) -> Message;
   static auto HelperResult(const std::string& output,
                            const std::string& conversation,
@@ -42,19 +44,17 @@ struct Helpers {
   static auto Displaced(const std::vector<Message>& previous,
                         const std::vector<Message>& saved)
       -> std::vector<Message>;
-  auto RunHelper(
-      const std::string& conversation, const std::string& parent_call,
-      size_t index, const std::string& task, std::stop_token stop,
-      const std::optional<host::TurnAuthorization>& authorization = {})
-      -> std::string;
+  // direct: the person started this helper with a scoped Skill.
+  auto RunHelper(const std::string& conversation,
+                 const std::string& parent_call, size_t index,
+                 const Tsugumi::Agent::HelperTaskT& task, std::stop_token stop,
+                 bool direct = false) -> std::string;
 
   std::recursive_mutex& mutex;
   ConversationStore* conversations;
   Providers* providers;
-  host::Settings* host_settings;
-  Tools* tools;
+  ToolDispatch* tools;
   Turns* turns;
-  host::Access& access_service;
   Dependencies dependencies;
   std::map<std::tuple<std::string, std::string, size_t>,
            std::weak_ptr<std::mutex>>

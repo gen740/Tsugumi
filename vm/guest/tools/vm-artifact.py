@@ -3,11 +3,18 @@
 import argparse
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
 PAYLOAD = "tsugumi-vm.tar.gz"
+MANIFEST = "vm-manifest.bin"
+# protocol/vm_image.fbs. flatc ($TSUGUMI_FLATC, else on PATH) checks the
+# manifest against it in both directions.
+SCHEMA = Path(__file__).resolve().parents[3] / "protocol" / "vm_image.fbs"
 
 
 def digest(path):
@@ -34,15 +41,42 @@ def payload_identity(payload):
     return identity
 
 
+def flatc(*arguments):
+    tool = os.environ.get("TSUGUMI_FLATC") or shutil.which("flatc")
+    if not tool:
+        raise ValueError("flatc is required: run inside `nix develop` or set TSUGUMI_FLATC")
+    result = subprocess.run([tool, *arguments], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ValueError(f"VM manifest does not match {SCHEMA.name}: {result.stderr.strip()}")
+
+
+def write_manifest(path, manifest):
+    """Encode the manifest's fields (the schema's text form) as vm-manifest.bin."""
+    with tempfile.TemporaryDirectory() as work:
+        text = Path(work) / path.with_suffix(".json").name
+        text.write_text(json.dumps(manifest))
+        flatc("-b", "-o", work, str(SCHEMA), str(text))
+        shutil.move(Path(work) / path.name, path)
+
+
+def read_manifest(path):
+    with tempfile.TemporaryDirectory() as work:
+        flatc("--json", "--strict-json", "-o", work, str(SCHEMA), "--", str(path))
+        manifest = json.loads((Path(work) / path.with_suffix(".json").name).read_text())
+    # flatc does not verify a buffer it prints: check the required fields.
+    if not all(isinstance(manifest.get(name), str) for name in ("identity", "system", "revision")):
+        raise ValueError(f"VM manifest does not match {SCHEMA.name}")
+    return manifest
+
+
 def verify(directory, identity, revision=None):
-    manifest = json.loads((directory / "vm-manifest.json").read_text())
+    manifest = read_manifest(directory / MANIFEST)
     if manifest["identity"] != identity or manifest["system"] != "aarch64-linux":
         raise ValueError("VM artifact definition mismatch")
     if revision is not None and manifest["revision"] != revision:
         raise ValueError("VM artifact revision mismatch")
-    for name, checksum in manifest["files"].items():
-        if Path(name).name != name or digest(directory / name) != checksum:
-            raise ValueError(f"VM artifact checksum mismatch: {name}")
+    if manifest.get("files") != [{"name": PAYLOAD, "sha256": digest(directory / PAYLOAD)}]:
+        raise ValueError(f"VM artifact checksum mismatch: {PAYLOAD}")
     if payload_identity(directory / PAYLOAD) != identity:
         raise ValueError("VM payload identity mismatch")
     return manifest
@@ -55,10 +89,10 @@ def build(args):
     shutil.copyfile(args.image / PAYLOAD, payload)
     identity = payload_identity(payload)
     manifest = {"identity": identity, "system": "aarch64-linux", "revision": args.revision,
-                "files": {PAYLOAD: digest(payload)}}
-    manifest_path = destination / "vm-manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-    hashes = {**manifest["files"], manifest_path.name: digest(manifest_path)}
+                "files": [{"name": PAYLOAD, "sha256": digest(payload)}]}
+    manifest_path = destination / MANIFEST
+    write_manifest(manifest_path, manifest)
+    hashes = {PAYLOAD: manifest["files"][0]["sha256"], MANIFEST: digest(manifest_path)}
     (destination / "SHA256SUMS").write_text("".join(f"{hashes[name]}  {name}\n" for name in sorted(hashes)))
     print(identity)
 

@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import add_worker, worker_project
 from harness.observations import decode_scalar, read_output
 from harness.scenario import FILE_OUTPUT, Gate, Project, run, wait_run
@@ -40,6 +41,7 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
 ):
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
+    staged = Gate(tmp_path, "staged")
     gate = Gate(tmp_path, "opened")
     key_file = tmp_path / "uuid"
     graph = Project(project)
@@ -50,6 +52,7 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     add_worker(graph, "source", tmp_path / "source", [
         {"op": "file", "port": "doc", "path": "scratch.txt", "text": "scratch",
          "keep": False, "uuid_file": str(key_file)},
+        staged.action(),
         {"op": "output", "port": "ready", "type": "bool", "value": True},
     ], outputs=outputs)
     add_worker(graph, "sink", tmp_path / "sink", [
@@ -59,10 +62,20 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     ], inputs=[{"name": "ready"}])
     graph.connect("source", "ready", "sink", "ready").save(client)
     run_id = run(client, "source", propagate=True)
-    gate.wait()
+    staged.wait(timeout=TIMEOUT)
     artifact_id = key_file.read_text()
+    assert not client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
+    assert not client.call("ArtifactListRequest", runId=run_id).artifacts
+    assert not client.call("RunHistoryRequest", artifactsOnly=True).runs
+    with pytest.raises(RpcFailure) as pending:
+        client.call("ArtifactReadRequest", artifactId=artifact_id, member="scratch.txt")
+    assert pending.value.kind == "not_found"
+    staged.release()
+    gate.wait(timeout=TIMEOUT)
     [artifact] = client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
     assert text(artifact.artifactId) == artifact_id
+    [producing_run] = client.call("RunHistoryRequest", artifactsOnly=True).runs
+    assert text(producing_run.status.runId) == run_id
     [output] = artifact.outputs
     assert (text(output.port), text(output.valuePath)) == ("doc", "")
     assert artifact.invocationCount == 1
@@ -81,7 +94,8 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     assert not client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
     assert not client.call("RunHistoryRequest", artifactsOnly=True).runs
     with sqlite3.connect(project / ".tsugumi/runs.sqlite") as db:
-        assert not db.execute("SELECT 1 FROM artifacts WHERE run_id=?", (run_id,)).fetchone()
+        assert not db.execute("SELECT 1 FROM artifacts a JOIN runs r ON r.seq=a.run WHERE r.run_id=?",
+                              (run_id,)).fetchone()
     record = client.call("RunRecordRequest", runId=run_id, card=path("source")).record
     doc = next(value for value in record.outputs if text(value.name) == "doc")
     [expired] = doc.artifacts

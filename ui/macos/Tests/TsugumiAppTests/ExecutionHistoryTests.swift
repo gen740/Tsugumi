@@ -6,13 +6,14 @@ import Foundation
 import Observation
 import FlatBuffers
 import Testing
+import TsugumiTestSupport
 @testable import TsugumiLauncher
 @testable import TsugumiApp
 @testable import TsugumiRPC
 
 // Serialize with the fixtures that temporarily override the core service state directory.
 extension ChatResumeTests {
-  @MainActor @Test(arguments: ["incompatible_history", "invalid_document"])
+  @MainActor @Test(arguments: ["invalid_document", "missing_run_settings", "refused", "stale_project_state"])
   func startupFailurePreservesTheDiagnostic(kind: String) async throws {
     let dir = try SyncTests.project()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -21,14 +22,16 @@ extension ChatResumeTests {
     let identity = try ProjectIdentity(url: dir)
     let path = "definitions/record/_card.json"
     let validationMessage = "\(path): workerCapabilities is not allowed on type code"
+    let refusal = "This project identity (.tsugumi/project-id) is registered in another folder: /elsewhere"
     // Model hostd's public Host contract; the UI never speaks to VMHost.
     let socket = VMHostIPC.socketPath(support: support)
     let listener = try VMHostIPC.listen(path: socket)
     defer { Darwin.close(listener); unlink(socket) }
     let state = support.appendingPathComponent("host-core")
     try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
-    try JSONSerialization.data(withJSONObject: ["protocol": 1, "pid": getpid(),
-      "unix_socket": socket, "host_socket": socket, "user_token": "fixture"])
+    let holder = try FixtureHostLock(state: state)
+    defer { holder.release() }
+    try hostReadyBytes(pid: holder.pid, unixSocket: socket, hostSocket: socket, userToken: "fixture")
       .write(to: state.appendingPathComponent("host.ready"))
     let host = Task {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
@@ -44,13 +47,13 @@ extension ChatResumeTests {
               return peer
             }
             let hello = Tsugumi_Service_HelloResultT()
-            hello.serverId = "history-fixture"; hello.principal = "user"
+            hello.serverId = "history-fixture"; hello.principal = .user
             // CoreHostClient authenticates both its Agent and Host connections.
             let agent = try acceptPeer()
             defer { Darwin.close(agent) }
             guard let agentBytes = try VMHostIPC.read(agent) else { throw POSIXError(.EPROTO) }
             var agentBuffer = ByteBuffer(data: agentBytes)
-            let agentRoot: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &agentBuffer, fileId: "TSA1")
+            let agentRoot: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &agentBuffer, fileId: "TSA0")
             let agentRequest = Tsugumi_Agent_MessageT(agentRoot)
             guard (agentRequest.payload?.value as? Tsugumi_Agent_RequestT)?.value?.type == .hellorequest else { throw POSIXError(.EPROTO) }
             let agentReply = Tsugumi_Agent_ReplyT(); agentReply.value = Tsugumi_Agent_ReplyPayloadUnion(hello, type: .helloresult)
@@ -66,10 +69,12 @@ extension ChatResumeTests {
             var attempts = 0
             var latest = Tsugumi_Host_EnvironmentStateT()
             latest.project = identity.url.path; latest.key = identity.id; latest.phase = .stopped
-            while attempts < 1 {
+            // A missing_run_settings failure is answered once with AddRunSettingsAndOpen.
+            let expected = kind == "missing_run_settings" ? 2 : 1
+            while attempts < expected {
               guard let bytes = try VMHostIPC.read(peer) else { throw POSIXError(.EPROTO) }
               var buffer = ByteBuffer(data: bytes)
-              let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+              let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
               let message = Tsugumi_Host_MessageT(root)
               guard let request = message.payload?.value as? Tsugumi_Host_RequestT else { throw POSIXError(.EPROTO) }
               let reply = Tsugumi_Host_ReplyT()
@@ -77,24 +82,30 @@ extension ChatResumeTests {
                 reply.value = Tsugumi_Host_ReplyPayloadUnion(hello, type: .helloresult)
               } else if let input = request.value?.value as? Tsugumi_Host_EnvironmentRequestT {
                 guard input.project == identity.url.path else { throw POSIXError(.EPROTO) }
-                if input.action == .start {
+                if input.action == .start, kind == "refused" {
+                  // hostd refuses some starts before changing the environment:
+                  // no state event follows the failure.
+                  attempts += 1
+                  let failure = Tsugumi_Service_FailureT()
+                  failure.code = .conflict; failure.message = refusal
+                  reply.value = Tsugumi_Host_ReplyPayloadUnion(failure, type: .failure)
+                } else if input.action == (attempts == 1 ? .addrunsettingsandopen : .start) {
                   let environment = Tsugumi_Host_EnvironmentStateT()
                   environment.project = identity.url.path; environment.key = identity.id
                   attempts += 1
                   environment.phase = .failed; environment.message = "cannot open history"
                   let diagnostic = Tsugumi_Host_StartupErrorT()
-                  diagnostic.kind = kind
-                  if kind == "incompatible_history" {
-                    diagnostic.found = "2"; diagnostic.expected = "3"
-                  } else {
-                    diagnostic.path = path; diagnostic.message = validationMessage
-                  }
+                  let kinds: [String: Tsugumi_State_StartupErrorKind] = ["invalid_document": .invalidDocument, "missing_run_settings": .missingRunSettings,
+                                                                  "stale_project_state": .staleProjectState]
+                  diagnostic.kind = kinds[kind] ?? .projectOpenFailed
+                  diagnostic.path = path; diagnostic.message = validationMessage
+                  if kind == "missing_run_settings" { diagnostic.missingRunSettings = ["runWorkerLimit", "nixJobs"] }
                   environment.startupError = diagnostic
                   latest = environment
                 } else {
                   guard input.action == .state else { throw POSIXError(.EPROTO) }
                 }
-                reply.value = Tsugumi_Host_ReplyPayloadUnion(latest, type: .environmentstate)
+                if reply.value == nil { reply.value = Tsugumi_Host_ReplyPayloadUnion(latest, type: .environmentstate) }
               } else { throw POSIXError(.EPROTO) }
               let response = Tsugumi_Host_MessageT(); response.requestId = message.requestId
               response.payload = Tsugumi_Host_PayloadUnion(reply, type: .reply)
@@ -113,21 +124,30 @@ extension ChatResumeTests {
     try await waitForModel {
       guard EnvironmentOverlay.hasProblem(session), session.connectionMessage != nil else { return false }
       switch (kind, session.environment) {
-      case ("incompatible_history", .incompatibleHistory), ("invalid_document", .invalidDocument): return true
+      case ("invalid_document", .invalidDocument), ("missing_run_settings", .missingRunSettings), ("refused", .failed),
+           ("stale_project_state", .staleProjectState): return true
       default: return false
       }
     }
     switch (kind, session.environment) {
-    case ("incompatible_history", .incompatibleHistory(let mismatch)):
-      #expect(mismatch.found == "2")
-      #expect(mismatch.expected == "3")
     case ("invalid_document", .invalidDocument(let file, let message, _)):
       #expect(file == path)
       #expect(message == validationMessage)
+    case ("missing_run_settings", .missingRunSettings(let file, let settings, let message, _)):
+      #expect(file == path)
+      #expect(settings == ["runWorkerLimit", "nixJobs"])
+      #expect(message == validationMessage)
+      // The button's action: hostd adds them and starts again.
+      await session.startTask?.value
+      session.start(action: .addrunsettingsandopen)
+    case ("stale_project_state", .staleProjectState):
+      #expect(session.environment.label.contains("古い形式"))
+    case ("refused", .failed(let message, _, _)):
+      #expect(message == refusal)
     default:
       Issue.record("Expected a typed startup error for \(kind)")
     }
-    #expect(try await host.value == 1)
+    #expect(try await host.value == (kind == "missing_run_settings" ? 2 : 1))
     await session.close()
   }
 }
@@ -141,18 +161,10 @@ extension ChatResumeTests {
   #expect(ExecutionHistorySelection.run(nil, available: [], active: "unrelated") == nil)
 }
 
-@Test func executionHistoryFollowsNewInvocationsButPreservesAnEarlierCall() {
-  #expect(ExecutionHistorySelection.invocation(nil, previous: [], available: [1]) == 1)
-  #expect(ExecutionHistorySelection.invocation(1, previous: [1], available: [1, 2]) == 2)
-  #expect(ExecutionHistorySelection.invocation(1, previous: [1, 2], available: [1, 2, 3]) == 1)
-  #expect(ExecutionHistorySelection.invocation(3, previous: [1, 2, 3], available: []) == nil)
-}
-
 @Test func executionHistoryDetectsSilentBuildAndTerminationTransitions() {
-  var building = CardRunState(state: .running, invocation: 1, phase: .build)
+  var building = CardRunState(state: .running, invocation: 1)
   building.stages = [StageRecord(stage: .build, outcome: .running, start: 1)]
   var executing = building
-  executing.phase = .execute
   executing.stages = [StageRecord(stage: .build, outcome: .cached, start: 1, end: 2),
                       StageRecord(stage: .execute, outcome: .running, start: 2)]
   #expect(building != executing)
@@ -191,7 +203,7 @@ extension ChatResumeTests {
   #expect(before != after)
   #expect(after.card?.state == .succeeded)
   let output = try await session.rpc!.logRange(runId: after.runId!, card: ["start"], invocation: 1,
-                                                stream: .standardOutput, offset: 0, limit: 1024)
+                                                stream: .output, offset: 0, limit: 1024)
   #expect(output.text.isEmpty)
   let history = try await session.rpc!.history(card: ["start"], limit: 100)
   #expect(history.runs.first??.status.runId == after.runId)
@@ -215,10 +227,8 @@ extension ChatResumeTests {
       HistoryLayoutProbe { measurement.frames[name] = $0 }
     }
     let header = ExecutionHistoryDetailHeader {
-      ExecutionHistoryInvocationPicker(invocations: Self.invocations, selection: .constant(2), paged: true)
+      ExecutionHistoryInvocationPicker(calls: .constant(Self.calls(525)))
       Text("×3").fixedSize()
-      Button {} label: { Image(systemName: "chevron.left") }
-      Button {} label: { Image(systemName: "chevron.right") }
     } trailing: {
       Button("ログ") {}
     }
@@ -284,7 +294,7 @@ extension ChatResumeTests {
         if invocationCount == 0 {
           Label("呼び出しの記録を待っています", systemImage: "clock").lineLimit(1)
         } else {
-          ExecutionHistoryInvocationPicker(invocations: Array(Self.invocations.prefix(invocationCount)), selection: .constant(1))
+          ExecutionHistoryInvocationPicker(calls: .constant(Self.calls(UInt64(invocationCount))))
         }
       } trailing: {
         Button("ログ") {}
@@ -302,13 +312,10 @@ extension ChatResumeTests {
     return run
   }
 
-  private static var invocations: [Tsugumi_RPC_InvocationSummaryT] {
-    (1...3).map { number in
-      let item = Tsugumi_RPC_InvocationSummaryT()
-      item.invocation = UInt64(number); item.state = .succeeded; item.durationMs = 12345
-      item.batchIndex = UInt32(number); item.batchSize = 3
-      return item
-    }
+  private static func calls(_ count: UInt64) -> HistoryInvocationSelection {
+    var calls = HistoryInvocationSelection()
+    calls.update(latest: count, record: nil)
+    return calls
   }
 }
 

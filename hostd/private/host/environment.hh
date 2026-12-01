@@ -11,14 +11,21 @@
 #include <vector>
 
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/protocol/tsugumi_generated.h"
+#include "tsugumi/protocol/vm_host_generated.h"
 
 namespace tsugumi::host {
 
 struct EnvironmentFailure : std::runtime_error {
   std::string log;
-  EnvironmentFailure(std::string message, std::string log)
-      : std::runtime_error(std::move(message)), log(std::move(log)) {}
+  Tsugumi::VMHost::FailureCode code;
+  EnvironmentFailure(
+      std::string message, std::string log,
+      Tsugumi::VMHost::FailureCode code = Tsugumi::VMHost::FailureCode::none)
+      : std::runtime_error(std::move(message)),
+        log(std::move(log)),
+        code(code) {}
 };
 
 struct EnvironmentAuthorization {
@@ -39,9 +46,10 @@ struct EnvironmentLaunch {
   std::string key, project, control;
   std::vector<std::string> origins, folders;
   std::vector<EnvironmentMount> mounts;
-  std::string host_path_bindings;
+  Tsugumi::State::HostPathBindingsT host_path_bindings;
   // The VM helper has a separate, named startup environment contract.
   bool vm_helper = false;
+  bool move_old_state = false;
   std::vector<std::string> arguments;
   std::filesystem::path log;
   std::stop_token stop;
@@ -105,6 +113,9 @@ struct EnvironmentOptions {
       host_paths;
   std::function<std::function<void()>(const std::filesystem::path&)>
       reserve_project_identity;
+  // What holds a project folder open: "page" (a window or Web UI page shows
+  // it), "session" (an Agent client opened it) or "" (nothing).
+  std::function<Tsugumi::Service::Holder(const std::string&)> holder;
 };
 
 class Environments {
@@ -133,6 +144,9 @@ class Environments {
   auto Terminal(const Tsugumi::Host::HostTerminalRequestT& request)
       -> Tsugumi::Host::HostTerminalT;
   auto Busy() -> bool;
+  // Stops the project's environment when nothing holds it and nothing runs
+  // in it; returns whether it stopped.
+  auto StopUnused(const std::string& project) -> bool;
   // Stops observation and pending starts, then shuts down owned runtimes.
   auto Shutdown() -> void;
 

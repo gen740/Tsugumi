@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,7 @@
 #include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/workerd/cache_publish.hh"
 #include "tsugumi/workerd/log.hh"
 #include "tsugumi/workerd/log_limits.hh"
 #include "tsugumi/workerd/path_ids.hh"
@@ -106,17 +108,17 @@ auto path_id_test() -> void {
 auto log_test() -> void {
   InvocationLog sample(kInvocationLogLimitBytes);
   const auto build = sample.append(LogStream::build, "build");
-  const auto error = sample.append(LogStream::standard_error, "\n");
+  const auto error = sample.append(LogStream::output, "\n");
   expect(build && error, "sample entries omitted");
   const auto build_size = build->size();
   const auto error_size = error->size();
   InvocationLog maximum(build_size + error_size);
   expect(maximum.append(LogStream::build, "build").has_value(),
          "build entry omitted");
-  expect(maximum.append(LogStream::standard_error, "\n").has_value(),
+  expect(maximum.append(LogStream::output, "\n").has_value(),
          "exact fit was rejected");
   expect(!maximum.truncated(), "an exact fit was marked truncated");
-  expect(!maximum.append(LogStream::standard_error, "overflow") &&
+  expect(!maximum.append(LogStream::output, "overflow") &&
              maximum.truncated(),
          "omitted entry was not marked truncated");
   expect(!maximum.append(LogStream::journal, "journal"),
@@ -124,7 +126,7 @@ auto log_test() -> void {
 
   InvocationLog short_frame(error_size - 1);
   expect(
-      !short_frame.append(LogStream::standard_error, "\n") &&
+      !short_frame.append(LogStream::output, "\n") &&
           short_frame.truncated(),
       "budget did not account for the complete size-prefixed entry");
 
@@ -132,7 +134,7 @@ auto log_test() -> void {
   expect(combined.append(LogStream::build, "build").has_value(),
          "build entry omitted");
   expect(
-      !combined.append(LogStream::standard_error, "\n") && combined.truncated(),
+      !combined.append(LogStream::output, "\n") && combined.truncated(),
       "combined stream budget was not enforced");
 }
 auto protocol_test() -> void {
@@ -211,11 +213,14 @@ auto journal_test(const stdfs::path& root) -> void {
          "chunked binary transfer");
   get.limit = kChunkBytes + 1;
   rejected([&] { get_blob(j, job, get, core); });
+  const auto inputs = parse_input_blobs(*parse_spec(bytes));
+  rejected([&] { j.submit(job, bytes, inputs, core, "capacity exceeded"); });
   auto accepted = submit(j, job, bytes, core);
   expect(accepted.state == R::JobState::Queued &&
              accepted.fingerprint == fingerprint,
          "submit receipt");
-  expect(submit(j, job, bytes, core).fingerprint == accepted.fingerprint,
+  expect(j.submit(job, bytes, inputs, core, "capacity exceeded").fingerprint ==
+             accepted.fingerprint,
          "resubmission changed the receipt");
   rejected([&] { submit(j, job, spec(p.digest, 61), core); });
   rejected([&] { j.cancel(job, std::string(64, 'f')); });
@@ -400,6 +405,37 @@ auto timeout_budget_test(const stdfs::path& root) -> void {
   auto decoded = parse_spec(bytes);
   expect(decoded->build_timeout_ms == 1, "build budget was not preserved");
 }
+
+auto cache_publish_credentials_test(const stdfs::path& root) -> void {
+  const auto tools = root / "upload-tools";
+  private_directory(tools);
+  const auto fake = tools / "cachix";
+  fs::write_atomic(fake, R"script(#!/bin/sh
+test "$#" -eq 3 && test "$1" = push && test "$2" = fixture || exit 2
+test "$3" = /nix/store/example && test "$CACHIX_AUTH_TOKEN" = synthetic-cache-token || exit 3
+printf '%s\n' "invoked" > "${0}.ran"
+printf '%s\n' "$CACHIX_AUTH_TOKEN"
+printf '%s\n' "$CACHIX_AUTH_TOKEN" >&2
+exit 1
+)script",
+                   0700);
+  expect(::setenv("PATH", tools.c_str(), 1) == 0, "could not set test path");
+  std::string failure;
+  try {
+    publish_to_external_cache(
+        {ExternalCacheKind::cachix, {}, "fixture", {}, "synthetic-cache-token"},
+        root, {}, {"/nix/store/example"}, {});
+  } catch (const std::exception& error) {
+    failure = error.what();
+  }
+  expect(stdfs::exists(fake.string() + ".ran"),
+         "uploader did not receive the token in its environment alone");
+  expect(failure == "binary cache upload failed",
+         "uploader diagnostic escaped the controlled error message");
+  for (const auto& entry : stdfs::directory_iterator(root))
+    expect(!entry.path().filename().string().starts_with("cache-publish."),
+           "cache publisher left a private configuration directory");
+}
 }  // namespace
 }  // namespace tsugumi::workerd
 
@@ -418,6 +454,7 @@ auto main(int argc, char** argv) -> int {
     protocol_test();
     path_id_test();
     journal_test(root);
+    cache_publish_credentials_test(root);
     discard_tree(root);
     std::cout << "workerd protocol and journal tests passed\n";
     return 0;

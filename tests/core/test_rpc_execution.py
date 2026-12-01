@@ -2,6 +2,7 @@
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import mock_plan, add_worker, worker_project
 from harness.observations import decode_scalar, read_output
 from harness.scenario import STRING_OUTPUT, Gate, Project, run, wait_run
@@ -89,7 +90,7 @@ def test_gate_controls_a_downstream_worker_without_mocking_the_scheduler(core_fa
     graph.connect("source", "out", "sink", "in").save(client)
 
     run_id = run(client, "source")
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     source = client.call("RunRecordRequest", runId=run_id, card=path("source"))
     assert source.status.state == CardState.succeeded
     assert text(source.record.summary.executionService) == "local"
@@ -117,7 +118,7 @@ def test_timeout_ends_a_worker_that_ignores_cancellation(core_factory, project, 
                    [{"op": "hang", "entered": str(gate.entered), "ignore_cancel": True}], timeoutSeconds=1)
 
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.timeout
@@ -138,7 +139,7 @@ def test_deadline_is_the_reason_when_a_cooperative_worker_reports_cancelled(core
     worker_project(client, project, tmp_path, [{"op": "hang", "entered": str(gate.entered)}], timeoutSeconds=1)
 
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     status = wait_run(client, run_id)
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.timeout
@@ -162,7 +163,7 @@ def test_a_failure_after_the_stop_request_keeps_its_text(core_factory, project, 
     worker_project(client, project, tmp_path, actions, **({"timeoutSeconds": 1} if deadline else {}))
 
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     if not deadline:
         client.call("RunCancelRequest", runId=run_id)
     status = wait_run(client, run_id)
@@ -189,13 +190,40 @@ def test_build_wait_can_be_interrupted(core_factory, project, cancel):
     ).save(client)
 
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     if cancel:
         client.call("RunCancelRequest", runId=run_id)
     status = wait_run(client, run_id)
     assert status.state == (RunState.cancelled if cancel else RunState.failed)
     if not cancel:
         assert status.failure.kind == FailureKind.timeout
+
+
+def test_evaluating_card_is_active_before_its_invocation_is_known(core_factory, project):
+    """A Card still in Nix evaluation is shown among the run's active Cards.
+
+    Given a build paused during evaluation, before the evaluation names an
+    invocation, when the run's status is queried, then it lists the Card with
+    its stage, and the Card leaves the list when its run ends.
+    """
+    daemon = core_factory(mocked_builds=True)
+    client = daemon.connect()
+    gate = Gate(daemon.gates, "evaluation")
+    Project(project).card(
+        "work", {"type": "code", "sandbox": {"filesystem": False}},
+        outputs=STRING_OUTPUT, plan=mock_plan(["/unused"], gate="evaluation"),
+    ).save(client)
+
+    run_id = run(client)
+    gate.wait(timeout=TIMEOUT)
+    try:
+        active = client.call("RunStatusRequest", runId=run_id).active or []
+        assert [list(map(text, row.card.segments)) for row in active] == [["work"]]
+    finally:
+        client.call("RunCancelRequest", runId=run_id)
+        gate.release()
+    wait_run(client, run_id)
+    assert not client.call("RunStatusRequest", runId=run_id).active
 
 
 def test_build_failure_becomes_an_inspectable_card_failure(core_factory, project):

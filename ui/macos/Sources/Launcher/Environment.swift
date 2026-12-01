@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import TsugumiRPC
 @_exported import TsugumiVMTypes
 
 /// Connection details for a ready environment. The token stays in memory and
@@ -13,23 +14,26 @@ public struct Endpoint: Sendable, Equatable {
 
 public enum EnvironmentState: Sendable, Equatable {
   case stopped
-  case preparing(String)  // first-time preparation (image load, volume)
-  case starting(String)
+  case preparing(Tsugumi_Host_EnvironmentStage)  // first-time preparation (image load, volume)
+  case starting(Tsugumi_Host_EnvironmentStage)
   case ready(Endpoint)
   case reconnecting
   case failed(message: String, log: String, recovery: String? = nil)
+  case staleProjectState(log: String)
   case invalidDocument(path: String, message: String, log: String)
-  case incompatibleHistory(HistoryVersionMismatch)
+  /// The tsugumi.json at `path` is valid except that it leaves out these run
+  /// settings; hostd can add them at a new project's values.
+  case missingRunSettings(path: String, settings: [String], message: String, log: String)
 
   public var label: String {
     switch self {
+    case .staleProjectState: return String(localized: "このプロジェクトの保存データは古い形式です。退避すると、新しい形式で開けます。")
     case .stopped: return "Stopped"
     case .preparing(let s): return "Preparing: \(s)"
     case .starting(let s): return "Starting: \(s)"
     case .ready: return "Ready"
     case .reconnecting: return "Reconnecting"
-    case .failed(let m, _, _), .invalidDocument(_, let m, _): return "Failed: \(m)"
-    case .incompatibleHistory(let issue): return "Incompatible history: \(issue.found), expected \(issue.expected)"
+    case .failed(let m, _, _), .invalidDocument(_, let m, _), .missingRunSettings(_, _, let m, _): return "Failed: \(m)"
     }
   }
 }

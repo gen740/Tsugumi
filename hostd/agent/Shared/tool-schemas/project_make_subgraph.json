@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "project_path": {
+      "type": "string"
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "minItems": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    }
+  },
+  "required": [
+    "cards",
+    "id"
+  ],
+  "additionalProperties": false
+}

@@ -89,17 +89,16 @@ final class Watchers: @unchecked Sendable {
     guard peers.removeValue(forKey: peer.fd) != nil else { return false }
     return peers.isEmpty
   } }
-  var isEmpty: Bool { lock.withLock { peers.isEmpty } }
   func emit(_ data: Data) { for peer in lock.withLock({ Array(peers.values) }) { peer.emit(data) } }
 }
 let watchers = Watchers()
 @Sendable func runtime() -> Tsugumi_Host_HostRuntimeT {
   let value = Tsugumi_Host_HostRuntimeT()
   switch vm.state {
-  case .stopped: value.vmState = "stopped"
-  case .running: value.vmState = "running"
-  case .starting(let stage): value.vmState = "starting"; value.stage = stage.rawValue
-  case .failed(let message): value.vmState = "failed"; value.message = message
+  case .stopped: value.vmState = .stopped
+  case .running: value.vmState = .running
+  case .starting(let stage): value.vmState = .starting; value.stage = Tsugumi_Host_VMStage(stage)
+  case .failed(let message): value.vmState = .failed; value.message = message
   }
   value.storePath = vm.directory.appendingPathComponent("store.img").path
   value.storeExists = FileManager.default.fileExists(atPath: value.storePath ?? "")
@@ -168,8 +167,8 @@ struct Driver {
     let preparing = !FileManager.default.fileExists(atPath: vm.directory.appendingPathComponent("store.img").path)
     let token = vm.observe { state in
       if case .starting(let stage) = state {
-        let value = Tsugumi_VMHost_ProgressT(); value.key = request.key ?? ""; value.stage = EnvironmentStage(vmStage: stage).rawValue; value.preparing = preparing
-        value.fraction = Double(EnvironmentStage.allCases.firstIndex(of: EnvironmentStage(vmStage: stage)) ?? 0) / Double(EnvironmentStage.allCases.count)
+        let value = Tsugumi_VMHost_ProgressT(); value.key = request.key ?? ""; value.stage = Tsugumi_Host_EnvironmentStage(vmStage: stage); value.preparing = preparing
+        value.fraction = value.stage.fraction
         watchers.emit(encode(value, event: .progress))
       }
     }
@@ -203,6 +202,7 @@ struct Driver {
     start.slot = UInt8(slot)
     start.rpcTrace = request.rpcTrace
     start.origins = request.origins
+    start.moveOldState = request.moveOldState
     do {
       let reply = try await vm.request(start, type: .start)
       let value = Tsugumi_VMHost_ProcessT()
@@ -239,10 +239,10 @@ struct Driver {
     case .command:
       guard case .running = vm.state else { throw LauncherError.notReady("the VM is not running") }
       switch request.command {
-      case "cache-usage": try await vm.maintenance(.snapshotcacheusage)
-      case "gc": try await vm.maintenance(.collectstore)
-      case "verify-store": result.message = try await vm.maintenance(.verifystore)
-      default: throw LauncherError.notReady("unknown VM runtime command")
+      case .cacheUsage: try await vm.maintenance(.snapshotcacheusage)
+      case .gc: try await vm.maintenance(.collectstore)
+      case .verifyStore: result.message = try await vm.maintenance(.verifystore)
+      case .unspecified: throw LauncherError.notReady("unknown VM runtime command")
       }
     default: throw LauncherError.notReady("unsupported VM runtime operation")
     }
@@ -256,8 +256,6 @@ struct Driver {
                                   keepFiles: request.keepFiles.compactMap { $0 },
                                   discardOtherFiles: request.discardOtherFiles)
     let result = runtime()
-    result.resetKeptFiles = report.kept.map(Optional.some)
-    result.resetDiscardedFiles = report.discarded.map(Optional.some)
     result.vmRemoved = !report.discarded.isEmpty
     return result
   }
@@ -329,14 +327,16 @@ Thread.detachNewThread {
       do {
         while let bytes = try VMHostIPC.read(fd) {
           var buffer = ByteBuffer(data: bytes)
-          let root: Tsugumi_VMHost_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSV1")
+          let root: Tsugumi_VMHost_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSV0")
           let message = Tsugumi_VMHost_MessageT(root)
           let finished = DispatchSemaphore(value: 0)
           Task {
             defer { finished.signal() }
             do { try await serve(message, peer) }
             catch {
-              let failure = Tsugumi_VMHost_FailureT(); failure.message = "\(error)"
+              let failure = Tsugumi_VMHost_FailureT()
+              failure.message = (error as? LauncherError)?.english ?? "\(error)"
+              failure.code = (error as? LauncherError)?.noSlot == true ? .noProjectSlot : .none_
               peer.emit(encode(failure, reply: .failure, id: message.requestId))
             }
           }

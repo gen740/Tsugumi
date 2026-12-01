@@ -1,7 +1,8 @@
 // Report connection failures after the host confirms project readiness.
 import assert from 'node:assert/strict'
-import { RPCError } from '../src/wire/rpc'
+import { RPCClient, RPCError } from '../src/wire/rpc'
 import { environmentState } from '../src/wire/environment'
+import { HelloResultT } from '../shared/gen/tsugumi/rpc'
 import * as H from '../shared/gen/tsugumi/host'
 
 const page = globalThis as Record<string, unknown>
@@ -43,20 +44,42 @@ const open = async (fail: () => Error) => {
     assert.equal(s.connectionFailed, false)
     assert.match(s.connectionMessage ?? '', /bad hello/)
   }
+  // Hello authenticates the ready project, but the session owns it only after Open.
+  {
+    const session = new ProjectSession('/p', 'k', 'p')
+    session.refreshProjectTrust = async () => {}
+    session.environmentHost = { ...session.environmentHost, start: async () =>
+      ({ state: 'ready', endpoint: 'ws://core', projectId: 'p' }) }
+    let closed = 0
+    session.openTransport = async () => ({ async call() { throw Error('open rejected') }, close() { closed++ } })
+    const connect = RPCClient.prototype.connect
+    try {
+      RPCClient.prototype.connect = async function (_, expected) {
+        assert.equal(expected, 'p')
+        return new HelloResultT()
+      }
+      await (session as unknown as Inner).openConnection()
+      assert.match(session.connectionMessage ?? '', /open rejected/)
+      assert.equal(closed, 1)
+      assert.equal(session.rpc, undefined)
+    } finally {
+      RPCClient.prototype.connect = connect
+      session.dispose()
+    }
+  }
   // A failed history open stays failed until the person retries explicitly.
   {
-    const mismatch = { kind: 'incompatible_history', found: '2', expected: '3' }
     const session = new ProjectSession('/p', 'k', 'p')
     session.refreshProjectTrust = async () => {}
     session.environmentHost = { ...session.environmentHost, start: async () =>
       environmentState(Object.assign(new H.EnvironmentStateT(), {
-        phase: H.EnvironmentPhase.Failed, startupError: Object.assign(new H.StartupErrorT(), mismatch),
+        phase: H.EnvironmentPhase.Failed, message: 'History open failed',
       })),
     }
     session.openTransport = async () => { assert.fail('Failed environment cannot open a project transport') }
     await (session as unknown as Inner).openConnection()
     assert.equal(session.environment.state, 'failed')
-    assert.equal(session.environment.historyVersionMismatch?.found, '2')
+    assert.equal(session.environment.message, 'History open failed')
     session.dispose()
   }
 }

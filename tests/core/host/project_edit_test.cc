@@ -3,8 +3,8 @@
 #include <gtest/gtest.h>
 
 #include "../agent/document_fixture.hh"
+#include "../host/operation_fixture.hh"
 #include "host/failure.hh"
-#include "host/project_operations.hh"
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/util/crypto.hh"
 
@@ -29,6 +29,33 @@ auto Field(std::vector<std::string> fields, std::string old_value,
   edit.new_value->json = std::move(new_value);
   return edit;
 }
+TEST(ProjectEdit, SaveFramePreservesOmittedAndEmptyCardFields) {
+  namespace R = Tsugumi::RPC;
+  const auto plan = ReadSavePlan(json::Object(R"({
+    "changes":[
+      {"value_type":"PutDefinition","value":{"id":"draft","card_json":"{\"type\":\"draft\"}","comments_json":""}},
+      {"value_type":"PutDefinition","value":{"id":"code","card_json":"{\"type\":\"code\",\"inputs\":[]}","readme":""}}
+    ]})"));
+  const auto frame = SaveMessage(plan, 1);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(frame.data()),
+                                 frame.size());
+  ASSERT_TRUE(R::VerifyMessageBuffer(verifier));
+  const auto* changes = R::GetMessage(frame.data())
+                            ->payload_as_Request()
+                            ->value_as_ProjectSaveRequest()
+                            ->changes();
+  ASSERT_EQ(changes->size(), 2u);
+  const auto* draft = changes->Get(0)->value_as_PutDefinition();
+  EXPECT_EQ(draft->card()->inputs(), nullptr);
+  EXPECT_EQ(draft->comments(), nullptr);
+  EXPECT_TRUE(draft->keep_comments());
+  const auto* code = changes->Get(1)->value_as_PutDefinition();
+  ASSERT_NE(code->card()->inputs(), nullptr);
+  EXPECT_EQ(code->card()->inputs()->size(), 0u);
+  ASSERT_NE(code->readme(), nullptr);
+  EXPECT_TRUE(code->readme()->str().empty());
+}
+
 TEST(NixPathDocument, ValidatesNamesAndUrlsAndSortsLockLines) {
   const auto project = [](std::string entries) {
     return test::FixtureProjectDocument("{\"nixPath\":" + entries + "}");
@@ -122,11 +149,10 @@ struct FakeNixPathCore {
   auto Execute(const H::ProjectOperateRequestT& operation) -> OperationReply {
     save.clear();
     calls.clear();
-    return ProjectOperations().Execute(
-        operation, {"ui", {}, {}, {}},
-        [this](const auto& method, const auto& args) {
-          return Call(method, args);
-        });
+    return ExecuteTestOperation(operation, {"ui", {}, {}, {}},
+                                [this](const auto& method, const auto& args) {
+                                  return Call(method, args);
+                                });
   }
 
   auto ReadChange(const std::string& kind) const -> json::Members {
@@ -171,25 +197,27 @@ TEST(NixPathOperation, RootAndExternalLocksUpdateOneAndAllAtomically) {
   EXPECT_EQ(json::Text(change, "path"), "tsugumi.lock");
   EXPECT_EQ(json::Text(change, "base_hash"), crypto::sha256_hex(old));
   EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/repo"}));
-  EXPECT_EQ(json::Text(change, "json").find("stale"), std::string::npos);
+  EXPECT_EQ(json::Text(change, "content_type"), "Update");
+  EXPECT_FALSE(change.at("content").contains("stale"));
   update.project_path = "externals/sub";
   update.name.clear();
   operation.body.Set(update);
   core.Execute(operation);
   change = core.ReadChange("SetProjectLock");
   EXPECT_EQ(json::Text(change, "path"), "externals/sub/tsugumi.lock");
-  EXPECT_EQ(json::Text(change, "json").find("stale"), std::string::npos);
-  EXPECT_NE(json::Text(change, "json").find("sha256-new"), std::string::npos);
+  EXPECT_EQ(json::Text(change, "content_type"), "Update");
+  EXPECT_FALSE(change.at("content").contains("stale"));
+  EXPECT_TRUE(change.at("content").contains("sha256-new"));
   core.fail_lock = true;
   EXPECT_THROW(core.Execute(operation), Failure);
   EXPECT_TRUE(core.save.empty());
 }
 
-TEST(NixPathOperation, KeepsMatchingEntriesAndResolvesChangedURLs) {
+TEST(NixPathOperation, NamedUpdateMovesAnUnchangedURLAndKeepsOtherPins) {
   const std::string project =
-      R"({"nixPath":[{"name":"fixed","url":"https://example.com/a.tgz"},{"name":"changed","url":"github:org/repo/new-ref"},{"name":"missing","url":"git+https://example.com/repo"}]})";
+      R"({"nixPath":[{"name":"kit","url":"github:org/kit/main"},{"name":"other","url":"github:org/other/main"}]})";
   const std::string old =
-      R"({"entries":[{"name":"fixed","url":"https://example.com/a.tgz","narHash":"sha256-keep"},{"name":"changed","url":"github:org/repo/old-ref","narHash":"sha256-outdated"}]})";
+      R"({"entries":[{"name":"kit","url":"github:org/kit/main","rev":"1111111111111111111111111111111111111111","narHash":"sha256-old-kit"},{"name":"other","url":"github:org/other/main","narHash":"sha256-old-other"}]})";
   FakeNixPathCore core;
   core.snapshot = {
       {"rev", "\"7\""},
@@ -199,15 +227,22 @@ TEST(NixPathOperation, KeepsMatchingEntriesAndResolvesChangedURLs) {
   H::ProjectOperateRequestT operation;
   operation.project_id = "p";
   operation.op_id = "update";
+  H::ProjectUpdateNixPathLockT update;
+  update.name = "kit";
+  operation.body.Set(update);
+  core.Execute(operation);
+  EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/kit/main"}));
+  auto text = core.ReadChange("SetProjectLock").at("content");
+  EXPECT_FALSE(text.contains("sha256-old-kit"));
+  EXPECT_FALSE(text.contains("1111111111111111111111111111111111111111"));
+  EXPECT_TRUE(text.contains("0123456789012345678901234567890123456789"));
+  EXPECT_TRUE(text.contains("sha256-old-other"));
   operation.body.Set(H::ProjectUpdateNixPathLockT{});
   core.Execute(operation);
-  EXPECT_EQ(core.calls, (std::vector<std::string>{
-                            "github:org/repo/new-ref",
-                            "git+https://example.com/repo"}));
-  const auto text = json::Text(core.ReadChange("SetProjectLock"), "json");
-  EXPECT_NE(text.find("sha256-keep"), std::string::npos);
-  EXPECT_EQ(text.find("sha256-outdated"), std::string::npos);
-  EXPECT_NE(text.find("github:org/repo/new-ref"), std::string::npos);
+  EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/kit/main",
+                                                  "github:org/other/main"}));
+  text = core.ReadChange("SetProjectLock").at("content");
+  EXPECT_FALSE(text.contains("sha256-old"));
 }
 
 TEST(NixPathOperation, ParamRewriteUsesTheConfirmedSourceAndRevision) {
@@ -308,8 +343,8 @@ auto WirePort(const std::string& from, const std::string& to,
     return json::Encode(members);
   };
   auto match = std::make_unique<H::ProjectSelectorT>();
-  match->match_json = json::Encode(
-      json::Members{{"from", end(from, from_port)}, {"to", end(to, to_port)}});
+  match->match = ParseStructuredValue(json::Encode(
+      json::Members{{"from", end(from, from_port)}, {"to", end(to, to_port)}}));
   edit.selector.push_back(std::move(match));
   for (const auto& key : {side, std::string("port")}) {
     auto step = std::make_unique<H::ProjectSelectorT>();
@@ -325,7 +360,7 @@ auto Add(H::ProjectEditsT& edits, H::ProjectFieldEditT field) -> void {
 }
 TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
   SaveBase base;
-  base.snapshot["rev"] = "7";
+  base.revision = 7;
   const std::string before =
       test::FixtureProjectDocument(
           R"({"canvas":{"cards":[{"id":"knn"},{"id":"compare"}],"connections":[{"from":{"card":"knn"},"to":{"card":"compare"}}]}})");
@@ -343,8 +378,8 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
   const auto read = [](const auto&) -> std::optional<std::string> {
     return {};
   };
-  const auto changes =
-      json::Array(PrepareProjectEdits(edits, base, read).at("changes"));
+  const auto changes = json::Array(
+      SaveArguments(PrepareProjectEdits(edits, base, read)).at("changes"));
   ASSERT_EQ(changes.size(), 2u);
   const auto change = json::Object(changes.front());
   EXPECT_EQ(json::Text(change, "value_type"), "SetProject");
@@ -386,7 +421,8 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
         return {};
       });
   for (const auto& diagnostic : resolved->all_diagnostics(false))
-    EXPECT_NE(diagnostic.code, "unknown_port") << diagnostic.message;
+    EXPECT_NE(diagnostic.code, Tsugumi::Data::DiagnosticCode::unknown_port)
+        << diagnostic.message;
   ASSERT_EQ(resolved->edges.size(), 1u);
 
   H::ProjectOperateRequestT request;
@@ -425,8 +461,7 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
                                    {"value", json::Encode(value)}}),
         {}};
   };
-  const auto saved =
-      ProjectOperations().Execute(request, {"ui", {}, {}, {}}, call);
+  const auto saved = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   EXPECT_EQ(json::Text(json::Object(saved.json), "reply"), "SaveResult");
   EXPECT_EQ(saves, 1);
 
@@ -435,18 +470,17 @@ TEST(ProjectEdit, SeparateWireEndsBecomeOneAtomicProjectChange) {
   request.body.Set(edits);
   // UI conflicts are typed replies; Agent conflicts still throw. Neither
   // origin may send a partially applied wire edit to core.
-  const auto conflict =
-      ProjectOperations().Execute(request, {"ui", {}, {}, {}}, call);
+  const auto conflict = ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
   const auto envelope = json::Object(conflict.json);
   ASSERT_EQ(json::Text(envelope, "reply"), "Failure");
   const auto value = json::Object(envelope.at("value"));
   EXPECT_EQ(json::Text(value, "kind"), "value_conflict");
   EXPECT_EQ(saves, 1);
   try {
-    ProjectOperations().Execute(request, {"agent", {}, {}, {}}, call);
+    ExecuteTestOperation(request, {"agent", {}, {}, {}}, call);
     FAIL() << "stale second end must refuse the entire plan";
   } catch (const Failure& failure) {
-    EXPECT_EQ(failure.code, "value_conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::value_conflict);
   }
   EXPECT_EQ(saves, 1);
   EXPECT_EQ(base.files.at("tsugumi.json"), before);
@@ -458,7 +492,7 @@ TEST(ProjectEdit, BindsOnlyAnUnambiguousUnmentionedInputOnDraftImplementation) {
     const std::string prefix =
         std::string(variant) == "nested" ? "externals/work/" : "";
     SaveBase base;
-    base.snapshot["rev"] = "7";
+    base.revision = 7;
     base.files[prefix + "tsugumi.json"] =
         R"({ "canvas": {"cards":[{"id":"knn"},{"id":"compare"}],"connections":[{"from":{"card":"knn","port":"out"},"to":{"card":"compare"}}]} })";
     const auto definition = prefix + "definitions/compare/_card.json";
@@ -491,7 +525,7 @@ TEST(ProjectEdit, BindsOnlyAnUnambiguousUnmentionedInputOnDraftImplementation) {
         edits, base,
         [](const auto&) -> std::optional<std::string> { return {}; });
     bool bound = false;
-    for (const auto& raw : json::Array(plan.at("changes"))) {
+    for (const auto& raw : json::Array(SaveArguments(plan).at("changes"))) {
       const auto change = json::Object(raw);
       const auto value = json::Object(change.at("value"));
       if (json::Text(change, "value_type") == "SetProject" ||
@@ -536,15 +570,16 @@ TEST(ProjectEditDiagnostics, NamesTheWireEndAndTheDefinitionFieldsToWrite) {
     if (std::string_view(scenario) == "unknown_param")
       doc.sources["definitions/compare/params.nix"] = {};
     const auto resolved = resolve(
-        doc, [](const auto&) -> std::optional<std::string> { return "{ k = []; }"; },
-        [](const auto&, auto) -> std::string {
+        doc,
+        [](const auto&) -> std::optional<std::string> { return "{ k = []; }"; },
+        [](const auto&, auto) -> std::vector<ParamDef> {
           throw std::runtime_error("empty lists are not allowed");
         });
     bool found = false;
     for (const auto& diagnostic : resolved->all_diagnostics(false)) {
       if (diagnostic.code != (std::string(scenario) == "unknown_param"
-                                  ? "invalid_param"
-                                  : "unknown_port"))
+                                  ? Tsugumi::Data::DiagnosticCode::invalid_param
+                                  : Tsugumi::Data::DiagnosticCode::unknown_port))
         continue;
       ASSERT_TRUE(diagnostic.card);
       EXPECT_EQ(*diagnostic.card, CardPath{"compare"});
@@ -578,7 +613,7 @@ TEST(ProjectEdit, PolicyNormalizationKeepsUntouchedArrayElementsAndFields) {
 TEST(ProjectEdit, KeyedSelectorsIgnoreArrayPositionsAndRefuseAmbiguity) {
   auto edit = Field({"cards"}, "1", "2");
   auto key = std::make_unique<H::ProjectSelectorT>();
-  key->match_json = R"({"id":"b"})";
+  key->match = ParseStructuredValue(R"({"id":"b"})");
   edit.selector.push_back(std::move(key));
   auto field = std::make_unique<H::ProjectSelectorT>();
   field->field = "value";
@@ -617,14 +652,14 @@ TEST(ProjectEdit, SourceReplacementRequiresTheExactMatchCountAndIsOnePlan) {
   entry->value.Set(text);
   edits.edits.push_back(std::move(entry));
   SaveBase base;
-  base.snapshot["rev"] = "\"7\"";
+  base.revision = 7;
   auto read = [](const auto&) -> std::optional<std::string> {
     return "old old";
   };
   EXPECT_THROW(PrepareProjectEdits(edits, base, read), Failure);
   edits.edits.front()->value.AsProjectTextEdit()->expected_matches = 2;
   auto plan = PrepareProjectEdits(edits, base, read);
-  auto changes = json::Array(plan.at("changes"));
+  auto changes = json::Array(SaveArguments(plan).at("changes"));
   ASSERT_EQ(changes.size(), 1u);
   auto value = json::Object(json::Get(json::Object(changes.front()), "value"));
   EXPECT_EQ(json::Text(value, "base_hash"), crypto::sha256_hex("old old"));
@@ -643,12 +678,14 @@ TEST(ProjectEdit, FileMoveGuardsBothEndsAndPreservesBinaryBytes) {
   entry->value.Set(move);
   edits.edits.push_back(std::move(entry));
   SaveBase base;
-  base.snapshot["rev"] = "\"0\"";
+  base.revision = 0;
   auto read = [&](const std::string& path) -> std::optional<std::string> {
     return path == move.file_path ? std::optional(bytes) : std::nullopt;
   };
   EXPECT_EQ(
-      json::Array(PrepareProjectEdits(edits, base, read).at("changes")).size(),
+      json::Array(
+          SaveArguments(PrepareProjectEdits(edits, base, read)).at("changes"))
+          .size(),
       2u);
   EXPECT_THROW(
       PrepareProjectEdits(edits, base,
@@ -673,7 +710,9 @@ TEST(ProjectEdit, AuthorizesEveryReadBeforeMaterializingIt) {
                      return "secret";
                    },
                    [](const auto&) {
-                     throw Failure("permission_denied", "outside read set");
+                     throw Failure(
+                         Tsugumi::Service::FailureCode::permission_denied,
+                         "outside read set");
                    }),
                Failure);
   EXPECT_FALSE(read);
@@ -681,8 +720,9 @@ TEST(ProjectEdit, AuthorizesEveryReadBeforeMaterializingIt) {
 TEST(ProjectEdit, FirstCommentUndoAndRedoAddressItsId) {
   const std::string path = "definitions/a/_comments.json";
   const std::string first = R"({"comments":[{"id":"c","text":"first"}]})";
-  const auto saved_comments = [](const json::Members& plan) {
-    const auto change = json::Object(json::Array(plan.at("changes")).at(0));
+  const auto saved_comments = [](const SavePlan& plan) {
+    const auto change =
+        json::Object(json::Array(SaveArguments(plan).at("changes")).at(0));
     const auto value = json::Object(change.at("value"));
     return json::Text(value, "comments_json");
   };
@@ -690,7 +730,7 @@ TEST(ProjectEdit, FirstCommentUndoAndRedoAddressItsId) {
     return json::Array(json::Object(text).at("comments"));
   };
   SaveBase base;
-  base.snapshot["rev"] = "0";
+  base.revision = 0;
   base.files["definitions/a/_card.json"] =
       R"({"type":"draft","symbol":"pencil.and.outline"})";
   const auto read = [](const auto&) -> std::optional<std::string> {
@@ -713,7 +753,7 @@ TEST(ProjectEdit, FirstCommentUndoAndRedoAddressItsId) {
   ASSERT_NE(remove, nullptr);
   ASSERT_EQ(remove->selector.size(), 2u);
   EXPECT_EQ(remove->selector[0]->field, "comments");
-  EXPECT_EQ(json::Text(json::Object(remove->selector[1]->match_json), "id"), "c");
+  EXPECT_EQ(remove->selector[1]->match->children.at(0)->text, "c");
   base.files[path] = first;
   const auto undone = PrepareProjectEdits(undo, base, read);
   const auto empty = saved_comments(undone);
@@ -740,7 +780,7 @@ TEST(ProjectEdit, LastCommentDeletesMetadataWithAFileGuard) {
   const std::string path = "definitions/a/_comments.json";
   const std::string meta = R"({"comments":[{"id":"c","text":"last"}]})";
   SaveBase base;
-  base.snapshot["rev"] = "0";
+  base.revision = 0;
   base.files["definitions/a/_card.json"] =
       R"({"type":"draft","symbol":"pencil.and.outline"})";
   base.files[path] = "\n  " + meta + "\n";
@@ -758,7 +798,7 @@ TEST(ProjectEdit, LastCommentDeletesMetadataWithAFileGuard) {
     return {};
   };
   const auto plan = PrepareProjectEdits(edits, base, read);
-  const auto changes = json::Array(plan.at("changes"));
+  const auto changes = json::Array(SaveArguments(plan).at("changes"));
   ASSERT_EQ(changes.size(), 1u);
   const auto definition =
       json::Object(json::Get(json::Object(changes[0]), "value"));
@@ -770,7 +810,7 @@ TEST(ProjectEdit, LastCommentDeletesMetadataWithAFileGuard) {
     PrepareProjectEdits(edits, base, read);
     FAIL() << "Stale document deletion was accepted";
   } catch (const Failure& failure) {
-    EXPECT_EQ(failure.code, "value_conflict");
+    EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::value_conflict);
   }
 }
 
@@ -804,7 +844,7 @@ TEST(ProjectEdit, HostConflictsUseTheTypedOperationOutcome) {
           {}};
     };
     const auto conflict =
-        ProjectOperations().Execute(request, {"ui", {}, {}, {}}, call);
+        ExecuteTestOperation(request, {"ui", {}, {}, {}}, call);
     flatbuffers::Verifier verifier(
         reinterpret_cast<const uint8_t*>(conflict.wire.data()),
         conflict.wire.size());
@@ -814,9 +854,8 @@ TEST(ProjectEdit, HostConflictsUseTheTypedOperationOutcome) {
                               ->value_as_Failure();
     ASSERT_NE(failure, nullptr);
     EXPECT_EQ(failure->kind(), kind);
-    EXPECT_THROW(
-        ProjectOperations().Execute(request, {"agent", {}, {}, {}}, call),
-        Failure);
+    EXPECT_THROW(ExecuteTestOperation(request, {"agent", {}, {}, {}}, call),
+                 Failure);
   }
 }
 

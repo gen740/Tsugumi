@@ -1,3 +1,4 @@
+#include "tsugumi/workerd/cache_relay_store.hh"
 #include "tsugumi/workerd/card_plan.hh"
 #include "tsugumi/workerd/store.hh"
 // A build product double, not a Nix interpreter. The real daemon, RPC,
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -30,6 +32,8 @@ struct BuildPlan {
   schema::Opt<"error", schema::v::String> error;
   schema::Opt<"log", schema::v::String> log;
   schema::Opt<"cached", schema::v::Bool> cached;
+  // The CPU time a real build would report for the derivations it built.
+  schema::Opt<"buildCpuMs", schema::v::Uint64> build_cpu_ms;
   schema::Opt<"closure", schema::v::Array<schema::v::String>> closure;
   // Run list labels, one per implementation ("" for none); default: none.
   schema::Opt<"labels", schema::v::Array<schema::v::String>> labels;
@@ -96,6 +100,8 @@ struct NixEvaluator::Impl {
   std::filesystem::path control;
   std::filesystem::path products;
   uint64_t full_evaluations = 0;
+  // buildCpuMs of the latest evaluated plan of each product, by digest.
+  std::map<std::string, uint64_t> build_cpu_ms;
   // Evaluations take turns, as on the real evaluator's single thread.
   std::mutex evaluation;
 };
@@ -115,13 +121,12 @@ auto NixStore::store_dir() -> std::string {
   return dir && *dir ? dir : "/nix/store";
 }
 
-auto NixStore::substituters() -> std::vector<std::string> { return {}; }
-
 auto NixStore::closure(const std::string& path) -> std::vector<std::string> {
   return {path};
 }
 
-NixEvaluator::NixEvaluator(std::string) : impl_(std::make_unique<Impl>()) {
+NixEvaluator::NixEvaluator(std::string, NixEvaluatorOptions)
+    : impl_(std::make_shared<Impl>()) {
   const char* control = std::getenv("TSUGUMI_MOCK_CONTROL");
   if (!control || !*control)
     throw std::runtime_error("tsugumid-mock requires TSUGUMI_MOCK_CONTROL");
@@ -133,6 +138,9 @@ NixEvaluator::NixEvaluator(std::string) : impl_(std::make_unique<Impl>()) {
 }
 
 NixEvaluator::~NixEvaluator() = default;
+
+// The double has no process to stop.
+auto NixEvaluator::busy() -> std::shared_ptr<void> { return nullptr; }
 
 auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   if (call.system.empty())
@@ -197,35 +205,58 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   const bool cached = schema::get(plan.cached)
                           ? *schema::get(plan.cached)
                           : std::filesystem::exists(product);
-  result.derivation = {"/nix/store/00000000000000000000000000000000-mock.drv",
-                       "/nix/store/00000000000000000000000000000000-mock",
+  result.derivation = {product.string() + ".drv", product.string(),
                        call.system};
   result.built = !cached;
+  if (const auto* cpu = schema::get(plan.build_cpu_ms))
+    impl_->build_cpu_ms[digest] = *cpu;
+  else
+    impl_->build_cpu_ms.erase(digest);
   if (const auto* closure = schema::get(plan.closure))
     result.closure = *closure;
   return result;
 }
 
-auto NixEvaluator::reuse(const NixCall&, const NixResult& result) -> bool {
-  return fs::resolves_inside(impl_->products, result.derivation.output) &&
+auto NixEvaluator::reuse(const NixCall&, const NixResult& result,
+                         bool allow_unbuilt) -> bool {
+  return allow_unbuilt ||
          std::filesystem::is_regular_file(result.derivation.output);
 }
 
 auto NixEvaluator::make_available(const NixCall& call,
-                                  const DerivationClosureTransport& transport,
-                                  const WorkerDerivation& derivation) -> void {
+                                  const DerivationClosureTransport&,
+                                  const WorkerDerivation&) -> void {
   check_interrupted(call);
-  transport.send(derivation);
 }
 
-auto ArchiveDerivationTransport::send(const WorkerDerivation&) const -> void {
-  fs::write_atomic(archive_, "test Nix derivation archive", 0600);
-}
+auto BinaryCacheDerivationTransport::send(const WorkerDerivation&) const
+    -> void {}
 
-auto ArchiveDerivationTransport::receive(nix::Store&,
-                                         const WorkerDerivation&) const
+auto BinaryCacheDerivationTransport::receive(nix::Store&,
+                                             const WorkerDerivation&) const
     -> void {
   throw std::runtime_error("mock evaluator cannot import a derivation");
+}
+auto plan_store_push(const std::string&, const std::string&) -> CachePushPlan {
+  throw std::runtime_error("mock evaluator cannot publish a Nix closure");
+}
+auto publish_to_relay_cache(const std::string&, const std::string&,
+                            CacheRelay::Exchange, const CacheTransferReport&) -> void {
+  throw std::runtime_error("mock evaluator cannot publish a Nix closure");
+}
+
+auto NixEvaluator::realised_closure(const NixCall& call,
+                                    const NixResult& result)
+    -> std::optional<std::vector<std::string>> {
+  check_interrupted(call);
+  const auto& output = result.derivation.output;
+  if (!std::filesystem::is_regular_file(output)) return std::nullopt;
+  auto paths = result.closure;
+  paths.push_back(output);
+  paths.push_back(output + "-dependency");
+  std::ranges::sort(paths);
+  paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+  return paths;
 }
 
 auto NixEvaluator::realise_native(const NixCall& call, NixResult result)
@@ -233,15 +264,11 @@ auto NixEvaluator::realise_native(const NixCall& call, NixResult result)
   const auto digest = crypto::sha256_hex(result.plan_json + call.system);
   const auto product = impl_->products / (digest + "-plan.json");
   if (result.built && call.on_phase) call.on_phase(true);
+  if (const auto cpu = impl_->build_cpu_ms.find(digest);
+      result.built && call.on_build_cpu && cpu != impl_->build_cpu_ms.end())
+    call.on_build_cpu(cpu->second);
   fs::write_atomic(product, result.plan_json, 0444);
-  result.derivation.output = product.string();
-  result.derivation.path = product.string() + ".drv";
-  result.closure.push_back(product.string());
-  result.closure.push_back(product.string() + "-dependency");
-  std::ranges::sort(result.closure);
-  result.closure.erase(
-      std::unique(result.closure.begin(), result.closure.end()),
-      result.closure.end());
+  result.closure = *realised_closure(call, result);
   if (!call.root_dir.empty()) {
     std::filesystem::create_directories(call.root_dir);
     const auto root =

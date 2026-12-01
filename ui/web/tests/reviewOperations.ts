@@ -1,4 +1,4 @@
-import { definitionFixture, layoutFixture, textBytes, cardFixture, projectFixture } from './documentFixture'
+import { cardFixture, definitionFixture, layoutFixture, projectFixture, textBytes, wireProjectFixture } from './documentFixture'
 // Focused regressions: advance replies and external reads explicitly, without timers.
 import assert from 'node:assert/strict'
 import { Builder } from 'flatbuffers'
@@ -22,7 +22,7 @@ function deferred<T>() {
 }
 function resolved(card: string[], value: number) {
   return Object.assign(new R.ResolvedCardT(), {
-    card: cardPath(card), parameters: [new R.CardParameterT('value', 'int', String(value))],
+    card: cardPath(card), parameters: [new R.CardParameterT('value', R.ParameterValue.IntParameter, new R.IntParameterT(BigInt(value)))],
   })
 }
 function session() {
@@ -30,7 +30,7 @@ function session() {
   s.projectId = 'p'; s.connected = true; s.client = {}
   s.refreshDerivedLayout = () => {}; s.refreshVisibleDisplays = async () => {}
   s.apply(Object.assign(new R.ProjectSnapshotT(), { rev: 0n,
-    projectJson: projectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: [],
+    project: wireProjectFixture({"canvas":{"cards":[{"id":"a"}],"connections":[]},"name":"t"}), layout: [],
     definitions: [definitionFixture('a', cardFixture('input'), '{"content":"before"}')], resolution: [resolved(['a'], 1)],
   }))
   return s
@@ -277,7 +277,7 @@ for (const kind of ['note', 'group', 'comment'] as const) {
 }
 
 // Card settings include both JSON and source guards. Both are frozen at conflict time.
-const { CardEditorModel } = await import('../src/ui/cardSettings')
+const { CardEditorModel } = await import('../src/model/cardEditor')
 for (const source of [false, true]) {
   for (const third of [false, true]) {
     const s = session(), file = 'definitions/a/main.py'

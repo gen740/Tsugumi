@@ -1,6 +1,7 @@
 // The offline launcher has only the bundled build plans.
 #include "nix_eval.hh"
 #include "nix_params.hh"
+#include "tsugumi/workerd/cache_relay_store.hh"
 #include "tsugumi/workerd/store.hh"
 
 namespace tsugumi {
@@ -15,11 +16,18 @@ namespace {
 
 struct NixEvaluator::Impl {};
 
-NixEvaluator::NixEvaluator(std::string) { unavailable(); }
+NixEvaluator::NixEvaluator(std::string, NixEvaluatorOptions) {
+  unavailable();
+}
 NixEvaluator::~NixEvaluator() = default;
+auto NixEvaluator::busy() -> std::shared_ptr<void> { unavailable(); }
 
 auto NixEvaluator::evaluate(const NixCall&) -> NixResult { unavailable(); }
-auto NixEvaluator::reuse(const NixCall&, const NixResult&) -> bool {
+auto NixEvaluator::reuse(const NixCall&, const NixResult&, bool) -> bool {
+  unavailable();
+}
+auto NixEvaluator::realised_closure(const NixCall&, const NixResult&)
+    -> std::optional<std::vector<std::string>> {
   unavailable();
 }
 auto NixEvaluator::make_available(const NixCall&,
@@ -38,24 +46,31 @@ auto NixEvaluator::lock_source(const std::string&) -> NixSource {
   unavailable();
 }
 
-auto ArchiveDerivationTransport::send(const WorkerDerivation&) const -> void {
+auto BinaryCacheDerivationTransport::send(const WorkerDerivation&) const
+    -> void {
   unavailable();
 }
-auto ArchiveDerivationTransport::receive(nix::Store&,
-                                         const WorkerDerivation&) const
+auto BinaryCacheDerivationTransport::receive(nix::Store&,
+                                             const WorkerDerivation&) const
     -> void {
+  unavailable();
+}
+auto plan_store_push(const std::string&, const std::string&) -> CachePushPlan {
+  unavailable();
+}
+auto publish_to_relay_cache(const std::string&, const std::string&,
+                            CacheRelay::Exchange, const CacheTransferReport&) -> void {
   unavailable();
 }
 
 auto NixStore::store_dir() -> std::string { unavailable(); }
-auto NixStore::substituters() -> std::vector<std::string> { unavailable(); }
 auto NixStore::rooted_usage(const std::vector<std::vector<std::string>>&)
     -> std::vector<std::map<std::string, uint64_t>> {
   unavailable();
 }
 
 auto evaluate_literal_params(const std::string&, std::string_view)
-    -> std::string {
+    -> std::vector<ParamDef> {
   unavailable();
 }
 auto rewrite_param_literal(const std::string&, std::string_view,

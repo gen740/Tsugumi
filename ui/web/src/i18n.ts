@@ -4,6 +4,8 @@
 // desktop app on a Mac); this page reads it once at load, and changing it
 // reloads the page.
 import { translate } from '../shared/i18n'
+import { Language as HostLanguage } from '../shared/gen/tsugumi/host/language'
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 
 export type Language = 'ja' | 'en'
 
@@ -23,6 +25,9 @@ let current: Language = initial()
 
 export const language = (): Language => current
 
+/** A language (the current one by default) in Host requests. */
+export const hostLanguage = (l: unknown = current): HostLanguage => (l === 'en' ? HostLanguage.En : HostLanguage.Ja)
+
 /** The text in the current language, with the values put in. */
 export function L(ja: string, ...values: unknown[]): string {
   return translate(current, ja, values)
@@ -38,9 +43,12 @@ export function adoptLanguage(l: unknown) {
 }
 
 /** Known host authentication states use the same wording in chat and the guide. */
-export function modelErrorMessage(message: string, code?: string): string {
-  if (code === 'chatgpt_sign_in_required') return L('ChatGPT にもう一度サインインしてください。')
-  if (code === 'chatgpt_plan_disabled')
+export function modelErrorMessage(message: string, code?: FailureCode): string {
+  if (code === FailureCode.stale_state) return L('ホストの保存データが古い形式です。設定を開いて対象を確認してください。')
+  if (code === FailureCode.internal_error && message === 'The service could not complete the request')
+    return L('サービスが要求を処理できませんでした。')
+  if (code === FailureCode.chatgpt_sign_in_required) return L('ChatGPT にもう一度サインインしてください。')
+  if (code === FailureCode.chatgpt_plan_disabled)
     return L('このアカウントでは ChatGPT プランの利用が許可されていないため、Agent は使えません。許可するか、API キーの接続を選んでください。')
   return message
 }

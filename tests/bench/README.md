@@ -25,7 +25,7 @@ Only the resident scenario sets `reuseWorker: true`.
 
 The existing `tests/core/harness/daemon.py` starts a real `tsugumid`, with its
 ordinary worker and Nix implementation. Each repetition has a new project and
-daemon. The harness fixes two daemon CPUs; requests use `maxConcurrency: 1`, and
+daemon. The harness fixes two daemon CPUs; the projects set `maxConcurrency: 1`, and
 the default one Nix job/core. There are no hidden warmups, sleeps between calls,
 cache-clearing operations, mock builds or replacement workers. Daemon startup
 and project opening are outside invocation timing. Existing Nix store contents,
@@ -158,8 +158,8 @@ never zero. There are no estimated startup, hand-over or copy numbers.
 - **Bytes copied:** logical size and source allocated blocks do not count physical
   copying, reflinks, archives, deduplication or retries. Count successful bytes in
   existing copy and blob-transfer loops, with input/output directions separate.
-- **Processes spawned:** resident reuse flags do not count helpers, Nix, remote
-  supervisors or standby refill. Even `workerReused: false` may consume a worker
+- **Processes spawned:** Card PIDs do not count helpers, Nix, remote
+  supervisors or standby refill, and a fresh call may consume a worker
   prefetched earlier by WorkerPool. Count successful spawn calls, including
   standby refill, and return per-invocation/build counters. Reported Card PIDs
   only show processes that actually reached the benchmark body.
@@ -180,8 +180,7 @@ versus Linux-remote also changes OS, architecture and isolation; this is not a
 controlled measurement of transport overhead alone.
 
 The report records the daemon binary SHA-256, build type supplied by the operator,
-revision/dirty state, platform, SDK/worker paths and remote identity. The actual
-Card environment ID is available in each invocation. Keep the JSON as the raw
+revision/dirty state, platform, SDK/worker paths and remote identity. Keep the JSON as the raw
 baseline; it is an observation, not a performance threshold or CI assertion.
 
 Projects, history, daemon logs, scratch and output data remain on disk. The JSON

@@ -11,7 +11,8 @@ from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 
 def test_history_write_failure_fails_the_run(tmp_path, core_factory):
-    """A run cannot succeed when its invocation record could not be saved."""
+    """A run cannot succeed when its invocation record could not be saved,
+    and the invocation that ran stays in the history as a failure."""
     root = tmp_path / "p"
     write(root, defs={"start": {"type": "trigger"}}, cards=[card("src", "start")], conns=[])
     d = core_factory(project_root=root, fault="invocation_record")
@@ -19,12 +20,16 @@ def test_history_write_failure_fails_the_run(tmp_path, core_factory):
     _, st = run_and_wait(c, "src")
     assert st.state == RunState.failed
     assert st.failure.kind == FailureKind.persistence_failed
-    try:
-        page = c.call("RunInvocationsRequest", runId=text(st.runId), card=path("src"))
-    except RpcFailure as e:
-        assert e.kind == "not_found"
-    else:
-        assert all(r.state != CardState.succeeded for r in page.records)
+    page = c.call("RunInvocationsRequest", runId=text(st.runId), card=path("src"))
+    record, = page.records
+    assert record.state == CardState.failed
+    assert record.failure.kind == FailureKind.persistence_failed
+    assert "final record could not be written" in text(record.failure.diagnostic)
+    assert record.endedAt is not None
+    # It is the same after a restart.
+    d.restart()
+    again, = d.connect().call("RunInvocationsRequest", runId=text(st.runId), card=path("src")).records
+    assert again.state == CardState.failed and again.failure.kind == FailureKind.persistence_failed
 
 
 def test_direct_fanout_preserves_precise_numbers(tmp_path, core_factory):

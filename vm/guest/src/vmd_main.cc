@@ -12,11 +12,16 @@
 //                  other projects are not); a private /tmp
 //   cgroup         /sys/fs/cgroup/tsugumi/<id>: stopping a project ends
 //                  exactly its processes and never another project's
-//   run history    the project database at /project/.tsugumi/runs.sqlite
+//   run history    the database on the VM's disk (/persist/run-history/<id>,
+//                  seen only by the project at /run/tsugumi/history); the
+//                  core copies it to /project/.tsugumi/runs.sqlite, where the
+//                  files it names stay (tsugumid's history_copy.hh)
 //   Nix            the shared store through the one nix-daemon; build roots
 //                  under /nix/var/nix/gcroots/tsugumi/projects/<id>, a folder
 //                  only vmd creates (the parent is not writable by projects);
 //                  roots are removed only by an explicit user action
+//   build CPU      /run/tsugumi-build-cpu answers a project's process the CPU
+//                  time of the daemon processes serving it (build_cpu.hh)
 //
 // The guest opens the persistent control stream to host port 1024. The
 // host connects to 1025 for project RPC and 1026 for raw terminal streams.
@@ -50,25 +55,29 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
-#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <expected>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "build_cpu.hh"
 #include "control_wire.hh"
 #include "tsugumi/runtime_support/cache_usage.hh"
+#include "tsugumi/util/process.hh"
 #include "tsugumi/workerd/store.hh"
 
 namespace fs = std::filesystem;
@@ -104,23 +113,18 @@ auto send_control(T value, uint64_t request_id = 0) -> bool {
   std::lock_guard lock(control_write);
   if (!control_writable) return false;
   if (control_wire::Send(control_fd, std::move(value), request_id)) return true;
-  std::fprintf(stderr, "vmd: cannot write the control stream: %s\n",
+  std::println(stderr, "vmd: cannot write the control stream: {}",
                std::strerror(errno));
   control_writable = false;
   ::shutdown(control_fd, SHUT_RDWR);
   return false;
 }
 
-void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
-void logf(const char* fmt, ...) {
-  char buf[2048];
-  va_list ap;
-  va_start(ap, fmt);
-  std::vsnprintf(buf, sizeof buf, fmt, ap);
-  va_end(ap);
+template <class... A>
+void logf(std::format_string<A...> fmt, A&&... args) {
   G::ConsoleLineT line;
-  line.text = std::string("vmd: ") + buf;
-  if (!send_control(line)) std::fprintf(stderr, "%s\n", line.text.c_str());
+  line.text = "vmd: " + std::format(fmt, std::forward<A>(args)...);
+  if (!send_control(line)) std::println(stderr, "{}", line.text);
 }
 
 auto failure(std::string error) -> G::ReplyT {
@@ -232,7 +236,7 @@ auto monitor_readiness() -> void {
       }
     }
   }
-  logf("cannot read project readiness events: %s", std::strerror(errno));
+  logf("cannot read project readiness events: {}", std::strerror(errno));
   ::shutdown(control_fd, SHUT_RDWR);
 }
 
@@ -257,7 +261,7 @@ uid_t uid_for(const std::string& id) {
   }
   if (auto it = uids.find(id); it != uids.end()) return it->second;
   std::ofstream(file, std::ios::app) << id << " " << next << "\n";
-  logf("uid %u for %s (%zu known)", next, id.c_str(), uids.size());
+  logf("uid {} for {} ({} known)", next, id, uids.size());
   return next;
 }
 
@@ -285,6 +289,7 @@ struct ProjectView {
   std::string project;
   std::string control;
   std::string scratch;
+  std::string history;
   std::string rpc;
   std::string slots;
   std::vector<std::pair<std::string, std::string>>
@@ -334,14 +339,16 @@ std::vector<std::string> project_env(const std::string& id) {
 // Disk-backed scratch, isolated by project uid and bind-mounted before /persist
 // is hidden.
 const std::string kScratch = "/persist/run-scratch";
+// Per project: the run history database on the VM's own disk, where commits
+// are fast (virtiofs makes each one several writes through the host).
+const std::string kHistory = "/persist/run-history";
 const std::string kUsage = "/run/tsugumi-cache-usage";
 std::unique_ptr<tsugumi::CacheUsage> cache_usage;
 // Per project: the folder of its tsugumid's socket (0700, the project's user).
 const std::string kRpc = "/run/tsugumi-rpc";
 std::string rpc_dir(const std::string& id) { return kRpc + "/" + id; }
-// The nix-daemon's binary caches, one URL per line (no keys, no credentials):
-// written by /init, readable by every project.
-const std::string kSubstituters = "/run/tsugumi-substituters";
+// Where a project's Nix build client asks for its builds' CPU time.
+const std::string kBuildCpu = "/run/tsugumi-build-cpu";
 
 // Mount namespace of one project: its folder and control folder at /project
 // and /control, the folders of the Mac it was
@@ -362,6 +369,7 @@ ProjectView project_view(int slot, const std::string& id) {
   v.project = dir + "/project";
   v.control = dir + "/control";
   v.scratch = kScratch + "/" + id;
+  v.history = kHistory + "/" + id;
   v.rpc = rpc_dir(id);
   v.slots = fs::path(opt.host).parent_path().string();
   std::error_code ec;
@@ -374,12 +382,10 @@ ProjectView project_view(int slot, const std::string& id) {
         e.path().string(),
         std::string(host ? "/run/tsugumi/host/" : "/run/tsugumi/chat/") +
             name.substr(5));
-    logf("%s: folder %s at %s", id.c_str(), name.c_str(),
-         v.extra.back().second.c_str());
+    logf("{}: folder {} at {}", id, name, v.extra.back().second);
   }
   if (ec)
-    logf("%s: cannot list %s: %s", id.c_str(), dir.c_str(),
-         ec.message().c_str());
+    logf("{}: cannot list {}: {}", id, dir, ec.message());
   return v;
 }
 
@@ -401,6 +407,10 @@ void enter_project_view(const ProjectView& v) {
   if (::mount(v.rpc.c_str(), "/run/tsugumi/rpc", nullptr,
               MS_BIND | MS_NOSUID | MS_NODEV, nullptr) != 0)
     die("bind the rpc folder");
+  ::mkdir("/run/tsugumi/history", 0700);
+  if (::mount(v.history.c_str(), "/run/tsugumi/history", nullptr,
+              MS_BIND | MS_NOSUID | MS_NODEV, nullptr) != 0)
+    die("bind the run history folder");
   ::mkdir("/run/tsugumi/host", 0755);
   ::mkdir("/run/tsugumi/chat", 0755);
   for (const auto& [source, target] : v.extra) {
@@ -476,7 +486,7 @@ auto collect_garbage(bool verify) -> G::ReplyT {
     st = exit_status.at(pid);
     exit_status.erase(pid);
   }
-  logf("store %s: %s", verify ? "check/repair" : "cleanup", text.c_str());
+  logf("store {}: {}", verify ? "check/repair" : "cleanup", text);
   const bool ok = WIFEXITED(st) && WEXITSTATUS(st) == 0;
   if (verify) {
     // Keep the latter part of the diagnostic in the reply. The full check
@@ -524,33 +534,33 @@ int project_main(void* arg) {
 std::string slot_dir(int slot) { return opt.host + "/" + std::to_string(slot); }
 
 // Mounts the slot's virtiofs device afresh (the app has just set its share).
-std::string mount_slot(int slot) {
+auto mount_slot(int slot) -> std::expected<void, std::string> {
   std::string dir = slot_dir(slot);
   ::umount2(dir.c_str(), MNT_DETACH);
   fs::create_directories(dir);
   std::string tag = "tsugumi-" + std::to_string(slot);
   if (::mount(tag.c_str(), dir.c_str(), "virtiofs", MS_NOSUID | MS_NODEV,
               nullptr) != 0)
-    return std::string("cannot mount ") + tag + ": " + std::strerror(errno);
-  return "";
+    return std::unexpected(
+        std::format("cannot mount {}: {}", tag, std::strerror(errno)));
+  return {};
 }
 
 auto start_project(const G::StartT& request) -> G::ReplyT {
   const auto& id = request.key;
   const int slot = request.slot;
-  if (!valid_id(id) || slot >= 16 || request.host_name.empty() ||
-      request.host_name.size() > 64)
-    return failure("invalid project start");
+  if (!valid_id(id) || slot >= 16) return failure("invalid project start");
   std::unique_lock<std::mutex> l(mu);
   if (auto it = projects.find(id); it != projects.end() && it->second.running)
     return failure("the project is already running");
-  if (auto err = mount_slot(slot); !err.empty()) return failure(err);
+  if (auto mounted = mount_slot(slot); !mounted)
+    return failure(std::move(mounted.error()));
   struct MountedSlot {
     std::string path;
     bool started = false;
     ~MountedSlot() {
       if (!started && ::umount2(path.c_str(), MNT_DETACH) != 0)
-        logf("cannot unmount %s: %s", path.c_str(), std::strerror(errno));
+        logf("cannot unmount {}: {}", path, std::strerror(errno));
     }
   } slot_mount{slot_dir(slot)};
   std::string p = slot_dir(slot) + "/project";
@@ -560,21 +570,25 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   pr.slot = slot;
   pr.uid = uid_for(id);
   ensure_user(id, pr.uid);
-  const auto prepare = [&](const std::string& path, mode_t mode) {
+  // The project's own folders: created, owned by its user, with `mode`.
+  const auto prepare = [&](const std::string& path,
+                           mode_t mode) -> std::expected<void, std::string> {
     fs::create_directories(path);
     if (::chown(path.c_str(), pr.uid, pr.uid) != 0)
-      return system_error("chown", path);
+      return std::unexpected(system_error("chown", path));
     ::chmod(path.c_str(), mode);
-    return std::string{};
+    return {};
   };
   std::string roots = kRoots + "/" + id;
-  if (auto error = prepare(roots, 0755); !error.empty()) return failure(error);
-  ::utimensat(AT_FDCWD, roots.c_str(), nullptr, AT_SYMLINK_NOFOLLOW);
   std::string scratch = kScratch + "/" + id;
-  if (auto error = prepare(scratch, 0700); !error.empty())
-    return failure(error);
   std::string rpc = rpc_dir(id);
-  if (auto error = prepare(rpc, 0700); !error.empty()) return failure(error);
+  for (const auto& [path, mode] : {std::pair<std::string, mode_t>{roots, 0755},
+                                   {scratch, 0700},
+                                   {kHistory + "/" + id, 0700},
+                                   {rpc, 0700}})
+    if (auto prepared = prepare(path, mode); !prepared)
+      return failure(std::move(prepared.error()));
+  ::utimensat(AT_FDCWD, roots.c_str(), nullptr, AT_SYMLINK_NOFOLLOW);
   std::string cg = cgroup_dir(id);
   fs::create_directories(cg + "/core");
   // The core and terminals run in a leaf. The empty parent delegates the
@@ -621,15 +635,14 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
                kRoots + "/" + id,
                "--run-scratch-dir",
                "/scratch",
+               "--history-dir",
+               "/run/tsugumi/history",
                "--usage-file",
                kUsage,
                "--host-folders",
                "/run/tsugumi/host",
                "--project-shell"};
-  // The binary caches of this VM's nix-daemon, for the run records. A project
-  // cannot read the daemon's settings (they sit beside the caches' credentials
-  // under /run/tsugumi, which its view replaces); /init wrote this list.
-  args.argv.insert(args.argv.end(), {"--substituters-file", kSubstituters});
+  if (request.move_old_state) args.argv.push_back("--move-old-state");
   for (const auto& origin : request.origins)
     args.argv.insert(args.argv.end(), {"--allow-origin", origin});
   args.env = project_env(id);
@@ -637,6 +650,7 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   args.env.emplace_back("TSUGUMI_GUEST_NIX_SANDBOX=1");
   args.env.push_back("TSUGUMI_CARD_CGROUP_ROOT=" + cg);
   if (request.rpc_trace) args.env.emplace_back("TSUGUMI_RPC_TRACE=1");
+  args.env.push_back("TSUGUMI_VM_BUILD_CPU=" + kBuildCpu);
   args.env.emplace_back("TSUGUMI_EXECUTION_BROKER=vsock:1027");
   args.env.emplace_back(
       "TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=/control/"
@@ -692,7 +706,7 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   pr.running = true;
   projects[id] = pr;
   slot_mount.started = true;
-  logf("started %s (uid %u, pid %d)", id.c_str(), pr.uid, pid);
+  logf("started {} (uid {}, pid {})", id, pr.uid, pid);
   publish_status(pr, G::ProjectPhase::Starting);
   G::ReplyT reply;
   reply.pid = pid;
@@ -734,6 +748,9 @@ auto forget_project(const std::string& id) -> G::ReplyT {
   if (error) return failure(error.message());
   fs::remove_all(kScratch + "/" + id, error);
   if (error) return failure(error.message());
+  // A stopped core copied its history into the project.
+  fs::remove_all(kHistory + "/" + id, error);
+  if (error) return failure(error.message());
   const auto cg = cgroup_dir(id);
   if (fs::exists(cg))
     for (const auto& leaf : fs::directory_iterator(cg))
@@ -758,7 +775,7 @@ auto reap_children(sigset_t signals) -> void {
         rosettad_pid = -1;
         if (rosettad_listening && !powering_off)
           logf(
-              "Rosetta AOT: rosettad exited (%s %d); translating without the "
+              "Rosetta AOT: rosettad exited ({} {}); translating without the "
               "cache",
               WIFEXITED(status) ? "status" : "signal",
               WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status));
@@ -776,12 +793,12 @@ auto reap_children(sigset_t signals) -> void {
         p.running = false;
         end_ready_watch(p);
         if (!write_file(cgroup_dir(p.id) + "/cgroup.kill", "1"))
-          logf("cannot drain project %s: %s", p.id.c_str(),
+          logf("cannot drain project {}: {}", p.id,
                std::strerror(errno));
         if (::umount2(slot_dir(p.slot).c_str(), MNT_DETACH) != 0)
-          logf("cannot unmount project %s: %s", p.id.c_str(),
+          logf("cannot unmount project {}: {}", p.id,
                std::strerror(errno));
-        logf("project %s exited (%s %d)", p.id.c_str(),
+        logf("project {} exited ({} {})", p.id,
              WIFEXITED(status) ? "status" : "signal",
              WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status));
         publish_status(p, G::ProjectPhase::Exited, status);
@@ -790,6 +807,53 @@ auto reap_children(sigset_t signals) -> void {
       exited.notify_all();
     }
   }
+}
+
+// ---- build CPU ----
+
+// The CPU time of the nix-daemon processes serving `peer`, a running
+// project's process. The peer's uid names its project; its pid names it only
+// while it lives, so it must still be in that project's cgroup. A project
+// thus learns only of the daemon processes serving its own processes.
+auto build_cpu(const control_wire::BuildCpuPeer& peer)
+    -> control_wire::project_wire::BuildCpuReplyT {
+  control_wire::project_wire::BuildCpuReplyT reply;
+  std::string id;
+  {
+    std::lock_guard lock(mu);
+    for (const auto& [key, project] : projects)
+      if (project.running && project.uid == peer.uid) id = key;
+  }
+  std::ifstream cgroup("/proc/" + std::to_string(peer.pid) + "/cgroup");
+  std::string line;
+  if (id.empty() || peer.pid <= 0 || !std::getline(cgroup, line) ||
+      !line.starts_with("0::/tsugumi/" + id + "/")) {
+    reply.error = "not a running project's process";
+    return reply;
+  }
+  reply.cpu_ms = tsugumi::proc::nix_daemon_cpu_ms(peer.pid);
+  return reply;
+}
+
+// Every project reaches the socket (0666); the answer depends on the caller.
+auto serve_build_cpu() -> void {
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  std::strncpy(address.sun_path, kBuildCpu.c_str(),
+               sizeof address.sun_path - 1);
+  ::unlink(kBuildCpu.c_str());
+  if (fd < 0 ||
+      ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
+      ::chmod(kBuildCpu.c_str(), 0666) != 0 || ::listen(fd, 64) != 0) {
+    logf("cannot serve {} (builds' CPU time is not counted): {}",
+         kBuildCpu, std::strerror(errno));
+    if (fd >= 0) ::close(fd);
+    return;
+  }
+  control_wire::BuildCpuServer(fd, build_cpu).Run();
+  logf("stopped answering {}: {}", kBuildCpu, std::strerror(errno));
+  ::close(fd);
 }
 
 // ---- terminals ----
@@ -907,8 +971,7 @@ void shell(int conn, uint64_t request_id, const G::OpenTerminalT& request) {
   G::ReplyT reply;
   reply.session = sid;
   const bool connected = control_wire::Send(conn, reply, request_id);
-  logf("terminal %llu for %s", static_cast<unsigned long long>(sid),
-       id.c_str());
+  logf("terminal {} for {}", sid, id);
   char buf[16384];
   pollfd fds[2] = {{conn, POLLIN, 0}, {master, POLLIN, 0}};
   while (connected) {
@@ -1003,7 +1066,7 @@ auto wait_for_daemon_exit(pollfd& process) -> bool {
 auto stop_rosetta_cache() -> bool {
   if (rosettad_pidfd < 0) return true;
   if (!signal_daemon(rosettad_pidfd, SIGTERM)) {
-    logf("Rosetta AOT: cannot terminate rosettad: %s", std::strerror(errno));
+    logf("Rosetta AOT: cannot terminate rosettad: {}", std::strerror(errno));
     return false;
   }
   pollfd process{rosettad_pidfd, POLLIN, 0};
@@ -1035,7 +1098,7 @@ void shutdown_vm() {
   if (!cache_stopped) logf("Rosetta AOT: keeping the dirty marker");
   const auto child = drained && cache_stopped ? ::fork() : -1;
   if (child < 0 && drained && cache_stopped)
-    logf("cannot start store-health: %s", std::strerror(errno));
+    logf("cannot start store-health: {}", std::strerror(errno));
   if (child == 0) {
     ::execl("/run/tsugumi/store-health", "store-health", "poweroff", "/persist",
             "/run/tsugumi/vmd", nullptr);
@@ -1054,7 +1117,7 @@ void shutdown_vm() {
   logf("powering off");
   ::sync();
   if (::reboot(RB_POWER_OFF) != 0)
-    logf("cannot power off: %s", std::strerror(errno));
+    logf("cannot power off: {}", std::strerror(errno));
 }
 
 auto command(const G::CommandUnion& request) -> G::ReplyT {
@@ -1135,7 +1198,7 @@ auto control() -> void {
     }
     logf("control stream closed");
   } catch (const std::exception& error) {
-    logf("control stream: %s", error.what());
+    logf("control stream: {}", error.what());
   }
   std::unique_lock operation(lifecycle);
   shutdown_vm();
@@ -1153,7 +1216,7 @@ void terminal(int conn) {
                            message->request_id);
     }
   } catch (const std::exception& error) {
-    logf("terminal stream: %s", error.what());
+    logf("terminal stream: {}", error.what());
   }
   ::close(conn);
 }
@@ -1164,7 +1227,7 @@ void rpc(int conn) {
     const auto route = control_wire::ReadFrame(conn);
     id.assign(route.begin(), route.end());
   } catch (const std::exception& error) {
-    logf("RPC route: %s", error.what());
+    logf("RPC route: {}", error.what());
   }
   bool running = false;
   {
@@ -1302,11 +1365,11 @@ auto start_rosetta_cache() -> void {
       throw std::runtime_error(error);
     }
     rosettad_listening = true;
-    logf("Rosetta AOT: cache socket ready at %s", visible.c_str());
+    logf("Rosetta AOT: cache socket ready at {}", visible.string());
   } catch (const std::exception& error) {
     if (rosettad_pidfd >= 0 && !signal_daemon(rosettad_pidfd, SIGKILL))
-      logf("Rosetta AOT: cannot kill rosettad: %s", std::strerror(errno));
-    logf("Rosetta AOT: %s; translating without the cache", error.what());
+      logf("Rosetta AOT: cannot kill rosettad: {}", std::strerror(errno));
+    logf("Rosetta AOT: {}; translating without the cache", error.what());
   }
 }
 
@@ -1352,7 +1415,7 @@ void serve(int fd, void (*handler)(int)) {
         ::accept4(fd, reinterpret_cast<sockaddr*>(&peer), &size, SOCK_CLOEXEC);
     if (c < 0 && errno == EINTR) continue;
     if (c < 0) {
-      logf("cannot accept a vsock connection: %s", std::strerror(errno));
+      logf("cannot accept a vsock connection: {}", std::strerror(errno));
       ::shutdown(control_fd, SHUT_RDWR);
       return;
     }
@@ -1389,7 +1452,7 @@ int main(int argc, char** argv) {
     else if (k == "--state")
       opt.state = v;
     else {
-      std::fprintf(stderr, "tsugumi-vmd: unknown option %s\n", k.c_str());
+      std::println(stderr, "tsugumi-vmd: unknown option {}", k);
       return 2;
     }
   }
@@ -1419,12 +1482,14 @@ int main(int argc, char** argv) {
   prepare_project_roots();
   fs::create_directories(kScratch);
   ::chmod(kScratch.c_str(), 0700);
+  fs::create_directories(kHistory);
+  ::chmod(kHistory.c_str(), 0700);
   fs::create_directories(kRpc);
   ::chmod(kRpc.c_str(), 0711);
   start_rosetta_cache();
   tsugumi::NixStore::init_process();
   cache_usage = std::make_unique<tsugumi::CacheUsage>(
-      kRoots, kScratch, fs::path{}, fs::path{}, "", kUsage);
+      kRoots, fs::path{}, "", kUsage);
   std::thread(reap_children, child_signal).detach();
   const int rpc_listener = listen_vsock(opt.rpc_port);
   const int terminal_listener = listen_vsock(opt.terminal_port);
@@ -1456,5 +1521,6 @@ int main(int argc, char** argv) {
   }).detach();
   std::thread(serve, rpc_listener, rpc).detach();
   std::thread(serve, terminal_listener, terminal).detach();
+  std::thread(serve_build_cpu).detach();
   control();
 }

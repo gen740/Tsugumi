@@ -1,33 +1,108 @@
 // Human-only host operations, independent of project/conversation lifetimes.
 // Unix: little-endian uint32 length then one buffer. WebSocket: one binary
-// buffer, subprotocol tsugumi.host.v1. The external Agent token is rejected.
+// buffer, subprotocol tsugumi.host.v0. The external Agent token is rejected.
 include "service_common.fbs";
 include "tsugumi.fbs";
+include "guide_script.fbs";
+include "runtime_state.fbs";
 namespace Tsugumi.Host;
 attribute "trace_secret";
 // Every optional list in this contract is empty when its vector is omitted.
 
+// ---- The host's state folder ----------------------------------------------------
+
+/// host.ready: how this user's local clients reach the running host. Written
+/// atomically once both listeners accept; mode 0600 (it holds the tokens) in
+/// the 0700 state folder. A client trusts it only while the process in pid
+/// holds the OS record lock on host.lock-owner.
+table HostReady {
+  /// Agent RPC: ws://host:port/rpc, empty without TCP, and the Unix socket.
+  endpoint:string;
+  unix_socket:string;
+  /// Host RPC's Unix socket.
+  host_socket:string;
+  /// unix:<path> of the execution broker the project daemons reach.
+  execution_broker:string;
+  user_token:string;
+  external_token:string;
+  server_id:string;
+  pid:long;
+}
+
+/// <lock>-owner beside host.lock and agent.lock: who holds the lock. The
+/// holder keeps an OS record lock on the file, so a record left by a process
+/// that ended names nobody.
+table LockOwner {
+  pid:long;
+  application:string;
+  hostname:string;
+}
+
+/// Another process holds the state folder and has published no readiness.
+/// holder is set only when that process could be verified.
+table HostStateLocked {
+  message:string;
+  holder:LockOwner;
+}
+
+union EnsureOutcome { HostReady, HostStateLocked }
+
+/// The stdout of `tsugumi-hostd --ensure`: one size-prefixed buffer, the
+/// running host's readiness or why there is none.
+table EnsureReply {
+  outcome:EnsureOutcome;
+}
+
 // Secret input is accepted only by the human-only Host ProviderSet request.
-// context_limit is an optional input-token budget (0 selects the model budget).
-// The host reserves max_tokens and a margin from the model context window.
-table ProviderInput { endpoint:string (trace_secret); api_key:string (trace_secret); model:string; max_tokens:uint = 16384; context_limit:uint = 0; }
+table ProviderInput { api_key:string (trace_secret); }
 
 // Host settings are patched against a revision, never overwritten blindly.
-// Human-owned binary cache configuration; validation and persistence belong to hostd.
+// Human-owned pull caches; validation and persistence belong to hostd. A
+// stored password never leaves hostd: the reply says only that one is kept.
+table BinaryCache {
+  id:string (required);  // a UUID, the entry's identity across saves
+  name:string (required);
+  url:string (required, trace_secret);
+  public_key:string (required);
+  username:string (trace_secret);
+  has_password:bool;
+}
+// A put replaces the whole list. An entry with a username and an empty
+// password keeps the password stored for its id; an empty username removes
+// the entry's credentials.
+table BinaryCacheEdit {
+  id:string (required);
+  name:string (required);
+  url:string (required, trace_secret);
+  public_key:string (required);
+  username:string (trace_secret);
+  password:string (trace_secret);
+}
 table BinaryCachesGetRequest {}
-table BinaryCachesPutRequest { caches_json:string (required, trace_secret); }
-table BinaryCaches { caches_json:string (required, trace_secret); }
+table BinaryCachesPutRequest { caches:[BinaryCacheEdit]; }
+table BinaryCaches { caches:[BinaryCache]; }
+enum CachePushKind:ubyte { Own, Attic, Cachix, NixCopy }
+table CachePushTargetGetRequest {}
+table CachePushTargetPutRequest {
+  kind:CachePushKind;
+  endpoint:string (trace_secret);
+  cache_name:string (trace_secret);
+  credential_user:string (trace_secret);
+  credential_secret:string (trace_secret);
+  clear_credentials:bool;
+}
+table CachePushTarget {
+  kind:CachePushKind;
+  endpoint:string;
+  cache_name:string;
+  has_credentials:bool;
+}
 
-// Project grants are human-owned and shared by every conversation/helper.
-// The host lists editable permissions, including attached folders, and validates edits.
-table ProjectPermissionsRequest {}
-table ProjectPermissionSetRequest { project_id:string (required); resource_id:string (required); access:Tsugumi.Service.Access; allow:bool; }
-table ProjectPermission { resource_id:string (required); title:string; path:string; access:Tsugumi.Service.Access; allowed:bool; }
-table ProjectPermissions { project_id:string (required); title:string; path:string; permissions:[ProjectPermission]; }
-table ProjectPermissionList { projects:[ProjectPermissions]; }
 table ProviderChanged { profile:string (required); }
 
-table Setting { key:string (required); value_json:string (required, trace_secret); }
+/// One StructuredValue FlatBuffer. Its bytes are redacted together in traces,
+/// including scalar values and the keys of objects.
+table Setting { key:string (required); value:[ubyte] (required, trace_secret); }
 // The profile identifies the presentation surface. hostd routes each key to
 // host-wide or surface storage. Revisions are store-bound strings ordered
 // within that store.
@@ -37,7 +112,7 @@ table SettingsUpdateRequest { profile:string (required); revision:string (requir
 table Settings { revision:string (required); values:[Setting]; }
 // hostd stores API keys itself on every platform; clients save and read them
 // only through it.
-table ProviderSetRequest { profile:string (required); id:string (required); provider:ProviderInput; remove:bool; }
+table ProviderSetRequest { profile:string (required); id:Tsugumi.Service.ProviderId; provider:ProviderInput; remove:bool; }
 // Card secrets are a second kind of entry in the same hostd secret store as
 // API keys: one value per project id and name, delivered only to the Card
 // invocations of that project that declare the name (`secrets` in
@@ -62,37 +137,51 @@ table HostPathSetRequest {
 }
 table HostPathBindings { bindings:[HostPathBinding]; }
 // Availability uses exactly the same key policy as model requests.
-table ProviderStatusRequest { profile:string (required); id:string (required); }
+table ProviderStatusRequest { profile:string (required); id:Tsugumi.Service.ProviderId; }
 // Model choices for guide/summary are read from host settings and catalogs.
 // purpose is guide or summary. The reply contains no credentials.
-table ModelSelectionRequest { profile:string (required); purpose:string (required); }
+table ModelSelectionRequest { profile:string (required); purpose:Tsugumi.Service.ModelPurpose; }
 table ModelSelection { provider:Tsugumi.Service.ProviderSelection (required); }
-// source: hostd (a stored key) or oauth (a signed-in ChatGPT plan).
-table ProviderStatus { id:string (required); configured:bool; endpoint:string (trace_secret); source:string; message:string; code:string; }
+/// Where a configured provider's credential comes from: hostd (a stored key)
+/// or oauth (a signed-in ChatGPT plan); none when it is not configured.
+enum ProviderSource:ubyte { none, hostd, oauth }
+table ProviderStatus { id:Tsugumi.Service.ProviderId; configured:bool; source:ProviderSource; message:string; code:Tsugumi.Service.FailureCode; }
 table SignInBeginRequest { profile:string (required); client_id:string; consent:bool; issuer:string; resource:string; replace_pending:bool; }
 table SignInBegin { attempt_id:string (required); url:string (required, trace_secret); }
-table SignInActionRequest { profile:string (required); attempt_id:string; action:string (required); client_id:string; }
+/// cancel: stop the attempt; select: make client_id the active account;
+/// welcomed: the welcome for client_id was shown; signout: sign client_id out.
+enum SignInAction:ubyte { unspecified, cancel, select, welcomed, signout }
+table SignInActionRequest { profile:string (required); attempt_id:string; action:SignInAction; client_id:string; }
 table SignInStatusRequest { profile:string (required); attempt_id:string; }
 table Account { client_id:string (required); email:string; signed_in:bool; plan_enabled:bool; active:bool; }
 // client_id and plan_enabled describe the completed attempt, separate from the current accounts.
-table SignInStatus { attempt_id:string; state:string (required); message:string; accounts:[Account]; welcome:string; revoked:bool; client_id:string; plan_enabled:bool; }
-// Environments outlive clients and hostd restarts. Stop is explicit. Start
-// updates origins only; folders change through explicit add/remove operations.
-enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders, MoveStateAside }
+/// A sign-in attempt's state; idle when the profile has none.
+enum SignInState:ubyte { idle, pending, complete, failed, cancelled }
+table SignInStatus { attempt_id:string; state:SignInState; message:string; accounts:[Account]; welcome:string; revoked:bool; client_id:string; plan_enabled:bool; }
+// Environments outlive clients and hostd restarts. Stop is explicit, except
+// that a start finding every shared VM slot taken stops an idle project no
+// page or Agent client holds. Start updates origins only; folders change
+// through explicit add/remove operations. AddRunSettingsAndOpen answers a
+// failed start whose startup_error is missing_run_settings: hostd writes the
+// settings that tsugumi.json leaves out, at a new project's values, and starts
+// again. It is refused while the project's daemon runs or for any other failure.
+enum EnvironmentAction:ubyte { State, Start, Stop, AddFolders, RemoveFolders, MoveAsideAndOpen, AddRunSettingsAndOpen }
 enum EnvironmentPhase:ubyte { Stopped, Starting, Ready, Failed }
-enum EnvironmentFailureCode:ubyte { None, ProcessExit, Cancelled, LaunchFailed }
+// NoProjectSlot: every shared VM slot is held (slot_holders says by what).
+enum EnvironmentFailureCode:ubyte { None, ProcessExit, Cancelled, LaunchFailed, NoProjectSlot }
+// A project holding a shared VM slot. reason: page (a window or Web UI page
+// shows it), session (an MCP or command session opened it) or busy (it runs).
+table SlotHolder { project:string; name:string; reason:Tsugumi.Service.Holder; }
 table EnvironmentRequest {
   project:string (required);
   action:EnvironmentAction;
   origins:[string];
   folders:[string];
-  stale_store:string;
 }
 // Why a project daemon could not open its project (its control folder's
-// server.startup-error). kind: incompatible_history, incompatible_state,
-// invalid_document, resource_limit or project_open_failed. The path is
-// project-relative for invalid_document and host-absolute for state mismatches.
-table StartupError { kind:string; found:string; expected:string; source:string; message:string; path:string; }
+// server.startup-error). Invalid documents carry their project-relative path;
+// missing_run_settings also names the settings that file leaves out.
+table StartupError { kind:Tsugumi.State.StartupErrorKind; message:string; path:string; missing_run_settings:[string]; }
 // Host-selected attached roots in the running project environment.
 table AttachedRoot { host_path:string (required); execution_path:string (required); }
 table EnvironmentState {
@@ -114,13 +203,35 @@ table EnvironmentState {
   execution_scope_unavailable:bool;
   folders:[string];
   attached_roots:[AttachedRoot];
+  slot_holders:[SlotHolder];
+  // Only the reply to the start that moved an old project store.
+  moved_state:string;
 }
-table EnvironmentProgress { project:string (required); key:string (required); stage:string (required); fraction:double = null; preparing:bool; }
+/// The steps of starting a project environment, in order: the shared VM's
+/// (vm_*, from its helper), then the project daemon's.
+enum EnvironmentStage:ubyte {
+  unspecified,
+  vm_image,
+  vm_disk,
+  vm_boot,
+  vm_store,
+  vm_nix,
+  vm_network,
+  /// After an unclean stop.
+  vm_checking_store,
+  /// The first start and after a VM image update.
+  vm_checking_store_upgrade,
+  vm_supervisor,
+  starting_daemon,
+  /// Waiting for the started daemon to become ready.
+  connecting,
+}
+table EnvironmentProgress { project:string (required); key:string (required); stage:EnvironmentStage; fraction:double = null; preparing:bool; }
 table EnvironmentStopped { state:EnvironmentState (required); }
 table EnvironmentListRequest {}
 table EnvironmentEntry { state:EnvironmentState (required); name:string (required); }
 table EnvironmentList { environments:[EnvironmentEntry]; }
-// Native hosts report vm_state="unavailable"; no VM is booted by this query.
+// Native hosts report vm_state unavailable; no VM is booted by this query.
 // Command carries the operator tool's explicit supervisor diagnosis. Project
 // UIs use EnvironmentRequest; ordinary state queries do not boot a VM.
 enum RuntimeAction:ubyte { State, Shutdown, CleanupStore, ForgetProject, Reset, DeleteEnvironment, Command, VerifyStore, ClearProjectBuildCache }
@@ -129,22 +240,34 @@ enum RuntimeAction:ubyte { State, Shutdown, CleanupStore, ForgetProject, Reset, 
 /// -> HostActivity. Agent turns, host requests and project-core activity.
 table HostActivityRequest {}
 table HostActivity { busy:bool; }
-table HostRuntimeRequest { action:RuntimeAction; project_id:string; project:string; command:string; }
+// The Mac app's Quit: this connection no longer uses the host. Hostd stays
+// while another client holds a project or shows a page, or work is in flight
+// (Agent turns, host requests, project-core runs and requests), and ends once
+// nobody uses it. A later host client connecting cancels the pending end.
+/// -> Acknowledgement.
+table HostReleaseRequest {}
+/// The operator's supervisor diagnoses (RuntimeAction Command).
+enum RuntimeCommand:ubyte { unspecified, cache_usage, gc, verify_store }
+table HostRuntimeRequest { action:RuntimeAction; project_id:string; project:string; command:RuntimeCommand; }
 enum TerminalAction:ubyte { Open, Input, Resize, Close }
 table HostTerminalRequest { project:string; action:TerminalAction; session:ulong; rows:uint = 24; cols:uint = 80; data:[ubyte] (trace_secret); }
 table HostTerminal { session:ulong; }
 table HostTerminalData { session:ulong; data:[ubyte] (trace_secret); closed:bool; }
-table HostRuntime { vm_state:string (required); store_path:string; store_exists:bool;
+/// The shared VM's state; unavailable on a host without one.
+enum VMState:ubyte { unspecified, stopped, starting, running, failed, unavailable }
+/// The step of a starting VM, named as the guest reports it on its console
+/// (TSUGUMI-STAGE <name>); none when the VM is not starting.
+enum VMStage:ubyte { none, image, disk, boot, store, nix, network, checkingStore, checkingStoreUpgrade, supervisor, ready }
+table HostRuntime { vm_state:VMState; store_path:string; store_exists:bool;
   virtualization_supported:bool; image_available:bool; image_version:string;
-  stage:string; message:string; console:[string];
+  stage:VMStage; message:string; console:[string];
   environments:uint; vm_removed:bool;
-  // Host-authored confirmation of the same policy sent to the VM helper.
-  reset_confirmation_ja:string; reset_confirmation_en:string;
-  // Actual VM-directory entries kept and discarded by the helper.
-  reset_kept_files:[string]; reset_discarded_files:[string];
-  // The shared VM's size: what its next start uses (Settings, else the
-  // defaults), the defaults and the largest values for this Mac. Set by hostd.
-  vm_resources:VMResources; vm_default_resources:VMResources; vm_limits:VMResources;
+  // The reset policy hostd sends to the VM helper: a reset also deletes the
+  // other files of the VM folder (the shared Nix store, the extracted image,
+  // logs). The UIs write the confirmation from it.
+  reset_deletes_vm_folder:bool;
+  // The shared VM's defaults and largest size for this Mac. Set by hostd.
+  vm_default_resources:VMResources; vm_limits:VMResources;
   // The store disk file now, in GiB (0 before it exists). Set by the helper.
   store_disk_gib:uint;
   build_cache:Tsugumi.RPC.ProjectCacheClearResult;
@@ -154,7 +277,7 @@ table VMResources { cpus:uint; memory_gib:uint; store_gib:uint; }
 table SettingsChanged { revision:string (required); }
 table SignInChanged { profile:string (required); }
 // The durable event and its presentation are read with Agent EventsRequest.
-table ConversationChanged { conversation_id:string; answered_permission:string; }
+table ConversationChanged { conversation_id:string; answered_decision:string; }
 // A page (a Web page, a window of the Mac app) reports on its Host connection
 // what it shows (none: Home). page names it among the pages of one connection
 // (the app's windows share one; a Web page leaves it empty); closed: it is
@@ -190,11 +313,13 @@ table ViewWindow {
   session:string (required);
   card:Tsugumi.Data.CardPath (required);
   name:string (required);
-  type:string (required);
+  type:Tsugumi.Data.ViewType;
   mode:uint;
   width:uint;
   height:uint;
   flags:uint;
+  x:float;
+  y:float;
 }
 /// -> Acknowledgement. Register or withdraw a window on its presenting connection.
 table ViewPresentationRequest { project_id:string (required); window:ViewWindow (required); closed:bool; }
@@ -247,29 +372,41 @@ enum ProjectTrustDecision:ubyte { Unknown, Trusted, Untrusted }
 table ProjectTrustRequest { path:string (required); decision:ProjectTrustDecision; }
 table ProjectTrust { decision:ProjectTrustDecision; trusted_folder:string; }
 table SkillsListRequest { project_path:string; folders:[string]; conversation_id:string; }
-table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:string (required); scope:[string]; scoped:bool; always:bool; }
-table SkillFolder { path:string (required); status:string (required); }
+/// Whether a Skill (or a Skill folder: ready or unreadable) can be used.
+enum SkillStatus:ubyte { unspecified, ready, unreadable, too_large, invalid_scope }
+table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:SkillStatus; scope:[string]; scoped:bool; always:bool; }
+table SkillFolder { path:string (required); status:SkillStatus; }
 table SkillsList { skills:[Skill]; folders:[SkillFolder]; }
 // provider_id keeps the existing per-connection catalogs. Only refresh needs
 // a provider configuration; ordinary reads never need credentials.
-table ModelsListRequest { provider_id:string (required); refresh:bool; profile:string; account_profile:string; }
+table ModelsListRequest { provider_id:Tsugumi.Service.ProviderId; refresh:bool; profile:string; account_profile:string; }
 table HostProjectDefaultsRequest {}
 // Binary file payload used by guarded operation inverses.
 table ProjectFile { path:string (required); bytes:[ubyte]; }
 table HostProjectInfoRequest { path:string (required); }
-table HostProjectCreateRequest { parent:string (required); name:string (required); flow:string; }
+table HostProjectCreateRequest { parent:string (required); name:string (required); }
 table HostProjectDuplicateRequest { path:string (required); parent:string (required); name:string (required); }
-table HostDemoListRequest { language:string; }
-table HostDemoCopyRequest { id:string (required); parent:string (required); language:string; }
+/// The language of people-facing text a host operation returns.
+enum Language:ubyte { Ja, En }
+table HostDemoListRequest { language:Language; }
+table HostDemoCopyRequest { id:string (required); parent:string (required); language:Language; }
 table HostRecentListRequest {}
 table HostRecentRememberRequest { path:string (required); }
 table HostRecentForgetRequest { paths:[string]; }
 
 // Intent editing, shared by all clients. Object fields and keyed array entities
 // are selected by identity; numeric array offsets are never entity identities.
+enum ValueKind:ubyte { Null, BooleanFalse, BooleanTrue, Number, String, Array, Object }
+/// A structured document value. Number literals retain their exact precision.
+table StructuredValue {
+  kind:ValueKind;
+  key:string; // object member name
+  text:string; // string contents or a number literal
+  children:[StructuredValue];
+}
 table ProjectSelector {
   field:string;
-  match_json:string; // nonempty object whose members identify an array entity
+  match:StructuredValue; // nonempty object whose members identify an array entity
 }
 table ProjectValue { present:bool; json:string; }
 table ProjectFieldEdit {
@@ -326,7 +463,7 @@ table ProjectCopyItem {
 }
 table ProjectCopy { project_path:string; items:[ProjectCopyItem]; copy_connections:bool; }
 table ProjectImport { project_path:string; path:string (required); id:string (required); x:double; y:double; }
-enum BuiltinCard:ubyte { Draft, Trigger, Merge, Collect }
+enum BuiltinCard:ubyte { Draft, Trigger, Merge, Collect, Checkpoint }
 table ProjectCreateCard { project_path:string; id:string (required); kind:BuiltinCard; x:double; y:double; automatic_placement:bool; }
 enum ProjectLayoutAction:ubyte { Arrange, Untangle }
 table ProjectLayout {
@@ -343,7 +480,7 @@ table ProjectDocument { path:string (required); present:bool = true; json:string
 // Raw editors refuse every stale revision, including unrelated changes.
 table ProjectReplaceDocuments { expected_rev:ulong; documents:[ProjectDocument]; }
 enum ProjectSelectionAction:ubyte { Place, Delete, DeleteDefinitions, DisconnectInputs, DisconnectOutputs, RemoveConnections }
-table ProjectSelection { project_path:string; action:ProjectSelectionAction; cards:[string]; notes:[string]; connections_json:string; x:double; y:double; }
+table ProjectSelection { project_path:string; action:ProjectSelectionAction; cards:[string]; notes:[string]; connections:[StructuredValue]; x:double; y:double; }
 table ProjectReload { expected_rev:ulong; approved_permissions:[string]; }
 enum TemplateStore:ubyte { Unspecified, Project, Host }
 table TemplateEntry { store:TemplateStore; name:string (required); }
@@ -386,9 +523,10 @@ table RunCategoryDeleteRequest {
   op_id:string (required);
 }
 
-// Host policy owns the permission catalog. Unknown ids must still be displayed
-// verbatim by clients, and cannot become standing approvals implicitly.
-table PermissionKindsRequest { language:string; }
+// Host policy owns which permissions it asks about; each UI names them.
+// Unknown ids must still be displayed verbatim by clients, and cannot become
+// standing approvals implicitly.
+table PermissionKindsRequest {}
 table PermissionKinds { kinds:[Tsugumi.Service.PermissionKind]; }
 
 // One app-wide native session ("desktop") or one session per Web host
@@ -396,24 +534,28 @@ table PermissionKinds { kinds:[Tsugumi.Service.PermissionKind]; }
 // Persisted: setup_done, demo_answered, tour. The live step/run observations
 // last for the hostd lifetime. No model configuration is needed.
 table GuideTour { demo:string (required); title:string (required); path:string (required); started:bool; }
-table GuideAction { kind:string (required); label:string (required); demo:string; card:string; }
-table GuideGetRequest { session_id:string (required); language:string; }
-// kind: connection, setup, introduction, offered, start, end, resume,
-// message, interest, observe, action_finished. Clients report screen facts;
-// only hostd chooses a script step. expected_step guards stale choices.
+table GuideAction { kind:Tsugumi.GuideScript.ActionKind; label:string (required); demo:string; card:string; }
+table GuideGetRequest { session_id:string (required); language:Language; }
+/// What a client reports to the guide.
+enum GuideInputKind:ubyte { unspecified, connection, setup, introduction, offered, start, end, resume, message, interest, observe, action_finished }
+// Clients report screen facts; only hostd chooses a script step.
+// expected_step guards stale choices. state is the observed run's state
+// (unspecified when there is none).
 table GuideInput {
-  kind:string (required); text:string; project:string; demo:string; title:string;
-  connected:bool; active:bool; run:string; state:string; scripted:bool = true;
+  kind:GuideInputKind; text:string; project:string; demo:string; title:string;
+  connected:bool; active:bool; run:string; state:Tsugumi.Data.RunState; scripted:bool = true;
   expected_step:string;
 }
-table GuideAdvanceRequest { session_id:string (required); language:string; event:GuideInput (required); }
+/// The model-mode cue of a guide answer: none, or what just happened.
+enum GuideNote:ubyte { none, start, resume, disconnected, reconnected, run }
+table GuideAdvanceRequest { session_id:string (required); language:Language; event:GuideInput (required); }
 table GuideState {
   session_id:string (required); revision:ulong; answer_revision:ulong; setup_done:bool; demo_answered:bool;
   tour:GuideTour; step:string; text:string; say:string; choices:[string];
   actions:[GuideAction]; highlight:string; open:string; end_tour:bool;
-  // present is true only for a new answer; note is the model-mode cue
-  // (start/resume/run/disconnected/reconnected), with its display text in asked.
-  present:bool; note:string; asked:string; project:string;
+  // present is true only for a new answer; note is the model-mode cue, with
+  // its display text in asked.
+  present:bool; note:GuideNote; asked:string; project:string;
 }
 
 // Execution services contain public pins only. Private TLS keys never cross RPC.
@@ -425,10 +567,23 @@ table ExecutionServiceRemoveRequest { id:string (required); }
 // hostd writes the scoped capability into this project's control share.
 table ExecutionProjectAuthorizeRequest { project_id:string (required); path:string (required); control_dir:string (required); guest:bool; }
 table ExecutionProjectRevokeRequest { project_id:string (required); }
-table ExecutionCapabilities { server_id:string (required); native_system:string (required); systems:[string]; isolation:string; resource_limits:bool; max_concurrent_jobs:uint; worker_contract:uint; }
-table ExecutionService { id:string (required); name:string (required); endpoint:string (required); worker_public_key:string (required); capabilities:ExecutionCapabilities (required); probes:[Tsugumi.Data.WorkerProbeResult]; }
-table ExecutionServices { services:[ExecutionService]; host_public_key:string (required); }
+table ExecutionCapabilities { server_id:string (required); native_system:string (required); systems:[string]; resource_limits:bool; max_concurrent_jobs:uint; worker_contract:uint;
+  // From the worker's settings and its dashboard listener. dashboard_url uses
+  // the registered endpoint's host; a client opening it pins the certificate
+  // by dashboard_certificate_sha256 (DER, lowercase hex).
+  worker_label:string; dashboard_url:string; dashboard_certificate_sha256:string;
+  // The source revision the worker was built from; empty when it does not say.
+  revision:string; cpu_capacity_millis:uint; memory_capacity_bytes:ulong; }
+// outdated: the worker last verified speaks another worker contract than
+// this Tsugumi (worker_contract in ExecutionServices); runs do not use it
+// until it is rebuilt from this revision and verified again.
+// record_error: why hostd cannot read what it stored about the worker (its
+// capabilities are then empty); empty when it can. Verifying the service
+// again records it anew.
+table ExecutionService { id:string (required); name:string (required); endpoint:string (required); worker_public_key:string (required); capabilities:ExecutionCapabilities (required); probes:[Tsugumi.Data.WorkerProbeResult]; outdated:bool; record_error:string; }
+table ExecutionServices { services:[ExecutionService]; host_public_key:string (required); worker_contract:uint; }
 table ExecutionAuthorization { endpoint:string (required); capability_file:string (required); available:bool; }
+
 
 table ProjectDefaults { agent_exclude:[string]; }
 table ProjectInfo { path:string (required); name:string (required); }
@@ -501,18 +656,16 @@ table LayoutBar {
 
 /// What a canvas draws in one scope.
 table LayoutScene {
-  /// "topToBottom" or "leftToRight".
-  flow:string (id: 0, required);
   /// The grid's spacing (notes and layers go on it; 20 when 0).
-  grid:double (id: 1);
+  grid:double (id: 0);
   /// The grid is on: Cards are placed on it.
-  snap:bool (id: 2);
-  cards:[LayoutCard] (id: 3);
-  wires:[LayoutWire] (id: 4);
-  notes:[LayoutBox] (id: 5);
+  snap:bool (id: 1);
+  cards:[LayoutCard] (id: 2);
+  wires:[LayoutWire] (id: 3);
+  notes:[LayoutBox] (id: 4);
   /// Inside a Card in Card only.
-  inputs:LayoutBar (id: 6);
-  outputs:LayoutBar (id: 7);
+  inputs:LayoutBar (id: 5);
+  outputs:LayoutBar (id: 6);
 }
 
 
@@ -525,12 +678,11 @@ table VersionCanvasCard {
   id:string (id: 0, required);
   x:double (id: 1);
   y:double (id: 2);
-  /// The Card type that determines its shape.
-  kind:string (id: 3, required);
+  /// The Card type that determines its shape; unspecified when the version's
+  /// definition cannot be read.
+  kind:Tsugumi.Document.CardType (id: 3);
   /// The number of inputs of a Merge, or 0 for other Cards.
   fan:uint32 (id: 4);
-  /// Folded on the canvas: only its header shows.
-  collapsed:bool (id: 5);
 }
 
 table VersionCanvasWire {
@@ -539,17 +691,14 @@ table VersionCanvasWire {
 }
 
 /// A version's own Cards: Card in Card is one Card here. Saved positions, or
-/// columns by depth when a Card has none.
+/// rows by depth, top to bottom, when a Card has none.
 table VersionCanvas {
   cards:[VersionCanvasCard] (id: 0);
   wires:[VersionCanvasWire] (id: 1);
-  /// The way the Cards run: "leftToRight" or "topToBottom". Columns by depth
-  /// are always leftToRight.
-  flow:string (id: 2, required);
 }
 
 /// A layout view is the JSON object hostd and the UIs edit for a project's
-/// layout.bin and notes/<id>.md: {"flow", "cards": {key: place},
+/// layout.bin and notes/<id>.md: {"cards": {key: place},
 /// "boundaries": {scope: bars}, "boundary", "notes": [{id, text, ...}],
 /// "groups"}.
 /// -> LayoutValidated. Validate a layout view before saving; removed_cards
@@ -557,10 +706,18 @@ table VersionCanvas {
 /// the same save.
 table LayoutValidateRequest { json:string (required); removed_cards:[string]; }
 table LayoutValidated { json:string (required); }
-/// Pure display derivation for one workflow. definitions_json maps Card ids to
-/// their _card.json text. Same document yields the same places on every client.
-/// The returned layout view is presentation only; opening never saves it.
-table LayoutCompleteRequest { project_json:string (required); layout:string (required); definitions_json:string (required); }
+/// Exact text of the human-editable _card.json for one canvas Card.
+table LayoutDefinition { id:string (required); document:string (required); }
+/// Pure display derivation for one workflow. Same document yields the same places on every client.
+/// Only the missing coordinates are returned. Opening never saves them.
+table LayoutCompleteRequest {
+  project_json:string (required);
+  positions:[CardPosition];
+  notes:[LayoutBox];
+  definitions:[LayoutDefinition] (required);
+}
+table CardPosition { id:string (required); x:double = null; y:double = null; }
+table LayoutCompleted { positions:[CardPosition]; }
 /// -> VersionCanvas. Draw the raw definition data and layout.bin returned by
 /// the project's VersionCanvasRequest; no document is changed.
 table VersionCanvasRequest {
@@ -581,12 +738,14 @@ table InputTypesRequest {
   output_port:string;
   at_rev:ulong = null;
 }
+/// Whether an input port's type is known: no_source (nothing connected),
+/// unresolved (its source's type is not known yet) or resolved.
+enum InputTypeState:ubyte { unspecified, no_source, unresolved, resolved }
 table InputType {
   port:string (required);
   source_card:Tsugumi.Data.CardPath;
   source_port:string;
-  /// no_source, unresolved or resolved.
-  state:string (required);
+  state:InputTypeState;
   /// Complete .fbs schema when resolved.
   definition:string;
 }
@@ -597,28 +756,55 @@ table InputTypes { rev:ulong = null; inputs:[InputType]; }
 table FileFormatRequest { path:string (required); text:string (required); }
 table FileFormatResult { text:string (required); diagnostics:[Tsugumi.Data.Diagnostic]; }
 // Language applies on every read, including commits/runs created by another client.
-table HostVersionDiffRequest { project:string (required); commit:string (required); from_commit:string; }
-table HostVersionGraphRequest { project:string (required); language:string; limit:uint = 500; }
+table HostVersionGraphRequest { project:string (required); language:Language; limit:uint = 500; }
 
 // Reference demos and version notes do not depend on a conversation.
 table DemoListRequest {}
 table DemoReadRequest { path:string (required); }
-table VersionNoteRequest { project_id:string (required); commit:string (required); language:string (required); }
+table VersionNoteRequest { project_id:string (required); commit:string (required); language:Language; }
 table DemoPaths { paths:[string]; }
 
 // Reserve an annotation reference across all clients of the project. kind is
 // note, group or comment; comments supply their Card path as scope. occupied
 // carries the client's existing document IDs. Absence means an empty list.
-table IdentifierReserveRequest { project_id:string (required); kind:string (required); scope:string; occupied:[string]; }
+/// What an identifier names; its name prefixes the reserved id.
+enum IdentifierKind:ubyte { unspecified, note, group, comment }
+table IdentifierReserveRequest { project_id:string (required); kind:IdentifierKind; scope:string; occupied:[string]; }
 table Identifier { id:string (required); }
 
+// The Web UI's HTTP edge (hostd/src/web_edge.cc), not a Host RPC message: the
+// body of POST /api/host/connect, a buffer of this root table without a file
+// identifier, which the page then presents in its HelloRequest.
+table PageConnection { user_token:string (required, trace_secret); }
+
+// Remote MCP OAuth. Only the local Host service handles these messages.
+// The browser sees the matching code. The independent browser handle proves
+// possession of the authorization request and never reaches the settings UI.
+table McpRegisterRequest { resource:string (required); auth_method:string (required); redirect_uris:[string] (required); }
+table McpRegistration { client_id:string (required); secret:string (trace_secret); }
+table McpAuthorizeRequest { client_id:string (required); resource:string (required); redirect_uri:string (required); challenge:string (required); state:string (trace_secret); }
+table McpWaiting { match_code:string (required); handle:string (required, trace_secret); }
+table McpPollRequest { match_code:string (required); handle:string (required, trace_secret); resource:string (required); }
+/// Where a pending MCP authorization stands.
+enum McpAuthorizationStatus:ubyte { unspecified, pending, approved, denied }
+table McpAuthorization { status:McpAuthorizationStatus; redirect_uri:string; state:string (trace_secret); code:string (trace_secret); }
+table McpTokenRequest { client_id:string (required); resource:string (required); auth_method:string (required); secret:string (trace_secret); refresh:bool; credential:string (required, trace_secret); redirect_uri:string; code_verifier:string (trace_secret); }
+table McpTokens { access_token:string (required, trace_secret); refresh_token:string (required, trace_secret); expires_in:uint; }
+table McpInspectRequest { resource:string (required); token:string (required, trace_secret); }
+table McpIdentity { grant_id:string; }
+table McpConnectionsRequest {}
+enum McpAction:byte { Refuse, Approve, Revoke }
+table McpConnectionActionRequest { id:string (required); action:McpAction; }
+table McpConnection { id:string (required); client_id:string (required); redirect_uri:string (required); match_code:string; pending:bool; }
+table McpConnections { connections:[McpConnection]; }
+
 union RequestPayload {
-  VersionCommentsRequest, ProjectPermissionsRequest, ProjectPermissionSetRequest,
+  VersionCommentsRequest,
   BinaryCachesGetRequest, BinaryCachesPutRequest, GuideGetRequest, GuideAdvanceRequest, HelloRequest:Tsugumi.Service.HelloRequest, EnvironmentRequest, HostRuntimeRequest, HostTerminalRequest, SettingsGetRequest, SettingsUpdateRequest, ProviderSetRequest, ProviderStatusRequest, SignInBeginRequest, SignInActionRequest, SignInStatusRequest,
   ExecutionServicesRequest, ExecutionServicePutRequest, ExecutionServiceRemoveRequest, ExecutionProjectAuthorizeRequest, ExecutionProjectRevokeRequest,
   RegisterProjectRequest, RegisterFolderRequest, AttachFoldersRequest, SkillsListRequest, ProjectTrustRequest, ModelsListRequest, HostProjectDefaultsRequest, HostProjectInfoRequest, HostProjectCreateRequest, HostProjectDuplicateRequest, HostDemoListRequest, HostDemoCopyRequest, HostRecentListRequest, HostRecentRememberRequest, HostRecentForgetRequest,
   LayoutValidateRequest, VersionCanvasRequest,
-  FileFormatRequest, HostVersionGraphRequest, HostVersionDiffRequest,
+  FileFormatRequest, HostVersionGraphRequest,
   PermissionKindsRequest,
   ProjectOperateRequest,
 
@@ -631,16 +817,20 @@ union RequestPayload {
   TemplateListRequest, HostTemplateAddRequest,
   ViewWindowsRequest, ViewActionRequest, ViewPresentationRequest, ViewActionCompleteRequest,
   ExecutionProbeRemeasureRequest,
+  CachePushTargetGetRequest, CachePushTargetPutRequest,
+  HostReleaseRequest,
+  SavedStateRequest:Tsugumi.Service.SavedStateRequest,
+  McpRegisterRequest, McpAuthorizeRequest, McpPollRequest, McpTokenRequest, McpInspectRequest, McpConnectionsRequest, McpConnectionActionRequest
 }
 table Request { value:RequestPayload; }
 union ReplyPayload {
-  ProjectOperationResult, ProjectPermissionList,
+  ProjectOperationResult,
   VersionComments:Tsugumi.RPC.VersionComments,
   HelloResult:Tsugumi.Service.HelloResult, Acknowledgement:Tsugumi.Service.Acknowledgement,
   BinaryCaches, GuideState, EnvironmentState, AttachedFolders, HostRuntime, HostTerminal, ExecutionServices, ExecutionAuthorization, Settings, ProviderStatus, SignInBegin, SignInStatus, ProjectDefaults, ProjectInfo, ProjectLocation, RecentProject,
   RecentList, DemoList, SkillsList, ProjectTrust, ModelList, Failure:Tsugumi.Service.Failure,
   LayoutValidated, VersionCanvas,
-  FileFormatResult, VersionDiff:Tsugumi.RPC.VersionDiff, VersionGraph:Tsugumi.RPC.VersionGraph,
+  FileFormatResult, VersionGraph:Tsugumi.RPC.VersionGraph,
   PermissionKinds,
   ModelSelection, DemoPaths, TextResult:Tsugumi.Service.TextResult, Identifier, InputTypes, HostActivity,
   HostTrace:Tsugumi.Trace.HostTrace, EnvironmentList, HostHome, FolderListing,
@@ -648,9 +838,12 @@ union ReplyPayload {
   RunCategoryDeleteResult:Tsugumi.RPC.RunCategoryDeleteResult,
   TemplateList,
   ViewWindows, ViewActionResult,
+  CachePushTarget, LayoutCompleted,
+  SavedState:Tsugumi.Service.SavedState,
+  McpRegistration, McpWaiting, McpAuthorization, McpTokens, McpIdentity, McpConnections
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply, Event }
 table Message { request_id:ulong; payload:Payload; }
 root_type Message;
-file_identifier "TSH1";
+file_identifier "TSH0";

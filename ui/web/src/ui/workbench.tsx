@@ -7,10 +7,13 @@ import { ReactNode, useEffect, useRef, useState } from 'react'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
 import { prefs, ShortcutAction } from '../model/prefs'
-import { CardKey, cardState, key, path, ProjectSession, runState } from '../model/session'
+import { CardKey, diagnosticCodeName, key, path } from '../model/documentValues'
+import { ProjectSession } from '../model/session'
+import { cardState, runState } from '../model/cardRunState'
 import { canvasFor } from '../model/canvas'
 import { BOTTOM_ICONS, BOTTOM_PANELS, BOTTOM_TITLES, BottomPanel, Workspace, WorkflowTab } from '../model/workspace'
 import { D, s as text } from '../wire/rpc'
+import { plainText } from '../model/terminalText'
 import { CanvasWorkspace } from './canvasWorkspace'
 import { ChatPanel, PermissionHost, PermissionPrompt } from './chat'
 import { guide, OPEN_PANELS } from '../model/guide'
@@ -21,6 +24,7 @@ import { LogTimelinePanel } from './logs'
 import { WorkbenchSidebar } from './sidebar'
 import { L } from '../i18n'
 import type { EnvPublicState } from '../wire/environment'
+import * as H from '../../shared/gen/tsugumi/host'
 
 const readWidth = (k: string, fallback: number) => {
   try {
@@ -112,7 +116,10 @@ export function WorkflowTabs({ workspace, session, onSwitchProject }: { workspac
   }, [guide.scopeRequest])
   useEffect(() => {
     const h = guide.highlight
-    if (!onSwitchProject || !h?.startsWith('card:') || h.slice(5).includes('/') || !tab?.scope.length) return
+    if (!onSwitchProject || !h || !tab?.scope.length) return
+    // Run and stop are the root start Card's button.
+    if (h === 'run' || h === 'stop') { tab.enter([]); return }
+    if (!h.startsWith('card:') || h.slice(5).includes('/')) return
     const id = h.slice(5)
     if (!session.instance(key([...tab.scope, id])) && session.instance(key([id]))) tab.enter([])
   }, [guide.highlight])
@@ -175,7 +182,7 @@ function TabButton({ t, active, session, workspace }: { t: WorkflowTab; active: 
 
 /** Canvas and the log/timeline/terminal panel of one tab (the sidebar and
  *  the chat belong to the window). */
-export function Workbench({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
+function Workbench({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   useObserve(workspace, tab)
   useEffect(() => {
     session.saveViewSoon(tab.scope, tab.selection)
@@ -196,7 +203,7 @@ export function Workbench({ workspace, session, tab }: { workspace: Workspace; s
 /** What the loading card says while the environment starts or the project
  *  opens; undefined once connected or when there is a problem to show instead. */
 export function loadingContent(session: ProjectSession): LoadingContent | undefined {
-  if (session.connected) return undefined
+  if (session.connected || session.restartingEnvironment) return undefined
   const dirty = session.dirty
   const env = session.environment
   switch (env.state) {
@@ -206,7 +213,8 @@ export function loadingContent(session: ProjectSession): LoadingContent | undefi
     case 'reconnecting':
       return { title: L('再接続しています…'), message: L('未保存の変更は保持しています。'), dirty }
     case 'starting':
-      return { title: L('起動しています'), message: env.message || L('このプロジェクトの tsugumid を起動しています'), fraction: env.fraction, detail: env.stage ?? 'tsugumid', dirty }
+      return { title: L('起動しています'), message: env.message || L('このプロジェクトの tsugumid を起動しています'), fraction: env.fraction,
+        detail: 'tsugumid', dirty }
     case 'ready':
       if (session.connectionMessage) return undefined
       return { title: L('プロジェクトを読み込んでいます…'), detail: 'project snapshot', dirty }
@@ -216,7 +224,7 @@ export function loadingContent(session: ProjectSession): LoadingContent | undefi
 /** Whether the environment or the project cannot be used now (a problem is
  *  shown instead of the canvas). */
 export function hasProblem(session: ProjectSession): boolean {
-  if (session.connected) return false
+  if (session.connected || session.restartingEnvironment) return false
   const st = session.environment.state
   if (st === 'failed' || st === 'stopped') return true
   if (st === 'ready') return !!session.connectionMessage
@@ -278,6 +286,12 @@ function causeIn(log: string): string | undefined {
 }
 
 export function environmentFailureText(env: EnvPublicState, localize = L): Pick<Problem, 'message' | 'recovery' | 'cause'> {
+  if (env.staleProjectState) return { message: localize('このプロジェクトの保存データは古い形式です。退避すると、新しい形式で開けます。') }
+  const missing = env.missingRunSettings
+  if (missing) {
+    return { message: localize('プロジェクト内の「{0}」に、実行の設定 {1} が書かれていません。このバージョンの Tsugumi では必ず書く設定です。', missing.path, missing.settings.join(', ')),
+      recovery: localize('「実行の設定を追加して開く」を押すと、新しいプロジェクトと同じ値をこのファイルに書き込んでから開きます。書き込んだ値はプロジェクトの設定で確かめ、変更できます。') }
+  }
   const invalid = env.invalidDocument
   if (!invalid) {
     return { message: env.message ?? '', recovery: localize('ログを確認してから、再試行してください。'), cause: causeIn(env.log ?? '') }
@@ -296,22 +310,11 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
   useObserve(session)
   const [showLog, setShowLog] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [moving, setMoving] = useState(false)
-  const [moveError, setMoveError] = useState('')
   const env = session.environment
-  const historyMismatch = env.state === 'failed' ? env.historyVersionMismatch : undefined
+  const moveAside = env.state === 'failed' && env.staleProjectState === true
+  const addRunSettings = env.state === 'failed' && env.missingRunSettings !== undefined
   let p: Problem
-  const staleStore = historyMismatch?.path
-  if (staleStore) {
-    p = { icon: 'clock.arrow.circlepath', color: 'orange', title: L('状態データの形式が異なります'),
-      message: L('この状態データは別のバージョンの Tsugumi で書き込まれました。') + '\n' + staleStore,
-      recovery: L('元のファイルを別名で保存し、新しい状態データを作成します。'), log: '', canStop: false }
-  } else if (historyMismatch) {
-    p = { icon: 'clock.arrow.circlepath', color: 'orange', title: L('実行履歴の形式が異なります'),
-      message: L('実行履歴の形式は {0} です。このバージョンの Tsugumi には {1} が必要です。', historyMismatch.found, historyMismatch.expected),
-      recovery: L('プロジェクトを閉じ、.tsugumi/runs.sqlite を別の場所に保管してから開き直してください。'),
-      log: '', canStop: true }
-  } else if (env.state === 'failed') {
+  if (env.state === 'failed') {
     p = { icon: 'xmark.octagon.fill', color: 'red', title: L('実行環境を起動できませんでした'),
       ...environmentFailureText(env), log: env.log ?? '', canStop: true }
   } else if (env.state === 'stopped') {
@@ -347,21 +350,15 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
         {p.recovery && <ProblemSection title={L('どうすればよいか')}><div className="selectable wrap-pre">{p.recovery}</div></ProblemSection>}
         {session.dirty && <span className="label callout" style={{ color: 'var(--orange)' }}><Icon name="pencil.circle" />{L('保存できていない変更は保持しています（起動すると保存します）')}</span>}
         <div className="row gap8 center">
-          {staleStore ? (
-            <Button kind="prominent" disabled={moving} onClick={async () => {
-              if (!window.confirm(L('別名で保存して再作成しますか？') + '\n' + staleStore)) return
-              setMoveError('')
-              setMoving(true)
-              try { await session.moveStateAside(staleStore) }
-              catch (error) { setMoveError(String(error)) }
-              finally { setMoving(false) }
-            }}>{L('別名で保存して再作成…')}</Button>
-          ) : <Button kind="prominent" onClick={() => session.start()}>{p.canStop ? L('再試行') : L('起動')}</Button>}
+          {moveAside
+            ? <Button kind="prominent" onClick={() => session.start('moveAside')}>{L('退避して開く')}</Button>
+            : addRunSettings
+              ? <><Button kind="prominent" onClick={() => session.start('addRunSettings')}>{L('実行の設定を追加して開く')}</Button><Button onClick={() => session.start()}>{L('再試行')}</Button></>
+              : <Button kind="prominent" onClick={() => session.start()}>{p.canStop ? L('再試行') : L('起動')}</Button>}
           {p.canStop && <Button onClick={() => void session.stopEnvironment()}>{L('環境を停止')}</Button>}
           <span className="spacer" />
           {onSwitchProject && <Button onClick={onSwitchProject}>{L('別のプロジェクトを開く…')}</Button>}
         </div>
-        {moveError && <p role="alert">{moveError}</p>}
         {p.log && (
           <div className="col gap6">
             <button type="button" className="disclosure-head headline callout" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>
@@ -409,7 +406,7 @@ const StatusButton = ({ selected, help, onClick, children, label, buttonRef, gui
 /** Floating bar at the canvas's bottom right: run state and save/sync state
  *  shown separately, counts, and the toggles of the log/timeline/terminal
  *  panels. It takes shorter forms when room is short (never overlapping). */
-export function StatusBar({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
+function StatusBar({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   useObserve(workspace, session, tab, prefs)
   const [showSync, setShowSync] = useState(false)
   const [showIssues, setShowIssues] = useState(false)
@@ -425,11 +422,19 @@ export function StatusBar({ workspace, session, tab }: { workspace: Workspace; s
   return (
     <div className="statusbar-wrap">
       <div className="statusbar material">
+        {session.restartingEnvironment && (
+          <>
+            <span className="label nowrap" title={L('共有するフォルダが変わるため、実行環境を再起動しています')}>
+              <Spinner small /><span className="sb-long">{L('実行環境を再起動しています…')}</span>
+            </span>
+            <span className="vdivider sb-not-min" />
+          </>
+        )}
         <span className="label nowrap" title={rs.label}>
           <Icon name={rs.icon} style={{ color: `var(--${rs.color})` }} />
-          <span className="sb-long">実行: {rs.label}</span><span className="sb-short">{rs.label}</span>
+          <span className="sb-long">{L('実行: {0}', rs.label)}</span><span className="sb-short">{rs.label}</span>
           {st === D.RunState.failed && failure && (
-            <span className="sb-long sb-full secondary ellipsis" style={{ maxWidth: 260 }}> · {failure.diagnostic ? text(failure.diagnostic) : D.FailureKind[failure.kind]}</span>
+            <span className="sb-long sb-full secondary ellipsis" style={{ maxWidth: 260 }}> · {failure.diagnostic ? plainText(text(failure.diagnostic)) : D.FailureKind[failure.kind]}</span>
           )}
         </span>
         <span className="vdivider sb-not-min" />
@@ -507,7 +512,7 @@ export function IssueList({ workspace, session, tab, onDone }: { workspace: Work
     }
   }
   for (const d of session.diagnostics) {
-    issues.push({ id: d.id, error: d.error, title: d.message, detail: [d.card ? session.displayPath(d.card) : undefined, d.path, d.code].filter(Boolean).join(' · '), card: d.card, run: false })
+    issues.push({ id: d.id, error: d.error, title: d.message, detail: [d.card ? session.displayPath(d.card) : undefined, d.path, diagnosticCodeName(d.code)].filter(Boolean).join(' · '), card: d.card, run: false })
   }
   if (!issues.length) return <Empty title={L('問題はありません')} icon="checkmark.seal" />
   const reveal = (card: string[]) => {

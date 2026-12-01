@@ -1,3 +1,4 @@
+import { rpcErrorText } from '../wire/rpc'
 // The guide bird in the bottom-right corner (model/guide.ts): the bird, its
 // panel with the greeting, the demo offer, the tour and the replies with
 // their buttons, the rings it draws around what it talks about, and the
@@ -10,7 +11,8 @@ import { guide, GuideAction, GuideBubble, GuideItem, GuideScreen, GuideTour } fr
 import { canvasBirdBox, leadColor, perchScale } from '../model/helperBirds'
 import { useObserve } from '../model/observable'
 import { prefs } from '../model/prefs'
-import { errorText, key, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
+import { key } from '../model/documentValues'
 import type { WorkflowTab } from '../model/workspace'
 import { runAll } from './actions'
 import { ChatGPTSettings } from './chatgpt'
@@ -211,7 +213,7 @@ function actionEnabled(a: GuideAction): boolean {
 
 /** The elements the guide points at with `h`: the run button is also
  *  "stop"; "card:<id>" is also that Card inside a Card in Card on the screen. */
-export function targetSelector(h: string): string {
+function targetSelector(h: string): string {
   const t = h === 'stop' ? 'run' : h
   const sel = [`[data-guide="${CSS.escape(t)}"]`]
   if (t.startsWith('card:') && !t.slice(5).includes('/')) sel.push(`[data-guide^="card:"][data-guide$="/${CSS.escape(t.slice(5))}"]`)
@@ -413,7 +415,7 @@ export function GuideFlyer() {
 }
 
 /** What a button of the guide does, with the app's own controls. */
-export function makePerform(session?: ProjectSession, tab?: WorkflowTab) {
+function makePerform(session?: ProjectSession, tab?: WorkflowTab) {
   return (a: GuideAction) => {
     switch (a.kind) {
       case 'open_demo':
@@ -675,7 +677,7 @@ export function GuideSetupForm() {
       await api('/api/guide/check', {})
       await guide.finishSetup(true)
     } catch (e) {
-      setMessage(L('接続を確かめられませんでした（{0}）。キーを入れ直すか、ネットワークを確かめて再試行してください。', errorText(e)))
+      setMessage(L('接続を確かめられませんでした（{0}）。キーを入れ直すか、ネットワークを確かめて再試行してください。', rpcErrorText(e)))
     }
     setWorking(false)
   }
@@ -686,7 +688,7 @@ export function GuideSetupForm() {
       await api('/api/settings', { provider })
       await api('/api/settings/key', { provider, key: k })
     } catch (e) {
-      setMessage(L('キーを保存できませんでした: {0}', errorText(e)))
+      setMessage(L('キーを保存できませんでした: {0}', rpcErrorText(e)))
       return
     }
     setKey('')

@@ -16,12 +16,7 @@ namespace tsugumi::host {
 class Settings;
 struct Models {
   Models(sql::Db& db, Settings& settings, std::stop_token stop,
-         std::function<std::string(std::string)> scrub);
-  static auto StoredChatGPTModels(sql::Db& db) -> std::vector<std::string>;
-  static auto CatalogConnection(std::string_view provider,
-                                std::string_view profile,
-                                std::string_view account_profile = {})
-      -> std::string;
+         std::function<std::vector<std::string>()> redaction_strings);
   static auto ContextWindowTokens(sql::Db& db, std::string_view provider,
                                   std::string_view model,
                                   std::string_view profile = "desktop",
@@ -32,6 +27,6 @@ struct Models {
   sql::Db& db;
   Settings* host_settings;
   std::stop_token stop;
-  std::function<std::string(std::string)> scrub;
+  std::function<std::vector<std::string>()> redaction_strings;
 };
 }  // namespace tsugumi::host

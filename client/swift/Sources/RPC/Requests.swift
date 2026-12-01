@@ -72,14 +72,13 @@ public extension RPCClient {
     return out
   }
 
-  func run(baseRev: UInt64, opId: UUID, card: [String], propagate: Bool, maxConcurrency: UInt32 = 4) async throws -> Tsugumi_RPC_RunAcceptedT {
+  func run(baseRev: UInt64, opId: UUID, card: [String], propagate: Bool) async throws -> Tsugumi_RPC_RunAcceptedT {
     let r = Tsugumi_RPC_RunRequestT()
     r.baseRev = baseRev
     r.opId = opId.uuidString.lowercased()
     r.origin = "ui"
     r.card = cardPath(card)
     r.propagate = propagate
-    r.maxConcurrency = maxConcurrency
     return try await call(.runrequest, r)
   }
 
@@ -170,15 +169,21 @@ public extension RPCClient {
     return out
   }
 
-  func readArtifact(id: String, member: String?) async throws -> Data {
+  func readArtifact(id: String, member: String?, openAnyway: Bool = false) async throws -> Data {
     var out = Data()
     var offset: UInt64 = 0
+    var hash: String?
     while true {
       let r = Tsugumi_RPC_ArtifactReadRequestT()
       r.artifactId = id
+      r.openAnyway = openAnyway
       r.member = member
       r.offset = offset
       let c: Tsugumi_RPC_FileContentT = try await call(.artifactreadrequest, r)
+      if let hash, hash != c.hash {
+        throw RPCFailure(kind: .integrityError, diagnostic: String(localized: "読み込み中に成果物が変更されました。"))
+      }
+      hash = c.hash
       out.append(contentsOf: c.bytes)
       offset = c.nextOffset ?? offset
       if c.eof == true { break }
@@ -203,6 +208,39 @@ public extension RPCClient {
     let _: Tsugumi_RPC_AckT = try await call(.viewsendrequest, r)
   }
 
+  /// The picture of a view whose run ended, for the run's record.
+  func sendViewPicture(subscription: String, session: UUID, png: Data) async throws {
+    let r = Tsugumi_RPC_ViewPictureRequestT()
+    r.subscriptionId = subscription
+    r.session = session.uuidString.lowercased()
+    r.png = Array(png)
+    let _: Tsugumi_RPC_AckT = try await call(.viewpicturerequest, r)
+  }
+
+  /// The checkpoints a run reached, in the order reached.
+  func checkpoints(runId: String) async throws -> [Tsugumi_RPC_CheckpointReachedT] {
+    let r = Tsugumi_RPC_RunCheckpointsRequestT()
+    r.runId = runId
+    let reply: Tsugumi_RPC_RunCheckpointsT = try await call(.runcheckpointsrequest, r)
+    return reply.checkpoints.compactMap { $0 }
+  }
+
+  /// The pictures a run kept of its views.
+  func runViewPictures(runId: String) async throws -> [Tsugumi_RPC_RunViewPictureT] {
+    let r = Tsugumi_RPC_RunViewPicturesRequestT()
+    r.runId = runId
+    let reply: Tsugumi_RPC_RunViewPicturesT = try await call(.runviewpicturesrequest, r)
+    return reply.pictures.compactMap { $0 }
+  }
+
+  func readRunViewPicture(runId: String, session: String) async throws -> Data {
+    let r = Tsugumi_RPC_RunViewPictureReadRequestT()
+    r.runId = runId
+    r.session = session
+    let content: Tsugumi_RPC_RunViewPictureContentT = try await call(.runviewpicturereadrequest, r)
+    return Data(content.png)
+  }
+
   func returnViewCredit(subscription: String, session: UUID, bytes: UInt32, creditId: UInt64) async throws {
     let r = Tsugumi_RPC_ViewCreditRequestT()
     r.subscriptionId = subscription
@@ -212,18 +250,19 @@ public extension RPCClient {
     let _: Tsugumi_RPC_AckT = try await call(.viewcreditrequest, r)
   }
 
-  func closeView(session: UUID) async throws {
-    let r = Tsugumi_RPC_ViewCloseRequestT()
-    r.session = session.uuidString.lowercased()
-    let _: Tsugumi_RPC_AckT = try await call(.viewcloserequest, r)
-  }
-
   func saveView(viewId: UUID, baseRev: UInt64, view: [UInt8]) async throws -> Tsugumi_RPC_ViewSaveResultT {
     let r = Tsugumi_RPC_ViewSaveRequestT()
     r.viewId = viewId.uuidString.lowercased()
     r.baseViewRev = baseRev
     r.view = view
     return try await call(.viewsaverequest, r)
+  }
+
+  func cardDependencies(card: [String], atRev: UInt64? = nil) async throws -> Tsugumi_RPC_CardDependenciesResultT {
+    let r = Tsugumi_RPC_CardDependenciesRequestT()
+    r.card = cardPath(card)
+    r.atRev = atRev
+    return try await call(.carddependenciesrequest, r)
   }
 
   func evaluateNix(card: [String], expression: String, build: Bool = false, atRev: UInt64? = nil) async throws -> Tsugumi_RPC_EvaluateNixResultT {
@@ -249,13 +288,6 @@ public extension RPCClient {
     return try await call(.projectcacheclearrequest, r)
   }
 
-  func deleteRunScratch(opId: UUID, paths: [String]) async throws -> Tsugumi_RPC_RunScratchDeleteResultT {
-    let r = Tsugumi_RPC_RunScratchDeleteRequestT()
-    r.opId = opId.uuidString.lowercased()
-    r.paths = paths
-    return try await call(.runscratchdeleterequest, r)
-  }
-
   func cacheUsage() async throws -> Tsugumi_RPC_ProjectCacheUsageResultT {
     return try await call(.projectcacheusagerequest, Tsugumi_RPC_ProjectCacheUsageRequestT())
   }
@@ -279,14 +311,6 @@ public extension RPCClient {
     let r = Tsugumi_RPC_VersionCanvasRequestT()
     r.commit = commit
     return try await call(.versioncanvasrequest, r)
-  }
-
-  /// Makes the project a git repository (a demo's history becomes its versions).
-  func versionInit(opId: UUID, origin: String) async throws -> Tsugumi_RPC_VersionResultT {
-    let r = Tsugumi_RPC_VersionInitRequestT()
-    r.opId = opId.uuidString.lowercased()
-    r.origin = origin
-    return try await call(.versioninitrequest, r)
   }
 
   /// Names the current version (a commit of what is saved and an annotated tag).
@@ -328,12 +352,12 @@ public enum Change {
     return wrap(v, .setlayout)
   }
 
-  public static func putDefinition(id: String, cardJSON: String, readme: String? = nil, commentsJSON: String? = nil, keepNotes: Bool = false) -> Tsugumi_RPC_DocumentChangeT {
+  public static func putDefinition(id: String, card: Tsugumi_Document_CardT, readme: String? = nil, comments: Tsugumi_Document_CommentsT? = nil, keepNotes: Bool = false) -> Tsugumi_RPC_DocumentChangeT {
     let v = Tsugumi_RPC_PutDefinitionT()
     v.id = id
-    v.cardJson = cardJSON
+    v.card = card
     v.readme = readme
-    v.commentsJson = commentsJSON
+    v.comments = comments
     v.keepReadme = keepNotes
     v.keepComments = keepNotes
     return wrap(v, .putdefinition)

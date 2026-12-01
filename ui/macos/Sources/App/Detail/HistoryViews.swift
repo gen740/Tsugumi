@@ -28,12 +28,6 @@ enum ExecutionHistorySelection {
     if let active, available.contains(active) { return active }
     return available.first
   }
-
-  static func invocation(_ selected: UInt64?, previous: [UInt64], available: [UInt64]) -> UInt64? {
-    // Follow new calls only while the reader was already following the latest one.
-    if let selected, selected != previous.last, available.contains(selected) { return selected }
-    return available.last
-  }
 }
 
 /// Runs of one Card (filter by success/failure) → invocations → what one
@@ -47,17 +41,14 @@ struct CardExecutionView: View {
   @State private var runs: [Tsugumi_RPC_RunSummaryT] = []
   @State private var filter = Filter.all
   @State private var runId: String?
-  @State private var invocations: [Tsugumi_RPC_InvocationSummaryT] = []
-  @State private var batches: [Tsugumi_RPC_RunBatchT] = []
-  @State private var cursors: [String] = []
-  @State private var nextCursor: String?
+  @State private var calls = HistoryInvocationSelection()
+  @State private var batches: [Tsugumi_RPC_RunBatchT]?
   @State private var batchRevision = 0
-  @State private var invocation: UInt64?
+  private var invocation: UInt64? { calls.number }
   @State private var record: Tsugumi_RPC_RecordResultT?
   @State private var recordError: String?
   @State private var error: String?
   @State private var loaded = false
-  @State private var comparing = false
 
   enum Filter: String, CaseIterable, Identifiable {
     case all, succeeded, failed
@@ -86,14 +77,12 @@ struct CardExecutionView: View {
       await loadRuns()
     }
     .task { await observeBatchHistory(session) { batchRevision = $0 } }
-    .sheet(isPresented: $comparing) { RunComparisonView(session: session, runs: runs, initial: runId) { comparing = false } }
   }
 
   private struct DetailRefresh: Equatable {
     let runId: String?
     let invocation: UInt64?
     let execution: ExecutionHistoryRefresh
-    var cursor: String? = nil
     var batchRevision = 0
   }
 
@@ -116,25 +105,21 @@ struct CardExecutionView: View {
         VStack(spacing: 0) {
           Picker("", selection: $filter) { ForEach(Filter.allCases) { Text($0.title).tag($0) } }
             .pickerStyle(.segmented).labelsHidden().padding(6)
-          if runs.count > 1 {
-            HStack {
-              Spacer()
-              Button("実行を比較") { comparing = true }.fixedSize()
-            }.padding(6).fixedSize(horizontal: false, vertical: true)
-          }
-          List(selection: Binding(get: { runId }, set: selectRun)) {
+          List(selection: Binding(get: { runId }, set: pickRun)) {
             ForEach(filtered, id: \.status.runId) { r in
               if let id = r.status.runId {
-                Button { selectRun(id) } label: {
+                Button { pickRun(id) } label: {
                   ExecutionHistoryRunRow(run: r, target: session.displayPath(r.target.path))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
                 .tag(id)
               }
             }
           }
+          .listStyle(.plain)
           .overlay {
             if loaded && filtered.isEmpty {
               ContentUnavailableView(runs.isEmpty ? "実行履歴はありません" : "条件に合う実行はありません", systemImage: "clock")
@@ -151,29 +136,24 @@ struct CardExecutionView: View {
                 Label("呼び出しの記録を待っています", systemImage: "clock")
                   .lineLimit(1).help("呼び出しの記録を待っています")
               } else {
-                ExecutionHistoryInvocationPicker(invocations: invocations, selection: $invocation,
-                                                 paged: !cursors.isEmpty || nextCursor != nil)
+                ExecutionHistoryInvocationPicker(calls: $calls)
                 if let batch = selectedBatch, batch.executionList {
                   Text(verbatim: "×\(batch.invocationCount)").font(.caption.monospaced()).lineLimit(1)
                     .help("実行リストの要素数")
-                }
-                if !cursors.isEmpty || nextCursor != nil {
-                  Button { nextCursor = nil; cursors.removeLast() } label: { Image(systemName: "chevron.left") }
-                    .disabled(cursors.isEmpty).help("前の 500 回").accessibilityLabel(Text("前へ"))
-                  Button {
-                    if let next = nextCursor { nextCursor = nil; cursors.append(next) }
-                  } label: { Image(systemName: "chevron.right") }
-                    .disabled(nextCursor == nil).help("次の 500 回").accessibilityLabel(Text("次へ"))
                 }
               }
             } trailing: {
               if let runId {
                 DeleteRunCategory(session: session, runId: runId)
                 Button("ログ") { model.openLog(runId: runId, invocation: invocation) }
-                  .disabled(record?.exists == false).help("この呼び出しのログを「ログ」で開きます")
+                  .disabled(record?.exists != true).help("この呼び出しのログを「ログ」で開きます")
               }
             }
             Divider()
+            if calls.rejected {
+              Text("1 から \(calls.count) までの整数を入力してください。")
+                .font(.caption).foregroundStyle(.red)
+            }
             if waitingForInvocation {
               Text("呼び出しが記録されると表示します。")
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1)
@@ -182,11 +162,11 @@ struct CardExecutionView: View {
             } else if let recordError {
               ContentUnavailableView("履歴を読み込めませんでした", systemImage: "exclamationmark.triangle",
                                      description: Text(recordError))
-            } else if record == nil {
-              ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if record?.exists == false {
+            } else if (batches != nil && calls.count == 0) || record?.exists == false {
               ContentUnavailableView("この実行では呼び出されていません", systemImage: "circle.dotted",
                                      description: Text("実行の対象に含まれなかったか、入力がそろう前に実行が終わりました。"))
+            } else if record == nil {
+              ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
               detailForm
             }
@@ -196,7 +176,7 @@ struct CardExecutionView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .task(id: DetailRefresh(runId: runId, invocation: nil, execution: ExecutionHistoryRefresh(session: session, card: cardKey), cursor: cursors.last, batchRevision: batchRevision)) {
+    .task(id: DetailRefresh(runId: runId, invocation: nil, execution: ExecutionHistoryRefresh(session: session, card: cardKey), batchRevision: batchRevision)) {
       await loadInvocations()
     }
     .task(id: DetailRefresh(runId: runId, invocation: invocation, execution: ExecutionHistoryRefresh(session: session, card: cardKey), batchRevision: batchRevision)) {
@@ -205,14 +185,14 @@ struct CardExecutionView: View {
   }
 
   private var waitingForInvocation: Bool {
-    session.runActive && runId == session.currentRunId && invocations.isEmpty && record?.record == nil
+    session.runActive && runId == session.currentRunId && calls.count == 0 && record?.record == nil
   }
 
   private var selectedBatch: Tsugumi_RPC_RunBatchT? {
-    if let id = invocations.first(where: { $0.invocation == invocation })?.batchActivation {
-      return batches.first { $0.activation == id }
+    if let id = record?.record?.summary.batchActivation {
+      return batches?.first { $0.activation == id }
     }
-    return batches.last
+    return batches?.last
   }
 
   private var filtered: [Tsugumi_RPC_RunSummaryT] {
@@ -235,6 +215,14 @@ struct CardExecutionView: View {
   @ViewBuilder private var detailForm: some View {
     if let r = record {
       Form {
+        if let c = r.record?.checkpoint {
+          Section("チェックポイント") {
+            LabeledContent("届いた時刻", value: formatMillis(c.reachedAt))
+            LabeledContent("タイトル", value: c.title)
+            if !c.body.isEmpty { LabeledContent("本文") { Text(c.body).textSelection(.enabled) } }
+            LabeledContent("音", value: CheckpointSounds.label(c.sound))
+          }
+        }
         infoSection(r)
         if !ioRecorded, r.record?.inputs.isEmpty != false, r.record?.outputs.isEmpty != false {
           Section {
@@ -274,42 +262,28 @@ struct CardExecutionView: View {
     Section("情報") {
       LabeledContent("状態", value: r.status.state.label)
       if let mark = runMark(r.run.status) { LabeledContent("実行の種類", value: mark) }
-      if let s = r.record?.summary ?? invocations.first(where: { $0.invocation == invocation }) {
-        LabeledContent("呼び出し", value: invocationOrdinal(s, total: r.aggregate.calls))
-        LabeledContent("段階", value: String(describing: s.phase))
+      if let s = r.record?.summary {
+        LabeledContent("呼び出し", value: invocationOrdinal(s, total: calls.count))
+        if let index = s.batchIndex, let size = s.batchSize, size > 1 {
+          LabeledContent("実行リスト", value: "\(index)/\(size)")
+        }
+        if let label = s.implementationLabel, !label.isEmpty {
+          LabeledContent("実装名", value: label)
+        }
         LabeledContent("開始", value: formatMillis(s.startedAt))
         LabeledContent("終了", value: formatMillis(s.endedAt))
         if let d = s.durationMs { LabeledContent("所要時間", value: formatDuration(Double(d) / 1000)) }
+        if let cpu = s.cpuMs { LabeledContent("CPU 時間", value: formatDuration(Double(cpu) / 1000)) }
         if let service = s.executionService, !service.isEmpty {
           LabeledContent("実行サービス", value: service == "local" ? String(localized: "プロジェクトの実行環境") : service)
         }
-        ForEach(Array((r.record?.workerProbes ?? []).compactMap { $0 }.enumerated()), id: \.offset) { _, probe in
-          let name = probe.worker == "local" ? String(localized: "プロジェクトの実行環境") : probe.worker
-          let score = probe.score.map { $0.formatted() }
-          LabeledContent(name, value: probe.probe == nil && score != nil
-                         ? String(localized: "計測なし（同順位）")
-                         : score.map { "\(String(localized: "スコア")) \($0)" }
-                           ?? probe.unavailableReason ?? probe.failure ?? String(localized: "計測に失敗しました"))
-          if let output = probe.stdoutText, !output.isEmpty {
-            LabeledContent("計測の標準出力") { Text(output).textSelection(.enabled) }
-          }
-          if let output = probe.stderrText, !output.isEmpty {
-            LabeledContent("計測の標準エラー") { Text(output).textSelection(.enabled) }
-          }
-        }
         if s.executionState != .unspecified { LabeledContent("実行サービスの状態", value: s.executionState.label) }
-        if let system = s.executionSystem, !system.isEmpty { LabeledContent("CPU アーキテクチャ", value: system) }
-        if let job = s.executionJobId, !job.isEmpty {
-          LabeledContent("ジョブ ID", value: job).textSelection(.enabled)
+        if let service = s.executionService, !service.isEmpty, service != "local" {
           if r.run.status.failure?.kind == .interrupted {
             Text("Tsugumi の再起動により、この実行は中断されました。結果は回収されません。必要な Card を改めて実行してください。")
               .font(.caption).foregroundStyle(.secondary)
           }
         }
-        if let cpu = s.executionResources?.cpuMillis { LabeledContent("CPU 上限（ミリコア）", value: String(cpu)) }
-        if let memory = s.executionResources?.memoryBytes { LabeledContent("メモリ上限（バイト）", value: String(memory)) }
-        // A Card built for another system (its `system` setting): what ran it.
-        if let e = s.emulator, !e.isEmpty { LabeledContent("エミュレーター", value: e).textSelection(.enabled) }
         // Card secret names handed to the process; their values are never recorded.
         let secrets = s.secrets.compactMap { $0 }
         if !secrets.isEmpty { LabeledContent("渡したシークレット", value: secrets.joined(separator: ", ")).textSelection(.enabled) }
@@ -319,7 +293,12 @@ struct CardExecutionView: View {
       }
       if let f = r.status.failure {
         LabeledContent("失敗の種類", value: String(describing: f.kind))
-        Text(f.diagnostic ?? "").textSelection(.enabled).foregroundStyle(.red)
+        if let plain = f.plainText, plain != f.diagnosticText {
+          Text(plain).textSelection(.enabled).foregroundStyle(.red)
+          Text(f.diagnosticText ?? "").font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
+        } else {
+          Text(f.diagnosticText ?? "").textSelection(.enabled).foregroundStyle(.red)
+        }
         let args = f.args.compactMap { $0 }
         if let source = args.first(where: { $0.key == "source" })?.value,
            let rawLine = args.first(where: { $0.key == "line" })?.value,
@@ -338,9 +317,9 @@ struct CardExecutionView: View {
     }
   }
 
-  private func invocationOrdinal(_ s: Tsugumi_RPC_InvocationSummaryT, total: UInt64?) -> String {
+  private func invocationOrdinal(_ s: Tsugumi_RPC_InvocationSummaryT, total: UInt64) -> String {
     let n = s.invocation ?? 0
-    guard let total, total > 1 else { return String(localized: "\(n) 回目（この実行で 1 回だけ）") }
+    guard total > 1 else { return String(localized: "\(n) 回目（この実行で 1 回だけ）") }
     return String(localized: "\(n) 回目（この実行で \(total) 回）")
   }
 
@@ -360,39 +339,45 @@ struct CardExecutionView: View {
     loaded = true
   }
 
+  /// A person chose the run: the views show the pictures it kept of them.
+  private func pickRun(_ id: String?) {
+    selectRun(id)
+    guard let id, !(session.runActive && id == session.currentRunId) else { return }
+    Task { await session.showRunPictures(id) }
+  }
+
   private func selectRun(_ id: String?) {
     guard runId != id else { return }
     runId = id
-    invocations = []
-    batches = []
-    cursors = []
-    nextCursor = nil
-    invocation = nil
+    calls = HistoryInvocationSelection()
+    batches = nil
     record = nil
     recordError = nil
   }
 
   private func loadInvocations() async {
     guard let rpc = session.rpc, let selectedRun = runId else { return }
-    let cursor = cursors.last
-    let result = try? await rpc.invocations(runId: selectedRun, card: path(cardKey), cursor: cursor)
-    guard !Task.isCancelled, runId == selectedRun, cursor == cursors.last else { return }
-    let page = result?.records.compactMap { $0 } ?? []
-    batches = result?.batches.compactMap { $0 } ?? []
-    nextCursor = result?.nextCursor
-    invocation = ExecutionHistorySelection.invocation(invocation, previous: invocations.compactMap { $0.invocation },
-                                                       available: page.compactMap { $0.invocation })
-    invocations = page
+    do {
+      let page = try await rpc.latestInvocations(runId: selectedRun)
+      guard !Task.isCancelled, runId == selectedRun else { return }
+      let latest = page.records.compactMap { $0 }.first { key($0.card.path) == cardKey }
+      calls.update(latest: latest?.invocation ?? 0, record: record)
+      batches = page.batches.compactMap { $0 }.filter { key($0.card.path) == cardKey }
+    } catch {
+      guard !Task.isCancelled, runId == selectedRun else { return }
+      self.error = String(localized: "履歴を読み込めません: \(String(describing: error))")
+    }
   }
 
   private func loadRecord() async {
     guard let rpc = session.rpc, let selectedRun = runId else { record = nil; return }
-    let selectedInvocation = invocation
+    guard let selectedInvocation = invocation else { record = nil; return }
+    if selectedInvocation != record?.selectedInvocation { record = nil }
     do {
-      let next = try await rpc.record(runId: selectedRun, card: path(cardKey), invocation: selectedInvocation,
-                                      followLatest: selectedInvocation == nil)
+      let next = try await rpc.record(runId: selectedRun, card: path(cardKey), invocation: selectedInvocation)
       guard !Task.isCancelled, runId == selectedRun, invocation == selectedInvocation else { return }
       record = next
+      if next.run.status.endedAt != nil { calls.update(latest: calls.count, record: next) }
       recordError = nil
     } catch {
       guard !Task.isCancelled, runId == selectedRun, invocation == selectedInvocation else { return }
@@ -408,7 +393,9 @@ struct ExecutionHistoryRunRow: View {
 
   var body: some View {
     HStack {
-      Image(systemName: run.status.state.symbol).foregroundStyle(run.status.state.color)
+      Image(systemName: run.status.state.symbol)
+        .foregroundStyle(run.status.state.color)
+        .frame(width: 18)
       VStack(alignment: .leading) {
         if let id = run.status.runId {
           Text("実行 ID \(id)").font(.callout.monospacedDigit().weight(.medium)).lineLimit(1)
@@ -445,48 +432,6 @@ struct ExecutionHistoryPanes<Runs: View, Detail: View>: View {
   }
 }
 
-/// Which call of the Card this is. A Card is called once each time its inputs
-/// are all there (once per element of an execution list), so most runs have
-/// one call: that is said, with no menu of one item.
-struct ExecutionHistoryInvocationPicker: View {
-  let invocations: [Tsugumi_RPC_InvocationSummaryT]
-  @Binding var selection: UInt64?
-  /// More calls than one page (500) shows.
-  var paged = false
-
-  static let explanation = String(localized: "Card は入力がそろうたびに 1 回呼び出されます（実行リストなら要素ごと）。ほかの実行の呼び出しは左の一覧で実行を選びます。")
-
-  var body: some View {
-    Text("呼び出し").fixedSize().accessibilityHidden(true)
-      .anchorPreference(key: ExecutionHistoryControlBounds.self, value: .bounds) { ["label": $0] }
-    Group {
-      if invocations.count <= 1 && !paged {
-        Text(invocations.first.map { Self.label($0) + " · " + String(localized: "この実行で 1 回だけ") } ?? String(localized: "呼び出しなし"))
-          .lineLimit(1).truncationMode(.middle)
-          .frame(minWidth: 0, maxWidth: 320, alignment: .leading)
-      } else {
-        Picker("呼び出し", selection: $selection) {
-          ForEach(invocations, id: \.invocation) { i in Text(Self.label(i)).lineLimit(1).tag(i.invocation) }
-        }
-        .pickerStyle(.menu).labelsHidden().frame(minWidth: 0, maxWidth: 320)
-        Text(paged ? String(localized: "500 回ずつ") : String(localized: "全 \(invocations.count) 回"))
-          .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-      }
-    }
-    .help(Self.explanation)
-    .anchorPreference(key: ExecutionHistoryControlBounds.self, value: .bounds) { ["invocation": $0] }
-  }
-
-  static func label(_ i: Tsugumi_RPC_InvocationSummaryT) -> String {
-    String(localized: "\(i.invocation ?? 0) 回目") + " · " + i.state.label
-      // A call of an execution list says which element it took.
-      + (i.batchIndex.flatMap { index in i.batchSize.flatMap { $0 > 1 ? " · " + String(localized: "実行リスト \(index)/\($0)") : nil } } ?? "")
-      // A named implementation (run list label or swept values) says which one it ran.
-      + (i.implementationLabel.flatMap { $0.isEmpty ? nil : " · " + $0 } ?? "")
-      + (i.durationMs.map { " · \(formatDuration(Double($0) / 1000))" } ?? "")
-  }
-}
-
 /// The invocation controls on one row, with room kept for the trailing actions.
 struct ExecutionHistoryDetailHeader<InvocationControls: View, Trailing: View>: View {
   @ViewBuilder var invocationControls: () -> InvocationControls
@@ -500,14 +445,6 @@ struct ExecutionHistoryDetailHeader<InvocationControls: View, Trailing: View>: V
     }
     .lineLimit(1)
     .padding(6).fixedSize(horizontal: false, vertical: true)
-  }
-}
-
-/// Control bounds let offscreen layout tests inspect SwiftUI and AppKit pickers alike.
-struct ExecutionHistoryControlBounds: PreferenceKey {
-  static var defaultValue: [String: Anchor<CGRect>] { [:] }
-  static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
-    value.merge(nextValue(), uniquingKeysWith: { _, next in next })
   }
 }
 
@@ -530,6 +467,7 @@ private struct DeleteRunCategory: View {
       Button("標準出力と標準エラー") { prepare(.logs, String(localized: "標準出力と標準エラー")) }
       Button("値") { prepare(.values, String(localized: "値")) }
       Button("成果物") { prepare(.artifacts, String(localized: "成果物")) }
+      Button("ビューの画像") { prepare(.views, String(localized: "ビューの画像")) }
     }
     .disabled(busy || session.runActive || !session.connected)
     .confirmationDialog(
@@ -646,6 +584,8 @@ private struct ArtifactFilesView: View {
   @State private var artifacts: [Tsugumi_RPC_ArtifactInfoT] = []
   @State private var loaded = false
   @State private var error: String?
+  @State private var preview: EvidenceTarget?
+  @State private var choice: BrokenArtifactChoice?
   @State private var exporting = false
 
   var body: some View {
@@ -667,7 +607,7 @@ private struct ArtifactFilesView: View {
                 Text("ファイルはありません").foregroundStyle(.secondary)
               }
               ForEach(members, id: \.path) { member in
-                fileRow(member, artifactID: artifact.artifactId)
+                fileRow(member, artifact: artifact)
               }
             } header: {
               artifactHeading(artifact)
@@ -685,6 +625,9 @@ private struct ArtifactFilesView: View {
         Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled).padding(8)
       }
     }
+    .sheet(item: $preview) { EvidenceView(session: session, target: $0) }
+    .brokenArtifactDialog($choice, session: session, onDeleted: { Task { await loadFiles() } },
+                          onError: { error = $0.localizedDescription })
     .task(id: ExecutionHistoryRefresh(session: session, card: cardKey)) { await loadFiles() }
   }
 
@@ -696,6 +639,11 @@ private struct ArtifactFilesView: View {
       } else {
         Text(verbatim: outputs.joined(separator: ", ")).font(.body.monospaced())
       }
+      if artifact.broken == true {
+        Button { preview = EvidenceTarget.parse("artifact:\(artifact.artifactId)") } label: {
+          Label("壊れています", systemImage: "exclamationmark.triangle")
+        }.buttonStyle(.borderless)
+      }
       if let label = artifact.label {
         Text(verbatim: label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
       }
@@ -703,14 +651,17 @@ private struct ArtifactFilesView: View {
     .help(artifact.relativeLocation ?? "")
   }
 
-  private func fileRow(_ member: Tsugumi_RPC_ArtifactMemberT, artifactID: String) -> some View {
+  private func fileRow(_ member: Tsugumi_RPC_ArtifactMemberT, artifact: Tsugumi_RPC_ArtifactInfoT) -> some View {
     HStack {
       Image(systemName: "doc").foregroundStyle(.secondary)
       Text(verbatim: member.path).lineLimit(1).truncationMode(.middle).help(member.path)
       Spacer()
       Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: member.sizeBytes ?? 0), countStyle: .file))
         .font(.caption).foregroundStyle(.secondary)
-      Button { Task { await download(artifactID, member: member.path) } } label: { Image(systemName: "arrow.down.to.line") }
+      Button {
+        if artifact.broken == true { askToOpen(artifact, member: member.path) }
+        else { Task { await download(artifact, member: member.path) } }
+      } label: { Image(systemName: "arrow.down.to.line") }
         .buttonStyle(.borderless)
         .disabled(exporting)
         .help("コピーを保存…")
@@ -736,7 +687,13 @@ private struct ArtifactFilesView: View {
     loaded = true
   }
 
-  private func download(_ artifact: String, member: String) async {
+  private func askToOpen(_ artifact: Tsugumi_RPC_ArtifactInfoT, member: String) {
+    choice = BrokenArtifactChoice(runId: artifact.runId) {
+      Task { await download(artifact, member: member, openAnyway: true) }
+    }
+  }
+
+  private func download(_ artifact: Tsugumi_RPC_ArtifactInfoT, member: String, openAnyway: Bool = false) async {
     guard let rpc = session.rpc, !exporting else { return }
     exporting = true
     defer { exporting = false }
@@ -744,7 +701,10 @@ private struct ArtifactFilesView: View {
     panel.nameFieldStringValue = (member as NSString).lastPathComponent
     guard await panel.begin() == .OK, let destination = panel.url else { return }
     do {
-      try await rpc.readArtifact(id: artifact, member: member).write(to: destination, options: .atomic)
+      try await rpc.readArtifact(id: artifact.artifactId, member: member, openAnyway: openAnyway).write(to: destination, options: .atomic)
+    } catch let failure as RPCFailure where failure.kind == .integrityError && !openAnyway {
+      await loadFiles()
+      askToOpen(artifact, member: member)
     } catch { self.error = error.localizedDescription }
   }
 }

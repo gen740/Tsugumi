@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/sqlite.hh"
@@ -19,13 +20,13 @@ auto SkillScope(std::string_view text)
 auto ScopedSkillTask(std::string_view text, const std::string& name,
                      const std::vector<std::string>& cards,
                      const std::string& instruction)
-    -> ::tsugumi::json::Members;
+    -> Tsugumi::Agent::HelperTaskT;
 auto SelectScopedSkill(const Tsugumi::Host::SkillsListT& catalog,
                        const std::vector<std::string>& names,
                        const std::string& explicit_name,
                        const std::vector<std::string>& cards,
                        const std::string& instruction)
-    -> std::optional<::tsugumi::json::Members>;
+    -> std::optional<Tsugumi::Agent::HelperTaskT>;
 auto BundledSkill(const std::string& path) -> std::string;
 auto ReadSkill(const std::filesystem::path& root,
                const std::filesystem::path& file) -> std::string;

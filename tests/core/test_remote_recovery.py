@@ -1,7 +1,7 @@
 """Core RPC handles lost replies within a core lifetime and interrupts runs after restart."""
 
+import copy
 import hashlib
-import json
 import os
 import secrets
 import signal
@@ -17,6 +17,7 @@ from pathlib import Path
 import flatbuffers
 import pytest
 from harness import remote_worker as R
+from harness.document import document_fields, project_table
 from harness.fixtures import add_worker, worker_project
 from harness.scenario import Project
 from harness.scenario import FILE_OUTPUT
@@ -66,7 +67,9 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.registered_server = self.server_id
         self.resource_limits = True
         self.catalog_resource_limits = True
-        self.catalog_contract = 3
+        self.catalog_contract = R.WORKER_CONTRACT
+        # hostd's reason for a worker it found built from another revision.
+        self.catalog_outdated = None
         self.probe_overrides = {}
         self.receipts = {}
         self.view_messages = []
@@ -85,6 +88,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.blob_contents = {}
         self.specs = {}
         self.catalog_system = self.system
+        self.second_system = None
         self.results = {}
         self.stall = None
         self.skip_stall = 0
@@ -100,11 +104,15 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         # A running job's framed log, served by status requests from the
         # core's cursor; hidden ones appear only once the job has stopped.
         self.live_logs = {}
+        # job -> (JobActivity, detail) a running job reports.
+        self.activities = {}
+        # job -> (derivations building, CPU ms) a running job reports.
+        self.progress = {}
         self.hidden_live_logs = False
         self.log_offsets = []
         self.live_displays = {}
 
-    def finish(self, job, *, result_fault=None, logs=None, log_truncated=False):
+    def finish(self, job, *, result_fault=None, logs=None):
         def blob(data):
             digest = hashlib.sha256(data).hexdigest()
             self.results[digest] = data
@@ -116,14 +124,14 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         result = WorkerResultT(outputs=[output], created=created)
         message = WorkerMessageT(callId=1, valueType=WorkerPayload.WorkerResult, value=result)
         buffer = flatbuffers.Builder(128)
-        buffer.Finish(message.Pack(buffer), file_identifier=b"TSW1")
+        buffer.Finish(message.Pack(buffer), file_identifier=b"TSW0")
         files = {
             "environment": R.pack(R.ResultEnvironmentT(
-                paths=["/nix/store/00000000000000000000000000000000-mock"],
+                realized=True,
                 directories=["artifacts", "artifacts/0"],
-                built=True, logTruncated=log_truncated,
+                built=True,
             )),
-            "logs": R.log_entries((LogStream.standard_output, "one recovered message\n")),
+            "logs": R.log_entries((LogStream.output, "one recovered message\n")),
         }
         files = {"files/artifacts/0/result.txt": b"retained after shutdown\n", **files}
         if logs is not None:
@@ -147,19 +155,32 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
         self.core_ids.add(R.string(q.coreLifeId))
         kind, body = q.bodyType, q.body
         caps = R.CapabilitiesT(serverId=self.registered_server, nativeSystem=self.system, systems=[self.system],
+                               cpuCapacityMillis=500, memoryCapacityBytes=256 << 20,
                                resourceLimits=self.resource_limits, maxJobs=8, workerContract=R.WORKER_CONTRACT)
         if kind == R.RequestBody.CatalogRequest:
             caps.resourceLimits = self.catalog_resource_limits
             caps.workerContract = self.catalog_contract
             caps.nativeSystem = self.catalog_system
             caps.systems = [self.catalog_system]
-            return R.reply(R.ReplyBody.Catalog, R.CatalogT(services=[
-                R.TargetT(id="local", available=False, capabilities=caps),
-                R.TargetT(id="cluster", available=True, capabilities=caps),
-            ]))
+            cluster = R.TargetT(id="cluster", available=True, capabilities=caps)
+            if self.catalog_outdated:
+                cluster.available = False
+                cluster.unavailableReason = self.catalog_outdated
+                cluster.capabilities = copy.copy(caps)
+                cluster.capabilities.workerContract = R.WORKER_CONTRACT + 1
+            services = [R.TargetT(id="local", available=False, capabilities=caps), cluster]
+            if self.second_system:
+                other = copy.copy(caps)
+                other.nativeSystem = self.second_system
+                other.systems = [self.second_system]
+                services.append(R.TargetT(id="other", available=True, capabilities=other))
+            return R.reply(R.ReplyBody.Catalog, R.CatalogT(services=services))
         if self.server_id != self.registered_server:
             return R.failure(R.ErrorCode.RegistrationChanged, "execution service was replaced")
         if kind == R.RequestBody.ProbeRequest:
+            if R.string(q.service) == "other":
+                caps.nativeSystem = self.second_system
+                caps.systems = [self.second_system]
             caps.instanceId = self.instance
             for key, value in self.probe_overrides.items():
                 setattr(caps, key, value)
@@ -229,6 +250,10 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
             resultSha256=state.get("result_sha256"), diagnostic=state.get("diagnostic"),
             logTruncated=state.get("log_truncated", False))
         status.viewInputReady = state["state"] == "running"
+        if state["state"] == "running" and job in self.activities:
+            status.activity, status.activityDetail = self.activities[job]
+        if state["state"] == "running" and job in self.progress:
+            status.building, status.cpuMs = self.progress[job]
         log = self.live_logs.get(job, b"")
         # Status and Cancel replies carry a slice of the log from the cursor.
         if body.logLimit and log and (
@@ -382,10 +407,10 @@ def running_job(project, remote_gateway, core_factory, tmp_path, request):
     limit = getattr(request, "param", 128 << 20)
     if hasattr(request, "param"):
         snapshot = client.call("ProjectInspectRequest")
-        config = json.loads(text(snapshot.projectJson))
+        config = document_fields(snapshot.project)
         config["logLimitBytes"] = limit
         client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                    changes=[change("SetProject", json=json.dumps(config))])
+                    changes=[change("SetProject", project=project_table(config))])
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     job_id = text(live.executionJobId)
@@ -401,10 +426,12 @@ def running_job(project, remote_gateway, core_factory, tmp_path, request):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("workerContract", 0),
+    ("workerContract", None),
     ("workerContract", 1),
     ("serverId", "3" * 64),
     ("resourceLimits", False),
+    ("cpuCapacityMillis", 499),
+    ("memoryCapacityBytes", (256 << 20) - 1),
     ("maxJobs", 0),
 ])
 def test_incompatible_remote_gateway_prevents_upload(project, remote_gateway, core_factory, tmp_path, field, value):
@@ -441,6 +468,20 @@ def test_resource_limits_check_both_catalog_and_live_worker(project, remote_gate
     assert remote_gateway.submit_count == 0
 
 
+def test_a_run_refuses_an_out_of_date_worker_before_any_preparation(project, remote_gateway, core_factory, tmp_path):
+    """hostd lists a worker built from another revision as unavailable: with no other worker the run
+    does not start, saying so, and nothing reaches the worker."""
+    remote_gateway.catalog_outdated = (f"Worker cluster is out of date (worker contract {R.WORKER_CONTRACT + 1}; this Tsugumi uses "
+                                       f"contract {R.WORKER_CONTRACT}). Rebuild the worker from this Tsugumi revision")
+    client = core_factory(mocked_builds=True).connect()
+    worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={}, systems=[Gateway.system])
+    with pytest.raises(RpcFailure) as failure:
+        start_run(client, "work", propagate=False)
+    assert failure.value.kind == "validation_failed"
+    assert remote_gateway.catalog_outdated in str(failure.value) + repr(vars(failure.value.failure))
+    assert not remote_gateway.blobs and remote_gateway.submit_count == 0
+
+
 def test_target_comes_from_fresh_probe(project, remote_gateway, core_factory, tmp_path):
     """Assignment evaluates for the worker's current system, even with a stale catalog."""
     remote_gateway.catalog_system = "x86_64-linux"
@@ -449,17 +490,33 @@ def test_target_comes_from_fresh_probe(project, remote_gateway, core_factory, tm
     client = core_factory(mocked_builds=True).connect()
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={},
                    systems=["aarch64-linux"])
+    dependencies = client.call("CardDependenciesRequest", card=path("work"))
+    assert text(dependencies.system) == "aarch64-linux" and not dependencies.built
+    assert not remote_gateway.blobs and remote_gateway.submit_count == 0
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     spec = remote_gateway.specs[text(live.executionJobId)]
-    assert R.string(spec.system) == text(live.executionSystem) == "aarch64-linux"
-    assert R.string(spec.derivation).endswith(".drv")
+    assert R.string(spec.system) == "aarch64-linux"
+    assert R.string(spec.derivation) == text(dependencies.derivation)
     invocation = R.InvocationT.InitFromPackedBuf(remote_gateway.blob_contents[R.string(spec.invocationSha256)])
-    assert R.string(invocation.archiveSha256) in [R.string(d) for d in spec.inputBlobs]
-    assert R.string(invocation.callSha256) in [R.string(d) for d in spec.inputBlobs]
-    assert remote_gateway.blob_contents[R.string(invocation.archiveSha256)] == b"test Nix derivation archive"
+    assert {R.string(d) for d in spec.inputBlobs} == {
+        R.string(spec.invocationSha256), R.string(invocation.callSha256),
+    }
     remote_gateway.finish(text(live.executionJobId))
     assert wait_run(client, run_id).state == RunState.succeeded
+
+
+def test_dependencies_require_one_build_target_without_placing_a_job(
+        project, remote_gateway, core_factory, tmp_path):
+    remote_gateway.second_system = "aarch64-linux"
+    client = core_factory(mocked_builds=True).connect()
+    worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={},
+                   systems=[remote_gateway.system, remote_gateway.second_system])
+    with pytest.raises(RpcFailure) as ambiguous:
+        client.call("CardDependenciesRequest", card=path("work"))
+    assert ambiguous.value.kind == "unsupported"
+    assert "different Card build plans" in str(ambiguous.value)
+    assert not remote_gateway.blobs and remote_gateway.submit_count == 0
 
 
 def test_evaluation_failure_prevents_transfer(project, remote_gateway, core_factory):
@@ -481,7 +538,6 @@ def test_remote_job_without_resource_limits(project, remote_gateway, core_factor
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={}, systems=[Gateway.system])
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
-    assert live.executionResources is None
     spec = remote_gateway.specs[text(live.executionJobId)]
     assert spec.cpuMillis == spec.memoryBytes == 0
     remote_gateway.finish(text(live.executionJobId))
@@ -548,14 +604,12 @@ def test_remote_view_messages_do_not_wait_for_another_routes_reply(
     assert remote_gateway.view_stalled.wait(5)
     try:
         ui.call("ViewSendRequest", session=plot, to="work", bytes=payload)
-        ui.call("ViewCloseRequest", session=plot)
         deadline = time.monotonic() + 5
-        while len(remote_gateway.view_messages) < 3 and time.monotonic() < deadline:
+        while len(remote_gateway.view_messages) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert remote_gateway.view_messages[0] == (job, ViewEventKind.Message, notes_route, payload)
-        assert remote_gateway.view_messages[1:] == [
+        assert remote_gateway.view_messages == [
+            (job, ViewEventKind.Message, notes_route, payload),
             (job, ViewEventKind.Message, plot_route, payload),
-            (job, ViewEventKind.Close, plot_route, b""),
         ]
     finally:
         remote_gateway.resume.set()
@@ -568,10 +622,10 @@ def test_remote_result_cannot_exceed_the_project_output_budget(project, remote_g
     client = core_factory(mocked_builds=True).connect()
     worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={}, systems=[Gateway.system])
     snapshot = client.call("ProjectInspectRequest")
-    config = json.loads(text(snapshot.projectJson))
+    config = document_fields(snapshot.project)
     config[field] = 0
     client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProject", json=json.dumps(config))])
+                changes=[change("SetProject", project=project_table(config))])
     run_id = start_run(client, "work", propagate=False)
     live = wait_for_state(client, run_id, RemoteExecutionState.running)
     job_id = text(live.executionJobId)
@@ -582,7 +636,7 @@ def test_remote_result_cannot_exceed_the_project_output_budget(project, remote_g
 
 
 @pytest.mark.parametrize("fault", ["artifact", "escape", "size", "oversize", "log", "display"])
-def test_invalid_remote_results_do_not_publish_outputs(running_job, fault):
+def test_invalid_remote_results_do_not_publish_outputs(running_job, project, fault):
     """The core validates output bytes and result members before publishing an artifact."""
     gateway, _, client, run_id, job_id = running_job
     gateway.finish(job_id, result_fault=fault)
@@ -591,13 +645,15 @@ def test_invalid_remote_results_do_not_publish_outputs(running_job, fault):
     assert record.summary.state == CardState.failed and record.summary.failure
     assert not record.outputs
     assert not client.call("ArtifactListRequest", runId=run_id, card=path("work")).artifacts
+    assert not list((project / ".tsugumi/artifacts" / run_id).rglob("result.txt"))
 
 
 def test_rolled_back_remote_journal_leaves_no_gap(running_job, project):
     gateway, _, client, run_id, job_id = running_job
     with sqlite3.connect(project / ".tsugumi" / "runs.sqlite") as db:
         db.execute("""
-            CREATE TRIGGER reject_invocation BEFORE INSERT ON invocations
+            CREATE TRIGGER reject_invocation BEFORE UPDATE OF record ON invocations
+            WHEN NEW.record<>0
             BEGIN SELECT RAISE(ABORT, 'test invocation write failed'); END
         """)
     rolled_back = "remote journal entry that must roll back"
@@ -610,6 +666,7 @@ def test_rolled_back_remote_journal_leaves_no_gap(running_job, project):
         assert rolled_back not in saved
         assert any(line.partition(" · ")[2].startswith("failed: ")
                    for line in saved.splitlines())
+        assert all(line.endswith("Z]") for line in saved.splitlines())
         assert journal.sizeBytes == journal.nextOffset == len(saved.encode())
 
 
@@ -637,8 +694,8 @@ def test_log_read_reports_corrupt_chunk_offsets(running_job, project):
     gateway.finish(job_id, logs=R.log_entries((LogStream.build, "x" * 70000)))
     assert wait_run(client, run_id).state == RunState.succeeded
     with sqlite3.connect(project / ".tsugumi" / "runs.sqlite") as db:
-        db.execute("UPDATE logs SET inv_off=inv_off+10 WHERE run_id=? AND stream=? AND inv_off=65536",
-                   (run_id, LogStream.build))
+        db.execute("UPDATE log_frames SET offset=offset+10 WHERE run=(SELECT seq FROM runs WHERE run_id=?) "
+                   "AND stream=? AND offset>0", (run_id, LogStream.build))
 
     with pytest.raises(RpcFailure) as error:
         client.call("LogRangeRequest", runId=run_id, card=path("work"), invocation=1,
@@ -683,7 +740,9 @@ def test_long_terminal_redraw_is_consistent_in_forward_and_reverse_pages(running
     ("registration_replaced", True),
 ])
 def test_core_restart_interrupts_the_external_job(running_job, outage, completed):
-    """A new core never fetches old results, even after transport returns."""
+    """A new core never fetches old results, even after transport returns.
+
+    The interrupted invocation has ended, so its job scratch is released."""
     gateway, daemon, client, run_id, job_id = running_job
     if outage == "offline":
         gateway.online = False
@@ -695,15 +754,19 @@ def test_core_restart_interrupts_the_external_job(running_job, outage, completed
     daemon.restart(crash=True)
     client = daemon.connect()
     assert client.call("RunStatusRequest", runId=run_id).state == RunState.failed
-    interrupted = wait_for_state(client, run_id, RemoteExecutionState.interrupted, CardState.failed)
+    # The finished record keeps no job ID or remote state.
+    interrupted = wait_invocation(client, run_id, "work", lambda row: row.state == CardState.failed)
     assert interrupted.endedAt is not None
-    assert text(interrupted.executionJobId) == job_id
+    assert not interrupted.executionJobId and not interrupted.executionState
     assert interrupted.failure.kind == FailureKind.interrupted
     gateway.online = True
     gateway.registered_server = gateway.server_id
     gateway.cancel_received.wait()
     assert job_id in gateway.cancelled
-    assert job_id not in gateway.released
+    deadline = time.monotonic() + 15
+    while job_id not in gateway.released and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert job_id in gateway.released
     assert gateway.receipts[job_id]["state"] == ("succeeded" if completed else "cancelled")
     assert len(gateway.core_ids) == 2
     record = client.call("RunRecordRequest", runId=run_id, card=path("work")).record
@@ -806,23 +869,98 @@ def test_core_shutdown_releases_an_unresponsive_gateway(running_job, mode, opera
     assert daemon.proc.wait() == 0
     assert gateway.receipts[job_id]["state"] == "running"
 
+    with sqlite3.connect(daemon.project / ".tsugumi/runs.sqlite") as db:
+        terminal = db.execute("SELECT state, ended_at FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    assert terminal[1] is not None
     gateway.stall = None
     gateway.hold_cancel = False
     gateway.resume.set()
     daemon.restart()
     client = daemon.connect()
-    interrupted = wait_for_state(client, run_id, RemoteExecutionState.interrupted, CardState.failed)
+    run = client.call("RunStatusRequest", runId=run_id)
+    assert (run.state, run.endedAt) == terminal
+    # The finished record keeps no job ID or remote state.
+    interrupted = wait_invocation(client, run_id, "work", lambda row: row.state == CardState.failed)
     assert interrupted.endedAt is not None
-    assert text(interrupted.executionJobId) == job_id
+    assert not interrupted.executionJobId and not interrupted.executionState
     assert interrupted.failure.kind == FailureKind.interrupted
     assert gateway.download_count == 0 and gateway.submit_count == 1
+
+
+def test_remote_waiting_and_building_reach_the_invocation(running_job):
+    """What the job does on the worker is the invocation's live activity."""
+    from Tsugumi.Data.ExecutionActivity import ExecutionActivity
+    gateway, daemon, client, run_id, job_id = running_job
+
+    def activity(expected, detail=None):
+        return wait_invocation(client, run_id, "work", lambda row: row.executionActivity == expected
+                               and (detail is None or text(row.executionActivityDetail) == detail))
+
+    gateway.activities[job_id] = (R.JobActivity.StoreWait, "")
+    waiting = activity(ExecutionActivity.waiting_store)
+    assert waiting.state == CardState.running and not waiting.executionActivityDetail
+    gateway.activities[job_id] = (R.JobActivity.Building, "nupipeline-1.0")
+    activity(ExecutionActivity.building, "nupipeline-1.0")
+    gateway.activities[job_id] = (R.JobActivity.Card, "")
+    activity(ExecutionActivity.running)
+    gateway.finish(job_id)
+    assert wait_run(client, run_id).state == RunState.succeeded
+    record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=1).record
+    # The activity is live only; the finished record keeps none.
+    assert record.summary.executionActivity == ExecutionActivity.unspecified
+    assert record.summary.executionLastActivity == ExecutionActivity.unspecified
+
+
+def test_a_job_stopped_while_the_worker_builds_records_no_activity(running_job):
+    """The remote activity is live only: the finished record keeps none."""
+    from Tsugumi.Data.ExecutionActivity import ExecutionActivity
+    gateway, daemon, client, run_id, job_id = running_job
+    gateway.activities[job_id] = (R.JobActivity.Building, "nupipeline-1.0")
+    wait_invocation(client, run_id, "work", lambda row: row.executionActivity == ExecutionActivity.building)
+    assert client.call("RunCancelRequest", runId=run_id).state == RunState.cancelling
+    assert wait_run(client, run_id).state == RunState.cancelled
+    summary = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=1).record.summary
+    assert summary.executionActivity == ExecutionActivity.unspecified
+    assert summary.executionLastActivity == ExecutionActivity.unspecified
+
+
+def test_run_status_tells_a_silent_working_step_from_a_waiting_one(running_job):
+    """The Agent's run_status shows what the job does and its CPU time, so a
+    long silent build is not taken for stuck."""
+    from Tsugumi.Data.ExecutionActivity import ExecutionActivity
+    gateway, _, client, run_id, job_id = running_job
+
+    def active(check):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            rows = client.call("RunStatusRequest", runId=run_id).active or []
+            row = next((r for r in rows if list(map(text, r.card.segments)) == ["work"]), None)
+            if row is not None and check(row):
+                return row
+            time.sleep(0.05)
+        raise AssertionError(f"no matching active invocation: {rows}")
+
+    gateway.activities[job_id] = (R.JobActivity.StoreWait, "")
+    waiting = active(lambda r: r.executionActivity == ExecutionActivity.waiting_store)
+    assert not waiting.building
+    gateway.live_logs[job_id] = R.log_entries((LogStream.build, "building nupipeline\n"))
+    gateway.activities[job_id] = (R.JobActivity.Building, "nupipeline-1.0")
+    gateway.progress[job_id] = (["nupipeline-1.0"], 1000)
+    first = active(lambda r: r.executionActivity == ExecutionActivity.building and r.cpuMs == 1000)
+    assert [text(b.derivation) for b in first.building] == ["nupipeline-1.0"]
+    assert text(first.executionActivityDetail) == "nupipeline-1.0"
+    gateway.progress[job_id] = (["nupipeline-1.0"], 61000)
+    later = active(lambda r: r.cpuMs == 61000)
+    assert later.building[0].elapsedMs >= first.building[0].elapsedMs
+    gateway.finish(job_id, logs=gateway.live_logs[job_id])
+    assert wait_run(client, run_id).state == RunState.succeeded
 
 
 @pytest.mark.parametrize("running_job", [6], indirect=True)
 def test_remote_truncation_metadata_survives_import_and_restart(running_job):
     gateway, daemon, client, run_id, job_id = running_job
     limit = 6
-    logs = R.log_entries((LogStream.standard_output, "remote output"))
+    logs = R.log_entries((LogStream.output, "remote output"))
     gateway.live_logs[job_id] = logs
     client.wait_notification(
         lambda n: n.valueType == NotificationPayload.LogAvailable
@@ -834,7 +972,7 @@ def test_remote_truncation_metadata_survives_import_and_restart(running_job):
     assert live.record.summary.logTruncatedAtBytes == limit
     assert live.record.summary.state == CardState.running
     full = client.call("LogRangeRequest", runId=run_id, card=path("work"), invocation=1,
-                       stream=LogStream.standard_output, tail=True, live=True)
+                       stream=LogStream.output, tail=True, live=True)
     assert text(full.text) == "remote output"
     gateway.finish(job_id, logs=logs)
     assert wait_run(client, run_id).state == RunState.succeeded
@@ -843,7 +981,7 @@ def test_remote_truncation_metadata_survives_import_and_restart(running_job):
     record = client.call("RunRecordRequest", runId=run_id, card=path("work"), invocation=1)
     assert record.record.summary.logTruncatedAtBytes == limit
     stdout = client.call("LogRangeRequest", runId=run_id, card=path("work"), invocation=1,
-                         stream=LogStream.standard_output, tail=True)
+                         stream=LogStream.output, tail=True)
     assert stdout.logTruncatedAtBytes == limit
     journal = client.call("LogRangeRequest", runId=run_id, card=path("work"), invocation=1,
                           stream=LogStream.journal)
@@ -899,25 +1037,24 @@ def wait_recorded_log(client, run_id, stream, expected, timeout=10):
 def test_running_remote_log_arrives_once_across_reconnects(running_job):
     """Logs arrive while the job runs; the result's log only adds what is new."""
     gateway, _, client, run_id, job_id = running_job
-    first = R.log_entries((LogStream.standard_output, "first line\n"), (LogStream.build, "building\n"))
+    first = R.log_entries((LogStream.output, "first line\n"), (LogStream.build, "building\n"))
     gateway.live_logs[job_id] = first
-    wait_recorded_log(client, run_id, LogStream.standard_output, "first line\n")
+    wait_recorded_log(client, run_id, LogStream.output, "first line\n")
     wait_recorded_log(client, run_id, LogStream.build, "building\n")
     assert client.call("RunStatusRequest", runId=run_id).state == RunState.running
 
     gateway.online = False
     wait_for_state(client, run_id, RemoteExecutionState.disconnected)
-    second = first + R.log_entries((LogStream.standard_output, "after reconnect\n"))
+    second = first + R.log_entries((LogStream.output, "after reconnect\n"))
     gateway.live_logs[job_id] = second
     gateway.online = True
-    wait_recorded_log(client, run_id, LogStream.standard_output, "first line\nafter reconnect\n")
+    wait_recorded_log(client, run_id, LogStream.output, "first line\nafter reconnect\n")
 
-    complete = second + R.log_entries((LogStream.standard_error, "only in the result\n"))
+    complete = second + R.log_entries((LogStream.output, "only in the result\n"))
     gateway.finish(job_id, logs=complete)
     assert wait_run(client, run_id).state == RunState.succeeded
-    assert recorded_log(client, run_id, LogStream.standard_output) == "first line\nafter reconnect\n"
+    assert recorded_log(client, run_id, LogStream.output) == "first line\nafter reconnect\nonly in the result\n"
     assert recorded_log(client, run_id, LogStream.build) == "building\n"
-    assert recorded_log(client, run_id, LogStream.standard_error) == "only in the result\n"
     # The cursor only moves forward, in bounded slices, and never restarts.
     assert gateway.log_offsets == sorted(gateway.log_offsets)
     assert gateway.log_offsets[-1] <= len(complete)
@@ -927,18 +1064,20 @@ def test_running_remote_log_arrives_once_across_reconnects(running_job):
 def test_stopped_remote_job_keeps_its_collected_log(running_job):
     gateway, _, client, run_id, job_id = running_job
     gateway.hidden_live_logs = True
-    gateway.live_logs[job_id] = R.log_entries((LogStream.standard_output, "before cancel\n"))
+    gateway.live_logs[job_id] = R.log_entries((LogStream.output, "before cancel\n"))
     assert client.call("RunCancelRequest", runId=run_id).state == RunState.cancelling
     assert wait_run(client, run_id).state == RunState.cancelled
-    assert recorded_log(client, run_id, LogStream.standard_output) == "before cancel\n"
+    # The output holds only what the Card wrote; the core's diagnostic is in the journal.
+    assert recorded_log(client, run_id, LogStream.output) == "before cancel\n"
+    assert "external job cancelled" in recorded_log(client, run_id, LogStream.journal)
     assert gateway.download_count == 0
 
 
 def test_remote_result_must_extend_the_recorded_log(running_job):
     gateway, _, client, run_id, job_id = running_job
-    gateway.live_logs[job_id] = R.log_entries((LogStream.standard_output, "recorded\n"))
-    wait_recorded_log(client, run_id, LogStream.standard_output, "recorded\n")
-    gateway.finish(job_id, logs=R.log_entries((LogStream.standard_output, "replaced\n")))
+    gateway.live_logs[job_id] = R.log_entries((LogStream.output, "recorded\n"))
+    wait_recorded_log(client, run_id, LogStream.output, "recorded\n")
+    gateway.finish(job_id, logs=R.log_entries((LogStream.output, "replaced\n")))
     assert wait_run(client, run_id).state == RunState.failed
-    assert recorded_log(client, run_id, LogStream.standard_output) == "recorded\n"
+    assert recorded_log(client, run_id, LogStream.output) == "recorded\n"
     assert not client.call("RunRecordRequest", runId=run_id, card=path("work")).record.outputs

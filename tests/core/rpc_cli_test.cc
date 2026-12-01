@@ -175,7 +175,7 @@ TEST_P(RpcCli, OrdersUnionsWithinProjectChangeArrays) {
   const std::string document = tsugumi::test::project_json(
       R"({"name":"After 日本語","nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto save =
-      "{\"changes\":[{\"value\":{\"json\":" + Quote(document) +
+      "{\"changes\":[{\"value\":{\"project\":" + document +
       "},\"value_type\":\"SetProject\"}],\"origin\":\"user\",\"op_id\":"
       "\"631f717a-dbe6-4ad4-aa1f-f4e6a627b2b6\",\"base_rev\":" +
       std::to_string(revision) + "}";
@@ -186,8 +186,7 @@ TEST_P(RpcCli, OrdersUnionsWithinProjectChangeArrays) {
   ASSERT_EQ(result.replies.size(), 3);
   EXPECT_EQ(JsonString(result.replies[1], "/payload/value_type"), "SaveResult");
   EXPECT_EQ(
-      JsonString(JsonString(result.replies[2], "/payload/value/project_json"),
-                 "/name"),
+      JsonString(result.replies[2], "/payload/value/project/name"),
       "After 日本語");
 }
 
@@ -264,10 +263,9 @@ TEST(UnixSocketAddress, NamesThePathAndTheLimitWhenANameCannotBeShortened) {
     FAIL() << "a 120-byte name cannot fit in sun_path";
   } catch (const std::runtime_error& error) {
     const std::string message = error.what();
-    EXPECT_NE(message.find(path), std::string::npos) << message;
-    EXPECT_NE(message.find("this system allows " +
-                           std::to_string(unix_socket::kMaxPath)),
-              std::string::npos)
+    EXPECT_TRUE(message.contains(path)) << message;
+    EXPECT_TRUE(message.contains("this system allows " +
+                                 std::to_string(unix_socket::kMaxPath)))
         << message;
   }
 }

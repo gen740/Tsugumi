@@ -14,6 +14,8 @@ struct ProjectChooser: View {
   @State private var showDemos = false
   @State private var newName = ""
   @State private var showNew = false
+  /// Where the new project's save panel starts (nil: the projects folder).
+  @State private var newFolder: URL?
   @State private var tag: String?
   @State private var search = ""
   /// Choosing recent projects to take off the list (nil: not choosing).
@@ -21,18 +23,10 @@ struct ProjectChooser: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      HomeSidebar(showDemos: $showDemos, onNew: { showNew = true }, onOpen: openPanel)
+      HomeSidebar(showDemos: $showDemos, onNew: { newFolder = nil; showNew = true }, onOpen: openPanel)
         .frame(width: 250)
       VStack(spacing: 0) {
-        if let issue = model.staleHostState {
-          StateFormatRecoveryView(path: issue.path) {
-            try await CoreHostClient.shared.moveStateAside(issue)
-            await model.refreshSetup()
-            await model.refreshHome()
-          }
-          .id(issue.path)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if showDemos { demos } else { recents }
+        if showDemos { demos } else { recents }
         if case .ready(let v) = Updater.shared.state {
           HStack {
             Label("Tsugumi \(v) の準備ができました。「再起動して更新」で更新できます。", systemImage: "arrow.down.circle")
@@ -68,9 +62,15 @@ struct ProjectChooser: View {
       }
     }
     // The first start asks for a model key (or a skip) once its state is known.
-    .sheet(isPresented: Binding(get: { GuideController.shared.needsSetup && !model.smokeMode },
-                                set: { if !$0 && GuideController.shared.needsSetup { GuideController.shared.finishSetup() } })) {
+    .sheet(isPresented: Binding(get: { (GuideController.shared.needsSetup || UIScript.shared.guideSetup) && !model.smokeMode },
+                                set: {
+                                  if !$0 { UIScript.shared.guideSetup = false }
+                                  if !$0 && GuideController.shared.needsSetup { GuideController.shared.finishSetup() }
+                                })) {
       GuideSetupView {}
+        // As the new project sheet: on Home, which has no title bar background,
+        // the default sheet surface is clear and Home showed through.
+        .presentationBackground(.regularMaterial)
     }
     // The home window shows no title: the key visual and the name are in it.
     .toolbar(removing: .title)
@@ -79,6 +79,8 @@ struct ProjectChooser: View {
     .sheet(isPresented: $showNew) { newProjectSheet }
     .onChange(of: workspace.requestNewProject, initial: true) { _, asked in
       if asked {
+        newFolder = workspace.newProjectFolder
+        workspace.newProjectFolder = nil
         showNew = true
         workspace.requestNewProject = false
       }
@@ -242,6 +244,9 @@ struct ProjectChooser: View {
     }
     .padding(20)
     .frame(width: 380)
+    // Home has no title bar background, and there the default sheet surface is
+    // clear: only its top edge showed. A material gives it the usual sheet body.
+    .presentationBackground(.regularMaterial)
   }
 
   private func openPanel() {
@@ -254,6 +259,7 @@ struct ProjectChooser: View {
 
   private func createProject() {
     let p = NSSavePanel()
+    p.directoryURL = newFolder ?? AppModel.preparedProjectsFolder()
     p.nameFieldStringValue = newName
     p.message = String(localized: "プロジェクトのフォルダを作成する場所を選んでください")
     guard p.runModal() == .OK, let url = p.url else { return }

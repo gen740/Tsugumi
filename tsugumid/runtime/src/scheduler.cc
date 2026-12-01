@@ -9,26 +9,30 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <ranges>
 #include <set>
 #include <stop_token>
+#include <utility>
 
 #include "collect_value.hh"
 #include "execution_service.hh"
 #include "history.hh"
+#include "history_keys.hh"
 #include "nix.hh"
 #include "remote_execution_service.hh"
 #include "run_scratch.hh"
 #include "service.hh"
+#include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/document/schema_id.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
-#include "tsugumi/util/system.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/log.hh"
 #include "tsugumi/workerd/store.hh"
+#include "version_record.hh"
 #include "wire.hh"
 
 namespace tsugumi {
@@ -41,7 +45,6 @@ using FBB = flatbuffers::FlatBufferBuilder;
 namespace {
 
 constexpr size_t kQueueCapacity = 16;
-constexpr uint32_t kMaxRunWorkers = 4096;
 constexpr uint32_t kMaxParallelWorkers = 8;
 constexpr size_t kMaxBatchBytes = 32u << 20;
 
@@ -106,6 +109,14 @@ Note timeline_note(const std::string& run_id, const CardPath& card,
   n.coalesce_key = "timeline|" + run_id + "|" + path_key(card) + "|" +
                    std::to_string(int(phase));
   return n;
+}
+
+Note checkpoint_note(const History::Checkpoint& c) {
+  return run_event_note(c.run_id, [c](FBB& b) {
+    const auto reached = wire::checkpoint(b, c);
+    return std::make_pair(R::RunEventValue::RunCheckpointReached,
+                          R::CreateRunCheckpointReached(b, reached).Union());
+  });
 }
 
 Note finished_note(const RunSummaryData& s) {
@@ -185,7 +196,7 @@ auto recorded_params(const std::vector<ParamDef>& params)
     -> std::vector<std::pair<std::string, std::string>> {
   std::vector<std::pair<std::string, std::string>> result;
   for (const auto& param : params)
-    result.emplace_back(param.name, param.data);
+    result.emplace_back(param.parameter.name, param.recorded_value);
   return result;
 }
 
@@ -203,7 +214,6 @@ void stage_begin(InvocationSummaryData& s, Phase p,
   st.start = t;
   if (o != StageOutcome::running) st.end = t;
   s.stages.push_back(st);
-  s.phase = p;
 }
 
 // Closes the open stage (if any) with outcome `o`.
@@ -307,6 +317,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     bool in_targets = false;
     bool start = false;
     bool start_fired = false;
+    std::optional<History::LastInput> start_input;
     std::map<std::string, std::deque<TokenGroup>>
         queues;  // connected inputs only
     uint64_t invocations = 0;
@@ -397,7 +408,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         [self = shared_from_this(), s, persist](bool ok) {
           if (!ok && persist)
             self->persistence_lost("progress of " + path_key(s.card));
-          self->svc_.server()->broadcast(card_note(s));
+          self->svc_.server()->broadcast(
+              card_note(self->svc_.history().with_output(s)));
         });
   }
 
@@ -471,33 +483,67 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   void card_log(const CardPath& card, uint64_t inv, LogStream stream,
                 proc::LineChunk received) {
     if (svc_.packed_builds() && !svc_.packed_debug()) return;
+    if (stream == LogStream::output || stream == LogStream::build)
+      svc_.history().note_output(run_id_, card, inv);
     std::lock_guard<std::mutex> lock(log_policy_mu_);
-    if (stream == LogStream::standard_output ||
-        stream == LogStream::standard_error) {
+    if (stream == LogStream::output) {
       const auto& settings = doc_->resolution->find(card)->settings;
       const auto limit = settings.record_logs ? settings.log_limit_bytes : 0;
-      auto& captured = captured_log_bytes_[{path_key(card), inv}];
-      for (const auto& text : received.lines) {
-        // This temporary log is available only while the run is active.
-        try {
-          if (!live_logs_) live_logs_ = History::open_live_logs();
-          sql::Transaction transaction(*live_logs_);
-          auto ends = History::append_log(*live_logs_, run_id_, card, inv, stream, text);
-          transaction.commit();
-          for (auto& end : ends) {
-            end.live = true;
-            svc_.server()->broadcast(log_note(end));
-          }
-        } catch (const std::exception& error) {
-          log::warn(std::string("live log: ") + error.what());
+      const auto key = std::pair{path_key(card), inv};
+      auto& live = live_log_budgets_[key];
+      auto& recorded = captured_log_bytes_[key];
+      constexpr uint64_t kLiveInvocationBytes = 8u << 20;
+      constexpr uint64_t kLiveRunBytes = 128u << 20;
+      const auto append = [&](std::string& chunk, uint64_t remaining) {
+        for (const auto& line : received.lines) {
+          const auto count = std::min<uint64_t>(line.size(), remaining);
+          chunk.append(line.data(), count);
+          remaining -= count;
+          if (count < line.size()) return true;
         }
-        if (limit == 0 || captured > limit) continue;
-        // Keep the exact byte prefix, including when a read spans the limit.
-        const auto accepted = std::min<uint64_t>(text.size(), limit - captured);
-        if (accepted)
-          record_card_log(card, inv, stream, text.substr(0, accepted));
-        captured += text.size();
-        if (captured > limit) mark_card_log_truncated(card, inv, limit);
+        return false;
+      };
+
+      if (!live.truncated) {
+        std::string chunk;
+        const auto remaining = std::min(kLiveInvocationBytes - live.bytes,
+                                        kLiveRunBytes - live_log_bytes_);
+        const bool truncated = append(chunk, remaining) || received.truncated;
+        if (!chunk.empty() || truncated) {
+          try {
+            if (!live_logs_) live_logs_ = History::open_live_logs();
+            sql::Transaction transaction(*live_logs_);
+            auto ends = History::append_log(*live_logs_, run_id_, card, inv,
+                                            stream, chunk);
+            if (truncated)
+              History::mark_log_truncated(*live_logs_, run_id_, card, inv,
+                                          live.bytes + chunk.size());
+            transaction.commit();
+            live.bytes += chunk.size();
+            live_log_bytes_ += chunk.size();
+            live.truncated = truncated;
+            for (auto& end : ends) {
+              end.live = true;
+              svc_.server()->broadcast(log_note(end));
+            }
+            if (truncated)
+              svc_.server()->broadcast(
+                  log_note({run_id_, card, inv, stream, std::nullopt, true}));
+          } catch (const std::exception& error) {
+            log::warn(std::string("live log: ") + error.what());
+          }
+        }
+      }
+      if (limit && !recorded.truncated) {
+        std::string chunk;
+        const bool truncated = append(chunk, limit - recorded.bytes);
+        recorded.bytes += chunk.size();
+        if (!chunk.empty())
+          record_card_log(card, inv, stream, std::move(chunk));
+        if (truncated) {
+          recorded.truncated = true;
+          mark_card_log_truncated(card, inv, limit);
+        }
       }
       return;
     }
@@ -534,7 +580,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::set<std::string> seeded;
     for (const auto& s : plan_.seeds) seeded.insert(path_key(s));
     for (const auto& s : plan_.starts)
-      if (!seeded.count(path_key(s)))
+      if (!seeded.contains(path_key(s)))
         nodes_[res.index.at(path_key(s))].start = true;
     if (p_.injected_inputs)
       for (const auto& input : *p_.injected_inputs)
@@ -553,6 +599,14 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
     for (const auto& j : plan_.joins)
       seed_saved(nodes_[res.index.at(path_key(j.card))], j.saved_ports);
+    for (auto& node : nodes_) {
+      if (!node.start || node.queues.empty() ||
+          (p_.injected_inputs && node.node->path == p_.card))
+        continue;
+      node.start_input = svc_.history().read([&](sql::Db& db) {
+        return History::last_input(db, node.node->path);
+      });
+    }
   }
 
   auto saved_group(const NodeRt& node, const SavedInputGroup& saved,
@@ -586,11 +640,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     for (const auto& candidate : res.nodes)
       if (!candidate.is_virtual && candidate.kind == CardType::Trigger)
         triggers.insert(path_key(candidate.path));
-    std::string next;
-    for (const auto& trigger : triggers) {
-      if (!next.empty()) next += ", ";
-      next += '`' + trigger + '`';
-    }
+    const auto next =
+        triggers |
+        std::views::transform([](const auto& t) { return '`' + t + '`'; }) |
+        std::views::join_with(std::string_view(", ")) |
+        std::ranges::to<std::string>();
     const auto fix =
         next.empty() ? "run the workflow from its trigger Card once first (it "
                        "saves every Card's inputs)"
@@ -722,14 +776,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       }
       if (!n.queues.empty()) {
         try {
-          const auto last = svc_.history().read([&](sql::Db& db) {
-            return History::last_input(db, n.node->path);
-          });
+          const auto last = std::exchange(n.start_input, std::nullopt);
           if (!last) throw missing_saved_inputs(*n.node);
           if (n.node->kind != CardType::Merge)
             for (const auto& [port, _] : n.queues)
-              if (std::ranges::find(last->groups, port, &SavedInputGroup::port) ==
-                  last->groups.end())
+              if (!std::ranges::contains(last->groups, port,
+                                         &SavedInputGroup::port))
                 throw Failed(FailureKind::input_missing,
                              "the saved inputs have no value for " + port);
           for (const auto& group : last->groups)
@@ -770,12 +822,23 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   }
 
   void main() {
-    {
-      std::lock_guard lock(mu_);
-      prepare_graph();
-    }
+    // The run's secret values live only as long as the run.
+    struct DropSecrets {
+      std::shared_ptr<const RunSecrets>& secrets;
+      ~DropSecrets() { secrets.reset(); }
+    } drop_secrets{secrets_};
+    // Graph state is private to this thread until the worker pools start.
+    prepare_graph();
     set_state(RunState::preparing);
-    journal("run", "started", std::nullopt, std::nullopt, "run started");
+    // Every Card's secret values are read once, when the run starts, and
+    // every invocation of the run uses them: a change in Settings reaches the
+    // next run.
+    std::set<std::string> secret_names;
+    for (const auto& n : nodes_)
+      if (n.in_targets)
+        secret_names.insert(n.node->settings.secrets.begin(),
+                            n.node->settings.secrets.end());
+    secrets_ = svc_.read_run_secrets(secret_names, work_stop_.get_token());
     for (const auto& note : seed_notes_)
       journal("run", "seeded", std::nullopt, std::nullopt, note);
     if (svc_.packed_fast()) {
@@ -831,14 +894,16 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     for (auto& t : pool_) t.join();
     worker_cv_.notify_all();
     for (auto& t : workers_) t.join();
-    // The environment owns residents until its run series ends.
+    // The run's workers end when finished() records its end.
     finalize();
   }
 
   void schedule_fast() {
+    for (uint32_t lane = p_.max_concurrency; lane > 0; --lane)
+      fast_lanes_.push_back(lane - 1);
     std::vector<std::future<void>> fan_out;
     for (;;) {
-      std::vector<Work> ready;
+      std::vector<std::pair<Work, uint32_t>> ready;
       bool parallel = false;
       {
         std::unique_lock lock(mu_);
@@ -853,7 +918,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             work->cancellation =
                 std::make_shared<BatchCancellation>(work_stop_.get_token());
             ++running_;
-            ready.push_back(std::move(*work));
+            ready.emplace_back(std::move(*work), fast_lanes_.back());
+            fast_lanes_.pop_back();
           }
         }
         if (ready.empty()) {
@@ -874,14 +940,15 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         return true;
       });
       if (parallel) {
-        for (uint32_t lane = 0; lane < ready.size(); ++lane)
-          fan_out.push_back(std::async(
-              std::launch::async,
-              [this, work = std::move(ready[lane]), lane]() mutable {
-                execute_work(work, lane);
-              }));
+        for (auto& [work, lane] : ready)
+          fan_out.push_back(
+              std::async(std::launch::async,
+                         [this, work = std::move(work), lane]() mutable {
+                           execute_work(work, lane);
+                         }));
       } else {
-        execute_work(ready.front(), 0);
+        auto& [work, lane] = ready.front();
+        execute_work(work, lane);
       }
     }
     for (auto& worker : fan_out) worker.get();
@@ -947,6 +1014,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       std::lock_guard lock(mu_);
       nodes_[work.node].running = false;
       --running_;
+      if (svc_.packed_fast()) fast_lanes_.push_back(lane);
     }
     cv_.notify_all();
   }
@@ -977,24 +1045,37 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
   }
 
+  // Queued after what came before it: nothing outside the core acts on a
+  // batch record, so a Card in a loop does not wait for it.
   auto publish_batch(const RunBatchData& batch,
                      const std::vector<Produced>& members = {}) -> void {
-    svc_.history().write_sync([&](sql::Db& db) {
-      History::put_batch(db, batch);
-      if (batch.failed) return;
+    std::vector<InvocationSummaryData> details;
+    if (!batch.failed)
       for (const auto& member : members) {
         if (!member.unpublished) continue;
         auto summary = *member.unpublished;
         for (const auto& output : member.outputs)
           summary.outputs_sent.push_back(output.name);
-        History::update_detail(db, summary);
+        details.push_back(std::move(summary));
       }
-    });
-    svc_.server()->broadcast(run_event_note(run_id_, [batch](FBB& b) {
-      const auto data = wire::run_batch(b, batch);
-      return std::make_pair(R::RunEventValue::RunBatchChanged,
-                            R::CreateRunBatchChanged(b, data).Union());
-    }));
+    svc_.history().submit(
+        [batch, details = std::move(details)](sql::Db& db) {
+          History::put_batch(db, batch);
+          for (const auto& summary : details)
+            History::update_detail(db, summary);
+        },
+        [self = shared_from_this(), batch](bool ok) {
+          if (!ok) {
+            self->persistence_lost("batch of " + path_key(batch.card));
+            return;
+          }
+          self->svc_.server()->broadcast(
+              run_event_note(self->run_id_, [batch](FBB& b) {
+                const auto data = wire::run_batch(b, batch);
+                return std::make_pair(R::RunEventValue::RunBatchChanged,
+                                      R::CreateRunBatchChanged(b, data).Union());
+              }));
+        });
   }
 
   auto prepare_build(NodeRt& rt, Work& work, uint32_t max_implementations,
@@ -1013,7 +1094,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     request.max_implementations = max_implementations;
     request.cancel = work.cancellation->stop_event.get_token();
     prepared = svc_.prepare_execution(
-        node, invocation_dir(node, work.invocation), request, s);
+        node, invocation_dir(node, work.invocation), request);
     const bool reuses_builds = request.target.kind == WorkerKind::native;
     if (rt.build && reuses_builds && rt.build_target &&
         rt.build_target->kind == request.target.kind &&
@@ -1026,11 +1107,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       } catch (const NixImplementationLimit& error) {
         throw batch_limit(node, error.what());
       }
-      if (!rt.build->implementations.empty()) {
-        card_status(s, true);
-        journal("prepare", "started", node.path, s.invocation,
-                "invocation started");
-      }
+      if (!rt.build->implementations.empty()) card_status(s, true);
       return *rt.build;
     }
     // Until evaluation identifies a member, keep its diagnostics off the
@@ -1069,30 +1146,40 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (received.truncated) pending_budget.truncate();
     };
     request.on_phase = [&](Phase phase) {
-      if (s.phase == phase) return;
+      if (!s.stages.empty() && s.stages.back().phase == phase) return;
       const auto now = now_ms();
       if (published) trace_phase(s.stages.back(), now);
       stage_begin(s, phase, StageOutcome::running, now);
-      if (published) card_status(s);
+      if (published)
+        card_status(s);
+      else
+        svc_.history().set_live(s);
     };
     request.on_build = [&](const std::string& derivation, bool active) {
       std::erase_if(s.building, [&](const BuildActivityData& b) {
         return b.derivation == derivation;
       });
       if (active) s.building.push_back({derivation, now_ms()});
-      if (published) svc_.history().set_live(s);
+      svc_.history().set_live(s);
+    };
+    // The first member carries the build's CPU time, as it carries its
+    // stages; the Card's call adds its own.
+    request.on_build_cpu = [&](uint64_t cpu_ms) {
+      s.cpu_ms = cpu_ms;
+      svc_.history().set_live(s);
     };
     request.on_plan = [&](uint32_t implementations) {
       if (implementations == 0) return;
       published = true;
       card_status(s, true);
       flush_evaluation_log();
-      journal("prepare", "started", node.path, s.invocation,
-              "invocation started");
       for (const auto& stage : s.stages)
         if (stage.end) trace_phase(stage, *stage.end);
     };
     set_state(RunState::preparing);
+    // Its status shows the Card from evaluation on, before a member is
+    // known; an empty batch takes it away again.
+    svc_.history().set_live(s);
     try {
       rt.build = svc_.nix().build(request);
     } catch (...) {
@@ -1103,6 +1190,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     s.building.clear();
     rt.build_target = request.target;
     if (rt.build->implementations.empty()) {
+      svc_.history().clear_live(s);
       if (!pending_logs.empty() || pending_budget.truncated()) {
         std::string diagnostics;
         for (const auto& line : pending_logs) diagnostics += line;
@@ -1237,6 +1325,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     batch.run_id = run_id_;
     batch.card = node.path;
     batch.activation = work.activation;
+    batch.first_invocation = first;
     batch.execution_list =
         node.kind != CardType::Collect &&
         std::ranges::any_of(work.groups, &TokenGroup::execution_list);
@@ -1270,9 +1359,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       batch.invocation_count = count;
       if (code) {
         std::lock_guard lock(mu_);
-        if (count > kMaxRunWorkers - worker_budget_)
-          throw batch_limit(node,
-                            "run exceeds the limit of 4096 worker invocations");
+        // Required by the document (parse_external_project).
+        const auto limit = *doc_->project().runWorkerLimit();
+        if (count > limit - worker_budget_)
+          throw batch_limit(node, "run exceeds the limit of " +
+                                      std::to_string(limit) +
+                                      " worker invocations");
         worker_budget_ += count;
         reserved = true;
       }
@@ -1288,9 +1380,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::atomic<uint32_t> started{0};
     std::mutex outcome_mu;
     size_t bytes = 0;
-    const auto worker_probes =
-        work.prepared ? work.prepared->worker_probes
-                      : std::vector<Tsugumi::Data::WorkerProbeResultT>{};
     auto execute = [&](uint32_t index, uint32_t worker_lane) {
       // The first member carries the batch's preparation stages.
       if (index != 0 && work.cancellation->stop.load()) return;
@@ -1305,12 +1394,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       member.batch_size = count;
       member.execution = prepared.get();
       member.execution_list = batch.execution_list;
-      if (index == 0) {
-        member.prepared = std::move(work.prepared);
-      } else if (code) {
-        member.prepared = new_invocation(member);
-        member.prepared->worker_probes = worker_probes;
-      }
+      if (index == 0) member.prepared = std::move(work.prepared);
       if (code)
         member.implementation =
             &implementations.at(index % implementations.size());
@@ -1405,9 +1489,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       std::lock_guard lock(mu_);
       worker_budget_ -= count - started.load();
     }
-    // Cancellation and publication are ordered by the same mutex. A
-    // committed batch is complete and routes all its output groups.
-    std::lock_guard lock(mu_);
+    // Decide the batch's outcome under the cancellation lock. Serialize its
+    // write and routing with other batches while allowing status and cancel
+    // to run during the write.
+    std::lock_guard publish(publication_mu_);
+    std::unique_lock lock(mu_);
     if (cancel_.load())
       failure = FailureData::make(FailureKind::cancelled, "run cancelled");
 
@@ -1417,18 +1503,19 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       for (const auto& port : node.outputs) {
         uint32_t sent = 0;
         for (const auto& member : members)
-          if (std::ranges::find(member.outputs, port.name, &Value::name) !=
-              member.outputs.end())
+          if (std::ranges::contains(member.outputs, port.name, &Value::name))
             ++sent;
         batch.outputs.push_back({port.name, sent, batch.execution_list});
       }
     }
+    lock.unlock();
     try {
       publish_batch(batch, members);
     } catch (const Failed&) {
       persistence_lost("batch of " + path_key(node.path));
       failure = persist_failure();
     }
+    lock.lock();
     if (failure) {
       const bool cancelled = failure->kind == FailureKind::cancelled;
       rt.last = cancelled ? CardState::cancelled : CardState::failed;
@@ -1489,8 +1576,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           stage_begin(s, Phase::execute);
         }
         card_status(s, true);
-        journal(phase_name(*s.phase), "started", node.path, w.invocation,
-                "invocation started");
       }
       try {
         if (w.cancellation->stop.load())
@@ -1539,10 +1624,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
                   ? (was_cancel ? CardState::cancelled : CardState::failed)
                   : CardState::succeeded;
     s.failure = out.failure;
-    if (out.failure && out.failure->diagnostic)
-      card_log(node.path, w.invocation, LogStream::standard_error,
-               "tsugumi: " + std::string(failure_kind_name(out.failure->kind)) +
-                   ": " + *out.failure->diagnostic + "\n");
     s.artifact_outputs = History::output_artifacts(out.outputs);
     InvocationRecordData rec;
     rec.summary = s;
@@ -1571,8 +1652,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
                                       : StageOutcome::done);
       rec.summary.stages = done.stages;
       rec.summary.outputs_sent = done.outputs_sent;
-      rec.summary.worker_reused = done.worker_reused;
-      rec.summary.emulator = done.emulator;
       rec.summary.secrets = done.secrets;
       try {
         History& h = svc_.history();
@@ -1601,7 +1680,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             History::mark_log_truncated(db, s.run_id, s.card, s.invocation,
                                         kInvocationLogLimitBytes, true);
           h.complete_invocation(db, rec);
-        });
+        }, rec.summary.execution_job_id.empty() ? History::Sync::normal
+                                                : History::Sync::durable);
         for (const auto& [_, ends] : logs)
           for (const auto& end : ends) svc_.server()->broadcast(log_note(end));
         // The record holds the save stage as closed just before its commit.
@@ -1620,14 +1700,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       }
     }
     svc_.server()->broadcast(card_note(s));
-    journal(phase_name(s.phase.value_or(Phase::execute)),
-            s.state == CardState::succeeded   ? "succeeded"
-            : s.state == CardState::cancelled ? "cancelled"
-                                              : "failed",
-            node.path, w.invocation,
-            out.failure ? std::string(failure_kind_name(out.failure->kind)) +
-                              ": " + out.failure->diagnostic.value_or("")
-                        : "ok");
+    if (out.failure)
+      journal(phase_name(s.stages.empty() ? Phase::execute : s.stages.back().phase),
+              s.state == CardState::cancelled ? "cancelled" : "failed",
+              node.path, w.invocation,
+              std::string(failure_kind_name(out.failure->kind)) + ": " +
+                  out.failure->diagnostic.value_or(""));
     if (w.execution_list && !out.failure) out.unpublished = std::move(s);
     return out;
   }
@@ -1656,7 +1734,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
 
   auto validate_outputs(const Node& node, std::vector<Value>& outputs) -> void {
     if (node.kind == CardType::Code || node.kind == CardType::Collect ||
-        node.kind == CardType::Merge)
+        node.kind == CardType::Merge || node.kind == CardType::Checkpoint)
       return;
     std::set<std::string> seen;
     for (auto& value : outputs) {
@@ -1707,6 +1785,17 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         p.outputs.push_back(std::move(value));
         break;
       }
+      case CardType::Checkpoint: {
+        if (in.size() != 1)
+          throw Failed(FailureKind::input_missing,
+                       "a checkpoint consumes exactly one arrival");
+        reach_checkpoint(node, s.invocation, in.front());
+        // It passes on what reached it, so it can sit inside a chain.
+        auto value = in.front();
+        value.name = node.outputs.front().name;
+        p.outputs.push_back(std::move(value));
+        break;
+      }
       default:
         throw Failed(
             FailureKind::unsupported,
@@ -1715,6 +1804,40 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     svc_.server()->broadcast(timeline_note(run_id_, node.path, s.invocation,
                                            Phase::execute, 0, t0, now_ms()));
     return p;
+  }
+
+  // Records what the checkpoint sends, then tells the UIs. The text is
+  // expanded here once, so every UI and the history show the same words.
+  auto reach_checkpoint(const Node& node, uint64_t invocation,
+                        const Value& input) -> void {
+    const auto& notice = node.settings.notice;
+    std::optional<std::string> value;
+    const auto uses_input = [](const std::string& text) {
+      return !checkpoint::references(text).empty();
+    };
+    if (input.type && (uses_input(notice.title) || uses_input(notice.body)))
+      value = checkpoint::value_json(*input.type, input.bytes.view());
+    History::Checkpoint reached;
+    reached.run_id = run_id_;
+    reached.card = node.path;
+    reached.invocation = invocation;
+    reached.reached_at = now_ms();
+    reached.title = checkpoint::expand(notice.title, value);
+    if (reached.title.empty())
+      reached.title = node.settings.title.empty() ? node.path.back()
+                                                  : node.settings.title;
+    reached.title = checkpoint::shorten(reached.title, checkpoint::kTitleMax);
+    reached.body = checkpoint::expand(notice.body, value);
+    reached.sound = notice.sound;
+    svc_.history().submit(
+        [reached](sql::Db& db) { History::put_checkpoint(db, reached); },
+        [self = shared_from_this(), reached](bool ok) {
+          if (!ok) {
+            self->persistence_lost("checkpoint " + path_key(reached.card));
+            return;
+          }
+          self->svc_.server()->broadcast(checkpoint_note(reached));
+        });
   }
 
   // ---- code Cards
@@ -1726,10 +1849,20 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       -> Produced {
     const Node& node = *rt.node;
     const auto inv = s.invocation;
-    s.artifact_sequence = svc_.history().allocate_invocation_sequence(s);
     int64_t last_transfer = 0;
+    // The outputs come back as values and sealed artifacts, so nothing the
+    // record needs stays in this folder. It is erased however the call ends.
+    // Scratch is tmp and is cleaned up by design; to keep files, a Card
+    // mounts a host folder (grants.hostPaths).
+    struct InvocationScratch {
+      stdfs::path path;
+      ~InvocationScratch() {
+        if (!remove_run_scratch(path))
+          log::warn("cannot erase invocation scratch " + path.string());
+      }
+    } scratch{invocation_dir(node, inv)};
     auto result = w.execution->execute(
-        {node, *w.implementation, in, sources, s, invocation_dir(node, inv),
+        {node, *secrets_, *w.implementation, in, sources, s, scratch.path,
          w.cancellation->stop,
          [&] {
            return explicit_cancel_.load() || w.cancellation->failed.load();
@@ -1748,10 +1881,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
          },
          [&](const std::function<void(sql::Db&)>& records) {
            stage_begin(s, Phase::execute);
+           uint64_t sequence = 0;
            svc_.history().write_sync([&](sql::Db& db) {
              if (records) records(db);
-             History::put_status(db, s);
+             sequence = History::start_execution(db, s);
            });
+           s.artifact_sequence = sequence;
            card_status(s);
            set_state(RunState::running);
          },
@@ -1781,7 +1916,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
            trace_validation();
          },
          node.settings.record_logs ? node.settings.log_limit_bytes : 0,
-         [&](std::string_view direction, std::string_view name, uint64_t done,
+         [&](TransferDirection direction, std::string_view name, uint64_t done,
              uint64_t total) {
            const auto now = now_ms();
            if (done && done != total && s.transfer_name == name &&
@@ -1799,8 +1934,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
            svc_.server()->broadcast(timeline_note(
                run_id_, node.path, inv, Phase::validate, lane, begin, end));
          },
-         w.cancellation->stop_event.get_token()});
-    s.transfer_direction.clear();
+         w.cancellation->stop_event.get_token(),
+         [&](const char* event, const std::string& message) {
+           journal(phase_name(s.stages.empty() ? Phase::execute : s.stages.back().phase), event,
+                   node.path, inv, message);
+         }});
+    s.transfer_direction = TransferDirection::none;
     s.transfer_name.clear();
     Produced p;
     p.failure = std::move(result.failure);
@@ -1850,7 +1989,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (n.last_failure && n.last_failure->kind != FailureKind::cancelled) {
         auto failure = std::make_unique<Tsugumi::RPC::VersionRunFailureT>();
         failure->card = key;
-        failure->kind = failure_kind_name(n.last_failure->kind);
+        failure->kind = n.last_failure->kind;
         record.failures.push_back(std::move(failure));
       } else if (n.activations == 0 && (final[n.idx] == CardState::blocked ||
                                         final[n.idx] == CardState::cancelled)) {
@@ -1975,13 +2114,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       st.failure.reset();
     }
     st.ended_at = now_ms();
-    journal("run",
-            sum.status.state == RunState::succeeded   ? "succeeded"
-            : sum.status.state == RunState::cancelled ? "cancelled"
-                                                      : "failed",
-            std::nullopt, std::nullopt,
-            sum.status.failure ? sum.status.failure->diagnostic.value_or("")
-                               : "run finished");
+    // Each invocation erased its own folder; this removes what holds them.
+    if (!remove_run_scratch(svc_.run_scratch() / "runs" / run_id_))
+      log::warn("cannot erase the scratch of run " + run_id_);
+    if (st.failure)
+      journal("run", st.state == RunState::cancelled ? "cancelled" : "failed",
+              std::nullopt, std::nullopt, st.failure->diagnostic.value_or(""));
     sched_.finished(std::move(sum), record(final));
   }
 
@@ -1991,6 +2129,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   RunParams p_;
   RunSummaryData summary_;
   const RunPlanData plan_;
+  // Read when the run starts, dropped when it ends; never written anywhere.
+  std::shared_ptr<const RunSecrets> secrets_;
   std::string run_id_;
   std::thread thread_;
   std::mutex mu_;
@@ -2005,7 +2145,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   std::condition_variable worker_cv_;
   std::deque<std::function<void(uint32_t)>> worker_tasks_;
   std::vector<std::thread> workers_;
-  uint32_t worker_budget_ = 0;
+  std::vector<uint32_t> fast_lanes_;  // guarded by mu_ once scheduling starts
+  uint64_t worker_budget_ = 0;
   bool pool_stop_ = false;
   uint32_t running_ = 0;
   uint64_t token_seq_ = 0;
@@ -2022,9 +2163,16 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   std::optional<FailureData> stall_failure_;
   std::mutex log_policy_mu_;
   std::unique_ptr<sql::Db> live_logs_;
-  std::map<std::pair<std::string, uint64_t>, uint64_t> captured_log_bytes_;
+  struct Capture {
+    uint64_t bytes = 0;
+    bool truncated = false;
+  };
+  uint64_t live_log_bytes_ = 0;
+  std::map<std::pair<std::string, uint64_t>, Capture> live_log_budgets_;
+  std::map<std::pair<std::string, uint64_t>, Capture> captured_log_bytes_;
   std::map<std::pair<std::string, uint64_t>, workerd::InvocationLog>
       log_budgets_;
+  std::mutex publication_mu_;
   std::mutex persist_mu_;
   std::optional<FailureData> persist_failure_;
 };
@@ -2049,33 +2197,42 @@ auto Scheduler::live_log(const std::string& run_id,
 void Scheduler::recover_interrupted() {
   auto runs = svc_.history().read([](sql::Db& db) {
     auto result = History::unfinished_runs(db);
-    auto pending = db.prepare("SELECT DISTINCT run_id FROM remote_jobs");
-    while (pending.step())
-      if (std::ranges::find(result, pending.text(0)) == result.end())
-        result.push_back(pending.text(0));
+    std::set<std::string> known(result.begin(), result.end());
+    auto pending = db.prepare(
+        "SELECT DISTINCT r.run_id FROM remote_jobs AS j "
+        "JOIN runs AS r ON r.seq=j.run");
+    while (pending.step()) {
+      auto id = pending.text(0);
+      if (known.insert(id).second) result.push_back(std::move(id));
+    }
     return result;
   });
+  svc_.collect_interrupted_artifacts(runs);
   for (const auto& run_id : runs) {
     Service::DetachedArtifacts detached;
+    std::optional<RunStatusData> ended;
+    const auto now = now_ms();
+    const auto failure = FailureData::make(
+        FailureKind::interrupted, "tsugumid restarted while the run was active");
     try {
       svc_.history().write_sync([&](sql::Db& db) {
         auto r = History::run(db, run_id);
         if (!r) return;
-        svc_.expire_artifacts(db, run_id, detached);
-        r->status.state = RunState::failed;
-        r->status.failure =
-            FailureData::make(FailureKind::interrupted,
-                              "tsugumid restarted while the run was active");
-        r->status.ended_at = now_ms();
-        History::update_run(db, r->status);
-        History::interrupt_batches(db, run_id);
+        if (!r->status.terminal()) {
+          svc_.expire_artifacts(db, run_id, detached);
+          r->status.state = RunState::failed;
+          r->status.failure = failure;
+          r->status.ended_at = now;
+          History::update_run(db, r->status);
+          History::interrupt_batches(db, run_id);
+          ended = r->status;
+        }
         // In-progress invocations become interrupted failures; nothing is
         // re-run.
         auto st = db.prepare(
-            "SELECT s.card, s.invocation, e.environment_id FROM statuses AS s "
-            "LEFT JOIN active_environments AS e ON e.run_id=s.run_id AND "
-            "e.card=s.card "
-            "AND e.invocation=s.invocation WHERE s.run_id=?");
+            "SELECT c.path, i.invocation FROM invocations i JOIN run_cards c "
+            "ON c.run=i.run AND c.card=i.card WHERE i.run=" TSUGUMI_RUN_KEY(1)
+            " AND i.record=0");
         st.bind(1, run_id);
         std::vector<InvocationRecordData> recs;
         while (st.step()) {
@@ -2084,48 +2241,50 @@ void Scheduler::recover_interrupted() {
           if (!summary) continue;
           InvocationRecordData rec;
           rec.summary = std::move(*summary);
-          if (rec.summary.environment_id.empty())
-            rec.summary.environment_id = st.text(2);
           rec.summary.state = CardState::failed;
-          rec.summary.ended_at = r->status.ended_at;
+          rec.summary.ended_at = now;
           if (rec.summary.started_at)
             rec.summary.duration_ms = static_cast<uint64_t>(std::max<int64_t>(
                 0, *rec.summary.ended_at - *rec.summary.started_at));
           stage_close(rec.summary, StageOutcome::failed);
           auto remote = db.prepare(
-              "SELECT job_id FROM remote_jobs WHERE run_id=? AND card=? AND "
-              "invocation=?");
+              "SELECT job_id FROM remote_jobs WHERE run=" TSUGUMI_RUN_KEY(1)
+              " AND card=" TSUGUMI_CARD_KEY(1, 2) " AND invocation=?3");
           remote.bind(1, run_id)
               .bind(2, path_key(rec.summary.card))
               .bind(3, rec.summary.invocation);
           if (remote.step()) {
-            rec.summary.execution_job_id = remote.text(0);
+            const auto job = remote.blob(0);
+            rec.summary.execution_job_id = crypto::hex(job.data(), job.size());
             rec.summary.execution_state = RemoteExecutionState::interrupted;
           }
-          rec.summary.failure = r->status.failure;
+          rec.summary.failure = failure;
           recs.push_back(std::move(rec));
         }
         for (const auto& rec : recs)
           svc_.history().complete_invocation(db, rec);
-      });
+      }, History::Sync::durable);
     } catch (...) {
       svc_.finish_artifact_expiry(detached, false);
       throw;
     }
     svc_.finish_artifact_expiry(detached, true);
-    log::warn("run " + run_id + " was interrupted by a restart");
+    if (ended) svc_.note_run_end(*ended, {});
   }
 }
 
 auto Scheduler::start_remote_cleanup() -> void {
-  remote_cleanup_ = std::thread([this] {
-    while (!stopping_.load()) {
+  remote_cleanup_ = std::jthread([this](std::stop_token stop) {
+    std::mutex timer_mu;
+    std::condition_variable_any timer;
+    while (!stop.stop_requested() && !stopping_.load()) {
       try {
         svc_.remote_execution().release_completed();
       } catch (const std::exception& error) {
         log::warn(std::string("external job cleanup: ") + error.what());
       }
-      std::this_thread::sleep_for(std::chrono::seconds(1));
+      std::unique_lock lock(timer_mu);
+      timer.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
     }
   });
 }
@@ -2226,7 +2385,7 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
         stack.pop_back();
         for (const auto* edge : edges.outgoing[i]) {
           const auto to = edge->to;
-          if (!targets.count(to) && res.nodes[to].kind != CardType::Draft) {
+          if (!targets.contains(to) && res.nodes[to].kind != CardType::Draft) {
             targets.insert(to);
             stack.push_back(to);
           }
@@ -2292,9 +2451,9 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
     if (res.nodes[i].kind == CardType::Merge || given.count(i)) continue;
     std::set<std::string> fed, saved;
     for (const auto* edge : edges.incoming[i]) {
-      if (targets.count(edge->from))
+      if (targets.contains(edge->from))
         fed.insert(edge->to_port);
-      else if (!waits.count(edge->from))
+      else if (!waits.contains(edge->from))
         saved.insert(edge->to_port);
     }
     for (const auto& port : fed) saved.erase(port);
@@ -2305,16 +2464,21 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
 }
 
 std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
-  std::lock_guard<std::mutex> l(mu_);
-  if (stopping_.load())
-    throw Failed(FailureKind::interrupted, "the project is shutting down");
-  if (active_)
-    throw Failed(FailureKind::busy, "another run is active",
-                 {{"run_id", *active_->status().run_id}});
+  const auto check_available = [&] {
+    if (stopping_.load())
+      throw Failed(FailureKind::interrupted, "the project is shutting down");
+    if (active_)
+      throw Failed(FailureKind::busy, "another run is active",
+                   {{"run_id", *active_->status().run_id}});
+  };
+  {
+    std::lock_guard lock(mu_);
+    check_available();
+  }
   auto plan = Scheduler::plan(*doc->resolution, p.card, p.propagate);
   if (p.injected_inputs)
     for (const auto& input : *p.injected_inputs)
-      if (std::ranges::find(plan.targets, input.card) == plan.targets.end())
+      if (!std::ranges::contains(plan.targets, input.card))
         throw Failed(FailureKind::input_invalid,
                      "starting input would not reach " + path_key(input.card));
   if (!svc_.packed_builds()) {
@@ -2327,8 +2491,6 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   std::vector<std::string> errors;
   for (const auto& d : plan.diagnostics) {
     if (!d.error) continue;
-    // A partial run's start Card gets its inputs from the saved inputs.
-    if (d.code == "input_missing" && d.card && *d.card == p.card) continue;
     errors.push_back((d.card ? path_key(*d.card) + ": " : "") + d.message);
   }
   if (!errors.empty()) {
@@ -2345,11 +2507,17 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   s.status.rev = doc->rev;
   s.status.execution_rev = doc->execution_rev;
   s.status.accepted_at = now_ms();
-  if (!p.commit.empty()) s.status.commit = p.commit;
-  s.source_hash = doc->execution_fingerprint;
   s.target = p.card;
   s.propagate = p.propagate;
   std::string receipt;
+  svc_.forget_worker_settings();
+  std::lock_guard lock(mu_);
+  check_available();
+  if (!svc_.packed_builds()) {
+    s.status.commit = svc_.versions().commit_all(
+        version_record::commit(version_record::Kind::run, path_key(p.card)), doc.get());
+    svc_.hold_run_definition(*s.status.commit, *doc);
+  }
   // The accepted sequence and receipt commit together, before any processing.
   svc_.history().write_sync([&](sql::Db& db) {
     s.status.run_id = History::next_run_id(db);
@@ -2361,29 +2529,32 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     b.Finish(rc);
     receipt.assign(reinterpret_cast<const char*>(b.GetBufferPointer()),
                    b.GetSize());
-    History::insert_run(db, s, p.op_id);
-    std::set<CardPath> cards;
-    const auto include = [&](CardPath path) {
-      while (!path.empty() && cards.insert(path).second) path.pop_back();
-    };
-    include(p.card);
-    for (const auto& target : plan.targets) include(target);
-    auto write = db.prepare(
-        "INSERT INTO run_definition_paths (run_id,card,path) VALUES(?,?,?)");
-    for (const auto& card : cards) {
-      const auto& definition = doc->resolution->find(card)->def_dir;
-      write.reset();
-      write.bind(1, *s.status.run_id)
-          .bind(2, path_key(card))
-          .bind(3, definition + "_card.json")
-          .run();
-    }
+    History::insert_run(db, s);
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
-    History::put_substituters(db, *s.status.run_id, svc_.substituters());
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);
   });
   svc_.server()->broadcast(status_note(s.status, true));
+  ActiveReads reads{*s.status.run_id, {}, {}};
+  std::vector<const Node*> pending;
+  for (const auto& path : plan.build_candidates)
+    pending.push_back(doc->resolution->find(path));
+  while (!pending.empty()) {
+    const auto* node = pending.back();
+    pending.pop_back();
+    if (!node || node->def_dir.empty() ||
+        !reads.definitions.emplace(node->def_dir, node->path).second)
+      continue;
+    reads.locks.insert(node->project_dir + "tsugumi.lock");
+    for (const auto& ref : node->nix_references)
+      pending.push_back(doc->resolution->find(ref.target));
+  }
+  active_reads_ = std::move(reads);
+  std::set<std::string> record_views;
+  for (const auto& node : doc->resolution->nodes)
+    if (node.settings.record_views) record_views.insert(path_key(node.path));
+  svc_.begin_run_views(*s.status.run_id, std::move(record_views));
+  evaluator_hold_ = svc_.nix().keep_evaluator();
   active_ = std::make_shared<RunExec>(svc_, *this, doc, p, s, std::move(plan));
   active_->start();
   return receipt;
@@ -2393,6 +2564,12 @@ std::optional<RunStatusData> Scheduler::active_status() {
   std::lock_guard<std::mutex> l(mu_);
   if (!active_) return std::nullopt;
   return active_->status();
+}
+
+auto Scheduler::active_reads() -> std::optional<ActiveReads> {
+  std::lock_guard<std::mutex> l(mu_);
+  if (!active_) return std::nullopt;
+  return active_reads_;
 }
 
 RunStatusData Scheduler::cancel(const std::string& run_id) {
@@ -2409,72 +2586,53 @@ RunStatusData Scheduler::cancel(const std::string& run_id) {
   return r->status;
 }
 
-namespace {
-
-// What a Card is made of: its settings (whatever the spacing of their JSON, a
-// client writes its own) and the files of its definition folder.
-std::string card_content(const Document& doc, const Node& n) {
-  std::string out;
-  if (n.def_dir.empty()) return out;
-  if (n.project_dir.empty()) {
-    if (auto d = doc.definitions.find(n.path.back());
-        d != doc.definitions.end()) {
-      bool quoted = false, escaped = false;
-      for (char c : d->second.card_json) {
-        if (escaped)
-          escaped = false;
-        else if (quoted && c == '\\')
-          escaped = true;
-        else if (c == '"')
-          quoted = !quoted;
-        else if (!quoted && (c == ' ' || c == '\n' || c == '\t' || c == '\r'))
-          continue;
-        out += c;
-      }
-    }
-  }
-  for (auto s = doc.sources.lower_bound(n.def_dir);
-       s != doc.sources.end() && s->first.starts_with(n.def_dir); ++s) {
-    out += '\0' + s->first + '\0' + s->second.hash;
-  }
-  return out;
-}
-
-}  // namespace
-
-void Scheduler::document_changed(const Document& before,
-                                 const Document& after) {
-  if (!before.resolution || !after.resolution) return;
-  if (before.resolution == after.resolution) return;
-  for (const auto& n : before.resolution->nodes) {
-    if (!n.settings.reuse_worker) continue;
-    const auto* next = after.resolution->find(n.path);
-    if (!next || card_content(before, n) != card_content(after, *next))
-      svc_.invalidate_resident(path_key(n.path));
-  }
-}
-
 auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
+  // Nothing a run's workers hold reaches another run. Every invocation of the
+  // run has ended: its resident workers and the workers started ahead for it
+  // end now with their working directories, whether it succeeded, failed or
+  // was cancelled, before its end is published and another run is admitted.
+  svc_.end_run_workers(*sum.status.run_id);
   std::unique_lock lock(mu_);
   Service::DetachedArtifacts detached;
   bool committed = false;
   // Release the slot before the terminal status can appear in history. Keep
   // admission locked until the result commits and both events are queued.
   auto done = std::move(active_);
+  active_reads_.reset();
+  const auto evaluator_hold = std::move(evaluator_hold_);
   try {
     svc_.history().write_sync([&](sql::Db& db) {
       svc_.expire_artifacts(db, *sum.status.run_id, detached);
       History::update_run(db, sum.status);
       History::interrupt_batches(db, *sum.status.run_id);
-      // Detached external invocations are still pending after the local
-      // graph ends. Startup records interruption before remote cleanup.
-      db.prepare(
-            "DELETE FROM statuses WHERE run_id=? AND NOT EXISTS ("
-            "SELECT 1 FROM remote_jobs AS j WHERE "
-            "j.run_id=statuses.run_id AND j.card=statuses.card "
-            "AND j.invocation=statuses.invocation)")
-          .bind(1, *sum.status.run_id)
-          .run();
+      // An invocation whose final record failed to commit still ran: it
+      // stays as a failure, as after a crash. Detached external invocations
+      // are still pending after the local graph ends; startup records their
+      // interruption before remote cleanup.
+      auto unfinished = db.prepare(
+          "SELECT c.path, i.invocation FROM invocations i JOIN run_cards c "
+          "ON c.run=i.run AND c.card=i.card WHERE i.run=" TSUGUMI_RUN_KEY(1)
+          " AND i.record=0 AND NOT EXISTS (SELECT 1 FROM remote_jobs AS j "
+          "WHERE j.run=i.run AND j.card=i.card AND j.invocation=i.invocation)");
+      unfinished.bind(1, *sum.status.run_id);
+      std::vector<InvocationRecordData> records;
+      const auto ended = now_ms();
+      while (unfinished.step()) {
+        auto summary = History::status(db, *sum.status.run_id,
+                                       path_from_key(unfinished.text(0)),
+                                       unfinished.u64(1));
+        if (!summary) continue;
+        auto& record = records.emplace_back();
+        record.summary = std::move(*summary);
+        record.summary.state = CardState::failed;
+        record.summary.ended_at = ended;
+        stage_close(record.summary, StageOutcome::failed);
+        record.summary.failure = FailureData::make(
+            FailureKind::persistence_failed,
+            "the invocation's final record could not be written",
+            {{"card", path_key(record.summary.card)}});
+      }
+      for (const auto& record : records) History::record_unfinished(db, record);
     });
     committed = true;
   } catch (const Failed&) {
@@ -2484,6 +2642,8 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
                                              "saving the run result failed");
     }
   }
+  // The UIs see the run's views close before the run finishes.
+  svc_.end_run_views(*sum.status.run_id);
   svc_.server()->broadcast(status_note(sum.status, false));
   svc_.server()->broadcast(finished_note(sum));
   completions_.push_back(
@@ -2491,6 +2651,8 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
   finished_.notify_all();
   lock.unlock();
   svc_.finish_artifact_expiry(detached, committed);
+  // The run's record reaches the project's copy now, not at the next tick.
+  svc_.history().copy_soon();
 }
 
 auto Scheduler::reap_completed() -> void {
@@ -2518,6 +2680,7 @@ void Scheduler::shutdown() {
     finished_.wait(lock, [this] { return !active_; });
     finished_.notify_all();
   }
+  remote_cleanup_.request_stop();
   if (remote_cleanup_.joinable()) remote_cleanup_.join();
   if (reaper_.joinable()) reaper_.join();
 }

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "../agent_fixture_server.hh"
+#include "settings_values.hh"
 #include "tsugumi/client/client.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "view.hh"
@@ -45,7 +47,7 @@ struct Reply {
   }
   auto Code() const -> std::string {
     const auto* f = Failure();
-    return f ? f->code()->str() : "";
+    return f ? Tsugumi::Service::EnumNameFailureCode(f->code()) : "";
   }
   auto RequestId() const -> std::string {
     const auto* f = Failure();
@@ -53,7 +55,9 @@ struct Reply {
   }
   auto View() const -> std::string {
     if (const auto* f = Failure())
-      throw std::runtime_error(f->code()->str() + ": " + f->message()->str());
+      throw std::runtime_error(
+          std::string(Tsugumi::Service::EnumNameFailureCode(f->code())) + ": " +
+          f->message()->str());
     if (H::MessageBufferHasIdentifier(bytes.data())) {
       const auto* r = HostValue();
       switch (r->value_type()) {
@@ -101,10 +105,8 @@ struct Reply {
         return test::View(r->value_as_ToolResult());
       case A::ReplyPayload::CallId:
         return test::View(r->value_as_CallId());
-      case A::ReplyPayload::AccessResult:
-        return test::View(r->value_as_AccessResult());
-      case A::ReplyPayload::AccessList:
-        return test::View(r->value_as_AccessList());
+      case A::ReplyPayload::DecisionList:
+        return test::View(r->value_as_DecisionList());
       case A::ReplyPayload::TextResult:
         return test::View(r->value_as_TextResult());
       default:
@@ -160,7 +162,7 @@ class AgentFixture : public ::testing::Test {
   auto SetUp() -> void override {
     Write(
         directory.path / "demos/ja/index.json",
-        R"({"demos":[{"path":"example","title":"Example","description":"A bundled demo."}]})");
+        R"({"demos":[{"id":"example","path":"example","title":"Example","description":"A bundled demo."}]})");
     Write(directory.path / "demos/ja/example.json",
           R"({"example":"BUNDLED_DEMO"})");
     Write(directory.path / "private.json",
@@ -191,7 +193,7 @@ class AgentFixture : public ::testing::Test {
         (directory.path / "agent.sock").string(),
         "--socket-dir",
         (directory.path / "broker").string(),
-        "--usage-scratch-dir",
+        "--run-scratch-root",
         (directory.path / "run-scratch").string(),
         "--demos-dir",
         (directory.path / "demos").string(),
@@ -205,6 +207,22 @@ class AgentFixture : public ::testing::Test {
     human = Connect(true);
     external = Connect(false);
     host = ConnectHost();
+  }
+
+  // Kills hostd as a crash does, then waits for its tsugumi-agentd. The Agent
+  // ends on its own when its link closes, interrupting its turns and releasing
+  // each project's agent.lock; until then a new host's Agent cannot open those
+  // conversations and reads them as not found.
+  auto CrashHost() -> void {
+    // hostd logs each Agent it starts; host.log begins with this host.
+    const auto log = Read(directory.path / "host.log");
+    constexpr std::string_view started = "Started the Agent process (PID ";
+    const auto at = log.rfind(started);
+    service.Stop(true);
+    if (at == std::string::npos) return;
+    const auto agent = std::stoi(log.substr(at + started.size()));
+    if (!WaitForExit(agent, 10000))
+      throw std::runtime_error("the crashed host's Agent did not exit");
   }
 
   auto Connect(bool user, bool websocket = false)
@@ -228,13 +246,11 @@ class AgentFixture : public ::testing::Test {
     return connection;
   }
 
-  auto ConnectHost(bool websocket = false, bool user = true,
-                   bool accepted = true)
+  auto ConnectHost(bool user = true, bool accepted = true)
       -> std::unique_ptr<client::Connection> {
     client::Options options;
     options.protocol = client::Protocol::Host;
-    options.endpoint = websocket ? JsonString(ready, "/host_endpoint")
-                                 : "unix:" + JsonString(ready, "/host_socket");
+    options.endpoint = "unix:" + JsonString(ready, "/host_socket");
     auto connection = std::make_unique<client::Connection>(options);
     if (auto error = connection->Start().get())
       throw std::runtime_error(error.message);
@@ -269,8 +285,8 @@ class AgentFixture : public ::testing::Test {
     return Call(*external, A::RequestPayload::ToolCallRequest, [&](Builder& b) {
       return A::CreateToolCallRequest(
                  b, b.CreateString(conversation), b.CreateString(project_id),
-                 b.CreateString("project_inspect"), b.CreateString("{}"),
-                 b.CreateString(operation))
+                 b.CreateString("project_inspect"),
+                 b.CreateString(R"({"detail":true})"), b.CreateString(operation))
           .Union();
     });
   }
@@ -287,63 +303,7 @@ class AgentFixture : public ::testing::Test {
     });
   }
 
-  auto Grant(const std::string& conversation,
-             Tsugumi::Service::Access access = Tsugumi::Service::Access::Read)
-      -> std::string {
-    auto ask =
-        Call(*external, A::RequestPayload::AccessRequest, [&](Builder& b) {
-          return A::CreateAccessRequest(
-                     b, b.CreateString(project_id),
-                     b.CreateString(conversation), access,
-                     b.CreateString("Read this project for the requested work"))
-              .Union();
-        });
-    const auto id = JsonString(ask.View(), "/id");
-    auto reply =
-        Call(*human, A::RequestPayload::AccessResolveRequest, [&](Builder& b) {
-          return A::CreateAccessResolveRequest(b, b.CreateString(id), true)
-              .Union();
-        });
-    if (!reply.Code().empty())
-      throw std::runtime_error("user could not grant access");
-    return id;
-  }
-
-  auto Revoke(const std::string& grant) -> void {
-    const auto reply =
-        Call(*human, A::RequestPayload::AccessRevokeRequest, [&](Builder& b) {
-          return A::CreateAccessRevokeRequest(b, b.CreateString(grant)).Union();
-        });
-    if (!reply.Code().empty())
-      throw std::runtime_error("user could not revoke access");
-  }
-
-  auto Configure(const ModelServer& model, std::string provider = "fixture",
-                 uint32_t context_limit_tokens = 600000) -> void {
-    auto reply =
-        Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
-          Tsugumi::Host::ProviderInputT config;
-          config.endpoint = model.URL();
-          config.model = "fixture-model";
-          config.max_tokens = 1024;
-          config.context_limit = context_limit_tokens;
-          const auto p = Tsugumi::Host::ProviderInput::Pack(b, &config);
-          return H::CreateProviderSetRequest(b, b.CreateString("desktop"),
-                                             b.CreateString(provider), p)
-              .Union();
-        });
-    if (!reply.Code().empty())
-      throw std::runtime_error("cannot configure external model fixture");
-    reply = Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
-      Tsugumi::Host::ProviderInputT key;
-      key.api_key = "FIXTURE_API_KEY";
-      return H::CreateProviderSetRequest(
-                 b, b.CreateString("desktop"), b.CreateString(provider),
-                 Tsugumi::Host::ProviderInput::Pack(b, &key))
-          .Union();
-    });
-    if (!reply.Code().empty())
-      throw std::runtime_error("cannot store the model fixture key");
+  auto Settings(const std::map<std::string, std::string>& change) -> Reply {
     const auto current =
         Call(*host, H::RequestPayload::SettingsGetRequest, [](Builder& b) {
           return H::CreateSettingsGetRequest(b, b.CreateString("desktop"))
@@ -351,18 +311,63 @@ class AgentFixture : public ::testing::Test {
         });
     const auto revision =
         current.HostValue()->value_as_Settings()->revision()->str();
-    const auto selected =
-        Call(*host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
-          const auto item =
-              H::CreateSetting(b, b.CreateString("agent.provider"),
-                               b.CreateString(Quote(provider)));
-          return H::CreateSettingsUpdateRequest(
-                     b, b.CreateString("desktop"), b.CreateString(revision),
-                     b.CreateVector(std::vector{item}))
-              .Union();
-        });
-    if (!selected.Code().empty())
-      throw std::runtime_error("cannot select fixture provider");
+    return Call(*host, H::RequestPayload::SettingsUpdateRequest,
+                [&](Builder& b) {
+                  std::vector<flatbuffers::Offset<H::Setting>> items;
+                  for (const auto& [key, value] : change)
+                    items.push_back(H::CreateSetting(
+                        b, b.CreateString(key),
+                        b.CreateVector(SettingBytes(value))));
+                  return H::CreateSettingsUpdateRequest(
+                             b, b.CreateString("desktop"),
+                             b.CreateString(revision), b.CreateVector(items))
+                      .Union();
+                });
+  }
+
+  // Stores an API key the host redacts from records and replies.
+  auto StoreKey(Tsugumi::Service::ProviderId provider, const std::string& key)
+      -> Reply {
+    return Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
+      Tsugumi::Host::ProviderInputT input;
+      input.api_key = key;
+      return H::CreateProviderSetRequest(
+                 b, b.CreateString("desktop"), provider,
+                 Tsugumi::Host::ProviderInput::Pack(b, &input))
+          .Union();
+    });
+  }
+
+  // The local fixture provider is this case's model server: agent.fixturePort
+  // names it and agent.provider selects it. An input budget lowers the
+  // fixture model's context window through its catalog, as a provider
+  // reports one, from a separate catalog server so `model` keeps its queue.
+  auto Configure(const ModelServer& model, uint32_t input_budget = 0) -> void {
+    if (input_budget) {
+      ModelServer catalog;
+      // The host reserves the reply limit (32768) and 5% of the window.
+      const auto window = (input_budget + 32768) * 20 / 19 + 1;
+      catalog.QueueHTTP(R"({"data":[{"id":"fixture","max_input_tokens":)" +
+                        std::to_string(window) + "}]}");
+      if (!Settings({{"agent.fixturePort", std::to_string(catalog.Port())}})
+               .Code()
+               .empty())
+        throw std::runtime_error("cannot point the fixture at its catalog");
+      const auto refreshed =
+          Call(*host, H::RequestPayload::ModelsListRequest, [](Builder& b) {
+            return H::CreateModelsListRequest(
+                       b, Tsugumi::Service::ProviderId::fixture, true,
+                       b.CreateString("desktop"))
+                .Union();
+          });
+      if (!refreshed.Code().empty())
+        throw std::runtime_error("cannot store the fixture's context window");
+    }
+    if (!Settings({{"agent.provider", Quote("fixture")},
+                   {"agent.fixturePort", std::to_string(model.Port())}})
+             .Code()
+             .empty())
+      throw std::runtime_error("cannot select the fixture provider");
   }
 
   auto Send(const std::string& conversation, const std::string& text,

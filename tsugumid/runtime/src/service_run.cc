@@ -1,16 +1,17 @@
-// Run, Nix evaluation, history, value, artifact, declared view file and log handlers.
-#include <sys/stat.h>
-
+// Run, Nix evaluation, history, value, artifact, declared view file and log
+// handlers.
 #include <flatbuffers/reflection.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <charconv>
+#include <format>
 #include <mutex>
 #include <set>
 #include <stop_token>
 
 #include "nix.hh"
-#include "run_scratch.hh"
+#include "nix_params.hh"
 #include "scheduler.hh"
 #include "service.hh"
 #include "tsugumi/document/schema_id.hh"
@@ -18,13 +19,11 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
-#include "tsugumi/util/system.hh"
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/frame.hh"
 #include "tsugumi/workerd/staging.hh"
 #include "tsugumi/workerd/store.hh"
-#include "version_record.hh"
 
 namespace tsugumi {
 
@@ -34,13 +33,49 @@ using FBB = flatbuffers::FlatBufferBuilder;
 namespace stdfs = std::filesystem;
 
 namespace {
+// A Card in Card has no record of its own: name its recorded inner Cards.
+auto no_record(sql::Db& db, const std::string& run_id, const CardPath& card)
+    -> Failed {
+  const auto inner = History::inner_cards(db, run_id, card);
+  if (inner.empty())
+    return Failed(FailureKind::not_found,
+                  "the run has no record of " + path_key(card),
+                  {{"card", path_key(card)}});
+  std::string list;
+  for (const auto& path : inner) list += (list.empty() ? "" : ", ") + path;
+  std::string segments;
+  for (size_t at = 0; at <= inner.front().size();) {
+    const auto end = std::min(inner.front().find('/', at), inner.front().size());
+    segments += (segments.empty() ? "\"" : ", \"") +
+                inner.front().substr(at, end - at) + "\"";
+    at = end + 1;
+  }
+  return Failed(FailureKind::not_found,
+                path_key(card) +
+                    " is a Card in Card: the run recorded its inner Cards " +
+                    list + "; ask for one by its path, for example card " +
+                    "{\"segments\": [" + segments + "]}",
+                {{"card", path_key(card)}, {"inner_cards", list}});
+}
 auto artifact_label(const ArtifactData& artifact) -> std::string {
   return std::to_string(artifact.sequence) + "." +
          std::to_string(artifact.counter);
 }
 
 constexpr uint32_t kInlineLimit = 256u << 10;
-constexpr size_t kPagePayload = (1u << 20) - 8192;
+constexpr size_t kMaxRunPageBytes = 1u << 20;
+
+template <class Integer>
+auto cursor_position(std::string_view text) -> Integer {
+  if (text.empty())
+    throw Failed(FailureKind::invalid_cursor, "missing cursor position");
+  Integer value{};
+  const auto end = text.data() + text.size();
+  const auto [next, error] = std::from_chars(text.data(), end, value);
+  if (error != std::errc{} || next != end || value <= 0)
+    throw Failed(FailureKind::invalid_cursor, "invalid cursor position");
+  return value;
+}
 
 uint32_t page_limit(std::optional<uint32_t> v) {
   uint32_t x = v.value_or(100);
@@ -93,7 +128,8 @@ auto packed_inputs(
     for (const auto& edge : graph.edges) {
       if (edge.to != to || edge.to_port != port) continue;
       const auto& producer = graph.nodes[edge.from];
-      if (producer.kind == CardType::Merge) {
+      if (producer.kind == CardType::Merge ||
+          producer.kind == CardType::Checkpoint) {
         const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
         if (auto found = candidates.find(schema); found != candidates.end())
           type = found->second;
@@ -132,6 +168,9 @@ auto packed_inputs(
   return values;
 }
 
+auto artifact_location(const stdfs::path& state, const ArtifactData& artifact)
+    -> stdfs::path;
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -151,20 +190,6 @@ void Service::run(RequestIn& req) {
     p.digest = digest;
     p.card = wire::card_arg(r->card());
     p.propagate = r->propagate().value_or(true);
-    p.max_concurrency = r->max_concurrency().value_or(4);
-    if (auto jobs = r->nix_jobs()) p.nix_jobs = *jobs;
-    if (auto cores = r->nix_cores()) p.nix_cores = *cores;
-    if (p.max_concurrency < 1 || p.max_concurrency > 64)
-      throw Failed(FailureKind::invalid_request,
-                   "max_concurrency must be 1..64");
-    const auto invalid_parallelism = [&](std::optional<uint32_t> value) {
-      return value && (*value < 1 || *value > opts_.env_cpus);
-    };
-    if (invalid_parallelism(p.nix_jobs) || invalid_parallelism(p.nix_cores))
-      throw Failed(
-          FailureKind::invalid_request,
-          "nix_jobs and nix_cores must be between 1 and the environment's " +
-              std::to_string(opts_.env_cpus) + " CPUs");
     auto doc = store_->current();
     if (*r->base_rev() != doc->rev) {
       FailureData f = FailureData::make(FailureKind::revision_conflict,
@@ -172,6 +197,23 @@ void Service::run(RequestIn& req) {
       f.current_rev = doc->rev;
       throw Failed(f);
     }
+    // The project's settings as of the run's revision. The document
+    // requires them and checks maxConcurrency (1..64); how many CPUs Nix may
+    // use depends on this environment.
+    const auto& project = doc->project();
+    p.max_concurrency = static_cast<uint32_t>(*project.maxConcurrency());
+    const auto nix_setting = [&](uint64_t value, const char* name)
+        -> std::optional<uint32_t> {
+      if (value > opts_.env_cpus)
+        throw Failed(FailureKind::validation_failed,
+                     std::format("{} {} exceeds the environment's {} CPUs (0 "
+                                 "keeps its Nix configuration)",
+                                 name, value, opts_.env_cpus));
+      if (value == 0) return std::nullopt;
+      return static_cast<uint32_t>(value);
+    };
+    p.nix_jobs = nix_setting(*project.nixJobs(), "nixJobs");
+    p.nix_cores = nix_setting(*project.nixCores(), "nixCores");
     if (store_->halted())
       throw Failed(FailureKind::persistence_failed,
                    "changes are halted after a persistence failure");
@@ -181,9 +223,6 @@ void Service::run(RequestIn& req) {
                      "typed starting values require a packed debug app");
       p.injected_inputs = packed_inputs(*doc->resolution, p.card, *inputs);
     }
-    if (!packed_builds())
-      p.commit = versions_->commit_all(
-          version_record::commit("run", path_key(p.card)), doc.get());
     std::string receipt = scheduler_->accept(doc, p);
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
@@ -294,7 +333,7 @@ void Service::evaluate_nix(RequestIn& req) {
         result.log_tail.empty() ? log_tail : result.log_tail);
     if (tail.size() > kLogLimit) {
       auto start = tail.size() - kLogLimit;
-      while ((static_cast<unsigned char>(tail[start]) & 0xc0) == 0x80) ++start;
+      while (text::is_utf8_continuation(tail[start])) ++start;
       tail.erase(0, start);
     }
     if (!tail.empty()) log = b.CreateString(tail);
@@ -343,6 +382,8 @@ void Service::run_cancel(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunCancelRequest();
   require_run_id(*r->run_id(), "run_id");
   auto st = scheduler_->cancel(r->run_id()->str());
+  // A run already in history: only a run of this process has revisions.
+  if (!st.execution_rev) st = recorded_status({.status = st, .target = {}});
   FBB b;
   auto off = wire::run_status(b, st);
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunStatus,
@@ -365,7 +406,7 @@ void Service::run_status(RequestIn& req) {
       if (!run)
         throw Failed(FailureKind::not_found, "unknown run",
                      {{"run_id", r->run_id()->str()}});
-      st = run->status;
+      st = recorded_status(*run);
     }
   } else {
     st = current_run_status();
@@ -385,63 +426,174 @@ void Service::run_history(RequestIn& req) {
   uint32_t limit = page_limit(r->limit());
   auto [hi, after] = r->cursor() ? history_->open_cursor(r->cursor()->str())
                                  : std::pair<int64_t, std::string>{-1, ""};
+  const auto below = r->cursor() ? cursor_position<int64_t>(after) : INT64_MAX;
+  if (r->cursor() && (hi < 0 || below > hi))
+    throw Failed(FailureKind::invalid_cursor, "invalid run history cursor");
   std::vector<int64_t> seqs;
-  auto runs = history_->read([&, hi_ = hi, after_ = after](sql::Db& db) {
-    int64_t top = hi_ >= 0 ? hi_ : History::max_run_seq(db);
-    int64_t below = after_.empty() ? INT64_MAX : std::stoll(after_);
-    auto out = History::runs_page(db, card, artifacts_only, below, top,
-                                  limit + 1, &seqs);
-    seqs.push_back(top);  // remember the bound for the cursor
-    return out;
+  int64_t top = hi;
+  auto runs = history_->read([&](sql::Db& db) {
+    if (top < 0) top = History::max_run_seq(db);
+    return History::runs_page(db, card, artifacts_only, below, top,
+                              limit + 1, &seqs);
   });
-  int64_t top = seqs.back();
-  seqs.pop_back();
-  // Active runs report live state.
-  auto active = scheduler_->active_status();
-  FBB b;
-  std::vector<flatbuffers::Offset<R::RunSummary>> out;
-  size_t bytes = 0;
-  bool more = false;
-  int64_t last = 0;
-  for (size_t i = 0; i < runs.size(); ++i) {
-    if (out.size() >= limit || bytes > kPagePayload) {
-      more = true;
-      break;
+  if (auto active = scheduler_->active_status()) {
+    for (auto& run : runs) {
+      if (active->run_id == run.status.run_id) {
+        active->failure.reset();
+        run.status = std::move(*active);
+        break;
+      }
     }
-    auto s = runs[i];
-    if (active && active->run_id == s.status.run_id) s.status = *active;
-    out.push_back(wire::run_summary(b, s));
-    bytes += 512;
-    last = seqs[i];
   }
-  auto v = b.CreateVector(out);
-  auto cur =
-      more ? b.CreateString(history_->make_cursor(top, std::to_string(last)))
-           : flatbuffers::Offset<flatbuffers::String>();
-  R::RunPageBuilder pb(b);
-  pb.add_runs(v);
-  if (more) pb.add_next_cursor(cur);
-  auto off = pb.Finish();
-  reply(req,
-        wire::reply(b, req.request_id, R::ReplyPayload::RunPage, off.Union()));
+  // The row count bounds the query. The encoded size bounds the reply,
+  // including variable-length Card paths, the cursor and the RPC envelope.
+  size_t count = std::min<size_t>(limit, runs.size());
+  for (;;) {
+    FBB b;
+    std::vector<flatbuffers::Offset<R::RunSummary>> out;
+    for (size_t i = 0; i < count; ++i)
+      out.push_back(wire::run_summary(b, runs[i]));
+    const auto cursor = count < runs.size()
+                            ? b.CreateString(history_->make_cursor(
+                                  top, std::to_string(seqs[count - 1])))
+                            : flatbuffers::Offset<flatbuffers::String>();
+    auto page = R::CreateRunPage(b, b.CreateVector(out), cursor);
+    auto frame =
+        wire::reply(b, req.request_id, R::ReplyPayload::RunPage, page.Union());
+    if (frame.size() <= kMaxRunPageBytes) {
+      reply(req, std::move(frame));
+      return;
+    }
+    if (count <= 1)
+      throw Failed(FailureKind::resource_limit,
+                   "run summary exceeds the page limit");
+    count /= 2;
+  }
+}
+
+auto Service::run_definition(const std::optional<std::string>& commit)
+    -> std::shared_ptr<const Resolution> {
+  // A packed app runs the definition fixed at its export.
+  if (packed_builds_) return store_->current()->resolution;
+  if (!commit) return nullptr;
+  const auto definition = load_run_definition(*commit);
+  return definition ? definition->resolution : nullptr;
+}
+
+void Service::hold_run_definition(const std::string& commit,
+                                  const Document& doc) {
+  auto definition = std::make_shared<RunDefinition>(
+      RunDefinition{doc.resolution, doc.execution_fingerprint});
+  std::lock_guard lock(run_definitions_mu_);
+  held_definition_ = {commit, std::move(definition)};
+}
+
+auto Service::definition_is_current(const RunSummaryData& run) -> bool {
+  if (packed_builds_) return true;
+  if (!run.status.commit) return false;
+  const auto definition = load_run_definition(*run.status.commit);
+  return definition &&
+         definition->fingerprint == store_->current()->execution_fingerprint;
+}
+
+auto Service::recorded_status(const RunSummaryData& run) -> RunStatusData {
+  auto status = run.status;
+  if (definition_is_current(run))
+    status.execution_rev = store_->current()->execution_rev;
+  return status;
+}
+
+void Service::with_sound(const RunSummaryData& run,
+                         std::span<CheckpointData> reached) {
+  if (reached.empty()) return;
+  const auto definition = run_definition(run.status.commit);
+  for (auto& checkpoint : reached) {
+    const auto* node =
+        definition ? definition->find(checkpoint.card) : nullptr;
+    checkpoint.sound = node ? node->settings.notice.sound : "";
+  }
+}
+
+auto Service::load_run_definition(const std::string& commit_id)
+    -> std::shared_ptr<const RunDefinition> {
+  const auto* commit = &commit_id;
+  {
+    std::lock_guard lock(run_definitions_mu_);
+    if (held_definition_.first == commit_id) return held_definition_.second;
+    if (const auto found = run_definitions_.find(*commit);
+        found != run_definitions_.end())
+      return found->second;
+  }
+  struct Folder {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                 ("tsugumi-run-definition-" + crypto::uuid4());
+    ~Folder() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } folder;
+  std::filesystem::create_directory(folder.path);
+  auto definition = std::make_shared<RunDefinition>();
+  try {
+    versions().export_commit(*commit, folder.path);
+    const auto doc = load_from_disk(folder.path);
+    definition->fingerprint = execution_fingerprint(*doc);
+    definition->resolution = resolve(
+        *doc,
+        [&](const std::string& rel) -> std::optional<std::string> {
+          const auto source = doc->sources.find(rel);
+          if (source == doc->sources.end()) return std::nullopt;
+          auto bytes = fs::read_file(folder.path / rel);
+          if (!bytes || crypto::sha256_hex(*bytes) != source->second.hash)
+            return std::nullopt;
+          return bytes;
+        },
+        evaluate_literal_params);
+  } catch (const std::exception& error) {
+    log::error("cannot read the definition of version " + *commit + ": " +
+               error.what());
+    return nullptr;
+  }
+  std::lock_guard lock(run_definitions_mu_);
+  constexpr size_t kCachedDefinitions = 8;
+  if (run_definitions_.size() >= kCachedDefinitions) run_definitions_.clear();
+  run_definitions_.emplace(*commit, definition);
+  return definition;
+}
+
+void Service::with_definition(const Resolution* definition,
+                              InvocationSummaryData& s, bool params) {
+  const auto* node = definition ? definition->find(s.card) : nullptr;
+  if (!node) return;
+  if (s.secrets_handed && s.secrets.empty()) s.secrets = node->settings.secrets;
+  if (params && !s.params) {
+    auto& values = s.params.emplace();
+    for (const auto& param : node->settings.params)
+      values.emplace_back(param.parameter.name, param.recorded_value);
+  }
 }
 
 void Service::run_latest_invocations(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunLatestInvocationsRequest();
   require_run_id(*r->run_id(), "run_id");
   std::string run_id = r->run_id()->str();
-  const auto fingerprint = store_->current()->execution_fingerprint;
-  auto [rows, batches] = history_->read([&](sql::Db& db) {
-    const auto run = History::run(db, run_id);
+  const auto active = scheduler_->active_status();
+  const bool running = active && active->run_id == run_id;
+  auto [rows, batches, run] = history_->read([&](sql::Db& db) {
+    auto run = History::run(db, run_id);
     if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
-    auto latest = run->source_hash == fingerprint
-                      ? History::latest_batches(db, run_id)
-                      : std::vector<RunBatchData>{};
-    return std::pair{History::latest_invocations(db, run_id),
-                     std::move(latest)};
+    return std::tuple{History::latest_invocations(db, run_id),
+                      History::latest_batches(db, run_id), std::move(*run)};
   });
-  for (auto& s : rows) history_->overlay(s);
+  // The active run keeps its batches after a later revision is saved.
+  if (!running && !definition_is_current(run)) batches.clear();
+  const auto& commit = run.status.commit;
+  const auto definition = run_definition(commit);
+  for (auto& s : rows) {
+    with_definition(definition.get(), s, false);
+    history_->overlay(s);
+  }
   FBB b;
   std::vector<flatbuffers::Offset<R::InvocationSummary>> out;
   for (const auto& s : rows) out.push_back(wire::invocation(b, s));
@@ -462,22 +614,39 @@ void Service::run_definition_paths(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunDefinitionPathsRequest();
   require_run_id(*r->run_id(), "run_id");
   const auto card = r->card() ? path_key(wire::card_arg(r->card())) : "";
-  const auto paths = history_->read([&](sql::Db& db) {
-    auto find =
-        db.prepare("SELECT card,path FROM run_definition_paths WHERE run_id=?");
-    find.bind(1, r->run_id()->str());
-    std::set<std::string> paths;
-    bool found = false;
-    while (find.step()) {
-      const auto logical = find.text(0);
-      if (logical == card || card.empty()) found = true;
-      if (card.empty() || logical == card || card.starts_with(logical + '/'))
-        paths.insert(find.text(1));
-    }
-    if (!found)
-      throw Failed(FailureKind::not_found, "No recorded Card definition");
-    return std::vector(paths.begin(), paths.end());
+  // The Cards the run was accepted for are the plan of its target in the
+  // definition at its commit, with their enclosing Cards.
+  const auto run = history_->read([&](sql::Db& db) {
+    return History::run(db, r->run_id()->str());
   });
+  if (!run)
+    throw Failed(FailureKind::not_found, "unknown run",
+                 {{"run_id", r->run_id()->str()}});
+  const auto definition = run_definition(run->status.commit);
+  std::set<std::string> accepted;
+  if (definition) {
+    const auto include = [&](CardPath path) {
+      while (!path.empty() && accepted.insert(path_key(path)).second)
+        path.pop_back();
+    };
+    include(run->target);
+    for (const auto& target :
+         Scheduler::plan(*definition, run->target, run->propagate).targets)
+      include(target);
+  }
+  std::set<std::string> found_paths;
+  bool found = false;
+  for (const auto& logical : accepted) {
+    const auto* node = definition->find(path_from_key(logical));
+    if (!node) continue;
+    const auto file = node->def_dir + "_card.json";
+    if (logical == card || card.empty()) found = true;
+    if (card.empty() || logical == card || card.starts_with(logical + '/'))
+      found_paths.insert(file);
+  }
+  if (!found)
+    throw Failed(FailureKind::not_found, "No recorded Card definition");
+  const std::vector paths(found_paths.begin(), found_paths.end());
   FBB b;
   auto result = R::CreateRunDefinitionPaths(b, b.CreateVectorOfStrings(paths));
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::RunDefinitionPaths,
@@ -492,18 +661,23 @@ void Service::run_invocations(RequestIn& req) {
   uint32_t limit = page_limit(r->limit());
   uint64_t after = 0;
   if (r->cursor())
-    after = std::stoull(history_->open_cursor(r->cursor()->str()).second);
-  auto [rows, batches] = history_->read([&](sql::Db& db) {
-    if (!History::run(db, run_id))
+    after = cursor_position<uint64_t>(
+        history_->open_cursor(r->cursor()->str()).second);
+  auto [rows, batches, commit] = history_->read([&](sql::Db& db) {
+    const auto run = History::run(db, run_id);
+    if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
     if (!History::run_has_card(db, run_id, card))
-      throw Failed(FailureKind::not_found,
-                   "the run has no record of " + path_key(card),
-                   {{"card", path_key(card)}});
-    return std::pair{History::invocations(db, run_id, card, after, limit + 1),
-                     History::latest_batches(db, run_id, card)};
+      throw no_record(db, run_id, card);
+    return std::tuple{History::invocations(db, run_id, card, after, limit + 1),
+                      History::latest_batches(db, run_id, card),
+                      run->status.commit};
   });
-  for (auto& s : rows) history_->overlay(s);
+  const auto definition = run_definition(commit);
+  for (auto& s : rows) {
+    with_definition(definition.get(), s, false);
+    history_->overlay(s);
+  }
   FBB b;
   std::vector<flatbuffers::Offset<R::InvocationSummary>> out;
   bool more = rows.size() > limit;
@@ -526,209 +700,6 @@ void Service::run_invocations(RequestIn& req) {
                          off.Union()));
 }
 
-auto Service::run_environments(RequestIn& req) -> void {
-  const auto* r = project_request(req)->value_as_RunEnvironmentsRequest();
-  require_run_id(*r->run_id(), "run_id");
-  const auto run = r->run_id()->str();
-  const auto offset = r->offset().value_or(0);
-  const auto limit = page_limit(r->limit());
-  if (offset > INT64_MAX)
-    throw Failed(FailureKind::invalid_request, "offset is too large");
-  FBB b;
-  std::vector<flatbuffers::Offset<R::BuildEnvironment>> rows;
-  std::vector<flatbuffers::Offset<flatbuffers::String>> caches;
-  bool more = false;
-  history_->read([&](sql::Db& db) {
-    if (!History::run(db, run))
-      throw Failed(FailureKind::not_found, "unknown run");
-    auto s = db.prepare(
-        "SELECT url FROM run_substituters WHERE run_id=? ORDER BY position");
-    s.bind(1, run);
-    while (s.step()) caches.push_back(b.CreateString(s.text(0)));
-    auto q = db.prepare(
-        "SELECT id, derivation, manifest, system, path_count "
-        "FROM build_environments "
-        "WHERE run_id=? ORDER BY rowid LIMIT ? OFFSET ?");
-    q.bind(1, run).bind(2, static_cast<int>(limit + 1)).bind(3, offset);
-    while (q.step()) {
-      const auto id = q.text(0), derivation = q.text(1), manifest = q.text(2),
-                 system = q.text(3);
-      const auto bytes =
-          id.size() + derivation.size() + manifest.size() + system.size() + 128;
-      if (bytes > kPagePayload)
-        throw Failed(FailureKind::resource_limit,
-                     "recorded environment exceeds the page size");
-      if (rows.size() == limit || b.GetSize() + bytes > kPagePayload) {
-        more = true;
-        break;
-      }
-      rows.push_back(R::CreateBuildEnvironment(
-          b, b.CreateString(id), b.CreateString(derivation),
-          b.CreateString(manifest), b.CreateString(system), q.u64(4)));
-    }
-  });
-  auto values = b.CreateVector(rows);
-  auto substituters = b.CreateVector(caches);
-  R::BuildEnvironmentPageBuilder page(b);
-  page.add_environments(values);
-  page.add_substituters(substituters);
-  if (more) page.add_next_offset(offset + rows.size());
-  auto off = page.Finish();
-  reply(req, wire::reply(b, req.request_id,
-                         R::ReplyPayload::BuildEnvironmentPage, off.Union()));
-}
-
-auto Service::run_environment_paths(RequestIn& req) -> void {
-  const auto* r = project_request(req)->value_as_RunEnvironmentPathsRequest();
-  require_run_id(*r->run_id(), "run_id");
-  const auto run = r->run_id()->str();
-  const auto id = r->environment_id()->str();
-  const auto offset = r->offset().value_or(0);
-  const auto limit = page_limit(r->limit());
-  if (offset > INT64_MAX)
-    throw Failed(FailureKind::invalid_request, "offset is too large");
-  const auto query = r->query() ? r->query()->str() : std::string{};
-  if (bool(r->excluding_run_id()) != bool(r->excluding_environment_id()))
-    throw Failed(FailureKind::invalid_request,
-                 "both excluded run and environment are required");
-  if (r->excluding_run_id())
-    require_run_id(*r->excluding_run_id(), "excluding_run_id");
-  const auto excluded_run =
-      r->excluding_run_id() ? r->excluding_run_id()->str() : std::string{};
-  const auto excluded_id = r->excluding_environment_id()
-                               ? r->excluding_environment_id()->str()
-                               : std::string{};
-  FBB b;
-  std::vector<flatbuffers::Offset<flatbuffers::String>> paths;
-  uint64_t total = 0;
-  history_->read([&](sql::Db& db) {
-    auto environment = db.prepare(
-        "SELECT path_count FROM build_environments WHERE run_id=? AND id=?");
-    environment.bind(1, run).bind(2, id);
-    if (!environment.step())
-      throw Failed(FailureKind::not_found, "unknown run environment");
-    const auto recorded_count = environment.u64(0);
-    auto actual = db.prepare(
-        "SELECT count(*) FROM environment_paths WHERE "
-        "run_id=? AND environment_id=?");
-    actual.bind(1, run).bind(2, id);
-    actual.step();
-    if (actual.u64(0) != recorded_count)
-      throw Failed(FailureKind::integrity_error,
-                   "recorded environment has missing store paths");
-    if (r->excluding_run_id()) {
-      auto other = db.prepare(
-          "SELECT path_count FROM build_environments WHERE run_id=? AND id=?");
-      other.bind(1, excluded_run).bind(2, excluded_id);
-      if (!other.step())
-        throw Failed(FailureKind::not_found,
-                     "unknown excluded run environment");
-      actual.reset();
-      actual.bind(1, excluded_run).bind(2, excluded_id);
-      actual.step();
-      if (actual.u64(0) != other.u64(0))
-        throw Failed(FailureKind::integrity_error,
-                     "excluded environment has missing store paths");
-    }
-    // EXCEPT computes the exact store-path difference without materializing
-    // closures in a client.
-    const auto predicate = std::string{
-        "FROM (SELECT path FROM environment_paths WHERE run_id=?1 "
-        "AND environment_id=?2 "
-        "EXCEPT SELECT path FROM environment_paths WHERE run_id=?4 "
-        "AND environment_id=?5) "
-        "WHERE instr(lower(path), lower(?3))>0 "};
-    auto count = db.prepare("SELECT count(*) " + predicate);
-    count.bind(1, run)
-        .bind(2, id)
-        .bind(3, query)
-        .bind(4, excluded_run)
-        .bind(5, excluded_id);
-    count.step();
-    total = count.u64(0);
-    auto q = db.prepare("SELECT path " + predicate +
-                        "ORDER BY path LIMIT ?6 OFFSET ?7");
-    q.bind(1, run)
-        .bind(2, id)
-        .bind(3, query)
-        .bind(4, excluded_run)
-        .bind(5, excluded_id)
-        .bind(6, static_cast<int>(limit))
-        .bind(7, offset);
-    while (q.step()) {
-      const auto path = q.text(0);
-      if (path.size() + 16 > kPagePayload)
-        throw Failed(FailureKind::resource_limit,
-                     "recorded store path exceeds the page size");
-      if (b.GetSize() + path.size() + 16 > kPagePayload) break;
-      paths.push_back(b.CreateString(path));
-    }
-  });
-  if (paths.empty() && offset < total)
-    throw Failed(FailureKind::integrity_error,
-                 "recorded environment has missing store paths");
-  auto values = b.CreateVector(paths);
-  R::EnvironmentPathPageBuilder page(b);
-  page.add_paths(values);
-  page.add_total(total);
-  if (offset < total && paths.size() < total - offset)
-    page.add_next_offset(offset + paths.size());
-  auto off = page.Finish();
-  reply(req, wire::reply(b, req.request_id,
-                         R::ReplyPayload::EnvironmentPathPage, off.Union()));
-}
-
-auto Service::run_environment_uses(RequestIn& req) -> void {
-  const auto* r = project_request(req)->value_as_RunEnvironmentUsesRequest();
-  require_run_id(*r->run_id(), "run_id");
-  const auto run = r->run_id()->str(), id = r->environment_id()->str();
-  const auto offset = r->offset().value_or(0);
-  const auto limit = page_limit(r->limit());
-  if (offset > INT64_MAX)
-    throw Failed(FailureKind::invalid_request, "offset is too large");
-  FBB b;
-  std::vector<flatbuffers::Offset<R::EnvironmentUse>> rows;
-  bool more = false;
-  history_->read([&](sql::Db& db) {
-    auto environment =
-        db.prepare("SELECT 1 FROM build_environments WHERE run_id=? AND id=?");
-    environment.bind(1, run).bind(2, id);
-    if (!environment.step())
-      throw Failed(FailureKind::not_found, "unknown run environment");
-    auto q = db.prepare(
-        "SELECT card, invocation FROM ("
-        "SELECT card, invocation FROM invocations WHERE run_id=?1 "
-        "AND environment_id=?2 UNION ALL SELECT card, invocation "
-        "FROM active_environments WHERE run_id=?1 AND environment_id=?2) "
-        "ORDER BY card, "
-        "invocation LIMIT ?3 OFFSET ?4");
-    q.bind(1, run)
-        .bind(2, id)
-        .bind(3, static_cast<int>(limit + 1))
-        .bind(4, offset);
-    while (q.step()) {
-      const auto card = q.text(0);
-      if (card.size() + 64 > kPagePayload)
-        throw Failed(FailureKind::resource_limit,
-                     "recorded Card path exceeds the page size");
-      if (rows.size() == limit ||
-          b.GetSize() + card.size() + 64 > kPagePayload) {
-        more = true;
-        break;
-      }
-      rows.push_back(
-          R::CreateEnvironmentUse(b, b.CreateString(card), q.u64(1)));
-    }
-  });
-  const auto uses = b.CreateVector(rows);
-  R::EnvironmentUsePageBuilder page(b);
-  page.add_uses(uses);
-  if (more) page.add_next_offset(offset + rows.size());
-  const auto off = page.Finish();
-  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::EnvironmentUsePage,
-                         off.Union()));
-}
-
 void Service::run_record(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunRecordRequest();
   require_run_id(*r->run_id(), "run_id");
@@ -744,10 +715,9 @@ void Service::run_record(RequestIn& req) {
     std::optional<uint64_t> selected;
     std::optional<InvocationRecordData> record;
     std::optional<InvocationSummaryData> status;
+    std::optional<CheckpointData> checkpoint;
     std::vector<StoredValueMeta> in_meta;
     std::vector<StoredValueMeta> out_meta;
-    std::vector<std::string> in_bytes;
-    std::vector<std::string> out_bytes;
     History::Aggregate agg;
     std::optional<FailureData> past_failure;
   };
@@ -757,9 +727,7 @@ void Service::run_record(RequestIn& req) {
     if (!run)
       throw Failed(FailureKind::not_found, "unknown run", {{"run_id", run_id}});
     if (!History::run_has_card(db, run_id, card))
-      throw Failed(FailureKind::not_found,
-                   "the run has no record of " + path_key(card),
-                   {{"card", path_key(card)}});
+      throw no_record(db, run_id, card);
     o.run = *run;
     if (r->invocation())
       o.selected = *r->invocation();
@@ -770,24 +738,19 @@ void Service::run_record(RequestIn& req) {
     if (o.selected) {
       o.record = History::invocation(db, run_id, card, *o.selected);
       o.status = History::status(db, run_id, card, *o.selected);
+      o.checkpoint = History::checkpoint(db, run_id, card, *o.selected);
       if (o.status) history_->overlay(*o.status);
       if (o.record) {
-        o.in_meta = History::value_metas(db, run_id, card, *o.selected, true);
-        o.out_meta = History::value_metas(db, run_id, card, *o.selected, false);
-        for (const auto& m : o.in_meta)
-          o.in_bytes.push_back(
-              History::value_bytes(db, run_id, card, *o.selected, true, m.name)
-                  .value_or(""));
-        for (const auto& m : o.out_meta)
-          o.out_bytes.push_back(
-              History::value_bytes(db, run_id, card, *o.selected, false, m.name)
-                  .value_or(""));
+        size_t budget = kInlineLimit;
+        o.in_meta = History::value_metas(db, run_id, card, *o.selected, true, budget);
+        o.out_meta = History::value_metas(db, run_id, card, *o.selected, false, budget);
       }
     }
     o.agg = History::aggregate(db, run_id, card);
     if (follow) o.past_failure = History::latest_failure(db, run_id, card);
     return o;
   });
+  if (o.checkpoint) with_sound(o.run, {&*o.checkpoint, 1});
   if (active && active->run_id == o.run.status.run_id) o.run.status = *active;
   // HistoryState chosen by the core.
   CardState state = CardState::not_started;
@@ -830,30 +793,36 @@ void Service::run_record(RequestIn& req) {
   flatbuffers::Offset<R::InvocationRecord> rec;
   if (exists) {
     InvocationSummaryData summary = o.record ? o.record->summary : *o.status;
-    uint64_t budget = kInlineLimit;
-    auto values = [&](const std::vector<StoredValueMeta>& metas,
-                      const std::vector<std::string>& data) {
+    with_definition(run_definition(o.run.status.commit).get(), summary, true);
+    auto values = [&](const std::vector<StoredValueMeta>& metas) {
       std::vector<flatbuffers::Offset<D::NamedValue>> v;
-      for (size_t i = 0; i < metas.size(); ++i) {
-        const auto& m = metas[i];
+      for (const auto& m : metas) {
         auto name = b.CreateString(m.name);
         auto bfbs = b.CreateVector(
             reinterpret_cast<const uint8_t*>(m.bfbs.data()), m.bfbs.size());
         auto root = b.CreateString(m.root_type);
         flatbuffers::Offset<flatbuffers::Vector<uint8_t>> inl;
-        bool include = data[i].size() <= budget;
+        const bool include = m.inline_bytes.has_value();
         if (include) {
-          inl = b.CreateVector(reinterpret_cast<const uint8_t*>(data[i].data()),
-                               data[i].size());
-          budget -= data[i].size();
+          inl =
+              b.CreateVector(reinterpret_cast<const uint8_t*>(m.inline_bytes->data()),
+                             m.inline_bytes->size());
         } else {
           truncated = true;
         }
         std::vector<flatbuffers::Offset<D::ValueArtifact>> artifacts;
-        for (const auto& [id, size, label, state] : m.artifacts)
+        for (const auto& [id, record, label, state] : m.artifacts) {
+          // The size of the sealed tree, summed when asked.
+          flatbuffers::Optional<uint64_t> size = flatbuffers::nullopt;
+          if (record) try {
+              size = fs::directory_size(
+                  artifact_location(store_->state_dir(), *record));
+            } catch (const Failed&) {
+            }
           artifacts.push_back(D::CreateValueArtifact(
               b, b.CreateString(artifact_id_text(id)), size,
               label.empty() ? 0 : b.CreateString(label), state));
+        }
         const auto ids = b.CreateVector(artifacts);
         const auto hash = b.CreateString(m.hash);
         D::NamedValueBuilder nb(b);
@@ -868,8 +837,8 @@ void Service::run_record(RequestIn& req) {
       }
       return b.CreateVector(v);
     };
-    auto ins = values(o.in_meta, o.in_bytes);
-    auto outs = values(o.out_meta, o.out_bytes);
+    auto ins = values(o.in_meta);
+    auto outs = values(o.out_meta);
     std::vector<flatbuffers::Offset<R::InputSource>> srcs;
     if (o.record)
       for (const auto& s : o.record->input_sources)
@@ -885,15 +854,11 @@ void Service::run_record(RequestIn& req) {
                                                    b.CreateString(value)));
       params = D::CreateInvocationParams(b, b.CreateVector(entries));
     }
-    std::vector<flatbuffers::Offset<D::WorkerProbeResult>> probe_offsets;
-    for (const auto& measurement : summary.worker_probes)
-      probe_offsets.push_back(D::WorkerProbeResult::Pack(b, &measurement));
-    flatbuffers::Offset<
-        flatbuffers::Vector<flatbuffers::Offset<D::WorkerProbeResult>>>
-        probes;
-    if (!probe_offsets.empty()) probes = b.CreateVector(probe_offsets);
+    const auto reached =
+        o.checkpoint ? wire::checkpoint(b, *o.checkpoint)
+                     : flatbuffers::Offset<R::CheckpointReached>();
     R::InvocationRecordBuilder rb(b);
-    if (!probes.IsNull()) rb.add_worker_probes(probes);
+    if (!reached.IsNull()) rb.add_checkpoint(reached);
     rb.add_summary(sum);
     rb.add_inputs(ins);
     rb.add_outputs(outs);
@@ -911,7 +876,7 @@ void Service::run_record(RequestIn& req) {
   if (time) hb.add_time(*time);
   auto hs = hb.Finish();
   auto agg = R::CreateAggregate(b, o.agg.calls, o.agg.succeeded, o.agg.failed,
-                                o.agg.cancelled, o.agg.total_ms);
+                                o.agg.cancelled);
   R::RecordResultBuilder res(b);
   if (o.selected && exists) res.add_selected_invocation(*o.selected);
   if (exists) res.add_record(rec);
@@ -937,7 +902,9 @@ void Service::run_value_read(RequestIn& req) {
   std::string run_id = r->run_id()->str();
   auto card = wire::card_arg(r->card());
   if (!r->invocation())
-    throw Failed(FailureKind::invalid_request, "invocation is required");
+    throw Failed(FailureKind::invalid_request,
+                 "invocation is required; run_invocations lists the Card's "
+                 "invocations in this run");
   if (r->side() != D::ValueSide::input && r->side() != D::ValueSide::output)
     throw Failed(FailureKind::invalid_request, "side must be input or output");
   bool input = r->side() == D::ValueSide::input;
@@ -976,13 +943,46 @@ auto artifact_location(const stdfs::path& state, const ArtifactData& artifact)
     -> stdfs::path {
   const auto root = state / "artifacts";
   constexpr std::string_view prefix = ".tsugumi/artifacts/";
+  std::error_code ec;
+  const auto status = stdfs::symlink_status(root, ec);
   if (artifact.location.starts_with(prefix) &&
       fs::valid_relative_path(artifact.location) &&
-      !stdfs::is_symlink(stdfs::symlink_status(root))) {
+      stdfs::status_known(status) && !stdfs::is_symlink(status)) {
     const auto path = root / artifact.location.substr(prefix.size());
     if (fs::resolves_inside(root, path)) return path;
   }
   throw Failed(FailureKind::integrity_error, "invalid artifact location");
+}
+
+auto artifact_stamp(const stdfs::path& root) -> std::string {
+  crypto::Sha256 stamp;
+  const auto add = [&](const std::string& member) {
+    struct stat st{};
+    const auto path = member.empty() ? root : root / member;
+    if (::lstat(path.c_str(), &st) != 0)
+      throw Failed(FailureKind::integrity_error,
+                   "artifact changed during read");
+#ifdef __APPLE__
+    const auto modified = st.st_mtimespec;
+    const auto changed = st.st_ctimespec;
+#else
+    const auto modified = st.st_mtim;
+    const auto changed = st.st_ctim;
+#endif
+    stamp.update(std::string_view(member.c_str(), member.size() + 1));
+    for (const auto value :
+         {int64_t(st.st_dev), int64_t(st.st_ino), int64_t(st.st_mode),
+          int64_t(st.st_size), int64_t(modified.tv_sec),
+          int64_t(modified.tv_nsec), int64_t(changed.tv_sec),
+          int64_t(changed.tv_nsec)})
+      stamp.update(std::to_string(value) + ":");
+  };
+  add("");
+  const auto listing = fs::list_beneath(root, "");
+  for (const auto* paths :
+       {&listing.directories, &listing.files, &listing.links, &listing.special})
+    for (const auto& path : *paths) add(path);
+  return stamp.finish_hex();
 }
 
 auto artifact_key(std::string_view text) -> ArtifactKey {
@@ -1007,7 +1007,7 @@ auto remove_artifact_tree(const stdfs::path& tree, bool measure = true)
 auto Service::resolve_artifact(const ArtifactKey& id) -> stdfs::path {
   return history_->read([&](sql::Db& db) -> stdfs::path {
     const auto record = History::artifact(db, id);
-    if (!record || !record->sealed_ms) return {};
+    if (!record) return {};
     const auto path = artifact_location(store_->state_dir(), *record);
     return stdfs::is_directory(stdfs::symlink_status(path)) ? path
                                                             : stdfs::path{};
@@ -1063,21 +1063,14 @@ auto Service::remove_run_artifacts(const std::string& run_id) -> uint64_t {
   return remove_artifact_tree(detach_run_artifacts(run_id));
 }
 
-auto Service::collect_unrecorded_run_files() -> void {
+auto Service::collect_interrupted_artifacts(
+    const std::vector<std::string>& runs) -> void {
   const auto state = store_->state_dir();
   const auto artifacts = state / "artifacts";
-  const auto scratch = run_scratch_ / "runs";
-  const auto [locations, runs] = history_->read([](sql::Db& db) {
-    std::pair<std::set<std::string>, std::set<std::string>> recorded;
-    auto artifacts = db.prepare("SELECT location FROM artifacts");
-    while (artifacts.step()) recorded.first.insert(artifacts.text(0));
-    auto runs = db.prepare("SELECT run_id FROM runs");
-    while (runs.step()) recorded.second.insert(runs.text(0));
-    return recorded;
-  });
   const auto is_directory = [](const stdfs::path& path) {
     return stdfs::is_directory(stdfs::symlink_status(path));
   };
+  if (!is_directory(state) || !is_directory(artifacts)) return;
   const auto is_counter = [](std::string_view name) {
     uint64_t number = 0;
     const auto end = name.data() + name.size();
@@ -1086,14 +1079,14 @@ auto Service::collect_unrecorded_run_files() -> void {
            (name.size() == 1 || name.front() != '0');
   };
   size_t count = 0;
-  uint64_t bytes = 0;
   const auto remove_artifact = [&](const stdfs::path& path) {
-    bytes += remove_artifact_tree(path);
+    remove_artifact_tree(path, false);
     ++count;
   };
   constexpr std::string_view prefix = ".delete-";
   const auto visit_card = [&](const auto& visit, const stdfs::path& card,
-                              bool has_card) -> void {
+                              bool has_card,
+                              const std::set<std::string>& locations) -> void {
     for (const auto& entry : stdfs::directory_iterator(card)) {
       if (!is_directory(entry.path())) continue;
       const auto name = entry.path().filename().string();
@@ -1113,38 +1106,35 @@ auto Service::collect_unrecorded_run_files() -> void {
           if (!locations.contains(location)) remove_artifact(leaf.path());
         }
       } else if (valid_id(name)) {
-        visit(visit, entry.path(), true);
+        visit(visit, entry.path(), true, locations);
       }
     }
   };
-  if (is_directory(state) && is_directory(artifacts)) {
-    for (const auto& entry : stdfs::directory_iterator(artifacts)) {
-      if (!is_directory(entry.path())) continue;
-      const auto name = entry.path().filename().string();
-      if (crypto::is_run_id(name)) {
-        visit_card(visit_card, entry.path(), false);
-      } else if (name.starts_with(prefix)) {
-        const auto suffix = name.substr(prefix.size());
-        if (crypto::is_run_id(suffix))
-          remove_artifact(entry.path());
-      }
-    }
+  for (const auto& entry : stdfs::directory_iterator(artifacts)) {
+    const auto name = entry.path().filename().string();
+    if (name.starts_with(prefix) &&
+        crypto::is_run_id(std::string_view(name).substr(prefix.size())) &&
+        is_directory(entry.path()))
+      remove_artifact(entry.path());
   }
-  if (is_directory(scratch)) {
-    for (const auto& entry : stdfs::directory_iterator(scratch)) {
-      const auto name = entry.path().filename().string();
-      if (!crypto::is_run_id(name) || runs.contains(name) ||
-          !is_directory(entry.path()))
-        continue;
-      const auto size = fs::directory_size(entry.path());
-      if (remove_run_scratch(entry.path())) {
-        bytes += size;
-        ++count;
-      }
-    }
+  // A directory absent from this database may still belong to a history
+  // moved aside by an older Host. Only inspect directories we own.
+  for (const auto& run : runs) {
+    const auto dir = artifacts / run;
+    if (!crypto::is_run_id(run) || !is_directory(dir)) continue;
+    const auto locations = history_->read([&](sql::Db& db) {
+      std::set<std::string> recorded;
+      for (const auto& artifact : History::artifacts(db, run, std::nullopt,
+                                                      std::nullopt, "",
+                                                      UINT64_MAX >> 1))
+        recorded.insert(artifact.location);
+      return recorded;
+    });
+    visit_card(visit_card, dir, false, locations);
   }
-  log::info("history: removed " + std::to_string(count) +
-            " unrecorded directories (" + std::to_string(bytes) + " bytes)");
+  if (count)
+    log::info("history: removed " + std::to_string(count) +
+              " unfinished artifact directories");
 }
 
 auto Service::artifact_destination(const InvocationSummaryData& invocation)
@@ -1165,7 +1155,6 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
   if (created.empty()) return;
   const auto destination = artifact_destination(invocation);
   std::vector<ArtifactData> records;
-  const auto sealed = now_ms();
   for (size_t counter = 0; counter < created.size(); ++counter) {
     const auto& artifact = created[counter];
     const auto target = destination / std::to_string(counter);
@@ -1174,14 +1163,14 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
          invocation.artifact_sequence, counter, artifact.keep,
          target.lexically_relative(store_->state_dir().parent_path())
              .generic_string(),
-         invocation.started_at.value_or(sealed), sealed,
-         fs::directory_size(target), "tree:" + fs::sha256_tree(target)});
+         "tree:" + fs::sha256_tree(target)});
   }
+  std::vector<stdfs::path> expired;
   history_->write_sync([&](sql::Db& db) {
     const auto run = History::run(db, invocation.run_id);
     for (const auto& artifact : records) {
       if (!artifact.keep && (!run || run->status.terminal())) {
-        remove_artifact_tree(artifact_location(store_->state_dir(), artifact));
+        expired.push_back(artifact_location(store_->state_dir(), artifact));
         continue;
       }
       if (artifact.id.size() != 16 || History::artifact(db, artifact.id))
@@ -1190,6 +1179,31 @@ auto Service::record_artifacts(const InvocationSummaryData& invocation,
       History::put_artifact(db, artifact);
     }
   });
+  for (const auto& path : expired) remove_artifact_tree(path, false);
+}
+
+auto Service::inspect_artifact(const ArtifactKey& id, const stdfs::path& root)
+    -> std::shared_ptr<const VerifiedArtifact> try {
+  const auto stamp = artifact_stamp(root);
+  {
+    std::lock_guard lock(artifact_verification_mu_);
+    const auto found = verified_artifacts_.find(id);
+    if (found != verified_artifacts_.end() && found->second->stamp == stamp)
+      return found->second;
+  }
+  auto check = std::make_shared<VerifiedArtifact>();
+  check->stamp = stamp;
+  check->tree_hash = "tree:" + fs::sha256_tree(root, &check->members);
+  if (artifact_stamp(root) != stamp)
+    throw Failed(FailureKind::integrity_error,
+                 "the artifact content is corrupt");
+  std::lock_guard lock(artifact_verification_mu_);
+  if (verified_artifacts_.size() >= 64 && !verified_artifacts_.contains(id))
+    verified_artifacts_.erase(verified_artifacts_.begin());
+  verified_artifacts_[id] = check;
+  return check;
+} catch (const fs::Error& error) {
+  throw Failed(FailureKind::integrity_error, error.what());
 }
 
 void Service::artifact_list(RequestIn& req) {
@@ -1227,8 +1241,7 @@ void Service::artifact_list(RequestIn& req) {
       for (const auto* text : *ids) {
         auto key = artifact_key(text->string_view());
         if (!seen.insert(key).second) continue;
-        if (auto artifact = History::artifact(db, key);
-            artifact && artifact->sealed_ms)
+        if (auto artifact = History::artifact(db, key))
           found.push_back(std::move(*artifact));
       }
       return found;
@@ -1265,30 +1278,36 @@ void Service::artifact_list(RequestIn& req) {
       outputs.push_back(R::CreateArtifactOutput(b, b.CreateString(port),
                                                 b.CreateString(path)));
     std::vector<flatbuffers::Offset<R::ArtifactMember>> members;
-    const auto path = artifact_location(store_->state_dir(), a);
-    for (const auto& name : fs::list_beneath(path, "").files) {
-      const auto size = stdfs::file_size(path / name);
-      members.push_back(R::CreateArtifactMember(
-          b, b.CreateString(name), size, b.CreateString(fs::sha256_file(path / name))));
+    bool broken = true;
+    // The size comes from the sealed tree, which the listing inspects anyway.
+    std::optional<uint64_t> size;
+    try {
+      const auto current = inspect_artifact(a.id, artifact_location(store_->state_dir(), a));
+      broken = current->tree_hash != a.tree_hash;
+      size = 0;
+      for (const auto& [name, file] : current->members) {
+        *size += file.size;
+        members.push_back(R::CreateArtifactMember(
+            b, b.CreateString(name), file.size, b.CreateString(file.hash)));
+      }
+    } catch (const Failed&) {
+      // Keep the record visible even when its directory cannot be inspected.
     }
     out.push_back(R::CreateArtifactInfo(
         b, b.CreateString(artifact_id_text(a.id)), b.CreateString(a.run_id),
-        wire::path(b, a.card), a.invocation, a.size_bytes,
-        a.tree_hash ? b.CreateString(*a.tree_hash) : 0, b.CreateVector(members),
+        wire::path(b, a.card), a.invocation,
+        size ? flatbuffers::Optional<uint64_t>(*size) : flatbuffers::nullopt,
+        b.CreateString(a.tree_hash), b.CreateVector(members),
         b.CreateString(artifact_label(a)), a.keep, b.CreateVector(outputs),
-        calls, b.CreateString(a.location)));
+        calls, b.CreateString(a.location), broken));
   }
   auto v = b.CreateVector(out);
   flatbuffers::Offset<flatbuffers::String> cur;
   if (more) {
     const auto& l = rows.back();
-    char inv_buf[32], counter_buf[32];
-    std::snprintf(inv_buf, sizeof inv_buf, "%020llu",
-                  static_cast<unsigned long long>(l.invocation));
-    std::snprintf(counter_buf, sizeof counter_buf, "%020llu",
-                  static_cast<unsigned long long>(l.counter));
     cur = b.CreateString(history_->make_cursor(
-        0, path_key(l.card) + "\x1f" + inv_buf + "\x1f" + counter_buf));
+        0, std::format("{}\x1f{:020}\x1f{:020}", path_key(l.card), l.invocation,
+                       l.counter)));
   }
   R::ArtifactPageBuilder pb(b);
   pb.add_artifacts(v);
@@ -1302,8 +1321,7 @@ void Service::artifact_read(RequestIn& req) {
   const auto* r = project_request(req)->value_as_ArtifactReadRequest();
   const auto id = artifact_key(r->artifact_id()->string_view());
   auto a = history_->read([&](sql::Db& db) { return History::artifact(db, id); });
-  if (!a || !a->sealed_ms)
-    throw Failed(FailureKind::not_found, "unknown artifact");
+  if (!a) throw Failed(FailureKind::not_found, "unknown artifact");
   if (!r->member() || !fs::valid_relative_path(r->member()->string_view()))
     throw Failed(FailureKind::invalid_path, "invalid artifact member");
   const auto root = artifact_location(store_->state_dir(), *a);
@@ -1312,19 +1330,28 @@ void Service::artifact_read(RequestIn& req) {
   if (!fs::resolves_inside(root, file))
     throw Failed(FailureKind::invalid_path, "invalid artifact member");
 
-  uint64_t offset = r->offset().value_or(0);
-  uint64_t limit = content_limit(r->limit_bytes());
-  const auto page = fs::read_range_inside(root, file, offset, limit);
-  if (!page)
+  const auto offset = r->offset().value_or(0);
+  const auto limit = content_limit(r->limit_bytes());
+  const auto missing = [] {
     throw Failed(FailureKind::not_found, "the artifact content is missing");
+  };
+  const auto verified = inspect_artifact(id, root);
+  const bool broken = verified->tree_hash != a->tree_hash;
+  if (broken && !r->open_anyway())
+    throw Failed(FailureKind::integrity_error, "the artifact content is corrupt",
+                 {{"broken", "true"}});
+  const auto hash = verified->members.find(member);
+  if (hash == verified->members.end() ||
+      !stdfs::is_regular_file(stdfs::symlink_status(file))) missing();
+  const auto page = fs::read_range_inside(root, file, offset, limit);
+  if (!page) missing();
   if (offset > page->size)
     throw Failed(FailureKind::invalid_range, "offset is past the end");
-  if (!a->tree_hash || *a->tree_hash != "tree:" + fs::sha256_tree(root))
-    throw Failed(FailureKind::integrity_error, "the artifact content is corrupt");
-  reply(req, wire::file_page(req.request_id,
-                             stdfs::path(member).filename().string(),
-                             page->bytes, offset, page->size,
-                             fs::sha256_file(file)));
+  if (artifact_stamp(root) != verified->stamp)
+    throw Failed(FailureKind::integrity_error, "artifact changed during read");
+  reply(req,
+        wire::file_page(req.request_id, stdfs::path(member).filename().string(),
+                        page->bytes, offset, page->size, hash->second.hash, broken));
 }
 
 void Service::card_view_read(RequestIn& req) {
@@ -1334,7 +1361,7 @@ void Service::card_view_read(RequestIn& req) {
   std::string name;
   {
     std::lock_guard lock(subs_mu_);
-    const auto* view = owned_view(req, session);
+    const auto* view = presented_view(req, session);
     if (!view) throw Failed(FailureKind::not_found, "unknown view session");
     blob = view->blob;
     name = view->key->first.name;
@@ -1358,12 +1385,10 @@ void Service::log_range(RequestIn& req) {
     inv = *r->invocation();
   }
   auto stream = r->stream();
-  if (stream != LogStream::standard_output &&
-      stream != LogStream::standard_error && stream != LogStream::journal &&
+  if (stream != LogStream::output && stream != LogStream::journal &&
       stream != LogStream::build)
-    throw Failed(
-        FailureKind::invalid_request,
-        "stream must be standard_output, standard_error, build or journal");
+    throw Failed(FailureKind::invalid_request,
+                 "stream must be output, build or journal");
   bool tail = r->tail().value_or(false);
   uint64_t offset = r->offset().value_or(0);
   const auto before = r->before();
@@ -1387,8 +1412,7 @@ void Service::log_range(RequestIn& req) {
     return History::read_log(db, run_id, card, inv, stream, offset, tail,
                              limit, before, r->terminal(), r->terminal_since());
   };
-  auto slice = r->live() && (stream == LogStream::standard_output ||
-                             stream == LogStream::standard_error)
+  auto slice = r->live() && stream == LogStream::output
       ? scheduler_->live_log(run_id, read)
       : history_->read([&](sql::Db& db) {
     if (!History::run(db, run_id))

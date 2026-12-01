@@ -12,22 +12,45 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/protocol/agent_generated.h"
+#include "tsugumi/protocol/service_common_generated.h"
+
 namespace tsugumi::agent {
 
 enum class ProviderAPI { AnthropicMessages, OpenAIResponses };
 enum class ProviderAuth { None, ApiKey, ChatGPT };
 
+// The wire protocol and the authorization of each provider Tsugumi
+// implements. The local fixture speaks Messages without a credential.
+constexpr auto Api(Tsugumi::Service::ProviderId provider) -> ProviderAPI {
+  using enum Tsugumi::Service::ProviderId;
+  return provider == openai || provider == chatgpt
+             ? ProviderAPI::OpenAIResponses
+             : ProviderAPI::AnthropicMessages;
+}
+constexpr auto Auth(Tsugumi::Service::ProviderId provider) -> ProviderAuth {
+  using enum Tsugumi::Service::ProviderId;
+  return provider == chatgpt   ? ProviderAuth::ChatGPT
+         : provider == fixture ? ProviderAuth::None
+                               : ProviderAuth::ApiKey;
+}
+
 struct ProviderConfig {
+  // The provider the configuration was resolved for; none for a request to
+  // an account endpoint (token refresh) rather than to a model provider.
+  Tsugumi::Service::ProviderId provider = Tsugumi::Service::ProviderId::none;
   ProviderAPI api = ProviderAPI::AnthropicMessages;
   ProviderAuth auth = ProviderAuth::ApiKey;
-  std::string base_url = "https://api.anthropic.com";
+  std::string base_url;
   std::string model;
   std::string credential;
   // A credential refresh is owned by the core host, never by a UI transport.
   // The argument is the refused token, or empty for the initial request.
   std::function<std::string(std::string_view)> access_token;
   std::string effort;
-  uint32_t max_tokens = 16384;
+  // The one reply token limit; Max effort raises it to the catalog's
+  // largeOutputTokens.
+  uint32_t max_tokens = 32768;
   // Maximum input tokens, after reserving reply tokens and a safety margin.
   uint32_t context_limit_tokens = 100000;
   bool web_search = false;
@@ -37,6 +60,12 @@ struct ProviderConfig {
   std::vector<std::string> search_blocked_domains;
   bool fast = false;
 };
+// A configuration of `provider` with its API and authorization; throws for
+// ProviderId::none.
+auto ForProvider(Tsugumi::Service::ProviderId provider) -> ProviderConfig;
+// The provider a setting or a stored record names; throws for any other text,
+// "none" included.
+auto ProviderNamed(std::string_view name) -> Tsugumi::Service::ProviderId;
 
 struct Image {
   std::string media_type;
@@ -75,6 +104,9 @@ struct Message {
   ProviderAPI provider_api = ProviderAPI::AnthropicMessages;
   // Model context produced by compaction, never a user-authored message.
   bool context_summary = false;
+  // A host note the chat shows as a row, instead of the text the model reads
+  // (JSON: kind "run_ended", run_id, state).
+  std::string note = {};
 };
 
 struct ToolSpec {
@@ -92,7 +124,7 @@ struct Usage {
 
 struct ModelEvent {
   // text, toolInput, searchStarted, searchFinished, citation.
-  std::string kind;
+  Tsugumi::Agent::EventKind kind{};
   std::string text;
   std::string id;
   std::string name;
@@ -118,10 +150,15 @@ class ProviderError final : public std::runtime_error {
   bool retryable;
   int status;
   std::chrono::milliseconds retry_after;
+  // The provider's own error code, or a host-defined ChatGPT account state
+  // (chatgpt_sign_in_required, chatgpt_plan_disabled).
   std::string code;
   int curl_code;
   bool sign_in_required = false;
-  auto reason_code() const -> std::string;
+  // The failure the services report: a ChatGPT account state, otherwise
+  // provider_error with provider_code() carrying the provider's own code.
+  auto reason_code() const -> Tsugumi::Service::FailureCode;
+  auto provider_code() const -> std::string;
 };
 
 // Runs one HTTP streaming request on the caller's worker thread. The callback

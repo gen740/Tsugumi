@@ -11,6 +11,21 @@ struct GuideAction: Identifiable, Hashable {
   enum Kind: String {
     case openDemo = "open_demo", showDemos = "show_demos", run, stop, openCard = "open_card", openSettings = "open_settings"
     case newProject = "new_project", home
+
+    /// The host's kind of a scripted guide button.
+    init?(_ kind: Tsugumi_GuideScript_ActionKind) {
+      switch kind {
+      case .openDemo: self = .openDemo
+      case .showDemos: self = .showDemos
+      case .run: self = .run
+      case .stop: self = .stop
+      case .openCard: self = .openCard
+      case .openSettings: self = .openSettings
+      case .newProject: self = .newProject
+      case .home: self = .home
+      case .unspecified: return nil
+      }
+    }
   }
 
   let id = UUID()
@@ -35,6 +50,28 @@ struct GuideAction: Identifiable, Hashable {
                      choices: Array(choices.prefix(4)), actions: Array(actions.prefix(3)), endTour: v["endTour"]?.bool == true,
                      open: v["open"]?.string?.trimmingCharacters(in: .whitespaces))
   }
+
+  /// What a scripted answer of the host (GuideState) points at, says and offers.
+  static func show(host r: [String: Any]) -> GuideShow {
+    let actions = (r["actions"] as? [[String: Any]] ?? []).compactMap { a -> GuideAction? in
+      guard let kind = (a["kind"] as? Tsugumi_GuideScript_ActionKind).flatMap(Kind.init) else { return nil }
+      let label = (a["label"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+      return GuideAction(kind: kind, label: label.isEmpty ? kind.rawValue : label, demo: a["demo"] as? String, card: a["card"] as? String)
+    }
+    let trimmed = { (key: String) -> String? in
+      let value = (r[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return value.isEmpty ? nil : value
+    }
+    let choices = (r["choices"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return GuideShow(highlight: trimmed("highlight"), say: trimmed("say"), choices: Array(choices.prefix(4)),
+                     actions: Array(actions.prefix(3)), endTour: r["endTour"] as? Bool == true, open: trimmed("open"))
+  }
+}
+
+/// A run state as the guide's prompts name it: none when there is no run.
+func guideStateName(_ state: Tsugumi_Data_RunState?) -> String {
+  guard let state, state != .unspecified else { return "none" }
+  return String(describing: state)
 }
 
 /// A guide_show call: where the bird flies, what it says there, the replies
@@ -96,8 +133,6 @@ final class GuideController {
     var role: String
     var text: String
     var actions: [GuideAction] = []
-    /// Replies to tap (guide_show "choices"), under the newest reply only.
-    var choices: [String] = []
   }
 
   /// The demo being shown: its id and title and the copy's folder. Kept
@@ -200,9 +235,8 @@ final class GuideController {
   @ObservationIgnored private weak var tourTab: WorkflowTab?
   /// Notes for the guide that came while it answered: sent when it is done.
   @ObservationIgnored private var queued: [(prompt: String, display: String)] = []
-  /// Actions and choices of the reply being written (shown when it ends).
+  /// Actions of the reply being written (shown when it ends).
   @ObservationIgnored private var pending: [GuideAction] = []
-  @ObservationIgnored private var pendingChoices: [String] = []
   /// What the window the user last looked from shows (choices are asked with it).
   @ObservationIgnored private var contextScreen: Screen = .home
   @ObservationIgnored private weak var contextSession: ProjectSession?
@@ -211,13 +245,13 @@ final class GuideController {
   @ObservationIgnored private var observed: String?
   @ObservationIgnored private var highlightTask: Task<Void, Never>?
 
-  @ObservationIgnored private let availability: () async throws -> (usable: Bool, code: String?)
+  @ObservationIgnored private let availability: () async throws -> (usable: Bool, code: FailureCode)
   @ObservationIgnored private var availabilityTask: Task<Bool, Never>?
   @ObservationIgnored private var availabilityRevision = 0
   @ObservationIgnored private var connectionMessage: String?
 
-  init(availability: @escaping () async throws -> (usable: Bool, code: String?) = {
-    try await CoreHostClient.shared.availability(await AgentSettings.guide())
+  init(availability: @escaping () async throws -> (usable: Bool, code: FailureCode) = {
+    try await CoreHostClient.shared.availability(try await AgentSettings.guide())
   }, observeHost: Bool = true) {
     self.availability = availability
     if observeHost {
@@ -282,7 +316,7 @@ final class GuideController {
   private func apply(_ usable: Bool) {
     available = true
     connected = available && usable
-    advance(["kind": "connection", "connected": connected])
+    advance(["kind": Tsugumi_Host_GuideInputKind.connection, "connected": connected])
     // A key the user just saved connected the guide: the main window in front
     // asks whether to see the demo (with the model now, not the script).
     if inviteOnConnect {
@@ -304,7 +338,7 @@ final class GuideController {
   func finishSetup(connected: Bool = false) {
     if connected { inviteOnConnect = true }
     setupDone = true
-    advance(["kind": "setup"])
+    advance(["kind": Tsugumi_Host_GuideInputKind.setup])
     refreshAvailability(fresh: connected)
   }
 
@@ -320,7 +354,7 @@ final class GuideController {
     setupDone = false
     demoAnswered = false
     offerStep = .start
-    advance(["kind": "introduction"])
+    advance(["kind": Tsugumi_Host_GuideInputKind.introduction])
     refreshAvailability()
   }
 
@@ -430,7 +464,7 @@ final class GuideController {
   func answerDemoOffer() {
     demoAnswered = true
     asksAgain = false
-    advance(["kind": "offered"])
+    advance(["kind": Tsugumi_Host_GuideInputKind.offered])
   }
 
   /// A demo picked from the first questions: the bird flies to its card in the
@@ -465,9 +499,9 @@ final class GuideController {
     if let agent { return agent }
     let a = Agent(id: "guide", transport: GuideTransport(), provider: AgentSettings.current(), role: .guide)
     Task {
-      await a.setApprover { asked, groups, callId in
+      await a.setApprover { asked, callId in
         guard let session = await GuideController.shared.readSession else { return [] }
-        return await AppModel.shared.chat(for: session).approve(asked, groups: groups, callId: callId)
+        return await AppModel.shared.chat(for: session).approve(asked, callId: callId)
       }
     }
     agent = a
@@ -485,7 +519,7 @@ final class GuideController {
       Task {
         guard await availabilityForAnswer() else { return }
         if connected { answerInterest(text) }
-        else { advance(["kind": "interest", "text": text], asked: text) }
+        else { advance(["kind": Tsugumi_Host_GuideInputKind.interest, "text": text], asked: text) }
       }
       return
     }
@@ -506,8 +540,8 @@ final class GuideController {
     let prompt = text
     begin()
     Task {
-      await agent.setProvider(await AgentSettings.guide())
-      await agent.send(prompt: prompt, title: text, display: text) { e in Task { @MainActor in self.handle(e) } }
+      guard await useGuideModel(agent) else { return }
+      await agent.send(prompt: prompt, display: text) { e in Task { @MainActor in self.handle(e) } }
     }
   }
 
@@ -529,8 +563,8 @@ final class GuideController {
     let full = display
     begin()
     Task {
-      await agent.setProvider(await AgentSettings.guide())
-      await agent.send(prompt: full, title: display, display: display) { e in Task { @MainActor in self.handle(e) } }
+      guard await useGuideModel(agent) else { return }
+      await agent.send(prompt: full, display: display) { e in Task { @MainActor in self.handle(e) } }
     }
   }
 
@@ -546,7 +580,7 @@ final class GuideController {
     guard connected, !busy, let agent = makeAgent() else { return }
     begin()
     Task {
-      await agent.setProvider(await AgentSettings.guide())
+      guard await useGuideModel(agent) else { return }
       await agent.retry { e in Task { @MainActor in self.handle(e) } }
     }
   }
@@ -563,12 +597,23 @@ final class GuideController {
     bubble = nil
   }
 
+  /// The guide's model, which hostd chooses from its settings; when hostd
+  /// cannot choose one, the answer ends with why.
+  private func useGuideModel(_ agent: Agent) async -> Bool {
+    do {
+      await agent.setProvider(try await AgentSettings.guide())
+      return true
+    } catch {
+      endWithMessage(String(localized: "うまく答えられませんでした: \(String(describing: error))"), failed: true)
+      return false
+    }
+  }
+
   private func begin() {
     busy = true
     failed = false
     status = nil
     pending = []
-    pendingChoices = []
     activity = String(localized: "考えています")
     // The bird stays where it is and thinks.
     bubble = GuideBubble(target: highlight, thinking: true)
@@ -591,7 +636,6 @@ final class GuideController {
         let shown = GuideAction.parse(args)
         show(shown)
         pending += shown.actions
-        pendingChoices += shown.choices
       } else {
         activity = name.hasPrefix("run") || name == "log_range" ? String(localized: "実行の様子を見ています")
           : String(localized: "プロジェクトを読んでいます")
@@ -614,7 +658,7 @@ final class GuideController {
       queued = []
     case .cancelled:
       endWithMessage(String(localized: "回答を止めました。"), failed: false)
-    case .error(let message, let code):
+    case .error(let message, let code, _):
       let text = ChatGPTError.localizedMessage(message, code: code)
       endWithMessage(String(localized: "うまく答えられませんでした: \(text)"), failed: true)
       refreshAvailability(fresh: true)
@@ -641,17 +685,15 @@ final class GuideController {
       bubble = b.say == nil && b.choices.isEmpty && b.actions.isEmpty && b.target == nil ? nil : b
       leaveAfterFarewell()
     }
-    guard !pending.isEmpty || !pendingChoices.isEmpty else { return }
-    // Only the newest buttons and choices are offered.
-    for i in items.indices { items[i].actions = []; items[i].choices = [] }
+    guard !pending.isEmpty else { return }
+    // Only the newest buttons are offered.
+    for i in items.indices { items[i].actions = [] }
     if let i = items.lastIndex(where: { $0.role == "assistant" }), i == items.count - 1 {
       items[i].actions = pending
-      items[i].choices = pendingChoices
     } else {
-      items.append(Item(role: "assistant", text: "", actions: pending, choices: pendingChoices))
+      items.append(Item(role: "assistant", text: "", actions: pending))
     }
     pending = []
-    pendingChoices = []
   }
 
   /// The opening of a reply for the bubble: its first sentences, up to about 120 characters.
@@ -693,7 +735,7 @@ final class GuideController {
       await previous?.value
       do {
         let r = try await CoreHostClient.shared.call("GuideAdvanceRequest", [
-          "session_id": "desktop", "language": AppPreferences.Language.running == .en ? "en" : "ja", "event": event])
+          "session_id": "desktop", "language": AppPreferences.Language.running.host, "event": event])
         setupDone = r["setupDone"] as? Bool ?? false
         demoAnswered = r["demoAnswered"] as? Bool ?? false
         guideStep = r["step"] as? String ?? ""
@@ -704,19 +746,18 @@ final class GuideController {
         } else if tour != nil { tour = nil }
         let display = asked ?? (r["asked"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if r["present"] as? Bool == true {
-          let data = try JSONSerialization.data(withJSONObject: r)
-          let shown = GuideAction.parse(String(decoding: data, as: UTF8.self))
-          present(r["text"] as? String ?? "", shown: shown, asked: display, chat: chat)
+          present(r["text"] as? String ?? "", shown: GuideAction.show(host: r), asked: display, chat: chat)
         }
-        if !scripted, let note = r["note"] as? String, !note.isEmpty, let chat {
+        if !scripted, let note = r["note"] as? Tsugumi_Host_GuideNote, note != .none_, let chat {
           let prompt: String
+          let state = guideStateName(event["state"] as? Tsugumi_Data_RunState)
           switch note {
-          case "start": prompt = Agent.guideText("tourStart", ["demo": tour?.demo ?? "", "title": tour?.title ?? ""])
-          case "resume": prompt = Agent.guideText("tourResume", ["demo": tour?.demo ?? ""])
+          case .start: prompt = Agent.guideText("tourStart", ["demo": tour?.demo ?? "", "title": tour?.title ?? ""])
+          case .resume: prompt = Agent.guideText("tourResume", ["demo": tour?.demo ?? ""])
           default:
-            let detail = note == "run" ? Agent.guideText("runEnded", ["run": event["run"] as? String ?? "-", "state": event["state"] as? String ?? "none"])
-              : note == "disconnected" ? Agent.guideText("disconnected")
-              : Agent.guideText("reconnected", ["state": event["state"] as? String ?? "none"])
+            let detail = note == .run ? Agent.guideText("runEnded", ["run": event["run"] as? String ?? "-", "state": state])
+              : note == .disconnected ? Agent.guideText("disconnected")
+              : Agent.guideText("reconnected", ["state": state])
             prompt = Agent.guideText("event", ["event": detail])
           }
           tell(prompt, display: display ?? "", session: chat.session)
@@ -729,7 +770,7 @@ final class GuideController {
   }
 
   func actionFinished(_ action: String, project: String? = nil) {
-    var event: [String: Any] = ["kind": "action_finished", "text": action]
+    var event: [String: Any] = ["kind": Tsugumi_Host_GuideInputKind.actionFinished, "text": action]
     event["project"] = project
     advance(event)
   }
@@ -752,12 +793,12 @@ final class GuideController {
   }
 
   private func answerFromScript(_ text: String, chat: ChatController?) {
-    var event: [String: Any] = ["kind": "message", "text": text, "expected_step": guideStep]
+    var event: [String: Any] = ["kind": Tsugumi_Host_GuideInputKind.message, "text": text, "expected_step": guideStep]
     if let s = chat?.session {
       event["project"] = s.identity.url.path; event["title"] = s.scopeName([])
       event["connected"] = s.connected; event["active"] = s.runActive
       event["run"] = s.currentRunId ?? "-"
-      event["state"] = s.runStatus.map { String(describing: $0.state) } ?? "none"
+      event["state"] = s.runStatus?.state ?? .unspecified
     }
     advance(event, asked: text, chat: chat)
   }
@@ -769,9 +810,9 @@ final class GuideController {
       speakingChat = chat
     } else {
       speakingChat = nil
-      for i in items.indices { items[i].actions = []; items[i].choices = [] }
+      for i in items.indices { items[i].actions = [] }
       if let asked { items.append(Item(role: "user", text: asked)) }
-      items.append(Item(role: "assistant", text: text, actions: shown.actions, choices: shown.choices))
+      items.append(Item(role: "assistant", text: text, actions: shown.actions))
     }
     show(shown)
     bubble?.more = Self.saysMore(text, than: shown.say)
@@ -820,12 +861,12 @@ final class GuideController {
     asksAgain = false
     observed = nil
     open = false
-    advance(["kind": "start", "demo": demo.id, "title": demo.title, "project": copy.path])
+    advance(["kind": Tsugumi_Host_GuideInputKind.start, "demo": demo.id, "title": demo.title, "project": copy.path])
   }
 
   func endTour() {
     observed = nil
-    advance(["kind": "end"])
+    advance(["kind": Tsugumi_Host_GuideInputKind.end])
   }
 
   func resumeTour() -> URL? {
@@ -849,14 +890,14 @@ final class GuideController {
     observed = snapshot
     let resume = resumeAsked && s.connected
     if resume { resumeAsked = false }
-    advance(["kind": resume ? "resume" : "observe", "project": s.identity.url.path, "title": t.title,
+    advance(["kind": resume ? Tsugumi_Host_GuideInputKind.resume : .observe, "project": s.identity.url.path, "title": t.title,
              "connected": s.connected, "active": s.runActive, "run": s.currentRunId ?? "-",
-             "state": s.runStatus.map { String(describing: $0.state) } ?? "none"], chat: AppModel.shared.chat(for: s))
+             "state": s.runStatus?.state ?? Tsugumi_Data_RunState.unspecified], chat: AppModel.shared.chat(for: s))
   }
 
   /// The run as the guide follows it: "offline", or "<run id>:<state>".
   private func runKey(_ s: ProjectSession) -> String {
     guard s.connected else { return "offline" }
-    return "\(s.currentRunId ?? "-"):\(s.runStatus.map { String(describing: $0.state) } ?? "none")"
+    return "\(s.currentRunId ?? "-"):\(guideStateName(s.runStatus?.state))"
   }
 }

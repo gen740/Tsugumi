@@ -1,25 +1,35 @@
 """Read a real Card's Nix output from run history."""
 
 import os
+import shutil
 import socket
 import sqlite3
+import struct
+import sys
+import tempfile
+import threading
+import time
 from contextlib import ExitStack, closing
+from pathlib import Path
 from uuid import uuid4
 
+import flatbuffers
 import pytest
 
 from harness.nix_path import test_lock_entries as fixture_locks
 from harness.real_cards import log, python_card, python_nix
 from harness.scenario import run
-from projects import (MSG_FBS, card, run_and_wait, start_run, wait_for_log, wait_run,
+from projects import (MSG_FBS, card, run_and_wait, set_project_settings, start_run, wait_for_log, wait_run,
                       wait_run_notification, write_nix_project as write)
 from tsugumi_client import path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
+from Tsugumi.Data.Phase import Phase
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
+from Tsugumi.VMProject.BuildCpuReply import BuildCpuReplyT
 
 # Cards that depend on the probe derivation through main.py's text.
 PROBE_MAIN = """import os
@@ -97,6 +107,17 @@ in
         definition["buildTimeoutSeconds"] = 120
     write(project, {"probe": definition}, [card("probe", "probe")], [])
     client = core_factory().connect()
+    with closing(sqlite3.connect(project / ".tsugumi/runs.sqlite")) as db:
+        db.executescript(f"""
+            CREATE TABLE observed_appends(n INTEGER);
+            INSERT INTO observed_appends VALUES(0);
+            CREATE TRIGGER observe_first_append AFTER INSERT ON log_ends
+            WHEN new.card=0 AND new.stream={LogStream.build}
+            BEGIN UPDATE observed_appends SET n=n+1; END;
+            CREATE TRIGGER observe_later_append AFTER UPDATE ON log_ends
+            WHEN new.card=0 AND new.stream={LogStream.build}
+            BEGIN UPDATE observed_appends SET n=n+1; END;
+        """)
     run_id = run(client, "probe", propagate=False)
 
     def log_update(note):
@@ -150,19 +171,18 @@ in
     assert_accepted_log(build)
     assert build.split("after invalid bytes\n", 1)[1].split("builder line 0000\n", 1)[0].strip()
     with closing(sqlite3.connect(project / ".tsugumi" / "runs.sqlite")) as db:
-        writes, = db.execute("SELECT count(*) FROM logs WHERE run_id=? AND stream=?",
-                             (run_id, LogStream.build)).fetchone()
+        writes, = db.execute("SELECT n FROM observed_appends").fetchone()
     # The reader collects lines across pipe reads and delivers them on an
     # interval, so writes follow elapsed time, not how the OS splits reads
     # (a read often holds one or two lines). 1,200 lines must not
     # become one write per line or per read.
-    assert writes < 600
+    assert 0 < writes < 600
 
     if state == RunState.failed:
         assert record.summary.state == CardState.failed
         assert record.summary.failure.kind == FailureKind.nix_failed
     if state == RunState.succeeded and not truncating:
-        assert log(client, run_id, "probe", LogStream.standard_output) == "card-ran\n"
+        assert log(client, run_id, "probe", LogStream.output) == "card-ran\n"
 
 
 @pytest.mark.parametrize(
@@ -172,7 +192,7 @@ in
         ("0", {}, None),
         ("0", {"nixJobs": 1, "nixCores": 1}, "1\n"),
     ],
-    ids=["defaults", "local-builds-disabled", "explicit-jobs-and-cores"],
+    ids=["environment-configuration", "local-builds-disabled", "project-jobs-and-cores"],
 )
 def test_run_nix_parallelism(core_factory, tmp_path, monkeypatch, max_jobs, options, expected):
     config = os.environ.get("NIX_CONFIG", "")
@@ -194,7 +214,10 @@ in
     }
     write(root, {"probe": definition}, [card("probe", "probe")], [])
     client = core_factory(project_root=root).connect()
-    run_id = run(client, "probe", propagate=False, **options)
+    # The project's nixJobs and nixCores; 0 keeps the environment's Nix
+    # configuration.
+    set_project_settings(client, **options)
+    run_id = run(client, "probe", propagate=False)
     outcome = wait_run(client, run_id)
     if expected is None:
         record = client.call("RunRecordRequest", runId=run_id, card=path("probe"), invocation=1).record
@@ -202,7 +225,7 @@ in
         assert record.summary.failure.kind == FailureKind.nix_failed
     else:
         assert outcome.state == RunState.succeeded, log(client, run_id, "probe", LogStream.build)
-        assert log(client, run_id, "probe", LogStream.standard_output) == expected
+        assert log(client, run_id, "probe", LogStream.output) == expected
 
 def test_stop_disconnects_the_daemon_build(core_factory, monkeypatch, tmp_path):
     monkeypatch.setenv("NIX_REMOTE", "daemon")
@@ -305,3 +328,130 @@ in
 @run@'''.replace("@id@", uuid4().hex).replace("@port@", str(port)).replace("@card@", name).replace(
             "@run@", python_nix(EXISTS_MAIN, values={"PROBE": "\"${probe}\""}).split("\n", 1)[1]),
     }
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a Mac's nix-daemon processes are not readable to the core")
+def test_local_cpu_time_includes_the_nix_build(core_factory, tmp_path):
+    """A local invocation's CPU time counts the derivations Nix built for it
+    (here a dependency of the Card's package that uses four CPU seconds),
+    whether the core's own store builds them or a nix-daemon does, and its last
+    value stays with the finished invocation."""
+    root = tmp_path / "project"
+    definition = {
+        "type": "code",
+        "_outputs": "table Outputs {} root_type Outputs;",
+        "_nix": r'''
+{ params, inputs }:
+let
+  pkgs = import <nixpkgs> { };
+  probe = pkgs.runCommand "tsugumi-build-cpu-@id@" {} ''
+    ${pkgs.python3}/bin/python3 - <<'PYTHON'
+import time
+end = time.process_time() + 4
+while time.process_time() < end:
+    sum(range(10000))
+PYTHON
+    touch "$out"
+  '';
+in
+@run@'''.replace("@id@", uuid4().hex).replace(
+            "@run@", python_nix(EXISTS_MAIN, values={"PROBE": "\"${probe}\""}).split("\n", 1)[1]),
+    }
+    write(root, {"probe": definition}, [card("probe", "probe")], [])
+    client = core_factory(project_root=root).connect()
+    run_id = start_run(client, "probe", propagate=False)
+    # While it builds, its CPU time grows as a remote job's does.
+    building = []
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        status = client.call("RunStatusRequest", runId=run_id)
+        building += [r.cpuMs for r in status.active or [] if r.stage == Phase.build and r.cpuMs is not None]
+        if status.state not in (RunState.queued, RunState.preparing, RunState.running):
+            break
+        time.sleep(0.2)
+    outcome = wait_run(client, run_id)
+    assert outcome.state == RunState.succeeded, log(client, run_id, "probe", LogStream.build)
+    assert building and max(building) >= 1000, building
+    record = client.call("RunRecordRequest", runId=run_id, card=path("probe"), invocation=1).record
+    assert record.summary.cpuMs is not None and record.summary.cpuMs >= 2500, record.summary.cpuMs
+
+
+def test_shared_vm_build_cpu_time_comes_from_vmd(core_factory, tmp_path):
+    """In the shared VM a project's core cannot see the nix-daemon processes
+    serving its build client; tsugumi-vmd, which can, answers their CPU time on
+    TSUGUMI_VM_BUILD_CPU (protocol/vm_project.fbs). With a vmd double that
+    answers 0.5 s when the client starts and 7.5 s after, the invocation's CPU
+    time counts the 7 s between, during the build and after it."""
+    folder = tempfile.mkdtemp(prefix="tsugumi-vmd-", dir=os.environ.get("TSUGUMI_SOCKET_DIR", "/tmp"))
+    endpoint = os.path.join(folder, "build-cpu")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(endpoint)
+    listener.listen()
+    answers, peers = [], []
+
+    def answer(connection):
+        with closing(connection):
+            if sys.platform == "linux":
+                pid = struct.unpack("3i", connection.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[0]
+                peers.append((Path("/proc") / str(pid) / "cmdline").read_bytes())
+            while True:
+                prefix = connection.recv(4, socket.MSG_WAITALL)
+                if len(prefix) < 4:
+                    return
+                connection.recv(struct.unpack("<I", prefix)[0], socket.MSG_WAITALL)
+                reply = BuildCpuReplyT()
+                reply.cpuMs = 7500 if answers else 500
+                answers.append(reply.cpuMs)
+                builder = flatbuffers.Builder(64)
+                builder.FinishSizePrefixed(reply.Pack(builder))
+                connection.sendall(bytes(builder.Output()))
+
+    def serve():
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=answer, args=(connection,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        root = tmp_path / "project"
+        definition = {
+            "type": "code",
+            "_outputs": "table Outputs {} root_type Outputs;",
+            "_nix": r'''
+{ params, inputs }:
+let
+  pkgs = import <nixpkgs> { };
+  probe = pkgs.runCommand "tsugumi-vm-build-cpu-@id@" {} ''
+    sleep 3
+    touch "$out"
+  '';
+in
+@run@'''.replace("@id@", uuid4().hex).replace(
+                "@run@", python_nix(EXISTS_MAIN, values={"PROBE": "\"${probe}\""}).split("\n", 1)[1]),
+        }
+        write(root, {"probe": definition}, [card("probe", "probe")], [])
+        client = core_factory(project_root=root, env={"TSUGUMI_VM_BUILD_CPU": endpoint}).connect()
+        run_id = start_run(client, "probe", propagate=False)
+        building = []
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            status = client.call("RunStatusRequest", runId=run_id)
+            building += [r.cpuMs for r in status.active or [] if r.stage == Phase.build and r.cpuMs is not None]
+            if status.state not in (RunState.queued, RunState.preparing, RunState.running):
+                break
+            time.sleep(0.2)
+        outcome = wait_run(client, run_id)
+        assert outcome.state == RunState.succeeded, log(client, run_id, "probe", LogStream.build)
+        assert len(answers) >= 2, answers
+        assert building and max(building) >= 7000, building
+        record = client.call("RunRecordRequest", runId=run_id, card=path("probe"), invocation=1).record
+        assert record.summary.cpuMs is not None and record.summary.cpuMs >= 7000, record.summary.cpuMs
+        # vmd answers the connecting process: the build client itself.
+        assert all(b"--nix-build-client" in cmdline for cmdline in peers), peers
+    finally:
+        listener.close()
+        shutil.rmtree(folder, ignore_errors=True)

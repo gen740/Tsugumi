@@ -55,8 +55,14 @@ auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
          std::string(text.substr(tail));
 }
 
+auto ResultLimits::Halve() -> void {
+  constexpr size_t kMinBytes = 1024;
+  tool = std::max(kMinBytes, tool / 2);
+  shell = std::max(kMinBytes, shell / 2);
+}
+
 auto RequestMessages(const std::vector<Message>& messages,
-                     size_t omitted_before, size_t result_limit)
+                     size_t omitted_before, ResultLimits limits)
     -> std::vector<Message> {
   auto view = messages;
   std::map<std::string, ContentBlock> calls;
@@ -80,12 +86,13 @@ auto RequestMessages(const std::vector<Message>& messages,
         block.images.clear();
       } else {
         const auto name = ResultTool(calls[block.id]);
+        const auto limit = name == "project_shell" ? limits.shell : limits.tool;
         if (!block.is_error &&
             (name == "project_shell" || name == "project_file_read" ||
              name == "attached_folder_read"))
-          block.text = FileResultForModel(block.text, result_limit, reference);
+          block.text = FileResultForModel(block.text, limit, reference);
         else if (name != "input_types")
-          block.text = ClipMiddle(block.text, result_limit, reference);
+          block.text = ClipMiddle(block.text, limit, reference);
       }
     }
   }

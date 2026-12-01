@@ -1,3 +1,4 @@
+import { errorMessage } from '../errorMessage'
 import { DawnViewInstance } from './instance'
 import { loadView } from './loadView'
 import { sampleRate, type AudioChunk, type AudioClock, type AudioRequest, type ViewCommand, type ViewNotice } from './workerProtocol'
@@ -7,7 +8,6 @@ const worker = globalThis as unknown as {
   onmessage: (event: MessageEvent<ViewCommand>) => void
 }
 const post = (notice: ViewNotice, transfer?: Transferable[]) => worker.postMessage(notice, transfer)
-const errorText = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
 
 const recipients = new Set<string>()
 let instance: DawnViewInstance | undefined
@@ -15,6 +15,7 @@ let visible = true
 let clock: AudioClock | undefined
 let nextSend = 0
 let sendReply: ((error?: string) => void) | undefined
+let windowed = false
 
 function onAudio(port: MessagePort, initialClock: AudioClock) {
   clock = initialClock
@@ -32,6 +33,7 @@ async function run(command: ViewCommand) {
     case 'start': {
       for (const card of command.recipients) recipients.add(card)
       visible = command.visible
+      windowed = command.windowed
       const { module } = await loadView(command.bytes)
       instance = await DawnViewInstance.mount(module, command.canvas, command.size, {
         send: (bytes, to) => new Promise<void>((resolve, reject) => {
@@ -40,11 +42,17 @@ async function run(command: ViewCommand) {
           post({ type: 'send', id, bytes, to }, [bytes.buffer])
         }),
         acceptsRecipient: to => to === '*' ? recipients.size !== 0 : recipients.has(to),
-        onSendError: cause => post({ type: 'sendError', message: cause === undefined ? '' : errorText(cause) }),
+        onSendError: cause => post({ type: 'sendError', message: cause === undefined ? '' : errorMessage(cause) }),
         onGpuError: message => post({ type: 'gpuError', message }),
-        onFatal: cause => post({ type: 'fatal', message: errorText(cause) }),
+        onFatal: cause => post({ type: 'fatal', message: errorMessage(cause) }),
         onCall: started => post({ type: 'call', started }),
         onTextArea: area => post({ type: 'textArea', area }),
+        // Only a WINDOW can be resized at the view's request.
+        request: request => {
+          if (request.kind === 'size' && !windowed) return -1
+          post({ type: 'request', request })
+          return 0
+        },
       }, command.refreshPeriod, visible)
       post({ type: 'ready', features: instance.features })
       break
@@ -94,7 +102,7 @@ async function run(command: ViewCommand) {
 
 worker.onmessage = ({ data }: MessageEvent<ViewCommand>) => {
   void run(data).catch(cause => {
-    const message = errorText(cause)
+    const message = errorMessage(cause)
     if (data.type === 'message' || data.type === 'resize' || data.type === 'input' || data.type === 'snapshot')
       post({ type: 'complete', id: data.id, error: message })
     else

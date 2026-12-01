@@ -15,12 +15,12 @@ namespace tsugumi::workerd {
 // Descriptors are closed unless explicitly taken by the receiver.
 struct LocalPacket {
   std::unique_ptr<Tsugumi::LocalWorker::MessageT> message;
-  std::array<int, 4> descriptors{-1, -1, -1, -1};
+  WorkerProc::Descriptors descriptors{-1, -1, -1};
   ~LocalPacket();
 };
 auto clear_spawn_secrets(Tsugumi::LocalWorker::MessageT& message) -> void;
 auto send_local(int fd, const Tsugumi::LocalWorker::MessageT& message,
-                const std::array<int, 4>* descriptors = nullptr,
+                const WorkerProc::Descriptors* descriptors = nullptr,
                 trace::Link* link = nullptr) -> void;
 auto receive_local(int fd, LocalPacket& packet, trace::Link* link = nullptr)
     -> bool;
@@ -36,12 +36,15 @@ class LocalWorkers {
  public:
   LocalWorkers(std::filesystem::path binary, std::filesystem::path scratch);
   ~LocalWorkers();
-  auto acquire(const std::string& card, const std::string& key,
-               const WorkerSpawn& spawn, bool reuse) -> WorkerPool::Lease;
+  auto acquire(const std::string& run, const std::string& card,
+               const std::string& key, const WorkerSpawn& spawn, bool reuse)
+      -> WorkerPool::Lease;
   auto release(std::unique_ptr<WorkerProc> worker, bool keep,
                const std::string& reason) -> void;
   auto clear() -> void;
   auto invalidate(const std::string& card, const std::string& reason) -> void;
+  // Ends every worker of the run, resident or started ahead.
+  auto end_run(const std::string& run) -> void;
 
  private:
   auto connect() -> void;

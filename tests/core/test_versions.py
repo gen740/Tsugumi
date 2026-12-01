@@ -1,4 +1,5 @@
-"""A project's versions are a git repository: a run commits what is saved
+"""A project's versions are a git repository, made when the project opens: a
+run commits what is saved
 (when it changed) and records that commit, its result goes to the commit's
 note, a named version is an annotated tag, starting from an older version
 opens a branch, and a demo's history file becomes its versions. A run's line
@@ -7,17 +8,27 @@ in the note says what ran, from what the run did."""
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
 
 import pytest
 
+from harness.document import (
+    build_buffer, card_document, document_fields, params_nix, positions, project_table, set_param, write_layout,
+)
+from harness.control import read_startup_error
+from harness.daemon import Daemon
 from harness.demos import copy_demo
-from harness.file_events import wait_for_file
+from harness.file_events import TIMEOUT, wait_for_file
 from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn, run_and_wait, write, write_nix_project
-from harness.document import card_document, params_nix, set_param
-from tsugumi_client import RpcFailure, _request_class, change, new_id, path, text
+from tsugumi_client import RpcFailure, _request_class, change, enum_name, new_id, path, text
+from Tsugumi.Version.CheckoutJournal import CheckoutJournal
+from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
-from harness.document import build_buffer, positions, write_layout
+from Tsugumi.Document.CardType import CardType
+from Tsugumi.RPC.VersionChangeKind import VersionChangeKind
+from Tsugumi.RPC.VersionCommitKind import VersionCommitKind
+from Tsugumi.RPC.NotificationPayload import NotificationPayload
 
 
 def git(root, *args) -> str:
@@ -36,7 +47,7 @@ def notes(c, root, commit: str, n: int = 0, *, run_ids=()) -> list:
             return runs
         return None
 
-    return wait_for_file(root / ".git/refs/notes/tsugumi", read)
+    return wait_for_file(root / ".git/refs/notes/tsugumi", read, timeout=TIMEOUT)
 
 
 def set_text(c, value: str):
@@ -46,7 +57,129 @@ def set_text(c, value: str):
 def src_text(c) -> str:
     snap = c.call("ProjectInspectRequest")
     node = next(r for r in snap.resolution if r.card.segments == [b"src"])
-    return json.loads(text(next(p.valueJson for p in node.parameters if p.name == b"text")))
+    return text(next(p.value.value for p in node.parameters if p.name == b"text"))
+
+
+def test_opening_a_plain_folder_makes_it_a_repository_and_the_first_run_starts_from_it(tmp_path, core_factory):
+    """Every project is versioned from the moment it opens: its first version
+    holds what is saved, and the first run records that commit."""
+    root = tmp_path / "p"
+    builtin_project(root, text="first")
+    assert not (root / ".git").exists() and not (root / ".gitignore").exists()
+    c = core_factory(project_root=root).connect()
+    assert (root / ".git").is_dir()
+    assert (root / ".gitignore").read_text() == ".tsugumi/\n.DS_Store\n"
+    g = graph(c)
+    created, = g.commits
+    first = text(g.head)
+    assert text(created.id) == first and not g.dirty
+    assert not created.message and created.facts.kind == VersionCommitKind.create and not created.facts.card
+    assert "definitions/src/_card.json" in git(root, "ls-tree", "-r", "--name-only", first).split()
+    _, st = run_and_wait(c, "start")
+    assert st.state == RunState.succeeded and text(st.commit) == first
+    assert text(graph(c).head) == first
+
+
+def test_a_folder_that_cannot_become_a_repository_does_not_open(tmp_path):
+    """A read-only project folder is an error when the project opens, not a
+    project whose runs keep no version."""
+    root = tmp_path / "p"
+    builtin_project(root)
+    (root / ".tsugumi").mkdir()
+    root.chmod(0o555)
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+        startup = read_startup_error(daemon.control / "server.startup-error")
+        assert startup["kind"] == "project_open_failed"
+        assert "cannot become a git repository" in startup["message"], startup
+        assert not (root / ".git").exists()
+    finally:
+        root.chmod(0o755)
+        daemon.close()
+
+
+def tree_bytes(root):
+    """Every file under `root` with its bytes (links by their target), except
+    the core's own state folder."""
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = str(p.relative_to(root))
+        if rel == ".tsugumi" or rel.startswith(".tsugumi/"):
+            continue
+        if p.is_symlink():
+            out[rel] = ("link", str(p.readlink()))
+        elif p.is_file():
+            out[rel] = p.read_bytes()
+        else:
+            out[rel] = "dir"
+    return out
+
+
+def test_opening_a_versioned_project_again_keeps_its_repository(tmp_path):
+    """A project versioned by an earlier opening opens again on the same
+    repository, every time: nothing is initialized or committed over it."""
+    root = tmp_path / "p"
+    builtin_project(root, text="first")
+    first = Daemon(root)
+    try:
+        first.start()
+        c = first.connect()
+        _, st = run_and_wait(c, "start")
+        assert st.state == RunState.succeeded
+    finally:
+        first.close()
+    log = git(root, "log", "--all", "--format=%H %s")
+    head = (root / ".git/HEAD").read_bytes()
+    assert log.strip()
+    for _ in range(2):
+        again = Daemon(root)
+        try:
+            again.start()
+            g = graph(again.connect())
+            assert text(g.head) == git(root, "rev-parse", "HEAD").strip()
+        finally:
+            again.close()
+        assert git(root, "log", "--all", "--format=%H %s") == log
+        assert (root / ".git/HEAD").read_bytes() == head
+
+
+@pytest.mark.parametrize("damage", ["objects", "refs", "file"])
+def test_a_repository_that_does_not_open_is_left_as_it_is(tmp_path, damage):
+    """A `.git` that is there but does not open is someone's history: the
+    opening fails and every byte of it (and of the folder) stays."""
+    root = tmp_path / "p"
+    builtin_project(root, text="first")
+    (root / ".gitignore").write_text("own\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mine")
+    if damage in ("objects", "refs"):
+        # libgit2 takes such a folder for something other than a repository,
+        # as it does one owned by another user. Without objects, initializing
+        # over it again made the first commit against the existing branch
+        # ("current tip is not the first parent") and the cleanup that
+        # followed removed the whole `.git`.
+        (root / ".git" / damage).rename(root / ".git" / f"{damage}.moved")
+    else:
+        # A worktree's `.git` file pointing nowhere.
+        moved = tmp_path / "elsewhere.git"
+        (root / ".git").rename(moved)
+        (root / ".git").write_text(f"gitdir: {tmp_path / 'missing'}\n")
+    before = tree_bytes(root)
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+        startup = read_startup_error(daemon.control / "server.startup-error")
+        assert startup["kind"] == "project_open_failed"
+        assert "cannot be opened" in startup["message"], startup
+    finally:
+        daemon.close()
+    def git_files(files):
+        return {k: v for k, v in files.items() if k.startswith(".git")}
+    assert git_files(tree_bytes(root)) == git_files(before)
 
 
 def test_runs_commit_note_and_branch(tmp_path, core_factory):
@@ -55,16 +188,7 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     builtin_project(root, text="first")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    assert not graph(c).enabled
-    # A run of a project that is not versioned records no version.
-    _, st = run_and_wait(c, "start")
-    assert st.state == RunState.succeeded and not st.commit
-    init = c.call("VersionInitRequest", opId=new_id(), origin="test")
-    first = text(init.commit)
-    created = graph(c).commits[0]
-    assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
-    g = graph(c)
-    assert g.enabled and text(g.head) == first and not g.dirty
+    first = text(graph(c).head)
     # A run after a change commits it; a run without one shares the commit.
     set_text(c, "second")
     assert graph(c).dirty
@@ -72,8 +196,10 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     run2, st2 = run_and_wait(c, "start")
     second = text(st1.commit)
     assert second and second != first and text(st2.commit) == second
-    runs = notes(c, root, second, run_ids=(run1, run2))
-    assert {text(r.runId): text(r.state) for r in runs} == {run1: "succeeded", run2: "succeeded"}
+    c.wait_notification(lambda event: event.valueType == NotificationPayload.VersionRunRecorded
+                        and text(event.value.runId) == run2, timeout=10)
+    runs = next(entry.runs for entry in graph(c).commits if text(entry.id) == second)
+    assert {text(r.runId): r.state for r in runs} == {run1: RunState.succeeded, run2: RunState.succeeded}
     changed = next(x for x in graph(c).commits if text(x.id) == second).changed
     assert [text(k) for k in changed] == ["src"]
     # git selects versions by their runs' results, and names them by tags.
@@ -97,11 +223,24 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     assert [text(p) for p in third.parents] == [first]
 
 
+def test_rejected_run_leaves_dirty_version_uncommitted(tmp_path, core_factory):
+    root = tmp_path / "p"
+    builtin_project(root, text="original")
+    c = core_factory(project_root=root).connect()
+    original = text(graph(c).head)
+    set_text(c, "dirty")
+    with pytest.raises(RpcFailure):
+        c.call("RunRequest", baseRev=c.call("ProjectInspectRequest").rev,
+               opId=new_id(), origin="test", card=path("missing"))
+    versions = graph(c)
+    assert text(versions.head) == original and versions.dirty
+
+
 def test_checkout_rejects_removed_definition_format_before_committing(tmp_path, core_factory):
     root = tmp_path / "p"
     builtin_project(root)
     c = core_factory(project_root=root).connect()
-    head = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    head = text(graph(c).head)
     branch = text(graph(c).branch)
     git(root, "switch", "-c", "legacy")
     definition = root / "definitions/src/_card.json"
@@ -126,13 +265,44 @@ def test_checkout_rejects_removed_definition_format_before_committing(tmp_path, 
     assert c.call("ProjectInspectRequest").rev == snapshot.rev
 
 
+def test_checkout_preserves_git_when_persistence_is_halted(core_factory, project):
+    builtin_project(project, text="target")
+    client = core_factory().connect()
+    target = text(graph(client).head)
+    set_text(client, "current")
+    _, finished = run_and_wait(client, "start")
+    assert finished.state == RunState.succeeded
+    head = text(finished.commit)
+    assert head != target
+    revision = client.call("ProjectInspectRequest").rev
+    parameter = project / "definitions/src/params.nix"
+    current = parameter.read_bytes()
+    index = (project / ".git/index").read_bytes()
+    with sqlite3.connect(project / ".tsugumi/document.sqlite") as db:
+        db.execute("""
+            CREATE TRIGGER reject_new_intent BEFORE INSERT ON pending_file
+            BEGIN SELECT RAISE(ABORT, 'test journal write failed'); END
+        """)
+    with pytest.raises(RpcFailure) as persistence:
+        set_text(client, "fails to save")
+    assert persistence.value.kind == "persistence_failed"
+    with pytest.raises(RpcFailure) as checkout:
+        client.call("VersionCheckoutRequest", baseRev=revision, opId=new_id(),
+                    origin="test", commit=target)
+    assert checkout.value.kind == "persistence_failed"
+    assert git(project, "rev-parse", "HEAD").strip() == head
+    assert (project / ".git/index").read_bytes() == index
+    assert parameter.read_bytes() == current
+    assert client.call("ProjectInspectRequest").rev == revision
+
+
 @pytest.mark.parametrize("blocker", ["untracked-link", "index.lock", "HEAD.lock"])
 def test_checkout_failure_preserves_the_project(tmp_path, core_factory, blocker):
     root = tmp_path / "p"
     builtin_project(root, text="target")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    target = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    target = text(graph(c).head)
     set_text(c, "current")
     before = c.call("ProjectInspectRequest")
     head = (root / ".git/HEAD").read_bytes()
@@ -179,7 +349,7 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
     builtin_project(root, text="target")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    target = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    target = text(graph(c).head)
     git(root, "switch", "-c", "original")
     set_text(c, "current")
     git(root, "add", "definitions")
@@ -203,7 +373,7 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
     original = snapshot()
     # These roots are present in both versions. Each contributes two renames.
     roots = ("tsugumi.json", "tsugumi.lock", "layout.bin", "definitions",
-             "notes", "externals", "skills", "templates")
+             "notes", "externals", "skills", "templates", "sounds")
     step_count = 2 * sum((root / name).exists() for name in roots) + 3
     for step in range(1, step_count + 1):
         daemon.stop()
@@ -215,19 +385,75 @@ def test_checkout_crash_restores_worktree_index_head_and_branch(tmp_path, core_f
                    baseRev=c.call("ProjectInspectRequest").rev,
                    opId=new_id(), origin="test", commit=target)
         assert daemon.proc.wait(timeout=5) == 97, step
-        assert (root / ".tsugumi/checkout.json").is_file(), step
+        assert (root / ".tsugumi/checkout.bin").is_file(), step
         daemon.env.pop("TSUGUMI_ENABLE_FAULTS")
         daemon.env.pop("TSUGUMI_FAULT")
+        if step == 1:
+            journal = CheckoutJournal.GetRootAs((root / ".tsugumi/checkout.bin").read_bytes())
+            backup = root / ".tsugumi" / text(journal.Scratch()) / "index"
+            original_index = backup.read_bytes()
+            backup.unlink()
+            damaged = snapshot()
+            daemon.start(expect_exit=True)
+            assert daemon.proc.returncode != 0
+            assert snapshot() == damaged
+            backup.write_bytes(original_index)
         daemon.restart()
         assert src_text(daemon.connect()) == "unsaved version", step
         assert snapshot() == original, step
-        assert not (root / ".tsugumi/checkout.json").exists(), step
+        assert not (root / ".tsugumi/checkout.bin").exists(), step
 
     reopened = daemon.connect()
     reopened.call("VersionCheckoutRequest",
                   baseRev=reopened.call("ProjectInspectRequest").rev,
                   opId=new_id(), origin="test", commit=target)
     assert src_text(reopened) == "target"
+
+
+@pytest.mark.parametrize("fault,committed", [
+    ("checkout_before_document", False), ("after_prepare", True),
+    ("checkout_after_document", True),
+])
+def test_checkout_recovers_according_to_document_commit(tmp_path, core_factory, fault, committed):
+    root = tmp_path / "project"
+    builtin_project(root, text="target")
+    daemon = core_factory(project_root=root)
+    c = daemon.connect()
+    target = text(graph(c).head)
+    set_text(c, "current")
+    rev = c.call("ProjectInspectRequest").rev
+    args = dict(commit=target, opId=new_id(), baseRev=rev, origin="test")
+    daemon.env.update(TSUGUMI_ENABLE_FAULTS="1", TSUGUMI_FAULT=fault)
+    daemon.restart()
+    with pytest.raises((ConnectionError, TimeoutError)):
+        daemon.connect().call("VersionCheckoutRequest", **args)
+    assert daemon.proc.wait(timeout=5) == 97
+    daemon.env.clear()
+    daemon.restart()
+    c = daemon.connect()
+    assert src_text(c) == ("target" if committed else "current")
+    assert c.call("ProjectInspectRequest").rev == rev + int(committed)
+    result = c.call("VersionCheckoutRequest", **args)
+    assert bool(result.replayed) == committed
+    assert result.rev == rev + 1
+
+
+def test_startup_cleans_checkout_previews_and_preserves_saved_originals(
+    tmp_path, core_factory
+):
+    root = tmp_path / "project"
+    builtin_project(root)
+    state = root / ".tsugumi"
+    preview = state / "checkout-Abc123"
+    (preview / "target").mkdir(parents=True)
+    (preview / "original").mkdir()
+    (preview / "target/unused").write_text("incomplete preview")
+    backup = state / "checkout-Def456" / "original"
+    backup.mkdir(parents=True)
+    (backup / "saved").write_text("recoverable")
+    core_factory(project_root=root).connect()
+    assert not preview.exists()
+    assert (backup / "saved").read_text() == "recoverable"
 
 
 def test_runs_version_definitions_and_explicit_paths_only(tmp_path, core_factory):
@@ -237,24 +463,28 @@ def test_runs_version_definitions_and_explicit_paths_only(tmp_path, core_factory
     (root / ".gitignore").write_text("# State is not ignored here\n")
     (root / "result.csv").write_text("stray result")
     (root / "reference.csv").write_text("chosen input")
+    (root / "sounds" / "alarms").mkdir(parents=True)
+    (root / "sounds" / "alarms" / "bell.wav").write_text("RIFF")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
 
     def paths(commit):
         return set(git(root, "ls-tree", "-r", "--name-only", commit).splitlines())
 
     assert "result.csv" not in paths(first) and "reference.csv" not in paths(first)
+    # sounds/ is part of the project, like templates/: no trackedPaths entry.
+    assert "sounds/alarms/bell.wav" in paths(first)
     (root / "result.csv").write_text("another stray result")
     (root / ".tsugumi" / "sentinel").write_text("internal state")
     _, unchanged = run_and_wait(c, "start")
     assert unchanged.state == RunState.succeeded and text(unchanged.commit) == first
     assert not graph(c).dirty
     snap = c.call("ProjectInspectRequest")
-    document = json.loads(text(snap.projectJson))
+    document = document_fields(snap.project)
     document["trackedPaths"] = ["reference.csv"]
     c.call("ProjectSaveRequest", baseRev=snap.rev, opId=new_id(), origin="test",
-           changes=[change("SetProject", json=json.dumps(document))])
+           changes=[change("SetProject", project=project_table(document))])
     set_text(c, "changed definition")
     _, changed = run_and_wait(c, "start")
     second = text(changed.commit)
@@ -286,7 +516,7 @@ def test_a_project_with_a_note_runs_and_versions_the_note(tmp_path, core_factory
     (root / "notes" / "n1.md").write_text("A note without a final newline")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
     assert git(root, "show", first + ":notes/n1.md") == "A note without a final newline"
     _, run = run_and_wait(c, "start")
     assert run.state == RunState.succeeded and text(run.commit) == first
@@ -316,16 +546,68 @@ def test_a_demo_history_becomes_its_versions(tmp_path, core_factory):
     (root / ".tsugumi-history").write_bytes(build_buffer("runtime_state", "Tsugumi.State.History", history))
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     g = graph(c)
     assert text(g.branch) == "main" and not g.dirty
     by = {text(x.summary): x for x in g.commits}
     assert set(by) == {"計画", "別の文を試す", "採用"}
     assert [text(t) for t in by["採用"].tags] == ["adopted"]
-    assert [text(r.state) for r in by["別の文を試す"].runs] == ["failed"]
+    assert [r.state for r in by["別の文を試す"].runs] == [RunState.failed]
     assert not by["別の文を試す"].runs[0].summary  # the history file gives none
     assert src_text(c) == "final"
 
+
+
+def test_a_history_that_fails_to_import_is_kept_for_the_next_opening(tmp_path, core_factory):
+    """A history file that stops partway (here a commit names an unknown
+    parent) fails the opening and leaves the folder as it was: the history
+    file stays and no repository is left, so the next opening imports it."""
+    root = tmp_path / "p"
+    builtin_project(root, text="final")
+
+    def write_history(parent: str):
+        history = {
+            "commits": [
+                {"id": "plan", "message": "計画", "time": 1793700000},
+                {"id": "final", "parents": [parent], "message": "採用", "time": 1793701200, "tag": "adopted"},
+            ],
+            "branches": [{"name": "main", "commit": "final"}],
+            "head": "main",
+        }
+        data = build_buffer("runtime_state", "Tsugumi.State.History", history)
+        (root / ".tsugumi-history").write_bytes(data)
+        return data
+
+    broken = write_history("missing")
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+        startup = read_startup_error(daemon.control / "server.startup-error")
+        assert "unknown parent missing" in startup["message"], startup
+    finally:
+        daemon.close()
+    assert (root / ".tsugumi-history").read_bytes() == broken
+    assert not (root / ".git").exists()
+    assert not (root / ".gitignore").exists()
+
+    # A `.gitignore` that was there before is not what the opening made.
+    (root / ".gitignore").write_text("own\n")
+    before = tree_bytes(root)
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+    finally:
+        daemon.close()
+    assert not (root / ".git").exists()
+    assert tree_bytes(root) == before
+    (root / ".gitignore").unlink()
+
+    write_history("plan")
+    c = core_factory(project_root=root).connect()
+    g = graph(c)
+    assert {text(x.summary) for x in g.commits} == {"計画", "採用"}
+    assert not (root / ".tsugumi-history").exists()
 
 
 @pytest.mark.parametrize("language", ["en", "ja"])
@@ -336,16 +618,15 @@ def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     expected = json.loads((root / "tsugumi.json").read_text())
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     g = graph(c)
     head = text(g.head)
-    assert any(text(run.state) == "failed" for entry in g.commits for run in entry.runs or [])
+    assert any(run.state == RunState.failed for entry in g.commits for run in entry.runs or [])
     # Going back to the plan gives the Drafts.
     plan = next(x for x in g.commits if not (x.parents or []))
     rev = c.call("ProjectInspectRequest").rev
     c.call("VersionCheckoutRequest", baseRev=rev, opId=new_id(), origin="test", commit=text(plan.id))
     snap = c.call("ProjectInspectRequest")
-    drafts = {text(d.id) for d in snap.definitions if json.loads(text(d.cardJson)).get("type") == "draft"}
+    drafts = {text(d.id) for d in snap.definitions if document_fields(d.card).get("type") == "draft"}
     assert drafts == {"load", "bands", "rgb"}
     for card in snap.resolution:
         if text(card.card.segments[0]) in drafts:
@@ -370,7 +651,7 @@ def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     # Returning to the implemented tip restores its real ports and exact document.
     c.call("VersionCheckoutRequest", baseRev=snap.rev, opId=new_id(), origin="test", commit=head)
     restored = c.call("ProjectInspectRequest")
-    assert json.loads(text(restored.projectJson)) == expected
+    assert document_fields(restored.project) == expected
     assert not graph(c).dirty
 
 
@@ -385,7 +666,7 @@ def summary_of(c, root, st) -> dict:
     return {"whole": facts.whole, "card": text(facts.card), "propagate": facts.propagate,
             "saved_inputs": facts.savedInputs,
             "ran": [{"card": text(x.card), "count": x.count} for x in facts.ran or []],
-            "failures": [{"card": text(x.card), "kind": text(x.kind)} for x in facts.failures or []],
+            "failures": [{"card": text(x.card), "kind": enum_name(FailureKind, x.kind)} for x in facts.failures or []],
             "never": [text(x) for x in facts.never or []]}
 
 
@@ -412,9 +693,8 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
           conns=[conn("src", "msg", "both", "a"), conn("src", "msg", "both", "b"), conn("both", "out", "sink", "in")])
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     created = graph(c).commits[0]
-    assert not created.message and text(created.facts.kind) == "create" and not created.facts.card
+    assert not created.message and created.facts.kind == VersionCommitKind.create and not created.facts.card
     _, st = run_and_wait(c, "both")
     assert summary_of(c, root, st) == run_facts(card="both", failed=[("both", "input_missing")], never=["sink"])
     set_text(c, "second")
@@ -424,7 +704,7 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     first_run, st = run_and_wait(c, "start")
     assert summary_of(c, root, st) == expected
     committed = next(entry for entry in graph(c).commits if text(entry.id) == text(st.commit))
-    assert not committed.message and text(committed.facts.kind) == "run" and text(committed.facts.card) == "start"
+    assert not committed.message and committed.facts.kind == VersionCommitKind.run and text(committed.facts.card) == "start"
     _, st = run_and_wait(c, "both")
     assert summary_of(c, root, st) == run_facts(card="both", saved=True, ran=[("both",1),("sink",1)])
     _, st = run_and_wait(c, "sink", propagate=False)
@@ -435,7 +715,7 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     second_run, st = run_and_wait(j, "start")
     assert summary_of(j, root, st) == expected
     committed = next(entry for entry in graph(j).commits if text(entry.id) == text(st.commit))
-    assert not committed.message and text(committed.facts.kind) == "run" and text(committed.facts.card) == "start"
+    assert not committed.message and committed.facts.kind == VersionCommitKind.run and text(committed.facts.card) == "start"
 
     daemon.restart()
     restored = daemon.connect()
@@ -452,12 +732,11 @@ def test_a_run_note_names_a_card_that_ran_and_failed(tmp_path, core_factory):
                     extra_conns=[conn("feed", "msg", "both", "a"), conn("feed", "msg", "both", "b"), conn("both", "out", "sink", "in")])
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    c.call("VersionInitRequest", opId=new_id(), origin="test")
     _, st = run_and_wait(c, "feed")
     assert st.state == RunState.failed
     summary = summary_of(c, root, st)
     assert summary == run_facts(card="feed", ran=[("feed",1),("both",2),("sink",1)], failed=[("both","execution_limit")]), summary
-    assert any(text(run.state) == "failed" for run in notes(c, root, text(st.commit), 1))
+    assert any(run.state == RunState.failed for run in notes(c, root, text(st.commit), 1))
 
 
 
@@ -475,20 +754,20 @@ def test_a_versions_canvas_says_what_each_card_is(tmp_path, core_factory):
     wide.write_text(json.dumps(card_document({"type": "merge", "inputs": [{"name": "a"}, {"name": "b"}, {"name": "c"}]})))
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
     canvas = c.call("VersionCanvasRequest", commit=first)
     cards = {text(k.id): k for k in canvas.cards}
-    assert {k: text(v.kind) for k, v in cards.items()} == {
+    assert {k: enum_name(CardType, v.kind) for k, v in cards.items()} == {
         "start": "trigger", "src": "code", "out": "collect", "wide": "merge", "m": "merge"}
     assert (cards["wide"].fan, cards["m"].fan, cards["out"].fan) == (3, 2, 0)
-    write_layout(root, {"cards": {"out": {"x": 3, "y": 7, "collapsed": True}}})
+    write_layout(root, {"cards": {"out": {"x": 3, "y": 7}}})
     assert bytes(c.call("VersionCanvasRequest", commit=commit_all(root)).layout) == (root / "layout.bin").read_bytes()
     # An older version keeps what its Cards were.
     wide.write_text(json.dumps(card_document({"type": "merge", "inputs": [{"name": "a"}]})))
     now = {text(k.id): k for k in c.call("VersionCanvasRequest", commit=commit_all(root)).cards}
-    assert (text(now["wide"].kind), now["wide"].fan) == ("merge", 1)
+    assert (enum_name(CardType, now["wide"].kind), now["wide"].fan) == ("merge", 1)
     then = {text(k.id): k for k in c.call("VersionCanvasRequest", commit=first).cards}
-    assert (text(then["wide"].kind), then["wide"].fan) == ("merge", 3)
+    assert (enum_name(CardType, then["wide"].kind), then["wide"].fan) == ("merge", 3)
 
 
 
@@ -504,7 +783,7 @@ def test_a_version_has_its_canvas_and_neutral_change_record(tmp_path, core_facto
     (root / "definitions" / "src" / "src" / "main.py").write_text("print('code one')\n")
     daemon = core_factory(project_root=root)
     c = daemon.connect()
-    first = text(c.call("VersionInitRequest", opId=new_id(), origin="test").commit)
+    first = text(graph(c).head)
     # No saved positions: columns by depth, and only real wires.
     canvas = c.call("VersionCanvasRequest", commit=first)
     at = {text(k.id): None for k in canvas.cards}
@@ -525,15 +804,15 @@ def test_a_version_has_its_canvas_and_neutral_change_record(tmp_path, core_facto
     facts = factual.changes
     record = {"added": [text(x) for x in facts.added or []],
               "removed": [text(x) for x in facts.removed or []],
-              "changed": [{"card": text(x.card), "kinds": [text(k) for k in x.kinds or []]} for x in facts.changed or []],
+              "changed": [{"card": text(x.card), "kinds": [enum_name(VersionChangeKind, k) for k in x.kinds or []]} for x in facts.changed or []],
               "workflow": facts.workflow}
     assert record == {"added": [], "removed": [], "changed": [{"card": "src", "kinds": ["parameters"]}], "workflow": False}
     from Tsugumi.RPC.VersionChanges import VersionChanges
     raw_note = subprocess.check_output(["git", "-C", str(root), "notes", "--ref=tsugumi-record", "show", second])
     cached = VersionChanges.GetRootAs(raw_note)
     assert cached.Changed(0).Card() == b"src"
-    assert cached.Changed(0).Kinds(0) == b"parameters"
-    assert all(text(run.state) == "succeeded" for run in notes(c, root, second, 1))
+    assert cached.Changed(0).Kinds(0) == VersionChangeKind.parameters
+    assert all(run.state == RunState.succeeded for run in notes(c, root, second, 1))
     # A commit that is not there is refused, and nothing is kept.
     try:
         c.call("VersionCanvasRequest", commit="0" * 40)

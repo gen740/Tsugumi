@@ -104,10 +104,13 @@ struct TsugumiApp: App {
 }
 
 /// Application menu: check for an update, or restart into the one downloaded.
+/// A development build has neither (General → アップデート says why).
 struct UpdateMenuItem: View {
   private let updater = Updater.shared
   var body: some View {
-    if case .ready(let v) = updater.state {
+    if updater.developmentBuild {
+      EmptyView()
+    } else if case .ready(let v) = updater.state {
       Button("再起動して \(v) に更新") { updater.installAndRelaunch() }
     } else {
       if updater.busy {
@@ -145,18 +148,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @MainActor private var signalled = false
   private var signalSources: [DispatchSourceSignal] = []
   @MainActor var terminationReply: (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
-  @MainActor var activityBeforeQuit: () async throws -> Bool = { try await AppModel.shared.environments.activityBeforeQuit() }
+  /// Only an update stops the host under other clients and asks first. Quit
+  /// releases it: runs, Agent turns and other clients' work go on, and the
+  /// host ends when nobody uses it.
+  @MainActor var activityBeforeQuit: () async throws -> Bool = {
+    guard Updater.shared.installing else { return false }
+    return try await AppModel.shared.environments.activityBeforeQuit()
+  }
   /// The open projects Quit asks about, saves and ends.
   @MainActor var openSessions: () -> [ProjectSession] = { Array(AppModel.shared.sessions.values) }
   @MainActor var localActivityBeforeQuit: () -> Bool = {
-    AppModel.shared.sessions.values.contains { $0.runActive || $0.saving || $0.draftFinishTask != nil }
+    guard Updater.shared.installing else { return false }
+    return AppModel.shared.sessions.values.contains { $0.runActive || $0.dirty || $0.draftFinishTask != nil }
       || AppModel.shared.openChats.contains { $0.busy }
   }
   @MainActor var stopRuntime: () async -> Void = {
     if Updater.shared.installing {
       await AppModel.shared.environments.shutdownForUpdate()
     } else {
-      await AppModel.shared.environments.shutdownForQuit()
+      await AppModel.shared.environments.releaseForQuit()
     }
   }
 
@@ -220,8 +230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    // TERM and INT end the app the way Quit does, so the host service and the
-    // VM stop in order with it instead of staying behind.
+    // TERM and INT end the app the way Quit does: the host is released, and
+    // it ends once no other client uses it.
     for number in [SIGTERM, SIGINT] {
       signal(number, SIG_IGN)
       let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
@@ -241,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
     if let icon, let image = NSImage(contentsOf: icon) { NSApp.applicationIconImage = image }
     Task { @MainActor in
+      CheckpointNotifier.shared.start { AppModel.shared.openCheckpoint($0) }
       AppPreferences.shared.applyTheme()
       SmokeTest.runIfRequested(AppModel.shared)
       UIScript.runIfRequested()
@@ -333,7 +344,7 @@ struct WorkbenchCommands: Commands {
         .shortcut(.find)
     }
     CommandMenu("Workflow") {
-      Button("ワークフローを実行") { if let s = session, let t = tab { RunActions.runAll(s, scope: t.scope) } }
+      Button("ワークフローを実行") { if let s = session, tab != nil { RunActions.runAll(s) } }
         .shortcut(.run)
         .disabled(!(session?.connected ?? false) || (session?.runActive ?? true))
       Button("実行を停止") { if let s = session { Task { await s.cancelRun() } } }
@@ -354,10 +365,6 @@ struct WorkbenchCommands: Commands {
         .shortcut(.openArtifacts).disabled(!onCanvas || selected == nil)
         Button("実行ログを開く") { if let k = selected { workspace?.showLog(for: k) } }
           .shortcut(.openLog).disabled(!onCanvas || selected == nil)
-        Button("折りたたみを切り替える") {
-          if let s = session, let t = tab { s.setCollapsed(t.selection, !t.selection.allSatisfy { s.collapsed($0) }) }
-        }
-        .shortcut(.toggleCollapse).disabled(!onCanvas || (tab?.selection.isEmpty ?? true))
         Button("Card を複製") {
           if let s = session, let t = tab, s.isEditable { Task { t.selection = await s.duplicate(t.selection, in: t.scope) } }
         }
@@ -370,8 +377,9 @@ struct WorkbenchCommands: Commands {
         Button("100% で表示") { post(.canvasZoom, ["zoom": 0.0]) }.shortcut(.actualSize).disabled(!onCanvas)
         Button("拡大") { post(.canvasZoom, ["zoom": 1.2]) }.shortcut(.zoomIn).disabled(!onCanvas)
         Button("縮小") { post(.canvasZoom, ["zoom": 1 / 1.2]) }.shortcut(.zoomOut).disabled(!onCanvas)
+        // From the menu without a click on the canvas first; its single key only while the canvas has the keyboard.
         Button("整列") { if let s = session, let t = tab { Task { await s.arrange(t.scope) } } }
-          .shortcut(.arrange).disabled(!onCanvas || !(session?.connected ?? false))
+          .shortcut(.arrange, when: onCanvas).disabled(tab == nil || !(session?.connected ?? false))
         Button("グループ操作") { post(.canvasGroup) }
           .shortcut(.group).disabled(!onCanvas || (tab?.selection.isEmpty ?? true))
         Divider()
@@ -435,6 +443,8 @@ extension Notification.Name {
   static let canvasAddDraft = Notification.Name("tsugumi.canvas.addDraft")
   static let canvasWriteDraft = Notification.Name("tsugumi.canvas.writeDraft")
   static let canvasFitAll = Notification.Name("tsugumi.canvas.fitAll")
+  /// A scope was arranged (object: the session; userInfo "scope"): its canvases show all of it.
+  static let canvasArranged = Notification.Name("tsugumi.canvas.arranged")
   /// As if the pointer came on a row of the version tree (object: the row; UI scripts).
   static let versionHover = Notification.Name("tsugumi.versions.hover")
   static let canvasAddNote = Notification.Name("tsugumi.canvas.addNote")

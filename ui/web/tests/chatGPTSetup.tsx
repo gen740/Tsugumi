@@ -1,3 +1,5 @@
+import { GuideInputKind } from '../shared/gen/tsugumi/host'
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
 import { act, create } from 'react-test-renderer'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
@@ -441,7 +443,7 @@ for (const switched of [false, true]) {
     if (path === '/api/settings' && body.provider) {
       assert.equal(body.chatGPTAccount, account.clientId)
       if (!accounts.some(a => a.clientId === body.chatGPTAccount && a.active && a.signedIn && a.planEnabled))
-        return { ok: false, json: async () => ({ code: 'chatgpt_account_changed', error: 'Account changed' }) }
+        return { ok: false, json: async () => ({ code: FailureCode.chatgpt_account_changed, error: 'Account changed' }) }
     }
     const value = path === '/api/settings' ? { revision: 'host:1' }
       : path === '/api/guide/advance' ? { setupDone: true }
@@ -455,7 +457,7 @@ for (const switched of [false, true]) {
     model.onConnected = clientId => g.finishChatGPTSetup(clientId)
     await model.welcomed(false)
     assert.equal(calls.find(c => c.path === '/api/settings' && c.body.provider)?.body.provider, 'chatgpt')
-    assert.equal(calls.find(c => c.path === '/api/guide/advance')?.body.event.kind, switched ? undefined : 'setup')
+    assert.equal(calls.find(c => c.path === '/api/guide/advance')?.body.event.kind, switched ? undefined : GuideInputKind.setup)
     assert.equal(!!g.setupDone, !switched)
     assert.equal(!!g.connected, !switched)
     if (switched) assert.ok(model.message && model.message !== model.state.outcome?.message)
@@ -490,16 +492,16 @@ for (const switched of [false, true]) {
     await model.settled()
     assert.equal(f.calls.find(c => c.path === '/api/chatgpt/signin')?.body.clientId, account.clientId)
   } finally { ui.unmount() }
-  assert.equal(modelErrorMessage('Credentials expired', 'chatgpt_sign_in_required'), 'ChatGPT にもう一度サインインしてください。')
+  assert.equal(modelErrorMessage('Credentials expired', FailureCode.chatgpt_sign_in_required), 'ChatGPT にもう一度サインインしてください。')
   const detail = 'model returned HTTP 503: Capacity exhausted'
   assert.equal(modelErrorMessage(detail), detail)
 }
 {
   const original = globalThis.fetch
-  globalThis.fetch = (async () => ({ ok: false, json: async () => ({ error: 'Credentials expired', code: 'chatgpt_sign_in_required' }) })) as typeof fetch
+  globalThis.fetch = (async () => ({ ok: false, json: async () => ({ error: 'Credentials expired', code: FailureCode.chatgpt_sign_in_required }) })) as typeof fetch
   try {
     await assert.rejects(api('/api/settings/models'), (error: Error) =>
-      error.message === modelErrorMessage('Credentials expired', 'chatgpt_sign_in_required'))
+      error.message === modelErrorMessage('Credentials expired', FailureCode.chatgpt_sign_in_required))
   } finally { globalThis.fetch = original }
 }
 console.log('ChatGPT first start and Settings: shared button, success, consent, cancellation, failures, non-local page and once-only welcome passed')

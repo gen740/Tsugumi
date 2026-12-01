@@ -9,6 +9,7 @@ import re
 import sys
 
 ARGUMENT = re.compile(r"\{(\d+)\}")
+JAPANESE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 DICTIONARY = Path(__file__).with_name("en.json")
 
 
@@ -53,7 +54,7 @@ def missing(directory: Path, table: dict[str, str]) -> list[str]:
             continue
         for entries in data.get("tables", {}).values():
             keys.update(entry["key"] for entry in entries)
-    japanese = {key for key in keys if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", key)}
+    japanese = {key for key in keys if JAPANESE.search(key)}
     if not japanese:
         raise ValueError(f"No Japanese localization keys extracted from {directory}")
     return sorted(japanese - table.keys())

@@ -14,15 +14,15 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("version-notes");
-  Grant(conversation, Tsugumi::Service::Access::Read);
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  const auto initialized = ApprovedTool(conversation, "version_init", "{}");
-  ASSERT_TRUE(initialized.Code().empty());
+  // The project became a repository when it opened.
+  const auto opened = Tool(conversation, "version_graph", "{}");
+  ASSERT_TRUE(opened.Code().empty());
   const auto first =
-      JsonString(JsonString(initialized.View(), "/text"), "/value/commit");
-  Write(directory.path / "project/layout.bin", FixtureLayout(R"({"flow":"topToBottom"})"));
-  const auto marked = ApprovedTool(conversation, "version_mark",
-                                   R"({"name":"layout","message":"Layout"})");
+      JsonString(JsonString(opened.View(), "/text"), "/value/head");
+  Write(directory.path / "project/layout.bin",
+        FixtureLayout(R"({"cards":{"a":{"x":1,"y":2}}})"));
+  const auto marked = Tool(conversation, "version_mark",
+                           R"({"name":"layout","message":"Layout"})");
   ASSERT_TRUE(marked.Code().empty());
   const auto commit =
       JsonString(JsonString(marked.View(), "/text"), "/value/commit");
@@ -32,7 +32,7 @@ TEST_F(AgentProjectFixture,
         connection, H::RequestPayload::VersionNoteRequest, [&](Builder& b) {
           return H::CreateVersionNoteRequest(b, b.CreateString(project_id),
                                              b.CreateString(spelling),
-                                             b.CreateString(language))
+                                             language == "en" ? H::Language::En : H::Language::Ja)
               .Union();
         });
   };
@@ -62,8 +62,8 @@ TEST_F(AgentProjectFixture,
     EXPECT_EQ(JsonString(value, "/reply"), "VersionDiff");
     return JsonString(value, "/value/text");
   };
-  EXPECT_NE(diff(R"({"commit":")" + first + R"("})").find("tsugumi.json"),
-            std::string::npos);
+  EXPECT_TRUE(
+      diff(R"({"commit":")" + first + R"("})").contains("tsugumi.json"));
   // layout.bin says where Cards sit, not what they do.
   EXPECT_EQ(diff(R"({"commit":")" + commit + R"("})"), "");
   EXPECT_EQ(diff(R"({"commit":")" + commit + R"(","from_commit":")" + first +
@@ -76,16 +76,13 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("host-presentation");
-  Grant(conversation, Tsugumi::Service::Access::Read);
-  Grant(conversation, Tsugumi::Service::Access::Write);
-  ASSERT_TRUE(ApprovedTool(conversation, "version_init", "{}").Code().empty());
   for (const auto& [language, expected] :
        std::vector<std::pair<std::string, std::string>>{
            {"en", "Create the project"}, {"ja", "プロジェクトを作成"}}) {
     const auto result = Call(
         *host, H::RequestPayload::HostVersionGraphRequest, [&](Builder& b) {
           return H::CreateHostVersionGraphRequest(b, b.CreateString(project_id),
-                                                  b.CreateString(language))
+                                                  language == "en" ? H::Language::En : H::Language::Ja)
               .Union();
         });
     ASSERT_TRUE(result.Code().empty());

@@ -26,11 +26,14 @@
   coreutils,
   findutils,
   gnugrep,
+  ripgrep,
   gnused,
   gawk,
   gnutar,
   gzip,
   nix,
+  attic-client,
+  cachix,
   util-linux,
   qemu-user,
 }:
@@ -40,11 +43,14 @@ let
     coreutils
     findutils
     gnugrep
+    ripgrep
     gnused
     gawk
     gnutar
     gzip
     nix
+    attic-client
+    cachix
   ];
   # Not part of this closure: fetched only when qemu is asked for.
   qemu = builtins.unsafeDiscardStringContext qemu-user.outPath;

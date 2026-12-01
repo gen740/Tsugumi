@@ -68,8 +68,8 @@ TEST_F(HostRequirements, UnknownNamesCannotBeLoaded) {
     load_host_requirements(root);
     FAIL() << "An undeclared host path was accepted";
   } catch (const DocumentError& error) {
-    EXPECT_NE(std::string(error.what()).find("unknown host path 'unknown'"),
-              std::string::npos);
+    EXPECT_TRUE(
+        std::string(error.what()).contains("unknown host path 'unknown'"));
   }
 }
 TEST_F(HostRequirements, CardsWithoutHostPathsNeedNoHostShare) {

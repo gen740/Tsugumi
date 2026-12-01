@@ -18,23 +18,28 @@ final class ServiceWireTests: XCTestCase {
       var fields = try XCTUnwrap(c["fields"] as? [String: Any])
       // Requests that Swift callers make with the generated object API have no dictionary form.
       if method == "VersionNoteRequest" {
-        XCTAssertFalse(ServiceWire.hostMethod(method, fields), method)
+        XCTAssertFalse(ServiceWire.hostMethod(method), method)
         XCTAssertThrowsError(try ServiceWire.encode(method, fields: fields, id: 7, host: host))
         continue
       }
       if let raw = fields["provider"] as? [String: Any] {
         let provider = Tsugumi_Service_ProviderSelectionT()
         provider.profile = try XCTUnwrap(raw["profile"] as? String)
-        provider.purpose = raw["purpose"] as? String
+        // The fixture names the enum value.
+        provider.purpose = ["guide": .guide, "summary": .summary][raw["purpose"] as? String ?? ""] ?? .none_
         fields["provider"] = provider
       }
-      XCTAssertEqual(ServiceWire.hostMethod(method, fields), host, method)
+      if method == "IdentifierReserveRequest" {
+        let kinds: [String: Tsugumi_Host_IdentifierKind] = ["note": .note, "group": .group, "comment": .comment]
+        fields["kind"] = try XCTUnwrap(kinds[fields["kind"] as? String ?? ""])
+      }
+      XCTAssertEqual(ServiceWire.hostMethod(method), host, method)
       let encoded = try ServiceWire.encode(method, fields: fields, id: 7, host: host)
       let golden = bytes(try XCTUnwrap(c["hex"] as? String))
       if host {
         func request(_ data: Data) throws -> Tsugumi_Host_RequestPayloadUnion {
           var buffer = ByteBuffer(data: data)
-          let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+          let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
           let native = Tsugumi_Host_MessageT(message)
           XCTAssertEqual(native.requestId, 7)
           return try XCTUnwrap((native.payload?.value as? Tsugumi_Host_RequestT)?.value)
@@ -42,8 +47,7 @@ final class ServiceWireTests: XCTestCase {
         let actual = try request(encoded), expected = try request(golden)
         XCTAssertEqual(actual.type, expected.type, method)
         switch (actual.value, expected.value) {
-        case (_ as Tsugumi_Host_DemoListRequestT, _ as Tsugumi_Host_DemoListRequestT),
-             (_ as Tsugumi_Host_ProjectPermissionsRequestT, _ as Tsugumi_Host_ProjectPermissionsRequestT):
+        case (_ as Tsugumi_Host_DemoListRequestT, _ as Tsugumi_Host_DemoListRequestT):
           break
         case let (a as Tsugumi_Host_DemoReadRequestT, b as Tsugumi_Host_DemoReadRequestT):
           XCTAssertEqual(a.path, b.path)
@@ -52,18 +56,13 @@ final class ServiceWireTests: XCTestCase {
           XCTAssertEqual(a.kind, b.kind)
           XCTAssertEqual(a.scope, b.scope)
           XCTAssertEqual(Set(a.occupied.compactMap { $0 }), Set(b.occupied.compactMap { $0 }))
-        case let (a as Tsugumi_Host_ProjectPermissionSetRequestT, b as Tsugumi_Host_ProjectPermissionSetRequestT):
-          XCTAssertEqual(a.projectId, b.projectId)
-          XCTAssertEqual(a.resourceId, b.resourceId)
-          XCTAssertEqual(a.access, b.access)
-          XCTAssertEqual(a.allow, b.allow)
         default:
           XCTFail("Unexpected Host request for \(method)")
         }
       } else {
         func request(_ data: Data) throws -> Tsugumi_Agent_RequestPayloadUnion {
           var buffer = ByteBuffer(data: data)
-          let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA1")
+          let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA0")
           let native = Tsugumi_Agent_MessageT(message)
           XCTAssertEqual(native.requestId, 7)
           return try XCTUnwrap((native.payload?.value as? Tsugumi_Agent_RequestT)?.value)
@@ -78,11 +77,9 @@ final class ServiceWireTests: XCTestCase {
           let provider = try XCTUnwrap(a.provider), expectedProvider = try XCTUnwrap(b.provider)
           XCTAssertEqual(provider.profile, expectedProvider.profile)
           XCTAssertEqual(provider.purpose, expectedProvider.purpose)
-        case let (a as Tsugumi_Agent_AccessRequestT, b as Tsugumi_Agent_AccessRequestT):
-          XCTAssertEqual(a.projectId, b.projectId)
-          XCTAssertEqual(a.conversationId, b.conversationId)
-          XCTAssertEqual(a.access, b.access)
-          XCTAssertEqual(a.reason, b.reason)
+        case let (a as Tsugumi_Agent_DecisionResolveRequestT, b as Tsugumi_Agent_DecisionResolveRequestT):
+          XCTAssertEqual(a.requestId, b.requestId)
+          XCTAssertEqual(a.allow, b.allow)
         default:
           XCTFail("Unexpected Agent request for \(method)")
         }
@@ -121,7 +118,7 @@ final class ServiceWireTests: XCTestCase {
     request.project = "/project"
     let bytes = ServiceWire.encodeHost(.attachfoldersrequest, request, id: 1)
     var buffer = ByteBuffer(data: bytes)
-    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let input = try XCTUnwrap((Tsugumi_Host_MessageT(message).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_AttachFoldersRequestT)
     XCTAssertEqual(input.project, "/project")
     XCTAssertTrue(input.folders.isEmpty)
@@ -140,27 +137,22 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(root.resource, "folder:project:data")
   }
 
-  func testRuntimeResetConfirmationAndReportSurviveTheAdapter() throws {
+  func testRuntimeResetPolicySurvivesTheAdapter() throws {
     let runtime = Tsugumi_Host_HostRuntimeT()
-    runtime.vmState = "stopped"
-    runtime.resetConfirmationJa = "履歴を保持"
-    runtime.resetConfirmationEn = "Keep history"
-    runtime.resetKeptFiles = ["history.img"]
-    runtime.resetDiscardedFiles = ["store.img", ".lock"]
+    runtime.vmState = .stopped
+    runtime.resetDeletesVmFolder = true
     let reply = try XCTUnwrap(ServiceWire.decodeReply(hostReply(runtime, type: .hostruntime), host: true) as? Tsugumi_Host_HostRuntimeT)
-    XCTAssertEqual(reply.resetConfirmationJa, "履歴を保持")
-    XCTAssertEqual(reply.resetConfirmationEn, "Keep history")
-    XCTAssertEqual(reply.resetKeptFiles, ["history.img"])
-    XCTAssertEqual(reply.resetDiscardedFiles, ["store.img", ".lock"])
+    XCTAssertTrue(reply.resetDeletesVmFolder)
   }
   func testHostOwnsPurposeAndKeyPolicyWire() throws {
     let input = Tsugumi_Host_ProviderInputT(); input.apiKey = "stored-key"
-    let bytes = try ServiceWire.encode("ProviderSetRequest", fields: ["profile": "desktop", "id": "anthropic",
+    let bytes = try ServiceWire.encode("ProviderSetRequest", fields: ["profile": "desktop", "id": Tsugumi_Service_ProviderId.anthropic,
       "provider": input], id: 1, host: true)
     var buffer = ByteBuffer(data: bytes)
-    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let message: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let value = try XCTUnwrap((Tsugumi_Host_MessageT(message).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_ProviderSetRequestT)
     XCTAssertEqual(value.provider?.apiKey, "stored-key")
+    XCTAssertEqual(value.id, .anthropic)
     XCTAssertFalse(value.remove)
 
   }
@@ -172,7 +164,7 @@ final class ServiceWireTests: XCTestCase {
       "display": "hello instead", "selected_cards": [String](), "selected_displays": [String](),
     ], id: 1, host: false)
     var buffer = ByteBuffer(data: bytes)
-    let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA1")
+    let message: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA0")
     let request = message.payload(type: Tsugumi_Agent_Request.self)!.value(type: Tsugumi_Agent_ConversationSendRequest.self)!
     XCTAssertEqual(request.text, "Model instructions")
     XCTAssertEqual(request.display, "hello instead")
@@ -184,7 +176,7 @@ final class ServiceWireTests: XCTestCase {
     let high = UInt64.max - 1
     let bytes = try ServiceWire.encode("EventsRequest", fields: ["conversation_id": "日本語", "after_seq": high], id: high, host: false)
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA1")
+    let root: Tsugumi_Agent_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSA0")
     let message = Tsugumi_Agent_MessageT(root)
     XCTAssertEqual(message.requestId, high)
     let request = try XCTUnwrap(message.payload?.value as? Tsugumi_Agent_RequestT)
@@ -194,21 +186,21 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertThrowsError(try ServiceWire.encode("RegisterProjectRequest", fields: [:], id: 1, host: false))
     let host = try ServiceWire.encode("HostRecentListRequest", fields: [:], id: 1, host: true)
     XCTAssertThrowsError(try ServiceWire.decode(host, host: false))
-    XCTAssertTrue(ServiceWire.hostMethod("RegisterProjectRequest", [:]))
-    XCTAssertFalse(ServiceWire.hostMethod("ConfigureRequest", [:]))
-    XCTAssertFalse(ServiceWire.hostMethod("ConfigureRequest", ["conversation_id": "c"]))
+    XCTAssertTrue(ServiceWire.hostMethod("RegisterProjectRequest"))
+    XCTAssertFalse(ServiceWire.hostMethod("ConfigureRequest"))
   }
 
   func testGuideHostStateHasTopLevelPresentationAndEmptyVectors() throws {
     let bytes = try ServiceWire.encode("GuideAdvanceRequest", fields: ["session_id": "desktop", "language": "en",
-      "event": ["kind": "message", "text": "Next", "expected_step": "report/start", "project": "/copy"]], id: 1, host: true)
+      "event": ["kind": Tsugumi_Host_GuideInputKind.message, "text": "Next", "expected_step": "report/start", "project": "/copy"]], id: 1, host: true)
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let request = try XCTUnwrap(Tsugumi_Host_MessageT(root).payload?.value as? Tsugumi_Host_RequestT)
     let guide = try XCTUnwrap(request.value?.value as? Tsugumi_Host_GuideAdvanceRequestT)
     XCTAssertEqual(guide.event.expectedStep, "report/start")
     XCTAssertEqual(guide.event.scripted, true)
-    XCTAssertTrue(ServiceWire.hostMethod("GuideGetRequest", [:]))
+    XCTAssertEqual(guide.event.kind, .message)
+    XCTAssertTrue(ServiceWire.hostMethod("GuideGetRequest"))
     var b = FlatBufferBuilder(initialSize: 128)
     let session = b.create(string: "desktop")
     let state = Tsugumi_Host_GuideState.createGuideState(&b, sessionIdOffset: session)
@@ -231,10 +223,10 @@ final class ServiceWireTests: XCTestCase {
       ("ExecutionProjectAuthorizeRequest", ["project_id": "project", "path": "/project", "control_dir": "/control"]),
       ("ExecutionProjectRevokeRequest", ["project_id": "project"]),
     ] as [(String, [String: Any])] {
-      XCTAssertTrue(ServiceWire.hostMethod(method, fields))
+      XCTAssertTrue(ServiceWire.hostMethod(method))
       let bytes = try ServiceWire.encode(method, fields: fields, id: 2, host: true)
       var buffer = ByteBuffer(data: bytes)
-      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
       XCTAssertEqual(request.requestId, 2)
       if method == "ExecutionServicePutRequest" {
         let envelope = Tsugumi_Host_MessageT(request)
@@ -249,17 +241,17 @@ final class ServiceWireTests: XCTestCase {
   func testSettingsAndSignInUseTheHostContract() throws {
     for (method, fields) in [
       ("SettingsGetRequest", ["profile": "desktop"]),
-      ("SettingsUpdateRequest", ["profile": "desktop", "revision": "host:0000000000000000001", "changes": [["key": "agent.webSearch", "value_json": "true"]]]),
-      ("ProviderSetRequest", ["profile": "desktop", "id": "openai", "remove": true]),
-      ("ProviderStatusRequest", ["profile": "desktop", "id": "openai"]),
+      ("SettingsUpdateRequest", ["profile": "desktop", "revision": "host:0000000000000000001", "changes": [["key": "agent.webSearch", "value": true]]]),
+      ("ProviderSetRequest", ["profile": "desktop", "id": Tsugumi_Service_ProviderId.openai, "remove": true]),
+      ("ProviderStatusRequest", ["profile": "desktop", "id": Tsugumi_Service_ProviderId.openai]),
       ("SignInBeginRequest", ["profile": "desktop"]),
-      ("SignInActionRequest", ["profile": "desktop", "attempt_id": "attempt", "action": "cancel"]),
+      ("SignInActionRequest", ["profile": "desktop", "attempt_id": "attempt", "action": Tsugumi_Host_SignInAction.cancel]),
       ("SignInStatusRequest", ["profile": "desktop", "attempt_id": "attempt"]),
     ] as [(String, [String: Any])] {
-      XCTAssertTrue(ServiceWire.hostMethod(method, fields))
+      XCTAssertTrue(ServiceWire.hostMethod(method))
       let bytes = try ServiceWire.encode(method, fields: fields, id: 2, host: true)
       var buffer = ByteBuffer(data: bytes)
-      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+      let request: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
       XCTAssertEqual(request.requestId, 2)
       XCTAssertThrowsError(try ServiceWire.encode(method, fields: fields, id: 2, host: false))
     }
@@ -297,8 +289,7 @@ final class ServiceWireTests: XCTestCase {
         value = Tsugumi_Host_Settings.createSettings(&b, revisionOffset: revision)
       }
       else {
-        let state = b.create(string: "idle")
-        value = Tsugumi_Host_SignInStatus.createSignInStatus(&b, stateOffset: state)
+        value = Tsugumi_Host_SignInStatus.createSignInStatus(&b, state: .idle)
       }
       let reply = Tsugumi_Host_Reply.createReply(&b, valueType: type, valueOffset: value)
       let message = Tsugumi_Host_Message.createMessage(&b, requestId: 1, payloadType: .reply, payloadOffset: reply)
@@ -311,10 +302,10 @@ final class ServiceWireTests: XCTestCase {
   func testEnvironmentRequestsAndTopLevelReplies() throws {
     let fields: [String: Any] = ["project": "/project", "action": Tsugumi_Host_EnvironmentAction.start,
                                  "origins": ["http://localhost:1234"], "folders": ["/data/reference"]]
-    XCTAssertTrue(ServiceWire.hostMethod("EnvironmentRequest", fields))
+    XCTAssertTrue(ServiceWire.hostMethod("EnvironmentRequest"))
     let bytes = try ServiceWire.encode("EnvironmentRequest", fields: fields, id: 4, host: true)
     var buffer = ByteBuffer(data: bytes)
-    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH1")
+    let root: Tsugumi_Host_Message = try getCheckedRoot(byteBuffer: &buffer, fileId: "TSH0")
     let request = try XCTUnwrap((Tsugumi_Host_MessageT(root).payload?.value as? Tsugumi_Host_RequestT)?.value?.value as? Tsugumi_Host_EnvironmentRequestT)
     XCTAssertEqual(request.action, .start)
     XCTAssertEqual(request.origins.compactMap { $0 }, ["http://localhost:1234"])
@@ -331,7 +322,7 @@ final class ServiceWireTests: XCTestCase {
   }
 
   func testRuntimeAndTerminalOmittedVectorsAndEvents() throws {
-    let runtime = Tsugumi_Host_HostRuntimeT(); runtime.vmState = "stopped"
+    let runtime = Tsugumi_Host_HostRuntimeT(); runtime.vmState = .stopped
     runtime.virtualizationSupported = true; runtime.imageAvailable = true; runtime.imageVersion = "bundled-image"
     let reply = Tsugumi_Host_ReplyT(); reply.value = Tsugumi_Host_ReplyPayloadUnion(runtime, type: .hostruntime)
     let message = Tsugumi_Host_MessageT(); message.requestId = 1; message.payload = Tsugumi_Host_PayloadUnion(reply, type: .reply)
@@ -356,14 +347,14 @@ final class ServiceWireTests: XCTestCase {
   func testSettingsAndAuthenticationRepliesExposeTheirTypedFields() throws {
     let setting = Tsugumi_Host_SettingT()
     setting.key = "agent.model.openai"
-    setting.valueJson = #""from-the-app""#
+    setting.setDocument(.string("from-the-app"))
     let settings = Tsugumi_Host_SettingsT()
     settings.revision = "host:0000000000000000042"
     settings.values = [setting]
     let saved = try ServiceWire.decode(hostReply(settings, type: .settings), host: true)
     XCTAssertEqual(saved["revision"] as? String, "host:0000000000000000042")
     let values = try XCTUnwrap(saved["values"] as? [[String: String]])
-    XCTAssertEqual(values, [["key": "agent.model.openai", "value_json": #""from-the-app""#]])
+    XCTAssertEqual(values, [["key": "agent.model.openai", "value": "from-the-app"]])
 
     let begin = Tsugumi_Host_SignInBeginT()
     begin.attemptId = "attempt-1"
@@ -377,13 +368,13 @@ final class ServiceWireTests: XCTestCase {
     account.signedIn = true
     account.active = true
     let status = Tsugumi_Host_SignInStatusT()
-    status.state = "complete"
+    status.state = .complete
     status.clientId = "client-1"
     status.planEnabled = true
     status.accounts = [account]
     status.revoked = true
     let signedIn = try ServiceWire.decode(hostReply(status, type: .signinstatus), host: true)
-    XCTAssertEqual(signedIn["state"] as? String, "complete")
+    XCTAssertEqual(signedIn["state"] as? Tsugumi_Host_SignInState, .complete)
     XCTAssertEqual(signedIn["client_id"] as? String, "client-1")
     XCTAssertEqual(signedIn["plan_enabled"] as? Bool, true)
     XCTAssertEqual(signedIn["revoked"] as? Bool, true)
@@ -393,17 +384,17 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(accounts.first?["signedIn"] as? Bool, true)
 
     let provider = Tsugumi_Host_ProviderStatusT()
-    provider.id = "anthropic"
+    provider.id = .anthropic
     provider.configured = true
     let provisioned = try ServiceWire.decode(hostReply(provider, type: .providerstatus), host: true)
-    XCTAssertEqual(provisioned["id"] as? String, "anthropic")
+    XCTAssertEqual(provisioned["id"] as? Tsugumi_Service_ProviderId, .anthropic)
     XCTAssertEqual(provisioned["configured"] as? Bool, true)
   }
 
   func testTypedSnapshotBecomesPresentationValues() throws {
     let row = Tsugumi_Agent_ChatRowT()
     row.id = "row"
-    row.role = "assistant"
+    row.role = .assistant
     row.text = "kept"
     let conversation = Tsugumi_Agent_ConversationT()
     conversation.id = "typed"
@@ -422,7 +413,7 @@ final class ServiceWireTests: XCTestCase {
     let conversation = Tsugumi_Agent_ConversationT()
     conversation.id = "interrupted"
     let operation = Tsugumi_Agent_InterruptedOperationT()
-    operation.kind = "tool"
+    operation.kind = .tool
     operation.id = "pending-read"
     operation.name = "project_inspect"
     operation.argumentsJson = #"{"at_rev":42}"#
@@ -436,7 +427,7 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertEqual(decoded.resumable, true)
     XCTAssertEqual(decoded.continuable, true)
     let saved = try XCTUnwrap(decoded.interruptedOperation)
-    XCTAssertEqual(saved.kind, "tool")
+    XCTAssertEqual(saved.kind, .tool)
     XCTAssertEqual(saved.id, "pending-read")
     XCTAssertEqual(saved.name, "project_inspect")
     XCTAssertEqual(saved.argumentsJson, operation.argumentsJson)
@@ -447,28 +438,16 @@ final class ServiceWireTests: XCTestCase {
     XCTAssertFalse(idle.busy)
   }
 
-  func testFailuresKeepTheApprovalRequestIdentity() throws {
-    let failure = Tsugumi_Service_FailureT()
-    failure.code = "grant_required"
-    failure.message = "Ask first"
-    failure.requestId = "permission-1"
-    failure.conversationLock = nil
-    XCTAssertThrowsError(try ServiceWire.decode(reply(failure, type: .failure), host: false)) { error in
-      XCTAssertEqual((error as? CoreHostFailure)?.code, "grant_required")
-      XCTAssertEqual((error as? CoreHostFailure)?.requestID, "permission-1")
-    }
-  }
-
   func testConversationLockNamesTheHolderAndExplainsReloading() throws {
     let lock = Tsugumi_Service_ConversationLockT()
     lock.application = "Tsugumi Dev"
     lock.pid = 2345
     let failure = Tsugumi_Service_FailureT()
-    failure.code = "busy"
+    failure.code = .busy
     failure.message = "Internal diagnostic"
     failure.conversationLock = lock
     XCTAssertThrowsError(try ServiceWire.decodeReply(reply(failure, type: .failure), host: false)) { error in
-      XCTAssertEqual((error as? CoreHostFailure)?.code, "busy")
+      XCTAssertEqual((error as? CoreHostFailure)?.code, .busy)
       XCTAssertEqual(String(describing: error), String(format: String(localized: "%@（PID %@）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。"), "Tsugumi Dev", "2345"))
     }
   }

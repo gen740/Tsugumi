@@ -16,8 +16,6 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("save-policy");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   auto inspect = [&] {
     return json::Object(json::Get(
         json::Object(JsonString(Inspect(conversation).View(), "/text")),
@@ -69,10 +67,13 @@ TEST_F(AgentProjectFixture,
   StartHost();
   EXPECT_EQ(Tool(conversation, "project_save", args, "saved").View(),
             saved.View());
-  const auto initialized = ApprovedTool(conversation, "version_init", "{}");
-  ASSERT_TRUE(initialized.Code().empty());
+  // The project became a repository when it opened; the saves since then
+  // are kept as a version.
+  const auto kept =
+      Tool(conversation, "version_mark", R"({"name":"commented"})");
+  ASSERT_TRUE(kept.Code().empty()) << kept.View();
   const auto commit =
-      JsonString(JsonString(initialized.View(), "/text"), "/value/commit");
+      JsonString(JsonString(kept.View(), "/text"), "/value/commit");
   const auto graph = Tool(conversation, "version_graph", "{}");
   ASSERT_TRUE(graph.Code().empty());
   EXPECT_EQ(JsonString(JsonString(graph.View(), "/text"),
@@ -106,7 +107,6 @@ TEST_F(AgentProjectFixture, ReadsTheConfirmedExternalDefinitionUntilReload) {
         R"({"type":"subgraph","symbol":"link"})");
   StartProject();
   const auto conversation = Conversation("read-confirmed-document");
-  Grant(conversation);
   ASSERT_TRUE(Inspect(conversation).Code().empty());
   Write(definition, ::tsugumi::test::FixtureCodeCard(
                         R"({"grants":{"network":true,"gui":false}})"));
@@ -133,27 +133,17 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
       false,
       R"({"nixPath": [],"agentExclude":["externals/private/definitions/leaf/_card.json"],"canvas":{"cards":[{"id":"private"}],"connections":[]}})");
   const auto conversation = Conversation("confirmed-exclusions");
-  for (const auto access :
-       {Tsugumi::Service::Access::Read, Tsugumi::Service::Access::Run})
-    Grant(conversation, access);
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
-  auto edited = json::Object(Read(root / "tsugumi.json"));
-  edited["canvas"] = R"({"cards":[{"id":"public"}],"connections":[]})";
-  std::filesystem::rename(root / "definitions/private",
-                          root / "definitions/public");
-  std::filesystem::rename(root / "externals/private",
-                          root / "externals/public");
-  Write(root / "tsugumi.json", json::Encode(edited));
   const auto request =
       "{\"base_rev\":" + Quote(revision) +
       R"(,"card":{"segments":["private","leaf"]},"propagate":false})";
   const auto run = Tool(conversation, "run", request);
   EXPECT_EQ(run.Code(), "not_found");
 
-  // A human can run the same Card. The run retains the accepted physical path,
-  // even after the renamed subgraph has been reloaded and the current path is
-  // public.
+  // A human can run the same Card. The run's commit keeps the accepted
+  // physical path, even after the subgraph is renamed and reloaded and the
+  // current path is public.
   namespace R = Tsugumi::RPC;
   client::Options options;
   options.endpoint = "unix:" + JsonString(project_ready, "/unix_socket");
@@ -218,6 +208,13 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
   // Wait for a real terminal event before reloading the rename.
   ASSERT_EQ(completion.wait_for(5s), std::future_status::ready);
   EXPECT_EQ(completion.get(), run_id);
+  auto edited = json::Object(Read(root / "tsugumi.json"));
+  edited["canvas"] = R"({"cards":[{"id":"public"}],"connections":[]})";
+  std::filesystem::rename(root / "definitions/private",
+                          root / "definitions/public");
+  std::filesystem::rename(root / "externals/private",
+                          root / "externals/public");
+  Write(root / "tsugumi.json", json::Encode(edited));
   const auto reloaded =
       call(R::RequestPayload::ProjectReloadRequest, [&](Builder& b) {
         return R::CreateProjectReloadRequest(
@@ -250,8 +247,6 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
 TEST_F(AgentProjectFixture, StaleWholeDocumentSaveRefusesAndKeepsInput) {
   StartProject();
   const auto conversation = Conversation("stale-save");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
@@ -298,8 +293,6 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorSavesGraphWithoutWritingLayout) {
         R"({"type":"subgraph","symbol":"link"})");
   StartProject();
   const auto conversation = Conversation("nested-creator");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
@@ -376,7 +369,7 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorSavesGraphWithoutWritingLayout) {
     EXPECT_TRUE(std::any_of(cards.begin(), cards.end(), [&](const auto& card) {
       return json::Text(json::Object(card), "id") == expected;
     }));
-  EXPECT_EQ(response.find("secret"), std::string::npos);
+  EXPECT_FALSE(response.contains("secret"));
 }
 }  // namespace
 }  // namespace tsugumi::test
@@ -406,8 +399,6 @@ TEST_P(ScopedSourceOperation, SourceEditsLeaveLayoutsUntouched) {
       false,
       R"({"name":"Scoped","nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[]}})");
   const auto conversation = Conversation("source-only-scoped");
-  Grant(conversation);
-  // A read grant never authorizes a save.
   const auto tool = GetParam() ? "project_edit" : "project_save";
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
@@ -419,10 +410,7 @@ TEST_P(ScopedSourceOperation, SourceEditsLeaveLayoutsUntouched) {
                 {"base_rev", json::Get(snapshot, "rev")},
                 {"changes",
                  R"json([{"value_type":"PutSource","value":{"path":"definitions/a/code.py","bytes":"print(1)"}},{"value_type":"PutSource","value":{"path":"externals/outer/definitions/a/code.py","bytes":"print(2)"}}])json"}});
-  const auto refused = Tool(conversation, tool, args, "no-write");
-  EXPECT_EQ(refused.Code(), "grant_required");
   EXPECT_EQ(Read(root / "layout.bin"), FixtureLayout("{}"));
-  Grant(conversation, Tsugumi::Service::Access::Write);
   ModelServer model;
   Configure(model);
   model.Queue(AnthropicTool("save", tool, args));

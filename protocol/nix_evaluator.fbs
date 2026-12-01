@@ -11,6 +11,9 @@ table Initialize {
 table DefinitionScope {
   directory:string (required);
   card:string (required);
+  files:[string];
+  generated_inputs:string;
+  digest:string;
 }
 table Scope {
   definitions:[DefinitionScope];
@@ -68,10 +71,14 @@ table ExpressionValue {
 }
 table ResolvedSource { rev:string; narHash:string (required); }
 table Log { line:string; }
-// Size-prefixed stdout frames from the build client.
-table BuildLog { line:string; truncated:bool; }
+// Size-prefixed stdout frames from the build client. cpu_ms: the CPU time its
+// builds used so far, where it can see them run.
+table BuildLog { line:string; truncated:bool; built:bool = null; cpu_ms:ulong = null; }
 table Build { drv:string (required); active:bool; }
 table Error { message:string; limit:bool; }
+// During a probe evaluation: the Card declares a probe (sent before the probe
+// itself is evaluated, so its failure or time limit is known to be the probe's).
+table ProbeDeclared {}
 
-union ReplyBody { Evaluation, Reusable, ExpressionValue, ResolvedSource, Log = 6, Build, Error }
+union ReplyBody { Evaluation, Reusable, ExpressionValue, ResolvedSource, Log = 6, Build, Error, ProbeDeclared }
 table Reply { body:ReplyBody (required); }

@@ -23,8 +23,11 @@ auto ExpectChanges(
   EXPECT_EQ(record.added, added);
   EXPECT_EQ(record.removed, removed);
   std::map<std::string, std::vector<std::string>> found;
-  for (const auto& item : record.changed)
-    found.emplace(item->card, item->kinds);
+  for (const auto& item : record.changed) {
+    auto& kinds = found[item->card];
+    for (const auto kind : item->kinds)
+      kinds.push_back(Tsugumi::RPC::EnumNameVersionChangeKind(kind));
+  }
   EXPECT_EQ(found, changed);
 }
 class VersionNote : public ::testing::Test {
@@ -51,14 +54,15 @@ TEST_F(VersionNote,
   Put("definitions/b/_card.json", ::tsugumi::test::FixtureCodeCard());
   Put("definitions/a/src/main.py", std::string(15000, '#') + "\n");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   ExpectChanges(versions.note(first).facts, {"a", "b"}, {}, {});
   Put("definitions/a/params.nix", R"({ secret = "PRIVATE_SENTINEL"; })");
   const auto params = versions.commit_all("Parameters");
   const auto neutral = versions.note(params).facts;
   ExpectChanges(neutral, {}, {}, {{"a", {"parameters"}}});
   EXPECT_EQ(versions.note(params).facts, neutral);
-  EXPECT_EQ(neutral.find("PRIVATE_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(neutral.contains("PRIVATE_SENTINEL"));
   Put("definitions/a/_card.json", " " + ::tsugumi::test::FixtureCodeCard() + "\n");
   const auto formatting = versions.commit_all("Formatting");
   ExpectChanges(versions.note(formatting).facts, {}, {}, {});
@@ -76,10 +80,9 @@ TEST_F(VersionNote,
   EXPECT_TRUE(versions.diff(change).truncated);
   ExpectChanges(versions.note(change).facts, {"c"}, {"b"},
                 {{"a", {"definition", "source", "wiring"}}});
-  EXPECT_EQ(host::ChangeText(
-                version_facts::changes(versions.note(change).facts), true)
-                .find("SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(host::ChangeText(
+                   version_facts::changes(versions.note(change).facts), true)
+                   .contains("SENTINEL"));
   Put("layout.bin", document_text::parse(
       document_text::Schema::Layout, "layout.bin",
       R"({"cards":[{"key":"a","x":42,"y":1}]})"));
@@ -93,8 +96,8 @@ TEST_F(VersionNote,
   change = versions.commit_all("Source inputs");
   ExpectChanges(versions.note(change).facts, {}, {}, {{"a", {"source"}}});
   const auto diff = versions.diff(change).text;
-  EXPECT_NE(diff.find("fn main() {}"), std::string::npos);
-  EXPECT_NE(diff.find("nested source"), std::string::npos);
+  EXPECT_TRUE(diff.contains("fn main() {}"));
+  EXPECT_TRUE(diff.contains("nested source"));
 }
 TEST_F(VersionNote, NestedCardsAndTheEntryLimitUseTheFullDiff) {
   Put("tsugumi.json",
@@ -123,12 +126,15 @@ TEST_F(VersionNote, NestedCardsAndTheEntryLimitUseTheFullDiff) {
 TEST_F(VersionNote, NeutralCommitsAndRunNotesSurviveReopening) {
   Put("tsugumi.json", initial_project_json("test", {".git", ".DS_Store"}));
   Versions versions(root);
-  const auto commit = versions.init();
+  versions.init();
+  const auto commit = versions.graph(1).head;
   const auto message = versions.graph(1).commits.front().message;
-  EXPECT_EQ(version_facts::commit(message)->kind, "create");
+  EXPECT_EQ(version_facts::commit(message)->kind,
+            Tsugumi::RPC::VersionCommitKind::create);
   Tsugumi::RPC::VersionRunFactsT record;
   record.whole = true;
-  VersionRunNote run{"run-id", "succeeded", "2026-11-15T00:00:00Z", 1.25,
+  VersionRunNote run{"run-id", Tsugumi::Data::RunState::succeeded,
+                     "2026-11-15T00:00:00Z", 1.25,
                      flat::encode<Tsugumi::RPC::VersionRunFacts>(record)};
   versions.note_run(commit, run);
   Versions reopened(root);
@@ -136,7 +142,8 @@ TEST_F(VersionNote, NeutralCommitsAndRunNotesSurviveReopening) {
   ASSERT_EQ(facts.commits.front().runs.size(), 1u);
   EXPECT_EQ(facts.commits.front().runs.front().seconds, 1.25);
   EXPECT_TRUE(version_facts::run(facts.commits.front().runs.front().facts)->whole);
-  EXPECT_EQ(facts.commits.front().runs.front().state, "succeeded");
+  EXPECT_EQ(facts.commits.front().runs.front().state,
+            Tsugumi::Data::RunState::succeeded);
 }
 TEST_F(VersionNote, DiffIncludesTextAcrossTheDefinitionAndExcludesData) {
   Put("tsugumi.json", initial_project_json("test", {".git", ".DS_Store"}));
@@ -154,30 +161,30 @@ TEST_F(VersionNote, DiffIncludesTextAcrossTheDefinitionAndExcludesData) {
   Put("otherwise.txt", "outside sentinel\n");
   std::filesystem::create_symlink("README", root / "definitions/a/link");
   const auto diff = versions.diff(versions.commit_all("Change")).text;
-  EXPECT_NE(diff.find("threshold = 3"), std::string::npos);
-  EXPECT_NE(diff.find("definition text"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/binary"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/added.bin"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/large"), std::string::npos);
-  EXPECT_EQ(diff.find("definitions/a/link"), std::string::npos);
-  EXPECT_EQ(diff.find("sentinel"), std::string::npos);
+  EXPECT_TRUE(diff.contains("threshold = 3"));
+  EXPECT_TRUE(diff.contains("definition text"));
+  EXPECT_FALSE(diff.contains("definitions/a/binary"));
+  EXPECT_FALSE(diff.contains("definitions/a/added.bin"));
+  EXPECT_FALSE(diff.contains("definitions/a/large"));
+  EXPECT_FALSE(diff.contains("definitions/a/link"));
+  EXPECT_FALSE(diff.contains("sentinel"));
 }
 TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
   Put("tsugumi.json", initial_project_json("test", {".git", ".DS_Store"}));
   Put("definitions/a/src/main.py", "# first\n");
   Put("definitions/a/src/values.csv", "PRIVATE_DATA\n");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   Put("definitions/a/src/main.py", "# intermediate\n");
   versions.commit_all("Intermediate");
   Put("definitions/a/src/main.py", "# third\n");
   const auto third = versions.commit_all("Third");
   const auto diff = versions.diff(third, first);
-  EXPECT_NE(diff.text.find("first"), std::string::npos);
-  EXPECT_NE(diff.text.find("third"), std::string::npos);
-  EXPECT_EQ(diff.text.find("intermediate"), std::string::npos);
-  EXPECT_EQ(versions.diff(first).text.find("PRIVATE_DATA"),
-            std::string::npos);
+  EXPECT_TRUE(diff.text.contains("first"));
+  EXPECT_TRUE(diff.text.contains("third"));
+  EXPECT_FALSE(diff.text.contains("intermediate"));
+  EXPECT_FALSE(versions.diff(first).text.contains("PRIVATE_DATA"));
   EXPECT_TRUE(versions.diff(third, third).text.empty());
   EXPECT_EQ(versions.graph(1).head, third);
   EXPECT_FALSE(versions.graph(1).dirty);
@@ -185,9 +192,10 @@ TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
                std::exception);
 }
 TEST(VersionText, PublicFactsSeparatePersistenceFromPresentation) {
-  auto commit = version_facts::commit(version_record::commit("run", "card"));
+  auto commit = version_facts::commit(
+      version_record::commit(version_record::Kind::run, "card"));
   ASSERT_NE(commit, nullptr);
-  EXPECT_EQ(commit->kind, "run");
+  EXPECT_EQ(commit->kind, Tsugumi::RPC::VersionCommitKind::run);
   EXPECT_FALSE(host::CommitText(*commit, true).empty());
   EXPECT_EQ(version_facts::commit("A human message"), nullptr);
   Tsugumi::RPC::VersionRunFactsT persisted;
@@ -210,25 +218,26 @@ TEST_F(VersionNote,
   const auto meta = "externals/outer_id/definitions/inner_id/_comments.json";
   Put(meta, R"({"comments":[{"id":"c1","text":"Ask","author":"user"}]})");
   Versions versions(root);
-  const auto first = versions.init();
+  versions.init();
+  const auto first = versions.graph(1).head;
   auto changes = versions.comment_changes(first);
   ASSERT_EQ(changes.size(), 1u);
   EXPECT_EQ(changes[0].card, "outer_id/inner_id");
-  EXPECT_EQ(changes[0].change, "added");
-  EXPECT_EQ(changes[0].by, "user");
+  EXPECT_EQ(changes[0].change, comments::ChangeKind::added);
+  EXPECT_EQ(changes[0].by, comments::Actor::user);
   Put(meta,
       R"({"comments":[{"id":"c1","text":"Ask","author":"user","resolved":true,"state_by":"agent","resolution":"Done","cards":["outer_id/inner_id"]}]})");
   changes = versions.comment_changes(versions.commit_all("Resolve"));
   ASSERT_EQ(changes.size(), 1u);
-  EXPECT_EQ(changes[0].change, "resolved");
-  EXPECT_EQ(changes[0].by, "agent");
+  EXPECT_EQ(changes[0].change, comments::ChangeKind::resolved);
+  EXPECT_EQ(changes[0].by, comments::Actor::agent);
   EXPECT_EQ(changes[0].resolution, "Done");
   EXPECT_EQ(changes[0].cards, (std::vector<std::string>{"outer_id/inner_id"}));
   std::filesystem::remove(root / meta);
   changes = versions.comment_changes(versions.commit_all("Remove"));
   ASSERT_EQ(changes.size(), 1u);
-  EXPECT_EQ(changes[0].change, "removed");
-  EXPECT_TRUE(changes[0].by.empty());
+  EXPECT_EQ(changes[0].change, comments::ChangeKind::removed);
+  EXPECT_EQ(changes[0].by, comments::Actor::none);
 }
 }  // namespace
 }  // namespace tsugumi

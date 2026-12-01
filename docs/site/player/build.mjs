@@ -35,7 +35,7 @@ export function preparePlayer() {
   const directory = process.env.TSUGUMI_SITE_PLAYER_DIR
   if (!directory) execFileSync(process.execPath, [fileURLToPath(import.meta.url)], { stdio: 'inherit' })
   const result = directory ? path.resolve(directory) : SITE
-  for (const file of ['js/player.js', 'player.css', 'player-data/index.json']) {
+  for (const file of ['js/player.js', 'player.css', 'player-data/en-index.json', 'player-data/ja-index.json']) {
     if (!fs.existsSync(path.join(result, file))) throw new Error(`Missing player output: ${path.join(result, file)}`)
   }
   prepared = result
@@ -97,7 +97,7 @@ const kindOf = (def, id) => {
   return def.type
 }
 
-/** As paramText in ui/web/src/model/session.ts. */
+/** As paramText in ui/web/src/model/cardParameters.ts. */
 const paramText = (v) => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : Array.isArray(v) ? JSON.stringify(v) : '')
 
 
@@ -176,19 +176,27 @@ function readGraph(root) {
   return { root, doc, wires, children }
 }
 
-function graphId(graph) {
-  const topology = ({ doc, wires, children }) => ({
-    cards: doc.canvas.cards.map(({ id }) => id).sort(),
-    wires: wires.map(({ from, fromPort, to, toPort }) => JSON.stringify([from, fromPort, to, toPort])).sort(),
-    boundary: Object.fromEntries(Object.entries(doc.boundary ?? {}).map(([side, ports]) =>
-      [side, Object.fromEntries(ports.map(({ name, ...end }) => [name, end]))])),
-    children: Object.fromEntries([...children].map(([id, child]) => [id, topology(child)])),
-  })
-  const canonical = JSON.stringify(topology(graph), (_, value) =>
-    value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
-      : value)
-  return createHash('sha256').update(canonical).digest('hex')
+/** Identify the exact shipped tree, independently of its location and write permissions. */
+export function sourceHash(root) {
+  const hash = createHash('sha256')
+  function visit(dir, prefix) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name)
+      const relative = prefix + name
+      const stat = fs.lstatSync(file)
+      if (stat.isDirectory()) {
+        hash.update(JSON.stringify(['directory', relative]))
+        visit(file, relative + '/')
+      } else if (stat.isFile()) {
+        hash.update(JSON.stringify(['file', relative, !!(stat.mode & 0o111), stat.size]))
+        hash.update(fs.readFileSync(file))
+      } else {
+        throw new Error(`Unsupported demo source: ${file}`)
+      }
+    }
+  }
+  visit(root, '')
+  return hash.digest('hex')
 }
 
 function readProject(root, ports, prefix = '', graph = readGraph(root)) {
@@ -246,18 +254,6 @@ function layers(cards, wires) {
   return layer
 }
 
-/** As ProjectSession.flow in session.ts. */
-function flowOf(layout, cards, wires) {
-  if (layout.flow === 'topToBottom' || layout.flow === 'leftToRight') return layout.flow
-  const pos = new Map(cards.map((c) => [c.id, c]))
-  let across = 0, down = 0
-  for (const w of wires) {
-    const a = pos.get(w.from), b = pos.get(w.to)
-    if (a && b) { across += Math.abs(b.x - a.x); down += Math.abs(b.y - a.y) }
-  }
-  return across > down ? 'leftToRight' : 'topToBottom'
-}
-
 // ---- Notes -----------------------------------------------------------------------------------
 
 /** Markdown with TeX to HTML at build time: MathML needs neither KaTeX's code nor its fonts on the page. */
@@ -299,14 +295,6 @@ function stepsFromRun(cards, timeline) {
   return steps
 }
 
-/** Steps from the wires alone, for a demo with no recorded run. */
-function stepsFromGraph(cards, wires) {
-  const layer = layers(cards, wires)
-  const steps = []
-  for (const c of cards) (steps[layer.get(c.id)] ??= { cards: [] }).cards.push(c.id)
-  return steps.filter(Boolean)
-}
-
 function finalsFromRun(cards, timeline) {
   const out = {}
   for (const c of cards) {
@@ -326,10 +314,6 @@ function finalsFromRun(cards, timeline) {
     out[c.id] = { state: e.lastState, count: e.count, sent: e.sent, stages: e.stages, ms: e.endMs - e.startMs }
   }
   return out
-}
-
-function finalsFromGraph(cards) {
-  return Object.fromEntries(cards.map((c) => [c.id, { state: 'succeeded', count: 1, sent: c.outputs.map((p) => p.name), stages: [] }]))
 }
 
 function say(steps, narration, cards) {
@@ -355,7 +339,6 @@ export function buildDemo(entry, root, portsOf, narrations, recorded) {
     c.x = p?.x ?? 0
     c.y = p?.y ?? (layer.get(c.id) ?? 0) * 190
   }
-  const flow = flowOf(layout, cards, wires)
   const notes = (layout.notes ?? []).filter((n) => !n.scope).map((n) => ({
     id: n.id, x: n.x ?? 0, y: n.y ?? 0, width: n.width ?? 240, height: n.height ?? 120, color: ['yellow', 'blue', 'green', 'pink', 'gray'].includes(n.color) ? n.color : 'yellow',
     fontSize: n.fontSize ?? 13, html: markdownHtml(n.text ?? ''),
@@ -363,8 +346,8 @@ export function buildDemo(entry, root, portsOf, narrations, recorded) {
   const narration = narrations[entry.id] ?? (draftOnly ? narrations.draft : undefined)
   let steps = [], final = {}, run, outputs = {}
   if (!draftOnly) {
-    const matches = recorded && recorded.graphId === graphId(graph)
-    if (recorded && !matches) console.warn(`${entry.id}: recorded graph differs; previewing the current graph`)
+    const matches = recorded && recorded.sourceHash === sourceHash(root)
+    if (recorded && !matches) console.warn(`${entry.id}: recorded sources differ; showing the project as not run`)
     if (matches && recorded.run.state === 'succeeded') {
       steps = stepsFromRun(cards, recorded.timeline)
       final = finalsFromRun(cards, recorded.timeline)
@@ -373,19 +356,17 @@ export function buildDemo(entry, root, portsOf, narrations, recorded) {
       }
       outputs = Object.fromEntries(Object.entries(recorded.outputs).filter(([k]) => cards.some((c) => c.id === k)))
       for (const o of Object.values(outputs)) if (o.type === 'text' && o.markdown) o.html = markdownHtml(o.text)
-      const { id, state, date, host, sandbox, commit } = recorded.run
-      run = { id, state, date, host, sandbox, commit, realOrder: true, totalMs: Math.max(...steps.map((s) => s.endMs)) }
-    } else {
-      steps = stepsFromGraph(cards, wires)
-      final = finalsFromGraph(cards)
+      run = { ...recorded.run, project: recorded.project, sourceRevision: recorded.sourceRevision,
+        sourceHash: recorded.sourceHash, conditions: recorded.conditions,
+        realOrder: true, totalMs: Math.max(0, ...steps.map((s) => s.endMs)) }
     }
     say(steps, narration, cards)
   }
   for (const c of cards) delete c.boundary
   return {
-    id: entry.id, title: entry.title, description: entry.description, tags: entry.tags ?? [], flow, draftOnly,
+    id: entry.id, title: entry.title, description: entry.description, tags: entry.tags ?? [], draftOnly,
     cards, wires, notes, run, steps, final, outputs,
-    intro: narration?.intro ?? entry.description ?? '', finale: narration?.finale ?? '',
+    intro: (run || draftOnly ? narration?.intro : undefined) ?? entry.description ?? '', finale: run ? narration?.finale ?? '' : '',
   }
 }
 
@@ -410,14 +391,14 @@ function scopedStyles() {
 }
 
 /** What svg.mjs reads a Card in Card's inner Workflow with. */
-export { readJson, readProject, flowOf, stepsFromRun, finalsFromRun }
+export { readJson, readProject, stepsFromRun, finalsFromRun }
 
 // ---- Main -------------------------------------------------------------------------------------
 
 async function main() {
   const args = process.argv.slice(2)
-  if (args.length === 2 && args[0] === '--graph-id') {
-    console.log(graphId(readGraph(path.resolve(args[1]))))
+  if (args.length === 2 && args[0] === '--source-hash') {
+    console.log(sourceHash(path.resolve(args[1])))
     return
   }
   if (args.length && (args.length !== 2 || args[0] !== '--out-dir')) {
@@ -441,35 +422,37 @@ async function main() {
     bundle: true, platform: 'browser', format: 'esm', target: 'es2022', minify: true, jsx: 'automatic', write: false,
     nodePaths: [path.join(WEB, 'node_modules')], absWorkingDir: WEB, tsconfig: path.join(WEB, 'tsconfig.json'),
     define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'warning',
-    // The site is in English: the player's strings (ui/web/src/i18n.ts) from the start.
-    banner: { js: "globalThis.TSUGUMI_LANGUAGE = 'en';" },
+    // Match the page that selected the demo catalog.
+    banner: { js: "globalThis.TSUGUMI_LANGUAGE = document.documentElement.lang === 'ja' ? 'ja' : 'en';" },
   })
   outputs.set(rel(path.join(SITE, 'js', 'player.js')), bundle.outputFiles[0].text)
   const css = await esbuild.transform(scopedStyles(), { loader: 'css', minify: true })
   outputs.set(rel(path.join(SITE, 'player.css')), css.code)
 
   const narrations = readJson(path.join(HERE, 'narration.json'))
-  const portsOf = readJson(path.join(ASSETS, 'ports.json'), {})
-  const guideDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'tsg-guide-'))
-  writeGuideProject(guideDir)
-  const entries = [
-    ...readJson(path.join(demosDir(), 'en', 'index.json')).demos.map((d) => ({ ...d, root: path.join(demosDir(), 'en', d.path) })),
-    { id: 'card-guide', title: 'Your first Card', description: 'start → convert from the Card guide.', tags: ['C++', 'Guide'], root: guideDir },
-  ]
-  const index = []
-  const built = []
+  const guideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsg-guide-'))
   try {
-    for (const e of entries) {
-      const recording = readJson(path.join(ASSETS, `${e.id}.run.json`))
-      const demo = buildDemo(e, e.root, portsOf, narrations, recording)
-      outputs.set(rel(path.join(DATA, `${e.id}.json`)), JSON.stringify(demo))
-      built.push(demo)
-      index.push({ id: e.id, title: e.title, description: e.description, tags: demo.tags, draftOnly: demo.draftOnly, recorded: !!demo.run, outputs: Object.keys(demo.outputs) })
+    writeGuideProject(guideDir)
+    for (const language of ['en', 'ja']) {
+      const catalog = path.join(demosDir(), language)
+      const entries = readJson(path.join(catalog, 'index.json')).demos
+        .map((d) => ({ ...d, root: path.join(catalog, d.path), key: `${language}-${d.id}` }))
+      if (language === 'en') entries.push({ id: 'card-guide', key: 'card-guide', title: 'Your first Card',
+        description: 'start → convert from the Card guide.', tags: ['C++', 'Guide'], root: guideDir })
+      const ports = readJson(path.join(ASSETS, `${language}-ports.json`))
+      const index = []
+      for (const entry of entries) {
+        const recording = readJson(path.join(ASSETS, `${entry.key}.run.json`))
+        const demo = buildDemo(entry, entry.root, ports, language === 'en' ? narrations : {}, recording)
+        outputs.set(rel(path.join(DATA, `${entry.key}.json`)), JSON.stringify(demo))
+        index.push({ id: entry.id, title: entry.title, description: entry.description, tags: demo.tags,
+          draftOnly: demo.draftOnly, recorded: !!demo.run, outputs: Object.keys(demo.outputs) })
+      }
+      outputs.set(rel(path.join(DATA, `${language}-index.json`)), JSON.stringify({ demos: index }))
     }
   } finally {
     fs.rmSync(guideDir, { recursive: true, force: true })
   }
-  outputs.set(rel(path.join(DATA, 'index.json')), JSON.stringify({ demos: index }))
 
   // Only top-level JSON files are generated. Recorded runs and images in assets/
   // remain inputs; pruning a removed demo never touches them.
@@ -483,11 +466,17 @@ async function main() {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, text)
   }
-  if (destination !== SITE) fs.cpSync(ASSETS, path.join(data, 'assets'), { recursive: true })
+  if (destination !== SITE) {
+    const assets = path.join(data, 'assets')
+    fs.cpSync(ASSETS, assets, { recursive: true })
+    for (const name of fs.readdirSync(assets)) {
+      const recordingAsset = name.endsWith('.run.json') || /^(en|ja)-.+\.png$/.test(name)
+      if (recordingAsset && !fs.existsSync(path.join(ASSETS, name))) fs.unlinkSync(path.join(assets, name))
+    }
+  }
 
   const kb = (file) => `${(Buffer.byteLength(outputs.get(file)) / 1024).toFixed(0)} KB`
   console.log(`player.js ${kb('docs/site/js/player.js')}, player.css ${kb('docs/site/player.css')}`)
-  for (const d of index) console.log(`${d.id}.json ${kb(`docs/site/player-data/${d.id}.json`)}${d.recorded ? `  recorded (${d.outputs.join(', ') || 'no display'})` : d.draftOnly ? '  Draft' : '  no recorded run'}`)
 }
 
 // Imported (svg.mjs) only for its readers above.

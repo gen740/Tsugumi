@@ -4,6 +4,7 @@
 
 #include "fixture.hh"
 #include "oauth_provider.hh"
+#include "settings_values.hh"
 
 namespace tsugumi::test {
 inline auto SettingsGet(client::Connection& host,
@@ -21,8 +22,8 @@ inline auto SettingsPatch(client::Connection& host, const std::string& profile,
   return Call(host, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
     std::vector<flatbuffers::Offset<H::Setting>> changes;
     for (const auto& [k, v] : change)
-      changes.push_back(
-          H::CreateSetting(b, b.CreateString(k), b.CreateString(v)));
+      changes.push_back(H::CreateSetting(b, b.CreateString(k),
+                                         b.CreateVector(SettingBytes(v))));
     return H::CreateSettingsUpdateRequest(b, b.CreateString(profile),
                                           b.CreateString(revision),
                                           b.CreateVector(changes))
@@ -92,9 +93,8 @@ class OAuthServer : public OAuthProvider {
         seen = events->count;
       }
       auto status = Status(host, info->attempt_id()->str(), profile);
-      const auto state =
-          status.HostValue()->value_as_SignInStatus()->state()->str();
-      if (state != "pending" && state != "committing") {
+      if (status.HostValue()->value_as_SignInStatus()->state() !=
+          Tsugumi::Host::SignInState::pending) {
         const auto exchange =
             URLFields("?" + server.Requests().at(first_request));
         const auto& verifier = exchange.at("code_verifier");

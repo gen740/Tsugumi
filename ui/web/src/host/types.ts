@@ -1,38 +1,38 @@
 import type { ChatRow } from '../../shared/chatPresentation'
+import type { HelperState } from '../../shared/gen/tsugumi/agent/helper-state'
+import type { Role } from '../../shared/gen/tsugumi/agent/role'
+import type { ToolState } from '../../shared/gen/tsugumi/agent/tool-state'
+import type { ModelPurpose } from '../../shared/gen/tsugumi/service/model-purpose'
+import type { ProviderName } from '../../shared/agentShared'
 // Presentation DTOs of the Agent the page's host adapter assembles.
-export type ContentBlock =
+type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: string }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean; images?: ToolImage[] }
   /** A search the provider ran: what was asked and what came back. */
   | { type: 'web_search'; id: string; query: string; sources: WebSource[]; error?: string }
 
-export interface WebSource { url: string; title?: string }
+interface WebSource { url: string; title?: string }
 
 /** An image in a tool's result (a PNG read from
  *  the project or an artifact), which the model sees as an image, never as text. */
-export interface ToolImage { media_type: string; data: string }
+interface ToolImage { media_type: string; data: string }
 
-export interface ChatMessage {
-  role: 'user' | 'assistant'
+interface ChatMessage {
+  role: Role
   content: ContentBlock[]
   /** What the chat shows for a request the app wrote for the model (the
    *  model gets `content`; this is never sent). */
   display?: string
-  /** A reply with search blocks as the Messages API sent them: it wants them
-   *  back unchanged (encrypted results, citations) while the search tool is
-   *  declared. `content` says the same in the app's own terms. */
-  providerContent?: Record<string, unknown>[]
 }
 
-export interface ToolRecord {
+interface ToolRecord {
   id: string
   name: string
   arguments: string
   opId?: string
-  state: 'pending' | 'sent' | 'completed' | 'skipped'
+  state: ToolState
   result?: string
-  isError: boolean
 }
 
 export interface Conversation {
@@ -44,7 +44,7 @@ export interface Conversation {
   archive: ChatMessage[]
   tools: ToolRecord[]
   rows: ChatRow[]
-  helpers?: { call_id: string; task: number; messages: ChatMessage[]; state: string }[]
+  helpers?: { call_id: string; task: number; messages: ChatMessage[]; state: HelperState }[]
   /** inputTokens: context of the last request (uncached, cache read and cache
    *  written); the cache counts add up over the conversation. */
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
@@ -55,14 +55,12 @@ export interface Conversation {
 // ---- Provider ------------------------------------------------------------------
 
 export interface ProviderConfig {
-  purpose?: string
+  purpose?: ModelPurpose
   name: string
   model: string
-  /** Wire protocol of the endpoint. */
-  api: 'anthropicMessages' | 'openAIResponses'
-  /** How requests are authorized: none (the local fixture), an API key, or
-   *  the user's ChatGPT plan (Sign in with ChatGPT). */
-  auth: 'none' | 'apiKey' | 'chatgpt'
+  /** The provider: an API key (anthropic, openai), the user's ChatGPT plan
+   *  (Sign in with ChatGPT) or the local fixture. */
+  provider: ProviderName
   /** Opaque references to settings, accounts in hostd. */
   profile?: string
   accountProfile?: string

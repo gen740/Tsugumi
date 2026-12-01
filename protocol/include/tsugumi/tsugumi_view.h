@@ -113,6 +113,38 @@ int32_t tsugumi_view_send(const char* to, const uint8_t* data, uint32_t size);
 TSUGUMI_VIEW_IMPORT_("tsugumi", tsugumi_view_read)
 int32_t tsugumi_view_read(uint8_t* dst, uint32_t size);
 
+/* Post a notification for this view's Card, as a checkpoint does: the title
+ * (at most 256 bytes), the body (at most 4096) and the subtitle
+ * "project · Card" that the UI adds. sound is a preset name ("dekita",
+ * "kirari", "pokon", "fuwari", "tonton"), the project-relative path of a sound
+ * file in the project's sounds/ folder ("sounds/bell.wav"), or "" for none. All NUL-terminated UTF-8. Clicking the notification
+ * shows this view. Returns 0 when queued, negative when refused: too long,
+ * too often (at most 3 in 30 seconds per view instance), or not allowed. */
+TSUGUMI_VIEW_IMPORT_("tsugumi", tsugumi_view_notify)
+int32_t tsugumi_view_notify(const char* title, const char* body, const char* sound);
+
+/* Where a pointer down moves the window: count rects of 4 floats (x, y,
+ * width, height) in logical pixels of the view, at most 64. The host
+ * hit-tests them itself, so a drag works while the view is busy. Each call
+ * replaces the set; count 0 clears it. For an undecorated WINDOW mostly.
+ * Returns 0, or negative for a bad count or rect. */
+TSUGUMI_VIEW_IMPORT_("tsugumi", tsugumi_view_drag_regions)
+int32_t tsugumi_view_drag_regions(const float* rects, uint32_t count);
+
+/* Ask to resize this WINDOW's content to width x height logical pixels. The
+ * UI clamps it to the visible area and reports the size it chose through
+ * tsugumi_view_resize. Returns 0 when asked, negative when this view is not
+ * a WINDOW or a side is 0. */
+TSUGUMI_VIEW_IMPORT_("tsugumi", tsugumi_view_request_size)
+int32_t tsugumi_view_request_size(uint32_t width, uint32_t height);
+
+/* Write plain text (NUL-terminated UTF-8, at most 1 MiB) to the system
+ * clipboard. There is no clipboard read: pasted text arrives through
+ * tsugumi_view_text while text input is active. Returns 0, or negative when
+ * refused. */
+TSUGUMI_VIEW_IMPORT_("tsugumi", tsugumi_view_copy)
+int32_t tsugumi_view_copy(const char* text);
+
 /* ======================================================================
  * Exports: callbacks the host calls, found by name at load.
  * Return 0 on success; a negative value or a trap makes the host drop
@@ -178,7 +210,8 @@ typedef struct {
  * no text input is active (no IME is shown). */
 TSUGUMI_VIEW_EXPORT_(tsugumi_view_text_input)
 const tsugumi_view_text_area* tsugumi_view_text_input(void);
-/* Committed text, UTF-8, size bytes; read it with tsugumi_view_read. */
+/* Committed text, UTF-8, size bytes; read it with tsugumi_view_read. Text
+ * pasted (Cmd-V / Ctrl-V) while text input is active arrives here too. */
 TSUGUMI_VIEW_EXPORT_(tsugumi_view_text)
 int32_t tsugumi_view_text(uint32_t size, tsugumi_view_time at);
 /* Text being composed by the IME, UTF-8; cursor is a byte offset in it.

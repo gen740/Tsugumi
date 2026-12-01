@@ -19,7 +19,7 @@ import TsugumiTestSupport
 
   nonisolated private func row(_ text: String) -> Tsugumi_Agent_ChatRowT {
     let row = Tsugumi_Agent_ChatRowT()
-    row.id = "message"; row.kind = "text"; row.role = "assistant"; row.text = text
+    row.id = "message"; row.kind = .text; row.role = .assistant; row.text = text
     return row
   }
 
@@ -36,7 +36,7 @@ import TsugumiTestSupport
     var selected = ProviderConfig.chatGPT
     let chat = ChatController(session: try session(at: dir), connection: { selected }, loadOnInit: false)
     selected.model = "new-model"
-    #expect(chat.displayedProvider.auth == .chatGPT)
+    #expect(chat.displayedProvider.provider == .chatgpt)
     let menu = ModelMenu()
     menu.setContents(connections: [.init(id: "chatgpt", name: "ChatGPT", models: ["old-model", "new-model"])],
       provider: "chatgpt", model: chat.displayedProvider.model, names: [:])
@@ -144,7 +144,7 @@ import TsugumiTestSupport
         Agent(id: id, transport: Transport(), provider: provider) { method, _ in
           guard method == "ConversationCreateRequest" else { throw RPCError.unexpectedReply(method) }
           if await holder.running {
-            throw CoreHostFailure.conversationLock(application: "Tsugumi Dev", pid: 2345, requestID: nil)
+            throw CoreHostFailure.conversationLock(application: "Tsugumi Dev", pid: 2345)
           }
           return snapshot(id, "Selected transcript")
         }
@@ -166,5 +166,40 @@ import TsugumiTestSupport
     chat.retryLoad()
     await chat.opening?.value
     #expect(chat.ready && chat.status == nil)
+  }
+
+  @Test func aNewHostConnectionClearsTheErrorOfTheReplacedHost() async throws {
+    actor Host {
+      private(set) var stale = true
+      func recover() { stale = false }
+    }
+    let host = Host()
+    let dir = testTemporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let chat = ChatController(session: try session(at: dir), connection: { .fixture }, loadOnInit: false,
+      makeAgent: { id, _, provider in
+        Agent(id: id, transport: Transport(), provider: provider) { method, _ in
+          guard method == "ConversationCreateRequest" else { throw RPCError.unexpectedReply(method) }
+          if await host.stale {
+            throw RPCError.disconnected
+          }
+          return snapshot(id, "Selected transcript")
+        }
+      })
+    chat.select("selected")
+    await chat.opening?.value
+    #expect(!chat.ready && chat.status != nil)
+
+    // A new host connection can read the conversation.
+    await host.recover()
+    chat.hostConnected()
+    await chat.opening?.value
+    #expect(chat.ready && chat.status == nil)
+    #expect(chat.items.map(\.text) == ["Selected transcript"])
+
+    // A connection while the chat is fine leaves it as it is.
+    let opening = chat.opening
+    chat.hostConnected()
+    #expect(chat.opening == opening)
   }
 }

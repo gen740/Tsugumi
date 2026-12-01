@@ -6,7 +6,7 @@ import json
 
 import pytest
 from projects import builtin_project, card, card_in_card, write
-from harness.document import card_document
+from harness.document import card_document, card_table, document_fields
 from harness.permissions import permissions, save
 from tsugumi_client import RpcFailure, change, new_id, text
 
@@ -15,12 +15,12 @@ def card_json(c, cid: str) -> dict:
     snap = c.call("ProjectInspectRequest")
     for d in snap.definitions:
         if text(d.id) == cid:
-            return json.loads(text(d.cardJson))
+            return document_fields(d.card)
     raise KeyError(cid)
 
 
 def put(cid: str, body: dict):
-    return change("PutDefinition", id=cid, cardJson=json.dumps(card_document(body)), keepReadme=True, keepComments=True)
+    return change("PutDefinition", id=cid, card=card_table(card_document(body)), keepReadme=True, keepComments=True)
 
 
 def test_checked_save_widening_permissions_needs_approval(tmp_path, core_factory):
@@ -60,6 +60,25 @@ def test_checked_save_widening_permissions_needs_approval(tmp_path, core_factory
     assert not card_json(c, "src")["grants"]["network"]
     # With the same token and origin, explicit comparison off permits widening.
     save(c, [put("src", wide)], origin="external", check=False)
+
+
+def test_declaring_a_card_secret_needs_approval(tmp_path, core_factory):
+    """A declared name receives the value the host keeps, so adding one widens."""
+    root = tmp_path / "p"
+    builtin_project(root)
+    c = core_factory(project_root=root).connect()
+    body = card_json(c, "src")
+    secret = dict(body, secrets=["database_password"])
+    with pytest.raises(RpcFailure) as rejected:
+        save(c, [put("src", secret)], origin="agent", check=True)
+    assert rejected.value.kind == "approval_required"
+    asked = permissions(rejected.value)
+    assert asked == ["secret src database_password"]
+    save(c, [put("src", secret)], approved=asked, origin="agent", check=True)
+    assert card_json(c, "src")["secrets"] == ["database_password"]
+    # Keeping the declaration, or removing it, widens nothing.
+    save(c, [put("src", secret)], origin="agent", check=True)
+    save(c, [put("src", body)], origin="agent", check=True)
 
 
 def test_reload_checks_every_permission_widening(tmp_path, core_factory):
@@ -102,6 +121,9 @@ def test_reload_checks_every_permission_widening(tmp_path, core_factory):
     with pytest.raises(RpcFailure) as partial:
         reload(expected - {f"network {cid}"})
     assert partial.value.kind == "approval_required"
+    with pytest.raises(RpcFailure) as stale:
+        reload(expected | {"network vanished"})
+    assert stale.value.kind == "operation_conflict"
     reload(expected)
     assert client.call("ProjectInspectRequest").rev == before.rev + 1
     # Removing the declared limits widens resource usage.

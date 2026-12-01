@@ -2,11 +2,11 @@
 
 A player for the documentation site that shows demos in motion without installing anything.
 Cards, wires and geometry use the Web UI's code as it is (`ui/web/src/ui/cardNode.tsx`, `ui/web/src/model/canvasKit.ts`), and the CSS uses the colours of `ui/web/src/styles/canvas.css` and `ui/web/src/styles.css`, scoped inside `.tp-root`.
-The browser replays real run records or previews a graph in wire order.
+The browser replays real run records and shows projects without a matching record as not run.
 
 ```js
 import { mountPlayer } from './site/js/player.js'
-const player = mountPlayer(el, { demo: 'report', data: 'site/player-data/report.json' })
+const player = mountPlayer(el, { demo: 'report', data: 'site/player-data/en-report.json' })
 player.destroy()
 ```
 
@@ -32,42 +32,19 @@ The development shell sets `TSUGUMI_DEMOS_DIR` to the pinned demo tree.
 
 The static preview reads current values from the flat `params.nix`, with one literal per assignment line in the checked-in examples. The preview shows the literal list value used to build Code Card variants. Previewing requires no Card evaluation.
 
-Recording runs is a separate step. It needs a `tsugumid` build and Nix (the first time takes a few minutes to fetch dependencies).
+## Recording
+
+Run the recorder from the repository root. It uses the production daemon and worker, writable copies of the pinned projects, and the sandbox settings shipped in each Card. The packaged runner gives each recording session its own support and scratch directories. Network demos require access to their published observations.
 
 ```sh
-# The default is <repo>/build. For a build elsewhere, set TSUGUMI_BUILD_DIR
-# Record the demos that can run without a person interacting with a view.
-nix develop --command python3 docs/site/player/harvest.py --ports \
-  report collatz signal-sweep live-stream casa gw150914 max-flow \
-  csharp-calibration ruby-pipeline go-pipeline rust-pipeline card-guide
-nix develop --command node docs/site/player/build.mjs
+runtime=$(nix build --no-link --print-out-paths .#ci-runtime)
+export TSUGUMI_DEMOS_DIR=$(nix build --no-link --print-out-paths .#demos)
+"$runtime/bin/tsugumi-test-env" python3 docs/site/player/harvest.py --ports
 ```
 
-### After an SDK interface change
+With no demo IDs, the recorder runs every executable demo in both catalogs and the English Card guide. Drafts remain plans. Use `--language ja report` to refresh one recording. Live Stream receives its seed from the recorder. The recorder consumes point-cloud messages and plays Glowroot through its view protocol. It records these inputs alongside the starting Card, concurrency, source revision and hash, host, execution timeline and artifact inventory. `HARVEST_TIMEOUT` sets the per-run deadline in seconds.
 
-Rebuild `tsugumid` and `tsugumi-worker` from the same checkout before recording. Each project uses the SDK pinned in its own `tsugumi.lock`. Install the Web dependencies (`npm ci` in `ui/web/`) and generate its protocol bindings (`nix develop --command npm run gen` there). Then, from the repository root, refresh the recorded demos and the guide, including their resolved ports:
-
-```sh
-nix develop --command python3 - <<'PYTHON'
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
-entries = json.loads((Path(os.environ["TSUGUMI_DEMOS_DIR"]) / "en/index.json").read_text())["demos"]
-ids = [entry["id"] for entry in entries
-       if not entry["id"].endswith("-draft") and entry["id"] not in {"glowroot", "point-cloud"}]
-subprocess.run([sys.executable, "docs/site/player/harvest.py", "--ports", *ids, "card-guide"], check=True)
-PYTHON
-nix develop --command node docs/site/player/svg.mjs
-```
-
-`harvest.py` produces `player-data/assets/ports.json` and each `<id>.run.json`. The recorder captures the execution timeline, artifact inventory and selected
-retained images and Markdown. Live view messages are transient. Cas A and
-GW150914 require external data access. The gallery previews the Glowroot and
-point-cloud graphs. Their game and WebGPU views run in the app. `build.mjs` embeds the current Card sources, descriptions and narration in `player-data/<id>.json` and `index.json`, and rebuilds `site/js/player.js` and `site/player.css`. `svg.mjs` then refreshes the gallery SVGs and the README's scenes, including the source-code scene. Recording and SVG rendering need daemon sockets and headless Chrome; they cannot run in a sandbox that forbids listeners or app launches. The old records and SVGs remain evidence of their original runs until a person runs these commands. Finally regenerate and check the documentation with `nix run .#build-doc` and `nix run .#test-doc`.
-
-Each recording identifies the graph it ran, including port-to-port wires and child Workflow boundaries. When the graph differs, the player previews the Workflow in wire order. A successful harvest replaces the recording's JSON only after the run succeeds.
+Each language has its own resolved ports, recordings and preview images under `player-data/assets/`. The source revision identifies the pinned demo commit or, for the Card guide, the Git blob of the Markdown file containing the project. The player matches the SHA-256 of the entire project tree, including nested definitions, parameters, file contents, executable bits and dependency locks. A recording attempt removes the previous record first and publishes a replacement only after the new run succeeds. Any failed attempt makes the command exit unsuccessfully.
 
 ## Moving SVGs
 

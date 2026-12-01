@@ -8,14 +8,14 @@
 #include <vector>
 
 #include "host/state_gate.hh"
-#include "tsugumi/util/json_object.hh"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
 struct Credentials {
   Credentials(StateGate& gate, sql::Db& db, std::stop_token stop);
-  auto Get(const std::string& id) -> ::tsugumi::json::Members;
-  auto Save(const std::string& id, const ::tsugumi::json::Members& value)
+  auto Get(const std::string& id) -> Tsugumi::HostState::CredentialT;
+  auto Save(const std::string& id, const Tsugumi::HostState::CredentialT& value)
       -> void;
   auto AccessToken(const std::string& id, std::string_view stale,
                    const std::function<void(const std::string&)>& changed = {})

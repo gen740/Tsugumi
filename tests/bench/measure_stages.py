@@ -127,10 +127,8 @@ def collect(client, run_id, cards=None):
                    **{name: None for name in UNAVAILABLE}}
         rows.append({"card": "/".join(segments), "invocation": record.invocation,
                      "state": record.state, "started_at": record.startedAt, "ended_at": record.endedAt,
-                     "duration_ms": record.durationMs, "worker_reused": record.workerReused,
+                     "duration_ms": record.durationMs,
                      "build_cached": record.buildCached, "execution_service": text(record.executionService),
-                     "execution_job_id": text(record.executionJobId), "environment_id": text(record.environmentId),
-                     "execution_system": text(record.executionSystem), "emulator": text(record.emulator),
                      "batch_activation": record.batchActivation, "batch_index": record.batchIndex,
                      "batch_size": record.batchSize, "implementation_index": record.implementationIndex,
                      "stages": stages, "metrics": metrics})
@@ -142,7 +140,7 @@ def run_once(client, start, timeout, *, cards=None, propagate=True):
     client.ensure_subscription()
     begin = time.perf_counter_ns()
     accepted = client.call("RunRequest", baseRev=revision, opId=new_id(), origin="bench",
-                           card=path(*start.split("/")), propagate=propagate, maxConcurrency=1)
+                           card=path(*start.split("/")), propagate=propagate)
     run_id = text(accepted.run.runId)
     status = wait_run(client, run_id, timeout=timeout)
     wall_ms = (time.perf_counter_ns() - begin) / 1e6

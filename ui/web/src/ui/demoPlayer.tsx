@@ -11,12 +11,15 @@ import {
   applicableStages, Camera, CardGeometry, CardNodeData, fitCamera, mergeStageStatus, ParamData, PortData, Pt, Rect, Stage, StageItem, stageParts,
   isDraftWire, NEW_PORT, StageProgress, StageStatus, union, WireRouter,
 } from '../model/canvasKit'
-import { cardIcon, cardState, formatDuration, KIND_LABEL } from '../model/session'
+import { cardIcon, KIND_LABEL } from '../model/cardDefinition'
+import { cardState } from '../model/cardRunState'
+import { formatDuration } from '../model/format'
 import { permissionInfo, PermissionKind } from '../model/permissions'
 import { D } from '../wire/rpc'
 import { CardNodeView, drive, gridStyle, WireDraw, WireLayer } from './cardNode'
 import { Button } from './controls'
 import { Icon } from './icons'
+import { cardStateStage, stageStatusTextColor } from './statusSymbol'
 import { L } from '../i18n'
 
 // ---- The data build.mjs writes --------------------------------------------------------
@@ -49,12 +52,11 @@ export interface DemoData {
   id: string
   title: string
   description?: string
-  flow: 'topToBottom' | 'leftToRight'
   draftOnly: boolean
   cards: CardDoc[]
   wires: WireDoc[]
   notes: NoteDoc[]
-  run?: { id: string; state: string; date: string; host: string; sandbox: string; commit: string; totalMs: number; realOrder: boolean }
+  run?: { id: string; state: string; date: string; host: string; sandbox: string; totalMs: number; realOrder: boolean }
   steps: StepDoc[]
   final: Record<string, FinalState>
   illustrations?: Record<string, Illustration>
@@ -115,7 +117,7 @@ function useReplay(data: DemoData | undefined, speed: number) {
   return {
     frame,
     play() {
-      if (!data) return
+      if (!data?.run) return
       stop()
       const frames = framesOf(data, speed)
       let i = 0
@@ -143,7 +145,7 @@ function useReplay(data: DemoData | undefined, speed: number) {
 
 const SHOWN_STAGES = applicableStages(true)
 
-/** The stage strip of a finished invocation, as the session derives it from the core's stages. */
+/** The stages of a finished invocation, as the session derives it from the core's stages. */
 function finishedStages(f: FinalState): StageItem[] {
   return SHOWN_STAGES.map((shown) => {
     const parts: StageStatus[] = []
@@ -172,20 +174,19 @@ function phaseOf(stepOf: Map<string, number>, id: string, fr: Frame): 'before' |
 export function nodeData(data: DemoData, stepOf: Map<string, number>, c: CardDoc, fr: Frame): CardNodeData {
   const base: CardNodeData = {
     title: c.title ?? c.id, kind: c.kind, symbol: cardIcon(c.kind, c.symbol), summary: c.summary, inputs: c.inputs, outputs: c.outputs, invocation: 0n,
-    runContinues: fr.mode === 'playing', errors: [], warnings: [], collapsed: false, permissions: c.permissions,
+    runContinues: fr.mode === 'playing', errors: [], warnings: [], permissions: c.permissions,
   }
   const f = data.final[c.id]
   const phase = phaseOf(stepOf, c.id, fr)
   if (!f || phase === 'before') return base
   const composite = c.kind === 'subgraph'
   if (phase === 'after') {
-    const stage: StageProgress | undefined = c.kind === 'code' ? { items: finishedStages(f), workerReused: false } : undefined
+    const stage: StageProgress | undefined = c.kind === 'code' ? { items: finishedStages(f) } : undefined
     return { ...base, state: D.CardState[f.state], invocation: composite ? 0n : BigInt(f.count), stage }
   }
   const shown = fr.sub === 0 ? 1 : Math.max(1, Math.ceil((f.count * (fr.tick + 1)) / LOOP_TICKS))
   const done = finishedStages(f)
   const stage: StageProgress | undefined = c.kind === 'code' ? {
-    workerReused: false,
     items: done.map((it, i) => (i < fr.sub ? it : i === fr.sub ? { stage: it.stage, status: 'running' as const } : { stage: it.stage, status: 'pending' as const })),
   } : undefined
   return {
@@ -234,7 +235,7 @@ export function Canvas({ data, frame, compact, selected, onSelect, motion, view,
 
   const placed: Placed[] = data.cards.map((doc) => {
     const node = nodeData(data, stepOf, doc, frame)
-    return { doc, node, geometry: new CardGeometry(node, data.flow) }
+    return { doc, node, geometry: new CardGeometry(node) }
   })
   const byId = new Map(placed.map((p) => [p.doc.id, p]))
   const rectOf = (p: Placed): Rect => ({ x: p.doc.x, y: p.doc.y, ...p.geometry.size })
@@ -266,7 +267,7 @@ export function Canvas({ data, frame, compact, selected, onSelect, motion, view,
   }, [boxKey, size.width, size.height])
 
   const z = camera.zoom
-  const router = new WireRouter(data.flow, placed.map(rectOf))
+  const router = new WireRouter(placed.map(rectOf))
   const point = (id: string, port: string | undefined, output: boolean): Pt => {
     const p = byId.get(id)
     if (!p) return { x: 0, y: 0 }
@@ -308,7 +309,7 @@ export function Canvas({ data, frame, compact, selected, onSelect, motion, view,
       ))}
       <WireLayer wires={draws} animate={motion} zoom={z} width={size.width} height={size.height} />
       {placed.map(({ doc, node }) => (
-        <CardNodeView key={doc.id} data={node} flow={data.flow} zoom={z} selected={selected === doc.id}
+        <CardNodeView key={doc.id} data={node} zoom={z} selected={selected === doc.id}
           style={{ position: 'absolute', ...screen(doc) }}
           onPointerDown={compact ? undefined : (e) => {
             if (e.button !== 0) return
@@ -381,7 +382,9 @@ function SidePanel({ data, card, reached, base, onClose }: { data: DemoData; car
       {card.details.map((d, i) => <p key={i} className={i ? 'secondary' : undefined}>{d}</p>)}
       {card.permissions.map((p) => <p key={p} className="caption tp-permission"><Icon name={permissionInfo(p).icon} size={11} /> {permissionInfo(p).label}</p>)}
       {reached && f && data.run?.realOrder && (
-        <p className="caption secondary mono-digits">記録：{cardState(D.CardState[f.state]).label} · {f.count > 1 ? L('{0} 回 · ', f.count) : ''}{f.ms !== undefined ? formatDuration(f.ms / 1000) : ''}</p>
+        <p className="caption secondary mono-digits" style={{ color: stageStatusTextColor(cardStateStage(D.CardState[f.state])?.status) }}>
+          {L('記録：{0}', cardState(D.CardState[f.state]).label)} · {f.count > 1 ? L('{0} 回 · ', f.count) : ''}{f.ms !== undefined ? formatDuration(f.ms / 1000) : ''}
+        </p>
       )}
       <Ports title={L('入力')} ports={card.inputs} />
       <Ports title={L('出力')} ports={card.outputs} />
@@ -403,7 +406,7 @@ function SidePanel({ data, card, reached, base, onClose }: { data: DemoData; car
           <h4>{L('中の Card')}</h4>
           {card.inner.map((c) => (
             <details key={c.id} className="tp-file">
-              <summary><span className="mono">{c.title ?? c.id}</span> <span className="secondary caption">{KIND_LABEL[c.kind]}{reached && c.count ? ` · ${c.count} 回` : ''}</span></summary>
+              <summary><span className="mono">{c.title ?? c.id}</span> <span className="secondary caption">{KIND_LABEL[c.kind]}{reached && c.count ? ' · ' + L('{0} 回', c.count) : ''}</span></summary>
               {c.summary && <p className="secondary">{c.summary}</p>}
               <Sources files={c.files} open={false} />
             </details>
@@ -445,21 +448,21 @@ function ReplayElapsed({ frame, totalMs }: { frame: Frame; totalMs?: number }) {
 
 export function RunControl({ data, frame, playing, onRun, onStop }: { data: DemoData; frame: Frame; playing: boolean; onRun: () => void; onStop: () => void }) {
   const real = data.run?.realOrder
-  const completed = real ? (data.run?.state === 'failed' ? L('失敗') : L('成功')) : L('完了')
-  const label = frame.mode === 'playing' ? L('再生中') : frame.mode === 'done' ? completed : L('待機中')
-  const icon = frame.mode === 'playing' ? 'play.circle.fill' : frame.mode === 'done' ? 'checkmark.circle.fill' : 'circle'
-  const color = frame.mode === 'playing' ? 'orange' : frame.mode === 'done' ? 'green' : 'secondary'
-  const start = real || data.draftOnly ? L('実行') : L('プレビュー')
-  const help = real ? L('記録した実行を再生する') : L('配線の順にプレビューする')
+  const failed = real && data.run?.state === 'failed'
+  const completed = failed ? L('失敗') : L('成功')
+  const label = !real ? L('未実行') : frame.mode === 'playing' ? L('再生中') : frame.mode === 'done' ? completed : L('待機中')
+  const showFailure = frame.mode === 'done' && failed
+  const icon = !real ? 'circle' : showFailure ? 'xmark.circle.fill' : frame.mode === 'playing' ? 'play.circle.fill' : frame.mode === 'done' ? 'checkmark.circle.fill' : 'circle'
+  const color = !real ? 'secondary' : showFailure ? 'stage-failed' : frame.mode === 'playing' ? 'orange' : frame.mode === 'done' ? 'green' : 'secondary'
   return (
     <div className="capsule material cv-run" onPointerDown={(e) => e.stopPropagation()}>
-      <Button kind={playing ? 'danger' : 'prominent'} icon={playing ? 'stop.fill' : 'play.fill'} className="cv-run-button" disabled={data.draftOnly}
-        help={data.draftOnly ? L('Draft だけのプロジェクトは、まだ実行できません') : playing ? L('再生を止める') : help} onClick={playing ? onStop : onRun}>
-        {playing ? L('停止') : start}
+      <Button kind={playing ? 'danger' : 'prominent'} icon={playing ? 'stop.fill' : 'play.fill'} className="cv-run-button" disabled={!real}
+        help={data.draftOnly ? L('Draft だけのプロジェクトは、まだ実行できません') : playing ? L('再生を止める') : real ? L('記録した実行を再生する') : L('未実行')} onClick={playing ? onStop : onRun}>
+        {playing ? L('停止') : L('実行')}
       </Button>
       <span className="cv-run-state">
         <Icon name={icon} style={{ color: `var(--${color})` }} />
-        <span className="nowrap">{label}</span>
+        <span className="nowrap" style={{ color: showFailure ? 'var(--stage-failed)' : undefined }}>{label}</span>
         {real && <ReplayElapsed frame={frame} totalMs={data.run?.totalMs} />}
       </span>
     </div>
@@ -497,7 +500,7 @@ function Player({ host, url, compact, autoplay }: { host: HTMLElement; url: stri
 
   // Plays when scrolled into view; a thumbnail also on hover. With reduced motion
   // nothing starts by itself and a thumbnail shows where the run ends.
-  const runnable = !!data && !data.draftOnly
+  const runnable = !!data?.run
   useEffect(() => {
     if (!runnable) return
     if (!motion) {
@@ -531,7 +534,7 @@ function Player({ host, url, compact, autoplay }: { host: HTMLElement; url: stri
     return () => window.removeEventListener('keydown', key)
   }, [compact, selected])
 
-  if (failure) return <div className="tp-root tp-message">{L('デモのデータを読み込めませんでした（{0}）', failure)}</div>
+  if (failure) return <div className="tp-root tp-message" style={{ color: 'var(--stage-failed)' }}>{L('デモのデータを読み込めませんでした（{0}）', failure)}</div>
   if (!data) return <div className={`tp-root ${compact ? 'tp-compact' : 'tp-full'} tp-message`}>{compact ? '' : L('読み込み中…')}</div>
 
   const { frame } = replay
@@ -543,7 +546,7 @@ function Player({ host, url, compact, autoplay }: { host: HTMLElement; url: stri
 
   if (compact) {
     return (
-      <div className="tp-root tp-compact" role="img" aria-label={L('{0} の Canvas{1}', data.title, data.draftOnly ? '（Draft）' : '')}>
+      <div className="tp-root tp-compact" role="img" aria-label={L('{0} の Canvas{1}', data.title, data.draftOnly ? L('（Draft）') : '')}>
         <Canvas data={data} frame={frame} compact selected={undefined} onSelect={() => undefined} motion={motion} />
       </div>
     )

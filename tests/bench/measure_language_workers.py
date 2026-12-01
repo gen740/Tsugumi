@@ -63,7 +63,6 @@ def measure(language, directory, timeout):
             if sequence_length(client, measured["run_id"], selected) != 112:
                 raise RuntimeError("Collatz did not produce the expected 112-value sequence")
             measured["language_invocations"] = sum(r["card"].startswith(selected + "/") for r in measured["invocations"])
-            measured["worker_reused_invocations"] = sum(r["worker_reused"] is True for r in measured["invocations"])
             result["runs"].append(measured)
     finally:
         daemon.stop()

@@ -1,7 +1,9 @@
 import * as H from '../shared/gen/tsugumi/host'
 import { HostConnection } from '../src/wire/host'
-import { Access } from '../shared/gen/tsugumi/service/access'
 import { AcknowledgementT } from '../shared/gen/tsugumi/service/acknowledgement'
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
+import { EventKind } from '../shared/gen/tsugumi/agent/event-kind'
+import { OperationKind } from '../shared/gen/tsugumi/agent/operation-kind'
 import { ProjectTrust } from '../shared/gen/tsugumi/host/project-trust'
 import { PermissionKinds } from '../shared/gen/tsugumi/host/permission-kinds'
 import { Settings } from '../shared/gen/tsugumi/host/settings'
@@ -58,7 +60,7 @@ function reply(type: ReplyPayload, value: ReplyT['value']) {
   Message.finishMessageBuffer(b, new MessageT(high, Payload.Reply, new ReplyT(type, value)).pack(b))
   return b.asUint8Array()
 }
-const event = new EventT('toolStarted', null, null, '{"x":1}', 'call', 'guide_show')
+const event = new EventT(EventKind.toolStarted, null, null, '{"x":1}', 'call', 'guide_show')
 const decoded = decodeReply(reply(ReplyPayload.EventsPage, new EventsPageT([
   new SequencedEventT(high, event),
 ], high, true)), false)
@@ -66,12 +68,12 @@ assert.equal(decoded.id, high)
 assert.equal(decoded.value.next_seq, high)
 assert.equal(decoded.value.events[0].seq, high)
 assert.equal(decoded.value.events[0].event.input, '{"x":1}')
-const failure = decodeReply(reply(ReplyPayload.Failure, new FailureT('grant_required', 'Ask first', 'permission-1')), false)
+const failure = decodeReply(reply(ReplyPayload.Failure, new FailureT(FailureCode.decision_required, 'Waiting for the person', 'decision-1')), false)
 assert.ok(failure.error instanceof CoreHostError)
-assert.equal(failure.error.requestId, 'permission-1')
+assert.equal(failure.error.requestId, 'decision-1')
 const locked = decodeReply(reply(ReplyPayload.Failure,
-  new FailureT('busy', 'Internal diagnostic', null, new ConversationLockT(2345, 'Tsugumi Dev'))), false).error!
-assert.equal(locked.code, 'busy')
+  new FailureT(FailureCode.busy, 'Internal diagnostic', null, new ConversationLockT(2345, 'Tsugumi Dev'))), false).error!
+assert.equal(locked.code, FailureCode.busy)
 assert.equal(hostProjectErrorText(locked.code, locked.message), language() === 'en'
   ? "Tsugumi Dev (PID 2345) has this project's conversations open. Quit that process, then reload to open them here."
   : 'Tsugumi Dev（PID 2345）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。')
@@ -126,7 +128,7 @@ console.log('Host list readers: omitted vectors are empty')
 for (const type of [HostReplyPayload.Settings, HostReplyPayload.SignInStatus]) {
   const b = new fb.Builder()
   const value = type === HostReplyPayload.Settings ? Settings.createSettings(b, b.createString('host:0'), 0)
-    : SignInStatus.createSignInStatus(b, 0, b.createString('idle'), 0, 0, 0, false, 0, false)
+    : SignInStatus.createSignInStatus(b, 0, H.SignInState.idle, 0, 0, 0, false, 0, false)
   const reply = HostReply.createReply(b, type, value)
   HostMessage.finishMessageBuffer(b, HostMessage.createMessage(b, 1n, HostPayload.Reply, reply))
   const decoded = decodeReply(b.asUint8Array(), true).value
@@ -138,13 +140,14 @@ console.log('Settings and sign-in readers: omitted vectors are empty')
   const b = new fb.Builder()
   const attempt = b.createString('attempt-a')
   const client = b.createString('account-a')
-  const status = SignInStatus.createSignInStatus(b, attempt, b.createString('complete'), 0, 0, 0, false, client, true)
+  const status = SignInStatus.createSignInStatus(b, attempt, H.SignInState.complete, 0, 0, 0, false, client, true)
   const reply = HostReply.createReply(b, HostReplyPayload.SignInStatus, status)
   HostMessage.finishMessageBuffer(b, HostMessage.createMessage(b, 1n, HostPayload.Reply, reply))
   const decoded = decodeReply(b.asUint8Array(), true).value
   assert.equal(decoded.attempt_id, 'attempt-a')
   assert.equal(decoded.client_id, 'account-a')
   assert.equal(decoded.planEnabled, true)
+  assert.equal(decoded.state, H.SignInState.complete)
 }
 {
   const b = new fb.Builder()
@@ -172,12 +175,13 @@ const { GuideAdvanceRequest } = await import('../shared/gen/tsugumi/host/guide-a
   assert.equal(decoded.sessionId, 'web:host')
   assert.equal(decoded.value, undefined)
   const bytes = encodeRequest('GuideAdvanceRequest', { session_id: 'web:host', language: 'en',
-    event: { kind: 'message', text: 'Next', expected_step: 'report/start', project: '/copy' } }, 2n, true)
+    event: { kind: H.GuideInputKind.message, text: 'Next', expected_step: 'report/start', project: '/copy' } }, 2n, true)
   const req = HostMessage.getRootAsMessage(new fb.ByteBuffer(bytes)).payload(new HostRequest())!
   assert.equal(req.valueType(), HostRequestPayload.GuideAdvanceRequest)
   const guide = req.value(new GuideAdvanceRequest())!
   assert.equal(guide.event()?.expectedStep(), 'report/start')
   assert.equal(guide.event()?.scripted(), true)
+  assert.equal(guide.event()?.kind(), H.GuideInputKind.message)
   assert.equal(hostMethod('GuideGetRequest'), true)
 }
 console.log('Guide Host adapter: events, direct presentation and omitted vectors passed')
@@ -190,10 +194,10 @@ const interrupted = new ConversationResultT()
 interrupted.conversation = new ConversationT()
 interrupted.conversation.id = 'interrupted'
 interrupted.resumable = true
-interrupted.interruptedOperation = new InterruptedOperationT('tool', 'call-7', 'project_save', '{"changes":[]}')
+interrupted.interruptedOperation = new InterruptedOperationT(OperationKind.tool, 'call-7', 'project_save', '{"changes":[]}')
 const interruptedView = decodeReply(reply(ReplyPayload.ConversationResult, interrupted), false).value
 assert.equal(interruptedView.resumable, true)
-assert.deepEqual(interruptedView.interruptedOperation, { kind: 'tool', id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' })
+assert.deepEqual(interruptedView.interruptedOperation, { kind: OperationKind.tool, id: 'call-7', name: 'project_save', arguments: '{"changes":[]}' })
 
 // Settings changes travel on the existing Host event stream.
 {
@@ -207,20 +211,18 @@ assert.deepEqual(interruptedView.interruptedOperation, { kind: 'tool', id: 'call
   assert.deepEqual(decodeReply(b.asUint8Array(), true).event, { type: 'SettingsChanged', value: { revision: 'host:42' } })
 }
 
-// Each checkbox travels independently; no implicit Write/Run grant.
+// A decision's answer names the one request it answers.
 {
-  const bytes = encodeRequest('AccessResolveRequest', { request_id: 'first-access', allow: true, selected: [Access.Write] }, 5n, false)
+  const bytes = encodeRequest('DecisionResolveRequest', { request_id: 'first-decision', allow: true }, 5n, false)
   const message = Message.getRootAsMessage(new fb.ByteBuffer(bytes)).unpack()
   const value = (message.payload as any).value
   assert.equal(value.allow, true)
-  assert.deepEqual(value.selected, [Access.Write])
+  assert.equal(value.requestId, 'first-decision')
 }
 
 // Formatting and version reads use the same generated Host request objects.
 const format = new H.FileFormatRequestT('x.json', '{"a":1}')
 assert.deepEqual((await browserRequest(H.RequestPayload.FileFormatRequest, format)).value, format)
-const diff = new H.HostVersionDiffRequestT('project', 'after', 'before')
-assert.deepEqual((await browserRequest(H.RequestPayload.HostVersionDiffRequest, diff)).value, diff)
 
 // Flatc goldens are shared with Swift and C++ so union renumbering cannot
 // silently send a moved Host method to the external Agent listener.
@@ -229,9 +231,8 @@ const path = await import('node:path')
 const { BFBS } = await import('../shared/bfbs')
 const serviceVectors = JSON.parse(fs.readFileSync(path.join(process.argv[2], 'tests/fixtures/service-contract.json'), 'utf8'))
 const directHost: Record<string, (fields: any) => H.RequestT['value']> = {
-  IdentifierReserveRequest: (f) => new H.IdentifierReserveRequestT(f.project_id, f.kind, f.scope, f.occupied),
-  ProjectPermissionsRequest: () => new H.ProjectPermissionsRequestT(),
-  ProjectPermissionSetRequest: (f) => new H.ProjectPermissionSetRequestT(f.project_id, f.resource_id, Access[f.access as keyof typeof Access], f.allow),
+  VersionNoteRequest: (f) => new H.VersionNoteRequestT(f.project_id, f.commit, H.Language[f.language as keyof typeof H.Language]),
+  IdentifierReserveRequest: (f) => new H.IdentifierReserveRequestT(f.project_id, H.IdentifierKind[f.kind as keyof typeof H.IdentifierKind], f.scope, f.occupied),
 }
 for (const c of serviceVectors.requests) {
   assert.equal(hostMethod(c.method), c.host, c.method)
@@ -257,25 +258,19 @@ const agentRequests = agentSchema.enums.find(e => e.name === 'Tsugumi.Agent.Requ
 assert.deepEqual(new Set(agentRequests), new Set(serviceVectors.agentRequests))
 console.log('Separate Host/Agent contracts: shared goldens and routes passed')
 
-// Reset confirmations and the helper's actual file report survive the host adapter.
+// Reset confirmations survive the host adapter.
 {
   const { HostRuntimeT } = await import('../shared/gen/tsugumi/host/host-runtime')
   const runtime = new HostRuntimeT()
-  runtime.vmState = 'stopped'
-  runtime.resetConfirmationJa = '履歴を保持'
-  runtime.resetConfirmationEn = 'Keep history'
-  runtime.resetKeptFiles = ['history.img']
-  runtime.resetDiscardedFiles = ['store.img', '.lock']
+  runtime.vmState = H.VMState.stopped
+  runtime.resetDeletesVmFolder = true
   const b = new fb.Builder()
   const offset = runtime.pack(b)
   const reply = HostReply.createReply(b, HostReplyPayload.HostRuntime, offset)
   HostMessage.finishMessageBuffer(b, HostMessage.createMessage(b, 1n, HostPayload.Reply, reply))
   const decoded = decodeReply(b.asUint8Array(), true).value
-  assert.equal(decoded.vmState, 'stopped')
-  assert.equal(decoded.resetConfirmationJa, '履歴を保持')
-  assert.equal(decoded.resetConfirmationEn, 'Keep history')
-  assert.deepEqual(decoded.resetKeptFiles, ['history.img'])
-  assert.deepEqual(decoded.resetDiscardedFiles, ['store.img', '.lock'])
+  assert.equal(decoded.vmState, H.VMState.stopped)
+  assert.equal(decoded.resetDeletesVmFolder, true)
 }
 
 const { ExecutionServiceT } = await import('../shared/gen/tsugumi/host/execution-service')
@@ -303,9 +298,7 @@ const { ExecutionServicesT } = await import('../shared/gen/tsugumi/host/executio
 
 // A project's conversation failure keeps a recovery action in both languages.
 {
-  const text = hostProjectErrorText('conversation_identity_mismatch')
+  const text = hostProjectErrorText(FailureCode.conversation_identity_mismatch)
   assert.ok(text.trim())
-  assert.notEqual(text, hostProjectErrorText('stale_project'))
-  assert.notEqual(text, hostProjectErrorText('unknown'))
-  assert.notEqual(hostProjectErrorText('stale_project'), hostProjectErrorText('unknown'))
+  assert.notEqual(text, hostProjectErrorText(FailureCode.unspecified))
 }

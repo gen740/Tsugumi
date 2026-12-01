@@ -255,7 +255,7 @@ export const Curve = {
   },
 }
 
-// ---- AI-driven science: questions come from people, AI runs the trials, people give the meaning ----
+// ---- Human-led, AI-driven science: questions come from people, AI runs the trials, people give the meaning ----
 
 export const Driven = {
   steps: ['hypothesis', 'test', 'change conditions'],

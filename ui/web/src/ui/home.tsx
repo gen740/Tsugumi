@@ -2,19 +2,19 @@
 // projects) and Demos (opened as editable copies), and the Tsugumi art the
 // home and the loading card share: the bird on its branch on low-poly teal.
 import { useEffect, useRef, useState } from 'react'
-import { api, Demo } from '../api'
+import { api, Demo, projectsFolder } from '../api'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
 import { prefs } from '../model/prefs'
-import { errorText } from '../model/session'
-import { Button, Empty, showMenu, Sheet, Spinner, TextField, Toggle } from './controls'
+import { relativeAge } from '../model/format'
+import { Button, Empty, showMenu, Sheet, TextField, Toggle } from './controls'
 import { DemoThumbnailPlayer } from './demoPlayer'
 import { Icon } from './icons'
 import { guide } from '../model/guide'
 import { GuideCorner } from './guide'
 import { FolderPicker } from './sidebar'
 import { birdFeet, drawIdleScene, drawTemariScene, drawProgressScene, drawSpool, drawWorkflowBackdrop, HopWalker, PALETTE, SeededRandom, TsugumiBird } from './tsugumiArt'
-import { L } from '../i18n'
+import { L, language } from '../i18n'
 
 // ---- Art ---------------------------------------------------------------------------
 
@@ -49,7 +49,7 @@ const LOW_POLY = (() => {
 })()
 
 /** The key visual's background: teal with faint facets. */
-export function LowPolyBackground({ className }: { className?: string }) {
+function LowPolyBackground({ className }: { className?: string }) {
   return (
     <svg className={`low-poly ${className ?? ''}`} viewBox="0 0 700 500" preserveAspectRatio="none" aria-hidden>
       <defs>
@@ -255,15 +255,6 @@ export function SetupView() {
 
 // ---- Home --------------------------------------------------------------------------
 
-/** "Just now", "5 min ago", "3 h ago", "2 days ago": no seconds that tick. */
-export function relativeAge(ms: number, now = Date.now()): string {
-  const d = Math.max(0, (now - ms) / 1000)
-  if (d < 60) return L('たった今')
-  if (d < 3600) return L('{0} 分前', Math.floor(d / 60))
-  if (d < 86400) return L('{0} 時間前', Math.floor(d / 3600))
-  return L('{0} 日前', Math.floor(d / 86400))
-}
-
 /** Home (new, existing and recent projects) and the demo list, entered from
  *  "Browse Demos" with a way back. Lists scroll; nothing is cut at the top. */
 export function ProjectChooser({ onOpen }: { onOpen: (path: string) => void }) {
@@ -448,7 +439,7 @@ function TagChip({ label, selected, onClick }: { label: string; selected: boolea
 function DemoCard({ demo, onOpen }: { demo: Demo; onOpen: () => void }) {
   return (
     <div className="demo-card" data-guide={`demo:${demo.id}`}>
-      <DemoThumbnailPlayer className="demo-thumb" data={`/player-data/${demo.id}.json`} />
+      <DemoThumbnailPlayer className="demo-thumb" data={`/player-data/${language()}-${demo.id}.json`} />
       <div className="headline">{demo.title}</div>
       <div className="callout secondary clamp3">{demo.description}</div>
       <div className="row gap4 wrap">{demo.tags.map((t) => <span key={t} className="demo-tag caption2">{t}</span>)}</div>
@@ -459,10 +450,14 @@ function DemoCard({ demo, onOpen }: { demo: Demo; onOpen: () => void }) {
 
 function NewProjectSheet({ onClose, onCreated }: { onClose: () => void; onCreated: (path: string) => void }) {
   const [name, setName] = useState('')
-  const [choosing, setChoosing] = useState(false)
+  const [start, setStart] = useState<string>()
   return (
     <Sheet onClose={onClose} width={380}>
-      <form className="sheet-body" onSubmit={(e) => { e.preventDefault(); setChoosing(true) }}>
+      <form className="sheet-body" onSubmit={(e) => {
+        e.preventDefault()
+        const status = app.status
+        void (status ? projectsFolder(status) : Promise.resolve('')).then(setStart)
+      }}>
         <div className="title2">{L('新規プロジェクト')}</div>
         <TextField value={name} onChange={setName} placeholder={L('名前')} autoFocus />
         <div className="row end gap8">
@@ -470,11 +465,11 @@ function NewProjectSheet({ onClose, onCreated }: { onClose: () => void; onCreate
           <Button kind="prominent" type="submit">{L('作成場所を選ぶ…')}</Button>
         </div>
       </form>
-      {choosing && <FolderPicker message={L('プロジェクトのフォルダを作成する場所を選んでください')} allowCreate initial={app.status?.home} onClose={() => setChoosing(false)}
+      {start !== undefined && <FolderPicker message={L('プロジェクトのフォルダを作成する場所を選んでください')} allowCreate initial={start || undefined} onClose={() => setStart(undefined)}
         onPick={async (parent) => {
-          setChoosing(false)
+          setStart(undefined)
           try {
-            const p = await app.createProject(parent, name, prefs.flowDirection)
+            const p = await app.createProject(parent, name)
             onClose()
             onCreated(p)
           } catch (e) {

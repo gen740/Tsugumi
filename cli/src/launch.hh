@@ -9,27 +9,25 @@
 #include <vector>
 
 #include "tsugumi/client/client.hh"
+#include "tsugumi/protocol/host_generated.h"
 
 namespace tsugumi::cli {
 
 struct Launch {
   std::filesystem::path root;      // checkout or installed runtime (VERSION)
+  std::filesystem::path app;       // the Mac app this command is bundled in (else empty)
+  std::string version;             // the app's CFBundleShortVersionString
   std::filesystem::path hostd;
   std::filesystem::path state;     // hostd's state folder
   std::filesystem::path web_root;  // the built page
+  std::filesystem::path demos;     // --demos-dir (empty: hostd's own default)
   std::string application;
   int web_port = 0;                // 0: the usual one, or any free port
   std::vector<std::string> runtime;  // native binaries, or the shared Mac VM
 };
 
 /** host.ready: what hostd publishes to local clients of this user. */
-struct Ready {
-  std::string unix_socket;  // Agent RPC
-  std::string host_socket;  // Host RPC
-  std::string user_token;
-  std::string external_token;
-  long pid = 0;
-};
+using Ready = Tsugumi::Host::HostReadyT;
 
 auto LaunchFromEnvironment(const std::filesystem::path& executable,
                            std::string application = "tsugumi") -> Launch;

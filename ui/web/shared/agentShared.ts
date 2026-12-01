@@ -1,24 +1,14 @@
-// What the Swift and the web Agent share (hostd/agent/Shared/agent.json): the RPC
+// What the Swift and the web Agent share (hostd/agent/Shared/agent.json, the
+// FlatBuffers JSON text of protocol/agent_catalog.fbs): the RPC
 // requests offered as tools, the fields the Agent fills itself, its own
 // reference tool and model options.
 import shared from '../../../hostd/agent/Shared/agent.json'
 
-export function projectAccessNeededNow(request: string): boolean {
-  try { return JSON.parse(request.slice('project_access '.length)).needed_now !== false } catch { return true }
-}
-
-/** Core supplies this description identically for live and restored requests. */
-export function helperScopeLabel(request: string): string {
-  try {
-    if (request.startsWith('project_access helper_scope\n')) {
-      const { task } = JSON.parse(request.slice('project_access helper_scope\n'.length))
-      return `$${task.name}\n${task.skill_path ?? ""}\n` + ['read', 'write', 'run'].map(a => `${a}: ${(task[`${a}_cards`] ?? []).join(', ') || '—'}`).join('\n')
-    }
-  } catch { /* An unknown request remains readable verbatim. */ }
-  return request
-}
-
 export const AGENT = shared
+
+/** A provider as settings (agent.provider) and the catalog name it: the name
+ *  of Tsugumi.Service.ProviderId. */
+export type ProviderName = 'anthropic' | 'openai' | 'chatgpt' | 'fixture'
 
 /** What a connection offers for a model (hostd/agent/Shared/agent.json, from the
  *  providers' documents). A model not listed offers nothing: nothing is sent
@@ -32,9 +22,10 @@ export interface ModelOptions {
 }
 
 export function modelOptions(connection: string, model: string): ModelOptions {
-  const c = (shared.modelOptions.connections as Record<string, { effort: { default: string | null; levels: string[]; models: string[] }[]; fast: Record<string, number> } | undefined>)[connection]
+  const connections: { provider: string; effort: { default?: string; levels: string[]; models: string[] }[]; fast: { model: string; price: number }[] }[] = shared.modelOptions.connections
+  const c = connections.find((entry) => entry.provider === connection)
   const group = c?.effort.find((g) => g.models.includes(model))
-  return { efforts: group?.levels ?? [], defaultEffort: group?.default ?? undefined, fastPrice: c?.fast[model] }
+  return { efforts: group?.levels ?? [], defaultEffort: group?.default, fastPrice: c?.fast.find((f) => f.model === model)?.price }
 }
 
 /** What goes into the chat's requests: the chosen level if the model takes it,

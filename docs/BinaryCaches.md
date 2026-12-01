@@ -1,29 +1,41 @@
 # Binary caches
 
-A binary cache supplies already-built Nix store paths. Tsugumi verifies their signatures using the public keys you register. This is useful for sharing package builds through Attic, Cachix or another Nix binary cache. Tsugumi's own cache server is one more such cache: see [BinaryCacheServer.md](design/BinaryCacheServer.md).
+Open **Settings → Binary Caches** in the Mac or Web app. The pull list controls where Nix looks for store paths and which signing keys it trusts. The push target controls where Tsugumi publishes store paths. Changes are saved as you edit. The next remote job receives the current settings. A job already running keeps its snapshot.
 
-## Mac shared execution environment
+## Pull list
 
-Open **Settings → Binary Caches**, add a connection, and enter its name, binary-cache endpoint and signing public key. Save it. The setting applies to every project on this Mac when the shared execution environment next starts. Saving does not stop running workflows. The default `cache.nixos.org` and `tsugumi.cachix.org` caches remain enabled.
+Enter a name, HTTP(S) binary-cache endpoint and public signing key for each connection. The default `cache.nixos.org` and `tsugumi.cachix.org` caches remain enabled.
 
-For Attic, `attic cache info <cache>` reports the **Binary Cache Endpoint** and **Public Key**; the endpoint includes the cache name. Use those values, rather than the Attic server's API endpoint. See the [Attic user guide](https://docs.attic.rs/user-guide/index.html).
+- Attic reports the binary-cache endpoint and public key with `attic cache info <cache>`. The binary-cache endpoint includes the cache name. [Attic user guide](https://docs.attic.rs/user-guide/index.html)
+- Cachix uses `https://<name>.cachix.org`. Get its public key from the cache administrator or the cache's setup instructions. [Cachix getting started](https://docs.cachix.org/getting-started)
+- For private HTTP caches, enter the username and password or token under **Authentication**. Authentication requires HTTPS. Nix's netrc configuration matches by hostname, so connections on the same hostname share credentials.
 
-For Cachix, use the cache's `https://<name>.cachix.org` endpoint and its signing public key. The cache administrator or Cachix's setup instructions provide the key. See [Cachix getting started](https://docs.cachix.org/getting-started).
+For the Mac's shared VM, the pull settings take effect when the VM next starts. Hostd stores them in its owner-only `binary-caches.bin` ([schema](../protocol/binary_caches.fbs)) and creates a read-only guest snapshot. The settings screens never receive a stored password: they show that one is set, and a new one replaces it. Project mount namespaces hide the snapshot and its netrc file. If the stored settings cannot be read or are not valid Nix configuration, the VM does not start and the start error says why; save the settings again to fix it. A native Linux host uses its administrator's Nix substituter configuration for local builds. [Nix binary cache configuration](https://nix.dev/guides/recipes/add-binary-cache.html)
 
-For a private cache, expand **Authentication** and enter the username and password/token used for HTTP authentication by Nix's netrc configuration. Both values are required, and authenticated endpoints must use HTTPS. Caches on the same hostname must use the same credentials because netrc matches hosts rather than URL paths. Public caches need neither field. Use a cache endpoint that can be shared with project collaborators and keep tokens in Authentication.
+## Push target
 
-These settings grant trust to a cache's signing key across the shared VM. When Nix checks for a build input or output, a configured cache may receive the Nix store path hash, including for a project unrelated to that cache. They are human application settings, not fields in `tsugumi.json`, a Card's Nix expression or an Agent tool. Tsugumi consumes packages from configured caches; it does not automatically upload project outputs. Use Attic or Cachix's own publishing workflow when intentionally sharing builds.
+| Target | Configuration |
+| --- | --- |
+| Tsugumi cache (default) | Hostd starts the cache on demand and supplies the signing key to the worker. Remote transfers share the authenticated worker connection. [Tsugumi cache design](design/BinaryCacheServer.md) |
+| Attic | Set the server's API endpoint, cache name and push token. Add its binary-cache endpoint and signing key to the pull list. |
+| Cachix | Set the cache name and access token. Add the cache's endpoint and public key to the pull list. |
+| Nix copy | Set the store URL, for example `file:///srv/nix-cache`, an HTTPS endpoint or an S3 bucket. Configure signing on the Nix producer when the store does not sign uploads. For remote substitution, expose the cache at an HTTP(S) endpoint and add it and its public key to the pull list. |
 
-### Storage and application
+Use the credential fields for access tokens and keys. Push credentials are stored by hostd outside the project and delivered to a registered worker over TLS when its job needs them. Attic and Cachix use their respective clients. They are packaged in the Mac VM and with the remote worker. On a native Linux host, install the corresponding client on the execution environment's PATH for local publishing.
 
-The application support folder contains `binary-caches.json` with mode `0600`. It is outside projects, versions and run history. Hostd validates the settings and supplies a separate snapshot for the next boot. The guest mounts that snapshot read-only and reads it before starting `nix-daemon`; root is still the only trusted Nix user. Project mount namespaces hide the snapshot, including its netrc file. Removing a connection and restarting the environment removes its credentials from the next snapshot.
+## What is pushed, and when
 
-Edits take effect when the shared VM restarts. If the saved configuration is malformed, the launcher reports the problem and the VM starts with the default caches. A snapshot write failure stops preparation so an older snapshot cannot be reused.
+Nothing that a pull cache serves is uploaded. Before it copies a path, Tsugumi asks the pull caches (cache.nixos.org, `tsugumi.cachix.org`, the caches in the pull list, Attic) for its narinfo and leaves the path out when one of them has it with a trusted signature, as `cachix push` does for its upstream. It also leaves out what the push target already holds. Glibc, compilers, Python runtimes and fixed-output sources that a pull cache has therefore never travel through Tsugumi: the worker substitutes them from that cache itself.
 
-Run history records the configured remote cache endpoints with user information, query parameters and fragments removed. These endpoints travel with copied or exported run history. The run record identifies the caches configured for its builds. An individual store path can come from a cache, the local store or a local build.
+- **Before a remote job:** the core publishes the part of the Card's `.drv` closure that no pull cache serves: the derivations and the local sources only this host has. This is the only upload that a job waits for. The worker then fetches what it lacks path by path: from a pull cache when one serves the path, otherwise from the push target. It uses signed substitutes for the build outputs it can find and builds the rest. A pull cache that cannot answer (down, or HTTP 5xx from its proxy) is skipped for the job: Nix logs it in the build log and takes the path from another cache or builds it, so a dead cache never fails the Card. If the push target cannot supply the derivation through the pull list, a remote build using that target fails.
+- **After the Card ran:** with **Push build outputs** on, the worker (or, for a local build, the core) uploads the outputs' closure minus what a pull cache or the target already has: in practice, what this machine built itself. The Card starts before any of it is uploaded and its result does not depend on it: an unreachable target or a failed upload is recorded, noted as a warning in the run journal, and never fails the Card. The job's result arrives once the upload has finished or failed.
 
-## Web and Linux hosts
+Locally, the build and invocation proceed through the shared Nix store when publishing fails.
 
-A Web client using the Mac shared VM uses the VM's cache settings above. A Linux or other native host uses that host's Nix configuration. Configure `substituters` and `trusted-public-keys` through the host's administrator, or use the service's `attic use` / `cachix use` setup as appropriate. Tsugumi does not change a host's system Nix configuration from an untrusted project. See [Nix's custom binary cache configuration](https://nix.dev/guides/recipes/add-binary-cache.html).
+Project Settings sets the default for **Push build outputs**, which starts on. Each Code Card can inherit the project setting or choose on or off. Off stops future output uploads for that Card. Published paths stay in the cache. The cache holds Nix definitions and their build products. Card call inputs and outputs travel on the execution channel and are recorded according to the project's run-history settings.
 
-Developers changing cache configuration should run the [binary-cache checks](../tests/README.md#manual-tools).
+## Cache transfer progress
+
+While a remote job runs, its status line names what the worker does, with progress where it moves a closure path by path: fetching (`取得中: heasoft (3/40 · 1.2 GB / 4.0 GB)`) and, after the Card ran, uploading (`キャッシュへ送信中: … (12/34 · …)`). The Agent's run status shows the same activity.
+
+See the [security boundary](design/security.md#binary-cache-boundary) for what a registered worker and signing key can access. Developers changing cache configuration can run the [binary cache checks](../tests/README.md#manual-tools).

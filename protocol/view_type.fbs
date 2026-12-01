@@ -1,0 +1,10 @@
+// What renders a Card view. A Card's build plan names it (views[].type, text
+// validated by nix/card-entry.nix); the project RPC (ViewOpened), the Host
+// RPC (ViewWindow) and a packed app (pack.fbs View) carry it as this enum.
+// Its own file so that tsugumi-pack's file bindings need nothing else.
+
+namespace Tsugumi.Data;
+
+/// html: an HTML page in a sandboxed web view; dawn: a WebAssembly module
+/// drawing with WebGPU (Dawn).
+enum ViewType:ubyte { unspecified, html, dawn }

@@ -6,6 +6,7 @@ import { cardIds } from './cardIds'
 import assert from 'node:assert/strict'
 import { parse } from '../shared/json'
 import { R } from '../src/wire/rpc'
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 
 const page = globalThis as Record<string, unknown>
 page.document ??= { documentElement: { dataset: {}, style: {} }, addEventListener() {} }
@@ -64,9 +65,27 @@ const session = (dir = '/p', key = 'k') => {
   s.projectHost = { ...s.projectHost, graph: async () => { throw Error('git failed') } }
   await s.refreshVersions()
   assert.match(s.versionGraphError ?? '', /git failed/)
-  s.projectHost.graph = async () => Object.assign(new R.VersionGraphT(), { enabled: false })
+  s.projectHost.graph = async () => new R.VersionGraphT()
   await s.refreshVersions()
   assert.equal(s.versionGraphError, undefined)
+}
+
+// Home also depends on host state. Its failed first read must leave a way
+// into Settings, and a successful retry restores Home without a page reload.
+{
+  const { RouteError } = await import('../src/api')
+  const model = new AppModel()
+  let stale = true
+  globalThis.fetch = (async (url: string) => {
+    if (stale && url === '/api/status') throw new RouteError(400, 'old accounts', FailureCode.stale_state)
+    return new Response('{}')
+  }) as typeof fetch
+  await model.refresh()
+  assert.equal(model.staleHostState, true)
+  stale = false
+  await model.refresh()
+  assert.equal(model.staleHostState, false)
+  assert.ok(model.status)
 }
 
 globalThis.fetch = realFetch

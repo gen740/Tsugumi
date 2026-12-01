@@ -14,14 +14,15 @@ OUT = ROOT / "docs" / "design" / "Protocol.md"
 GROUPS = [
     ("Connection", ["SessionHello", "ProjectActivity", "CoreTrace"]),
     ("Projects and saving", ["ProjectOpen", "ProjectInspect", "ProjectHostRequirements", "CardId", "ProjectSave", "ProjectReload",
-                       "ProjectValidate", "ProjectShell", "ProjectCacheClear", "ProjectCacheUsage", "RunScratchDelete", "OperationGet"]),
+                       "ProjectValidate", "ProjectShell", "ProjectCacheClear", "ProjectCacheUsage", "OperationGet"]),
     ("Files", ["ProjectFileList", "ProjectFileStat", "ProjectFileRead"]),
-    ("Nix evaluation and Card types", ["EvaluateNix", "NixPathLockSource", "RewriteParamLiteral", "InputTypes", "OutputTypes"]),
+    ("Nix evaluation and Card types", ["EvaluateNix", "CardDependencies", "NixPathLockSource", "RewriteParamLiteral", "InputTypes", "OutputTypes"]),
     ("Running", ["RunPlan", "Run", "RunCancel", "RunStatus", "WorkerProbeMeasure"]),
     ("History and artifacts", ["RunHistory", "RunInvocations", "RunLatestInvocations", "RunRecord", "RunValueRead", "RunCategoryDelete", "RunHistoryDelete",
-                 "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange", "RunEnvironments", "RunEnvironmentPaths", "RunEnvironmentUses"]),
-    ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit", "ViewClose"]),
-    ("Versions", ["VersionInit", "VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments"]),
+                 "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange",
+                 "RunViewPictures", "RunViewPictureRead", "RunCheckpoints"]),
+    ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit", "ViewPicture"]),
+    ("Versions", ["VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments"]),
 ]
 
 
@@ -93,7 +94,7 @@ def render() -> str:
         "",
         "The RPCs by which the UI, the Web and the Agent talk to `tsugumid`, generated from the doc comments of [protocol/tsugumi.fbs](../../protocol/tsugumi.fbs).",
         "",
-        "- **Format**: one message is one FlatBuffer (root `Tsugumi.RPC.Message`, file identifier `TSG1`). The WebSocket subprotocol is `tsugumi.rpc.v1`; on a Unix socket, a 4-byte length (little endian) is followed by the body.",
+        "- **Format**: one message is one FlatBuffer (root `Tsugumi.RPC.Message`, file identifier `TSG0`). The WebSocket subprotocol is `tsugumi.rpc.v0`; on a Unix socket, a 4-byte length (little endian) is followed by the body.",
         "- **Failure**: any request may be answered with `Failure`.",
         "- **Requests that change something**: carry an `op_id`, and a resend with the same `op_id` is applied only once. If a response is lost, check with `OperationGet`.",
         "- **The Agent's tools**: made from the same schema (`tsugumi.bfbs`) ([Agent service](Agent.md)).",
@@ -129,11 +130,13 @@ def render() -> str:
     out += ["## Notifications", "", "Sent from `tsugumid` to connected clients.", ""]
     for n in union_members(text, "NotificationPayload"):
         out.append(f"- `{n}`")
-    out += ["", "Card views open through the Card ABI. The presenting subscription receives",
-            "`ViewOpened` before any `DisplayUpdated` for the session and owns the",
-            "file reads, sends, credits and close. `ViewRecipientChanged` reports when",
+    out += ["", "Card views open through the Card ABI. Every UI subscription of the project",
+            "presents a session from its first `view_open` after the subscription began.",
+            "It receives `ViewOpened` before any `DisplayUpdated` for the session, and makes",
+            "its own file reads, sends and credits. `ViewRecipientChanged` reports when",
             "a Card path gains its first live recipient or loses its last one on a window.",
-            "The presenting subscription receives `ViewClosed` when the window closes.",
+            "The presenting subscriptions receive `ViewClosed` when a Card closes the",
+            "session or its run ends; no UI request closes one.",
             "Session IDs use canonical UUID text. View RPCs",
             "and notifications are excluded from RPC traces."]
     out += ["", "### Run events", "", "The `value` inside a `RunEvent` has one of these types.", ""]
@@ -143,11 +146,11 @@ def render() -> str:
             "Both services include [service_common.fbs](../../protocol/service_common.fbs): Hello, Failure, Acknowledgement, ProviderSelection, Access, PermissionKind, Usage and TextResult have one definition. Secret ProviderInput belongs only to Host.", "",
             "Agent keeps conversations, turns, tools and conversation access prompts. Host keeps shared operations, including reference demos and version notes; model use does not decide the contract. External Agents read demos through ToolCall (demo_list/demo_read), not direct Host RPC.", ""]
     common = tables((ROOT / "protocol/service_common.fbs").read_text())
-    for service, identifier, principals in [("agent", "TSA1", "user and external"), ("host", "TSH1", "user only")]:
+    for service, identifier, principals in [("agent", "TSA0", "user and external"), ("host", "TSH0", "user only")]:
         schema = (ROOT / f"protocol/{service}.fbs").read_text()
         definitions = all_tables | common | tables(schema)
         out += [f"### {service.title()} service", "",
-                f"Separate listener: `{identifier}`, WebSocket subprotocol `tsugumi.{service}.v1`; authenticated principals: {principals}.", "",
+                f"Separate listener: `{identifier}`, WebSocket subprotocol `tsugumi.{service}.v0`; authenticated principals: {principals}.", "",
                 "| Request | Fields |", "| --- | --- |"]
         for name in union_members(schema, "RequestPayload"):
             fields = definitions[name]["fields"]

@@ -110,11 +110,12 @@ auto LocalWorkers::command(size_t channel, L::Action action, uint64_t lease,
   exchange(channel, std::move(request), reply);
 }
 
-auto LocalWorkers::acquire(const std::string& card, const std::string& key,
-                           const WorkerSpawn& spawn, bool reuse)
-    -> WorkerPool::Lease {
+auto LocalWorkers::acquire(const std::string& run, const std::string& card,
+                           const std::string& key, const WorkerSpawn& spawn,
+                           bool reuse) -> WorkerPool::Lease {
   L::MessageT request;
   request.action = L::Action::Acquire;
+  request.run = run;
   request.card = card;
   request.key = key;
   request.reuse = reuse;
@@ -170,7 +171,7 @@ auto LocalWorkers::acquire(const std::string& card, const std::string& key,
                   [](const auto& entry) { return !entry.second->alive(); });
   const auto& message = *reply.message;
   if (!message.lease || (message.lease - 1) % kLocalWorkerChannels != channel ||
-      message.scratch.empty() || reply.descriptors[3] < 0)
+      message.scratch.empty() || reply.descriptors[2] < 0)
     throw Failed(FailureKind::worker_failed,
                  "workerd did not hand over a worker connection");
   WorkerProc::Borrowed borrowed{
@@ -188,7 +189,8 @@ auto LocalWorkers::acquire(const std::string& card, const std::string& key,
       [this, channel, id = message.lease] {
         command(channel, L::Action::Release, id);
       },
-      spawn.packed};
+      spawn.packed,
+      message.worker_pid > 0 ? message.worker_pid : -1};
   std::unique_ptr<WorkerProc> worker;
   try {
     if (reuse) {
@@ -252,6 +254,17 @@ auto LocalWorkers::invalidate(const std::string& card,
   request.action = L::Action::Invalidate;
   request.card = card;
   request.reason = reason;
+  LocalPacket reply;
+  exchange(0, std::move(request), reply);
+  std::erase_if(idle_,
+                [](const auto& entry) { return !entry.second->alive(); });
+}
+auto LocalWorkers::end_run(const std::string& run) -> void {
+  std::lock_guard leases(leases_mutex_);
+  if (!started()) return;
+  L::MessageT request;
+  request.action = L::Action::EndRun;
+  request.run = run;
   LocalPacket reply;
   exchange(0, std::move(request), reply);
   std::erase_if(idle_,

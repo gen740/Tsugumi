@@ -1,0 +1,143 @@
+// What the Agent's hosts share: hostd/agent/Shared/agent.json, written by
+// hand as FlatBuffers JSON text of this schema. The build compiles it with
+// flatc for tsugumi-hostd; the Web UI imports the same text, and
+// hostd/agent/Shared/generate.py writes the Mac app's subset. Fields keep the
+// file's camelCase keys.
+//
+// The input schemas of the tools declared here are JSON Schema, which the
+// model providers and MCP clients read: they are separate files,
+// hostd/agent/Shared/tool-schemas/<tool name>.json.
+
+include "service_common.fbs";
+
+namespace Tsugumi.AgentCatalog;
+
+/// RPC fields the Agent fills itself, removed from a request's tool schema.
+table HiddenFields {
+  request:string (required);
+  fields:[string];
+}
+
+/// A tool hostd implements itself (not an RPC request). Its input schema is
+/// tool-schemas/<name>.json.
+table HostTool {
+  name:string (required);
+  description:string (required);
+  /// The call changes the project or the host.
+  mutating:bool;
+}
+
+/// A tool whose description is here and whose input schema is
+/// tool-schemas/<name>.json.
+table Tool {
+  name:string (required);
+  description:string (required);
+}
+
+/// run and run_status: the wait_seconds argument. Its schema is
+/// tool-schemas/wait_seconds.json.
+table RunWait {
+  description:string (required);
+}
+
+/// A model text; {name} is replaced by a value.
+table CardRequest {
+  text:string (required);
+}
+
+/// Where Draft Cards are implemented: root or child, with {scope}.
+table DraftRequest {
+  root:string (required);
+  child:string (required);
+  text:string (required);
+}
+
+/// A control as the guide names it to the model.
+table GuideControl {
+  id:string (required);
+  label:string (required);
+}
+
+table Guide {
+  /// Read-only tools the guide may call, besides guide_show, demo_list,
+  /// demo_read and tool_result_read.
+  tools:[string];
+  showTool:Tool (required);
+  shown:string;
+  controls:[GuideControl];
+  tourStart:string;
+  tourResume:string;
+  event:string;
+  runEnded:string;
+  disconnected:string;
+  reconnected:string;
+}
+
+/// Effort levels confirmed in a provider's documents for these models.
+table EffortGroup {
+  /// The level the model uses when none is sent, when its documents say.
+  default:string;
+  levels:[string];
+  models:[string];
+}
+
+/// Fast mode's price as a multiple of the normal one.
+table FastPrice {
+  model:string (required);
+  price:double;
+}
+
+/// What a connection (anthropic, openai, chatgpt) offers. A model not listed
+/// offers nothing.
+table Connection {
+  provider:Tsugumi.Service.ProviderId;
+  effort:[EffortGroup];
+  fast:[FastPrice];
+}
+
+table ModelOptions {
+  /// Every effort level, in the menu's order.
+  efforts:[string];
+  /// max_tokens for xhigh and max.
+  largeOutputTokens:uint = 64000;
+  connections:[Connection];
+}
+
+table FamilyAction {
+  name:string (required);
+  tool:string (required);
+}
+
+/// A family of the tools tool: its actions and the tools they call.
+table Family {
+  name:string (required);
+  actions:[FamilyAction];
+}
+
+table ModelTools {
+  /// Offered to the model by name; the rest through the tools families.
+  core:[string];
+  families:[Family];
+  /// What a scoped helper may call.
+  scoped:[string];
+}
+
+table Catalog {
+  /// Project RPC requests offered as tools, checked against tsugumi.fbs.
+  requests:[string];
+  /// Host RPC requests offered as tools, checked against host.fbs.
+  hostRequests:[string];
+  hostTools:[HostTool];
+  runWait:RunWait (required);
+  /// Appended to project_save's description.
+  saveNote:string;
+  notForModels:[HiddenFields];
+  draftRequest:DraftRequest (required);
+  commentRequest:CardRequest (required);
+  delegateTool:Tool (required);
+  guide:Guide (required);
+  modelOptions:ModelOptions (required);
+  modelTools:ModelTools (required);
+}
+
+root_type Catalog;

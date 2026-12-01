@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/protocol/remote_worker_generated.h"
 
 namespace tsugumi::host {
 
@@ -15,7 +16,6 @@ namespace tsugumi::host {
 // capability through their private control share, never worker credentials.
 class ExecutionBroker {
  public:
-  static constexpr int kExecutionFormatVersion = 2;
   // Reads the values of the named Card secrets that are set for a hostd
   // project id, from hostd's secret store. An authorized project core asks for
   // the secrets one invocation declares, just before the call; the broker
@@ -26,12 +26,18 @@ class ExecutionBroker {
   using MeasureProbe = std::function<Tsugumi::Data::WorkerProbeResultT(
       const std::string& project, const std::vector<std::string>& card,
       const std::string& worker, const std::string& key)>;
+  using CacheSettings = std::function<Tsugumi::RemoteWorker::CacheSettingsT()>;
   ExecutionBroker(std::filesystem::path state, std::string socket,
                   CardSecrets card_secrets = {},
-                  MeasureProbe measure_probe = {});
+                  MeasureProbe measure_probe = {},
+                  CacheSettings cache_settings = {},
+                  std::filesystem::path cache_executable = {});
   ~ExecutionBroker();
   ExecutionBroker(const ExecutionBroker&) = delete;
   auto operator=(const ExecutionBroker&) -> ExecutionBroker& = delete;
+  static auto InitializeStore(const std::filesystem::path& directory,
+                              const std::vector<std::string>& discard = {})
+      -> void;
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;
   auto Handle(const Tsugumi::Host::Request& request, uint64_t id)
       -> std::string;

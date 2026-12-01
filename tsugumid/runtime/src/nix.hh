@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -24,8 +25,14 @@ namespace tsugumi {
 class Service;
 class NixEvaluator;
 
+// A run package's Card ABI library, and the library a package provides when
+// it may be loaded into one process with other Cards' in-process libraries
+// (docs/design/CardABI.md). Only the in-process pack loads the latter.
+inline constexpr std::string_view kCardLibrary = "lib/card.so";
+inline constexpr std::string_view kInprocessLibrary = "lib/card.inprocess.so";
+
 struct CardBuild {
-  std::string package;  // store path containing lib/main.so
+  std::string package;  // store path containing lib/card.so
   std::vector<schema::CardView> views;
   // The program the kernel runs the Card's binaries with (binfmt_misc), for a
   // Card built for another system; "" when it runs natively.
@@ -34,7 +41,7 @@ struct CardBuild {
   // nixpkgs for that system; "" for tsugumid's own worker.
   std::string worker;
   WorkerDerivation derivation;
-  BuildEnvironmentData environment;
+  std::vector<std::string> closure;
   std::string key;  // the build plan's store path
   uint64_t preparation_ms =
       0;                // evaluation/build time, excluding closure transport
@@ -67,6 +74,9 @@ struct BuildRequest {
   bool probe_only = false;
   // Called after evaluation so a cache hit can skip transferring and building.
   std::function<bool(std::string_view output)> needs_probe_build;
+  // Called during a probe evaluation once the Card is known to declare a
+  // probe, before the probe itself is evaluated.
+  std::function<void()> on_probe_declared;
   std::stop_token cancel;
   NixOutput log;  // build output
   std::function<void(Phase)>
@@ -74,6 +84,14 @@ struct BuildRequest {
   std::function<void(uint32_t)> on_plan;  // implementation count before build
   std::function<void(const std::string& derivation, bool active)>
       on_build;  // a derivation build starting or ending
+  // The CPU time the derivations built for this request used so far, while
+  // they build and when they have finished (also when one failed).
+  std::function<void(uint64_t cpu_ms)> on_build_cpu;
+};
+
+struct CardDependencies {
+  WorkerDerivation derivation;
+  std::optional<std::vector<std::string>> closure;
 };
 
 struct ExpressionRequest {
@@ -97,17 +115,24 @@ class NixRunner {
   explicit NixRunner(Service& svc);
   ~NixRunner();
 
+  auto dependencies(const BuildRequest& req) -> CardDependencies;
   auto build(const BuildRequest& req) -> CardBuildPlan;
   // Build only the declared view files on the UI's native store.
   auto declared_views(const BuildRequest& req) -> std::vector<schema::CardView>;
   static auto execution_systems() -> std::vector<std::string>;
   auto evaluate_expression(const ExpressionRequest& req) -> ExpressionResult;
   auto lock_source(const std::string& url) -> NixSource;
+  // Keeps the evaluator process from its idle stop while a run is active;
+  // null where there is no evaluator to keep.
+  auto keep_evaluator() -> std::shared_ptr<void>;
 
   CacheClearOutcome clear_cache();
 
  private:
   auto build_plan(const BuildRequest& req, bool views_only) -> CardBuildPlan;
+  auto configure_plan(NixCall& call, const BuildRequest& req) -> void;
+  auto evaluate_plan(const Document& doc, const NixCall& call,
+                     bool allow_unbuilt) -> NixResult;
   auto configure_call(NixCall& call, const Document& doc, const Node& node,
                       bool expression_only = false) -> void;
   std::filesystem::path cache_dir() const;

@@ -38,9 +38,7 @@ bool valid_relative_path(std::string_view p, bool allow_root) {
   if (p.empty()) return false;
   if (p == ".") return allow_root;
   if (!text::valid_utf8(p)) return false;
-  if (p.find('\0') != std::string_view::npos ||
-      p.find('\\') != std::string_view::npos)
-    return false;
+  if (p.contains('\0') || p.contains('\\')) return false;
   if (p.front() == '/' || p.back() == '/') return false;
   size_t start = 0;
   while (start <= p.size()) {
@@ -164,7 +162,11 @@ auto write_atomic_using(const stdfs::path& p, unsigned mode, Write write)
     throw Error("create " + tmp.string() + ": " + std::strerror(errno));
   try {
     write(fd, tmp);
-    if (::fsync(fd) != 0)
+    int synced;
+    do {
+      synced = ::fsync(fd);
+    } while (synced < 0 && errno == EINTR);
+    if (synced != 0)
       throw Error("fsync " + tmp.string() + ": " + std::strerror(errno));
   } catch (...) {
     ::close(fd);
@@ -177,7 +179,7 @@ auto write_atomic_using(const stdfs::path& p, unsigned mode, Write write)
     ::unlink(tmp.c_str());
     throw Error("rename " + p.string() + ": " + std::strerror(e));
   }
-  fsync_dir(p.parent_path());
+  fsync_dir(p.has_parent_path() ? p.parent_path() : stdfs::path("."));
 }
 
 }  // namespace
@@ -292,12 +294,11 @@ Listing list_tree(const stdfs::path& root) {
       it.disable_recursion_pending();  // a project's own state (an external's),
                                        // never a source
     } else if (it->is_regular_file()) {
-      if (rel.find(".tsugumi-tmp-") == std::string::npos)
-        out.files.push_back(rel);
+      if (!rel.contains(".tsugumi-tmp-")) out.files.push_back(rel);
     }
   }
-  std::sort(out.files.begin(), out.files.end());
-  std::sort(out.links.begin(), out.links.end());
+  std::ranges::sort(out.files);
+  std::ranges::sort(out.links);
   return out;
 }
 
@@ -478,13 +479,15 @@ Listing list_beneath(const stdfs::path& root, const stdfs::path& rel,
   Listing out;
   list_fd(open_beneath(root, rel, O_RDONLY | O_DIRECTORY), "", out,
           max_entries);
-  std::sort(out.files.begin(), out.files.end());
-  std::sort(out.links.begin(), out.links.end());
-  std::sort(out.directories.begin(), out.directories.end());
+  std::ranges::sort(out.files);
+  std::ranges::sort(out.links);
+  std::ranges::sort(out.directories);
+  std::ranges::sort(out.special);
   return out;
 }
 
-std::string sha256_tree(const stdfs::path& p) {
+std::string sha256_tree(const stdfs::path& p,
+                        std::map<std::string, HashedFile>* members) {
   const auto listing = list_beneath(p, "");
   crypto::Sha256 hash;
   const auto entry = [&](std::string_view kind, const std::string& name,
@@ -497,24 +500,16 @@ std::string sha256_tree(const stdfs::path& p) {
   for (const auto& name : listing.directories) entry("d", name);
   for (const auto& name : listing.files) {
     crypto::Sha256 file;
-    stream_beneath(p, name, UINT64_MAX,
-                   [&](std::string_view chunk) { file.update(chunk); });
-    entry("f", name, file.finish_hex());
+    const auto size = stream_beneath(p, name, UINT64_MAX, [&](std::string_view chunk) {
+      file.update(chunk);
+    });
+    auto digest = file.finish_hex();
+    entry("f", name, digest);
+    if (members) members->emplace(name, HashedFile{std::move(digest), size});
   }
   for (const auto& name : listing.links) entry("l", name);
   for (const auto& name : listing.special) entry("s", name);
   return hash.finish_hex();
-}
-
-bool directory_beneath(const stdfs::path& root, const stdfs::path& rel) {
-  const int fd = open_beneath(root, rel, O_RDONLY | O_NONBLOCK);
-  struct stat st{};
-  const int status = ::fstat(fd, &st);
-  ::close(fd);
-  if (status != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode)))
-    throw Error((root / rel).string() +
-                " is neither a regular file nor a directory");
-  return S_ISDIR(st.st_mode);
 }
 
 FileLock::~FileLock() {

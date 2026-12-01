@@ -24,7 +24,6 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
 
 ```json
 {
-  "formatVersion": 1,
   "name": "Temperature conversion",
   "nixPath": [
     {
@@ -46,6 +45,10 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
   "logLimitBytes": 134217728,
   "outputLimitBytes": 68719476736,
   "outputLimitEntries": 1000,
+  "runWorkerLimit": 4096,
+  "maxConcurrency": 4,
+  "nixJobs": 0,
+  "nixCores": 0,
   "canvas": {
     "cards": [
       {
@@ -71,7 +74,7 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
 }
 ```
 
-`formatVersion` is the project file format (currently `1`), not the Tsugumi version. See [Project files](Reference.md) for the complete format.
+See [Project files](Reference.md) for the complete format.
 
 The lock below is an example of the pins for these declarations. Use an explicit update to resolve new pins for your own declarations. [Project Nix search path](design/Nix.md#project-nix-search-path)
 
@@ -89,8 +92,8 @@ The lock below is an example of the pins for these declarations. Use an explicit
     {
       "name": "tsugumi-kit",
       "url": "github:gen740/tsugumi-kit/main",
-      "rev": "2a14f78b158489dd573d18cb1bc164be8131fe72",
-      "narHash": "sha256-MfV/Ni2vt3G2ODCrRmgqCO182zk6oq6AhjNSDLUqf54="
+      "rev": "e0b1d2d3e93256653e08537605dbe2677e18e27b",
+      "narHash": "sha256-WykdjcdDEEWSxJIKcyw5qAQ9gzFfhxJ/x5PqTcR5vqA="
     }
   ]
 }
@@ -100,8 +103,7 @@ The lock below is an example of the pins for these declarations. Use an explicit
 
 ```json
 {
-  "type": "trigger",
-  "symbol": "play.circle"
+  "type": "trigger"
 }
 ```
 
@@ -121,39 +123,15 @@ description: Start a run.
 ```json
 {
   "type": "code",
-  "symbol": "chevron.left.forwardslash.chevron.right",
   "inputs": [
     {
       "name": "start"
     }
-  ],
-  "maxRuns": 1,
-  "reuseWorker": false,
-  "timeoutSeconds": 0,
-  "buildTimeoutSeconds": 0,
-  "recordLogs": "project",
-  "recordIO": "project",
-  "sandbox": {
-    "filesystem": true,
-    "pid": true,
-    "ipc": true,
-    "identity": true,
-    "limits": {
-      "cpu": 0,
-      "memoryMiB": 0
-    }
-  },
-  "grants": {
-    "network": false,
-    "gui": false
-  },
-  "systems": [
-    "aarch64-linux",
-    "x86_64-linux",
-    "aarch64-darwin"
   ]
 }
 ```
+
+See the [Card settings reference](Reference.md#_cardjson) for the fields you can override and their defaults.
 
 `definitions/convert/_outputs.fbs`
 
@@ -225,7 +203,7 @@ In the Card editor's Source view, press **Build SDK** to read the generated name
 
 ## Running it and checking
 
-1. Press **Run** (⌘R). The first build prepares the Card's environment.
+1. Press ▶ on the start Card (⌘R); while it runs, the same button stops it (⌘.). The first build prepares the Card's environment.
 2. Open `convert`'s live view to see `68 °F`. Use **Run History** to inspect the output on `fahrenheit` and the logs for evaluation, build and execution.
 3. In Card Settings, change `celsius` to `-40.0` and run again. The editor saves the new literal in `params.nix`. The rebuilt Card shows `−40 °F`. Select either run in Run History to inspect its result.
 
@@ -255,32 +233,39 @@ Include `tsugumi/artifact.fbs` and use `tsugumi.Artifact` for a file or director
 Use the SDK to create a writable directory or upload existing contents. Return
 the Artifact in an output. Any Card in the project that knows the UUID can open
 the sealed directory or pass the UUID on. The directory is sealed when the
-creating call ends. The SDK keeps artifacts by default. For a scratch artifact,
-define `keep_scratch = false;` in `params.nix` and pass it to the SDK's keep
-option when creating the artifact. A person can then opt in to keeping it for
-a particular run.
+creating call ends. The SDK keeps artifacts by default. An artifact created
+without the SDK's keep option exists only while its run runs: later Cards of
+the same run can open it, and it is removed when the run ends.
 
 ## Views
 
 Return `views` at the top level of `default.nix` alongside `run`. The example
 uses the SDK's Markdown view. A custom declaration has `name`, `type` and `blob`.
 The HTML file receives and sends bytes on a MessagePort. Display traffic is
-live, and data saved for later inspection should go through output ports.
+live, and data saved for later inspection should go through output ports. When
+the run ends, each view stops at its last screen: the UI shows a picture of it
+in its place, and the run keeps that picture unless the Card sets
+`recordViews` to `off`. A view the Card closes with `view_close` leaves no
+picture.
 
 See [Views](design/CoreAndSDK.md#views) for the display protocol and Dawn contract.
 
 ## Worker state
 
-With `reuseWorker: false`, each call starts with a fresh worker. Set `reuseWorker: true` to keep one worker for the Card: memory, loaded libraries and files in its working directory survive across calls and runs. One worker takes one call at a time. There is no hook at the start of a run, so a Card that keeps state decides from its inputs when to reset it, for example starting over when a loop's initial value arrives. Resident workers have no count, idle-time or memory eviction limit, including workers used for monitoring. They live until the project's environment stops or the Card's definition, SDK, grants or a secret value changes; a call already running when the definition changes finishes on the old version. A failed, cancelled or timed-out call always discards its worker; the next call starts fresh and logs the reason, as it does after a crash. Each invocation records whether its worker already held state (`worker_reused`). Ordinary fresh workers prepared for speed remain limited to 32, ten minutes idle and 2 GiB each.
+A worker is part of the run it serves. With `reuseWorker: false` (the default), each call starts with a fresh worker. With `reuseWorker: true`, one resident worker serves the run's invocations of the Card: memory, loaded libraries and files in its working directory stay from one call to the next, so a Card called many times in a run, such as a step in a loop, loads once and can accumulate values across its invocations. The resident worker ends with the run, however the run ends (succeeded, failed, cancelled, or interrupted and recorded at the next start), together with its working directory. The next run has its own worker; two runs never share one, and no worker outlives its run.
+
+A resident worker takes one call at a time. A failed, cancelled or timed-out call discards it, and so does a change of a secret value; the next call starts fresh and the run journal records the reason, as it does after a crash. Fresh workers started ahead for speed are part of their run too and end with it; at most 32 wait at a time, and one over 2 GiB ends.
 A resident worker can open and create artifacts. When a call returns, the
 paths of its artifacts are gone, and the next call opens its own
 ([artifact access](design/SandboxContract.md#artifact-access)).
 
 | Location | Use | Lifetime |
 | --- | --- | --- |
-| Working directory, also `HOME` | The Card's files and caches. New outputs are created here. | The worker. A reused worker keeps the contents. |
-| `TMPDIR` | Scratch. Read the path from the environment. | Cleared for each call. |
+| Working directory, also `HOME` | The Card's files and caches. New outputs are created here. | The worker: one call, or the calls of one run with `reuseWorker`. Erased when the worker ends. |
+| `TMPDIR` | Scratch. Read the path from the environment. | Erased when each call ends, whether it succeeded, failed or was cancelled. |
 | `/tmp` | On Linux workers, the shared VM and remote workers, the same scratch as `TMPDIR`. | On native macOS only `TMPDIR` is scratch. |
+
+Scratch is one call's working paper, not a result, and is erased when the call ends. A Card's results go in its outputs and artifacts. Writing to a host folder ([`grants.hostPaths`](#side-effects)) is a side effect the person manages.
 
 The worker sets the working directory, `HOME`, `TMPDIR` and the environment at launch. An opened artifact's path is valid only during its call. A cache in `HOME` should be safe to rebuild when a later call finds it missing. The Card's process gets no shell and no `PATH` of its own: there is no implicit `/bin/sh`. A Card that runs other programs declares them to its SDK's builder, for example `sdk.pythonCard (common // { src = ./src; tools = [ pkgs.coreutils pkgs.ripgrep ]; })`, and the builder puts exactly those on the Card's `PATH`. Packages come from the project's pinned nixpkgs.
 
@@ -312,6 +297,9 @@ placeholder, and Subgraph embeds a project from `externals/<id>/`.
 `params.nix` is a flat attrset of literals. A Card without params has no
 `params.nix`; a missing file is the same as `{ }`. Entries can be booleans, signed
 64-bit integers, doubles, strings and nonempty homogeneous lists of these types.
+The smallest integer literal you can write in `params.nix` is
+`-9223372036854775807`. Nix rejects `-9223372036854775808` (`INT64_MIN`)
+because it parses the digits as a signed integer before applying the minus sign.
 `10` and `10.0` have different types. Editing a value in the UI replaces that
 literal in place, preserving the type, other entries and comments. Pass
 the evaluated values to the builder. A derivation depends on the values
@@ -335,6 +323,10 @@ In Card settings, choose the declared name and enable writes if needed. In `_car
 
 Connection details and credentials belong to the host; see [Remote execution](RemoteExecution.md). Worker state follows the [worker state rules](#worker-state).
 
+### Side effects
+
+A side effect is what a Card's invocation takes in from the real world or may leave a trace in: what it sends or fetches over the network, the files it reads or writes in a host folder (`grants.hostPaths`), the time it reads, what it shows on the screen. Managing it is the user's responsibility ([Principles](Philosophy.md#principles)). Random numbers drawn from a seed are part of the Card's action, not a side effect.
+
 ### Card secrets
 
 A Card that needs a credential declares only its names: `"secrets": ["database_password"]`. A name is `[a-z][a-z0-9_]{0,63}`. Set the value in the project's **Settings > Card secrets** in the Mac app or the Web UI; this host's hostd keeps it for that project only and never shows it again. At launch the Card's process receives it as an environment variable of the same name, the same way in every language:
@@ -344,7 +336,7 @@ import os
 password = os.environ["database_password"]
 ```
 
-The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. When a secret changes, the next run starts a fresh worker. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
+The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. The values are fixed when the run starts: every call of that run receives the same values, and a change in Settings reaches the next run. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
 
 What the Card does with the value is its author's responsibility: child processes inherit the environment, and a value the Card prints, logs or writes to an output is recorded like any other. Pass it on only where it is needed (to a subprocess, in its environment rather than its command line), and never send it to a view or write it to an output. See [Card secrets](design/security.md#card-secrets).
 
@@ -407,8 +399,8 @@ HTTPS Git repository with a ref (a commit ID selects an exact version) and the t
 subdirectory. The examples in [tsugumi-kit's templates](https://github.com/gen740/tsugumi-kit/tree/main/templates)
 import with the repository `https://github.com/gen740/tsugumi-kit.git` and a subdirectory such as
 `templates/filter-counts`. Tsugumi lists, imports and copies templates; a person or the Agent
-chooses one, and there is no default per language. The Agent may list and copy templates; adding
-or importing one needs a person's approval. The [template format](https://github.com/gen740/tsugumi-kit/blob/main/docs/templates.md)
+chooses one, and there is no default per language. The Agent may list, copy, add and import
+templates; deleting one is the person's. The [template format](https://github.com/gen740/tsugumi-kit/blob/main/docs/templates.md)
 is described in the kit.
 
 ### Draft wire ends and implementation

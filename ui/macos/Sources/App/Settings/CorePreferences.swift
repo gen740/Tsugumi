@@ -33,7 +33,7 @@ final class CorePreferences {
         } else if event["type"] as? String == "ProviderChanged", event["profile"] as? String == "desktop" {
           Task { @MainActor [weak self] in
             await self?.refreshProviderAvailability()
-            self?.summarySelection = try? await CoreHostClient.shared.modelSelection("summary")
+            self?.summarySelection = try? await CoreHostClient.shared.modelSelection(.summary)
           }
         }
       }
@@ -58,17 +58,17 @@ final class CorePreferences {
       let nextRevision = value["revision"] as? String ?? ""
       if let revision, nextRevision <= revision { return }
       revision = nextRevision
-      values = Dictionary(uniqueKeysWithValues: (value["values"] as? [[String: String]] ?? []).compactMap { item in
-        guard let key = item["key"], let raw = item["value_json"], let data = raw.data(using: .utf8),
-          let decoded = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else { return nil }
-        return (key, decoded)
+      values = Dictionary(uniqueKeysWithValues: (value["values"] as? [[String: Any]] ?? []).compactMap { item in
+        guard let key = item["key"] as? String, let setting = item["value"] else { return nil }
+        return (key, setting)
       })
-      let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.model") || $0.key.hasPrefix("agent.speechModel") }
+      let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.summaryModel") }
       if summarySelection == nil || !NSDictionary(dictionary: modelValues).isEqual(to: newModels) {
-        summarySelection = try await CoreHostClient.shared.modelSelection("summary")
+        summarySelection = try await CoreHostClient.shared.modelSelection(.summary)
       }
       modelValues = newModels
       if firstSnapshot { await refreshProviderAvailability() }
+      error = nil
       AppPreferences.shared.syncHostSettings()
       if previousFolders != (stringArray(forKey: "agent.trustedFolders") ?? []) {
         for session in AppModel.shared.sessions.values { try? await session.refreshProjectTrust() }
@@ -84,7 +84,17 @@ final class CorePreferences {
   func string(forKey key: String) -> String? { values[key] as? String }
   func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
   func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
-  func data(forKey key: String) -> Data? { values[key].flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) } }
+  func object(forKey key: String) -> Any? { values[key] }
+
+  var skillFolders: [SkillFolder]? {
+    guard let rows = values["agent.skillFolders"] as? [[String: Any]] else { return nil }
+    var folders: [SkillFolder] = []
+    for row in rows {
+      guard let path = row["path"] as? String, let enabled = row["enabled"] as? Bool else { return nil }
+      folders.append(SkillFolder(path: path, enabled: enabled))
+    }
+    return folders
+  }
   func value<T>(_ key: String, fallback: T) -> T { values[key] as? T ?? fallback }
 
   /// Onboarding waits for the write against the current Host account and revision.
@@ -96,15 +106,15 @@ final class CorePreferences {
     let account = Tsugumi_Host_ExpectedAccountT()
     account.profile = get.profile
     account.clientId = clientId
-    try await writeSetting("agent.provider", json: #""chatgpt""#, revision: current.revision, account: account)
+    try await writeSetting("agent.provider", value: .string("chatgpt"), revision: current.revision, account: account)
     await loadSnapshot()
   }
 
-  private func writeSetting(_ key: String, json: String, revision: String,
+  private func writeSetting(_ key: String, value: JSONValue, revision: String,
                             account: Tsugumi_Host_ExpectedAccountT? = nil) async throws {
     let change = Tsugumi_Host_SettingT()
     change.key = key
-    change.valueJson = json
+    change.setDocument(value)
     let update = Tsugumi_Host_SettingsUpdateRequestT()
     update.profile = "desktop"
     update.revision = revision
@@ -114,9 +124,8 @@ final class CorePreferences {
   }
 
   func set(_ value: Any?, forKey key: String) {
-    guard let value, let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed), let raw = String(data: data, encoding: .utf8) else { return }
-    if let old = values[key], let before = try? JSONSerialization.data(withJSONObject: old, options: [.fragmentsAllowed, .sortedKeys]),
-      let after = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]), before == after { return }
+    guard let value, let document = try? JSONValue.settingValue(value) else { return }
+    if let previous = values[key], (try? JSONValue.settingValue(previous)) == document { return }
     values[key] = value
     let generation = editGeneration
     let previous = pending
@@ -124,7 +133,7 @@ final class CorePreferences {
       await previous?.value
       guard generation == editGeneration else { return }
       do {
-        try await writeSetting(key, json: raw, revision: revision ?? "")
+        try await writeSetting(key, value: document, revision: revision ?? "")
         error = nil
       } catch {
         editGeneration += 1

@@ -8,8 +8,8 @@ import pytest
 
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
-from projects import card, run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
-from test_worker_loading import DIRECTORY, native_card
+from projects import card, conn, run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
+from test_worker_loading import DIRECTORY, native_card, pulse_card
 from tsugumi_client import new_id, path, text
 from Tsugumi.Data.ArtifactState import ArtifactState
 from Tsugumi.Data.FailureKind import FailureKind
@@ -28,16 +28,17 @@ def test_library_initialization_observes_launch_environment_and_logs(core_factor
           puts("source started");
           fflush(stdout);
         }
-    ''', reuseWorker=True, recordIO="on")
-    write(tmp_path / "p", {"show": definition}, [card("show", "show")], [])
+    ''', inputs=["pulse"], reuseWorker=True, recordIO="on")
+    write(tmp_path / "p", {"pulses": pulse_card(2), "show": definition},
+          [card("pulses", "pulses"), card("show", "show")], [conn("pulses", "out", "show", "pulse")])
     c = core_factory(project_root=tmp_path / "p").connect()
-    for reused in (False, True):
-        run_id, state = run_and_wait(c, "show")
+    for _ in range(2):
+        # The library loads once per run: its worker serves both calls.
+        run_id, state = run_and_wait(c, "pulses")
         assert state.state == RunState.succeeded, log(c, run_id, "show", 2)
-        assert decode_scalar(read_output(c, run_id, card="show"), "uint64") == 17
-        assert ("source started" in log(c, run_id, "show")) != reused
-        inv, = c.call("RunInvocationsRequest", runId=run_id, card=path("show")).records
-        assert inv.workerReused == reused
+        for inv in (1, 2):
+            assert decode_scalar(read_output(c, run_id, card="show", invocation=inv), "uint64") == 17
+            assert ("source started" in log(c, run_id, "show", inv=inv)) == (inv == 1)
 
 
 def test_library_initialization_is_killed_at_the_invocation_deadline(core_factory, tmp_path):
@@ -181,20 +182,22 @@ def test_resident_work_is_persistent_and_temp_is_per_call(core_factory, tmp_path
         std::ofstream("count") << previous + 1;
         printf("paths=%s|%s\n", home, temporary);
         out.number(previous + 1);
-    ''', reuseWorker=True, recordIO="on")
+    ''', inputs=["pulse"], reuseWorker=True, recordIO="on")
     root = tmp_path / "p"
-    write(root, {"work": definition}, [card("work", "work")], [])
+    write(root, {"pulses": pulse_card(2), "work": definition},
+          [card("pulses", "pulses"), card("work", "work")], [conn("pulses", "out", "work", "pulse")])
     c = core_factory(project_root=root).connect()
-    paths = None
-    for count in (1, 2):
-        run_id, state = run_and_wait(c, "work")
+    runs = []
+    for _ in range(2):
+        run_id, state = run_and_wait(c, "pulses")
         assert state.state == RunState.succeeded, log(c, run_id, "work", 2)
-        assert decode_scalar(read_output(c, run_id), "uint64") == count
-        seen = log(c, run_id, "work").strip()
-        assert seen.startswith("paths=")
-        if paths is not None:
-            assert seen == paths
-        paths = seen
+        # The working directory keeps its count across the calls of a run.
+        assert [decode_scalar(read_output(c, run_id, invocation=inv), "uint64") for inv in (1, 2)] == [1, 2]
+        first, second = (log(c, run_id, "work", inv=inv).strip() for inv in (1, 2))
+        assert first.startswith("paths=") and first == second
+        runs.append(first)
+    # The next run has a worker, and a working directory, of its own.
+    assert runs[0] != runs[1]
 
 
 def test_output_id_the_call_did_not_create_is_an_unavailable_value(core_factory, tmp_path):

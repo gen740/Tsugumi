@@ -18,6 +18,7 @@
 {
   writeShellApplication,
   python3,
+  flatbuffers,
   git,
   gh,
 }:
@@ -25,6 +26,8 @@ writeShellApplication {
   name = "tsugumi-guest-image";
   runtimeInputs = [
     python3
+    # flatc: vm-artifact.py writes and checks vm-manifest.bin with it.
+    flatbuffers
     git
     gh
   ];
@@ -54,7 +57,9 @@ writeShellApplication {
     out="$(mktemp -d "''${TMPDIR:-/tmp}/tsugumi-image.XXXXXX")"
     builder=""
     # The snapshot holds copies of read-only store files: make them removable.
-    trap '[ -z "$builder" ] || container stop "$builder" >/dev/null 2>&1 || true; chmod -R u+w "$stage" "$out" 2>/dev/null; rm -rf "$stage" "$out"' EXIT
+    # A successful download or build has already moved $out into dist/, so the
+    # chmod may find nothing; under errexit that must not fail the command.
+    trap '[ -z "$builder" ] || container stop "$builder" >/dev/null 2>&1 || true; chmod -R u+w "$stage" "$out" 2>/dev/null || true; rm -rf "$stage" "$out"' EXIT
     # Current tracked and untracked inputs of the guest, including local edits.
     python3 "$repo/vm/guest/tools/vm-snapshot.py" "$repo" "$stage"
     revision="$(git -C "$repo" rev-parse HEAD)"
@@ -115,7 +120,7 @@ writeShellApplication {
           exec > /out/log 2>&1
           # The builder image enables no experimental features.
           export NIX_CONFIG="experimental-features = nix-command flakes"
-          nix shell --inputs-from /src nixpkgs#nix nixpkgs#python3 -c sh /src/vm/guest/build-in-container.sh
+          nix shell --inputs-from /src nixpkgs#nix nixpkgs#python3 nixpkgs#flatbuffers -c sh /src/vm/guest/build-in-container.sh
           sync -f /cache
           touch /out/done
         ' >/dev/null

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.file_events import wait_for_file
+from harness.file_events import TIMEOUT, wait_for_file
 from tsugumi_client import RpcFailure, new_id
 
 
@@ -77,7 +77,7 @@ def test_disconnecting_cancels_the_command_and_saves_the_result(shell_daemon, pr
     command = "printf ready > ready; read -r ignored < hold; printf escaped > escaped"
     with ThreadPoolExecutor(max_workers=1) as threads:
         pending = threads.submit(shell, client, command, opId=operation)
-        wait_for_file(project / "ready")
+        wait_for_file(project / "ready", timeout=TIMEOUT)
         client.close()
         with pytest.raises((ConnectionError, OSError)):
             pending.result()
@@ -126,7 +126,7 @@ def test_running_shell_receipts_are_pending_and_duplicate_calls_join(shell_daemo
     command = "printf x >> joined-executions; read -r released < release; printf finished"
     with ThreadPoolExecutor(max_workers=2) as threads:
         running = threads.submit(shell, first, command, opId=operation)
-        wait_for_file(project / "joined-executions")
+        wait_for_file(project / "joined-executions", timeout=TIMEOUT)
         assert observer.call("OperationGetRequest", opId=operation).state == OperationState.pending
         joined = threads.submit(shell, second, command, opId=operation)
         with release.open("w") as gate:
@@ -160,12 +160,12 @@ def test_shell_read_only_is_explicit(shell_daemon, project, writable):
     assert (project / "new-directory").exists() == writable
 
 
-def test_output_cap_keeps_head_tail_and_total_size(shell_daemon):
+def test_output_cap_keeps_head_and_tail(shell_daemon):
     result = shell(shell_daemon.connect(), "printf beginning; head -c 300000 /dev/zero; printf ending")
     output = bytes(result.stdoutBytes)
     assert len(output) == 262144
     assert output.startswith(b"beginning") and output.endswith(b"ending")
-    assert result.stdoutTruncated and result.stdoutSize == 300015
+    assert result.stdoutTruncated
 
 
 def test_full_output_is_kept_outside_the_bounded_reply(shell_daemon, project):
@@ -173,6 +173,5 @@ def test_full_output_is_kept_outside_the_bounded_reply(shell_daemon, project):
     result = shell(shell_daemon.connect(), "printf begin; head -c 300000 /dev/zero; printf end", outputPrefix=".tsugumi/shell-output")
     complete = Path(str(output) + ".stdout").read_bytes()
     assert complete == b"begin" + b"\0" * 300000 + b"end"
-    assert result.stdoutSize == len(complete)
     assert bytes(result.stdoutBytes) == complete[:131072] + complete[-131072:]
     assert Path(str(output) + ".stderr").read_bytes() == b""

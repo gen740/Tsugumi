@@ -12,6 +12,10 @@ namespace tsugumi::trace {
 
 enum class Mode { Off, Trace, Capture };
 enum class Direction { Request, Reply, Event, Notification };
+// Why a captured entry has no content, in Tsugumi.Trace.ContentOmission's
+// order: none, or it was too large, evicted, held a secret that could not be
+// zeroed, had its secret fields zeroed (content kept), or was not decodable.
+enum class Omission { none, size, evicted, secret, redacted, decode };
 
 struct Metadata {
   Direction direction;
@@ -20,9 +24,11 @@ struct Metadata {
   std::string_view failure = {};
 };
 
+// A captured frame: its bytes with secret fields zeroed, or why there are
+// none. A reader renders it with the frame's schema (`tsugumi trace`).
 struct Content {
-  std::string json;
-  const char* omission = "";
+  std::string bytes;
+  Omission omission = Omission::none;
 };
 
 struct Codec {
@@ -62,7 +68,6 @@ struct Snapshot {
 inline constexpr size_t kMaxEntries = 2048;
 inline constexpr size_t kMaxContentBytes = 4u << 20;
 inline constexpr size_t kMaxFrameToDecode = 64u << 10;
-inline constexpr size_t kMaxDecodedBytes = 128u << 10;
 
 inline constexpr char kLaunchVariable[] = "TSUGUMI_RPC_TRACE";
 auto LaunchEnabled() -> bool;

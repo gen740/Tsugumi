@@ -1,7 +1,9 @@
+import { errorMessage } from '../errorMessage'
 import type { LiveViewRenderer, ViewMessage } from '../model/liveViews'
 import { ViewAudio } from './browserAudio'
 import { observeInput } from './browserInput'
 import { viewFlags, type DawnInput, type TextArea, type ViewCommand, type ViewInput, type ViewNotice, type ViewSize } from './workerProtocol'
+import type { ViewRequest } from '../model/viewRequests'
 
 type DataCommand =
   | Omit<Extract<ViewCommand, { type: 'message' }>, 'id'>
@@ -17,9 +19,12 @@ type ViewControls = {
   audioError(error: string): void
   waiting(on: boolean): void
   enableAudio(suspended: boolean): void
+  /** The view's requests of its window (notify, drag regions, size, copy). */
+  request?(request: ViewRequest): void
+  /** Only a WINDOW may ask for a size. */
+  windowed?: boolean
 }
 
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 const maxInputPending = 128
 
 export class BrowserView implements LiveViewRenderer {
@@ -80,7 +85,7 @@ export class BrowserView implements LiveViewRenderer {
   start(bytes: Uint8Array<ArrayBuffer>) {
     if (this.disposed) return
     const canvas = this.canvas.transferControlToOffscreen()
-    this.post({ type: 'start', bytes, canvas, size: this.size, recipients: [...this.recipients], refreshPeriod: this.refreshPeriod, visible: this.visible },
+    this.post({ type: 'start', bytes, canvas, size: this.size, recipients: [...this.recipients], refreshPeriod: this.refreshPeriod, visible: this.visible, windowed: this.controls.windowed ?? false },
       [bytes.buffer, canvas])
     this.started = true
     this.measureRefreshPeriod()
@@ -195,7 +200,7 @@ export class BrowserView implements LiveViewRenderer {
   }
 
   enableAudio() {
-    void this.audio?.enable().catch(error => this.controls.audioError(errorText(error)))
+    void this.audio?.enable().catch(error => this.controls.audioError(errorMessage(error)))
   }
 
   private createAudio() {
@@ -206,10 +211,10 @@ export class BrowserView implements LiveViewRenderer {
         clock => this.post({ type: 'audioClock', clock }),
       )
       void this.audio.start().catch(error => {
-        if (!this.disposed) this.controls.audioError(errorText(error))
+        if (!this.disposed) this.controls.audioError(errorMessage(error))
       })
     } catch (error) {
-      this.controls.audioError(errorText(error))
+      this.controls.audioError(errorMessage(error))
     }
   }
 
@@ -258,6 +263,9 @@ export class BrowserView implements LiveViewRenderer {
         this.textArea = notice.area
         this.input?.textArea(notice.area)
         break
+      case 'request':
+        this.controls.request?.(notice.request)
+        break
       case 'gpuError':
         this.controls.gpuError(notice.message)
         break
@@ -275,7 +283,7 @@ export class BrowserView implements LiveViewRenderer {
       await this.controls.send(bytes, to)
       this.post({ type: 'sendResult', id })
     } catch (error) {
-      this.post({ type: 'sendResult', id, error: errorText(error) })
+      this.post({ type: 'sendResult', id, error: errorMessage(error) })
     }
   }
 

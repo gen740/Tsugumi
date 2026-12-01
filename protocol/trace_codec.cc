@@ -47,7 +47,9 @@ auto Failure(const Reply& reply) -> std::string_view {
     if constexpr (requires { error->kind(); }) {
       return D::EnumNameFailureKind(error->kind());
     } else if constexpr (requires { error->code(); }) {
-      return error->code()->string_view();
+      // Service and VM helper failure codes; found by argument lookup.
+      if (static_cast<int>(error->code()) == 0) return "failure";
+      return EnumNameFailureCode(error->code());
     } else {
       return "failure";
     }
@@ -146,19 +148,19 @@ struct Schema {
 };
 
 const std::array kSchemas{
-    Schema{"TSG1", tsugumi_rpc_bfbs, tsugumi_rpc_bfbs_size,
+    Schema{"TSG0", tsugumi_rpc_bfbs, tsugumi_rpc_bfbs_size,
            R::VerifyMessageBuffer},
-    Schema{"TSH1", tsugumi_host_bfbs, tsugumi_host_bfbs_size,
+    Schema{"TSH0", tsugumi_host_bfbs, tsugumi_host_bfbs_size,
            H::VerifyMessageBuffer},
-    Schema{"TSA1", tsugumi_agent_bfbs, tsugumi_agent_bfbs_size,
+    Schema{"TSA0", tsugumi_agent_bfbs, tsugumi_agent_bfbs_size,
            A::VerifyMessageBuffer},
-    Schema{"TSW1", tsugumi_worker_bfbs, tsugumi_worker_bfbs_size,
+    Schema{"TSW0", tsugumi_worker_bfbs, tsugumi_worker_bfbs_size,
            W::VerifyWorkerMessageBuffer},
-    Schema{"TSL1", tsugumi_local_worker_bfbs, tsugumi_local_worker_bfbs_size,
+    Schema{"TSL0", tsugumi_local_worker_bfbs, tsugumi_local_worker_bfbs_size,
            L::VerifyMessageBuffer},
-    Schema{"TSR1", tsugumi_remote_worker_bfbs, tsugumi_remote_worker_bfbs_size,
+    Schema{"TSR0", tsugumi_remote_worker_bfbs, tsugumi_remote_worker_bfbs_size,
            X::VerifyMessageBuffer},
-    Schema{"TSV1", tsugumi_vm_host_bfbs, tsugumi_vm_host_bfbs_size,
+    Schema{"TSV0", tsugumi_vm_host_bfbs, tsugumi_vm_host_bfbs_size,
            V::VerifyMessageBuffer},
 };
 
@@ -242,30 +244,50 @@ auto Decode(std::string_view bytes) -> Content {
     std::vector<SecretField> fields;
     if (!Secrets(schema, *schema.root_table(), *F::GetAnyRoot(data), data,
                  fields))
-      return {.json = {}, .omission = "secret"};
-    std::string sanitized;
+      return {.bytes = {}, .omission = Omission::secret};
+    Content result{.bytes = std::string(bytes)};
     if (!fields.empty()) {
-      sanitized.assign(bytes);
       for (const auto& field : fields) {
         // FlatBuffers stores a uint32 length before the bytes.
-        std::memset(sanitized.data() + field.offset, 0, field.size);
+        std::memset(result.bytes.data() + field.offset, 0, field.size);
       }
-      data = reinterpret_cast<const uint8_t*>(sanitized.data());
-      if (!verify(data)) return {.json = {}, .omission = "secret"};
+      data = reinterpret_cast<const uint8_t*>(result.bytes.data());
+      if (!verify(data)) return {.bytes = {}, .omission = Omission::secret};
+      result.omission = Omission::redacted;
     }
-    F::IDLOptions options;
-    options.strict_json = true;
-    F::Parser parser(options);
-    Content result;
-    if (!parser.Deserialize(spec.bfbs, spec.size) ||
-        F::GenerateText(parser, data, &result.json))
-      break;
-    if (!fields.empty()) result.omission = "redacted";
     return result;
   }
-  return {.json = {}, .omission = "decode"};
+  return {.bytes = {}, .omission = Omission::decode};
 }
 }  // namespace
+
+auto Render(std::string_view frame) -> std::optional<std::string> {
+  namespace F = flatbuffers;
+  for (const auto& spec : kSchemas) {
+    if (frame.size() < 8 ||
+        !F::BufferHasIdentifier(frame.data(), spec.identifier))
+      continue;
+    // A captured frame is aligned only when the reader copied it so.
+    const std::string aligned(frame);
+    F::Verifier::Options limits;
+    limits.max_depth = 32;
+    limits.max_tables = 512;
+    limits.check_alignment = false;
+    F::Verifier verifier(reinterpret_cast<const uint8_t*>(aligned.data()),
+                         aligned.size(), limits);
+    if (!spec.verify(verifier)) return std::nullopt;
+    F::IDLOptions options;
+    options.strict_json = true;
+    options.natural_utf8 = true;
+    F::Parser parser(options);
+    std::string text;
+    if (!parser.Deserialize(spec.bfbs, spec.size) ||
+        F::GenerateText(parser, aligned.data(), &text))
+      return std::nullopt;
+    return text;
+  }
+  return std::nullopt;
+}
 
 constinit const Codec kFlatBufferCodec{Describe, Decode};
 
@@ -304,8 +326,10 @@ auto ToWire(Snapshot snapshot) -> Tsugumi::Trace::SnapshotT {
     value->bytes = entry.bytes;
     value->elapsed_micros = entry.elapsed_micros;
     value->failure = std::move(entry.failure);
-    value->content_json = std::move(entry.content.json);
-    value->content_omission = entry.content.omission;
+    value->content.assign(entry.content.bytes.begin(),
+                          entry.content.bytes.end());
+    value->content_omission =
+        static_cast<T::ContentOmission>(entry.content.omission);
     result.entries.push_back(std::move(value));
   }
   return result;

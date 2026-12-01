@@ -28,6 +28,7 @@ Off<R::SourceInfo> source_info(FBB& b, const std::string& path,
                                const std::optional<std::string>& hash,
                                std::optional<uint64_t> size,
                                const std::string* document = nullptr);
+auto project(FBB& b, const Document& doc) -> Off<Tsugumi::Document::Project>;
 Off<R::Definition> definition(FBB& b, const std::string& id,
                               const DefinitionDoc& d);
 Off<R::RunStatus> run_status(
@@ -36,7 +37,10 @@ Off<R::RunStatus> run_status(
 Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s);
 Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s);
 auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch>;
+auto checkpoint(FBB& b, const CheckpointData& c) -> Off<R::CheckpointReached>;
 // Finishes a reply Message.
+auto finish_reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
+                  Off<void> value) -> void;
 std::string reply(FBB& b, uint64_t request_id, R::ReplyPayload type,
                   Off<void> value);
 std::string failure_reply(uint64_t request_id, const FailureData& f);
@@ -44,7 +48,7 @@ std::string failure_reply(uint64_t request_id, const FailureData& f);
 // `total`, and `hash` the SHA-256 of all of it (computed once by the caller).
 std::string file_page(uint64_t request_id, const std::string& name,
                       std::string_view slice, uint64_t offset, uint64_t total,
-                      const std::string& hash);
+                      const std::string& hash, std::optional<bool> broken = {});
 // The page [offset, offset + limit) of `data` held in memory.
 std::string_view page_of(std::string_view data, uint64_t offset,
                          uint64_t limit);

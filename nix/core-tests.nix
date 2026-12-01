@@ -7,6 +7,7 @@
   makeWrapper,
   flatbuffers,
   sqlite,
+  zstd,
   libgit2,
   icu,
   curl,
@@ -40,6 +41,7 @@ clangStdenv.mkDerivation {
         [
           ../hostd/tools/test-binary-cache.py
           ../vm/guest/src/control_wire.hh
+          ../vm/guest/src/build_cpu.hh
           # The evaluator double compiles the real params.nix parser.
           ../tsugumid/runtime/src/nix_params.cc
           ../tsugumid/runtime/src/nix_params.hh
@@ -50,6 +52,7 @@ clangStdenv.mkDerivation {
         ++ lib.optionals (!nativeDarwin) [
           ../hostd/agent/Shared/guide-script.json
           ../hostd/agent/Shared/guide-script.en.json
+          ../protocol/guide_script.fbs
           ../tests/fixtures/layout-invalid.json
           ../tests/fixtures/layout-scenes.json
           ../tests/fixtures/wire-routes.json
@@ -70,6 +73,7 @@ clangStdenv.mkDerivation {
           tsugumi_document_edit_driver = [
             ../tests/core/cmake/host-edit-driver.cmake
             ../tests/core/agent/document_edit_driver.cc
+            ../tests/core/host/operation_fixture.hh
           ];
           tsugumi_arm_shell_tests = [
             ../tests/core/cmake/host-rpc.cmake
@@ -86,7 +90,9 @@ clangStdenv.mkDerivation {
             ../tests/core/cmake/vm.cmake
             ../tests/core/vm_lifetime_test.cc
             ../tests/core/vm_guest_wire_test.cc
+            ../tests/core/transport_reply_limit_test.cc
             ../vm/guest/src/control_wire.hh
+            ../vm/guest/src/build_cpu.hh
           ];
         }
         .${target}
@@ -102,6 +108,7 @@ clangStdenv.mkDerivation {
   buildInputs = [
     flatbuffers
     sqlite
+    zstd
     libgit2
     curl
     openssl

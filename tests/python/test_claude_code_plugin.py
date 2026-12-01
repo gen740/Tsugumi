@@ -2,7 +2,7 @@
 when none runs (the same `tsugumi-hostd --ensure` as `tsugumi web`), shows a
 project through hostd's ShowRequest as the external principal, and runs the
 chat Agent's core tools there; a page is told what to show, and only the
-user answers access requests. Needs build/cli/tsugumi, hostd and tsugumid."""
+user answers decisions. Needs build/cli/tsugumi, hostd and tsugumid."""
 
 from __future__ import annotations
 
@@ -22,7 +22,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.file_events import terminate_process, wait_for_file
+from harness.control import read_host_ready
+from harness.document import NATIVE_SYSTEM
+from harness.file_events import TIMEOUT, terminate_process, wait_for_file
 from conftest import BUILD, CLI, HOSTD, TSUGUMID, WEB_ROOT, write_project, write_card
 
 from harness.demos import demos_dir
@@ -75,7 +77,7 @@ def _stop_matching_processes(*arguments: str, socket_directory: str | None = Non
                                          capture_output=True, text=True)
             if f"TSUGUMI_SOCKET_DIR={socket_directory}" not in environment.stdout.split():
                 continue
-        terminate_process(int(pid), grace=None)
+        terminate_process(int(pid), timeout=TIMEOUT, grace=None)
 
 
 def stop_resident_services(root: Path, *, vm_helper: Path | None = None):
@@ -93,10 +95,10 @@ def stop_resident_services(root: Path, *, vm_helper: Path | None = None):
 
 class UserAgent:
     """The user's Agent socket, from host.ready (what the page reaches over
-    its cookie): it answers access requests, which the plugin cannot."""
+    its cookie): it answers decisions, which the plugin cannot."""
 
     def __init__(self, root: Path):
-        self.ready = json.loads((root / "host-core/host.ready").read_text())
+        self.ready = read_host_ready(root / "host-core/host.ready")
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(60)
         self.socket.connect(self.ready["unix_socket"])
@@ -143,15 +145,22 @@ class UserAgent:
         self.socket.close()
 
 
-def allow_pending_access(mcp, name: str, arguments: dict, user: UserAgent):
-    """The plugin asks; only the authenticated user may answer."""
+def allow_pending_decision(mcp, name: str, arguments: dict, user: UserAgent):
+    """The call waits for the person; only the authenticated user may answer."""
     text, error = mcp.call(name, arguments)
     assert error, text
     request = json.loads(text)
-    assert request["code"] == "grant_required", request
-    result, denied = mcp.call("agent_access_resolve", {"request_id": request["request_id"], "allow": True})
-    assert denied and "authenticated user" in result, result
-    user.call("AccessResolveRequest", request_id=request["request_id"], allow=True)
+    assert request["code"] == "decision_required", request
+    assert "approval in Tsugumi" in request["message"] and "stop here" in request["message"], request
+    # The status call it names tells whether the person has answered.
+    status = request["status"]
+    assert status["arguments"]["request_id"] == request["request_id"]
+    listed, failed = mcp.call(status["tool"], status["arguments"])
+    assert not failed, listed
+    assert [d["state"] for d in json.loads(listed)["decisions"]] == ["pending"]
+    result, denied = mcp.call("agent_decision_resolve", {"request_id": request["request_id"], "allow": True})
+    assert denied, result
+    user.call("DecisionResolveRequest", request_id=request["request_id"], allow=True)
     return request["request_id"]
 
 
@@ -250,12 +259,33 @@ def waiting_plugin(tmp_path):
                                       "canvas": {"cards": [{"id": "work"}], "connections": []}})
     definition = tmp_path / "proj/definitions/work"
     definition.mkdir(parents=True)
-    write_card(definition)
+    # The mock evaluates in this process: a Linux Card on a Mac would fail
+    # for want of the VM before reaching the gate.
+    write_card(definition, systems=[NATIVE_SYSTEM])
     for name, text in {"default.nix": "{}",
                        "_outputs.fbs": "table Outputs {} root_type Outputs;",
                        "mock-build.json": '{"gate":"web-wait","error":"fixture completion"}'}.items():
         (definition / name).write_text(text)
     yield from plugin_at(tmp_path, TSUGUMID=str(wrapper))
+
+
+def test_inspect_card_dependencies_without_running_it(waiting_plugin):
+    mcp, root = waiting_plugin
+    definition = root / "proj/definitions/work"
+    write_card(definition, systems=[NATIVE_SYSTEM])
+    plan = definition / "mock-build.json"
+    plan.write_text(json.dumps({"product": {"runs": ["/mock/package"], "views": []}}))
+    message, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
+    assert not error, message
+    message, error = mcp.call("tools", {
+        "family": "sdk", "action": "dependencies", "arguments": {"card": {"segments": ["work"]}},
+    })
+    assert not error, message
+    reply = json.loads(message)
+    assert reply["reply"] == "CardDependenciesResult"
+    value = reply["value"]
+    assert value["built"] is False and value["paths"] == []
+    assert value["derivation"].endswith(".drv") and not Path(value["output"]).exists()
 
 
 def external_conversation(user: UserAgent) -> str:
@@ -265,20 +295,31 @@ def external_conversation(user: UserAgent) -> str:
     return ids[0]
 
 
+def poll_events(events, what, match, *, timeout):
+    """The conversation events that match, polled until timeout seconds pass."""
+    deadline = time.monotonic() + timeout
+    while True:
+        listed = events()
+        found = [e for e in listed if match(e)]
+        if found:
+            return found
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"no {what} within {timeout}s; events: {[(e['kind'], e.get('id')) for e in listed]}")
+        time.sleep(0.01)
+
+
 @pytest.mark.parametrize(("tool", "cancellation"), [
-    ("run_status", "notification"), ("run", "kill"), ("run_status", "stdio_close"),
+    ("run_status", "immediate"), ("run_status", "notification"), ("run", "kill"), ("run_status", "stdio_close"),
 ])
 def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waiting_plugin, tool, cancellation):
     mcp, root = waiting_plugin
     text, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
     assert not error, text
     user = UserAgent(root)
-    allow_pending_access(mcp, "project_inspect", {}, user)
     text, error = mcp.call("project_inspect", {})
     assert not error, text
     revision = json.loads(text)["value"]["rev"]
     start = {"base_rev": str(revision), "card": {"segments": ["work"]}}
-    allow_pending_access(mcp, "run", start, user)
     conversation = external_conversation(user)
 
     def events():
@@ -297,12 +338,14 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
         assert not waiting.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
     request_id = waiting.send("tools/call", {"name": tool, "arguments": arguments})
     try:
-        wait_for_file(root / "mock/web-wait.started")
-        while True:
-            started = [e.get("id") for e in events() if e["kind"] == "toolStarted" and e.get("id") not in previous]
-            if started:
-                break
-            time.sleep(0.01)
+        if cancellation == "immediate":
+            mcp.notify("notifications/cancelled", {"requestId": request_id})
+            assert mcp.receive(request_id)["result"]["isError"]
+            return
+        wait_for_file(root / "mock/web-wait.started", timeout=TIMEOUT)
+        started = [e.get("id") for e in poll_events(
+            events, "the external call's toolStarted",
+            lambda e: e["kind"] == "toolStarted" and e.get("id") not in previous, timeout=60)]
         assert len(started) == 1
         if cancellation == "notification":
             mcp.notify("notifications/cancelled", {"requestId": request_id, "reason": "test Stop"})
@@ -313,15 +356,20 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
             waiting.p.kill()
             waiting.p.wait(10)
         # No push event is available for an external call ending after disconnect.
-        while True:
-            finished = [e for e in events() if e["kind"] == "toolFinished" and e.get("id") == started[0]]
-            if finished:
-                break
-            time.sleep(0.01)
+        finished = poll_events(events, f"toolFinished of {started[0]}",
+                               lambda e: e["kind"] == "toolFinished" and e.get("id") == started[0], timeout=60)
         assert not finished[0]["ok"]
     finally:
         (root / "mock/web-wait.release").write_text("release")
         user.close()
+
+
+def test_catalog_finishes_after_stdin_closes(plugin):
+    mcp, _ = plugin
+    request = mcp.send("tools/list")
+    mcp.p.stdin.close()
+    assert mcp.receive(request)["result"]["tools"]
+    assert mcp.p.wait(timeout=10) == 0
 
 
 def test_tools_instructions_and_demo_catalog(plugin):
@@ -334,21 +382,38 @@ def test_tools_instructions_and_demo_catalog(plugin):
     names = [t["name"] for t in tools]
     assert "tsugumi_open" in names
     assert len(names) == len(set(names))
-    assert {"project_inspect", "project_save", "run", "run_record", "demo_read", "agent_access", "agent_access_resolve", "agent_conversation_get"} <= set(names)
+    assert {"project_inspect", "project_save", "run", "run_record", "demo_read", "agent_decision_list", "agent_conversation_get"} <= set(names)
+    assert not {"agent_access", "agent_access_resolve", "agent_decision_resolve"} & set(names)
     # The plugin sees the same core tool catalog and Agent operations.
     assert {"tools", "delegate", "demo_list", "project_edit"} <= set(names)
     assert not any(name.startswith(("guide_", "agent_guide_")) for name in names)
     shared = json.loads((ROOT / "hostd/agent/Shared/agent.json").read_text())
     assert set(shared["modelTools"]["core"]) <= set(names)
-    assert not {"agent_hello", "agent_tool_call_cancel", "agent_call_id", "agent_show"} & set(names)
+    assert not {"agent_hello", "agent_tool_call_cancel", "agent_call_id", "agent_show", "agent_close"} & set(names)
+    # The list is resent every turn: it names only the Agent operations that
+    # read the person's side; the others stay callable.
+    assert {n for n in names if n.startswith("agent_")} == {
+        "agent_decision_list", "agent_conversation_list", "agent_conversation_get"}
+    assert "tsugumi_close" in names
     text, error = mcp.call("project_inspect", {})
     assert error
     write_project(root / "proj")
     text, error = mcp.call("tsugumi_open", {"folder": str(root / "proj"), "browser": False})
     assert not error, text
+    # Closing ends the session's hold: nothing else shows the project, so its
+    # environment stops, and the project tools need tsugumi_open again.
+    text, error = mcp.call("tsugumi_close", {})
+    assert not error and "environment stopped" in text, text
+    text, error = mcp.call("project_inspect", {})
+    assert error and "tsugumi_open" in text, text
+    # A failed call keeps the JSON shape of a reply.
+    assert json.loads(text)["reply"] == "Failure", text
+    text, error = mcp.call("tsugumi_open", {"folder": str(root / "proj"), "browser": False})
+    assert not error, text
     text, error = mcp.call("tools", {"family": "files"})
     assert not error, text
-    assert {tool["action"] for tool in json.loads(text)} == set(shared["modelTools"]["families"]["files"])
+    files = next(f for f in shared["modelTools"]["families"] if f["name"] == "files")
+    assert {tool["action"] for tool in json.loads(text)} == {a["name"] for a in files["actions"]}
     text, error = mcp.call("demo_list", {})
     assert not error, text
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')
@@ -363,6 +428,22 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert mcp.request("ping")["result"] == {}
 
 
+def test_open_directs_creation_to_a_new_or_empty_folder(plugin):
+    mcp, root = plugin
+    occupied = root / "occupied"
+    occupied.mkdir()
+    (occupied / "notes.txt").write_text("keep")
+    text, failed = mcp.call("tsugumi_open", {"folder": "occupied", "browser": False})
+    assert failed and json.loads(text)["value"]["kind"] == "invalid_project"
+    assert "new or empty folder" in json.loads(text)["value"]["diagnostic"]
+    destination = root / "empty"
+    destination.mkdir()
+    (destination / ".DS_Store").touch()
+    text, failed = mcp.call("tsugumi_open", {"folder": "empty", "create": True, "browser": False})
+    assert not failed, text
+    assert (destination / "tsugumi.json").is_file()
+
+
 def test_concurrent_plugin_and_command_starts_share_one_host(plugin):
     first, root = plugin
     write_project(root / "proj")
@@ -374,15 +455,26 @@ def test_concurrent_plugin_and_command_starts_share_one_host(plugin):
             results = [call.result(timeout=300) for call in calls]
             printed = command.result(timeout=300)
         assert all(not error for _, error in results), results
-        port = re.search(r"http://127\.0\.0\.1:(\d+)/", printed).group(1)
-        assert all(f":{port}/" in text for text, _ in results)
+        assert re.search(r"http://127\.0\.0\.1:\d+/", printed), printed
         hosts = subprocess.check_output(["ps", "-axww", "-o", "command="], text=True)
         assert hosts.count(f"--state-dir {root / 'host-core'} ") == 1
     finally:
         second.close()
 
 
-def test_open_runs_core_tools_and_only_the_user_answers_access(plugin):
+def test_file_read_names_the_unknown_argument(plugin):
+    mcp, root = plugin
+    write_project(root / "proj")
+    text, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
+    assert not error, text
+    text, error = mcp.call("project_file_read", {"path": "definitions/initial/params.nix", "id": "initial"})
+    assert error, text
+    failure = json.loads(text)["value"]
+    assert failure["kind"] == "invalid_request"
+    assert failure["diagnostic"] == "Unknown field: id"
+
+
+def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     mcp, root = plugin
     mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
     write_project(root / "proj")
@@ -400,14 +492,15 @@ def test_open_runs_core_tools_and_only_the_user_answers_access(plugin):
     assert "key=" not in text
     user = UserAgent(root)
     try:
-        allow_pending_access(mcp, "project_inspect", {}, user)
         text, error = mcp.call("project_inspect", {})
+        assert not error, text
+        assert "resolution" not in json.loads(text)["value"]
+        text, error = mcp.call("project_inspect", {"detail": True})
         assert not error, text
         snap = json.loads(text)
         project = json.loads(snap["value"]["project_json"])
         project["name"] = "renamed by Claude Code"
         save = {"base_rev": str(snap["value"]["rev"]), "changes": [{"value_type": "SetProject", "value": {"json": json.dumps(project)}}]}
-        allow_pending_access(mcp, "project_save", save, user)
         text, error = mcp.call("project_save", save)
         assert not error, text
         assert json.loads((root / "proj" / "tsugumi.json").read_text())["name"] == "renamed by Claude Code"
@@ -429,8 +522,7 @@ def test_open_runs_core_tools_and_only_the_user_answers_access(plugin):
             "store": "project", "name": "added-via-mcp", "path": str(source),
         }}
         added = root / "proj/templates/added-via-mcp/start/_card.json"
-        allow_pending_access(mcp, "tools", add, user)
-        assert not added.exists()
+        # Adding a template is the Agent's act when asked; no decision waits.
         text, error = mcp.call("tools", add)
         assert not error, text
         assert json.loads(text)["reply"] == "SaveResult"
@@ -440,7 +532,7 @@ def test_open_runs_core_tools_and_only_the_user_answers_access(plugin):
             "store": "project", "name": "added-via-mcp",
         }}
         copied = root / "proj/definitions/start_2/_card.json"
-        allow_pending_access(mcp, "tools", guarded_copy, user)
+        allow_pending_decision(mcp, "tools", guarded_copy, user)
         assert not copied.exists()
         text, error = mcp.call("tools", guarded_copy)
         assert not error, text
@@ -472,6 +564,8 @@ def test_open_shows_the_project_without_taking_another_tab_away(plugin):
         # The project of a page: it stays where it is, and that page comes forward.
         text, error = mcp.call("tsugumi_open", {"folder": "a", "browser": False})
         assert not error and "page shows it now" in text, text
+        # A page URL opens nothing without its key: the text names the app and `tsugumi web` instead.
+        assert "http" not in text and f"`tsugumi web {a}`" in text, text
         assert told(on_a) == a
         # Another project: the page on Home takes it.
         text, error = mcp.call("tsugumi_open", {"folder": "b", "browser": False})
@@ -479,7 +573,8 @@ def test_open_shows_the_project_without_taking_another_tab_away(plugin):
         assert told(home) == b
         # No page free: nobody loses a project.
         text, error = mcp.call("tsugumi_open", {"folder": "c", "browser": False})
-        assert not error and "No web UI page is free" in text, text
+        assert not error and "No Tsugumi window or page shows it" in text, text
+        assert "without browser: false" not in text
         # A page back on Home is free again.
         on_a.call("HostPageRequest")
         text, error = mcp.call("tsugumi_open", {"folder": "c", "browser": False})
@@ -490,8 +585,12 @@ def test_open_shows_the_project_without_taking_another_tab_away(plugin):
 def test_tool_subcommands_work_as_the_external_principal(tmp_path):
     """`tsugumi <tool>` is the MCP server's catalog on the command line: the
     same tools, typed options from their schemas, JSON out, and the same
-    access as Claude Code's (only the user answers access requests)."""
-    write_project(tmp_path / "proj")
+    tools as Claude Code's (only the user answers decisions)."""
+    for card in ("a", "b"):
+        write_card(tmp_path / "proj/definitions" / card, "draft")
+    write_project(tmp_path / "proj", {"canvas": {
+        "cards": [{"id": "a"}, {"id": "b"}],
+        "connections": [{"from": {"card": "a"}, "to": {"card": "b"}}]}})
     env = isolated_environment(tmp_path)
 
     def tsugumi(*arguments, cwd=tmp_path / "proj"):
@@ -501,31 +600,75 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         listed = tsugumi("--help")
         assert listed.returncode == 0, listed.stderr
         assert "  run plan - " in listed.stdout and "  runs <action>" in listed.stdout
-        assert "  agent access resolve - " in listed.stdout
+        assert "  agent decision list - " in listed.stdout
+        assert "agent decision resolve" not in listed.stdout
         plan = tsugumi("run", "plan", "--help")
         assert plan.returncode == 0 and "--card <object> (required)" in plan.stdout
         assert tsugumi("project", "inspect", "--bogus", "1").returncode == 1
-        asked = tsugumi("project", "inspect")
-        assert asked.returncode == 1, asked.stderr
-        request = json.loads(asked.stdout)
-        assert request["code"] == "grant_required"
-        denied = tsugumi("agent", "access", "resolve", "--request-id", request["request_id"], "--allow")
-        assert denied.returncode == 1 and "authenticated user" in denied.stderr
-        raw = tsugumi("call", "AccessResolveRequest", json.dumps({"request_id": request["request_id"], "allow": True}))
+        raw = tsugumi("call", "DecisionResolveRequest", json.dumps({"request_id": "any", "allow": True}))
         assert raw.returncode == 1 and json.loads(raw.stdout)["code"] == "permission_denied"
-        user = UserAgent(tmp_path)
-        try:
-            user.call("AccessResolveRequest", request_id=request["request_id"], allow=True)
-        finally:
-            user.close()
         inspected = tsugumi("project", "inspect")
         assert inspected.returncode == 0, inspected.stdout
         assert json.loads(inspected.stdout)["reply"] == "ProjectSnapshot"
-        # A family action: `tsugumi runs status`, typed from the project's `tools` listing.
-        status = tsugumi("runs", "status")
+        status = tsugumi("run", "status")
         assert status.returncode == 0, status.stdout
         assert json.loads(status.stdout)["reply"] == "RunStatus"
+        # A family action (`tsugumi runs cancel`), typed from the project's `tools` listing.
         actions = tsugumi("runs", "--help")
-        assert actions.returncode == 0 and "  runs status - " in actions.stdout
+        assert actions.returncode == 0 and "  runs cancel - " in actions.stdout
+        # The canvas delete (`tsugumi canvas delete cards`) takes the Card's wire with it.
+        canvas = tsugumi("canvas", "--help")
+        assert canvas.returncode == 0 and "  canvas delete cards - " in canvas.stdout
+        rev = json.loads(inspected.stdout)["value"]["rev"]
+        deleted = tsugumi("canvas", "delete", "cards", "--base-rev", str(rev), "--cards", "a")
+        assert deleted.returncode == 0, deleted.stdout
+        assert not (tmp_path / "proj/definitions/a").exists()
+        document = json.loads((tmp_path / "proj/tsugumi.json").read_text())
+        assert document["canvas"]["cards"] == [{"id": "b"}]
+        assert document["canvas"]["connections"] == []
+        stale = tsugumi("canvas", "delete", "cards", "--base-rev", str(rev), "--cards", "b")
+        assert stale.returncode == 1 and "revision_conflict" in stale.stdout, stale.stdout
+    finally:
+        stop_resident_services(tmp_path)
+
+
+def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):
+    from harness.daemon import Daemon
+    from harness.fixtures import worker_project
+    from harness.scenario import run, wait_run, worker_launcher
+    from tsugumi_client import text
+    from Tsugumi.Data.RunState import RunState
+
+    project = tmp_path / "project"
+    write_project(project)
+    # Eight diagnostics fit in a project RPC frame. Escaping their quotes in
+    # the Agent tool's JSON text would exceed the CLI connection's frame limit.
+    diagnostic = '"' * 1_120_000
+    run_ids = []
+    with Daemon(project, mocked_builds=True, worker=worker_launcher(tmp_path)) as daemon:
+        client = daemon.connect()
+        worker_project(client, project, tmp_path, [{"op": "failure", "message": diagnostic}])
+        for _ in range(9):
+            run_id = run(client)
+            status = wait_run(client, run_id)
+            assert status.state == RunState.failed
+            assert diagnostic in text(status.failure.diagnostic)
+            run_ids.append(run_id)
+
+    env = isolated_environment(tmp_path)
+
+    def page(*arguments):
+        result = subprocess.run([str(CLI), "runs", "list", "--project", str(project), *arguments],
+                                capture_output=True, text=True, env=env, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert len(result.stdout) < 16_384
+        return json.loads(result.stdout)["value"]
+
+    try:
+        first = page()
+        assert len(first["runs"]) == 8
+        second = page("--cursor", first["next_cursor"])
+        assert [row["status"]["run_id"] for row in first["runs"] + second["runs"]] == run_ids[::-1]
+        assert not second.get("next_cursor")
     finally:
         stop_resident_services(tmp_path)

@@ -7,8 +7,6 @@ TEST_F(AgentProjectFixture,
        PutCreatesMissingFilesAndKeepsExplicitExpectations) {
   StartProject();
   const auto conversation = Conversation("put-missing");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto root = directory.path / "project";
   const std::string create =
       R"({"edits":[{"file_path":"definitions/data/_card.json","put":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}","expect_missing":true},{"file_path":"definitions/data/README.md","put":"---\ntitle: data\ndescription:\n---\n","expect_missing":true},{"file_path":"tsugumi.json","selector":[{"field":"canvas"},{"field":"cards"}],"old_value":{"present":true,"value":[]},"new_value":{"present":true,"value":[{"id":"data"}]}},{"file_path":"definitions/data/src/main.py","put":"original"}]})";
@@ -52,8 +50,6 @@ TEST_F(AgentProjectFixture,
 TEST_F(AgentProjectFixture, MalformedEditReportsTheFieldWithoutWriting) {
   StartProject();
   const auto conversation = Conversation("edit-decode");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto project = directory.path / "project/tsugumi.json";
   const auto before = Read(project);
   const auto reply =
@@ -62,7 +58,7 @@ TEST_F(AgentProjectFixture, MalformedEditReportsTheFieldWithoutWriting) {
   ASSERT_TRUE(reply.Code().empty());
   EXPECT_TRUE(JsonBool(reply.View(), "/isError"));
   const auto failure = JsonString(reply.View(), "/text");
-  EXPECT_NE(failure.find("edits[0].selector[0]"), std::string::npos) << failure;
+  EXPECT_TRUE(failure.contains("edits[0].selector[0]")) << failure;
   EXPECT_EQ(Read(project), before);
 }
 
@@ -83,8 +79,6 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"nixPath": [],"canvas":{"cards":[{"id":"start"},{"id":"plan"},{"id":"next"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"plan"}},{"from":{"card":"plan"},"to":{"card":"next"}}]}})");
   const auto conversation = Conversation("reference-draft-edit");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto reference = Read(std::filesystem::path(TSUGUMI_DEMOS_DIR) /
                               "reference/cards.md");
   const auto fence = reference.find("```json\n");
@@ -97,7 +91,7 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(reply.Code().empty()) << reply.View();
   ASSERT_FALSE(JsonBool(reply.View(), "/isError")) << reply.View();
   const auto project = Read(root / "tsugumi.json");
-  EXPECT_NE(project.find(R"("nixPath": [])"), std::string::npos);
+  EXPECT_TRUE(project.contains(R"("nixPath": [])"));
   EXPECT_EQ(JsonString(project, "/canvas/connections/0/to/port"), "start");
   EXPECT_EQ(JsonString(project, "/canvas/connections/1/from/port"), "result");
   // next stays a Draft, so its end keeps no port.
@@ -122,8 +116,6 @@ TEST_F(AgentProjectFixture,
        NarrowEditKeepsCanonicalProjectTextAndReplaysTheToolCall) {
   StartProject();
   const auto conversation = Conversation("atomic-edit");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto before = Read(directory.path / "project/tsugumi.json");
   const std::string args =
       R"({"edits":[{"file_path":"tsugumi.json","selector":[{"field":"name"}],"old_value":{"present":true,"value":"PRIVATE_PROJECT_SENTINEL"},"new_value":{"present":true,"value":"Renamed"}}]})";
@@ -159,8 +151,6 @@ TEST_F(AgentProjectFixture,
        NarrowFileEditCommitsTextReplacementAndGuardedMoveTogether) {
   StartProject();
   const auto conversation = Conversation("atomic-file-edit");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto created = Tool(
       conversation, "project_edit",
       R"({"edits":[{"file_path":"definitions/data/_card.json","put":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}","expect_missing":true},{"file_path":"definitions/data/README.md","put":"---\ntitle: data\ndescription:\n---\n","expect_missing":true},{"file_path":"tsugumi.json","selector":[{"field":"canvas"},{"field":"cards"}],"old_value":{"present":true,"value":[]},"new_value":{"present":true,"value":[{"id":"data"}]}},{"file_path":"definitions/data/file.txt","put":"old text","expect_missing":true}]})",
@@ -257,22 +247,20 @@ TEST_F(AgentProjectFixture,
       false,
       R"({"name":"Graph","nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"}],"connections":[]}})");
   const auto conversation = Conversation("transform");
-  Grant(conversation);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   auto connected =
       Tool(conversation, "project_connect",
            R"({"from_card":"a","from_port":"","to_card":"b","to_port":""})",
            "connect");
   ASSERT_TRUE(connected.Code().empty()) << connected.View();
   ASSERT_FALSE(JsonBool(connected.View(), "/isError")) << connected.View();
-  EXPECT_NE(Read(directory.path / "project/tsugumi.json").find("\"from\""),
-            std::string::npos);
+  EXPECT_TRUE(
+      Read(directory.path / "project/tsugumi.json").contains("\"from\""));
   const auto laid_out =
       Tool(conversation, "project_layout", R"({"action":"arrange"})", "layout");
   ASSERT_TRUE(laid_out.Code().empty()) << laid_out.View();
   ASSERT_FALSE(JsonBool(laid_out.View(), "/isError")) << laid_out.View();
-  EXPECT_NE(FixtureLayoutText(Read(directory.path / "project/layout.bin")).find("\"a\""),
-            std::string::npos);
+  EXPECT_TRUE(FixtureLayoutText(Read(directory.path / "project/layout.bin"))
+                  .contains("\"a\""));
   const auto untangled = Tool(conversation, "project_layout",
                               R"({"action":"untangle"})", "untangle");
   ASSERT_FALSE(JsonBool(untangled.View(), "/isError")) << untangled.View();
@@ -288,11 +276,113 @@ TEST_F(AgentProjectFixture,
       readme);
   EXPECT_FALSE(
       std::filesystem::exists(directory.path / "project/definitions/a"));
-  EXPECT_NE(FixtureLayoutText(Read(directory.path / "project/layout.bin")).find("\"group\""),
-            std::string::npos);
-  EXPECT_NE(FixtureLayoutText(Read(directory.path / "project/externals/group/layout.bin"))
-                .find("\"a\""),
-            std::string::npos);
+  EXPECT_TRUE(FixtureLayoutText(Read(directory.path / "project/layout.bin"))
+                  .contains("\"group\""));
+  EXPECT_TRUE(FixtureLayoutText(
+                  Read(directory.path / "project/externals/group/layout.bin"))
+                  .contains("\"a\""));
+}
+TEST_F(AgentProjectFixture, DeleteCardsUsesTheCanvasDeleteAtTheReadRevision) {
+  namespace json = ::tsugumi::json;
+  const auto root = directory.path / "project";
+  for (const auto* id : {"a", "b"})
+    Write(root / "definitions" / id / "_card.json",
+          R"({"type":"draft","symbol":"pencil.and.outline"})");
+  Write(root / "definitions/a/src/data.txt", "a");
+  Write(root / "definitions/outer/_card.json",
+        R"({"type":"subgraph","symbol":"link"})");
+  Write(
+      root / "externals/outer/tsugumi.json",
+      FixtureProjectDocument(
+          R"({"canvas":{"cards":[{"id":"x"},{"id":"y"}],"connections":[{"from":{"card":"x"},"to":{"card":"y"}}]}})"));
+  for (const auto* id : {"x", "y"})
+    Write(root / "externals/outer/definitions" / id / "_card.json",
+          R"({"type":"draft","symbol":"pencil.and.outline"})");
+  StartProject(
+      false,
+      R"({"name":"Delete","agentExclude":[],"nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[{"from":{"card":"a"},"to":{"card":"b"}}]}})");
+  const auto conversation = Conversation("delete-cards");
+  const auto revision = [&] {
+    return JsonString(JsonString(Inspect(conversation).View(), "/text"),
+                      "/value/rev");
+  };
+  const auto failure = [](const Reply& reply) {
+    EXPECT_TRUE(reply.Code().empty()) << reply.Code();
+    EXPECT_TRUE(JsonBool(reply.View(), "/isError")) << reply.View();
+    return JsonString(JsonString(reply.View(), "/text"), "/value/kind");
+  };
+  const auto read = revision();
+  const auto args = [](const std::string& rev, const std::string& cards) {
+    return R"({"base_rev":")" + rev + R"(","cards":)" + cards + "}";
+  };
+
+  // The canvas delete: definition, sources, wires and layout in one save.
+  const auto deleted =
+      Tool(conversation, "project_delete_cards", args(read, R"(["a"])"));
+  ASSERT_TRUE(deleted.Code().empty()) << deleted.Code();
+  ASSERT_FALSE(JsonBool(deleted.View(), "/isError")) << deleted.View();
+  EXPECT_FALSE(std::filesystem::exists(root / "definitions/a"));
+  auto canvas = json::Object(
+      json::Get(json::Object(Read(root / "tsugumi.json")), "canvas"));
+  EXPECT_EQ(json::Array(json::Get(canvas, "cards")).size(), 2u);
+  EXPECT_TRUE(json::Array(json::Get(canvas, "connections")).empty());
+  EXPECT_FALSE(FixtureLayoutText(Read(root / "layout.bin")).contains("\"a\""));
+  // Versions show the change over the version that still has the Card, so a
+  // person can go back to it.
+  auto graph =
+      JsonString(Tool(conversation, "version_graph", "{}").View(), "/text");
+  EXPECT_TRUE(JsonBool(graph, "/value/dirty")) << graph;
+  const auto before = JsonString(graph, "/value/head");
+  const auto marked = Tool(conversation, "version_mark",
+                           R"({"name":"deleted","message":"Delete a"})");
+  ASSERT_TRUE(marked.Code().empty()) << marked.Code();
+  graph = JsonString(Tool(conversation, "version_graph", "{}").View(), "/text");
+  EXPECT_EQ(JsonString(graph, "/value/commits/1/id"), before) << graph;
+  const auto changed = json::Array(
+      json::Get(json::Object(json::Array(json::Get(
+                    json::Object(json::Get(json::Object(graph), "value")),
+                    "commits"))[0]),
+                "changed"));
+  EXPECT_TRUE(std::ranges::contains(changed, json::Quote("a"))) << graph;
+  const auto old = JsonString(
+      Tool(conversation, "version_canvas", R"({"commit":")" + before + R"("})")
+          .View(),
+      "/text");
+  EXPECT_TRUE(old.contains(R"("id":"a")")) << old;
+
+  // A stale revision is refused and changes nothing.
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(read, R"(["b"])"))),
+            "revision_conflict");
+  EXPECT_TRUE(std::filesystem::exists(root / "definitions/b/_card.json"));
+
+  // An unknown Card is refused, at the current revision too.
+  auto current = revision();
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(current, R"(["missing"])"))),
+            "not_found");
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(current, R"(["outer/missing"])"))),
+            "not_found");
+  // One project per call keeps it one canvas operation.
+  EXPECT_EQ(failure(Tool(conversation, "project_delete_cards",
+                         args(current, R"(["b","outer/x"])"))),
+            "invalid_request");
+  EXPECT_EQ(revision(), current);
+
+  // A Card inside a Card in Card, with its wire in the child project.
+  const auto nested = Tool(conversation, "project_delete_cards",
+                           args(current, R"(["outer/x"])"));
+  ASSERT_TRUE(nested.Code().empty()) << nested.Code();
+  ASSERT_FALSE(JsonBool(nested.View(), "/isError")) << nested.View();
+  EXPECT_FALSE(std::filesystem::exists(root / "externals/outer/definitions/x"));
+  EXPECT_TRUE(std::filesystem::exists(
+      root / "externals/outer/definitions/y/_card.json"));
+  canvas = json::Object(json::Get(
+      json::Object(Read(root / "externals/outer/tsugumi.json")), "canvas"));
+  EXPECT_EQ(json::Array(json::Get(canvas, "cards")).size(), 1u);
+  EXPECT_TRUE(json::Array(json::Get(canvas, "connections")).empty());
+  EXPECT_TRUE(std::filesystem::exists(root / "definitions/b/_card.json"));
 }
 TEST_F(AgentProjectFixture, NarrowEditRequiresWriteAndPermissionApproval) {
   Write(directory.path / "project/definitions/a/_card.json", FixtureCodeCard());
@@ -300,16 +390,14 @@ TEST_F(AgentProjectFixture, NarrowEditRequiresWriteAndPermissionApproval) {
       false,
       R"({"name":"Permissions","nixPath": [],"canvas":{"cards":[{"id":"a"}],"connections":[]}})");
   const auto conversation = Conversation("permissions-edit");
-  Grant(conversation);
   const auto before = Read(directory.path / "project/definitions/a/_card.json");
   const std::string args =
       R"({"edits":[{"file_path":"definitions/a/_card.json","selector":[{"field":"grants"},{"field":"network"}],"old_value":{"present":true,"value":false},"new_value":{"present":true,"value":true}}]})";
   EXPECT_EQ(Tool(conversation, "project_edit", args, "without-write").Code(),
-            "grant_required");
+            "decision_required");
   EXPECT_EQ(Read(directory.path / "project/definitions/a/_card.json"), before);
-  Grant(conversation, Tsugumi::Service::Access::Write);
   const auto pending = Tool(conversation, "project_edit", args, "permission");
-  EXPECT_EQ(pending.Code(), "grant_required") << pending.View();
+  EXPECT_EQ(pending.Code(), "decision_required") << pending.View();
   EXPECT_EQ(Read(directory.path / "project/definitions/a/_card.json"), before);
 }
 }  // namespace

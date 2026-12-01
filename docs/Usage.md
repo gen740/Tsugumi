@@ -13,6 +13,8 @@ Choose **New Project** on Home and select a destination. A new folder is created
 
 **Open a Copy** on a bundled demo and **Duplicate Project** make writable copies of saved files. Copies omit `.tsugumi` run history, Agent conversations and state, `.git` repository identity and symbolic links; they start as independent projects.
 
+A project made before the run settings became required does not open: the page says which settings its `tsugumi.json` leaves out. **Add Run Settings and Open** (**実行の設定を追加して開く**) writes them into that file at a new project's values and opens the project; check them in Project Settings. Nothing is written until you press it ([Project files](Reference.md)).
+
 ## The screen
 
 | Where | What is there |
@@ -43,7 +45,7 @@ Choose **New Project** on Home and select a destination. A new folder is created
 
 Choose **Add Card → From Template…** on the Canvas or in the Card definitions window. Project and Host templates appear in separate sections. Choose one entry to insert its Cards with fresh IDs and internal connections. A template copied twice produces two independent sets of Cards. Undo removes the whole copy.
 
-Use **Add Template…** to select a folder on the host, or **Import from Git…** to enter a public HTTPS Git repository, a branch, tag or commit, and a template subdirectory. Choose a name and a destination store. A Project template is versioned under the project's `templates/` directory. A Host template is kept under `templates/` in the Host support folder and is available across projects on that host. The Agent can list and copy stored templates. Its requests to add or import require your approval.
+Use **Add Template…** to select a folder on the host, or **Import from Git…** to enter a public HTTPS Git repository, a branch, tag or commit, and a template subdirectory. Choose a name and a destination store. A Project template is versioned under the project's `templates/` directory. A Host template is kept under `templates/` in the Host support folder and is available across projects on that host. The Agent can list, copy, add and import templates. Deleting a template is yours: the Agent has no tool for it.
 
 A template folder contains one directory per Card, each with the original Card definition and sources. Put internal wiring in the optional `tsugumi.json` fragment using `canvas.connections`. Put positions in the optional `layout.bin` fragment using the `cards` entries defined in `protocol/layout_document.fbs`, keyed by the original Card ID. [Example folders and import values](https://github.com/gen740/tsugumi-kit/blob/main/docs/templates.md)
 
@@ -51,7 +53,7 @@ A template folder contains one directory per Card, each with the original Card d
 
 Edit a boolean parameter in a Code Card's settings to select which optional outputs it produces. Use Merge to bring alternative outputs back to one downstream input. The timeline distinguishes skipped Cards. [Card types and execution](design/Workflow.md)
 
-Use **Arrange** to place Cards and reduce wire crossings. Use **Untangle Wires** when the Cards are already where you want them. Both are available from the Canvas context menu and can be undone. Untangling changes the visual order of ports while preserving the connections and the way the Workflow runs.
+Use **Arrange** to place Cards and reduce wire crossings. Use **Untangle Wires** when the Cards are already where you want them. Both are available from the Canvas context menu and can be undone. Untangling changes the visual order of ports while preserving the connections and the way the Workflow runs. Arranging also adds a junction to an output that feeds three or more inputs: a dot where its wires split. Drag the dot to re-route those wires, or add and remove one from the Card's context menu, also on an output that feeds two inputs; Arranging keeps a junction placed there. A junction is only presentation; the connections stay from the output to each input.
 
 Select several Cards and choose **Group Selection** to keep them together on the Canvas. To reuse another Workflow, use the import button by **Add Card** in the sidebar. It copies the selected project into `externals` as a Card in Card. Its boundary maps the outer ports to steps inside, which you can open by double-clicking the Card.
 
@@ -59,9 +61,30 @@ Select several Cards and choose **Group Selection** to keep them together on the
 
 Run the Workflow once to save its inputs. For example, open a copy of **Visualization → report**, run it, and change the aggregate Card's `offset`. Choose **Run from Here Downstream** on that Card to update the figures and report without running unrelated steps. Choose **Run Only This Card (Last Inputs)** to test just one figure using its saved input. A Card that needs an input without a saved value reports it as missing.
 
+A run from a Card, or one that uses saved inputs, is a partial run: it is for checking and exploring. It updates the figures and the report, but it never gets the completed-trial mark, and [Version History](Versions.md#the-version-tree) counts it apart from whole runs. Saved inputs are each Card's latest inputs, which a partial run may have replaced, so after changing upstream conditions, and before you rely on a result, run the whole Workflow from its trigger: only a whole trial settles a result.
+
+You can keep editing while a run is in progress. The run keeps the revision it started with, and the run control shows **Running rev N (edits apply to the next run)** once a later revision is saved. Files of a Card the run has yet to evaluate stay as they are until it ends: a save that changes them is refused with that reason.
+
 Use the bottom **Timeline** to see which steps ran. Select a Card there to inspect its log, or open **Card settings → Run History** to choose an earlier invocation. [Run history](RunHistory.md)
 
 A thick wire carries a batch of values. Its count shows how many items are in that batch. Connect it to a Collect Card to pass one `Collected` list to the next step. [Run lists and Collect](design/Workflow.md#run-lists-and-collect)
+
+## Checkpoints
+
+A checkpoint tells you when a run gets somewhere, so you can step away from a long run. Choose **Add Card → Checkpoint** (**チェックポイント**): a round pill with a flag. Wire the output you want to hear about into it. It passes what reached it on unchanged, so it can also sit in the middle of a chain, for example between training and evaluation.
+
+In the checkpoint's settings, under **Notification** (**通知**):
+
+- **Title**: empty uses the Card's name.
+- **Body**: plain text. `${input}` is the whole value that arrived, as short text, and `${input.loss}` or `${input.metrics.loss}` is one of its fields, for example `loss ${input.loss} at epoch ${input.epoch}`. A field the input does not have becomes empty; after you save, the settings point it out.
+- **Sound**: **None**, a preset (**できた** is the default, then **きらり**, **ぽこん**, **ふわり**, **とんとん**) or a sound file of the project. Type in the search field to narrow the list by name, and press the play button to listen. A project's sounds live in its `sounds/` folder, next to `tsugumi.json`: put a `.wav` (or `.aif`, `.aiff`, `.caf`, `.mp3`, `.m4a`) file there, in a subfolder if you like, and it is listed by its path, such as `sounds/bell.wav`. `sounds/` is versioned with the project, like `templates/` ([The project folder](Reference.md#the-project-folder)). Sound files elsewhere in the project are not offered.
+
+When a run reaches the checkpoint:
+
+- **Mac**: a notification with the title, 「project · checkpoint」 and the body, with the sound. The first time, macOS asks whether Tsugumi may send notifications; you decide there and in System Settings. Clicking the notification brings the project's window forward with the checkpoint selected and that run's log open.
+- **Web**: a browser notification when the browser allows them, otherwise a note at the corner of the page with a button to allow them. The page plays the sound. Clicking either shows the checkpoint and the run.
+- **Canvas**: the pill shows when the latest run reached it (「学習の終わり · 19:42」) in the accent colour, or 「届かず」 when an upstream Card failed and the run never got there. A checkpoint that was not reached sends nothing.
+- **Timeline and run history**: a flag marks the time it was reached, labelled with its title; click it to select the checkpoint and that run. The run keeps what was sent. [Checkpoints in a run](RunHistory.md#checkpoints-in-a-run) · [How checkpoints work](design/Workflow.md#checkpoints)
 
 ## Live displays
 
@@ -83,15 +106,17 @@ On Mac, the app and the installed browser command use the project's environment 
 - How the screen is organised, and the settings: [The screen](#the-screen)
 - Installation, and how API keys are handled: [Installation and development builds](INSTALL.md), [What is sent to the model](design/security.md#what-is-sent-to-the-model)
 
-## Manage build and scratch space
+## Manage build cache space
 
-Open **Settings → project → Build Cache** in Mac or Web. Review the shared total, per-project build cache, last root use and each project's total run scratch. **Delete** beside an open project removes its build registrations; open a closed project first to use that action. **Clean shared store** in the Mac app's External Connections settings then removes unrooted store paths. Shared dependencies can stay because another project still keeps them. For this project, select individual past scratch folders and review the selected total, then choose **Delete selected scratch…**. A folder whose size cannot be measured shows **Unknown**; the selected total excludes unknown sizes. The latest run stays available for reruns; older scratch remains until a person deletes it, including after restarting.
+Open **Settings → project → Build Cache** in Mac or Web. Review the shared total, per-project build cache and last root use. **Delete** beside an open project removes its build registrations; open a closed project first to use that action. **Clean shared store** in the Mac app's External Connections settings then removes unrooted store paths. Shared dependencies can stay because another project still keeps them.
 
-Opening this Settings pane measures build and scratch usage. Build sizes use NAR estimates; scratch sizes sum file lengths without following links. Errors and unknown sizes are shown explicitly. There is no background polling or large-cache notice. For scratch lifetime and retained copies, see [Run history](RunHistory.md#copy-or-delete-history).
+Opening this Settings pane measures build usage. Build sizes use NAR estimates. Errors and unknown sizes are shown explicitly. There is no background polling or large-cache notice.
+
+Run scratch needs no cleanup: the runtime erases each invocation's scratch when it ends. See [Run history](RunHistory.md#copy-or-delete-history).
 
 ## Card settings and app settings
 
-Card names appear on the Canvas and in lists, history, comparisons and chat references. Editing the display name writes `title` in the Card's README. Tools, file paths and connections identify the Card by its id. The UI shows that id if the README cannot be read.
+Card names appear on the Canvas and in lists, history and chat references. Editing the display name writes `title` in the Card's README. Tools, file paths and connections identify the Card by its id. The UI shows that id if the README cannot be read.
 
 Open a Card's settings to edit its working copy, then choose **Apply**. A parameter edit rewrites its current literal in `params.nix` and preserves the surrounding source. Settings JSON, Card settings and project settings use the same revision check. Inline value edits use the revision at which editing began; leaving an unchanged value does not save it. Text entered while Apply or Save is pending stays unapplied after the submitted text is saved. If another save conflicts, choose **Overwrite** or **Keep edits and reload**; the latter keeps your previous text available to reapply. Tabs include Source, Ports, Comments, Nix Definition, Run History and Artifacts; the available tabs depend on the Card's kind. Run history and artifacts remain readable while running, but changes to Cards and closing a running project are blocked.
 
@@ -103,7 +128,7 @@ Use the app settings for language, appearance, model connections, Skills and sho
 
 The Mac app shows one project or Home per window. **⌘⇧N** adds a Home window; **⌘N**, **⌘O**, demos and duplicates open in a new window. Opening an already open project brings its window forward. **⌘W** saves and closes that project; **⌘Q** checks unsaved changes across windows. The shared VM supports up to 16 open projects.
 
-Closing a project window leaves its execution environment resident. Stop it explicitly through the environment controls when it should end. Workflows, history, chats and selections are separate; API keys, app settings and the shared VM/store are shared. The Web UI uses [one project per browser tab](WebUI.md#several-projects). Only one UI connection can open each project at a time.
+Closing a project window leaves its execution environment resident. Stop it explicitly through the environment controls when it should end. Workflows, history, chats and selections are separate; API keys, app settings and the shared VM/store are shared. The Web UI uses [one project per browser tab](WebUI.md#several-projects). Several UI connections can open the same project and present the same live Card view.
 
 ## Working with the Agent
 
@@ -127,11 +152,13 @@ Turn on **Draw thoughts** below the chat input for model-written activity summar
 
 ### Skills and conversations
 
-Add Skill folders in settings or keep Skills under the project's `skills/`; call one with **$name**. Use the conversation list to open or compact a conversation. Turn on **Web search** under **API** only when you want the provider to receive search terms. [Search and privacy](design/security.md#web-search)
+Add Skill folders in settings or keep Skills under the project's `skills/`; call one with **$name**. Use the conversation list to open or compact a conversation. **Web search** under **API** is on by default; turn it off when the provider should receive no search terms. [Search and privacy](design/security.md#web-search)
 
-Project conversations are saved in `.tsugumi/agent.sqlite`, outside git, alongside the project's run records. Copy the whole project folder, including `.tsugumi/`, to keep what the Agent said and did and the records linked in its replies. Stop the Agent service before copying. Home conversations stay on the host. API keys, provider settings and access grants stay on the host too: approve project and attached-folder access again on another machine. The Mac app, Web UI and plugin use the same Agent service. Open a copied project to see its saved chats in the conversation list. Deleting a conversation removes it from its project. Resetting host state keeps project conversations. [Storage and deletion](design/security.md#8-where-data-is-kept-and-how-to-delete-it)
+Project conversations are saved in `.tsugumi/sessions/`, one readable JSONL file per conversation, outside git, alongside the project's run records. Copy the whole project folder, including `.tsugumi/`, to keep what the Agent said and did and the records linked in its replies. Stop the Agent service before copying. Home conversations stay on the host. API keys, provider settings and access grants stay on the host too: approve project and attached-folder access again on another machine. The Mac app, Web UI and plugin use the same Agent service. Open a copied project to see its saved chats in the conversation list. Deleting a conversation removes it from its project. Resetting host state keeps project conversations. [Storage and deletion](design/security.md#8-where-data-is-kept-and-how-to-delete-it)
 
 One host service at a time can open a project's conversations. If another host service has them open, the chat shows its application name and process ID (PID) when it can verify them. Quit the indicated host service and click **Reload** (`再読込`) to open the conversations here. On a Mac, you can find the host process by its PID in Activity Monitor. Host services can keep running after their browser tab or last project window closes.
+
+When a run the Agent started in a conversation ends after its answer, the conversation continues on its own once, with a note row such as **Run #12 ended (failed) — continuing**, so the Agent can look at the outcome. This does not happen after you wrote another message or stopped the answer (**Continue** stays yours), and it waits while a turn is still running. Turn it off for a conversation with **Continue When a Run the Agent Started Ends** in the chat's **⋯** menu.
 
 An interrupted conversation stays interrupted when opened, refreshed, reconnected or after a service restart. The chat shows the operation recorded by the core at interruption (including the tool call and its arguments, when applicable). Choose **Resume** to continue, or send a new message. Resuming reconciles in-flight tool calls against their durable receipts; it does not blindly run them again. Work still running in the core can be observed from another window without resuming it.
 

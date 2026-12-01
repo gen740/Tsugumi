@@ -11,9 +11,9 @@ export function cardIds<T extends ProjectSession>(s: T): T {
   const issued = new Set<string>()
   s.cardIdProvider = async (name, prefix) => {
     const stem = cardStem(name)
-    const scope = [...s.effectiveExternals].find(([p]) => p === prefix)?.[1]
+    const scope = [...s.externals].find(([p]) => p === prefix)?.[1]
     const used = new Set(prefix ? [...(scope?.definitions.keys() ?? [])] : [
-      ...s.definitionDrafts.keys(), ...s.cards([]).map((c) => str(get(c, 'id')) ?? ''),
+      ...s.confirmedDefinitionDrafts.keys(), ...s.cards([]).map((c) => str(get(c, 'id')) ?? ''),
     ])
     let id = stem
     for (let n = 2; used.has(id) || issued.has(prefix + id); n++) id = stem.slice(0, 63 - String(n).length) + '_' + n

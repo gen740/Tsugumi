@@ -7,7 +7,7 @@ import { birdColor, helperClear, HelperTeam, leadColor } from '../model/helperBi
 import { LiveCode, LiveCodePlayer, PANEL, panelFrame, panelFreeFrame, panelScale, panelsNow, panelsShown, panelTail } from '../model/liveCode'
 import { useObserve } from '../model/observable'
 import { prefs } from '../model/prefs'
-import { CardKey } from '../model/session'
+import { CardKey } from '../model/documentValues'
 import { L } from '../i18n'
 
 type Pt = { x: number; y: number }

@@ -11,7 +11,7 @@ Card names appear throughout the UI; exact identifiers remain in tool arguments 
 
 Install the command using the [installation guide](INSTALL.md#using-it-in-the-browser-the-tsugumi-command). `tsugumi-hostd` serves the Web UI whenever it runs with a built page: run `tsugumi web` to start the host when none runs and open a page, or `tsugumi web <project folder>` to show that project. The command prints the page's URL and returns; hostd, project environments and core conversations remain resident. Stop a project's environment explicitly when its execution should end.
 
-Showing is one hostd request (`ShowRequest` in `protocol/agent.fbs`) for the user and for Agents alike: a page that shows the project (a browser tab or a window of the Mac app, which then comes forward), or one on Home, is told to; when no page is free, hostd opens the Web UI with the system's opener (`open`, `xdg-open`, or the Windows browser in WSL). It never launches the desktop app: the app's windows are pages only while you have it open. The app carries the built page, so a hostd it starts serves the Web UI too. The default port is 8780; an occupied port is replaced by a free one. Use `tsugumi update` to install the latest stable distribution; a running host keeps its version until it stops.
+Showing is one hostd request (`ShowRequest` in `protocol/agent.fbs`) for the user and for Agents alike: a page that shows the project (a browser tab or a window of the Mac app, which then comes forward), or one on Home, is told to; when no page is free, hostd opens the Web UI with the system's opener (`open`, `xdg-open`, or the Windows browser in WSL). hostd never launches the desktop app: the app's windows are pages only while you have it open. The `tsugumi` command inside the app (`Contents/Helpers/tsugumi`) opens the app instead of a browser when no window is free ([Using it from Codex](codex.md)). The app carries the built page, so a hostd it starts serves the Web UI too. The default port is 8780; an occupied port is replaced by a free one. Use `tsugumi update` to install the latest stable distribution; a running host keeps its version until it stops.
 
 Register a Linux worker under **Settings → Execution service** to run individual Code Cards remotely. [Remote execution](RemoteExecution.md)
 
@@ -31,7 +31,7 @@ The installed Mac command uses the release app's support directory by default. A
 | --- | --- |
 | API keys | Stored by the shared hostd, the same keys as the app. [Credential handling](design/security.md#7-the-models-api-keys-agent) |
 | VM, store, project control folders | `~/Library/Application Support/Tsugumi/`; override with `TSUGUMI_SUPPORT_DIR` |
-| Recent projects | `recent-projects.json` under hostd's state directory; shared by clients of that service |
+| Recent projects | `recent-projects.bin` (FlatBuffers, `protocol/host_state.fbs`) under hostd's state directory; shared by clients of that service |
 | Default project destination | `~/Documents/Tsugumi` |
 | Settings, Skill folders, ChatGPT accounts and scripted guide progress | hostd's one `desktop` profile per host, shared by the app and every page |
 
@@ -93,10 +93,12 @@ Starting the repository's daemon directly on a Mac uses Seatbelt. Review its [we
 
 ## Several projects
 
-Each browser tab can open a different project. Opening a project in a second UI connection returns `project_in_use` while the first UI is connected. Opening another project, a demo or a duplicate can use a new tab. Returning Home closes project windows and observation. Reopening the project reconnects to the project daemon and active conversations.
+Each browser tab can open a different project, and several tabs and Mac app windows can open the same project at once: the project daemon treats them as one UI. Each of them shows a Card view from the Card's next `view_open` after it opened the project, and no earlier messages are replayed ([display messages](design/CardABI.md#display-messages)). Returning Home closes that tab's project windows and stops its observation; the project's runs and Card view sessions go on for the Cards and the other tabs and windows. Reopening the project reconnects to the project daemon and active conversations.
+
+A view window in the page has no close button. Minimizing it to the strip at the bottom left keeps it receiving messages, sound and input; only drawing pauses. Only a Card closes its view, by calling `view_close`; a view that wants a close button sends a message to its Card.
 
 ## Shortcuts
 
 The defaults are the same as in the macOS version and can be changed under App Settings > Shortcuts (saved in the browser's localStorage).
-There are single-key operations that work only while the Canvas has focus (`s` settings, `a` artifacts, `l` logs, `f` fold, `c` duplicate, `0` fit all, `1` 100%, `g` group, `e` add a Draft and so on), and operations that work anywhere (⌘R run, ⌘. stop, ⌥⌘J chat, ⌥⌘L logs, ⌥⌘T timeline, ⌃` terminal and so on).
+There are single-key operations that work only while the Canvas has focus (`s` settings, `a` artifacts, `l` logs, `c` duplicate, `0` fit all, `1` 100%, `g` group, `e` add a Draft and so on), and operations that work anywhere (⌘R run, ⌘. stop, ⌥⌘J chat, ⌥⌘L logs, ⌥⌘T timeline, ⌃` terminal and so on).
 Outside macOS, use Ctrl in place of ⌘. Keys the browser reserves (⌘W, ⌘T, ⌘N, ⌘Q and the like) never reach the page even if assigned.

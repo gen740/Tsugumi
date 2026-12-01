@@ -8,7 +8,7 @@ import WebKit
 @testable import TsugumiApp
 @testable import TsugumiViewPresentation
 
-private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpening {
+private func opening(_ id: UUID = UUID(), type: CardViewType = .html) -> CardViewOpening {
   CardViewOpening(id: id, card: ["plot"], name: "chart", type: type, mode: .panel, width: 0, height: 0)
 }
 
@@ -21,16 +21,15 @@ private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpen
   #expect(box.pending == [.data(Data([2])), .data(Data([3]))])
 }
 
-@MainActor @Test func sameNameSessionsKeepIndependentQueuesUntilClosed() async throws {
+@MainActor @Test func sameNameSessionsKeepIndependentQueuesUntilTheirCardClosesThem() {
   let presentation = CardViewPresentation()
   let first = opening(), second = opening()
   var credits: [Int] = []
-  var closed: [UUID] = []
   for view in [first, second] {
     presentation.open(view, files: CardViewFiles { _, _ in
       try await Task.sleep(for: .seconds(300))
       throw CardViewFileError.unavailable
-    }, send: { _, _ in }, close: { closed.append(view.id) })
+    }, send: { _, _ in })
   }
 
   presentation.receive(first.id, bytes: Data([1])) { credits.append(1) }
@@ -38,16 +37,30 @@ private func opening(_ id: UUID = UUID(), type: String = "html") -> CardViewOpen
   presentation.receive(first.id, bytes: Data([3])) { credits.append(3) }
   #expect(credits.isEmpty)
 
-  presentation.close(first.id)
-  presentation.close(first.id)
+  #expect(presentation.sessionClosed(first.id)?.id == first.id)
+  #expect(presentation.sessionClosed(first.id) == nil)
   #expect(credits == [1, 3])
   #expect(presentation.openings.map(\.id) == [second.id])
   presentation.receive(first.id, bytes: Data([4])) { credits.append(4) }
-  #expect(presentation.sessionClosed(second.id)?.id == second.id)
-  #expect(presentation.sessionClosed(second.id) == nil)
+  #expect(presentation.closeAll().map(\.id) == [second.id])
+  #expect(presentation.isEmpty)
   #expect(credits == [1, 3, 4, 2])
-  try await waitForModel("the user close reached the relay") { presentation.isIdle }
-  #expect(closed == [first.id])
+}
+
+// Only a Card ends a session: the close button of a view the Card opened as a
+// window minimizes it, and the session stays open in this UI.
+@MainActor @Test func aCardViewWindowsCloseButtonKeepsTheSession() throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  let view = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: .html,
+                             mode: .window, width: 320, height: 200)
+  presentation.open(view, files: .unavailable, send: { _, _ in })
+  defer { presentation.closeAll() }
+  let window = try #require(presentation.window(of: view.id))
+  window.performClose(nil)
+  #expect(presentation.openings.map(\.id) == [view.id])
+  #expect(presentation.window(of: view.id) === window)
+  #expect(window.contentView != nil)
 }
 
 @MainActor @Test func viewFilesAreReadPageByPageWithinTheLimit() async throws {
@@ -151,14 +164,14 @@ private func viewDocument(_ out: Outside) -> String {
 
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
   let presentation = CardViewPresentation()
-  let view = opening(type: "dawn")
+  let view = opening(type: .dawn)
   var requested = false
   let files = CardViewFiles { id, offset in
     #expect(id == view.id && offset == 0)
     requested = true
     throw CardViewFileError.unavailable
   }
-  presentation.open(view, files: files, send: { _, _ in }, close: {})
+  presentation.open(view, files: files, send: { _, _ in })
   defer { presentation.closeAll() }
   let deadline = ContinuousClock.now + .seconds(2)
   while !requested && ContinuousClock.now < deadline {
@@ -172,10 +185,10 @@ private func viewDocument(_ out: Outside) -> String {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()
   let markdown = CardViewOpening(id: UUID(), card: ["report"], name: UUID().uuidString,
-                                 type: "html", mode: .panel, width: 400, height: 300)
-  let dawn = opening(type: "dawn")
+                                 type: .html, mode: .panel, width: 400, height: 300)
+  let dawn = opening(type: .dawn)
   for panel in [markdown, dawn] {
-    presentation.open(panel, files: .unavailable, send: { _, _ in }, close: {})
+    presentation.open(panel, files: .unavailable, send: { _, _ in })
   }
   defer { presentation.closeAll() }
   #expect(presentation.panelOpenings.map(\.id) == [markdown.id, dawn.id])
@@ -193,10 +206,63 @@ private func viewDocument(_ out: Outside) -> String {
   #expect(presentation.panelOpenings.map(\.id) == [dawn.id])
 }
 
+private func onePixelPNG() throws -> Data {
+  let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
+                                             samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  return try #require(bitmap.representation(using: .png, properties: [:]))
+}
+
+@MainActor @Test func aRunsPicturesStandInTheirViewsPlacesUntilALiveViewReplacesThem() async throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  defer { presentation.closeAll() }
+  let png = try onePixelPNG()
+  let panel = opening(type: .picture)
+  let window = CardViewOpening(id: UUID(), card: ["plot"], name: UUID().uuidString, type: .picture,
+                               mode: .window, width: 320, height: 200)
+  presentation.showPicture(panel, png: png, run: "run-1")
+  presentation.showPicture(window, png: png, run: "run-1")
+  // A picture is in the view's place but is no live view.
+  #expect(presentation.panelOpenings.map(\.id) == [panel.id])
+  #expect(presentation.isPicture(panel.id) && presentation.isPicture(window.id))
+  #expect(presentation.openings.isEmpty)
+  #expect(presentation.window(of: window.id) != nil)
+  await #expect(throws: (any Error).self) { _ = try await presentation.snapshot(session: panel.id) }
+
+  // A new run that opens the same view replaces its picture with the live view.
+  let live = opening(type: .html)
+  presentation.open(live, files: .unavailable, send: { _, _ in })
+  #expect(!presentation.isPicture(panel.id))
+  #expect(presentation.panelOpenings.map(\.id) == [live.id])
+  #expect(presentation.openings.map(\.id) == [live.id])
+
+  // Deleting the run's pictures takes the rest away; closing all reports only live views.
+  presentation.removePictures { $0 == "run-1" }
+  #expect(presentation.window(of: window.id) == nil)
+  #expect(presentation.closeAll().map(\.id) == [live.id])
+}
+
+@MainActor @Test func aViewThatCannotBeCapturedAtRunEndGoesAway() async {
+  let presentation = CardViewPresentation()
+  let view = opening(type: .html)
+  presentation.open(view, files: .unavailable, send: { _, _ in })
+  // The html page never loaded, so there is nothing to capture.
+  #expect(await presentation.freeze(view.id, run: "run-1") == nil)
+  #expect(presentation.openings.isEmpty && !presentation.isPicture(view.id))
+  #expect(presentation.panelOpenings.isEmpty)
+}
+
 // A small Wasm module with one page of memory and the required view exports.
 @MainActor @Test func dawnModuleChecksAllowedImportsWithoutAGPU() throws {
   func section(_ id: UInt8, _ data: [UInt8]) -> [UInt8] {
-    [id, UInt8(data.count)] + data
+    // The size as unsigned LEB128.
+    var size: [UInt8] = [], rest = data.count
+    repeat {
+      size.append(UInt8(rest & 0x7f) | (rest > 0x7f ? 0x80 : 0))
+      rest >>= 7
+    } while rest > 0
+    return [id] + size + data
   }
   func name(_ text: String) -> [UInt8] { [UInt8(text.utf8.count)] + Array(text.utf8) }
   let parameters: [[UInt8]] = [
@@ -204,25 +270,39 @@ private func viewDocument(_ out: Outside) -> String {
     [0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7d],
     [0x7f, 0x7f, 0x7d, 0x7e],
     [0x7f, 0x7e],
+    // The window requests: (i32 i32 i32), (i32) and (i32 i32), each -> i32.
+    [0x7f, 0x7f, 0x7f],
+    [0x7f],
+    [0x7f, 0x7f],
   ]
-  let types: [UInt8] = [4] + parameters.flatMap { [0x60, UInt8($0.count)] + $0 + [1, 0x7f] }
-  func module(forbiddenImport: Bool) -> [UInt8] {
+  let types: [UInt8] = [UInt8(parameters.count)] + parameters.flatMap { [0x60, UInt8($0.count)] + $0 + [1, 0x7f] }
+  /// `imports`: module, name and type index of each function import.
+  func module(_ imports: [(String, String, UInt8)]) -> [UInt8] {
     var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
     bytes += section(1, types)
-    if forbiddenImport { bytes += section(2, [1] + name("env") + name("x") + [0, 0]) }
+    if !imports.isEmpty {
+      bytes += section(2, [UInt8(imports.count)] + imports.flatMap { name($0.0) + name($0.1) + [0, $0.2] })
+    }
     bytes += section(3, [4, 0, 1, 2, 3])
     bytes += section(5, [1, 0, 1])
     var exports: [UInt8] = [5] + name("memory") + [2, 0]
     for (index, member) in ["abi", "start", "resize", "draw"].enumerated() {
-      exports += name("tsugumi_view_" + member) + [0, UInt8(index + (forbiddenImport ? 1 : 0))]
+      exports += name("tsugumi_view_" + member) + [0, UInt8(index + imports.count)]
     }
     bytes += section(7, exports)
     bytes += section(10, [4] + Array(repeating: [4, 0, 0x41, 0, 0x0b], count: 4).flatMap { $0 })
     return bytes
   }
-  #expect(dawnModuleError(module(forbiddenImport: false)) == nil)
-  let diagnostic = try #require(dawnModuleError(module(forbiddenImport: true)))
+  #expect(dawnModuleError(module([])) == nil)
+  let diagnostic = try #require(dawnModuleError(module([("env", "x", 0)])))
   #expect(diagnostic.contains("env"))
+  // notify, drag_regions, request_size and copy are in the view ABI.
+  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_notify", 4),
+                                  ("tsugumi", "tsugumi_view_drag_regions", 6),
+                                  ("tsugumi", "tsugumi_view_request_size", 6),
+                                  ("tsugumi", "tsugumi_view_copy", 5)])) == nil)
+  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_notify", 3)]))?.contains("tsugumi_view_notify") == true)
+  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_paste", 5)])) != nil)
 }
 
 @Test func dawnMapsPhysicalKeysToUSBHID() {
@@ -259,4 +339,224 @@ private func viewDocument(_ out: Outside) -> String {
   #expect(usage("space") == 0x2c && usage("return") == 0x28 && usage("escape") == 0x29)
   #expect(usage("left") == 0x50 && usage("right") == 0x4f && usage("up") == 0x52 && usage("down") == 0x51)
   #expect(UIScript.keyCodes["f13"] == nil)
+}
+
+@Test func cardViewLinkEndsFollowTheCardAndThePanel() {
+  let id = UUID()
+  let card = CGRect(x: 0, y: 0, width: 200, height: 100)
+  let panel = CGRect(x: 400, y: 20, width: 300, height: 200)
+  let link = CardViewLink(panel: id, card: "plot", cardRect: card, panelRect: panel)
+  // Across, on the facing edges, in the middle of the stretch they share.
+  #expect(link.horizontal)
+  #expect(link.a == CGPoint(x: 200, y: 60))
+  #expect(link.b == CGPoint(x: 400, y: 60))
+
+  // The Card moves down: both ends follow to the middle of what they now share.
+  let moved = CardViewLink(panel: id, card: "plot", cardRect: card.offsetBy(dx: 0, dy: 80), panelRect: panel)
+  #expect(moved.a == CGPoint(x: 200, y: 130))
+  #expect(moved.b == CGPoint(x: 400, y: 130))
+
+  // The panel moves below the Card: the link runs down between them.
+  let below = CardViewLink(panel: id, card: "plot", cardRect: card,
+                           panelRect: CGRect(x: 50, y: 300, width: 300, height: 200))
+  #expect(!below.horizontal)
+  #expect(below.a == CGPoint(x: 125, y: 100))
+  #expect(below.b == CGPoint(x: 125, y: 300))
+}
+
+@MainActor @Test func cardViewLinksGoAwayWithTheirPanels() {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  // One panel per view, however often the Card is called: one link each.
+  let chart = opening(), table = opening()
+  let elsewhere = CardViewOpening(id: UUID(), card: ["outer", "inner"], name: "log", type: .html,
+                                  mode: .panel, width: 0, height: 0)
+  for view in [chart, table, elsewhere] {
+    presentation.open(view, files: .unavailable, send: { _, _ in })
+  }
+  defer { presentation.closeAll() }
+  let rects = [chart.id: CGRect(x: 300, y: 0, width: 200, height: 100),
+               table.id: CGRect(x: 300, y: 200, width: 200, height: 100),
+               elsewhere.id: CGRect(x: -300, y: 0, width: 200, height: 100)]
+  var folded: Set<UUID> = []
+  func links() -> [CardViewLink] {
+    let shown = CardViewPanelPlacer.shown(presentation.panelOpenings, folded: folded)
+    return CardViewLink.links(shown.map { (id: $0.id, card: key($0.card), rect: rects[$0.id]!) }) {
+      $0 == "plot" ? CGRect(x: 0, y: 0, width: 200, height: 100) : nil
+    }
+  }
+  // Only a Card on this canvas gets a line.
+  #expect(links().map(\.panel) == [chart.id, table.id])
+  #expect(links().allSatisfy { $0.card == "plot" })
+
+  folded.insert(chart.id)
+  #expect(links().map(\.panel) == [table.id])
+  presentation.detachPanel(table.id)
+  #expect(links().isEmpty)
+  folded.remove(chart.id)
+  #expect(links().map(\.panel) == [chart.id])
+}
+
+// Folding hides a panel and its line; it stays open, keeps its place and
+// still takes the Card's data. Unfolding brings it back where it was, or
+// beside its Card when it never had a place.
+@MainActor @Test func foldingAPanelHidesItAndUnfoldingRestoresIt() async throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  let placed = CardViewOpening(id: UUID(), card: ["collect"], name: "markdown", type: .html,
+                               mode: .panel, width: 0, height: 0)
+  let never = CardViewOpening(id: UUID(), card: ["collect"], name: "plot", type: .html,
+                              mode: .panel, width: 0, height: 0)
+  // The view's file arrives only when the test lets it: until then its data waits for it.
+  var release: CheckedContinuation<Void, Never>?
+  let files = CardViewFiles { _, _ in
+    await withCheckedContinuation { release = $0 }
+    return CardViewFilePage(bytes: Data("<p>ok</p>".utf8), eof: true, nextOffset: nil)
+  }
+  presentation.open(placed, files: files, send: { _, _ in })
+  presentation.open(never, files: .unavailable, send: { _, _ in })
+  defer { release?.resume(); presentation.closeAll() }
+  let card = CGRect(x: 0, y: 0, width: 200, height: 100)
+  let none = CardViewPanelPlacer.Obstacles(rects: [card], wires: [])
+  var folded: Set<UUID> = []
+  func place(_ placements: [UUID: CanvasCardViewPlacement]) -> [UUID: CanvasCardViewPlacement] {
+    CardViewPanelPlacer.placeNew(CardViewPanelPlacer.shown(presentation.panelOpenings, folded: folded),
+                                 in: "", placements: CardViewPanelPlacer.kept(placements, for: presentation.panelOpenings),
+                                 cardRect: { $0 == "collect" ? card : nil }, obstacles: none)
+  }
+  func links(_ placements: [UUID: CanvasCardViewPlacement]) -> [UUID] {
+    let shown = CardViewPanelPlacer.shown(presentation.panelOpenings, folded: folded)
+    return CardViewLink.links(shown.compactMap { o in placements[o.id].map { (id: o.id, card: key(o.card), rect: $0.rect) } }) {
+      $0 == "collect" ? card : nil
+    }.map(\.panel)
+  }
+
+  folded = [never.id]
+  var placements = place([:])
+  placements[placed.id]?.rect.origin = CGPoint(x: 900, y: -400)
+  let moved = try #require(placements[placed.id]?.rect)
+  #expect(placements[never.id] == nil, "a folded panel is not placed")
+
+  folded.insert(placed.id)
+  placements = place(placements)
+  #expect(links(placements).isEmpty, "folded: no panel and no line")
+  #expect(placements[placed.id]?.rect == moved, "its place is kept")
+  #expect(Set(presentation.openings.map(\.id)) == [placed.id, never.id], "folding closes nothing")
+
+  // A folded view still takes the Card's data: it is queued for the view, not dropped.
+  var delivered = false
+  presentation.receive(placed.id, bytes: Data("next".utf8)) { delivered = true }
+  #expect(!delivered)
+  var dropped = false
+  presentation.receive(UUID(), bytes: Data("x".utf8)) { dropped = true }
+  #expect(dropped, "data for a view that is not open is completed at once")
+
+  folded = []
+  placements = place(placements)
+  #expect(placements[placed.id]?.rect == moved, "back where it was")
+  let fresh = try #require(placements[never.id]?.rect)
+  #expect(!fresh.intersects(card) && !fresh.intersects(moved), "beside its Card")
+  #expect(Set(links(placements)) == [placed.id, never.id])
+}
+
+// A panel belongs to the canvas that shows its Card: a Card inside a Card in
+// Card has its panel on the inner canvas, and on no other.
+@MainActor @Test func cardViewPanelsGoOnTheCanvasOfTheirCard() {
+  let inner = CardViewOpening(id: UUID(), card: ["outer", "inner", "collect"], name: "markdown", type: .html,
+                              mode: .panel, width: 0, height: 0)
+  let top = CardViewOpening(id: UUID(), card: ["report"], name: "markdown", type: .html,
+                            mode: .panel, width: 0, height: 0)
+  #expect(CardViewPanelPlacer.scope(of: inner.card) == "outer/inner")
+  #expect(CardViewPanelPlacer.scope(of: top.card) == "")
+  let card = CGRect(x: 0, y: 0, width: 200, height: 100)
+  let cards: [CardKey: CGRect] = ["outer": card, "report": card.offsetBy(dx: 0, dy: 300),
+                                  "outer/inner": card, "outer/inner/collect": card]
+  let none = CardViewPanelPlacer.Obstacles(rects: [], wires: [])
+  func place(_ scope: CardKey, _ placements: [UUID: CanvasCardViewPlacement] = [:]) -> [UUID: CanvasCardViewPlacement] {
+    CardViewPanelPlacer.placeNew([inner, top], in: scope, placements: placements,
+                                 cardRect: { cards[$0] }, obstacles: none)
+  }
+  let atTop = place("")
+  #expect(Set(atTop.keys) == [top.id])
+  let atOuter = place("outer", atTop)
+  #expect(Set(atOuter.keys) == [top.id], "the outer canvas does not take the inner Card's panel")
+  let atInner = place("outer/inner", atOuter)
+  #expect(atInner[inner.id]?.scope == "outer/inner")
+  #expect(atInner[top.id]?.scope == "")
+}
+
+@MainActor @Test func aNewCardViewPanelCoversNeitherItsCardNorAnotherPanel() throws {
+  let card = CGRect(x: 0, y: 0, width: 200, height: 100)
+  let a = CardViewOpening(id: UUID(), card: ["s", "collect"], name: "markdown", type: .html,
+                          mode: .panel, width: 0, height: 0)
+  let b = CardViewOpening(id: UUID(), card: ["s", "collect"], name: "plot", type: .html,
+                          mode: .panel, width: 900, height: 700)
+  // Another Card to its right, and a wire leaving it downward.
+  let other = CGRect(x: 300, y: -40, width: 200, height: 160)
+  var wire = Path()
+  wire.move(to: CGPoint(x: 100, y: 100))
+  wire.addLine(to: CGPoint(x: 100, y: 700))
+  let obstacles = CardViewPanelPlacer.Obstacles(rects: [card, other], wires: [wire])
+  let placed = CardViewPanelPlacer.placeNew([a, b], in: "s", placements: [:],
+                                            cardRect: { $0 == "s/collect" ? card : nil }, obstacles: obstacles)
+  let ra = try #require(placed[a.id]?.rect), rb = try #require(placed[b.id]?.rect)
+  // A modest size, also when the Card asks for more.
+  #expect(ra.size == CGSize(width: 400, height: 280))
+  #expect(rb.size == CGSize(width: 480, height: 360))
+  for r in [ra, rb] {
+    #expect(!r.intersects(card) && !r.intersects(other) && !obstacles.blocks(r))
+    // Next to its Card, with room for the line.
+    let gap = max(r.minX - card.maxX, card.minX - r.maxX, r.minY - card.maxY, card.minY - r.maxY)
+    #expect(gap >= CardViewPanelPlacer.cardGap && gap < 200)
+  }
+  #expect(!ra.intersects(rb))
+}
+
+// Closing the window of a detached panel docks it back: the same session is a
+// panel on its Card's canvas again, beside its Card, with its line; nothing is closed.
+@MainActor @Test func closingADetachedPanelsWindowDocksItBesideItsCard() throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  let view = CardViewOpening(id: UUID(), card: ["outer", "collect"], name: UUID().uuidString, type: .html,
+                             mode: .panel, width: 0, height: 0)
+  presentation.open(view, files: .unavailable, send: { _, _ in })
+  defer { presentation.closeAll() }
+  let card = CGRect(x: 0, y: 0, width: 200, height: 100)
+  let none = CardViewPanelPlacer.Obstacles(rects: [card], wires: [])
+  func place(_ placements: [UUID: CanvasCardViewPlacement]) -> [UUID: CanvasCardViewPlacement] {
+    CardViewPanelPlacer.placeNew(presentation.panelOpenings, in: "outer",
+                                 placements: CardViewPanelPlacer.kept(placements, for: presentation.panelOpenings),
+                                 cardRect: { $0 == "outer/collect" ? card : nil }, obstacles: none)
+  }
+  var placements = place([:])
+  placements[view.id]?.rect.origin = CGPoint(x: 2000, y: 2000)
+
+  presentation.detachPanel(view.id)
+  placements = place(placements)
+  #expect(placements.isEmpty, "a panel shown in a window is not on the canvas")
+  let window = try #require(NSApp.windows.first { $0.title == view.name })
+  window.close()
+
+  #expect(presentation.panelOpenings.map(\.id) == [view.id])
+  #expect(presentation.openings.map(\.id) == [view.id], "the session stays open")
+  #expect(window.contentView == nil)
+  placements = place(placements)
+  let rect = try #require(placements[view.id]?.rect)
+  #expect(placements[view.id]?.scope == "outer")
+  #expect(!rect.intersects(card) && abs(rect.minX - card.maxX) < 200, "beside its Card again")
+  let links = CardViewLink.links([(id: view.id, card: key(view.card), rect: rect)]) { $0 == "outer/collect" ? card : nil }
+  #expect(links.map(\.panel) == [view.id])
+
+  #expect(NSApp.windows.filter { $0.title == view.name && $0.isVisible }.isEmpty)
+}
+
+@MainActor @Test func aMovedCardViewPanelKeepsItsPlace() {
+  let view = CardViewOpening(id: UUID(), card: ["collect"], name: "markdown", type: .html,
+                             mode: .panel, width: 0, height: 0)
+  let moved = CGRect(x: -900, y: 800, width: 520, height: 300)
+  let placed = CardViewPanelPlacer.placeNew(
+    [view], in: "", placements: [view.id: CanvasCardViewPlacement(scope: "", rect: moved)],
+    cardRect: { _ in CGRect(x: 0, y: 0, width: 200, height: 100) },
+    obstacles: CardViewPanelPlacer.Obstacles(rects: [], wires: []))
+  #expect(placed[view.id]?.rect == moved)
 }

@@ -12,16 +12,21 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <print>
+#include <ranges>
 #include <string>
 #include <vector>
 
+#include "history_copy.hh"
+#include "old_project_state.hh"
 #include "service.hh"
-#include "versions.hh"
+#include "tsugumi/document/document.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "versions.hh"
 
 namespace tsugumi::core {
 
@@ -47,11 +52,11 @@ struct Options {
   stdfs::path run_scratch_dir;
   stdfs::path scratch_dir;
   stdfs::path usage_roots_dir;
-  stdfs::path usage_scratch_dir;
   stdfs::path usage_file;
   stdfs::path host_folders;
+  stdfs::path history_dir;
+  bool move_old_state = false;
   bool project_shell = false;
-  stdfs::path substituters_file;
   stdfs::path prepare_cards;
   stdfs::path prepare_native_cards;
   stdfs::path prepared_cards;
@@ -70,9 +75,9 @@ void usage() {
       "                [--worker PATH] [--workerd PATH] [--cpus N] "
       "[--gcroots-dir DIR]\n"
       "                [--scratch-dir DIR] [--run-scratch-dir DIR] "
-      "[--usage-roots-dir DIR] [--usage-scratch-dir DIR]\n"
+      "[--usage-roots-dir DIR]\n"
       "                [--usage-file FILE]\n"
-      "                [--host-folders DIR] [--substituters-file FILE]\n"
+      "                [--host-folders DIR] [--history-dir DIR]\n"
       "       tsugumid --project DIR --prepare-cards FILE [options]\n"
       "                builds every Code Card without running any, writes one\n"
       "                FlatBuffer manifest to FILE and exits\n"
@@ -94,6 +99,8 @@ std::optional<Options> parse(int argc, char** argv) {
     };
     if (a == "--project")
       o.project = next();
+    else if (a == "--move-old-state")
+      o.move_old_state = true;
     else if (a == "--unix")
       o.unix_socket = next();
     else if (a == "--listen-unix-ws")
@@ -127,16 +134,14 @@ std::optional<Options> parse(int argc, char** argv) {
       o.scratch_dir = next();
     else if (a == "--usage-roots-dir")
       o.usage_roots_dir = next();
-    else if (a == "--usage-scratch-dir")
-      o.usage_scratch_dir = next();
     else if (a == "--usage-file")
       o.usage_file = next();
     else if (a == "--host-folders")
       o.host_folders = next();
+    else if (a == "--history-dir")
+      o.history_dir = next();
     else if (a == "--project-shell")
       o.project_shell = true;
-    else if (a == "--substituters-file")
-      o.substituters_file = next();
     else if (a == "--prepare-cards")
       o.prepare_cards = next();
     else if (a == "--prepare-native-cards")
@@ -203,7 +208,7 @@ int run_daemon(int argc, char** argv) {
     }
     opt = *parsed;
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "tsugumid: %s\n", e.what());
+    std::println(stderr, "tsugumid: {}", e.what());
     usage();
     return 2;
   }
@@ -232,6 +237,10 @@ int run_daemon(int argc, char** argv) {
                            ? stdfs::path{}
                            : stdfs::weakly_canonical(opt.application_support);
   auto state = (support.empty() ? root : support) / ".tsugumi";
+  if (stdfs::is_symlink(stdfs::symlink_status(state))) {
+    log::error("Project state directory must not be a symbolic link");
+    return 3;
+  }
   stdfs::create_directories(state);
   ::chmod(state.c_str(), 0700);
   auto lock_path = state / "tsugumid.lock";
@@ -275,11 +284,10 @@ int run_daemon(int argc, char** argv) {
   so.run_scratch_dir = opt.run_scratch_dir;
   so.scratch_dir = opt.scratch_dir;
   so.usage_roots_dir = opt.usage_roots_dir;
-  so.usage_scratch_dir = opt.usage_scratch_dir;
   so.usage_file = opt.usage_file;
   so.host_folders = opt.host_folders;
+  so.history_dir = opt.history_dir;
   so.project_shell = opt.project_shell;
-  so.substituters_file = opt.substituters_file;
   so.prepared_cards = opt.prepared_cards;
   so.packed_builds = opt.packed_builds;
   so.application_support = support;
@@ -314,27 +322,29 @@ int run_daemon(int argc, char** argv) {
     log::error(std::string("cannot open the project: ") + cause.what());
     return 6;
   };
+  std::string moved_state;
   try {
+    history_copy::settle(state, so.history_dir);
+    moved_state = check_project_stores(state, opt.move_old_state, so.fault);
     service.open();
-  } catch (const sql::FormatMismatch& e) {
-    S::StartupErrorT error;
-    error.kind = e.path.filename() == "runs.sqlite" ? "incompatible_history"
-                                                    : "incompatible_state";
-    error.found = std::to_string(e.found);
-    error.expected = std::to_string(e.expected);
-    error.source = "local";
-    error.path = e.path.string();
-    return report_startup_failure(std::move(error), e);
   } catch (const std::exception& e) {
     S::StartupErrorT error;
     const auto* failure = dynamic_cast<const Failed*>(&e);
-    error.kind = "project_open_failed";
+    error.kind = dynamic_cast<const OldProjectState*>(&e)
+                     ? S::StartupErrorKind::stale_project_state
+                     : S::StartupErrorKind::project_open_failed;
     if (failure && failure->failure.kind == FailureKind::resource_limit)
-      error.kind = "resource_limit";
+      error.kind = S::StartupErrorKind::resource_limit;
     if (failure && failure->failure.kind == FailureKind::invalid_document) {
-      error.kind = "invalid_document";
-      for (const auto& [key, value] : failure->failure.args)
+      error.kind = S::StartupErrorKind::invalid_document;
+      for (const auto& [key, value] : failure->failure.args) {
         if (key == "path") error.path = value;
+        if (key == kMissingRunSettingsArgument) {
+          error.kind = S::StartupErrorKind::missing_run_settings;
+          for (const auto name : std::views::split(value, ','))
+            error.missing_run_settings.emplace_back(std::string_view(name));
+        }
+      }
     }
     return report_startup_failure(std::move(error), e);
   }
@@ -376,8 +386,7 @@ int run_daemon(int argc, char** argv) {
       const auto bytes = fs::read_file(file);
       const auto list =
           bytes ? flat::decode<S::Origins>(*bytes) : std::nullopt;
-      return list && std::find(list->origins.begin(), list->origins.end(),
-                               origin) != list->origins.end();
+      return list && std::ranges::contains(list->origins, origin);
     };
   sv.allow_missing_origin = opt.allow_missing_origin;
   ProjectEndpoint(sv);
@@ -399,10 +408,10 @@ int run_daemon(int argc, char** argv) {
     S::ServerReadyT ready;
     ready.endpoint = endpoint;
     ready.token = so.token;
-    ready.protocol = 1;
     ready.project_id = service.project_id();
     ready.unix_socket = opt.unix_socket;
     ready.pid = ::getpid();
+    ready.moved_state = moved_state;
     stdfs::create_directories(opt.control_dir);
     fs::write_atomic(opt.control_dir / "server.ready",
                      flat::encode<S::ServerReady>(ready), 0600);

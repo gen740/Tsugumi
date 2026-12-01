@@ -44,17 +44,27 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
     return read(bytes.data())->request_id();
   };
   options.codec.failure = [wrap](uint64_t id, AdmissionFailure reason) {
-    const auto* kind =
-        reason == AdmissionFailure::AlreadyHello      ? "invalid_request"
-        : reason == AdmissionFailure::Unauthenticated ? "unauthenticated"
-                                                      : "busy";
+    using Tsugumi::Service::FailureCode;
+    const auto kind = reason == AdmissionFailure::AlreadyHello
+                          ? FailureCode::invalid_request
+                      : reason == AdmissionFailure::Unauthenticated
+                          ? FailureCode::unauthenticated
+                      : reason == AdmissionFailure::HandlerFailed
+                          ? FailureCode::internal_error
+                      : reason == AdmissionFailure::ReplyTooLarge
+                          ? FailureCode::resource_limit
+                          : FailureCode::busy;
     const auto* message =
-        reason == AdmissionFailure::AlreadyHello      ? "Hello was already sent"
-        : reason == AdmissionFailure::Unauthenticated ? "Hello must succeed first"
+        reason == AdmissionFailure::AlreadyHello ? "Hello was already sent"
+        : reason == AdmissionFailure::Unauthenticated
+            ? "Hello must succeed first"
+        : reason == AdmissionFailure::HandlerFailed
+            ? "The service could not complete the request"
+        : reason == AdmissionFailure::ReplyTooLarge
+            ? "the reply exceeds the connection's frame limit; ask for less"
             : "too many requests in flight on this connection";
     flatbuffers::FlatBufferBuilder b;
-    auto f = Tsugumi::Service::CreateFailure(b, b.CreateString(kind),
-                                             b.CreateString(message));
+    auto f = Tsugumi::Service::CreateFailure(b, kind, b.CreateString(message));
     wrap(b, id, f);
     return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
                        b.GetSize());
@@ -65,7 +75,7 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
 auto AgentEndpoint(ServerOptions& options) -> void {
   namespace R = Tsugumi::Agent;
   Endpoint(
-      options, "tsugumi.agent.v1", R::GetMessage,
+      options, "tsugumi.agent.v0", R::GetMessage,
       [](flatbuffers::Verifier& v) { return R::VerifyMessageBuffer(v); },
       [](auto& b, auto id, auto f) {
         auto reply = R::CreateReply(b, R::ReplyPayload::Failure, f.Union());
@@ -76,7 +86,7 @@ auto AgentEndpoint(ServerOptions& options) -> void {
 auto HostEndpoint(ServerOptions& options) -> void {
   namespace R = Tsugumi::Host;
   Endpoint(
-      options, "tsugumi.host.v1", R::GetMessage,
+      options, "tsugumi.host.v0", R::GetMessage,
       [](flatbuffers::Verifier& v) { return R::VerifyMessageBuffer(v); },
       [](auto& b, auto id, auto f) {
         auto reply = R::CreateReply(b, R::ReplyPayload::Failure, f.Union());

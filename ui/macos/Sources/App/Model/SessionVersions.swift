@@ -8,15 +8,12 @@ import TsugumiRPC
 extension ProjectSession {
   func refreshVersions() async {
     guard rpc != nil else { return }
+    let revision = versionGraphRevision
     do {
       guard let project = try await RPCToolTransport(session: self).project() else { return }
-      versionGraph = try await CoreHostClient.shared.versionGraph(project: project.id, language: AppPreferences.Language.running.rawValue)
-    } catch { versionGraph = nil }
-  }
-
-  func versionDiff(commit: String, from: String?) async throws -> Tsugumi_RPC_VersionDiffT {
-    guard let project = try await RPCToolTransport(session: self).project() else { throw RPCError.disconnected }
-    return try await CoreHostClient.shared.versionDiff(project: project.id, commit: commit, from: from)
+      let graph = try await CoreHostClient.shared.versionGraph(project: project.id, language: AppPreferences.Language.running.host)
+      if revision == versionGraphRevision { versionGraph = graph }
+    } catch { if revision == versionGraphRevision { versionGraph = nil } }
   }
 
   func loadVersionCanvas(_ commit: String) async {
@@ -36,14 +33,13 @@ extension ProjectSession {
   }
 
   func loadVersionComments(_ commit: String) async throws {
-    guard versionComments[commit] == nil else { return }
-    guard let project = try await RPCToolTransport(session: self).project() else { return }
-    versionComments[commit] = try await CoreHostClient.shared.versionComments(project: project.id, commit: commit)
+    guard versionComments[commit] == nil, let projectId else { return }
+    versionComments[commit] = try await CoreHostClient.shared.versionComments(project: projectId, commit: commit)
   }
 
   /// Ask hostd for the note to display. It owns policy, generation and storage.
   func loadVersionNote(_ commit: String) async {
-    guard rpc != nil else { return }
+    guard rpc != nil, let projectId else { return }
     let request = UUID()
     versionNoteRequests[commit] = request
     versionNoteBusy.insert(commit)
@@ -56,21 +52,12 @@ extension ProjectSession {
     }
     do {
       try await loadVersionComments(commit)
-      await CorePreferences.shared.reload()
-      guard let project = try await RPCToolTransport(session: self).project() else { return }
-      let note = try await CoreHostClient.shared.versionNote(project: project.id, commit: commit,
-        language: AppPreferences.Language.running.rawValue)
+      let note = try await CoreHostClient.shared.versionNote(project: projectId, commit: commit,
+        language: AppPreferences.Language.running.host)
       if versionNoteRequests[commit] == request { versionNotes[commit] = note }
     } catch {
       if versionNoteRequests[commit] == request { versionNoteErrors[commit] = error.localizedDescription }
     }
-  }
-
-  /// Makes the project a repository (a first version of what is saved).
-  func makeRepository() async throws {
-    guard let rpc else { throw RPCError.disconnected }
-    _ = try await rpc.versionInit(opId: UUID(), origin: "ui")
-    await refreshVersions()
   }
 
   /// Names what is saved now as a version (a commit and an annotated tag).

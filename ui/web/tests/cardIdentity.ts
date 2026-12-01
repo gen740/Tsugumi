@@ -1,3 +1,4 @@
+import { ViewType } from '../shared/gen/tsugumi/data/view-type'
 import { cardFixture, projectFixture } from './documentFixture'
 import { hostEdits } from './cardIds'
 import { LiveView } from '../src/model/liveViews'
@@ -18,7 +19,7 @@ const allocator = new RPCClient({ close() {}, async call(frame) {
   const result = new R.CardIdResultT(ids[requests.length - 1])
   const reply = new R.MessageT(message.requestId, R.Payload.Reply, new R.ReplyT(R.ReplyPayload.CardIdResult, result))
   const builder = new Builder(512)
-  builder.finish(reply.pack(builder), 'TSG1')
+  builder.finish(reply.pack(builder), 'TSG0')
   return builder.asUint8Array().slice()
 } })
 const session = hostEdits(new ProjectSession('/p', 'k', 'p'))
@@ -40,7 +41,7 @@ assert.equal(session.displayName(b), str(get(session.cardMeta(b), 'title')))
 await session.connect([a, 'out'], [b, 'in'], [])
 await session.save()
 const project = serialize(session.project), layout = serialize(session.layout), dir = session.definitionDir(a)
-const originalView = new LiveView('00000000-0000-4000-8000-000000000001', a, 'chart', 'html', 0, 0, 0)
+const originalView = new LiveView('00000000-0000-4000-8000-000000000001', a, 'chart', ViewType.html, 0, 0, 0)
 session.liveViews.open(originalView)
 await session.applyMutation(x => x.updateMeta(a, m => {
   m.set('title', '集計')

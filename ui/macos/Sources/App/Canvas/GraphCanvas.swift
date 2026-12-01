@@ -24,6 +24,8 @@ struct GraphCanvas: View {
   @State private var frontCardView: UUID?
   @State private var drag: (key: CardKey, offset: CGSize)?
   @State private var boundaryDrag: (input: Bool, offset: CGSize)?
+  /// A junction being dragged (screen translation); saved once, on release.
+  @State private var junctionDrag: (card: CardKey, port: String, offset: CGSize)?
   /// A wire being drawn from a port: from an output (to an input), or from
   /// an input back to an output (`toInput` false).
   @State private var pending: (from: (CardKey, String), point: CGPoint, fromOutput: Bool)?
@@ -67,12 +69,11 @@ struct GraphCanvas: View {
         let a: CGPoint
         let b: CGPoint
       }
-      let flow: FlowDirection
       let obstacles: [CGRect]
       let ends: [Ends]
 
       func route() -> [Path] {
-        var router = WireRouter(flow: flow, obstacles: obstacles)
+        var router = WireRouter(obstacles: obstacles)
         return router.routeAll(ends.map { ($0.a, $0.b) })
       }
     }
@@ -86,8 +87,8 @@ struct GraphCanvas: View {
     /// Within this, routing is done in the pass.
     private static let quick = 0.006
 
-    func paths(flow: FlowDirection, obstacles: [CGRect], ends: [(a: CGPoint, b: CGPoint)], onRouted: @escaping () -> Void) -> [Path] {
-      let inputs = Inputs(flow: flow, obstacles: obstacles, ends: ends.map { Inputs.Ends(a: $0.a, b: $0.b) })
+    func paths(obstacles: [CGRect], ends: [(a: CGPoint, b: CGPoint)], onRouted: @escaping () -> Void) -> [Path] {
+      let inputs = Inputs(obstacles: obstacles, ends: ends.map { Inputs.Ends(a: $0.a, b: $0.b) })
       if inputs == made { return routed }
       // Not routed yet, a few wires are taken to be quick; after that, what the last routing took says.
       if made == nil ? ends.count <= 40 : seconds < Self.quick {
@@ -101,7 +102,7 @@ struct GraphCanvas: View {
       wanted = inputs
       self.onRouted = onRouted
       work()
-      let plain = WireRouter(flow: flow, obstacles: [])
+      let plain = WireRouter(obstacles: [])
       return inputs.ends.indices.map { i in
         if let made, i < made.ends.count, i < routed.count, made.ends[i] == inputs.ends[i] { return routed[i] }
         return plain.curve(inputs.ends[i].a, inputs.ends[i].b)
@@ -157,14 +158,17 @@ struct GraphCanvas: View {
   }
   @State private var layoutPass = LayoutPass()
 
+  /// How far the window's bars and capsules reach over the canvas's top.
+  private let topControlsHeight: CGFloat
   private let bottomControlsHeight: CGFloat
 
   init(workspace: Workspace, session: ProjectSession, tab: WorkflowTab, showsCardViews: Bool = false,
-       bottomControlsHeight: CGFloat = 0) {
+       topControlsHeight: CGFloat = 0, bottomControlsHeight: CGFloat = 0) {
     self.workspace = workspace
     self.session = session
     self.tab = tab
     self.showsCardViews = showsCardViews
+    self.topControlsHeight = topControlsHeight
     self.bottomControlsHeight = bottomControlsHeight
   }
   private var cam: CanvasCamera { CanvasCamera(x: camera.x, y: camera.y, zoom: camera.zoom) }
@@ -173,6 +177,15 @@ struct GraphCanvas: View {
     var layout = self
     layout.layoutCamera = currentCamera
     return layout
+  }
+
+  /// What new view panels are placed again for: new views, another canvas, its Cards loaded.
+  private struct CardViewPlacing: Equatable {
+    let openings: [UUID]
+    let folded: Set<UUID>
+    let scope: CardKey
+    let cards: [CardKey]
+    let ready: Bool
   }
 
   private struct ScopeOpening: Equatable {
@@ -221,10 +234,10 @@ struct GraphCanvas: View {
             .allowsHitTesting(bubbleScrolls)
             .transition(.opacity)
         }
-        if findText != nil { findBox.padding(.top, 52).frame(maxWidth: .infinity, alignment: .top) }
+        if findText != nil { findBox.padding(.top, topControlsHeight + 8).frame(maxWidth: .infinity, alignment: .top) }
         if debug.showCanvasStats {
           canvasStats(routed)
-            .padding(.leading, 10).padding(.top, 52)
+            .padding(.leading, 10).padding(.top, topControlsHeight + 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
         }
@@ -303,13 +316,25 @@ struct GraphCanvas: View {
       .onChange(of: geo.size, initial: true) { old, new in
         size = new
         frameAfterResize(from: old, to: new)
-        placeNewCardViews(in: new)
       }
-      .onChange(of: cardViewOpenings.map(\.id), initial: true) {
+      .task(id: CardViewPlacing(openings: cardViewOpenings.map(\.id), folded: workspace.foldedCardViews,
+                                scope: scopeKey, cards: cardKeys,
+                                ready: geo.size.width > 0 && geo.size.height > 0)) {
+        // A canvas just entered can still be computing its Cards' default positions.
+        let shown = Set(cardKeys)
+        for opening in shownCardViewOpenings where CardViewPanelPlacer.scope(of: opening.card) == scopeKey
+          && workspace.cardViewPlacements[opening.id] == nil && shown.contains(key(opening.card)) {
+          _ = await session.waitForPlacement(key(opening.card))
+          if Task.isCancelled { return }
+        }
         placeNewCardViews(in: geo.size)
       }
       .onReceive(NotificationCenter.default.publisher(for: .canvasFitAll)) { n in
         if (n.object as? UUID) == tab.id || n.object == nil { fitAll() }
+      }
+      // After Arrange the view shows the arranged graph, not where it was.
+      .onReceive(NotificationCenter.default.publisher(for: .canvasArranged)) { n in
+        if (n.object as? ProjectSession) === session, (n.userInfo?["scope"] as? [String]) == tab.scope { fitAll() }
       }
       .onReceive(NotificationCenter.default.publisher(for: .canvasAddNote)) { n in
         if (n.object as? UUID) == tab.id { addNote() }
@@ -358,6 +383,8 @@ struct GraphCanvas: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .padding(m)
+      // Which Card each view panel belongs to: under the wires, quieter than them.
+      CardViewLinkLayer(links: cardViewLinks, transform: toLayer, zoom: camera.zoom)
       WireLayer(wires: routed.map {
         let path = $0.path.applying(toLayer)
         let count = $0.count.map { "×\($0)" } ?? ($0.executionList && session.runActive ? "×?" : nil)
@@ -376,6 +403,7 @@ struct GraphCanvas: View {
   /// What moves with the canvas, above the wires: laid out for the camera of this pass (CanvasPanHost).
   @ViewBuilder private func panned(_ routed: [RoutedWire]) -> some View {
     if let b = boundary { boundaryBars(b) }
+    ForEach(junctionPoints()) { j in junctionView(j, style: junctionStyle(j, routed)) }
     ForEach(cardKeys, id: \.self) { k in cardView(k) }
     ForEach(noteIds, id: \.self) { id in noteView(id) }
     canvasCardViews
@@ -397,42 +425,58 @@ struct GraphCanvas: View {
     }
   }
 
+  /// The views open as panels, folded ones included.
   private var cardViewOpenings: [CardViewOpening] {
     showsCardViews ? session.cardViews.panelOpenings : []
   }
 
+  private var shownCardViewOpenings: [CardViewOpening] {
+    CardViewPanelPlacer.shown(cardViewOpenings, folded: workspace.foldedCardViews)
+  }
+
   private var canvasCardViewRects: [(CardViewOpening, CGRect)] {
-    cardViewOpenings.compactMap { opening in
+    shownCardViewOpenings.compactMap { opening in
       guard let placement = workspace.cardViewPlacements[opening.id], placement.scope == scopeKey else { return nil }
       return (opening, placement.rect)
     }
   }
 
-  /// Make room for new views in the visible canvas. Their bounds are kept in
-  /// the workflow's world coordinates from then on, even when the window resizes.
+  /// A line from each view panel in this scope to its Card, when the Card is on this canvas.
+  private var cardViewLinks: [CardViewLink] {
+    let shown = Set(cardKeys)
+    return CardViewLink.links(canvasCardViewRects.map { (id: $0.0.id, card: key($0.0.card), rect: $0.1) }) {
+      shown.contains($0) ? outlineRect($0) : nil
+    }
+  }
+
+  /// Place the new view panels whose Cards are on this canvas: each beside
+  /// its Card, clear of the Cards, wires, notes and panels here. A panel is
+  /// placed once; its bounds stay in this canvas's world coordinates from
+  /// then on, also while it is folded away.
   private func placeNewCardViews(in viewport: CGSize) {
     guard showsCardViews, viewport.width > 0, viewport.height > 0 else { return }
-    let openings = cardViewOpenings
-    let ids = Set(openings.map(\.id))
-    var placements = workspace.cardViewPlacements.filter { ids.contains($0.key) }
-    let columns = viewport.width >= 640 ? 2 : 1
-    let w = min(640, (viewport.width - 36) / CGFloat(columns))
-    let h = min(440, max(160, viewport.height - 138))
-    let zoom = currentCamera.zoom
-    for opening in openings where placements[opening.id] == nil {
-      let visible = placements.values.filter { $0.scope == scopeKey }
-      let slots = (0..<columns).map { column in
-        CGRect(origin: world(CGPoint(x: (viewport.width - (w + 12) * CGFloat(columns) + 12) / 2
-                                      + CGFloat(column) * (w + 12),
-                                    y: max(68, (viewport.height - h) / 2))),
-               size: CGSize(width: w / zoom, height: h / zoom))
-      }
-      let stagger = CGFloat(visible.count) * 22 / zoom
-      let rect = slots.first { slot in !visible.contains { $0.rect.intersects(slot) } }
-        ?? slots[visible.count % columns].offsetBy(dx: stagger, dy: stagger)
-      placements[opening.id] = CanvasCardViewPlacement(scope: scopeKey, rect: rect)
+    let kept = CardViewPanelPlacer.kept(workspace.cardViewPlacements, for: cardViewOpenings)
+    let folded = workspace.foldedCardViews.intersection(cardViewOpenings.map(\.id))
+    if folded != workspace.foldedCardViews { workspace.foldedCardViews = folded }
+    let openings = shownCardViewOpenings
+    let shown = Set(cardKeys)
+    let wanted = openings.contains { kept[$0.id] == nil && CardViewPanelPlacer.scope(of: $0.card) == scopeKey }
+    guard wanted, !shown.isEmpty else {
+      if kept.count != workspace.cardViewPlacements.count { workspace.cardViewPlacements = kept }
+      return
     }
-    workspace.cardViewPlacements = placements
+    let settled = settledLayout
+    let clearance = CardViewPanelPlacer.clearance
+    var rects = cardKeys.map { settled.cardRect($0).insetBy(dx: -14 - clearance, dy: -14 - clearance) }
+    rects += session.notes(in: tab.scope).map { settled.noteRect($0).insetBy(dx: -clearance, dy: -clearance) }
+    if let b = settled.boundary { rects += [b.top, b.bottom] }
+    let obstacles = CardViewPanelPlacer.Obstacles(rects: rects, wires: settled.routedWires().map(\.path))
+    // A view whose Card is no longer here starts in the middle of what the canvas shows.
+    let middle = world(CGPoint(x: viewport.width / 2, y: viewport.height / 2))
+    workspace.cardViewPlacements = CardViewPanelPlacer.placeNew(
+      openings, in: scopeKey, placements: kept,
+      cardRect: { shown.contains($0) ? settled.outlineRect($0) : CGRect(origin: middle, size: .zero) },
+      obstacles: obstacles)
   }
 
   @ViewBuilder private var canvasCardViews: some View {
@@ -482,7 +526,7 @@ struct GraphCanvas: View {
     }
     let cards = cardKeys.map { k in
       let o = origin(k).applying(transform)
-      return CardNodeView.hitShape(session.nodeData(k), flow: session.flow, zoom: camera.zoom, newPorts: session.isEditable)
+      return CardNodeView.hitShape(session.nodeData(k), zoom: camera.zoom, newPorts: session.isEditable)
         .applying(CGAffineTransform(translationX: o.x, y: o.y))
     }
     return Canvas { ctx, _ in
@@ -499,10 +543,10 @@ struct GraphCanvas: View {
   /// The canvas's state in a corner (debug panel).
   private func canvasStats(_ routed: [RoutedWire]) -> some View {
     let c = camera
-    let wires = routed.filter { $0.connection != nil }.count
+    let wires = routed.filter { $0.connection != nil }.count, trunks = routed.filter(\.trunk).count
     let lines = [
       String(format: "zoom %.3f · camera %.0f, %.0f · view %.0f×%.0f", c.zoom, c.x, c.y, size.width, size.height),
-      "cards \(cardKeys.count) · wires \(wires) (+\(routed.count - wires) boundary) · notes \(noteIds.count)",
+      "cards \(cardKeys.count) · wires \(wires) (+\(routed.count - wires - trunks) boundary, \(trunks) junctions) · notes \(noteIds.count)",
       String(format: "routing %.1f ms%@ · pass %d", routes.lastSeconds * 1000, routes.busy ? " (routing…)" : "", layoutPass.count),
       "scope /\(tab.scope.joined(separator: "/")) · selection \(tab.selection.count) · wire \(tab.selectedConnection.map(String.init) ?? "-")",
     ]
@@ -526,6 +570,8 @@ struct GraphCanvas: View {
       rects.append(rect.insetBy(dx: -18, dy: -18).insetBy(dx: 0, dy: -11).offsetBy(dx: 0, dy: -11))
     }
     if let b = boundary { rects += [b.top, b.bottom] }
+    let dot = (junctionDot / 2 + 6) / camera.zoom
+    rects += junctionPoints().map { CGRect(x: $0.at.x, y: $0.at.y, width: 0, height: 0).insetBy(dx: -dot, dy: -dot) }
     // The button that cuts the selected wire, at its middle.
     if let i = tab.selectedConnection, let mid = routed.first(where: { $0.connection == i })?.path.midPoint {
       rects.append(CGRect(x: mid.x, y: mid.y, width: 0, height: 0).insetBy(dx: -60 / camera.zoom, dy: -20 / camera.zoom))
@@ -533,7 +579,7 @@ struct GraphCanvas: View {
     return rects
   }
 
-  private var interacting: Bool { drag != nil || pending != nil || marquee != nil || panStart != nil || zoomStart != nil || noteDrag != nil || selectionDrag != nil }
+  private var interacting: Bool { drag != nil || junctionDrag != nil || pending != nil || marquee != nil || panStart != nil || zoomStart != nil || noteDrag != nil || selectionDrag != nil }
 
   // MARK: - Data
 
@@ -604,6 +650,20 @@ struct GraphCanvas: View {
     var executionList = false
     var count: UInt32?
     var thread: AgentPresence.Wire? = nil  // a connection, as the Agent's thread knows it
+    var trunk = false      // from an output to its junction (drawn once for all its connections)
+  }
+
+  /// The junctions on this canvas (world units), following a Card being dragged.
+  private func junctionPoints() -> [ProjectSession.JunctionPlace] {
+    session.junctions(in: tab.scope).map { j in
+      let base = session.placedPosition(j.card), now = origin(j.card)
+      var at = CGPoint(x: j.at.x + now.x - base.x, y: j.at.y + now.y - base.y)
+      if let d = junctionDrag, d.card == j.card, d.port == j.port {
+        at.x += d.offset.width / camera.zoom
+        at.y += d.offset.height / camera.zoom
+      }
+      return ProjectSession.JunctionPlace(card: j.card, port: j.port, at: at)
+    }
   }
 
   /// Where Cards and wires are, for the Agent's presence on this canvas.
@@ -625,16 +685,21 @@ struct GraphCanvas: View {
     var obstacles = cardKeys.map(cardRect)
     let b = boundary
     if let b { obstacles += [b.top, b.bottom] }
-    let flow = session.flow
     // Routed together: a wire's path must not depend on the order of the connections.
     var ends: [(a: CGPoint, b: CGPoint)] = []
     var out: [RoutedWire] = []
+    // An output with a junction: its wires branch there, and one trunk joins it to the output.
+    var junctions: [String: CGPoint] = [:]
+    for j in junctionPoints() { junctions[j.id] = j.at }
+    var trunks: [(CardKey, String, CGPoint)] = []
     for (i, c) in session.connections(in: tab.scope).enumerated() {
       guard let fc = c["from"]?["card"]?.string, let tc = c["to"]?["card"]?.string else { continue }
       let fp = c["from"]?["port"]?.string ?? "", tp = c["to"]?["port"]?.string ?? ""
       let fk = key(tab.scope + [fc]), tk = key(tab.scope + [tc])
       let batch = session.executionWire(fk, fp)
-      ends.append((portWorld(fk, fp, output: true), portWorld(tk, tp, output: false)))
+      let junction = junctions[ProjectSession.JunctionPlace(card: fk, port: fp, at: .zero).id]
+      if let junction, !trunks.contains(where: { $0.0 == fk && $0.1 == fp }) { trunks.append((fk, fp, junction)) }
+      ends.append((junction ?? portWorld(fk, fp, output: true), portWorld(tk, tp, output: false)))
       out.append(RoutedWire(connection: i, path: Path(),
                             style: i == tab.selectedConnection ? .selected : style(from: fk, port: fp, to: tk),
                             dotted: session.isDraftWire(from: fk, to: tk),
@@ -658,7 +723,13 @@ struct GraphCanvas: View {
                               dotted: session.isDraftWire(from: inner.0, to: nil), executionList: batch.executionList, count: batch.count))
       }
     }
-    for (i, path) in routes.paths(flow: flow, obstacles: obstacles, ends: ends, onRouted: { redrawn += 1 }).enumerated() { out[i].path = path }
+    for (fk, fp, at) in trunks {
+      let batch = session.executionWire(fk, fp)
+      ends.append((portWorld(fk, fp, output: true), at))
+      out.append(RoutedWire(connection: nil, path: Path(), style: style(from: fk, port: fp, to: nil),
+                            dotted: session.isDraftWire(from: fk, to: nil), executionList: batch.executionList, trunk: true))
+    }
+    for (i, path) in routes.paths(obstacles: obstacles, ends: ends, onRouted: { redrawn += 1 }).enumerated() { out[i].path = path }
     return out
   }
 
@@ -752,6 +823,51 @@ struct GraphCanvas: View {
     }
   }
 
+  /// The diameter of a junction's mark (screen units): an output port's mark
+  /// and a ring that parts it from the wires running through.
+  private var junctionDot: CGFloat { max(6, 8 * CGFloat(camera.zoom)) + 4 }
+
+  /// How a junction is drawn: as its most lit wire (a value on its way, or carried).
+  private func junctionStyle(_ j: ProjectSession.JunctionPlace, _ routed: [RoutedWire]) -> WireDraw.Style {
+    let styles = routed.filter { $0.thread?.from == j.card && $0.thread?.fromPort == j.port }.map(\.style)
+    return styles.contains(.active) ? .active : styles.contains(.carried) ? .carried : .normal
+  }
+
+  /// Where one output's wires split. Presentation only: it is no Card, has
+  /// no ports and is never selected; dragging it moves the branches. A round
+  /// mark in its wires' colour, with an output port's hit area.
+  private func junctionView(_ j: ProjectSession.JunctionPlace, style: WireDraw.Style) -> some View {
+    let d = junctionDot, hit = max(16, 18 * CGFloat(camera.zoom))
+    return Circle()
+      .fill(style == .normal ? Color.secondary : Color.orange)
+      .overlay(Circle().strokeBorder(Color(nsColor: .textBackgroundColor), lineWidth: 2))
+      .frame(width: d, height: d)
+      .frame(width: max(d, hit), height: max(d, hit))
+      .contentShape(Circle())
+      .position(screen(j.at))
+      .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("canvas"))
+        .onChanged { v in
+          guard session.isEditable else { return }
+          clearHover()
+          junctionDrag = (j.card, j.port, v.translation)
+        }
+        .onEnded { v in
+          guard junctionDrag != nil else { return }
+          junctionDrag = nil
+          let from = session.junction(j.card, j.port) ?? j.at
+          var p = CGPoint(x: from.x + v.translation.width / camera.zoom, y: from.y + v.translation.height / camera.zoom)
+          // On the grid along the flow, as Arrange puts it: across it the trunk can stay straight.
+          if prefs.showGrid { p.y = snapToGrid(p.y, prefs.gridSize) }
+          session.setJunction(j.card, j.port, at: p)
+        })
+      .help("分岐点（見た目だけ。ドラッグで動かせます）")
+      .accessibilityLabel(Text("分岐点"))
+      .contextMenu {
+        Button("分岐点を外す") { session.setJunction(j.card, j.port, at: nil) }
+          .disabled(!session.isEditable)
+      }
+  }
+
   private func returnToParent() {
     let child = key(tab.scope)
     tab.enter(Array(tab.scope.dropLast()))
@@ -822,36 +938,40 @@ struct GraphCanvas: View {
     let tab: ObjectIdentifier
     let card: CardKey
     let data: CardNodeData
-    let flow: FlowDirection
     let camera: CanvasCamera
     let selected: Bool
     let editable: Bool
-    let canRun: Bool
+    let start: CardNodeView.StartButton?
     let presence: ObjectIdentifier
   }
 
   private func cardView(_ k: CardKey) -> some View {
     let data = session.nodeData(k)
-    let g = CardGeometry(data, flow: session.flow)
-    let flow = session.flow, zoom = camera.zoom, selected = tab.selection.contains(k)
+    let g = CardGeometry(data)
+    let zoom = camera.zoom, selected = tab.selection.contains(k)
     let presence = session.presence(forCard: k)
-    let canRun = data.kind == .trigger && session.connected && !session.runActive
+    // A start Card's button runs from it, and stops the run while one is on.
+    let start: CardNodeView.StartButton? = data.kind != .trigger ? nil
+      : session.runActive ? .stop(enabled: session.canStopRun)
+      : .run(enabled: session.connected)
+    // The root start Card's button is what ⌘R presses, and what the guide calls "run".
+    let rootStart = start != nil && !k.contains("/")
     // A Draft being written is drawn every time: what is typed is read from the session as it changes.
     let key = data.draftEditing ? nil : CardSlot(
-      session: ObjectIdentifier(session), tab: ObjectIdentifier(tab), card: k, data: data, flow: flow, camera: cam,
-      selected: selected, editable: session.isEditable, canRun: canRun, presence: ObjectIdentifier(presence))
+      session: ObjectIdentifier(session), tab: ObjectIdentifier(tab), card: k, data: data, camera: cam,
+      selected: selected, editable: session.isEditable, start: start, presence: ObjectIdentifier(presence))
     return Settled(key: key) {
-      CardNodeView(data: data, flow: flow, zoom: zoom, selected: selected,
+      CardNodeView(data: data, zoom: zoom, selected: selected,
                    portsEditable: session.isEditable,
                    onPortDrag: { port, pt in if session.isEditable { clearHover(); pending = ((k, port), live(pt), true) } },
                    onPortDrop: { port, pt in finishConnect(from: (k, port), at: live(pt)) },
                    onInputDrag: { port, pt in if session.isEditable { clearHover(); pending = ((k, port), live(pt), false) } },
                    onInputDrop: { port, pt in finishConnect(toInput: (k, port), at: live(pt)) },
                    onStageTap: { st in workspace.showLog(for: k, stage: st, invocation: session.cardStates[k]?.invocation, runId: session.currentRunId) },
-                   onToggleCollapse: { session.setCollapsed([k], !session.collapsed(k)) },
                    onComments: { openWindow(id: "card", value: CardRef(path: session.identity.url.path, card: k, category: .notes)) },
-                   onRun: canRun
-                     ? { RunActions.run(session, card: k, propagate: true) } : nil,
+                   start: start, rootStart: rootStart,
+                   onRun: { RunActions.run(session, card: k, propagate: true) },
+                   onStop: { Task { await session.cancelRun() } },
                    draftEdit: draftEdit(k))
         .modifier(CardWriting(presence: presence, card: k, title: data.title, zoom: zoom))
         .guideTarget("card:\(k)", radius: 12, zoom: zoom)
@@ -866,7 +986,7 @@ struct GraphCanvas: View {
             .offset(x: -4, y: -8)
         }
       }
-      .contentShape(CardNodeView.hitShape(data, flow: flow, zoom: zoom, newPorts: session.isEditable))
+      .contentShape(CardNodeView.hitShape(data, zoom: zoom, newPorts: session.isEditable))
       .placeScaled(at: screen(origin(k)), size: g.size, zoom: zoom)
       .zIndex(data.draftEditing ? 1 : 0)
       .gesture(cardDrag(k))
@@ -1157,7 +1277,7 @@ struct GraphCanvas: View {
     var top = hoverAt.y + gap
     if top + h > size.height - 6 { top = hoverAt.y - gap - h }
     left = min(max(6, left), max(6, size.width - w - 6))
-    top = min(max(6, top), max(6, size.height - h - 6))
+    top = min(max(topControlsHeight + 6, top), max(6, size.height - h - 6))
     return CGRect(x: left, y: top, width: w, height: h)
   }
 
@@ -1167,12 +1287,10 @@ struct GraphCanvas: View {
       let d = session.nodeData(k)
       var lines = session.cardDetails(k)
       if debug.showKeys { lines.append("key: \(k)") }
-      var status = d.runText ?? d.idleText
-      if let id = session.currentRunId, d.invocation > 0 {
-        status += String(localized: "（Run \(String(id.prefix(8))) の中でこの Card の \(d.invocation) 回目の実行）")
+      let stage = d.stage?.failed?.stage ?? session.cardStates[k]?.stage ?? .execute
+      return .card(d, details: lines, runId: session.currentRunId) { [workspace, session] in
+        workspace.showLog(for: k, stage: stage, invocation: session.cardStates[k]?.invocation, runId: session.currentRunId)
       }
-      return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon", lines: lines,
-                   status: status, problems: d.errors + (d.failure.map { [$0] } ?? []), warnings: d.warnings)
     case .wire(let i):
       let conns = session.connections(in: tab.scope)
       let symbol = "point.topleft.down.to.point.bottomright.curvepath"
@@ -1318,7 +1436,7 @@ struct GraphCanvas: View {
     return cardKeys.reversed().first { k in
       guard cardRect(k).insetBy(dx: -14, dy: -14).contains(w) else { return false }
       let o = origin(k)
-      return CardNodeView.hitShape(session.nodeData(k), flow: session.flow, zoom: z, newPorts: session.isEditable)
+      return CardNodeView.hitShape(session.nodeData(k), zoom: z, newPorts: session.isEditable)
         .contains(CGPoint(x: (w.x - o.x) * z, y: (w.y - o.y) * z))
     }
   }
@@ -1503,9 +1621,15 @@ struct GraphCanvas: View {
     let viewport = viewport ?? size
     guard !rect.isNull, viewport.width > 0, viewport.height > 0 else { return }
     var c = CanvasCamera()
-    c.fit(rect, in: viewport, insets: EdgeInsets(top: 8, leading: 8, bottom: 48, trailing: 8), maxZoom: 1.2, margin: 24)
+    c.fit(rect, in: viewport, insets: Self.fitInsets(top: topControlsHeight), maxZoom: 1.2, margin: 24)
     session.cameras[scopeKey] = (c.x, c.y, c.zoom)
     saveView()
+  }
+
+  /// The part of the canvas "fit all" frames: clear of the window's bars and
+  /// capsules floating over its top (`top`) and of the bottom controls.
+  static func fitInsets(top: CGFloat) -> EdgeInsets {
+    EdgeInsets(top: top + 8, leading: 8, bottom: 48, trailing: 8)
   }
 }
 
@@ -1590,9 +1714,37 @@ struct HoverBubble: View {
     var subtitle: String
     var symbol: String
     var lines: [String] = []
+    /// A Card's stages with their state and time.
+    var stages: [StageProgress.Item] = []
+    var facts: [String] = []
     var status: String?
+    var statusColor: Color = .secondary
     var problems: [String] = []
     var warnings: [String] = []
+    /// What the failed invocation said, whole.
+    var failure: String?
+    /// Opens the log where the invocation failed.
+    var openLog: (() -> Void)?
+
+    /// What a Card's face leaves out: its description, its stages with their
+    /// times, its run and the whole failure with a way to the log.
+    @MainActor static func card(_ d: CardNodeData, details: [String], runId: String?, openLog: @escaping () -> Void) -> Content {
+      var status = d.runText ?? d.idleText
+      if let runId, d.invocation > 0 {
+        status += String(localized: "（Run \(String(runId.prefix(8))) の中でこの Card の \(d.invocation) 回目の実行）")
+      }
+      // Where it runs, what it waits for, and whether it is working.
+      var facts: [String] = []
+      if let w = d.worker { facts.append(String(localized: "実行サービス") + ": " + w) }
+      if let a = d.activityDetail { facts.append(a) }
+      if let l = d.liveness { facts.append(l) }
+      let failed = d.state == .failed || d.state == .blocked
+      return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon", lines: details,
+                   stages: d.invocation > 0 ? d.stage?.marked(d.state).items ?? [] : [], facts: facts,
+                   status: status, statusColor: failed ? StagePalette.failed : .secondary,
+                   problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : nil,
+                   openLog: failed ? openLog : nil)
+    }
   }
 
   let content: Content
@@ -1601,13 +1753,15 @@ struct HoverBubble: View {
   @State private var detailHeight: CGFloat = 0
 
   private var wraps: Bool {
-    (content.lines + content.problems + content.warnings + [content.status ?? ""]).contains { $0.count > 28 }
+    !content.stages.isEmpty || content.failure != nil ||
+      (content.lines + content.facts + content.problems + content.warnings + [content.status ?? ""]).contains { $0.count > 28 }
   }
 
   var body: some View {
     let width = max(1, min(340, viewport.width - 32))
     let height = max(1, viewport.height - 32)
-    let hasDiagnostics = !content.problems.isEmpty || !content.warnings.isEmpty
+    // Long content (diagnostics, a long description) scrolls where the canvas ends.
+    let hasDiagnostics = !content.problems.isEmpty || !content.warnings.isEmpty || content.failure != nil || wraps
     let scrolls = hasDiagnostics && detailHeight > height
     Group {
       if hasDiagnostics {
@@ -1623,7 +1777,8 @@ struct HoverBubble: View {
         details.frame(width: wraps ? width : nil, alignment: .leading)
       }
     }
-    .onChange(of: scrolls, initial: true) { _, scrolls in onScrollabilityChange(scrolls) }
+    // It takes the pointer when there is something to scroll or click in it.
+    .onChange(of: scrolls || content.openLog != nil, initial: true) { _, takes in onScrollabilityChange(takes) }
     .padding(10)
     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.25)))
@@ -1638,16 +1793,41 @@ struct HoverBubble: View {
         if !content.subtitle.isEmpty { Text(content.subtitle).font(.caption).foregroundStyle(.secondary) }
       }
       ForEach(Array(content.lines.enumerated()), id: \.offset) { _, l in
-        Text(l).font(.caption).lineLimit(8).fixedSize(horizontal: false, vertical: true)
+        Text(l).font(.caption).fixedSize(horizontal: false, vertical: true)
       }
-      if let s = content.status { Text(s).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+      if !content.stages.isEmpty {
+        VStack(alignment: .leading, spacing: 3) {
+          ForEach(content.stages) { item in
+            let status = SectionStatus(item.status, waiting: item.waiting)
+            HStack(spacing: 6) {
+              StageDot(status: item.status, size: 9, waiting: item.waiting)
+              Text(item.stage.label).font(.caption)
+              Text(status == .waiting ? status.label : item.status.label).font(.caption)
+                .foregroundStyle(StagePalette.statusText(status)).lineLimit(1)
+              Spacer(minLength: 8)
+              Text(item.seconds.map(formatDuration) ?? "—").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+      ForEach(Array(content.facts.enumerated()), id: \.offset) { _, l in
+        Text(l).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      if let s = content.status { Text(s).font(.caption).foregroundStyle(content.statusColor).fixedSize(horizontal: false, vertical: true) }
       ForEach(Array(content.problems.enumerated()), id: \.offset) { _, p in
-        Label(p, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+        Label(p, systemImage: "xmark.octagon").font(.caption).foregroundStyle(StagePalette.failed)
           .fixedSize(horizontal: false, vertical: true)
       }
       ForEach(Array(content.warnings.enumerated()), id: \.offset) { _, p in
         Label(p, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
           .fixedSize(horizontal: false, vertical: true)
+      }
+      if let f = content.failure {
+        Text(verbatim: f).font(.caption.monospaced()).foregroundStyle(StagePalette.failed).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if let open = content.openLog {
+        Button("ログの該当箇所を開く", action: open).buttonStyle(.link).font(.caption)
       }
     }
   }

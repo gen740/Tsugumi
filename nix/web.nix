@@ -37,9 +37,10 @@ buildNpmPackage {
         ../ui/web/tsconfig.shared.json
         ../ui/web/tsconfig.browser.json
         ../hostd/agent/Shared/agent.json
-        ../hostd/agent/Shared/demo-skill.md
         ../ui/shared/i18n/en.json
         ../ui/shared/dawn
+        ../protocol/document_bindings.py
+        ../protocol/document_values.py
         ../protocol/include/tsugumi/tsugumi_view.h
         ../ui/shared/modules
         (lib.fileset.fileFilter (file: file.hasExt "fbs") ../protocol)
@@ -57,6 +58,7 @@ buildNpmPackage {
         ../docs/site/player-data/assets
         ../docs/CardGuide.md
         ../docs/assets/tsugumi-icon.svg
+        (lib.fileset.fileFilter (file: file.hasExt "wav") ../ui/shared/sounds)
       ]
     );
   };

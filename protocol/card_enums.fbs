@@ -7,7 +7,6 @@ namespace Tsugumi.Data;
 enum FailureKind : ushort {
   unspecified = 0,
   invalid_request = 1,
-  protocol_mismatch = 2,
   unauthenticated = 3,
   permission_denied = 4,
   not_found = 5,
@@ -40,6 +39,5 @@ enum FailureKind : ushort {
   approval_required = 31,
   value_conflict = 32,
   source_changed = 33,
-  project_in_use = 34,
   input_invalid = 35,
 }

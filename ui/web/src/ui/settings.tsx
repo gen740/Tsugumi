@@ -1,11 +1,13 @@
 import { agentAppearance } from '../model/agentAppearance'
+import type { ProviderName } from '../../shared/agentShared'
 // App-wide settings; the category on the left switches the content. While a
 // project is open its own settings follow the app's (kept in the project).
 import { useEffect, useState } from 'react'
 import * as H from '../../shared/gen/tsugumi/host'
-import { Access } from '../../shared/gen/tsugumi/service/access'
+import { SavedStateRequestT } from '../../shared/gen/tsugumi/service/saved-state-request'
+import type { SavedStateT } from '../../shared/gen/tsugumi/service/saved-state'
 import { hostCall } from '../wire/host'
-import { s } from '../wire/rpc'
+import { s, rpcErrorText } from '../wire/rpc'
 import { environmentHost } from '../wire/environment'
 import { api, onServerEvent } from '../api'
 import { app } from '../model/app'
@@ -13,21 +15,23 @@ import { guide } from '../model/guide'
 import { Skill } from '../model/chat'
 import { useObserve } from '../model/observable'
 import {
-  bindingLabel, CANVAS_ONLY, EDITOR_THEME_LABELS, EditorTheme, eventBinding, FLOW_LABELS, FlowDirection, Motion, MOTION_LABELS, prefs,
+  bindingLabel, CANVAS_ONLY, EDITOR_THEME_LABELS, EditorTheme, eventBinding, Motion, MOTION_LABELS, prefs,
   SEND_KEY_LABELS, SendKey, SHORTCUT_ACTIONS, SHORTCUT_TITLES, ShortcutAction, Theme, THEME_LABELS,
 } from '../model/prefs'
-import { errorText, ProjectSession } from '../model/session'
+import { ProjectSession } from '../model/session'
 import { Button, copyText, Empty, Form, InfoButton, Row, Section, Segmented, Select, Stepper, TextField, Toggle } from './controls'
 import { CodeEditor } from './editor'
 import { Icon } from './icons'
 import { PROJECT_SETTINGS_PANES, type ProjectSettingsPane, ProjectSettingsContent } from './projectViews'
 import { FolderPicker } from './sidebar'
 import { adoptLanguage, L, language, type Language } from '../i18n'
-import { ChatGPTSettings } from './chatgpt'
+import { ChatGPTSettings, choiceSuffix } from './chatgpt'
 import { TrustedFoldersSettings } from './trustedFolders'
 import { ExecutionServicesSettings } from './executionServices'
+import { McpConnections } from './mcpConnections'
+import { BinaryCacheSettings } from './binaryCaches'
 
-type Category = 'general' | 'appearance' | 'editor' | 'shortcuts' | 'skills' | 'api' | 'connections' | 'executionServices'
+type Category = 'general' | 'appearance' | 'editor' | 'shortcuts' | 'skills' | 'api' | 'connections' | 'binaryCaches' | 'executionServices'
 const CATS: { id: Category; title: string; icon: string; storage: string }[] = [
   { id: 'general', title: L('一般'), icon: 'gearshape', storage: L('このブラウザ（localStorage）') },
   { id: 'appearance', title: L('外観'), icon: 'paintpalette', storage: L('このブラウザの外観設定と、このホストの hostd の Agent 表示設定') },
@@ -35,8 +39,9 @@ const CATS: { id: Category; title: string; icon: string; storage: string }[] = [
   { id: 'shortcuts', title: L('ショートカット'), icon: 'keyboard', storage: L('このブラウザ（localStorage）') },
   { id: 'skills', title: 'Skills', icon: 'wand.and.stars', storage: L('このホスト（Tsugumi web サーバーの設定）') },
   { id: 'api', title: 'API', icon: 'key', storage: L('このホスト（設定と API キーは hostd）') },
-  { id: 'connections', title: L('外部接続'), icon: 'network', storage: L('表示のみ（開いているプロジェクトの接続先）') },
-  { id: 'executionServices', title: L('実行サービス'), icon: 'network', storage: L('このホスト（Tsugumi web サーバーの設定）') },
+  { id: 'connections', title: L('外部接続'), icon: 'network', storage: L('このホスト（Tsugumi web サーバーの設定）') },
+  { id: 'binaryCaches', title: L('バイナリキャッシュ'), icon: 'shippingbox', storage: L('このホスト（Tsugumi web サーバーの設定）') },
+  { id: 'executionServices', title: L('実行サービス'), icon: 'server.rack', storage: L('このホスト（Tsugumi web サーバーの設定）') },
 ]
 
 /** The settings of one project: kept in the project (or its environment). */
@@ -44,7 +49,6 @@ function paneStorage(p: ProjectSettingsPane, s: ProjectSession): string {
   const name = s.dir.split('/').pop() ?? ''
   switch (p) {
     case 'general': return L('このプロジェクト（{0}/tsugumi.json）', name)
-    case 'canvas': return L('このプロジェクト（{0}/layout.bin）', name)
     case 'history': return L('このプロジェクトの実行環境（{0}/.tsugumi/runs.sqlite）', name)
     case 'cache': return L('このプロジェクトの実行環境（このホスト）')
     case 'hostPaths': return L('プロジェクトの tsugumi.json とこのホストの hostd')
@@ -71,6 +75,21 @@ export function ApplicationSettings() {
   /** "<category>" for the app's panes, "project.<pane>" for the project's. */
   const [stored, setStored] = useState(() => load(STORE.category, 'general'))
   const [projectPath, setProjectPath] = useState(() => load(STORE.project, ''))
+  const [savedState, setSavedState] = useState<SavedStateT>()
+  const [recoveryError, setRecoveryError] = useState('')
+  const [resetting, setResetting] = useState(false)
+  const checkState = async (discard?: SavedStateT) => {
+    setResetting(true)
+    try {
+      const request = discard ? new SavedStateRequestT(discard.database, discard.tables) : new SavedStateRequestT()
+      const result = await hostCall<SavedStateT>(H.RequestPayload.SavedStateRequest, request, H.ReplyPayload.SavedState)
+      setSavedState(result)
+      setRecoveryError('')
+      if (discard && !result.tables.length) await app.refresh()
+    } catch (error) { setRecoveryError(rpcErrorText(error)) }
+    finally { setResetting(false) }
+  }
+  useEffect(() => { void checkState() }, [])
   const select = (v: string) => {
     setStored(v)
     store(STORE.category, v)
@@ -113,9 +132,16 @@ export function ApplicationSettings() {
       </div>
       <div className="settings-content">
         <div className="settings-title">{pane && project ? `${pane.title} — ${project.scopeName([])}` : category.title}</div>
-        <div className="storage-note"><Icon name="externaldrive" size={11} />保存先: {pane && project ? paneStorage(pane.id, project) : category.storage}</div>
+        <div className="storage-note"><Icon name="externaldrive" size={11} />{L('保存先: ')}{pane && project ? paneStorage(pane.id, project) : category.storage}</div>
         <div className="settings-body" key={pane && project ? `${project.key}.${pane.id}` : category.id}>
-          {pane && project ? <ProjectSettingsContent pane={pane.id} session={project} /> : (
+          {recoveryError && <div role="alert">{recoveryError} <Button onClick={() => void checkState()}>{L('再読み込み')}</Button></div>}
+          {savedState && savedState.tables.length > 0 ? <Section>
+            <p>{L('保存データが古い形式のため、読み込めません。')}</p>
+            <p>{s(savedState.database)} — {savedState.tables.map(s).join(', ')}</p>
+            <Button disabled={resetting} onClick={() => {
+              if (window.confirm(L('表示されたデータを破棄して空にしますか？'))) void checkState(savedState)
+            }}>{L('表示されたデータを破棄…')}</Button>
+          </Section> : pane && project ? <ProjectSettingsContent pane={pane.id} session={project} /> : (
             <>
               {category.id === 'general' && <GeneralSettings />}
               {category.id === 'appearance' && <AppearanceSettings />}
@@ -124,6 +150,7 @@ export function ApplicationSettings() {
               {category.id === 'skills' && <SkillSettings />}
               {category.id === 'api' && <APISettings />}
               {category.id === 'connections' && <ConnectionSettings />}
+              {category.id === 'binaryCaches' && <BinaryCacheSettings />}
               {category.id === 'executionServices' && <ExecutionServicesSettings changed={() => {
                 void Promise.allSettled(projects.map((p) => p.refreshExecutionServices()))
               }} />}
@@ -145,9 +172,6 @@ function GeneralSettings() {
         <Row label={L('言語')} help={L('変えるとページを読み込み直します。プロジェクトの git に書く実行の記録もこの言語になります。')}>
           <Select<Language> value={language()} onChange={(v) => void api('/api/settings', { language: v }).then(() => adoptLanguage(v))} options={[{ value: 'ja', label: '日本語' }, { value: 'en', label: 'English' }]} />
         </Row>
-        <Row help={L('別々の Card を同時に実行する上限です（同じ Card は常に直列）。次の実行から使われます。')}>
-          <Stepper label={L('並列実行数: {0}', prefs.maxConcurrency)} value={prefs.maxConcurrency} min={1} max={64} onChange={(v) => prefs.set('maxConcurrency', v)} />
-        </Row>
         <Row label={L('チャットの送信キー')}>
           <Select<SendKey> value={prefs.sendKey} onChange={(v) => prefs.set('sendKey', v)} options={options(SEND_KEY_LABELS)} />
         </Row>
@@ -163,7 +187,7 @@ function GeneralSettings() {
 }
 
 interface VMSize { cpus?: number; memoryGib?: number; storeGib?: number }
-interface VMRuntime { vmState: string; vmDefaultResources?: VMSize; vmLimits?: VMSize; storeDiskGib?: number }
+interface VMRuntime { vmState: H.VMState; vmDefaultResources?: VMSize; vmLimits?: VMSize; storeDiskGib?: number }
 type VMKey = 'vmCpus' | 'vmMemoryGiB' | 'vmStoreGiB'
 
 /** The shared VM's size, kept by hostd and used from the VM's next start. */
@@ -177,20 +201,20 @@ function VMResourceSettings() {
     setSettings(await api('/api/settings'))
   }
   useEffect(() => {
-    const refresh = () => void load().catch(e => setError(errorText(e)))
+    const refresh = () => void load().catch(e => setError(rpcErrorText(e)))
     refresh()
     return onServerEvent(e => { if (e.type === 'settingsChanged') refresh() })
   }, [])
-  if (!runtime || runtime.vmState === 'unavailable' || !settings) return null
+  if (!runtime || runtime.vmState === H.VMState.unavailable || !settings) return null
   const defaults = runtime.vmDefaultResources ?? {}, limits = runtime.vmLimits ?? {}
   const save = async (change: Partial<Record<VMKey, number>>) => {
     setSaving(true)
     try {
       await api('/api/settings', { revision: settings.revision, ...change })
       setError(undefined)
-    } catch (e) { setError(errorText(e)) }
+    } catch (e) { setError(rpcErrorText(e)) }
     finally {
-      try { await load() } catch (e) { setError(errorText(e)) }
+      try { await load() } catch (e) { setError(rpcErrorText(e)) }
       setSaving(false)
     }
   }
@@ -212,7 +236,14 @@ function VMResourceSettings() {
   </Section>
 }
 
-/** The host supplies the confirmation from the policy it sends to the helper. */
+/** The confirmation of a reset, from the policy hostd sends to the VM helper. */
+function resetConfirmation(deletesVMFolder: boolean): string {
+  return [L('開いているプロジェクトの実行と VM を停止します。'),
+    deletesVMFolder && L('VM フォルダのすべて（共有 Nix store、展開した VM イメージ、ログなど）を削除します。'),
+    L('各プロジェクトの実行環境フォルダ（control フォルダなど）も削除します。プロジェクトの文書・成果物・保存した実行履歴（.tsugumi/runs.sqlite）とホストの /nix/store は保持します。削除した実行環境は次に開くときに作り直します。'),
+  ].filter(Boolean).join(language() === 'en' ? ' ' : '')
+}
+
 function RuntimeResetSettings() {
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState('')
@@ -220,13 +251,12 @@ function RuntimeResetSettings() {
     setWorking(true)
     setMessage('')
     try {
-      const state = await api<{ vmState: string; resetConfirmationJa: string; resetConfirmationEn: string }>('/api/runtime')
-      if (state.vmState === 'unavailable') return
-      const confirmation = language() === 'en' ? state.resetConfirmationEn : state.resetConfirmationJa
-      if (!confirmation || !window.confirm(confirmation)) return
+      const state = await api<{ vmState: H.VMState; resetDeletesVmFolder: boolean }>('/api/runtime')
+      if (state.vmState === H.VMState.unavailable) return
+      if (!window.confirm(resetConfirmation(state.resetDeletesVmFolder))) return
       await api('/api/runtime/reset', {})
       setMessage(L('初期化しました。次に開くときに実行環境を作り直します。'))
-    } catch (error) { setMessage(errorText(error)) }
+    } catch (error) { setMessage(rpcErrorText(error)) }
     finally { setWorking(false) }
   }
   const verify = async () => {
@@ -235,11 +265,11 @@ function RuntimeResetSettings() {
     try {
       const result = await api<{ message: string }>('/api/runtime/verify-store', {})
       setMessage(L('Nix store の検査・修復が完了しました。') + ' ' + result.message)
-    } catch (error) { setMessage(errorText(error)) }
+    } catch (error) { setMessage(rpcErrorText(error)) }
     finally { setWorking(false) }
   }
   const [available, setAvailable] = useState(false)
-  useEffect(() => { void api<{ vmState: string }>('/api/runtime').then((s) => setAvailable(s.vmState !== 'unavailable')).catch(() => {}) }, [])
+  useEffect(() => { void api<{ vmState: H.VMState }>('/api/runtime').then((s) => setAvailable(s.vmState !== H.VMState.unavailable)).catch(() => {}) }, [])
   if (!available) return null
   return <Section title={L('実行環境のデータ')}>
     <Row><Button disabled={working} onClick={() => void verify()}>{L('共有 store を検査・修復…')}</Button></Row>
@@ -256,9 +286,6 @@ function AppearanceSettings() {
       <Form style={{ width: 340, flex: 'none' }}>
         <Section>
           <Row label={L('テーマ')}><Select<Theme> value={prefs.theme} onChange={(v) => prefs.set('theme', v)} options={options(THEME_LABELS)} /></Row>
-          <Row label={L('新しいプロジェクトの流れの向き')} help={L('新しく作るプロジェクトの Card を並べる向きです。開いているプロジェクトの向きは、設定の「このプロジェクト」→「Canvas」で変えます。')}>
-            <Select<FlowDirection> value={prefs.flowDirection} onChange={(v) => prefs.set('flowDirection', v)} options={options(FLOW_LABELS)} />
-          </Row>
           <Row label={L('グリッドを表示（移動時に吸着）')}><Toggle checked={prefs.showGrid} onChange={(v) => prefs.set('showGrid', v)} /></Row>
           <Row label={L('グリッド間隔 {0}', prefs.gridSize)}>
             <input type="range" min={10} max={60} step={5} value={prefs.gridSize} onChange={(e) => prefs.set('gridSize', Number(e.target.value))} aria-label={L('グリッド間隔')} />
@@ -288,15 +315,12 @@ function CanvasPreview() {
   }, [prefs.animateLines])
   const W = 300, H = 220, g = prefs.gridSize
   const phase = prefs.animateLines ? -((Date.now() / 1000) * 30) % 14 : 0
-  const down = prefs.flowDirection === 'topToBottom'
-  const a = down ? { x: 40, y: 24 } : { x: 16, y: 40 }
-  const b = down ? { x: 160, y: 140 } : { x: 190, y: 130 }
+  const a = { x: 40, y: 24 }
+  const b = { x: 160, y: 140 }
   const cw = 100, ch = 48
-  const from = down ? { x: a.x + cw / 2, y: a.y + ch } : { x: a.x + cw, y: a.y + ch / 2 }
-  const to = down ? { x: b.x + cw / 2, y: b.y } : { x: b.x, y: b.y + ch / 2 }
-  const d = down
-    ? `M${from.x},${from.y} C${from.x},${(from.y + to.y) / 2} ${to.x},${(from.y + to.y) / 2} ${to.x},${to.y}`
-    : `M${from.x},${from.y} C${(from.x + to.x) / 2},${from.y} ${(from.x + to.x) / 2},${to.y} ${to.x},${to.y}`
+  const from = { x: a.x + cw / 2, y: a.y + ch }
+  const to = { x: b.x + cw / 2, y: b.y }
+  const d = `M${from.x},${from.y} C${from.x},${(from.y + to.y) / 2} ${to.x},${(from.y + to.y) / 2} ${to.x},${to.y}`
   return (
     <svg width={W} height={H} className="canvas-preview" role="img" aria-label={L('Canvas のプレビュー')}>
       <rect width={W} height={H} fill="var(--text-bg)" />
@@ -464,7 +488,7 @@ function SkillSettings() {
       setState(missing.length ? { failed: L('見つからないフォルダ: ') + missing.join(', ') } : 'loaded')
       reloadChats()
     } catch (e) {
-      setState({ failed: errorText(e) })
+      setState({ failed: rpcErrorText(e) })
     }
   }
   useEffect(() => {
@@ -478,7 +502,7 @@ function SkillSettings() {
     try {
       await reload(await api<Snapshot>('/api/settings', { skillFolders: next, revision: snapshot.revision }))
     } catch (e) {
-      setSaveError(errorText(e))
+      setSaveError(rpcErrorText(e))
       await reload()
     } finally {
       setSaving(false)
@@ -488,9 +512,8 @@ function SkillSettings() {
   const shown = found.filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
   return (
     <div className="col gap8 pad16 fill">
-      <div className="row"><InfoButton>{L('チャットで `$名前` として使う Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。プロジェクトの `skills/` も常に読み込みます。')}</InfoButton></div>
       <div className="groupbox col gap4">
-        <div className="headline">{L('フォルダ')}</div>
+        <div className="row gap4 center"><span className="headline">{L('フォルダ')}</span><InfoButton>{L('チャットで `$名前` として使う Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。プロジェクトの `skills/` も常に読み込みます。')}</InfoButton></div>
         {folders && !folders.length && <div className="secondary">{L('フォルダはありません')}</div>}
         {folders?.map((f) => (
           <div key={f.path} className="skill-folder-row">
@@ -529,13 +552,18 @@ function SkillSettings() {
   )
 }
 
-type ProviderId = 'anthropic' | 'openai' | 'chatgpt' | 'fixture'
 type KeySource = 'hostd' | null
 interface APIState {
-  provider: ProviderId
+  provider: ProviderName
   model: string
   openAIModel: string
   chatGPTModel: string
+  guideModel: string
+  openAIGuideModel: string
+  chatGPTGuideModel: string
+  summaryModel: string
+  openAISummaryModel: string
+  chatGPTSummaryModel: string
   fixturePort: number
   models: Partial<Record<'anthropic' | 'openai' | 'chatgpt', string[]>>
   keys: { Anthropic: KeySource; OpenAI: KeySource }
@@ -584,7 +612,7 @@ function APISettings() {
       {/* Every connection can be set up; this picks the one the chat and Tsugumi use (the chat's model menu switches it too). */}
       <Section info={<>{L('API キーと ChatGPT のサインインは、下でそれぞれ同時に設定しておけます。チャットのモデルの一覧からも切り替えられます。')}<br />{L('チャットは任意機能です。通常の操作はすべて UI から行えます。')}</>}>
         <Row label={L('使う接続先')}>
-          <Select<ProviderId> value={s.provider} onChange={(v) => update({ provider: v })} options={[
+          <Select<ProviderName> value={s.provider} onChange={(v) => update({ provider: v })} options={[
             { value: 'anthropic', label: L('Anthropic API（API キー）') }, { value: 'openai', label: L('OpenAI API（API キー）') },
             { value: 'chatgpt', label: L('ChatGPT プラン（Sign in with ChatGPT）') },
             { value: 'fixture', label: L('ローカル fixture（テスト用・通信なし）') },
@@ -595,14 +623,15 @@ function APISettings() {
             <Row label={L('fixture のポート')}>
               <input type="number" className="field" value={s.fixturePort} min={1} max={65535} onChange={(e) => update({ fixturePort: Number(e.target.value) })} style={{ width: 100 }} />
             </Row>
-            <Row><span className="caption mono selectable">起動: python3 tests/fixtures/model_fixture.py --port {s.fixturePort}</span></Row>
+            <Row><span className="caption mono selectable">{L('起動: python3 tests/fixtures/model_fixture.py --port {0}', s.fixturePort)}</span></Row>
           </>
         )}
       </Section>
       <KeySection id="anthropic" s={s} reload={reload} update={update} />
       <KeySection id="openai" s={s} reload={reload} update={update} />
-      <ChatGPTSettings onConnected={() => refreshChats(true)} onChanged={() => refreshChats()} model={s.chatGPTModel} setModel={(m) => update({ chatGPTModel: m })} inUse={s.provider === 'chatgpt'} />
-      <ProjectPermissionSettings />
+      <ChatGPTSettings onConnected={() => refreshChats(true)} onChanged={() => refreshChats()} model={s.chatGPTModel} setModel={(m) => update({ chatGPTModel: m })}
+        guideModel={s.chatGPTGuideModel} setGuideModel={(m) => update({ chatGPTGuideModel: m })}
+        summaryModel={s.chatGPTSummaryModel} setSummaryModel={(m) => update({ chatGPTSummaryModel: m })} inUse={s.provider === 'chatgpt'} />
       <Section info={L('オフにすると、各ヘルパーが読める Card と変更・実行できる Card を Agent が指定します。')} title={L('ヘルパー')}>
         <Row label={L('範囲を指定しないヘルパーを許可する')}>
           <Toggle checked={s.allowUnscopedHelpers} onChange={(v) => update({ allowUnscopedHelpers: v })} />
@@ -610,7 +639,7 @@ function APISettings() {
       </Section>
       <Section title={L('Web 検索')} info={s.provider === 'fixture'
           ? L('ローカル fixture には検索がないため、オンでも使えません。')
-          : L('オンにすると、検索語が接続先のプロバイダを通して検索サービスへ送られます。Agent は未公開のデータを検索語に入れないよう指示されていますが、確実に防げるものではありません。検索語と出典はチャットに残ります。検索には利用料がかかることがあります。')}>
+          : L('オフにすると、Agent は Web を検索しません。オンのあいだは、検索語が接続先のプロバイダを通して検索サービスへ送られます。Agent は未公開のデータを検索語に入れないよう指示されていますが、確実に防げるものではありません。検索語と出典はチャットに残ります。検索には利用料がかかることがあります。')}>
         <Row label={L('Agent が自分の判断で Web を検索する')}><Toggle checked={s.webSearch} onChange={(v) => update({ webSearch: v })} /></Row>
         <Row label={L('検索してよいドメイン')}><DomainList value={s.webSearchAllowedDomains ?? []} onChange={(v) => update({ webSearchAllowedDomains: v })} /></Row>
         <Row label={L('検索しないドメイン')}><DomainList value={s.webSearchBlockedDomains ?? []} onChange={(v) => update({ webSearchBlockedDomains: v })} /></Row>
@@ -643,16 +672,18 @@ function KeySection({ id, s, reload, update }: { id: 'anthropic' | 'openai'; s: 
   const source = s.keys[name]
   const model = id === 'openai' ? s.openAIModel : s.model
   const setModel = (m: string) => update(id === 'openai' ? { openAIModel: m } : { model: m })
+  const guideModel = id === 'openai' ? s.openAIGuideModel : s.guideModel
+  const summaryModel = id === 'openai' ? s.openAISummaryModel : s.summaryModel
   const sourceLabel = source === 'hostd' ? L('hostd（このホストの所有者だけが読み書きできます）') : L('未設定')
   const run = async (f: () => Promise<string>) => {
     try {
       setMessage(await f())
     } catch (e) {
-      setMessage(errorText(e))
+      setMessage(rpcErrorText(e))
     }
   }
   return (
-    <Section title={L('{0} API キー{1}', name, s.provider === id ? '（使用中）' : '')}>
+    <Section title={L('{0} API キー{1}', name, choiceSuffix(s.provider === id, !!source, L('（選択中・キー未設定）')))}>
       <Row label={L('保存先')}><span className="secondary">{sourceLabel}</span></Row>
       <Row label={L('新しい API キー')}>
         <input type="password" className="field" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} aria-label={L('新しい {0} API キー', name)} />
@@ -683,6 +714,9 @@ function KeySection({ id, s, reload, update }: { id: 'anthropic' | 'openai'; s: 
       {models.length > 0 && (
         <Row label={L('一覧から選択')}><Select value={model} onChange={setModel} options={[...new Set([model, ...models])].map((m) => ({ value: m, label: m }))} /></Row>
       )}
+      <Row label={L('ガイドのモデル')}><TextField value={guideModel} onChange={(m) => update(id === 'openai' ? { openAIGuideModel: m } : { guideModel: m })} /></Row>
+      <Row label={L('要約のモデル')}><TextField value={summaryModel} onChange={(m) => update(id === 'openai' ? { openAISummaryModel: m } : { summaryModel: m })} /></Row>
+      <Row><span className="caption">{L('ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。')}</span></Row>
       {message && <Row><span className="caption selectable">{message}</span></Row>}
     </Section>
   )
@@ -693,11 +727,12 @@ function ConnectionSettings() {
   const [list, setList] = useState<Awaited<ReturnType<typeof environmentHost.list>>>()
   const [problem, setProblem] = useState<string>()
   useEffect(() => {
-    void environmentHost.list().then(setList, (error) => setProblem(errorText(error)))
+    void environmentHost.list().then(setList, (error) => setProblem(rpcErrorText(error)))
   }, [])
   return (
     <div className="col gap8 pad16 fill">
-      <div className="row"><InfoButton>{L('開いているプロジェクトの tsugumid への接続先です。127.0.0.1 にだけ公開しています。外部クライアント（別の UI・Agent）は同じ RPC 契約で接続でき、認証 token は control フォルダの server.ready（0600）にだけ置かれます。')}</InfoButton></div>
+      <McpConnections />
+      <div className="row gap4 center"><span className="headline">{L('開いているプロジェクトの接続先')}</span><InfoButton>{L('開いているプロジェクトの tsugumid への接続先です。127.0.0.1 にだけ公開しています。外部クライアント（別の UI・Agent）は同じ RPC 契約で接続でき、認証 token は control フォルダの server.ready（0600）にだけ置かれます。')}</InfoButton></div>
       <div className="list bordered flex1">
         {list?.map((e) => (
           <div key={e.key} className="list-row col-start gap4">
@@ -722,41 +757,3 @@ function ConnectionSettings() {
   )
 }
 
-const permissionLabel = (access: Access) => {
-  const labels: Partial<Record<Access, string>> = {
-    [Access.Read]: L('内容の読み取り'), [Access.Write]: L('内容の変更'),
-    [Access.Run]: L('Card の実行'), [Access.Shell]: L('シェルコマンドの実行'),
-  }
-  return labels[access] ?? Access[access]
-}
-
-export function ProjectPermissionSettings() {
-  const [projects, setProjects] = useState<H.ProjectPermissionsT[]>([])
-  const [error, setError] = useState<string>()
-  const [busy, setBusy] = useState(false)
-  const request = async (project?: H.ProjectPermissionsT, permission?: H.ProjectPermissionT, allow = false) => {
-    setBusy(true)
-    setError(undefined)
-    try {
-      const result = project && permission
-        ? await hostCall<H.ProjectPermissionListT>(H.RequestPayload.ProjectPermissionSetRequest,
-          new H.ProjectPermissionSetRequestT(project.projectId, permission.resourceId, permission.access, allow), H.ReplyPayload.ProjectPermissionList)
-        : await hostCall<H.ProjectPermissionListT>(H.RequestPayload.ProjectPermissionsRequest,
-          new H.ProjectPermissionsRequestT(), H.ReplyPayload.ProjectPermissionList)
-      setProjects(result.projects)
-    } catch (e) { setError(errorText(e)) }
-    finally { setBusy(false) }
-  }
-  useEffect(() => { void request() }, [])
-  return <Section info={L('プロジェクトのすべての会話とヘルパーに適用され、取り消すまで有効です。')} title={L('Agent のプロジェクト権限')}>
-    {projects.map(project => <div key={s(project.projectId)}>
-      <Row label={s(project.title || project.path || project.projectId)}><span className="caption secondary selectable">{s(project.path)}</span></Row>
-      {project.permissions.map(permission => <Row key={`${permission.resourceId}:${permission.access}`}
-        label={permission.resourceId === project.projectId ? permissionLabel(permission.access) : `${L('添付フォルダ')} · ${s(permission.title || permission.path)} · ${permissionLabel(permission.access)}`}>
-        <Toggle checked={permission.allowed} disabled={busy} onChange={allow => void request(project, permission, allow)} />
-      </Row>)}
-    </div>)}
-    {error && <Row><span className="error">{error}</span></Row>}
-    <Row><Button disabled={busy} onClick={() => void request()}>{L('更新')}</Button></Row>
-  </Section>
-}

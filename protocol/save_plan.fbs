@@ -1,0 +1,41 @@
+include "tsugumi.fbs";
+
+namespace Tsugumi.HostSave;
+
+/// Optional authored text. An absent table and an explicitly empty document
+/// have different meanings in a save.
+table AuthoredText { text:string (required); }
+/// An editable file before scope expansion and span-preserving edits finish.
+table SaveProject { json:string (required); }
+table SaveDefinition {
+  id:string (required);
+  card_json:string (required);
+  readme:AuthoredText;
+  comments:AuthoredText;
+  keep_readme:bool;
+  keep_comments:bool;
+  fill_description:AuthoredText;
+}
+union SaveValue {
+  SetProject:SaveProject,
+  SetLayout:Tsugumi.RPC.SetLayout,
+  PutDefinition:SaveDefinition,
+  RemoveDefinition:Tsugumi.RPC.RemoveDefinition,
+  PutSource:Tsugumi.RPC.PutSource,
+  PatchSource:Tsugumi.RPC.PatchSource,
+  RemoveSource:Tsugumi.RPC.RemoveSource,
+  SetProjectLock:Tsugumi.RPC.SetProjectLock
+}
+table SaveChange { value:SaveValue; }
+/// A concrete, revision-pinned edit before host policy and layout preparation.
+table SavePlan {
+  base_rev:ulong = null;
+  changes:[SaveChange];
+  op_id:string;
+  origin:string;
+  approved_permissions:[string];
+  check_permissions:bool;
+  transfers:[Tsugumi.RPC.SourceTransfer];
+  save_intent:string;
+  operation_data:[ubyte];
+}

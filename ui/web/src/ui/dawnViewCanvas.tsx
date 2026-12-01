@@ -1,14 +1,21 @@
+import { rpcErrorText } from '../wire/rpc'
 import { useEffect, useRef, useState } from 'react'
 import { BrowserView } from '../dawn/browserView'
 import { L } from '../i18n'
-import type { LiveView } from '../model/liveViews'
-import { errorText } from '../model/session'
+import { ViewMode, type LiveView } from '../model/liveViews'
+import type { ViewRequest } from '../model/viewRequests'
 import type { SendHtmlView } from './htmlViewFrame'
 
 export type ReadDawnView = (view: LiveView, signal: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>
 
 /** `hidden`: the window is minimized. The view keeps running and is not drawn. */
-export function DawnViewCanvas({ view, read, send, hidden = false }: { view: LiveView; read: ReadDawnView; send: SendHtmlView; hidden?: boolean }) {
+export function DawnViewCanvas({ view, read, send, hidden = false, request }: {
+  view: LiveView; read: ReadDawnView; send: SendHtmlView; hidden?: boolean
+  /** The view's requests of its window. */
+  request?: (request: ViewRequest) => boolean
+}) {
+  const asked = useRef(request)
+  asked.current = request
   const surface = useRef<HTMLDivElement>(null)
   const controller = useRef<BrowserView>()
   const shown = useRef(!hidden)
@@ -55,9 +62,11 @@ export function DawnViewCanvas({ view, read, send, hidden = false }: { view: Liv
         audioError: setAudioError,
         waiting: setWaiting,
         enableAudio: setEnableAudio,
+        request: r => { asked.current?.(r) },
+        windowed: view.mode === ViewMode.window,
       })
     } catch (cause) {
-      setError(errorText(cause))
+      setError(rpcErrorText(cause))
       return view.listen(message => message.complete?.())
     }
     instance.setVisible(shown.current)
@@ -69,7 +78,7 @@ export function DawnViewCanvas({ view, read, send, hidden = false }: { view: Liv
       if (!signal.aborted) instance.start(bytes)
     })().catch(cause => {
       if (!signal.aborted) {
-        setError(errorText(cause))
+        setError(rpcErrorText(cause))
         instance.dispose()
       }
     })

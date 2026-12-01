@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <map>
 
 #include "oauth_fixture.hh"
+#include "settings_values.hh"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::test {
@@ -11,7 +13,8 @@ auto Bytes(const Reply& reply) -> std::string {
 TEST_F(AgentFixture, HelperSettingsAreValidatedSharedAndPersisted) {
   const auto value = [](const Reply& reply, const std::string& key) {
     for (const auto* entry : *reply.HostValue()->value_as_Settings()->values())
-      if (entry->key()->str() == key) return entry->value_json()->str();
+      if (entry->key()->str() == key)
+        return SettingText({entry->value()->data(), entry->value()->size()});
     return std::string{};
   };
   EXPECT_EQ(value(SettingsGet(*host), "agent.allowUnscopedHelpers"), "false");
@@ -23,7 +26,7 @@ TEST_F(AgentFixture, HelperSettingsAreValidatedSharedAndPersisted) {
       SettingsPatch(*host, "desktop", {{"agent.allowUnscopedHelpers", "true"}})
           .Code()
           .empty());
-  auto web = ConnectHost(true);
+  auto web = ConnectHost();
   EXPECT_EQ(value(SettingsGet(*web), "agent.allowUnscopedHelpers"), "true");
   web.reset();
   host.reset();
@@ -34,12 +37,55 @@ TEST_F(AgentFixture, HelperSettingsAreValidatedSharedAndPersisted) {
   EXPECT_EQ(value(SettingsGet(*host), "agent.allowUnscopedHelpers"), "true");
 }
 
+// The provider is a ProviderId, and its setting keeps the enum's name: the
+// settings' JSON reads as it always has.
+TEST_F(AgentFixture, ProviderSettingsKeepTheProviderNamesInTheirJSON) {
+  const auto value = [&](const std::string& key) {
+    for (const auto* entry :
+         *SettingsGet(*host).HostValue()->value_as_Settings()->values())
+      if (entry->key()->str() == key)
+        return SettingText({entry->value()->data(), entry->value()->size()});
+    return std::string{};
+  };
+  EXPECT_EQ(value("agent.provider"), R"("anthropic")");
+  for (const auto& [key, model] :
+       std::map<std::string, std::string>{
+           {"agent.model", "claude-sonnet-5-5"},
+           {"agent.model.openai", "gpt-6.1-sol"},
+           {"agent.model.chatgpt", "gpt-6.1-sol"},
+           {"agent.guideModel", "claude-haiku-5-5"},
+           {"agent.guideModel.openai", "gpt-6.1-sol"},
+           {"agent.guideModel.chatgpt", "gpt-6.1-luna"},
+           {"agent.summaryModel", "claude-haiku-5-5"},
+           {"agent.summaryModel.openai", "gpt-6.1-sol"},
+           {"agent.summaryModel.chatgpt", "gpt-6.1-luna"}})
+    EXPECT_EQ(value(key), Quote(model)) << key;
+  for (const auto* name : {"openai", "chatgpt", "fixture", "anthropic"}) {
+    ASSERT_TRUE(SettingsPatch(*host, "desktop", {{"agent.provider", Quote(name)}})
+                    .Code()
+                    .empty())
+        << name;
+    EXPECT_EQ(value("agent.provider"), Quote(name));
+  }
+  for (const auto* name : {"none", "Anthropic", ""})
+    EXPECT_EQ(SettingsPatch(*host, "desktop", {{"agent.provider", Quote(name)}})
+                  .Code(),
+              "invalid_request")
+        << name;
+  EXPECT_EQ(value("agent.provider"), R"("anthropic")");
+}
+
 TEST_F(AgentFixture, RetiredPermissionSettingCannotBeReadOrWritten) {
   constexpr auto key = "agent.permissions.allowed";
   {
     sql::Db db((directory.path / "state/host.sqlite").string());
-    db.exec(R"(INSERT INTO setting_values VALUES
-               ('', 'agent.permissions.allowed', '["network"]'))");
+    const auto bytes = SettingBytes(R"(["network"])");
+    db.prepare(
+          "INSERT INTO setting_values VALUES('', 'agent.permissions.allowed', "
+          "?)")
+        .bind_blob(1,
+                   {reinterpret_cast<const char*>(bytes.data()), bytes.size()})
+        .run();
   }
   const auto expect_absent = [&] {
     const auto reply = SettingsGet(*host);
@@ -59,12 +105,12 @@ TEST_F(AgentFixture,
   const auto before = SettingsGet(*host);
   const auto revision =
       before.HostValue()->value_as_Settings()->revision()->str();
-  auto websocket = ConnectHost(true);
+  auto websocket = ConnectHost();
   auto update = [&](client::Connection& c, const std::string& key,
                     const std::string& value) {
     return Call(c, H::RequestPayload::SettingsUpdateRequest, [&](Builder& b) {
-      const auto entry =
-          H::CreateSetting(b, b.CreateString(key), b.CreateString(value));
+      const auto entry = H::CreateSetting(b, b.CreateString(key),
+                                          b.CreateVector(SettingBytes(value)));
       return H::CreateSettingsUpdateRequest(
                  b,
                  b.CreateString(key == "agent.model" ? "desktop" : "web:test"),
@@ -90,7 +136,7 @@ TEST_F(AgentFixture,
   const auto after = SettingsGet(*host);
   EXPECT_NE(after.HostValue()->value_as_Settings()->revision()->str(),
             revision);
-  EXPECT_NE(Bytes(after).find("retry after reading"), std::string::npos);
+  EXPECT_TRUE(Bytes(after).contains("retry after reading"));
 }
 TEST_F(AgentFixture, MixedSettingsPatchSharesHostValuesAndIsolatesSkillFolders) {
   constexpr auto folders = R"([{"path":"/skills","enabled":true}])";
@@ -105,7 +151,8 @@ TEST_F(AgentFixture, MixedSettingsPatchSharesHostValuesAndIsolatesSkillFolders) 
   const auto web = SettingsGet(*host, "web:test");
   const auto value = [](const Reply& reply, const std::string& key) {
     for (const auto* entry : *reply.HostValue()->value_as_Settings()->values())
-      if (entry->key()->str() == key) return entry->value_json()->str();
+      if (entry->key()->str() == key)
+        return SettingText({entry->value()->data(), entry->value()->size()});
     return std::string{};
   };
   const auto updated =
@@ -126,14 +173,15 @@ TEST_F(AgentFixture,
         Tsugumi::Host::ProviderInputT p;
         p.api_key = key;
         return H::CreateProviderSetRequest(
-                   b, b.CreateString("desktop"), b.CreateString("anthropic"),
+                   b, b.CreateString("desktop"),
+                   Tsugumi::Service::ProviderId::anthropic,
                    Tsugumi::Host::ProviderInput::Pack(b, &p))
             .Union();
       });
   ASSERT_TRUE(set.Code().empty());
   EXPECT_TRUE(set.HostValue()->value_as_ProviderStatus()->configured());
-  EXPECT_EQ(Bytes(set).find(key), std::string::npos);
-  EXPECT_EQ(Bytes(SettingsGet(*host)).find(key), std::string::npos);
+  EXPECT_FALSE(Bytes(set).contains(key));
+  EXPECT_FALSE(Bytes(SettingsGet(*host)).contains(key));
   host.reset();
   human.reset();
   external.reset();
@@ -141,13 +189,14 @@ TEST_F(AgentFixture,
   StartHost();
   const auto status =
       Call(*host, H::RequestPayload::ProviderStatusRequest, [](Builder& b) {
-        return H::CreateProviderStatusRequest(b, b.CreateString("desktop"),
-                                              b.CreateString("anthropic"))
+        return H::CreateProviderStatusRequest(
+                   b, b.CreateString("desktop"),
+                   Tsugumi::Service::ProviderId::anthropic)
             .Union();
       });
   EXPECT_TRUE(status.HostValue()->value_as_ProviderStatus()->configured());
-  EXPECT_EQ(Bytes(status).find(key), std::string::npos);
-  EXPECT_EQ(Read(directory.path / "host.log").find(key), std::string::npos);
+  EXPECT_FALSE(Bytes(status).contains(key));
+  EXPECT_FALSE(Read(directory.path / "host.log").contains(key));
   EXPECT_FALSE(SettingsPatch(*host, "desktop", {{"agent.secret", Quote(key)}})
                    .Code()
                    .empty());
@@ -160,14 +209,14 @@ TEST_F(
   const auto revision =
       SettingsGet(*host).HostValue()->value_as_Settings()->revision()->str();
   const auto signed_in = oauth.SignIn(*host, model.URL(), "desktop", 0);
-  ASSERT_EQ(signed_in.HostValue()->value_as_SignInStatus()->state()->str(),
-            "complete");
+  ASSERT_EQ(signed_in.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::complete);
   EXPECT_EQ(
       SettingsGet(*host).HostValue()->value_as_Settings()->revision()->str(),
       revision);
   for (const auto* secret :
        {"ACCESS_SENTINEL", "REFRESH_SENTINEL", "CODE_SENTINEL"})
-    EXPECT_EQ(Bytes(signed_in).find(secret), std::string::npos);
+    EXPECT_FALSE(Bytes(signed_in).contains(secret));
   ASSERT_TRUE(
       SettingsPatch(*host, "desktop", {{"agent.provider", Quote("chatgpt")}})
           .Code()
@@ -186,29 +235,26 @@ TEST_F(
   EXPECT_EQ(oauth.server.Requests().size(),
             3u);  // code exchange, JWKS, one refresh
   for (const auto& header : model.Headers())
-    EXPECT_NE(header.find("NEW_ACCESS_SENTINEL"), std::string::npos);
+    EXPECT_TRUE(header.contains("NEW_ACCESS_SENTINEL"));
   oauth.server.QueueHTTP("", 204);
   const auto signout =
       Call(*host, H::RequestPayload::SignInActionRequest, [](Builder& b) {
         return H::CreateSignInActionRequest(b, b.CreateString("desktop"), 0,
-                                            b.CreateString("signout"),
+                                            H::SignInAction::signout,
                                             b.CreateString("client-desktop"))
             .Union();
       });
   ASSERT_TRUE(signout.Code().empty());
   EXPECT_TRUE(signout.HostValue()->value_as_SignInStatus()->revoked());
   ASSERT_TRUE(oauth.server.WaitForRequests(4));
-  EXPECT_NE(oauth.server.Requests()[3].find("NEW_REFRESH_SENTINEL"),
-            std::string::npos);
-  EXPECT_EQ(oauth.server.Requests()[3].find("token=REFRESH_SENTINEL"),
-            std::string::npos);
+  EXPECT_TRUE(oauth.server.Requests()[3].contains("NEW_REFRESH_SENTINEL"));
+  EXPECT_FALSE(oauth.server.Requests()[3].contains("token=REFRESH_SENTINEL"));
   for (const auto* secret :
        {"ACCESS_SENTINEL", "REFRESH_SENTINEL", "NEW_ACCESS_SENTINEL",
         "NEW_REFRESH_SENTINEL", "CODE_SENTINEL"}) {
-    EXPECT_EQ(Bytes(signout).find(secret), std::string::npos);
-    EXPECT_EQ(Events(one).View().find(secret), std::string::npos);
-    EXPECT_EQ(Read(directory.path / "host.log").find(secret),
-              std::string::npos);
+    EXPECT_FALSE(Bytes(signout).contains(secret));
+    EXPECT_FALSE(Events(one).View().contains(secret));
+    EXPECT_FALSE(Read(directory.path / "host.log").contains(secret));
   }
 }
 TEST_F(AgentFixture, InvalidOAuthNonceDoesNotInstallAnAccount) {
@@ -216,19 +262,19 @@ TEST_F(AgentFixture, InvalidOAuthNonceDoesNotInstallAnAccount) {
   ModelServer model;
   oauth.bad_nonce = true;
   const auto result = oauth.SignIn(*host, model.URL());
-  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state()->str(),
-            "failed");
+  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::failed);
   EXPECT_EQ(ListSize(result.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
-  EXPECT_EQ(Bytes(result).find("ACCESS_SENTINEL"), std::string::npos);
+  EXPECT_FALSE(Bytes(result).contains("ACCESS_SENTINEL"));
 }
 TEST_F(AgentFixture, InvalidJWKSSignatureDoesNotInstallAnAccount) {
   OAuthServer oauth;
   ModelServer model;
   oauth.bad_signature = true;
   const auto result = oauth.SignIn(*host, model.URL());
-  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state()->str(),
-            "failed");
+  EXPECT_EQ(result.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::failed);
   EXPECT_EQ(ListSize(result.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
 }
@@ -238,9 +284,8 @@ TEST_F(AgentFixture, RefreshErrorsCannotEchoCredentialsToRepliesEventsOrLogs) {
   ASSERT_EQ(oauth.SignIn(*host, model.URL(), "desktop", 0)
                 .HostValue()
                 ->value_as_SignInStatus()
-                ->state()
-                ->str(),
-            "complete");
+                ->state(),
+            H::SignInState::complete);
   ASSERT_TRUE(
       SettingsPatch(*host, "desktop", {{"agent.provider", Quote("chatgpt")}})
           .Code()
@@ -251,11 +296,9 @@ TEST_F(AgentFixture, RefreshErrorsCannotEchoCredentialsToRepliesEventsOrLogs) {
   ASSERT_TRUE(Send(conversation, "Respond").Code().empty());
   const auto result = WaitUntilIdle(conversation);
   EXPECT_EQ(model.Requests().size(), 0u);
-  EXPECT_EQ(result.find("REFRESH_SENTINEL"), std::string::npos);
-  EXPECT_EQ(Events(conversation).View().find("REFRESH_SENTINEL"),
-            std::string::npos);
-  EXPECT_EQ(Read(directory.path / "host.log").find("REFRESH_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(result.contains("REFRESH_SENTINEL"));
+  EXPECT_FALSE(Events(conversation).View().contains("REFRESH_SENTINEL"));
+  EXPECT_FALSE(Read(directory.path / "host.log").contains("REFRESH_SENTINEL"));
 }
 TEST_F(AgentFixture, FailedRemoteRevocationStillDeletesTheLocalCredential) {
   OAuthServer oauth;
@@ -263,14 +306,13 @@ TEST_F(AgentFixture, FailedRemoteRevocationStillDeletesTheLocalCredential) {
   ASSERT_EQ(oauth.SignIn(*host, model.URL())
                 .HostValue()
                 ->value_as_SignInStatus()
-                ->state()
-                ->str(),
-            "complete");
+                ->state(),
+            H::SignInState::complete);
   oauth.server.QueueHTTP(R"({"error":"REFRESH_SENTINEL"})", 503);
   const auto signout =
       Call(*host, H::RequestPayload::SignInActionRequest, [](Builder& b) {
         return H::CreateSignInActionRequest(b, b.CreateString("desktop"), 0,
-                                            b.CreateString("signout"),
+                                            H::SignInAction::signout,
                                             b.CreateString("client-desktop"))
             .Union();
       });
@@ -279,19 +321,18 @@ TEST_F(AgentFixture, FailedRemoteRevocationStillDeletesTheLocalCredential) {
   EXPECT_FALSE(status->revoked());
   ASSERT_EQ(ListSize(status->accounts()), 1u);
   EXPECT_FALSE(status->accounts()->Get(0)->signed_in());
-  EXPECT_EQ(Bytes(signout).find("REFRESH_SENTINEL"), std::string::npos);
-  EXPECT_EQ(Read(directory.path / "host.log").find("REFRESH_SENTINEL"),
-            std::string::npos);
+  EXPECT_FALSE(Bytes(signout).contains("REFRESH_SENTINEL"));
+  EXPECT_FALSE(Read(directory.path / "host.log").contains("REFRESH_SENTINEL"));
 }
 TEST_F(AgentFixture, AppAndWebAccountProfilesRemainSeparate) {
   OAuthServer oauth;
   ModelServer model;
   const auto app = oauth.SignIn(*host, model.URL(), "desktop");
   const auto web = oauth.SignIn(*host, model.URL(), "web:fixture");
-  ASSERT_EQ(app.HostValue()->value_as_SignInStatus()->state()->str(),
-            "complete");
-  ASSERT_EQ(web.HostValue()->value_as_SignInStatus()->state()->str(),
-            "complete");
+  ASSERT_EQ(app.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::complete);
+  ASSERT_EQ(web.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::complete);
   ASSERT_EQ(ListSize(web.HostValue()->value_as_SignInStatus()->accounts()), 1u);
   EXPECT_EQ(web.HostValue()
                 ->value_as_SignInStatus()
@@ -317,17 +358,17 @@ TEST_F(AgentFixture, CancelledSignInDoesNotGrantOrExposeCredentials) {
   const auto begin = oauth.Begin(*host);
   ASSERT_TRUE(begin.Code().empty());
   const auto* value = begin.HostValue()->value_as_SignInBegin();
-  EXPECT_EQ(value->url()->str().find("id_token_hint"), std::string::npos);
+  EXPECT_FALSE(value->url()->str().contains("id_token_hint"));
   const auto cancel =
       Call(*host, H::RequestPayload::SignInActionRequest, [&](Builder& b) {
         return H::CreateSignInActionRequest(
                    b, b.CreateString("desktop"),
                    b.CreateString(value->attempt_id()->str()),
-                   b.CreateString("cancel"))
+                   H::SignInAction::cancel)
             .Union();
       });
-  EXPECT_EQ(cancel.HostValue()->value_as_SignInStatus()->state()->str(),
-            "cancelled");
+  EXPECT_EQ(cancel.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::cancelled);
   EXPECT_EQ(ListSize(cancel.HostValue()->value_as_SignInStatus()->accounts()),
             0u);
 }
@@ -347,13 +388,13 @@ TEST_F(AgentFixture, ANewClientCanReplaceAnAbandonedSignIn) {
       replacement.HostValue()->value_as_SignInBegin()->attempt_id()->str();
   EXPECT_NE(next, original);
   const auto cancelled = oauth.Status(*host, original);
-  EXPECT_EQ(cancelled.HostValue()->value_as_SignInStatus()->state()->str(),
-            "cancelled");
+  EXPECT_EQ(cancelled.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::cancelled);
   const auto pending = oauth.Status(*host, "");
   EXPECT_EQ(pending.HostValue()->value_as_SignInStatus()->attempt_id()->str(),
             next);
-  EXPECT_EQ(pending.HostValue()->value_as_SignInStatus()->state()->str(),
-            "pending");
+  EXPECT_EQ(pending.HostValue()->value_as_SignInStatus()->state(),
+            H::SignInState::pending);
 }
 
 TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
@@ -362,7 +403,7 @@ TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
   const std::string profile = "web:fixture";
   const auto first = oauth.SignIn(*host, model.URL(), profile);
   const auto* completed = first.HostValue()->value_as_SignInStatus();
-  ASSERT_EQ(completed->state()->str(), "complete");
+  ASSERT_EQ(completed->state(), H::SignInState::complete);
   const auto attempt = completed->attempt_id()->str();
   const auto account = completed->client_id()->str();
   const auto before = SettingsGet(*host);
@@ -373,9 +414,9 @@ TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
                 [&](Builder& b) {
                   const auto guard = H::CreateExpectedAccount(
                       b, b.CreateString(profile), b.CreateString(account));
-                  const auto change =
-                      H::CreateSetting(b, b.CreateString("agent.provider"),
-                                       b.CreateString(Quote("chatgpt")));
+                  const auto change = H::CreateSetting(
+                      b, b.CreateString("agent.provider"),
+                      b.CreateVector(SettingBytes(Quote("chatgpt"))));
                   return H::CreateSettingsUpdateRequest(
                              b, b.CreateString("desktop"),
                              b.CreateString(revision),
@@ -386,29 +427,29 @@ TEST_F(AgentFixture, OAuthResultSurvivesAccountChangesAndGuardsSetup) {
   const auto second =
       oauth.SignIn(*host, model.URL(), profile, 3600, "second-client", false);
   const auto* no_plan = second.HostValue()->value_as_SignInStatus();
-  ASSERT_EQ(no_plan->state()->str(), "complete");
+  ASSERT_EQ(no_plan->state(), H::SignInState::complete);
   EXPECT_FALSE(no_plan->plan_enabled());
   EXPECT_EQ(select_provider().Code(), "chatgpt_account_changed");
   EXPECT_EQ(
       SettingsGet(*host).HostValue()->value_as_Settings()->revision()->str(),
       revision);
 
-  const auto action = [&](const char* name, const std::string& client) {
+  const auto action = [&](H::SignInAction name, const std::string& client) {
     return Call(*host, H::RequestPayload::SignInActionRequest, [&](Builder& b) {
       return H::CreateSignInActionRequest(b, b.CreateString(profile), 0,
-                                          b.CreateString(name),
+                                          name,
                                           b.CreateString(client))
           .Union();
     });
   };
-  ASSERT_TRUE(action("select", account).Code().empty());
+  ASSERT_TRUE(action(H::SignInAction::select, account).Code().empty());
   ASSERT_TRUE(select_provider().Code().empty());
-  ASSERT_TRUE(action("select", "second-client").Code().empty());
+  ASSERT_TRUE(action(H::SignInAction::select, "second-client").Code().empty());
   oauth.server.QueueHTTP("", 204);
-  ASSERT_TRUE(action("signout", account).Code().empty());
+  ASSERT_TRUE(action(H::SignInAction::signout, account).Code().empty());
   const auto result = oauth.Status(*host, attempt, profile);
   const auto* status = result.HostValue()->value_as_SignInStatus();
-  EXPECT_EQ(status->state()->str(), "complete");
+  EXPECT_EQ(status->state(), H::SignInState::complete);
   EXPECT_EQ(status->client_id()->str(), account);
   EXPECT_TRUE(status->plan_enabled());
   const auto& accounts = *status->accounts();

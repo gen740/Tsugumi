@@ -12,16 +12,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <expected>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <set>
 #include <span>
 #include <string>
@@ -206,17 +209,18 @@ auto request_view(Host& host, WorkerViewRequest request)
   }
 }
 
-auto open_view(void* context, const char* view, uint32_t mode, uint32_t flags,
-               uint32_t width, uint32_t height, tsugumi_route* route,
+auto open_view(void* context, const char* view,
+               const tsugumi_view_options* options, tsugumi_route* route,
                tsugumi_view_session* session) -> int {
-  if (!view || !route || !session) return -1;
+  if (!view || !options || !route || !session) return -1;
   const auto size = ::strnlen(view, kMaxViewName);
   if (size == 0 || size == kMaxViewName) return -1;
   try {
     const auto reply =
         request_view(*static_cast<Host*>(context),
-                     {0, ViewControlKind::open, std::string(view, size), mode,
-                      flags, width, height});
+                     {0, ViewControlKind::open, std::string(view, size),
+                      options->mode, options->flags, options->width,
+                      options->height, {}, {}, options->x, options->y});
     if (!reply || reply->status != 0 || reply->route == ViewUuid{} ||
         reply->session == ViewUuid{})
       return -1;
@@ -228,11 +232,28 @@ auto open_view(void* context, const char* view, uint32_t mode, uint32_t flags,
   }
 }
 
+// Put earlier sends on the data channel before closing a view or returning a result.
+auto flush_display(Host& host, uint64_t call, const ViewUuid* session = nullptr) -> void {
+  std::unique_lock lock(host.view_mutex);
+  std::vector<std::pair<const ViewQueue*, uint64_t>> pending;
+  for (const auto& [name, queue] : host.views)
+    if ((!session || name == *session) && queue.forwarded_messages < queue.queued_messages)
+      pending.emplace_back(&queue, queue.queued_messages);
+  host.view_ready.wait(lock, [&] {
+    return interrupted(host, call) ||
+           std::ranges::all_of(pending, [](const auto& entry) {
+             return entry.first->forwarded_messages >= entry.second;
+           });
+  });
+}
+
 auto close_view(void* context, const tsugumi_view_session* session) -> int {
   if (!session) return -1;
   const auto id = abi_uuid(session->bytes);
   if (id == ViewUuid{}) return -1;
-  const auto reply = request_view(*static_cast<Host*>(context),
+  auto& host = *static_cast<Host*>(context);
+  flush_display(host, host.call_id.load(), &id);
+  const auto reply = request_view(host,
                                   {.request_id = 0,
                                    .kind = ViewControlKind::close,
                                    .view = {},
@@ -362,10 +383,8 @@ auto display_loop(Host& host) -> void {
             host.returned_credits.extract(host.returned_credits.begin());
         relay::build_display_credit(b, credit.key(), credit.mapped());
       } else {
-        const auto end = host.views.end();
-        auto next = std::find_if(host.views.upper_bound(previous), end, ready);
-        if (next == end) next = std::find_if(host.views.begin(), end, ready);
-        auto& [session, queue] = *next;
+        auto& [session, queue] =
+            *relay::next_after(host.views, previous, ready);
         previous = session;
         const auto& update = queue.outgoing.front();
         relay::build_display(b, session, update.bytes, update.view_request_id);
@@ -385,22 +404,6 @@ auto display_loop(Host& host) -> void {
     }
     if (!sent) return;
   }
-}
-
-// The result can retire a non-resident worker. Put all messages already
-// submitted by this call onto the data channel before it returns its result.
-auto flush_display(Host& host, uint64_t call) -> void {
-  std::unique_lock lock(host.view_mutex);
-  std::vector<std::pair<const ViewQueue*, uint64_t>> pending;
-  for (const auto& [name, queue] : host.views)
-    if (queue.forwarded_messages < queue.queued_messages)
-      pending.emplace_back(&queue, queue.queued_messages);
-  host.view_ready.wait(lock, [&] {
-    return interrupted(host, call) ||
-           std::ranges::all_of(pending, [](const auto& entry) {
-             return entry.first->forwarded_messages >= entry.second;
-           });
-  });
 }
 
 auto cancelled(void* context) -> int {
@@ -578,18 +581,28 @@ auto control_loop(Host& host) -> void {
   host.view_ready.notify_all();
 }
 
-auto load_card(const std::string& package, std::string& error)
-    -> Main {
-  const auto file = package + "/lib/main.so";
+// The Card's entry point, loaded once per process: a failure stays the
+// answer to every later call.
+using Loaded = std::expected<Main, Failure>;
+auto load_card(const std::string& package) -> Loaded {
+  const auto file = package + "/lib/card.so";
+  // A run package without the Card library is reported as that fact; nothing
+  // is loaded in its place.
+  if (struct stat info{}; ::stat(file.c_str(), &info) != 0 && errno == ENOENT)
+    return std::unexpected(Failure{
+        D::FailureKind::unsupported,
+        "the Card's build output " + package +
+            " has no lib/card.so, which the Card ABI requires",
+        {{"library", "lib/card.so"}, {"package", package}}});
   // Retain the image for the lifetime of Card threads and the effects table.
   void* image = ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!image) {
-    error = ::dlerror();
-    return nullptr;
-  }
-  auto entry =
-      reinterpret_cast<Main>(::dlsym(image, "tsugumi_main"));
-  if (!entry) error = "main.so does not export tsugumi_main";
+  if (!image)
+    return std::unexpected(
+        Failure{D::FailureKind::worker_failed, std::string(::dlerror())});
+  auto entry = reinterpret_cast<Main>(::dlsym(image, "tsugumi_main"));
+  if (!entry)
+    return std::unexpected(Failure{D::FailureKind::worker_failed,
+                                   "card.so does not export tsugumi_main"});
   return entry;
 }
 
@@ -688,8 +701,8 @@ auto read_packed_memory(const W::WorkerCall& call) -> PackedCallMemory {
 }
 
 auto execute(const W::WorkerCall& call, Host& host, uint64_t id,
-             const std::string& package, Main& entry,
-             std::string& load_error, flatbuffers::FlatBufferBuilder& reply,
+             const std::string& package, std::optional<Loaded>& loaded,
+             flatbuffers::FlatBufferBuilder& reply,
              PackedCallMemory* memory, bool debug)
     -> std::optional<Failure> {
   const auto stop = [&]() -> std::optional<Failure> {
@@ -748,8 +761,9 @@ auto execute(const W::WorkerCall& call, Host& host, uint64_t id,
   }
 
   if (auto failure = stop()) return failure;
-  if (!entry && load_error.empty()) entry = load_card(package, load_error);
-  if (!entry) return Failure{D::FailureKind::worker_failed, load_error};
+  if (!loaded) loaded = load_card(package);
+  if (!*loaded) return loaded->error();
+  const Main entry = **loaded;
   if (auto failure = stop()) return failure;
   const tsugumi_call abi{TSUGUMI_ABI_VERSION, inputs.data(), inputs.size(),
                          &host, &kEffects};
@@ -863,8 +877,7 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
   Host host;
   std::thread(control_loop, std::ref(host)).detach();
   std::thread(display_loop, std::ref(host)).detach();
-  Main entry = nullptr;
-  std::string load_error;
+  std::optional<Loaded> loaded;
   uint64_t last_call = 0;
   bool started = false;
   while (auto frame = read_worker_frame()) {
@@ -894,7 +907,7 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
       else if (call->shared_inputs())
         std::_Exit(2);
     } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
+      std::println(stderr, "{}", error.what());
       std::_Exit(2);
     }
     last_call = *message->call_id();
@@ -913,8 +926,8 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
     flatbuffers::FlatBufferBuilder reply;
     const auto failure =
         probe ? execute_probe(package, last_call, reply)
-              : execute(*call, host, last_call, package, entry, load_error,
-                        reply, memory ? &*memory : nullptr, debug);
+              : execute(*call, host, last_call, package, loaded, reply,
+                        memory ? &*memory : nullptr, debug);
     if (failure) {
       reply.Clear();
       failure_frame(reply, last_call, *failure);

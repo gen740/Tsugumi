@@ -2,7 +2,8 @@
 
 #include <chrono>
 #include <optional>
-#include <string_view>
+
+#include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::agent {
 
@@ -14,8 +15,9 @@ class ThoughtSchedule {
 
   auto TurnStarted() -> void { pending_ = false; }
 
-  auto Note(std::string_view kind) -> void {
-    if (kind == "text" || kind == "toolStarted" || kind == "toolFinished")
+  auto Note(Tsugumi::Agent::EventKind kind) -> void {
+    using enum Tsugumi::Agent::EventKind;
+    if (kind == text || kind == toolStarted || kind == toolFinished)
       pending_ = true;
   }
 

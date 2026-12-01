@@ -7,7 +7,7 @@ namespace tsugumi {
 auto ProjectEndpoint(ServerOptions& options) -> void {
   namespace R = Tsugumi::RPC;
   options.limits.max_frame_bytes = workerd::kMaxWorkerFrameBytes;
-  options.subprotocol = "tsugumi.rpc.v1";
+  options.subprotocol = "tsugumi.rpc.v0";
   options.trace_endpoint = "project core";
   options.trace_codec = &trace::kFlatBufferCodec;
   options.codec.inspect = [](std::string_view bytes,
@@ -28,16 +28,26 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
     // reads stay out of it like the live display notifications, and their
     // replies follow the request.
     const auto type = r->value_type();
-    const bool display = type == R::RequestPayload::ViewCloseRequest ||
-                         type == R::RequestPayload::CardViewReadRequest ||
+    const bool display = type == R::RequestPayload::CardViewReadRequest ||
                          type == R::RequestPayload::ViewSendRequest ||
                          type == R::RequestPayload::ViewCreditRequest;
+    // Allow for the page content and envelope while the transport counts
+    // requests that have been dispatched but not answered.
+    const bool bulk = type == R::RequestPayload::RunValueReadRequest ||
+                      type == R::RequestPayload::ArtifactReadRequest ||
+                      type == R::RequestPayload::CardViewReadRequest ||
+                      type == R::RequestPayload::ViewPictureRequest ||
+                      type == R::RequestPayload::RunViewPictureReadRequest ||
+                      type == R::RequestPayload::RunHistoryRequest ||
+                      type == R::RequestPayload::LogRangeRequest;
     return FrameInfo{
-        *m->request_id(), hello != nullptr,
+        *m->request_id(),
+        hello != nullptr,
         hello ? trace::ClientName(hello->client()) : nullptr,
         !display && type != R::RequestPayload::CoreTraceRequest &&
             (!hello || hello->client() != Tsugumi::Trace::Client::Trace),
-        type == R::RequestPayload::RunCancelRequest};
+        type == R::RequestPayload::RunCancelRequest,
+        bulk ? 2u << 20 : 0u};
   };
   options.codec.completed = [](std::string_view bytes) {
     return R::GetMessage(bytes.data())->request_id().value_or(0);
@@ -47,12 +57,18 @@ auto ProjectEndpoint(ServerOptions& options) -> void {
     const auto kind =
         reason == AdmissionFailure::AlreadyHello      ? K::invalid_request
         : reason == AdmissionFailure::Unauthenticated ? K::unauthenticated
+        : reason == AdmissionFailure::HandlerFailed   ? K::internal_error
+        : reason == AdmissionFailure::ReplyTooLarge   ? K::resource_limit
                                                       : K::busy;
     const auto* message =
         reason == AdmissionFailure::AlreadyHello
             ? "Hello was already sent on this connection"
         : reason == AdmissionFailure::Unauthenticated
             ? "SessionHello must succeed first"
+        : reason == AdmissionFailure::HandlerFailed
+            ? "The service could not complete the request"
+        : reason == AdmissionFailure::ReplyTooLarge
+            ? "the reply exceeds the connection's frame limit; ask for less"
             : "too many requests in flight on this connection";
     flatbuffers::FlatBufferBuilder b;
     auto f = wire::failure(b, FailureData::make(kind, message));

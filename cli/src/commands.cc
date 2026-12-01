@@ -70,7 +70,7 @@ auto Help(const ToolInfo& tool) -> void {
     const auto property = json::Object(raw);
     auto type = json::Text(property, "type");
     if (type.empty()) type = "json";
-    const bool needed = std::find(required.begin(), required.end(), name) != required.end();
+    const bool needed = std::ranges::contains(required, name);
     std::cout << "  " << Option(name) << " <" << type << ">" << (needed ? " (required)" : "") << '\n';
     if (const auto text = json::Text(property, "description"); !text.empty()) std::cout << "      " << text << '\n';
   }
@@ -210,12 +210,17 @@ auto PrintTools(const f::path& executable) -> void {
   }
 }
 
-auto RunTool(const f::path& executable, const std::vector<std::string>& args) -> std::optional<int> {
+auto RunTool(const f::path& executable, std::vector<std::string> args) -> std::optional<int> {
   AgentTools tools(LaunchFromEnvironment(
       executable, args.empty() ? "tsugumi" : "tsugumi " + args.front()));
+  // History is a direct Agent tool. Both CLI spellings use its schema and cursor.
+  if (args.size() >= 2 && args[0] == "runs" && args[1] == "list") {
+    args[0] = "run";
+    args[1] = "history";
+  }
   const auto catalog = tools.Catalog();
   const auto families = Families(catalog);
-  if (!args.empty() && std::find(families.begin(), families.end(), args[0]) != families.end()) {
+  if (!args.empty() && std::ranges::contains(families, args[0])) {
     // A family action (`tsugumi runs status ...`): its schema comes from the
     // project's `tools` listing, and the call goes through `tools`.
     const auto& family = args[0];
@@ -224,6 +229,7 @@ auto RunTool(const f::path& executable, const std::vector<std::string>& args) ->
     const auto [action, used] = Find(actions, args);
     if (!action) {
       std::cout << "tsugumi " << family << " <action> [options]\n\nActions:\n";
+      if (family == "runs") std::cout << "  runs list - list a page of run history\n";
       for (const auto& a : actions)
         std::cout << "  " << Spoken(a.name) << " - " << a.description.substr(0, a.description.find('\n')) << '\n';
       return args.size() == 1 || args[1] == "--help" || args[1] == "-h" ? 0 : 64;
@@ -269,9 +275,10 @@ auto RunCall(const f::path& executable, const std::vector<std::string>& args) ->
     std::cout << tools.Request(args[0], args.size() == 2 ? args[1] : "{}") << '\n';
     return 0;
   } catch (const RpcFailure& e) {
-    std::cout << json::Encode(json::Members{{"code", json::Quote(e.code)},
-                                            {"message", json::Quote(e.what())},
-                                            {"request_id", json::Quote(e.request_id)}})
+    std::cout << json::Encode(
+                     json::Members{{"code", json::Quote(FailureName(e.code))},
+                                   {"message", json::Quote(e.what())},
+                                   {"request_id", json::Quote(e.request_id)}})
               << '\n';
     return 1;
   }

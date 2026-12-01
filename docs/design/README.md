@@ -4,6 +4,8 @@ Start with [Architecture](Architecture.md) for the program boundaries, or
 [Rationale](Rationale.md) for the decisions that shape the Workflow.
 The [user guides](../README.md) cover using the workbench and writing Cards.
 
+Until v1.0.0, all Tsugumi contract, format and ABI numbers stay at 0, even when a change breaks compatibility.
+
 ## Architecture and boundaries
 
 | Document | Contents |

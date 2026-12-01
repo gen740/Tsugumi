@@ -7,14 +7,15 @@
 #include <mutex>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/rpc/transport.hh"
 
 namespace tsugumi::host {
 
-// Live state owned by the authenticated UI connection that presents a window.
-// No window metadata, input or snapshot is kept after that connection ends.
+// Live state of the authenticated UI connections that present a window. Any
+// of them can serve a request; nothing is kept after the last one lets go.
 class ViewRelay {
  public:
   using Deliver =
@@ -34,7 +35,7 @@ class ViewRelay {
  private:
   using Address = std::pair<std::string, std::string>;
   struct Window {
-    ConnId owner;
+    std::vector<ConnId> owners;  // In report order: the first serves requests
     Tsugumi::Host::ViewWindowT info;
     size_t pending = 0;
   };
@@ -48,6 +49,7 @@ class ViewRelay {
   };
 
   auto Close(std::map<Address, Window>::iterator window) -> void;
+  auto Leave(std::map<Address, Window>::iterator window, ConnId owner) -> void;
   std::mutex mutex_;
   std::condition_variable_any changed_;
   std::map<Address, Window> windows_;

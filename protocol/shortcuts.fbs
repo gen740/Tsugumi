@@ -1,0 +1,30 @@
+// Custom bindings only. Missing actions use the client's built-in defaults.
+namespace Tsugumi.Preferences;
+
+/// A command whose keys can be reassigned. Each client lists, words and
+/// binds its own; names are the clients' own (ShortcutAction).
+enum ShortcutAction:ubyte {
+  unspecified,
+  // The app and the project
+  newProject, openProject, home, duplicateProject, find, run, stop,
+  // The canvas, while it has the focus
+  openSettings, openArtifacts, openLog, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group,
+  addDraft, generateDrafts,
+  // Panels and the rest
+  toggleChat, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide,
+}
+
+table Shortcut {
+  action:ShortcutAction;
+  key:string (required);
+  command:bool;
+  option:bool;
+  shift:bool;
+  control:bool;
+}
+
+table Shortcuts { bindings:[Shortcut]; }
+
+root_type Shortcuts;
+file_identifier "TSK0";
+file_extension "bin";

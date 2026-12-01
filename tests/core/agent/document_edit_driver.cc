@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "host/project_operations.hh"
+#include "../host/operation_fixture.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
@@ -111,7 +111,8 @@ class ProjectFixture {
                {"eof", "true"}};
     } else {
       if (method != "project_save") throw std::runtime_error(method);
-      if (json::UInt(args.at("base_rev")) != saves)
+      if (json::UInt(json::String(args.at("base_rev"), args.at("base_rev"))) !=
+          saves)
         throw std::runtime_error("stale fixture revision");
       for (const auto& raw : json::Array(args.at("changes"))) {
         const auto change = json::Object(raw),
@@ -182,7 +183,7 @@ auto Execute(std::string_view raw) -> std::string {
     throw std::runtime_error("invalid operation buffer");
   const auto operation = std::unique_ptr<H::ProjectOperateRequestT>(
       flatbuffers::GetRoot<H::ProjectOperateRequest>(bytes.data())->UnPack());
-  const auto result = tsugumi::host::ProjectOperations().Execute(
+  const auto result = tsugumi::host::ExecuteTestOperation(
       *operation, {"ui", {}, {}, {}},
       [&](const auto& method, const auto& args) {
         return project.Call(method, args);

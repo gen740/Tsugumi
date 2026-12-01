@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 import Testing
+import TsugumiRPC
 @testable import TsugumiAgentClient
 @testable import TsugumiApp
 
@@ -109,13 +110,13 @@ import Testing
       statusReads.value += 1
       if statusReads.value == 1 {
         requested.yield(())
-        return ["state": "pending"]
+        return ["state": Tsugumi_Host_SignInState.pending]
       }
       let accounts: [[String: Any]] = [
         ["clientId": "first", "signedIn": false, "active": false],
         ["clientId": "second", "signedIn": true, "active": true],
       ]
-      return ["state": "complete", "client_id": "first", "accounts": accounts, "plan_enabled": true]
+      return ["state": Tsugumi_Host_SignInState.complete, "client_id": "first", "accounts": accounts, "plan_enabled": true]
     }, changes: { _ in changes })
     let signIn = Task { try await auth.signIn { _ in } }
     _ = await reads.next()
@@ -219,9 +220,9 @@ import Testing
       #expect(reopened.welcome == model.welcome)
       await reopened.welcomed()
       let persisted = try await CoreHostClient.shared.call("SettingsGetRequest", ["profile": "desktop"])
-      let entries = persisted["values"] as? [[String: String]]
-      let provider = entries?.first { $0["key"] == "agent.provider" }?["value_json"]
-      try #require(provider == #""chatgpt""#)
+      let entries = persisted["values"] as? [[String: Any]]
+      let provider = entries?.first { $0["key"] as? String == "agent.provider" }?["value"] as? String
+      try #require(provider == "chatgpt")
       let welcomeError = reopened.message
       try #require(welcomeError == nil)
       try await fixtures.until("ChatGPT finishes setup and connects the guide") { guide.setupDone && guide.connected }
@@ -262,14 +263,14 @@ import Testing
       return ["attempt_id": "fixture-attempt", "url": "https://fixture.invalid/authorize"]
     case "SignInStatusRequest":
       statusReads += 1
-      return ["state": "pending", "accounts": []]
+      return ["state": Tsugumi_Host_SignInState.pending, "accounts": []]
     case "SignInActionRequest":
-      #expect(fields["action"] as? String == "cancel")
+      #expect(fields["action"] as? Tsugumi_Host_SignInAction == .cancel)
       #expect(fields["attempt_id"] as? String == "fixture-attempt")
       #expect(!Task.isCancelled, "Cancel must be sent by an uncancelled task")
       cancels += 1
       await withCheckedContinuation { cancelReply = $0 }
-      return ["state": "cancelled"]
+      return ["state": Tsugumi_Host_SignInState.cancelled]
     default:
       Issue.record("Unexpected host request: \(method)")
       return [:]

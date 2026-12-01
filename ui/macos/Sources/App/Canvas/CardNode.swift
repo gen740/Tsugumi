@@ -5,29 +5,6 @@ import TsugumiRPC
 /// Builds the canvas data of Cards from a project session (and, for previews
 /// in Card settings, from unapplied working copies).
 extension ProjectSession {
-  // Inferring a missing flow from Card places is presentation of the layout:
-  // each UI does it itself rather than asking hostd.
-  /// The direction this project's Cards are laid out in (the layout's
-  /// "flow"; projects without it follow the app's default).
-  /// Without one, it is read from where the wired Cards sit (mostly to the
-  /// right of their sources: left to right), else the app's default.
-  var flow: FlowDirection {
-    if let f = FlowDirection(rawValue: layout["flow"]?.string ?? "") { return f }
-    var across = 0.0, down = 0.0
-    for c in connections(in: []) {
-      guard let f = c["from"]?["card"]?.string, let t = c["to"]?["card"]?.string else { continue }
-      let a = position(f), b = position(t)
-      across += abs(b.x - a.x)
-      down += abs(b.y - a.y)
-    }
-    if across + down > 0 { return across > down ? .leftToRight : .topToBottom }
-    return AppPreferences.shared.flowDirection
-  }
-
-  func setFlow(_ f: FlowDirection) {
-    queueFields { [self] in [fieldEdit("layout.bin", [.string("flow")], old: layout["flow"], new: .string(f.rawValue))] }
-  }
-
   /// Ports for drawing: resolved ports when available, else declared inputs.
   func ports(_ k: CardKey) -> (inputs: [String], outputs: [String]) {
     let d = portData(k)
@@ -110,35 +87,10 @@ extension ProjectSession {
     return waits
   }
 
-  /// Stage strip of the latest invocation (nil before any run of the Card),
-  /// from the stages the core recorded. Stages the invocation did not reach
-  /// are "pending" while it runs and "not run" once it ended.
+  /// Stages of the latest invocation (nil before any run of the Card).
   func stageProgress(_ k: CardKey) -> StageProgress? {
     guard let s = cardStates[k], s.invocation > 0 else { return nil }
-    let ended = [.succeeded, .failed, .cancelled, .skipped, .blocked].contains(s.state)
-    // One shown stage covers several of the core's (build: SDK, Nix
-    // evaluation, build; validate: check and save).
-    let items = Stage.applicable(code: kind(k) == .code).map { shown -> StageProgress.Item in
-      var parts: [StageProgress.Status] = []
-      var seconds: Double?
-      for st in shown.parts {
-        guard let r = s.stages.last(where: { $0.stage == st }) else {
-          parts.append(ended ? .notRun : .pending)
-          continue
-        }
-        switch r.outcome {
-        case .running: parts.append(ended ? .notRun : .running)
-        case .cached: parts.append(.cached)
-        case .reused: parts.append(.reused)
-        case .failed: parts.append(.failed)
-        case .cancelled: parts.append(.cancelled)
-        default: parts.append(.done)
-        }
-        if let e = r.end, let b = r.start { seconds = (seconds ?? 0) + Double(max(0, e - b)) / 1000 }
-      }
-      return .init(stage: shown, status: StageProgress.merge(parts, ended: ended), seconds: seconds)
-    }
-    return StageProgress(items: items, workerReused: s.workerReused)
+    return .of(s, code: kind(k) == .code)
   }
 
   // Presentation: each UI combines the inner Cards' states itself, not hostd.
@@ -170,7 +122,7 @@ extension ProjectSession {
   }
 
   func nodeData(_ k: CardKey, definition: JSONValue? = nil, notes: JSONValue? = nil,
-                collapsed: Bool? = nil, outputs: [PortData]? = nil) -> CardNodeData {
+                outputs: [PortData]? = nil) -> CardNodeData {
     let kind = definition.map(definitionKind) ?? self.kind(k)
     let state = cardStates[k]
     let batch = executionBatch(k)
@@ -193,15 +145,23 @@ extension ProjectSession {
       title: title, kind: kind,
       symbol: kind.displaySymbol(def?["symbol"]?.string),
       summary: summary, inputs: visualPorts(k, ports.inputs, output: false), outputs: visualPorts(k, outputs ?? ports.outputs, output: true),
-      result: state?.transfer ?? state?.executionState?.pendingLabel ?? (state == nil && kind != .draft && waitsOnDraft(k) ? String(localized: "Draft のため実行しない") : nil),
+      result: state == nil && kind != .draft && waitsOnDraft(k) ? String(localized: "Draft のため実行しない") : nil,
+      activity: state?.transfer ?? state.flatMap(ExecutionActivityText.init)?.short ?? state?.executionState?.pendingLabel,
       state: kind == .subgraph ? compositeState(k) : canvasCardState(k), executionList: executionList, stage: empty ? nil : stageProgress(k),
       invocation: empty ? 0 : state?.invocation ?? 0, runContinues: runActive, runMark: (state != nil || batch != nil ? runMark(runStatus) : nil),
       failure: state.flatMap { $0.state == .failed || $0.state == .blocked ? ($0.failure ?? $0.state.label) : nil },
+      notStarted: state.flatMap { $0.state == .failed ? $0.notStarted : nil },
+      // The core's clock, on this Mac's.
+      endedAt: state?.endedAt.map { Date(timeIntervalSince1970: Double($0 + (coreClockOffset ?? 0)) / 1000) },
+      seconds: state.flatMap { s in s.endedAt.flatMap { e in s.startedAt.map { Double(max(0, e - $0)) / 1000 } } },
       errors: errors + invalid, warnings: diags.filter { !$0.error }.map(\.message),
-      collapsed: !editing && (collapsed ?? self.collapsed(k)), permissions: CardPermission.of(def),
+      permissions: CardPermission.of(def),
       draftEditing: editing,
       portGrid: AppPreferences.shared.showGrid ? AppPreferences.shared.gridSize : nil,
-      openComments: CardComment.list(in: m).filter { !$0.resolved }.count)
+      openComments: CardComment.list(in: m).filter { !$0.resolved }.count,
+      liveness: state.flatMap { $0.livenessText(now: coreNow()) },
+      activityDetail: state.flatMap(ExecutionActivityText.init)?.text,
+      worker: state?.executionService.flatMap { $0.isEmpty ? nil : $0 == "local" ? String(localized: "プロジェクトの実行環境") : $0 })
   }
 
   /// Where a Card is drawn: with the grid on, one saved off the grid (placed
@@ -220,7 +180,7 @@ extension ProjectSession {
     return orderedPorts(ports, saved: saved)
   }
 
-  func geometry(_ k: CardKey) -> CardGeometry { CardGeometry(nodeData(k), flow: flow) }
+  func geometry(_ k: CardKey) -> CardGeometry { CardGeometry(nodeData(k)) }
 }
 
 func orderedPorts(_ ports: [PortData], saved: [String]) -> [PortData] {

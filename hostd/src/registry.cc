@@ -7,11 +7,6 @@
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
-namespace {
-auto Text(const flatbuffers::String* value) -> std::string {
-  return value ? value->str() : "";
-}
-}  // namespace
 ProjectRegistry::ProjectRegistry(StateGate& g, sql::Db& database,
                                  ConversationPath opened)
     : gate(g), db(database), conversation_path(std::move(opened)) {}
@@ -21,19 +16,21 @@ auto ProjectRegistry::ValidateLocation(const std::string& project,
     -> void {
   for (const auto& [id, location] : pending_)
     if ((id == project) != (location.folder == path))
-      throw Failure("conflict",
+      throw Failure(FailureCode::conflict,
                     "This project identity or folder is being started");
   if (auto opened = conversation_path(project);
       opened && *opened != path / ".tsugumi")
     throw Failure(
-        "conflict",
+        FailureCode::conflict,
         "This project identity has conversations open in another folder");
   auto old = db.prepare("SELECT path FROM project_paths WHERE id=?");
   old.bind(1, project);
   if (old.step() && std::filesystem::is_directory(old.text(0)) &&
       std::filesystem::canonical(old.text(0)) != path)
-    throw Failure("conflict",
-                  "This project identity is registered in another folder");
+    throw Failure(FailureCode::conflict,
+                  "This project identity (.tsugumi/project-id) is registered "
+                  "in another folder: " +
+                      old.text(0));
 }
 auto ProjectRegistry::ReserveLocation(const std::string& project,
                                       const std::filesystem::path& folder)
@@ -53,7 +50,7 @@ auto ProjectRegistry::Lookup(std::string_view id) -> ProjectRegistry::Project {
   auto q = db.prepare("SELECT endpoint,token FROM projects WHERE id=?");
   q.bind(1, id);
   if (!q.step())
-    throw Failure("not_found",
+    throw Failure(FailureCode::not_found,
                   "Project is not registered with this core server");
   return {q.text(0), q.text(1)};
 }
@@ -78,7 +75,7 @@ auto ProjectRegistry::Root(const std::string& project)
   auto path = db.prepare("SELECT path FROM project_paths WHERE id=?");
   path.bind(1, project);
   if (!path.step() || path.text(0).empty())
-    throw Failure("not_found", "Project path is not registered");
+    throw Failure(FailureCode::not_found, "Project path is not registered");
   return path.text(0);
 }
 
@@ -116,7 +113,8 @@ auto ProjectRegistry::RegisterProject(
   const auto endpoint = request.endpoint()->str();
   if (!endpoint.starts_with("unix:") && !endpoint.starts_with("ws://") &&
       !endpoint.starts_with("wss://"))
-    throw Failure("invalid_request", "Unsupported project transport");
+    throw Failure(FailureCode::invalid_request,
+                  "Unsupported project transport");
   if (request.path() && !request.path()->str().empty())
     ValidateLocation(request.project_id()->str(),
                      std::filesystem::canonical(request.path()->str()));
@@ -128,8 +126,8 @@ auto ProjectRegistry::RegisterProject(
   auto q = db.prepare("INSERT OR REPLACE INTO projects VALUES(?,?,?,?)");
   q.bind(1, request.project_id()->str())
       .bind(2, endpoint)
-      .bind(3, Text(request.token()))
-      .bind(4, Text(request.title()))
+      .bind(3, flatbuffers::GetString(request.token()))
+      .bind(4, flatbuffers::GetString(request.title()))
       .run();
   if (request.path() && !request.path()->str().empty()) {
     ReplacePath(request.project_id()->str(), request.path()->str());
@@ -140,11 +138,11 @@ auto ProjectRegistry::RegisterFolder(
     const Tsugumi::Host::RegisterFolderRequest& request) -> void {
   if (!request.resource_id()->str().starts_with("folder:") ||
       request.folder()->str().empty())
-    throw Failure("invalid_request",
+    throw Failure(FailureCode::invalid_request,
                   "A folder resource needs a folder: ID and a path");
   AttachFolder(request.project_id()->string_view(),
                request.resource_id()->string_view(),
-               request.folder()->string_view(), Text(request.title()));
+               request.folder()->string_view(), flatbuffers::GetString(request.title()));
 }
 auto ProjectRegistry::AttachFolder(std::string_view project,
                                    std::string_view resource,
@@ -155,7 +153,7 @@ auto ProjectRegistry::AttachFolder(std::string_view project,
   old.bind(1, resource);
   if (old.step() && (old.text(0) != project || old.text(1) != folder))
     throw Failure(
-        "conflict",
+        FailureCode::conflict,
         "A granted folder identity cannot be rebound to another path");
   auto q = db.prepare("INSERT OR IGNORE INTO folders VALUES(?,?,?,?)");
   q.bind(1, resource).bind(2, project).bind(3, folder).bind(4, title).run();
@@ -175,7 +173,7 @@ auto ProjectRegistry::AttachedRoot(const std::string& project,
   root.bind(1, project).bind(2, folder);
   if (!root.step())
     throw Failure(
-        "unavailable",
+        FailureCode::unavailable,
         "Attached folder is not mounted; restart the project environment");
   return root.text(0);
 }

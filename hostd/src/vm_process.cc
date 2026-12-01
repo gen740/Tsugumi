@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <print>
 #include <set>
 #include <thread>
 
@@ -37,28 +38,7 @@ auto VMResetPolicy() -> V::ResetT {
   return request;
 }
 auto DescribeVMReset(H::HostRuntimeT& runtime) -> void {
-  const auto policy = VMResetPolicy();
-  runtime.reset_confirmation_ja =
-      "開いているプロジェクトの実行と VM を停止します。";
-  runtime.reset_confirmation_en = "Stop running projects and the VM. ";
-  if (policy.discard_other_files) {
-    runtime.reset_confirmation_ja +=
-        "VM フォルダのすべて（共有 Nix store、展開した VM "
-        "イメージ、ログなど）を削除します。";
-    runtime.reset_confirmation_en +=
-        "Delete everything in the VM folder (the shared Nix store, "
-        "extracted VM image, logs and other files). ";
-  }
-  runtime.reset_confirmation_ja +=
-      "各プロジェクトの実行環境フォルダ（control "
-      "フォルダなど）も削除します。プロジェクトの文書・成果物・保存した実行履歴"
-      "（.tsugumi/runs.sqlite）とホストの /nix/store "
-      "は保持します。削除した実行環境は次に開くときに作り直します。";
-  runtime.reset_confirmation_en +=
-      "Delete each project's environment folder (including its control folder) "
-      "as well. Keep project documents, artifacts, saved run history "
-      "(.tsugumi/runs.sqlite) and the host's /nix/store. Recreate deleted "
-      "environments when next opened.";
+  runtime.reset_deletes_vm_folder = VMResetPolicy().discard_other_files;
 }
 namespace {
 struct Socket {
@@ -170,6 +150,7 @@ class VMProcess final : public EnvironmentProcess {
         ch = '-';
     run.host_name = name.empty() ? "project" : name.substr(0, 40);
     run.origins = launch.origins;
+    run.move_old_state = launch.move_old_state;
     run.rpc_trace = trace::LaunchEnabled();
     run.mounts = Mounts(launch);
     auto reply = Call(std::move(run));
@@ -448,7 +429,7 @@ class VMProcess final : public EnvironmentProcess {
             }
           } catch (const std::exception& error) {
             if (!stop.stop_requested())
-              std::fprintf(stderr, "VM helper watch: %s\n", error.what());
+              std::println(stderr, "VM helper watch: {}", error.what());
           }
           SetWatchConnected(false);
           {
@@ -484,7 +465,7 @@ class VMProcess final : public EnvironmentProcess {
     auto* reply = message->payload.AsReply();
     if (!reply) throw std::runtime_error("Expected a VM helper reply");
     if (const auto* failure = reply->value.AsFailure())
-      throw EnvironmentFailure(failure->message, failure->log);
+      throw EnvironmentFailure(failure->message, failure->log, failure->code);
     return std::make_unique<V::ReplyT>(*reply);
   }
   auto CallProcess(V::ProcessRequestT request) -> V::ProcessT {

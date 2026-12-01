@@ -1,0 +1,73 @@
+// The model-free guide: hostd/agent/Shared/guide-script.json (Japanese) and
+// guide-script.en.json (English), written by hand as FlatBuffers JSON text of
+// this schema. The build compiles them with flatc and tsugumi-hostd embeds
+// the binaries and interprets them for both clients.
+//
+// Japanese and English share step ids and transitions. Opening a copy or
+// $demo starts at a tour's "start" step; resume keeps the live step or
+// returns to "start". The guide points to results without reading or
+// interpreting them.
+
+namespace Tsugumi.GuideScript;
+
+/// What a guide button makes the client do. Host GuideAction uses it too.
+enum ActionKind:ubyte { unspecified, open_demo, show_demos, run, stop, open_card, open_settings, new_project, home }
+
+/// A button; label defaults to the kind's name.
+table Action {
+  kind:ActionKind;
+  label:string;
+  demo:string;
+  card:string;
+}
+
+/// What a step presents: a location, a speech bubble and controls.
+table Show {
+  highlight:string;
+  open:string;
+  say:string;
+  choices:[string];
+  actions:[Action];
+  /// The tour ends after this bubble.
+  end_tour:bool;
+}
+
+/// A reply choice and the step it leads to, relative to the tour unless it
+/// contains a '/'.
+table Next {
+  choice:string (required);
+  step:string (required);
+}
+
+table Step {
+  id:string (required);
+  show:Show;
+  /// The panel's reply; defaults to show.say.
+  text:string;
+  /// Every choice in show.choices has one.
+  next:[Next];
+  /// The step after a successful run. Other terminal states go to the tour's
+  /// "failed" step. Only steps with finished react to run endings.
+  finished:string;
+}
+
+table Tour {
+  /// The demo's id in the demo catalog (index.json).
+  id:string (required);
+  /// Home interest keywords select this tour's "pick" step; when none
+  /// matches, the first tour is chosen.
+  keywords:[string];
+  /// Steps shown on the home screen, before a copy is open.
+  home:[Step];
+  steps:[Step];
+}
+
+table Script {
+  tours:[Tour];
+  /// The reply when the guide cannot follow the message.
+  no_connection:Step (required);
+  /// The reply for a project without a tour.
+  other_project:Step (required);
+}
+
+root_type Script;

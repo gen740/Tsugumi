@@ -26,7 +26,8 @@ TEST(HostFormat, JsonAndDiagnosticsNeverReadOrWriteAProject) {
   const auto bad = Format(request);
   ASSERT_FALSE(bad.diagnostics.empty());
   EXPECT_EQ(bad.text, request.text);
-  EXPECT_EQ(bad.diagnostics.front()->code, "syntax_error");
+  EXPECT_EQ(bad.diagnostics.front()->code,
+            Tsugumi::Data::DiagnosticCode::syntax_error);
   EXPECT_EQ(bad.diagnostics.front()->path, request.path);
   request.path = "../outside.json";
   EXPECT_THROW(Format(request), ProjectFailure);
@@ -41,7 +42,7 @@ TEST(HostFormat, OtherExtensionsAreUnsupported) {
       Format(request);
       ADD_FAILURE() << "The extension was accepted";
     } catch (const ProjectFailure& error) {
-      EXPECT_EQ(error.code, "unsupported");
+      EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::unsupported);
     }
   }
 }
@@ -53,7 +54,7 @@ TEST(HostFormat, InvalidNixKeepsTheInputAndReportsAnOffset) {
   try {
     bad = Format(request);
   } catch (const ProjectFailure& error) {
-    if (error.code == "unsupported")
+    if (error.code == Tsugumi::Service::FailureCode::unsupported)
       GTEST_SKIP() << "nixfmt was not configured";
     throw;
   }
@@ -61,10 +62,8 @@ TEST(HostFormat, InvalidNixKeepsTheInputAndReportsAnOffset) {
   EXPECT_EQ(bad.text, request.text);
   EXPECT_EQ(bad.diagnostics.front()->offset, 6u);
   EXPECT_EQ(bad.diagnostics.front()->path, request.path);
-  EXPECT_NE(bad.diagnostics.front()->message.find(request.path),
-            std::string::npos);
-  EXPECT_EQ(bad.diagnostics.front()->message.find("tsugumi-format-"),
-            std::string::npos);
+  EXPECT_TRUE(bad.diagnostics.front()->message.contains(request.path));
+  EXPECT_FALSE(bad.diagnostics.front()->message.contains("tsugumi-format-"));
 }
 TEST(HostFormat, NixFormattingUsesThePinnedExecutable) {
   const auto dir = std::filesystem::temp_directory_path() /
@@ -100,13 +99,13 @@ TEST(HostFormat, NixFormattingUsesThePinnedExecutable) {
   try {
     first = Format(request);
   } catch (const ProjectFailure& error) {
-    if (error.code == "unsupported")
+    if (error.code == Tsugumi::Service::FailureCode::unsupported)
       GTEST_SKIP() << "nixfmt was not configured";
     throw;
   }
   EXPECT_TRUE(first.diagnostics.empty());
   EXPECT_NE(first.text, request.text);
-  EXPECT_EQ(first.text.find("WRONG"), std::string::npos);
+  EXPECT_FALSE(first.text.contains("WRONG"));
   request.text = first.text;
   EXPECT_EQ(Format(request).text, first.text);
 }

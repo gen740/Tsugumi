@@ -79,28 +79,22 @@ TEST(InputTypes, PlainWireSchemasAndRouting) {
   ASSERT_EQ(result.inputs.size(), 3u);
   EXPECT_EQ(result.rev, 3u);
   EXPECT_EQ(result.inputs[0]->port, "data");
-  EXPECT_EQ(result.inputs[0]->state, "resolved");
+  EXPECT_EQ(result.inputs[0]->state, Tsugumi::Host::InputTypeState::resolved);
   EXPECT_EQ(result.inputs[0]->source_card->segments, (CardPath{"src"}));
   EXPECT_EQ(result.inputs[0]->source_port, "out");
-  EXPECT_NE(result.inputs[0]->definition.find("noise_sd:double"),
-            std::string::npos);
-  EXPECT_NE(result.inputs[0]->definition.find("title:string"),
-            std::string::npos);
-  std::string root;
-  std::string error;
-  EXPECT_TRUE(types::schema_bfbs(result.inputs[0]->definition, &root, &error))
-      << error;
-  EXPECT_EQ(root, "inputs.data.sample.Message");
-  EXPECT_EQ(result.inputs[1]->state, "resolved");
-  EXPECT_NE(result.inputs[1]->definition.find("body:string"),
-            std::string::npos);
-  EXPECT_EQ(result.inputs[2]->state, "no_source");
+  EXPECT_TRUE(result.inputs[0]->definition.contains("noise_sd:double"));
+  EXPECT_TRUE(result.inputs[0]->definition.contains("title:string"));
+  const auto compiled = types::schema_bfbs(result.inputs[0]->definition);
+  ASSERT_TRUE(compiled) << compiled.error();
+  EXPECT_EQ(compiled->root, "inputs.data.sample.Message");
+  EXPECT_EQ(result.inputs[1]->state, Tsugumi::Host::InputTypeState::resolved);
+  EXPECT_TRUE(result.inputs[1]->definition.contains("body:string"));
+  EXPECT_EQ(result.inputs[2]->state, Tsugumi::Host::InputTypeState::no_source);
   EXPECT_FALSE(result.inputs[2]->source_card);
   EXPECT_TRUE(result.inputs[2]->definition.empty());
   const auto upstream = Present(*graph, {"src"}, "out");
   ASSERT_EQ(upstream.inputs.size(), 1u);
-  EXPECT_NE(upstream.inputs[0]->definition.find("noise_sd:double"),
-            std::string::npos);
+  EXPECT_TRUE(upstream.inputs[0]->definition.contains("noise_sd:double"));
 }
 TEST(InputTypes, DistinctUnnamedDraftEndsKeepTheirSourceTypes) {
   const auto graph = Graph(
@@ -278,13 +272,11 @@ TEST(InputTypes, GeneratedSchemaKeepsMergeCandidatesAndCollectMembers) {
     EXPECT_EQ(schema.contains("union merged_candidates"), !same);
     EXPECT_FALSE(schema.contains("namespace inputs.merged.tsugumi;"));
     EXPECT_TRUE(schema.contains("tsugumi_schema: \"" + id + "\""));
-    std::string error, root;
-    ASSERT_TRUE(types::schema_bfbs(schema, &root, &error)) << error << '\n'
-                                                           << schema;
-    EXPECT_EQ(root, "inputs.Inputs");
-    const auto collected =
-        types::compile(schema, "tsugumi.builtin.Collected", &error);
-    ASSERT_TRUE(collected) << error;
+    const auto compiled = types::schema_bfbs(schema);
+    ASSERT_TRUE(compiled) << compiled.error() << '\n' << schema;
+    EXPECT_EQ(compiled->root, "inputs.Inputs");
+    const auto collected = types::compile(schema, "tsugumi.builtin.Collected");
+    ASSERT_TRUE(collected) << collected.error();
     EXPECT_TRUE(schema.contains("batch: tsugumi.builtin.Collected (id: " +
                                 std::to_string(same ? 1 : 2) +
                                 ", tsugumi_schema: \"" +
@@ -312,8 +304,8 @@ TEST(InputTypes, DirectArtifactRootStampsTheSharedTypeOnTheField) {
   EXPECT_TRUE(schema->contains("in: tsugumi.Artifact (id: 0, tsugumi_schema: \"" +
                                id + "\");"));
   EXPECT_FALSE(schema->contains("table Artifact"));
-  std::string root, error;
-  EXPECT_TRUE(types::schema_bfbs(*schema, &root, &error)) << error;
+  const auto compiled = types::schema_bfbs(*schema);
+  EXPECT_TRUE(compiled) << compiled.error();
 }
 
 TEST(InputTypes, OutputIncludesReadOnlyConfirmedDefinitionFiles) {
@@ -349,8 +341,8 @@ root_type Outputs;)",
   EXPECT_EQ(parsed.ports[1].name, "second");
   std::string rendered;
   types::render_closure(*parsed.ports[0].type, "inputs.first", rendered);
-  EXPECT_NE(rendered.find("nested_flatbuffer: \"inputs.first.Sample.Inner\""),
-            std::string::npos);
+  EXPECT_TRUE(
+      rendered.contains("nested_flatbuffer: \"inputs.first.Sample.Inner\""));
 }
 
 TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
@@ -368,8 +360,8 @@ TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
   ASSERT_EQ(presented.inputs.size(), 1u);
   const auto& definition = presented.inputs[0]->definition;
   ASSERT_GT(definition.size(), agent::kToolResultBytes);
-  EXPECT_NE(definition.find("field_4999:double"), std::string::npos);
-  EXPECT_NE(definition.find("root_type Large;"), std::string::npos);
+  EXPECT_TRUE(definition.contains("field_4999:double"));
+  EXPECT_TRUE(definition.contains("root_type Large;"));
   agent::ContentBlock call;
   call.type = "tool_use";
   call.name = "input_types";
@@ -381,8 +373,8 @@ TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
   const std::vector<agent::Message> messages{
       {"assistant", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages},
       {"user", {result}, {}, {}, agent::ProviderAPI::AnthropicMessages}};
-  EXPECT_EQ(agent::RequestMessages(messages, 0, 100).back().content[0].text,
-            definition);
+  const auto view = agent::RequestMessages(messages, 0, {.tool = 100});
+  EXPECT_EQ(view.back().content[0].text, definition);
 }
 }  // namespace
 }  // namespace tsugumi

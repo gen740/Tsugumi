@@ -53,9 +53,9 @@ class DecodeTest : public testing::Test {
       FAIL() << "import accepted invalid data";
     } catch (const TrapError& error) {
       const std::string_view message(error.what());
-      EXPECT_TRUE(message.find(name) != std::string_view::npos) << message;
-      EXPECT_TRUE(message.find(field) != std::string_view::npos) << message;
-      EXPECT_TRUE(message.find(reason) != std::string_view::npos) << message;
+      EXPECT_TRUE(message.contains(name)) << message;
+      EXPECT_TRUE(message.contains(field)) << message;
+      EXPECT_TRUE(message.contains(reason)) << message;
     }
   }
 

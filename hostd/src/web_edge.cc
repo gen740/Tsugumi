@@ -15,9 +15,9 @@
 #include <stdexcept>
 #include <utility>
 
+#include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/json_object.hh"
-#include "tsugumi/util/log.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::host {
 namespace {
@@ -61,6 +61,7 @@ auto Mime(const std::filesystem::path& file) -> const char* {
       {".css", "text/css; charset=utf-8"},
       {".svg", "image/svg+xml"},
       {".png", "image/png"},
+      {".wav", "audio/wav"},
       {".jpg", "image/jpeg"},
       {".json", "application/json"},
       {".map", "application/json"},
@@ -70,10 +71,6 @@ auto Mime(const std::filesystem::path& file) -> const char* {
   return it == types.end() ? "application/octet-stream" : it->second;
 }
 
-auto Lower(std::string s) -> std::string {
-  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 auto Trim(std::string_view s) -> std::string {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
@@ -94,7 +91,7 @@ auto PercentDecode(std::string_view s) -> std::optional<std::string> {
     out += static_cast<char>(std::stoi(std::string(s.substr(i + 1, 2)), nullptr, 16));
     i += 2;
   }
-  if (out.find('\0') != std::string::npos) return std::nullopt;
+  if (out.contains('\0')) return std::nullopt;
   return out;
 }
 
@@ -124,7 +121,7 @@ auto Parse(std::string_view head) -> std::optional<Request> {
                                                      ? std::string_view::npos
                                                      : next - line_end - 2);
     if (const auto colon = field.find(':'); colon != std::string_view::npos)
-      r.headers[Lower(Trim(field.substr(0, colon)))] = Trim(field.substr(colon + 1));
+      r.headers[text::lowercase(Trim(field.substr(0, colon)))] = Trim(field.substr(colon + 1));
     line_end = next;
   }
   return r;
@@ -320,7 +317,7 @@ auto WebEdge::loop() -> void {
 auto WebEdge::serve(int fd) -> void {
   std::string head;
   char buf[4096];
-  while (head.find("\r\n\r\n") == std::string::npos) {
+  while (!head.contains("\r\n\r\n")) {
     const auto n = ::recv(fd, buf, sizeof buf, 0);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0 || head.size() > 16384) return void(Release(fd));
@@ -366,32 +363,6 @@ auto WebEdge::serve(int fd) -> void {
                 (query.empty() ? "" : "?" + query) + "\r\n");
     return void(Release(fd));
   }
-  if (!options_.recovery.empty() && r.path == "/api/host/startup-error") {
-    const bool browser = authorized();
-    const bool native =
-        crypto::equal_secret(r.headers["x-tsugumi-key"], options_.key);
-    constexpr auto content_type = "application/json; charset=utf-8";
-    if (r.method == "GET" && browser) {
-      Respond(fd, "200 OK", content_type, options_.recovery);
-    } else if (r.method == "POST" &&
-               (native ||
-                (browser && r.headers["origin"] == "http://" + host)) &&
-               crypto::equal_secret(r.headers["x-tsugumi-recovery"],
-                                    options_.recovery_token)) {
-      try {
-        options_.move_state_aside();
-        Respond(fd, "200 OK", content_type, "{}");
-        options_.state_moved();
-      } catch (const std::exception& error) {
-        Respond(
-            fd, "409 Conflict", content_type,
-            json::Encode(json::Members{{"error", json::Quote(error.what())}}));
-      }
-    } else {
-      Respond(fd, "403 Forbidden", content_type, R"({"error":"forbidden"})");
-    }
-    return void(Release(fd));
-  }
   if (r.path == "/rpc/host" || r.path == "/rpc/agent") {
     const bool to_host = r.path == "/rpc/host";
     const auto& key = r.headers["sec-websocket-key"];
@@ -401,9 +372,9 @@ auto WebEdge::serve(int fd) -> void {
                             std::string::npos;
     if (!host_ || !agent_ || r.method != "GET" || !authorized() ||
         r.headers["origin"] != "http://" + host ||
-        Lower(r.headers["upgrade"]) != "websocket" ||
+        text::lowercase(r.headers["upgrade"]) != "websocket" ||
         r.headers["sec-websocket-protocol"] !=
-            (to_host ? "tsugumi.host.v1" : "tsugumi.agent.v1") ||
+            (to_host ? "tsugumi.host.v0" : "tsugumi.agent.v0") ||
         r.headers["sec-websocket-version"] != "13" || !key_ok) {
       Respond(fd, "403 Forbidden", "text/plain", "forbidden");
       return void(Release(fd));
@@ -427,15 +398,19 @@ auto WebEdge::serve(int fd) -> void {
     return;
   }
   if (r.path.rfind("/api/", 0) == 0) {
+    // The status is the answer; only the token has a body (PageConnection).
     if (!authorized()) {
-      Respond(fd, "401 Unauthorized", "application/json; charset=utf-8",
-              R"({"error":"This page has no key. Open it again from the URL (?key=...) the host printed when it started."})");
+      Respond(fd, "401 Unauthorized", "text/plain", "no key");
     } else if (r.method == "POST" && r.path == "/api/host/connect" &&
-               r.headers["x-tsugumi"] == "1" && options_.recovery.empty()) {
-      Respond(fd, "200 OK", "application/json; charset=utf-8",
-              R"({"token":")" + options_.user_token + R"("})");
+               r.headers["x-tsugumi"] == "1") {
+      flatbuffers::FlatBufferBuilder builder;
+      builder.Finish(Tsugumi::Host::CreatePageConnectionDirect(
+          builder, options_.user_token.c_str()));
+      Respond(fd, "200 OK", "application/octet-stream",
+              {reinterpret_cast<const char*>(builder.GetBufferPointer()),
+               builder.GetSize()});
     } else {
-      Respond(fd, "404 Not Found", "application/json; charset=utf-8", R"({"error":"not found"})");
+      Respond(fd, "404 Not Found", "text/plain", "not found");
     }
     return void(Release(fd));
   }

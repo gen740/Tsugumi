@@ -59,7 +59,9 @@ def check_swift():
                     failures.append(f"{manifest.relative_to(ROOT)}: forbidden {key} dependency {dependency}")
     modules = {
         "client/swift/Sources/RPC": {"Foundation", "CryptoKit", "FlatBuffers", "TsugumiClientC"},
-        "vm/macos/runtime/Sources/VMTypes": {"Foundation"},
+        # Generated file bindings only: no client, no RPC.
+        "client/swift/Sources/Files": {"Foundation", "FlatBuffers"},
+        "vm/macos/runtime/Sources/VMTypes": {"Foundation", "TsugumiFiles"},
         "vm/macos/runtime/Sources/VMRuntime": {"Foundation", "Darwin", "CryptoKit", "Virtualization", "TsugumiVMTypes", "FlatBuffers", "TsugumiRPC"},
         "vm/macos/runtime/Sources/VMHost": {"Foundation", "Darwin", "Virtualization", "FlatBuffers", "TsugumiRPC", "TsugumiVMTypes", "TsugumiVMRuntime"},
     }

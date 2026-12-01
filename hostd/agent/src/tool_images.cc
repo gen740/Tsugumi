@@ -111,6 +111,7 @@ struct Extractor {
   ImageResult result;
   size_t encoded = 0;
   bool changed = false;
+  uint64_t partial_file_size = 0;
 
   auto Extract(std::string_view bytes, std::string base64 = {})
       -> std::optional<std::string> {
@@ -120,6 +121,12 @@ struct Extractor {
     const std::string name = kind == Kind::PNG ? "PNG" : "JPEG";
     const auto about =
         name + " image, " + std::to_string(bytes.size()) + " bytes";
+    if (partial_file_size > bytes.size()) {
+      if (partial_file_size > (1U << 20))
+        return json::Quote(about + ": the full image exceeds the 1 MiB single-read limit");
+      return json::Quote(about + ": to show the full image, repeat the same read "
+                         "with offset=0 and limit_bytes=" + std::to_string(partial_file_size));
+    }
     const auto dimensions = kind == Kind::PNG ? PNG(bytes) : JPEG(bytes);
     if (!dimensions)
       return json::Quote(about + ": incomplete or invalid image, not shown");
@@ -191,6 +198,17 @@ auto SplitToolImages(std::string_view result, ImageLimits limits)
     -> ImageResult {
   Extractor extractor{limits, {}, 0, false};
   try {
+    if (result.starts_with('{')) {
+      const auto envelope = json::Object(result);
+      if (json::Text(envelope, "reply") == "FileContent") {
+        const auto value = json::Object(envelope.at("value"));
+        const auto offset = json::Get(value, "offset", "0");
+        const auto size = json::Get(value, "size_bytes");
+        if (!json::Bool(json::Get(value, "eof"), true) &&
+            json::UInt(json::String(offset, offset)) == 0)
+          extractor.partial_file_size = json::UInt(json::String(size, size));
+      }
+    }
     auto text = extractor.Walk(result);
     extractor.result.text =
         extractor.changed ? std::move(text) : std::string(result);

@@ -1,6 +1,7 @@
 // Renders recorded FlatBuffers values as JSON using a reflection schema.
 // Unions use the flatc JSON convention (`<field>_type` + `<field>`).
 // 64 bit integers are decimal strings in JSON beyond 2^53.
+import { toBase64 } from './base64'
 import { ByteBuffer } from 'flatbuffers'
 import { BaseType, BFBS, Field } from '../../shared/bfbs'
 import { L } from '../i18n'
@@ -12,7 +13,7 @@ type JsonObject = Record<string, Json>
 const MAX_SAFE = 9007199254740991n
 const isObject = (v: Json): v is JsonObject => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-export class FlatJSON {
+class FlatJSON {
   constructor(readonly schema: BFBS) {}
 
   // ---- FlatBuffer -> JSON ------------------------------------------------------
@@ -166,12 +167,6 @@ export function artifactStateText(state: D.ArtifactState): string {
 }
 
 const big = (v: bigint): Json => (v > MAX_SAFE || v < -MAX_SAFE ? v.toString() : Number(v))
-
-export function toBase64(bytes: Uint8Array): string {
-  let s = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return btoa(s)
-}
 
 /** A recorded value (inline FlatBuffer with its own BFBS) as pretty JSON. */
 export function describeValue(v: {

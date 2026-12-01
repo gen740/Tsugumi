@@ -1,6 +1,7 @@
 """Recorded values, artifacts and logs observed through public RPC."""
 
 import os
+import time
 from uuid import UUID
 
 import pytest
@@ -8,10 +9,11 @@ import pytest
 from harness.artifact_faults import corrupt_retained_file
 from harness.fixtures import worker_project
 from harness.observations import read_pages
-from harness.scenario import FILE_OUTPUT, run, wait_run
+from harness.scenario import FILE_OUTPUT, Gate, run, wait_run
 from projects import builtin_project, run_and_wait
 from tsugumi_client import RpcFailure, new_id, path, text
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Data.RunState import RunState
 
 
@@ -68,8 +70,7 @@ def test_artifacts_survive_without_value_recording(core_factory, project, tmp_pa
     contents = read_pages(client, "ArtifactReadRequest", page_bytes=65536,
                           artifactId=artifact_id, member="big.txt")
     assert contents.decode() == CONTENTS
-    assert client.call("RunHistoryDeleteRequest", opId=new_id(),
-                       restrictToRunIds=True, runIds=[run_id]).deletedRuns == 1
+    assert client.call("RunHistoryDeleteRequest", opId=new_id()).deletedRuns == 1
     assert not directory.exists()
 
 
@@ -89,24 +90,22 @@ def test_artifact_members_cannot_escape_the_artifact(core_factory, project, tmp_
     assert read_pages(client, "ArtifactReadRequest", artifactId=text(artifact.artifactId), member="report.txt") == b"retained"
 
 
-def test_a_corrupted_retained_artifact_is_rejected(core_factory, project, tmp_path):
-    """Artifact reads report integrity failure when saved content has been changed.
-
-    Given a retained file and a cleared execution cache,
-    when its saved bytes are corrupted after the first successful read,
-    then the next artifact read reports integrity_error instead of returning bytes.
-    """
+def test_broken_artifact_stays_listed_and_requires_explicit_open(core_factory, project, tmp_path):
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     original = f"unique retained output {new_id()}\n".encode()
     worker_project(client, project, tmp_path, [
         {"op": "file", "port": "doc", "path": "report.txt", "text": original.decode()},
+        {"op": "file", "port": "doc", "path": "other.txt", "text": "healthy"},
     ], outputs=FILE_OUTPUT)
     run_id = run(client)
-    wait_run(client, run_id)
-    artifact = client.call("ArtifactListRequest", runId=run_id).artifacts[0]
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, vars(status.failure) if status.failure else None
+    artifact, sibling = client.call("ArtifactListRequest", runId=run_id).artifacts
+    assert artifact.broken is False and sibling.broken is False
     artifact_id = text(artifact.artifactId)
     client.call("ProjectCacheClearRequest", opId=new_id())
-    assert read_pages(client, "ArtifactReadRequest", artifactId=artifact_id, member="report.txt") == original
+    assert read_pages(client, "ArtifactReadRequest", artifactId=artifact_id, member="report.txt",
+                      verify_integrity=True) == original
 
     corrupt_retained_file(project / ".tsugumi/artifacts" / run_id / "work/@1" / text(artifact.label).split(".")[1],
                           original)
@@ -114,6 +113,32 @@ def test_a_corrupted_retained_artifact_is_rejected(core_factory, project, tmp_pa
     with pytest.raises(RpcFailure) as failure:
         client.call("ArtifactReadRequest", artifactId=artifact_id, member="report.txt")
     assert failure.value.kind == "integrity_error"
+    broken, healthy = client.call("ArtifactListRequest", runId=run_id).artifacts
+    assert broken.broken is True and healthy.broken is False
+    assert text(broken.artifactId) == artifact_id and broken.treeHash == artifact.treeHash
+    assert broken.members[0].hash != artifact.members[0].hash
+    page = client.call("ArtifactReadRequest", artifactId=artifact_id, member="report.txt",
+                       openAnyway=True, limitBytes=5)
+    assert page.broken is True and page.hash == broken.members[0].hash
+    assert read_pages(client, "ArtifactReadRequest", artifactId=artifact_id, member="report.txt",
+                      openAnyway=True, verify_integrity=True) == original + b"\ncorrupted after retention\n"
+    with pytest.raises(RpcFailure) as denied:
+        client.call("ArtifactReadRequest", artifactId=artifact_id, member="report.txt")
+    assert denied.value.kind == "integrity_error"
+    listed, = client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
+    assert listed.broken is True
+
+    directory = project / text(artifact.relativeLocation)
+    member = directory / "report.txt"
+    member.chmod(0o600)
+    member.write_bytes(original)
+    restored, = client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
+    assert restored.broken is False
+    assert client.call("ArtifactReadRequest", artifactId=artifact_id, member="report.txt").broken is False
+
+    directory.rename(directory.with_name("removed"))
+    missing, healthy = client.call("ArtifactListRequest", runId=run_id).artifacts
+    assert missing.broken is True and not missing.members and healthy.broken is False
 
 
 def test_log_paging_keeps_utf8_boundaries(core_factory, project, tmp_path):
@@ -141,6 +166,35 @@ def test_log_paging_keeps_utf8_boundaries(core_factory, project, tmp_path):
         offset = page.nextOffset
     assert "".join(pages) == expected
 
+
+
+def test_live_log_is_bounded_when_recording_is_disabled(core_factory, project, tmp_path):
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    gate = Gate(tmp_path, "worker-gate")
+    limit = 8 << 20
+    worker_project(
+        client, project, tmp_path,
+        [{"op": "log", "text": "a" * 4095}] * ((9 << 20) // 4096)
+        + [gate.action(), {"op": "output", "port": "out", "type": "string", "value": "done"}],
+        recordLogs="off",
+    )
+    run_id = run(client)
+    try:
+        deadline = time.monotonic() + 40
+        location = dict(runId=run_id, card=path("work"), invocation=1,
+                        stream=LogStream.output, limitBytes=1024)
+        while True:
+            live = client.call("LogRangeRequest", live=True, **location)
+            assert (live.sizeBytes or 0) <= limit
+            if live.logTruncatedAtBytes:
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert live.sizeBytes == live.logTruncatedAtBytes == limit
+        assert not client.call("LogRangeRequest", **location).sizeBytes
+    finally:
+        gate.release()
+    assert wait_run(client, run_id).state == RunState.succeeded
 
 
 def test_a_client_opening_later_gets_each_cards_latest_invocation(core_factory, project):

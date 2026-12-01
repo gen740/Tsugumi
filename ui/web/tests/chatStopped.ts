@@ -1,6 +1,8 @@
 // Stopping an answer and sending at once: the stopped answer's end comes after
 // the next one began, and that one is not shown as stopped.
+import { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
 import assert from 'node:assert/strict'
+import { ChatRowKind, ChatRowState, EventKind, Role } from '../shared/gen/tsugumi/agent'
 
 // The session's module reads the page when it loads, and listens to the server.
 const page = globalThis as Record<string, unknown>
@@ -23,23 +25,23 @@ const chat = () => {
 {
   const c = chat()
   c.begin()
-  c.handle({ kind: 'compacting' })
+  c.handle({ kind: EventKind.compacting })
   assert.ok(c.status)
   c.reloadCurrent = () => {}
-  c.handle({ kind: 'compacted' })
+  c.handle({ kind: EventKind.compacted })
   assert.equal(c.status, undefined)
-  c.handle({ kind: 'error', code: 'context_full', message: 'Context is full' })
+  c.handle({ kind: EventKind.error, code: FailureCode.context_full, message: 'Context is full' })
   assert.equal(c.busy, false)
   assert.equal(c.contextFull, true)
   assert.ok(c.status)
   c.begin()
   assert.equal(c.contextFull, false)
   assert.equal(c.status, undefined)
-  c.handle({ kind: 'compacting' })
-  c.handle({ kind: 'finished' })
+  c.handle({ kind: EventKind.compacting })
+  c.handle({ kind: EventKind.finished })
   assert.equal(c.status, undefined)
 }
-const cancelled = { kind: 'cancelled' }
+const cancelled = { kind: EventKind.cancelled }
 
 // The next answer began first.
 let c = chat()
@@ -49,7 +51,7 @@ c.begin()
 c.handle(cancelled)
 assert.equal(c.busy, true)
 assert.equal(c.status, undefined)
-c.handle({ kind: 'finished' })
+c.handle({ kind: EventKind.finished })
 assert.equal(c.busy, false)
 assert.equal(c.status, undefined)
 
@@ -86,16 +88,16 @@ try {
   {
     const c = chat()
     const delta = JSON.stringify({ changes: [{ value: { path: 'definitions/a/main.py', patches: [{ text: 'print(42)' }] } }] })
-    c.noteWriting('', { kind: 'toolInput', name: 'project_file_read', index: 0, delta })
+    c.noteWriting('', { kind: EventKind.toolInput, name: 'project_file_read', index: 0, delta })
     assert.equal(c.writers.size, 0)
-    c.noteWriting('', { kind: 'toolInput', name: 'project_save', index: 1, delta })
+    c.noteWriting('', { kind: EventKind.toolInput, name: 'project_save', index: 1, delta })
     const writer = c.writers.get('')
     assert.equal(writer.at(now)?.saved, false)
     assert.equal(writer.at(now)?.patch, true)
-    c.noteWriting('', { kind: 'toolFinished', name: 'project_save', ok: true })
+    c.noteWriting('', { kind: EventKind.toolFinished, name: 'project_save', ok: true })
     assert.equal(writer.at(now)?.saved, true)
-    c.noteWriting('', { kind: 'toolInput', name: 'project_save', index: 2, delta })
-    c.noteWriting('', { kind: 'toolFinished', name: 'project_save', ok: false })
+    c.noteWriting('', { kind: EventKind.toolInput, name: 'project_save', index: 2, delta })
+    c.noteWriting('', { kind: EventKind.toolFinished, name: 'project_save', ok: false })
     assert.equal(writer.at(now), undefined)
   }
 
@@ -103,7 +105,7 @@ try {
   {
     const c = chat()
     c.begin()
-    c.handle({ kind: 'toolInput', name: 'project_save', index: 0, delta: '{"changes":[{"value":{"path":"definitions/a/main.py","bytes":"half' })
+    c.handle({ kind: EventKind.toolInput, name: 'project_save', index: 0, delta: '{"changes":[{"value":{"path":"definitions/a/main.py","bytes":"half' })
     const writer = c.writers.get('')
     assert.equal(writer.at(now)?.text, 'half')
     c.cancel()
@@ -117,13 +119,13 @@ try {
     const c = chat()
     const delta = JSON.stringify({ changes: [{ value: { path: 'definitions/a/main.py', bytes: 'print(42)' } }] })
     c.begin()
-    c.handle({ kind: 'toolInput', name: 'project_save', index: 0, delta })
-    c.handle({ kind: 'permission', id: 'p1', asked: 'save', from: '' })
+    c.handle({ kind: EventKind.toolInput, name: 'project_save', index: 0, delta })
+    c.handle({ kind: EventKind.decision, id: 'p1', asked: 'save', from: '' })
     const writer = c.writers.get('')
     assert.equal(writer.at(now)?.saved, false)
     assert.equal(writer.at(now + 60), undefined, 'preview expires while the approval is pending')
-    c.handle({ kind: 'permissionAnswered', id: 'p1' })
-    c.noteWriting('', { kind: 'toolFinished', name: 'project_save', ok: false })
+    c.handle({ kind: EventKind.decisionAnswered, id: 'p1' })
+    c.noteWriting('', { kind: EventKind.toolFinished, name: 'project_save', ok: false })
     assert.equal(writer.at(now), undefined)
   }
 
@@ -133,12 +135,12 @@ try {
     const c = chat()
     const delta = (text: string) => `{"changes":[{"value":{"path":"definitions/a/main.py","bytes":"${text}`
     c.begin()
-    c.handle({ kind: 'toolInput', name: 'project_save', index: 0, delta: delta('lead') })
-    c.handle({ kind: 'helper', name: 'helper-1', event: { kind: 'toolInput', name: 'project_save', index: 0, delta: delta('helper') } })
+    c.handle({ kind: EventKind.toolInput, name: 'project_save', index: 0, delta: delta('lead') })
+    c.handle({ kind: EventKind.helper, name: 'helper-1', event: { kind: EventKind.toolInput, name: 'project_save', index: 0, delta: delta('helper') } })
     assert.equal(c.writers.size, 2)
     assert.equal(c.writers.get('').at(now)?.text, 'lead')
     assert.equal(c.writers.get('helper-1').at(now)?.text, 'helper')
-    c.noteWriting('helper-1', { kind: 'toolFinished', name: 'project_save', ok: false })
+    c.noteWriting('helper-1', { kind: EventKind.toolFinished, name: 'project_save', ok: false })
     assert.equal(c.writers.get('helper-1').at(now), undefined)
     assert.equal(c.writers.get('').at(now)?.text, 'lead')
   }
@@ -147,11 +149,11 @@ try {
 console.log('chat stopped behavior: passed')
 
 // The UI consumes the host's already matched results without reinterpreting IDs.
-const row = (id: string, role: string, text: string) => ({ id, kind: 'text', role, text })
-const tool = (id: string, args: string, result: string, state: string) => ({ id, kind: 'tool', name: 'project_save', arguments: args, result, state })
+const row = (id: string, role: Role, text: string) => ({ id, kind: ChatRowKind.text, role, text })
+const tool = (id: string, args: string, result: string, state: ChatRowState) => ({ id, kind: ChatRowKind.tool, name: 'project_save', arguments: args, result, state })
 {
   const c = chat()
-  c.handle({ kind: 'presentation', count: 2, reset: true, seq: 1n, rows: [tool('a', 'A', 'A rejected', 'failed'), tool('b', 'B', 'B saved', 'completed')].map((row, index) => ({ row, index })) })
+  c.handle({ kind: 'presentation', count: 2, reset: true, seq: 1n, rows: [tool('a', 'A', 'A rejected', ChatRowState.failed), tool('b', 'B', 'B saved', ChatRowState.completed)].map((row, index) => ({ row, index })) })
   assert.deepEqual(c.items.map((i: any) => i.tool.ok), [false, true])
   assert.ok(c.items[0].text.includes('A rejected'))
   assert.ok(c.items[1].text.includes('B saved'))
@@ -162,15 +164,15 @@ const tool = (id: string, args: string, result: string, state: string) => ({ id,
   const answers: any[] = []
   globalThis.fetch = async (_url, init) => { answers.push(JSON.parse(String(init?.body))); return { ok: true, json: async () => ({}) } as Response }
   const c = chat()
-  c.handle({ kind: 'permission', id: 'first', asked: ['first'] })
-  c.handle({ kind: 'permission', id: 'second', asked: ['second'] })
-  c.handle({ kind: 'permission', id: 'second', asked: ['second'] })
+  c.handle({ kind: EventKind.decision, id: 'first', asked: ['first'] })
+  c.handle({ kind: EventKind.decision, id: 'second', asked: ['second'] })
+  c.handle({ kind: EventKind.decision, id: 'second', asked: ['second'] })
   assert.equal(c.permission.id, 'first')
   c.answerPermission(true)
   assert.equal(c.permission.id, 'second')
   c.answerPermission(true, 'first')
   assert.equal(c.permission.id, 'second', 'a stale view cannot answer the next request')
-  c.handle({ kind: 'permissionAnswered', id: 'first' })
+  c.handle({ kind: EventKind.decisionAnswered, id: 'first' })
   assert.equal(c.permission.id, 'second')
   c.answerPermission(false)
   assert.equal(c.permission, undefined)
@@ -196,13 +198,13 @@ for (const acknowledgeFirst of [false, true]) {
     }
     if (url === '/api/chat/sessions') return { ok: true, json: async () => [] } as Response
     return { ok: true, json: async () => ({ conversation: {
-      id: 's', rows: [row('user-0', 'user', 'hello interrupted'), tool('pending', '{}', 'The tool was not replayed', 'failed'), row('user-1', 'user', sent.display), row('answer', 'assistant', 'Finished')],
+      id: 's', rows: [row('user-0', Role.user, 'hello interrupted'), tool('pending', '{}', 'The tool was not replayed', ChatRowState.failed), row('user-1', Role.user, sent.display), row('answer', Role.assistant, 'Finished')],
       archive: [], usage: {}, messages: [
-        { role: 'user', content: [{ type: 'text', text: 'hello interrupted' }] },
-        { role: 'assistant', content: [{ type: 'tool_use', id: 'pending', name: 'project_inspect', input: '{}' }] },
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'pending', content: 'The tool was not replayed', is_error: true }] },
-        { role: 'user', display: sent.display, content: [{ type: 'text', text: 'hello instead\n[Selected Card IDs; read their content only through authorized tools]\n[Selected display IDs]' }] },
-        { role: 'assistant', content: [{ type: 'text', text: 'Finished' }] },
+        { role: Role.user, content: [{ type: 'text', text: 'hello interrupted' }] },
+        { role: Role.assistant, content: [{ type: 'tool_use', id: 'pending', name: 'project_inspect', input: '{}' }] },
+        { role: Role.user, content: [{ type: 'tool_result', tool_use_id: 'pending', content: 'The tool was not replayed', is_error: true }] },
+        { role: Role.user, display: sent.display, content: [{ type: 'text', text: 'hello instead\n[Selected Card IDs; read their content only through authorized tools]\n[Selected display IDs]' }] },
+        { role: Role.assistant, content: [{ type: 'text', text: 'Finished' }] },
       ],
     }, busy: false, provider: {} }) } as Response
   }) as typeof fetch
@@ -217,8 +219,8 @@ for (const acknowledgeFirst of [false, true]) {
     await sentRequest.promise
     assert.equal(c.items.at(-1).text, 'hello instead')
     if (acknowledgeFirst) { acknowledge(); await c.transition }
-    c.handle({ kind: 'text', text: 'Finished' })
-    c.handle({ kind: 'finished' })
+    c.handle({ kind: EventKind.text, text: 'Finished' })
+    c.handle({ kind: EventKind.finished })
     await refresh!
     assert.equal(c.busy, false)
     assert.deepEqual(c.items.filter((i: any) => i.role === 'user').map((i: any) => i.text), ['hello interrupted', 'hello instead'])

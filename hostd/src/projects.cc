@@ -1,25 +1,36 @@
 #include "host/projects.hh"
 
 #include <algorithm>
-#include <chrono>
 #include <fstream>
 
 #include "agent/wire.hh"
 #include "host/agent_exclude.hh"
+#include "host/demo_index.hh"
+#include "host/failure.hh"
+#include "host/layout_saving.hh"
 #include "host/skills.hh"
+#include "host/state_file.hh"
 #include "tsugumi/document/document.hh"
+#include "tsugumi/protocol/host_state_generated.h"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/time.hh"
 
 namespace tsugumi::host {
 namespace {
 namespace A = Tsugumi::Host;
+namespace S = Tsugumi::HostState;
+namespace D = Tsugumi::DemoIndex;
 namespace f = std::filesystem;
 namespace json = ::tsugumi::json;
 
-auto Text(const flatbuffers::String* value, std::string fallback = {})
-    -> std::string {
-  return value ? value->str() : fallback;
+auto DemoLanguage(Tsugumi::Host::Language language) -> std::string {
+  switch (language) {
+    case Tsugumi::Host::Language::Ja: return "ja";
+    case Tsugumi::Host::Language::En: return "en";
+  }
+  throw ProjectFailure(FailureCode::invalid_language,
+                       "Choose ja or en for the demo catalog");
 }
 
 auto Name(const std::string& name) -> void {
@@ -32,27 +43,29 @@ auto Name(const std::string& name) -> void {
                std::string_view("/\\<>:\"|?*").find(c) !=
                    std::string_view::npos;
       }))
-    throw ProjectFailure("invalid_project_name",
+    throw ProjectFailure(FailureCode::invalid_project_name,
                          "Choose a non-empty folder name without separators, "
                          "control characters or reserved punctuation");
 }
 
 auto Path(const std::string& value) -> f::path {
-  if (value.empty() || value.find('\0') != std::string::npos)
-    throw ProjectFailure("project_io_error", "A host folder path is required");
+  if (value.empty() || value.contains('\0'))
+    throw ProjectFailure(FailureCode::project_io_error,
+                         "A host folder path is required");
   return f::absolute(value).lexically_normal();
 }
 
-auto Info(const f::path& folder) -> std::string {
+auto Info(const f::path& folder) -> A::ProjectInfoT {
   if (!f::is_regular_file(folder / "tsugumi.json"))
-    throw ProjectFailure("invalid_project",
+    throw ProjectFailure(FailureCode::invalid_project,
                          "Choose a folder containing tsugumi.json");
   const auto bytes = fs::read_beneath(folder, "tsugumi.json");
   parse_project_json(bytes);
   const auto name = json::Text(json::Object(bytes), "name");
-  return json::Encode(
-      json::Members{{"path", json::Quote(f::canonical(folder).string())},
-                    {"name", json::Quote(name)}});
+  A::ProjectInfoT info;
+  info.path = f::canonical(folder).string();
+  info.name = name;
+  return info;
 }
 
 // Destination ownership is established before writing any files. Never remove
@@ -69,18 +82,18 @@ auto HoldsNothing(const f::path& folder) -> bool {
 auto Prepare(const f::path& destination) -> bool {
   if (f::is_symlink(f::symlink_status(destination)))
     throw ProjectFailure(
-        "folder_not_empty",
+        FailureCode::folder_not_empty,
         "The destination must be a new or empty folder, not a symbolic link");
   if (f::exists(destination)) {
     if (!f::is_directory(destination) || !HoldsNothing(destination))
       throw ProjectFailure(
-          "folder_not_empty",
+          FailureCode::folder_not_empty,
           "The destination is not empty; choose an empty folder or a new name");
     return false;
   }
   f::create_directories(destination.parent_path());
   if (!f::create_directory(destination))
-    throw ProjectFailure("folder_not_empty",
+    throw ProjectFailure(FailureCode::folder_not_empty,
                          "The destination was created by another operation");
   return true;
 }
@@ -126,12 +139,13 @@ auto Copy(const f::path& source, const f::path& destination) -> void {
 }
 
 template <typename Write>
-auto Populate(const f::path& destination, Write write) -> std::string {
+auto Populate(const f::path& destination, Write write) -> A::ProjectLocationT {
   const bool created = Prepare(destination);
   try {
     write();
-    return json::Encode(json::Members{
-        {"path", json::Quote(f::canonical(destination).string())}});
+    A::ProjectLocationT location;
+    location.path = f::canonical(destination).string();
+    return location;
   } catch (...) {
     if (created) {
       std::error_code ignored;
@@ -145,7 +159,32 @@ auto Populate(const f::path& destination, Write write) -> std::string {
     throw;
   }
 }
+template <class Action>
+auto ProjectOperation(Action action) -> decltype(action()) {
+  try {
+    return action();
+  } catch (const ProjectFailure&) {
+    throw;
+  } catch (const DocumentError& e) {
+    throw ProjectFailure(FailureCodeNamed(e.code), e.what());
+  } catch (const std::exception& e) {
+    throw ProjectFailure(FailureCode::project_io_error, e.what());
+  }
+}
 }  // namespace
+
+auto AddProjectRunSettings(const f::path& project, const std::string& rel)
+    -> std::vector<std::string> {
+  return ProjectOperation([&] {
+    if (rel != "tsugumi.json" && !IsExternalDocument(rel, "tsugumi.json"))
+      throw ProjectFailure(FailureCode::invalid_path,
+                           "Not a project's tsugumi.json: " + rel);
+    auto result = add_run_settings(rel, fs::read_beneath(project, rel));
+    if (!result.added.empty())
+      fs::write_atomic(project / rel, result.document.text);
+    return std::move(result.added);
+  });
+}
 
 auto ReadProjectFiles(const std::string& path,
                       const std::function<void(const std::string&)>& authorize)
@@ -167,11 +206,11 @@ auto ReadProjectFiles(const std::string& path,
       [&](const auto& file, const auto& rel) {
         if (authorize) authorize(file.string());
         if (f::file_size(file) > kLimit - total || files.size() >= 65536)
-          throw ProjectFailure("project_too_large",
+          throw ProjectFailure(FailureCode::project_too_large,
                                "The project exceeds the import limit");
         auto bytes = fs::read_beneath(root, rel);
         if (bytes.size() > kLimit - total)
-          throw ProjectFailure("project_too_large",
+          throw ProjectFailure(FailureCode::project_too_large,
                                "The project exceeds the import limit");
         total += bytes.size();
         files.emplace(rel.generic_string(), std::move(bytes));
@@ -181,7 +220,7 @@ auto ReadProjectFiles(const std::string& path,
 
 auto ProjectDisplayName(const std::filesystem::path& folder) -> std::string {
   try {
-    return json::Text(json::Object(Info(folder)), "name");
+    return Info(folder).name;
   } catch (const std::exception&) {
     return folder.filename().string();
   }
@@ -193,147 +232,106 @@ auto Projects::Handles(A::RequestPayload type) -> bool {
 }
 
 auto Projects::Catalog(const std::string& language) const
-    -> std::vector<std::string> {
-  if (language != "ja" && language != "en")
-    throw ProjectFailure("invalid_language",
-                         "Choose ja or en for the demo catalog");
+    -> std::vector<std::unique_ptr<D::DemoT>> {
   if (demos_.empty()) return {};
   const auto root = f::absolute(demos_) / language;
-  const auto raw = fs::read_file(root / "index.json");
-  if (!raw) return {};
-  auto entries = json::Array(json::Get(json::Object(*raw), "demos", "[]"));
-  for (auto& entry : entries) {
-    auto value = json::Object(entry);
-    const auto relative = json::Text(value, "path");
-    Name(json::Text(value, "id"));
-    if (!fs::valid_relative_path(relative) ||
-        !fs::resolves_inside(root, root / relative))
-      throw ProjectFailure("demo_not_found",
-                           "The bundled demo path is invalid");
-    value["path"] = json::Quote((root / relative).string());
-    value["description"] = json::Quote(json::Text(value, "description"));
-    const auto tags = json::Array(json::Get(value, "tags", "[]"));
-    for (const auto& tag : tags) {
-      schema::v::String text;
-      if (schema::decode(tag, text))
-        throw ProjectFailure("demo_not_found",
-                             "Bundled demo tags must be strings");
-    }
-    value["tags"] = json::Encode(tags);
-    if (json::Text(value, "field").empty()) value.erase("field");
-    entry = json::Encode(value);
+  std::optional<D::IndexT> index;
+  try {
+    index = demo_index::Read(root / "index.json");
+  } catch (const std::runtime_error& e) {
+    throw ProjectFailure(FailureCode::demo_not_found, e.what());
   }
-  return entries;
+  if (!index) return {};
+  for (auto& demo : index->demos) {
+    Name(demo->id);
+    if (!fs::valid_relative_path(demo->path) ||
+        !fs::resolves_inside(root, root / demo->path))
+      throw ProjectFailure(FailureCode::demo_not_found,
+                           "The bundled demo path is invalid");
+    demo->path = (root / demo->path).string();
+  }
+  return std::move(index->demos);
 }
 
-auto Projects::Recents() const -> std::vector<std::string> {
-  const auto raw = fs::read_file(registry_);
-  auto entries = raw ? json::Array(*raw) : std::vector<std::string>{};
+auto Projects::Recents() const
+    -> std::vector<std::unique_ptr<A::RecentProjectT>> {
+  auto entries =
+      state_file::Unpack<S::RecentProjects>(fs::read_file(registry_)).projects;
   std::erase_if(entries, [](const auto& entry) {
-    return !f::is_regular_file(
-        f::path(json::Text(json::Object(entry), "path")) / "tsugumi.json");
+    return !f::is_regular_file(f::path(entry->path) / "tsugumi.json");
   });
   return entries;
 }
 
-auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
-  const auto raw = Apply(request);
-  if (db_ &&
-      (request.value_type() == A::RequestPayload::HostProjectCreateRequest ||
-       request.value_type() == A::RequestPayload::HostDemoCopyRequest)) {
-    SetProjectTrust(*db_, json::Text(json::Object(raw), "path"),
-                    A::ProjectTrustDecision::Trusted);
-  }
-  auto reply = [id](auto value) {
-    return agent::wire::HostReply(id, std::move(value));
-  };
-  auto recent = [](const std::string& raw) {
-    const auto o = json::Object(raw);
-    auto entry = std::make_unique<A::RecentProjectT>();
-    entry->path = json::Text(o, "path");
-    entry->name = json::Text(o, "name");
-    entry->opened_at = json::UInt(json::Get(o, "openedAt"));
-    return entry;
-  };
-  switch (request.value_type()) {
-    case A::RequestPayload::HostProjectDefaultsRequest: {
-      A::ProjectDefaultsT value;
-      value.agent_exclude = AgentExclude::Defaults();
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostProjectInfoRequest: {
-      const auto o = json::Object(raw);
-      A::ProjectInfoT value;
-      value.path = json::Text(o, "path");
-      value.name = json::Text(o, "name");
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostProjectCreateRequest:
-    case A::RequestPayload::HostProjectDuplicateRequest:
-    case A::RequestPayload::HostDemoCopyRequest: {
-      A::ProjectLocationT value;
-      value.path = json::Text(json::Object(raw), "path");
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostRecentRememberRequest:
-      return reply(std::move(*recent(raw)));
-    case A::RequestPayload::HostRecentListRequest: {
-      A::RecentListT value;
-      for (const auto& entry : json::Array(raw))
-        value.projects.push_back(recent(entry));
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostDemoListRequest: {
-      A::DemoListT value;
-      for (const auto& entry : json::Array(raw)) {
-        const auto o = json::Object(entry);
-        auto demo = std::make_unique<A::DemoT>();
-        demo->id = json::Text(o, "id");
-        demo->path = json::Text(o, "path");
-        demo->title = json::Text(o, "title");
-        demo->description = json::Text(o, "description");
-        demo->field = json::Text(o, "field");
-        for (const auto& tag : json::Array(json::Get(o, "tags", "[]")))
-          demo->tags.push_back(json::String(tag));
-        value.demos.push_back(std::move(demo));
-      }
-      return reply(std::move(value));
-    }
-    case A::RequestPayload::HostRecentForgetRequest:
-      return reply(Tsugumi::Service::AcknowledgementT{});
-    default:
-      throw ProjectFailure("invalid_request", "Unsupported host project reply");
-  }
+auto Projects::Store(std::vector<std::unique_ptr<A::RecentProjectT>> entries)
+    -> void {
+  S::RecentProjectsT stored;
+  stored.projects = std::move(entries);
+  fs::write_atomic(registry_, state_file::Pack<S::RecentProjects>(stored),
+                   0600);
 }
 
-auto Projects::Apply(const A::Request& request) -> std::string {
-  try {
-    switch (request.value_type()) {
-      case A::RequestPayload::HostProjectDefaultsRequest:
-        return "{}";
+auto Projects::Create(const std::string& parent, const std::string& name)
+    -> A::ProjectLocationT {
+  return ProjectOperation([&] {
+    Name(name);
+    const auto document = initial_project_json(name, AgentExclude::Defaults());
+    const auto destination = Path(parent) / name;
+    auto location = Populate(destination, [&] {
+      fs::write_atomic(destination / "tsugumi.json", document);
+      fs::write_atomic(destination / "layout.bin",
+                       document_text::pack<Tsugumi::Layout::Layout>(
+                           Tsugumi::Layout::LayoutT{}));
+    });
+    if (db_)
+      SetProjectTrust(*db_, location.path, A::ProjectTrustDecision::Trusted);
+    return location;
+  });
+}
 
+auto Projects::Remember(const std::string& folder) -> A::RecentProjectT {
+  return ProjectOperation([&] {
+    const auto info = Info(Path(folder));
+    auto entries = Recents();
+    std::erase_if(entries,
+                  [&](const auto& entry) { return entry->path == info.path; });
+    auto now = now_ms();
+    // Strictly increasing times preserve order even within one clock tick.
+    if (!entries.empty())
+      now = std::max<int64_t>(now, entries.front()->opened_at + 1);
+    A::RecentProjectT recent;
+    recent.path = info.path;
+    recent.name = info.name;
+    recent.opened_at = now;
+    entries.insert(entries.begin(),
+                   std::make_unique<A::RecentProjectT>(recent));
+    if (entries.size() > 30) entries.resize(30);
+    Store(std::move(entries));
+    return recent;
+  });
+}
+
+auto Projects::Handle(const A::Request& request, uint64_t id) -> std::string {
+  return ProjectOperation([&]() -> std::string {
+    auto reply = [id](auto value) {
+      return agent::wire::HostReply(id, std::move(value));
+    };
+    switch (request.value_type()) {
+      case A::RequestPayload::HostProjectDefaultsRequest: {
+        A::ProjectDefaultsT value;
+        value.agent_exclude = AgentExclude::Defaults();
+        return reply(std::move(value));
+      }
       case A::RequestPayload::HostProjectInfoRequest:
-        return Info(
-            Path(request.value_as_HostProjectInfoRequest()->path()->str()));
+        return reply(Info(
+            Path(request.value_as_HostProjectInfoRequest()->path()->str())));
       case A::RequestPayload::HostProjectCreateRequest: {
         const auto* p = request.value_as_HostProjectCreateRequest();
-        const auto name = p->name()->str();
-        Name(name);
-        const auto flow = Text(p->flow(), "topToBottom");
-        if (flow != "topToBottom" && flow != "leftToRight")
-          throw ProjectFailure("invalid_flow",
-                               "Choose topToBottom or leftToRight");
-        const auto document =
-            initial_project_json(name, AgentExclude::Defaults());
-        const auto destination = Path(p->parent()->str()) / name;
-        return Populate(destination, [&] {
-          fs::write_atomic(destination / "tsugumi.json", document);
-          Tsugumi::Layout::LayoutT layout;
-          layout.flow = flow;
-          fs::write_atomic(destination / "layout.bin",
-                           document_text::pack<Tsugumi::Layout::Layout>(layout));
-        });
+        return reply(Create(p->parent()->str(), p->name()->str()));
       }
+      case A::RequestPayload::HostRecentRememberRequest:
+        return reply(Remember(
+            request.value_as_HostRecentRememberRequest()->path()->str()));
       case A::RequestPayload::HostProjectDuplicateRequest: {
         const auto* p = request.value_as_HostProjectDuplicateRequest();
         Name(p->name()->str());
@@ -341,33 +339,29 @@ auto Projects::Apply(const A::Request& request) -> std::string {
         Info(source);
         const auto destination = Path(p->parent()->str()) / p->name()->str();
         if (fs::resolves_inside(source, destination))
-          throw ProjectFailure("invalid_project",
+          throw ProjectFailure(FailureCode::invalid_project,
                                "The copy must be outside the source project");
-        return Populate(destination, [&] {
+        return reply(Populate(destination, [&] {
           Copy(source, destination);
           load_from_disk(destination);
-        });
+        }));
       }
-      case A::RequestPayload::HostDemoListRequest:
-        return json::Encode(Catalog(
-            Text(request.value_as_HostDemoListRequest()->language(), "ja")));
       case A::RequestPayload::HostDemoCopyRequest: {
         const auto* p = request.value_as_HostDemoCopyRequest();
         const auto id = p->id()->str();
-        const auto entries = Catalog(Text(p->language(), "ja"));
+        const auto entries = Catalog(DemoLanguage(p->language()));
         for (const auto& entry : entries) {
-          const auto value = json::Object(entry);
-          if (json::Text(value, "id") != id) continue;
+          if (entry->id != id) continue;
           const auto parent = Path(p->parent()->str());
           auto destination = parent / id;
           for (int n = 2; f::exists(f::symlink_status(destination)); ++n)
             destination = parent / (id + "-" + std::to_string(n));
-          const auto source = f::path(json::Text(value, "path"));
+          const auto source = f::path(entry->path);
           Info(source);
           if (fs::resolves_inside(source, destination))
-            throw ProjectFailure("invalid_project",
+            throw ProjectFailure(FailureCode::invalid_project,
                                  "The copy must be outside the demo");
-          return Populate(destination, [&] {
+          auto location = Populate(destination, [&] {
             Copy(source, destination);
             // Used only by the bundled demos: a Draft demo names its finished
             // counterpart, and the copy records where that counterpart is in
@@ -375,57 +369,51 @@ auto Projects::Apply(const A::Request& request) -> std::string {
             // is absolute, so moving the app after the copy makes the finished
             // version readable again. This assumes the app is not moved; no
             // countermeasure will be added.
-            const auto counterparts =
-                json::Array(json::Get(value, "agentExclude", "[]"));
+            const auto& counterparts = entry->agentExclude;
             if (!counterparts.empty()) {
               auto document = json::Object(
                   fs::read_file_or_throw(destination / "tsugumi.json"));
               auto entries = AgentExclude::Entries(json::Encode(document));
-              for (const auto& counterpart : counterparts) {
-                const auto relative = json::String(counterpart);
+              for (const auto& relative : counterparts) {
                 if (!fs::valid_relative_path(relative) ||
                     !fs::resolves_inside(demos_, demos_ / relative))
-                  throw ProjectFailure("demo_not_found",
+                  throw ProjectFailure(FailureCode::demo_not_found,
                                        "Invalid demo counterpart");
                 entries.push_back(f::canonical(demos_ / relative).string());
               }
-              std::vector<std::string> encoded;
-              for (const auto& entry : entries)
-                encoded.push_back(json::Quote(entry));
-              document["agentExclude"] = json::Encode(encoded);
+              document["agentExclude"] =
+                  json::Encode(entries | std::views::transform(json::Quote));
               fs::write_atomic(destination / "tsugumi.json",
                                json::Encode(document) + '\n');
             }
           });
+          if (db_)
+            SetProjectTrust(*db_, location.path,
+                            A::ProjectTrustDecision::Trusted);
+          return reply(std::move(location));
         }
-        throw ProjectFailure("demo_not_found",
+        throw ProjectFailure(FailureCode::demo_not_found,
                              "The bundled demo was not found");
       }
-      case A::RequestPayload::HostRecentListRequest:
-        return json::Encode(Recents());
-      case A::RequestPayload::HostRecentRememberRequest: {
-        auto value = json::Object(Info(
-            Path(request.value_as_HostRecentRememberRequest()->path()->str())));
-        const auto path = json::Text(value, "path");
-        auto entries = Recents();
-        std::erase_if(entries, [&](const auto& entry) {
-          return json::Text(json::Object(entry), "path") == path;
-        });
-        auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                       std::chrono::system_clock::now().time_since_epoch())
-                       .count();
-        // Strictly increasing times preserve order even within one clock tick.
-        if (!entries.empty())
-          now = std::max<int64_t>(
-              now,
-              json::UInt(json::Get(json::Object(entries.front()), "openedAt")) +
-                  1);
-        value["openedAt"] = std::to_string(now);
-        const auto entry = json::Encode(value);
-        entries.insert(entries.begin(), entry);
-        if (entries.size() > 30) entries.resize(30);
-        fs::write_atomic(registry_, json::Encode(entries), 0600);
-        return entry;
+      case A::RequestPayload::HostRecentListRequest: {
+        A::RecentListT value;
+        value.projects = Recents();
+        return reply(std::move(value));
+      }
+      case A::RequestPayload::HostDemoListRequest: {
+        A::DemoListT value;
+        for (const auto& entry : Catalog(DemoLanguage(
+                 request.value_as_HostDemoListRequest()->language()))) {
+          auto demo = std::make_unique<A::DemoT>();
+          demo->id = entry->id;
+          demo->path = entry->path;
+          demo->title = entry->title;
+          demo->description = entry->description;
+          demo->field = entry->field;
+          demo->tags = entry->tags;
+          value.demos.push_back(std::move(demo));
+        }
+        return reply(std::move(value));
       }
       case A::RequestPayload::HostRecentForgetRequest: {
         auto entries = Recents();
@@ -437,23 +425,15 @@ auto Projects::Apply(const A::Request& request) -> std::string {
                 f::weakly_canonical(Path(path->str())).string());
         if (paths)
           std::erase_if(entries, [&](const auto& entry) {
-            const auto path = json::Text(json::Object(entry), "path");
-            return std::find(canonical_paths.begin(), canonical_paths.end(),
-                             path) != canonical_paths.end();
+            return std::ranges::contains(canonical_paths, entry->path);
           });
-        fs::write_atomic(registry_, json::Encode(entries), 0600);
-        return "{}";
+        Store(std::move(entries));
+        return reply(Tsugumi::Service::AcknowledgementT{});
       }
       default:
-        throw ProjectFailure("invalid_request",
+        throw ProjectFailure(FailureCode::invalid_request,
                              "Unsupported host project request");
     }
-  } catch (const ProjectFailure&) {
-    throw;
-  } catch (const DocumentError& e) {
-    throw ProjectFailure(e.code, e.what());
-  } catch (const std::exception& e) {
-    throw ProjectFailure("project_io_error", e.what());
-  }
+  });
 }
 }  // namespace tsugumi::host

@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 import TsugumiRPC
 
-/// The log of one invocation of a Card by stage, like a CI job: SDK
-/// preparation, Nix evaluation and build / execution / validation and save,
-/// each with its state and duration; the chosen one's output fills the rest.
-/// The raw streams stay available under "By stream". Only the shown stream
-/// is read, from its end and then as it grows; nothing here waits on the
-/// core before drawing.
+/// The log of one invocation of a Card, like a CI step log: a pipeline line
+/// with each stage's state and time, then one foldable log with a section per
+/// group of stages (preparation, Nix evaluation and build / execution /
+/// validation and save). Execution shows the Card's output: what it wrote to
+/// stdout and stderr, as one stream in the order it wrote. Only open sections
+/// are read, each from its end and then as it grows; a closed section is its
+/// header only. Nothing here waits on the core before drawing.
 struct StageLogView: View {
   let session: ProjectSession
   let runId: String
@@ -18,14 +19,14 @@ struct StageLogView: View {
   /// The invocation's record (stages and state of a past run, the latest call).
   @State private var info: Tsugumi_RPC_RecordResultT?
   @State private var infoError: String?
-  @State private var selected: String?
-  /// The reader picked a group: a group starting to run no longer takes over.
-  @State private var chosen = false
-  @State private var rawStream: Tsugumi_Data_LogStream = .standardOutput
-  @State private var executeStream: Tsugumi_Data_LogStream = .standardOutput
-  @State private var reader = LogStreamReader()
+  /// The reader's own fold choices (true: closed), kept while the view is open.
+  @State private var folded: [String: Bool] = [:]
+  @State private var readers = ["build": LogStreamReader(), "execute": LogStreamReader(),
+                                "save": LogStreamReader(form: .saveStages)]
   @State private var exporting = false
   @State private var exportError: String?
+  /// An open section has been loading for a moment.
+  @State private var slow = false
 
   private struct Refresh: Equatable {
     let runId: String
@@ -34,17 +35,18 @@ struct StageLogView: View {
     let execution: ExecutionHistoryRefresh
   }
 
-  private struct Group: Identifiable {
+  struct Group: Identifiable {
     let id: String
     let title: String
     let stages: [Stage]
+    let stream: Tsugumi_Data_LogStream
   }
 
   private var groups: [Group] {
     let code = session.kind(key(card)) == .code
-    return (code ? [Group(id: "build", title: String(localized: "スキーマ生成・Nix 評価・ビルド"), stages: [.prepare, .evaluate, .build])] : []) + [
-      Group(id: "execute", title: String(localized: "実行"), stages: [.execute]),
-      Group(id: "save", title: String(localized: "出力検証・保存"), stages: [.validate, .save]),
+    return (code ? [Group(id: "build", title: String(localized: "準備・Nix 評価・ビルド"), stages: [.prepare, .evaluate, .build], stream: .build)] : []) + [
+      Group(id: "execute", title: String(localized: "実行"), stages: [.execute], stream: .output),
+      Group(id: "save", title: String(localized: "出力検証・保存"), stages: [.validate, .save], stream: .journal),
     ]
   }
 
@@ -63,41 +65,33 @@ struct StageLogView: View {
   }
 
   private var state: Tsugumi_Data_CardState? { live?.state ?? info?.record?.summary.state }
-  private var failure: String? { live?.failure ?? info?.record?.summary.failure?.diagnostic }
-
-  /// The stream the chosen group shows, and how.
-  private var shownStream: (Tsugumi_Data_LogStream, journal: Bool) {
-    switch currentGroup {
-    case "build": return (.build, false)
-    case "execute": return (executeStream, false)
-    case "save": return (.journal, true)
-    default: return (rawStream, false)
-    }
+  private var failure: String? { live?.failure ?? info?.record?.summary.failure?.plainText }
+  private var service: String? {
+    let name = live?.executionService ?? info?.record?.summary.executionService
+    return name?.isEmpty == false ? name : nil
   }
 
-  private var currentGroup: String { selected ?? defaultGroup }
+  /// What a remote execution waits for or does now (live only).
+  private var activity: ExecutionActivityText? { live.flatMap(ExecutionActivityText.init) }
 
-  /// Running, else failed, else the one asked for, else the execution.
-  private var defaultGroup: String {
-    if let g = groups.first(where: { status($0).2 == String(localized: "進行中") }) { return g.id }
-    if let g = groups.first(where: { status($0).2 == String(localized: "失敗") }) { return g.id }
-    if let f = focus, let g = groups.first(where: { $0.stages.contains(f) }) { return g.id }
-    return "execute"
+  private func isOpen(_ g: Group) -> Bool {
+    if let closed = folded[g.id] { return !closed }
+    func busy(_ g: Group) -> Bool { [SectionStatus.running, .waiting, .failed].contains(status(g)) }
+    // Running, waiting and failed sections open; with none of them, the
+    // execution's output is what the reader came for.
+    return busy(g) || (g.id == "execute" && !groups.contains(where: busy))
   }
 
-  private struct VisibleLog: Equatable {
-    let source: LogStreamReader.Source?
-    let form: LogForm
-  }
-
-  private var visibleLog: VisibleLog { VisibleLog(source: source, form: shownStream.journal ? .journal : .terminal) }
-
-  private var source: LogStreamReader.Source? {
+  private func source(_ g: Group) -> LogStreamReader.Source? {
     guard let inv = shownInvocation else { return nil }
-    return LogStreamReader.Source(runId: runId, card: card, invocation: inv, stream: shownStream.0,
-                           live: session.runActive && runId == session.currentRunId &&
-                             (shownStream.0 == .standardOutput || shownStream.0 == .standardError),
-                           recordingRevision: session.recordingRevision)
+    return LogStreamReader.Source(runId: runId, card: card, invocation: inv, stream: g.stream,
+                                  live: session.runActive && runId == session.currentRunId && g.stream == .output,
+                                  recordingRevision: session.recordingRevision)
+  }
+
+  /// What each open section reads; closed ones read nothing.
+  private var shownSources: [String: LogStreamReader.Source?] {
+    Dictionary(uniqueKeysWithValues: groups.map { ($0.id, isOpen($0) ? source($0) : nil) })
   }
 
   var body: some View {
@@ -106,12 +100,17 @@ struct StageLogView: View {
         Text(String(localized: "\(session.displayName(key(card))) · \(shownInvocation ?? 0) 回目") + (state.map { " · " + $0.label } ?? ""))
           .font(.callout.weight(.medium)).lineLimit(1)
         Spacer()
-        if reader.hasBytes, let source {
-          Button("ログを書き出す…") { export(source, size: reader.size) }.controlSize(.small).disabled(exporting)
+        let all = groups.allSatisfy(isOpen)
+        Button(all ? String(localized: "すべて閉じる") : String(localized: "すべて開く")) {
+          for g in groups { folded[g.id] = all }
+        }
+        .controlSize(.small)
+        if shownInvocation != nil {
+          Button("ログを書き出す…") { export() }.controlSize(.small).disabled(exporting)
         }
       }
       .padding(.horizontal, 8).padding(.vertical, 5)
-      groupBar
+      pipeline
       Divider()
       if let infoError, info == nil && live == nil {
         ContentUnavailableView {
@@ -120,27 +119,20 @@ struct StageLogView: View {
       } else if info?.exists == false && live == nil {
         ContentUnavailableView("この実行では、この Card は呼び出されていません", systemImage: "circle.dotted")
       } else {
-        streamBar
-        notices
-        LogTextView(reader: reader, placeholder: placeholder)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // At the end of the shown stream, where the output stops.
-        if let limit = reader.truncatedAt {
-          Text("ログはここで切り詰めました（上限 \(limit) バイト）")
-            .font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 2)
+        if let e = exportError { Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 8) }
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(groups) { g in section(g) }
+          Spacer(minLength: 0)
         }
-        if let failure, status(groups.first { $0.id == currentGroup }).2 == String(localized: "失敗") {
-          Text(failure).font(.caption).foregroundStyle(.red).textSelection(.enabled).lineLimit(6)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       }
     }
     .onChange(of: "\(runId)|\(key(card))|\(invocation ?? 0)") {
       info = nil
       infoError = nil
-      selected = nil
-      chosen = false
+      folded = [:]
       exportError = nil
+      open(focus)
     }
     // State changes (a stage starts or ends) read the record again; new
     // output is read as LogAvailable announces it.
@@ -148,129 +140,175 @@ struct StageLogView: View {
                       execution: ExecutionHistoryRefresh(session: session, card: key(card)))) {
       await loadInfo()
     }
-    .onChange(of: visibleLog, initial: true) { _, log in
-      reader.show(log.source, form: log.form, session: session)
+    .onChange(of: shownSources, initial: true) { _, sources in
+      for g in groups {
+        readers[g.id]?.show(sources[g.id] ?? nil, form: g.stream == .journal ? .saveStages : .terminal, session: session)
+      }
     }
-    .onChange(of: session.connected) { reader.update() }
-    .onChange(of: state) { reader.update() }
-    .onChange(of: focus) { if let f = focus, let g = groups.first(where: { $0.stages.contains(f) }) { selected = g.id; chosen = true } }
-    .onChange(of: defaultGroup) { if !chosen { selected = nil } }
+    .onChange(of: session.connected) { readers.values.forEach { $0.update() } }
+    .onChange(of: state) { readers.values.forEach { $0.update() } }
+    .onChange(of: focus, initial: true) { open(focus) }
+    // A section still loading shows nothing; after a moment, a quiet word that it loads.
+    .task(id: loading) {
+      slow = false
+      guard loading else { return }
+      try? await Task.sleep(for: .milliseconds(300))
+      if !Task.isCancelled { slow = true }
+    }
   }
 
-  private var groupBar: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
+  private func open(_ stage: Stage?) {
+    guard let stage else { return }
+    let parts = stage.parts
+    guard let g = groups.first(where: { g in parts.contains(where: g.stages.contains) }) else { return }
+    folded[g.id] = false
+  }
+
+  // MARK: Pipeline
+
+  /// The stages as the Card's face draws them, and what the running one does.
+  private var pipeline: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { _ in
+      StagePipelineView(line: line) { open($0) }
+    }
+  }
+
+  /// The pipeline line now; the sections take their state and time from it.
+  private var line: StagePipeline {
+    StagePipeline(stages: groups.flatMap(\.stages), records: stages, service: service,
+                  live: live, now: session.coreNow(),
+                  lastActivity: live?.executionLastActivity ?? info?.record?.summary.executionLastActivity,
+                  cpuMs: live.map(\.cpuMs) ?? info?.record?.summary.cpuMs,
+                  buildCached: live.map { $0.cached ? true : nil } ?? info?.record?.summary.buildCached,
+                  cardState: state)
+  }
+
+  static func stageLabel(_ st: Stage) -> String {
+    switch st {
+    case .prepare: return String(localized: "準備")
+    case .evaluate: return String(localized: "Nix 評価")
+    case .build: return "build"
+    case .execute: return "run"
+    case .validate: return "validate"
+    case .save: return String(localized: "保存")
+    default: return st.label
+    }
+  }
+
+  // MARK: Sections
+
+  @ViewBuilder private func section(_ g: Group) -> some View {
+    let open = isOpen(g)
+    let part = line.section(g.stages, ended: !ongoing)
+    let st = SectionStatus(part.status, waiting: part.waiting)
+    Button { folded[g.id] = open } label: {
       HStack(spacing: 6) {
-        ForEach(groups) { g in
-          let (symbol, color, label) = status(g)
-          chip(id: g.id, help: g.title + " · " + label) {
-            Image(systemName: symbol).foregroundStyle(color)
-            Text(g.title)
-            if let s = seconds(g) { Text(formatDuration(s)).foregroundStyle(.secondary).monospacedDigit() }
-          }
-        }
-        chip(id: "raw", help: String(localized: "stream 別（元の出力）")) {
-          Image(systemName: "list.bullet.rectangle")
-          Text("stream 別")
-        }
-      }
-      .padding(.horizontal, 8).padding(.bottom, 6)
-    }
-    .fixedSize(horizontal: false, vertical: true)
-  }
-
-  private func chip<Label: View>(id: String, help: String, @ViewBuilder label: () -> Label) -> some View {
-    Button { selected = id; chosen = true } label: {
-      HStack(spacing: 4) { label() }.font(.caption).lineLimit(1)
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(currentGroup == id ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 6))
-    }
-    .buttonStyle(.plain).help(help).accessibilityLabel(Text(help))
-    .accessibilityAddTraits(currentGroup == id ? .isSelected : [])
-  }
-
-  /// The chosen group's stages with their times, and its stream when it has several.
-  @ViewBuilder private var streamBar: some View {
-    HStack(spacing: 10) {
-      switch currentGroup {
-      case "execute":
-        Picker("", selection: $executeStream) {
-          Text("stdout").tag(Tsugumi_Data_LogStream.standardOutput)
-          Text("stderr").tag(Tsugumi_Data_LogStream.standardError)
-        }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
-      case "raw":
-        Picker("", selection: $rawStream) {
-          Text("stdout").tag(Tsugumi_Data_LogStream.standardOutput)
-          Text("stderr").tag(Tsugumi_Data_LogStream.standardError)
-          Text("build").tag(Tsugumi_Data_LogStream.build)
-          Text("journal").tag(Tsugumi_Data_LogStream.journal)
-        }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
-      default:
-        EmptyView()
-      }
-      if let g = groups.first(where: { $0.id == currentGroup }) {
-        ForEach(g.stages) { st in
-          let r = stages.last { $0.stage == st }
-          HStack(spacing: 3) {
-            Image(systemName: st.symbol)
-            Text(st.label)
-            if let r, let a = r.start, let b = r.end { Text(formatDuration(Double(b - a) / 1000)).foregroundStyle(.secondary) }
-            if let r, r.outcome == .cached { Text("cache").foregroundStyle(.blue) }
-            if let r, r.outcome == .reused { Text("再利用").foregroundStyle(.teal) }
-          }
-          .font(.caption).lineLimit(1)
-          .foregroundStyle(r == nil ? .tertiary : .primary)
+        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+          .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10)
+        StatusSymbol(status: st)
+        Text(g.title)
+        if g.id == "execute", let service { Text("(\(service))").foregroundStyle(.secondary) }
+        if part.cached { Text("cache").font(.caption).foregroundStyle(StagePalette.reuse) }
+        if part.reused { Text("再利用").font(.caption).foregroundStyle(StagePalette.reuse) }
+        Spacer()
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          let now = line.section(g.stages, ended: !ongoing)
+          Text(summary(SectionStatus(now.status, waiting: now.waiting), seconds: now.seconds))
+            .font(.caption).foregroundStyle(StagePalette.statusText(st)).monospacedDigit()
         }
       }
-      Spacer(minLength: 0)
+      .font(.callout).lineLimit(1)
+      .padding(.horizontal, 8).padding(.vertical, 5)
+      .background(open ? Color.secondary.opacity(0.08) : .clear)
+      .contentShape(Rectangle())
     }
-    .padding(.horizontal, 8).padding(.vertical, 4)
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text(g.title + " · " + st.label))
+    .accessibilityValue(Text(open ? String(localized: "開いています") : String(localized: "閉じています")))
+    if open, let reader = readers[g.id] {
+      if let e = reader.error { Text(e).font(.caption).foregroundStyle(StagePalette.failed).padding(.horizontal, 8) }
+      // As tall as its text, up to the room there is; the room left goes
+      // below the last section.
+      LogTextView(reader: reader, placeholder: placeholder(g, reader), fitsText: true)
+        .frame(maxWidth: .infinity)
+        .padding(.leading, 18)
+        .layoutPriority(1)
+      // At the end of the section's stream, where the output stops.
+      if let limit = reader.truncatedAt {
+        Text("ログはここで切り詰めました（上限 \(limit) バイト）")
+          .font(.caption.weight(.semibold)).padding(.horizontal, 26).padding(.vertical, 2)
+      }
+    }
+    if st == .failed, let failure {
+      Text(failure).font(.caption).foregroundStyle(StagePalette.failed).textSelection(.enabled).lineLimit(6)
+        .padding(.leading, 26).padding(.trailing, 8).padding(.vertical, 4)
+    }
+    Divider()
   }
 
-  @ViewBuilder private var notices: some View {
-    if let e = reader.error ?? exportError { Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 8) }
+  private var ongoing: Bool {
+    guard let state else { return false }
+    return [.waiting, .ready, .preparing, .running].contains(state)
   }
 
-  private var placeholder: String {
-    if shownInvocation == nil || (!reader.loaded && reader.error == nil) {
-      return info == nil && live == nil ? String(localized: "読み込んでいます…") : String(localized: "この実行では、この Card はまだ動いていません")
+  /// A section header's words: its time (the sum of its stages' times) and state.
+  private func summary(_ st: SectionStatus, seconds: Double?) -> String {
+    switch st {
+    case .waiting: return activity?.text ?? st.label
+    case .running: return [seconds.map(formatDuration), st.label].compactMap { $0 }.joined(separator: " · ")
+    case .pending: return ongoing ? String(localized: "まだ") : String(localized: "実行されていません")
+    default: return seconds.map(formatDuration) ?? st.label
     }
-    switch currentGroup {
+  }
+
+  private func placeholder(_ g: Group, _ reader: LogStreamReader) -> String {
+    Self.sectionPlaceholder(g.id, known: info != nil || live != nil || invocation != nil, invocation: shownInvocation,
+                            loaded: reader.loaded || reader.error != nil,
+                            waiting: activity.flatMap { $0.waiting ? $0.text : nil }, slow: slow)
+  }
+
+  /// An open section still reading its stream.
+  private var loading: Bool {
+    groups.contains { g in isOpen(g) && readers[g.id].map { !$0.loaded && $0.error == nil } == true }
+  }
+
+  /// What an open log section says while it has no text. Only a stream that
+  /// finished loading empty says it is empty; while it loads the section
+  /// shows nothing, and after a moment (`slow`) a quiet word that it loads.
+  /// `known`: the invocation's record or live state is in; `invocation`: the
+  /// one shown (nil: the Card has not run in this run); `waiting`: what a
+  /// waiting execution waits for. The same rule as the Web UI's
+  /// sectionPlaceholder.
+  static func sectionPlaceholder(_ section: String, known: Bool, invocation: UInt64?, loaded: Bool,
+                                 waiting: String?, slow: Bool) -> String {
+    if known && invocation == nil { return String(localized: "この実行では、この Card はまだ動いていません") }
+    if !known || !loaded { return slow ? String(localized: "読み込んでいます…") : "" }
+    switch section {
     case "build": return String(localized: "準備・評価・build の出力はありません（キャッシュや再利用のときは空です）")
     case "save": return String(localized: "記録された出来事はありません")
-    case "execute":
-      return executeStream == .standardError ? String(localized: "stderr への出力はありません") : String(localized: "stdout への出力はありません")
-    default: return String(localized: "この stream への出力はありません")
+    default: return waiting ?? String(localized: "出力はありません")
     }
   }
 
-  private func records(_ g: Group) -> [StageRecord] { stages.filter { g.stages.contains($0.stage) } }
-
-  private func status(_ g: Group?) -> (String, Color, String) {
-    guard let g else { return ("circle.dashed", .secondary, "") }
-    let rs = records(g)
-    if rs.contains(where: { $0.outcome == .failed }) { return ("xmark.circle.fill", .red, String(localized: "失敗")) }
-    if rs.contains(where: { $0.outcome == .cancelled }) { return ("stop.circle.fill", .brown, String(localized: "停止")) }
-    if rs.contains(where: { $0.outcome == .running }) { return ("circle.dotted.circle", .orange, String(localized: "進行中")) }
-    if rs.isEmpty { return ("circle.dashed", .secondary, String(localized: "実行されていません")) }
-    if rs.allSatisfy({ $0.outcome == .cached }) { return ("bolt.circle.fill", .blue, String(localized: "キャッシュを利用")) }
-    if rs.allSatisfy({ $0.outcome == .reused }) { return ("arrow.triangle.2.circlepath.circle.fill", .teal, String(localized: "再利用")) }
-    return ("checkmark.circle.fill", .green, String(localized: "完了"))
+  /// A section's state by the pipeline line's rule (StagePipeline.section).
+  private func status(_ g: Group) -> SectionStatus {
+    let part = line.section(g.stages, ended: !ongoing)
+    return SectionStatus(part.status, waiting: part.waiting)
   }
 
-  private func seconds(_ g: Group) -> Double? {
-    let rs = records(g).compactMap { r in r.start.flatMap { s in r.end.map { Double($0 - s) / 1000 } } }
-    return rs.isEmpty ? nil : rs.reduce(0, +)
-  }
+  // MARK: Export
 
-  private func export(_ source: LogStreamReader.Source, size: UInt64) {
+  /// Writes the invocation's whole log, section by section, to one file.
+  private func export() {
+    let parts = groups.compactMap { g in source(g).map { (title: g.title, source: $0) } }
+    guard let first = parts.first?.1 else { return }
     exporting = true
     exportError = nil
     Task {
       defer { exporting = false }
-      do { try await exportLog(session, source, size: size) } catch { exportError = "\(error)" }
+      do {
+        try await exportLog(session, parts, name: "\(first.runId)-\(session.displayName(key(card)))-\(first.invocation ?? 0).log")
+      } catch { exportError = "\(error)" }
     }
   }
 
@@ -289,5 +327,68 @@ struct StageLogView: View {
       guard !Task.isCancelled else { return }
       infoError = "\(error)"
     }
+  }
+}
+
+/// The state of a stage or a log section as the log view shows it.
+/// The Card's stage strip on the canvas uses the same states and symbols.
+enum SectionStatus: Equatable {
+  case pending, waiting, running, done, cached, reused, failed, cancelled, skipped, blocked
+
+  init(_ status: StageProgress.Status, waiting: Bool = false) {
+    switch status {
+    case .pending, .notRun: self = .pending
+    case .running: self = waiting ? .waiting : .running
+    case .done: self = .done
+    case .cached: self = .cached
+    case .reused: self = .reused
+    case .failed: self = .failed
+    case .cancelled: self = .cancelled
+    case .skipped: self = .skipped
+    case .blocked: self = .blocked
+    }
+  }
+
+  var label: String {
+    switch self {
+    case .pending: return String(localized: "未開始")
+    case .waiting: return String(localized: "待機中")
+    case .running: return String(localized: "進行中")
+    case .done: return String(localized: "完了")
+    case .cached: return String(localized: "キャッシュを利用")
+    case .reused: return String(localized: "再利用")
+    case .failed: return String(localized: "失敗")
+    case .cancelled: return String(localized: "停止")
+    case .skipped: return String(localized: "スキップ")
+    case .blocked: return String(localized: "ブロック")
+    }
+  }
+
+  /// The stage circle's status that draws it (waiting is a running circle that waits).
+  var stage: StageProgress.Status {
+    switch self {
+    case .pending: return .pending
+    case .waiting, .running: return .running
+    case .done: return .done
+    case .cached: return .cached
+    case .reused: return .reused
+    case .failed: return .failed
+    case .cancelled: return .cancelled
+    case .skipped: return .skipped
+    case .blocked: return .blocked
+    }
+  }
+}
+
+/// A section's state as the Card's stage circle draws it (StageDot): the
+/// same shapes and palette as the Card's face, the pipeline line and the
+/// hover's stage table. `size` is the circle's diameter.
+struct StatusSymbol: View {
+  let status: SectionStatus
+  var size: CGFloat = 11
+
+  var body: some View {
+    StageDot(status: status.stage, size: size, waiting: status == .waiting)
+      .accessibilityLabel(Text(status.label))
   }
 }

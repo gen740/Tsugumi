@@ -267,8 +267,6 @@ final class TerminalConnection: NSObject, TerminalViewDelegate {
   private var wantedSize: Size?
   /// Sends resizes one at a time until the PTY has `wantedSize`.
   var resizing: Task<Void, Never>?
-  /// The last resize that failed, kept until one succeeds.
-  private(set) var resizeFailure: String?
   private let openTerminal: Open
   private let resizeTerminal: Resize
   let writeQueue = DispatchQueue(label: "app.tsugumi.terminal.write")
@@ -414,8 +412,8 @@ final class TerminalConnection: NSObject, TerminalViewDelegate {
   }
 
   /// Asks for the PTY to have `size`. Resizes go one at a time, each with the
-  /// latest size, so quick changes end at the last one. A failure is logged
-  /// and kept; the next size change tries again.
+  /// latest size, so quick changes end at the last one. A failure is logged;
+  /// the next size change tries again.
   private func resize(to size: Size) {
     wantedSize = size
     guard resizing == nil else { return }
@@ -424,14 +422,10 @@ final class TerminalConnection: NSObject, TerminalViewDelegate {
         let current = generation
         do {
           try await resizeTerminal(sid, wanted.rows, wanted.cols)
-          if current == generation {
-            ptySize = wanted
-            resizeFailure = nil
-          }
+          if current == generation { ptySize = wanted }
         } catch {
           // A shell that closed meanwhile; a new one is synced on its own.
           guard current == generation else { continue }
-          resizeFailure = String(describing: error)
           NSLog("Tsugumi terminal resize to \(wanted.cols)x\(wanted.rows) failed: \(error)")
           break
         }

@@ -29,7 +29,7 @@ The project RPC returns typed commit, run and change facts. Its binary Git note 
 
 The core stores the language-neutral record in `refs/notes/tsugumi-record`: added and removed Card IDs, changed Card IDs with change kinds, and whether Workflow settings changed. It contains no sentence templates.
 
-To learn what a change did in more detail, ask the Agent. It reads the version's diff with `version_diff` (in the `versions` tool family) and answers from it. The diff covers `tsugumi.json` and regular text files anywhere in a Card definition. Files in `data/`, CSV files, symbolic links, files over 1 MiB and files with a NUL byte in the first 8 KiB are excluded. `layout.bin` is also excluded. Long diffs are cut (4,000 bytes per file, 12,000 in all). Parameter values and values written in code are included. `HostVersionDiffRequest` provides the same diff to run comparisons.
+To learn what a change did in more detail, ask the Agent. It reads the version's diff with `version_diff` (in the `versions` tool family) and answers from it. The diff covers `tsugumi.json` and regular text files anywhere in a Card definition. Files in `data/`, CSV files, symbolic links, files over 1 MiB and files with a NUL byte in the first 8 KiB are excluded. `layout.bin` is also excluded. Long diffs are cut (4,000 bytes per file, 12,000 in all). Parameter values and values written in code are included.
 
 ### Finding a past trial
 
@@ -37,7 +37,7 @@ A person may remember a trial but not its run: "the run where I changed the back
 
 1. `version_graph`: the versions (newest first, up to 500) whose changed Cards include the named Card or a Card inside it, and the runs recorded for each.
 2. The change record above: how the Card changed (`source`, `parameters`, `definition`, `wiring`, `added`, `removed`); `kinds` narrows to some of them.
-3. `run_record` (latest invocation) of the observed Card, by default the changed Card, in each run of a candidate and in the newest run of the nearest earlier version that recorded it.
+3. `run_record` (latest invocation) of the observed Card, by default the changed Card, in each run of a candidate and in the newest whole run of the nearest earlier version that recorded it. Only a whole run without saved inputs settles a result, so the trial before the change is never a partial run; each listed run carries `whole` and `saved_inputs` so the Agent can tell a settled result from a check.
 
 Each output port is reported as `same`, `changed` or `unknown` against that earlier run, by kind, type and recorded content hash (a File's or Directory's own content hash). A missing hash, a deleted run, a Card that did not run, or no earlier run gives `unknown` or an `unverified` note, never `same`. The result carries `card:`, `run:<id>` and `run:<id>/<card>#<invocation>` links for the Agent to cite. A different hash says only that the content differs: whether "the peak disappeared" is read from the values (`run_record`, `run_value_read`). Candidates default to 10 versions (at most 30), and one call reads at most 40 records; the rest are left for `run_record`.
 
@@ -51,10 +51,17 @@ state. It compares blob identities and paths without writing Git objects.
 A checkout requires a saved, idle project. The core prepares and validates a
 preview of the destination tree before replacing live project files. It
 preserves the affected roots, Git index, HEAD and branch target in checkout
-scratch. It writes a durable intent to `.tsugumi/checkout.json` before the
+scratch. It writes a durable intent to `.tsugumi/checkout.bin` before the
 first live rename and clears it after the checkout commits.
 
 On startup the core recovers a pending checkout before opening the project
 document. It restores the original roots, index, HEAD and branch target.
 Recovery can repeat if it is interrupted. Startup reports damaged or missing
 recovery data instead of opening a partially replaced document.
+
+The checkout intent uses the document database's operation receipt to decide
+whether the live tree or the saved original is authoritative. If that database
+has an old schema, the core moves `checkout.bin` and its `checkout-XXXXXX`
+trees with the database and staged document files when the person chooses
+[Move Aside and Open](RunStorage.md#opening-old-project-state). A runs-only
+move preserves the document transaction and its normal recovery.

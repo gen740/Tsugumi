@@ -1,4 +1,5 @@
 import { L } from '../i18n'
+import { ProviderSource } from '../../shared/gen/tsugumi/host/provider-source'
 
 type Call = <T = any>(method: string, fields: Record<string, unknown>) => Promise<T>
 export type KeyedProvider = 'anthropic' | 'openai'
@@ -8,8 +9,8 @@ export type KeyedProvider = 'anthropic' | 'openai'
 export class ProviderKeys {
   constructor(private readonly call: Call) {}
   async source(id: KeyedProvider, profile: string): Promise<'hostd' | undefined> {
-    const status = await this.call<{ source?: 'hostd' }>('ProviderStatusRequest', { profile, id })
-    return status.source === 'hostd' ? 'hostd' : undefined
+    const status = await this.call<{ source: ProviderSource }>('ProviderStatusRequest', { profile, id })
+    return status.source === ProviderSource.hostd ? 'hostd' : undefined
   }
   async save(id: KeyedProvider, raw: string, profile: string): Promise<void> {
     const key = raw.trim()

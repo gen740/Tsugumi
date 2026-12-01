@@ -1,10 +1,12 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { decodeLog, logLineNumber, LogAnchor, LogForm, LogHeights, LogReadFrames, LogWindow, ReadKind, VisibleLines } from '../model/logWindow'
 import { useObserve } from '../model/observable'
+import { plainText } from '../model/terminalText'
 import { prefs } from '../model/prefs'
-import { errorText, key, ProjectSession } from '../model/session'
-import { D, RPCFailure, s, segs } from '../wire/rpc'
+import { ProjectSession } from '../model/session'
+import { key } from '../model/documentValues'
+import { D, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
 import { Button } from './controls'
 
 export interface LogSource { runId: string; card: string[] | null; invocation: bigint | null; stream: D.LogStream; live?: boolean; revision?: number }
@@ -99,7 +101,7 @@ export function useLogStream(session: Pick<ProjectSession, 'rpc' | 'subscribeLog
         }
       } catch (failure) {
         return () => {
-          error = failure instanceof RPCFailure && failure.kind === D.FailureKind.not_found && !window.loaded ? undefined : errorText(failure)
+          error = failure instanceof RPCFailure && failure.kind === D.FailureKind.not_found && !window.loaded ? undefined : rpcErrorText(failure)
           window.loaded = true
           publish()
         }
@@ -139,7 +141,7 @@ const Rows = memo(function Rows({ block }: { block: View['blocks'][number] }) {
   return <>{block.lines.map((text, i) => {
     const number = logLineNumber(block, i)
     return <div key={number} className="log-row" data-line={number}>
-      <span className="log-number" aria-hidden="true">{number}</span><span className="log-line">{text}</span>
+      <span className="log-number" aria-hidden="true">{number}</span><span className="log-line">{plainText(text)}</span>
     </div>
   })}</>
 })
@@ -157,6 +159,8 @@ export const LogText = memo(function LogText({ log, placeholder }: { log: View; 
   const heights = useMemo(() => new WeakMap<View['blocks'][number], number>(), [area.width, lineHeight])
   const layout = useMemo(() => new LogHeights(log.blocks, heights, lineHeight), [log.blocks, heights, lineHeight, measurement])
   const lastScroll = useRef(0)
+  const lastBlock = log.blocks.at(-1)
+  const digits = Math.max(2, String(lastBlock ? logLineNumber(lastBlock, lastBlock.lines.length - 1) : 1).length)
   const anchor = cursor?.id === log.id ? cursor.anchor : undefined
   const maxTop = Math.max(0, layout.total - area.height)
   const target = log.following ? maxTop : Math.max(0, Math.min(maxTop, anchor ? layout.position(anchor) : 0))
@@ -218,7 +222,7 @@ export const LogText = memo(function LogText({ log, placeholder }: { log: View; 
     }
   }
   return <div className="log-pane">
-    <div className="log-text" ref={viewport} tabIndex={0} style={{ fontSize, lineHeight: `${lineHeight}px` }}
+    <div className="log-text" ref={viewport} tabIndex={0} style={{ fontSize, lineHeight: `${lineHeight}px`, '--log-digits': digits } as CSSProperties}
       onScroll={(event) => {
         const el = event.currentTarget
         const next = el.scrollTop
