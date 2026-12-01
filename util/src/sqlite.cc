@@ -202,8 +202,7 @@ auto Db::inspect_schema(Schema schema, MissingTables missing)
 }
 
 auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
-                    MissingTables missing,
-                    const std::function<void(bool)>& after) -> void {
+                    MissingTables missing) -> void {
   Transaction transaction(*this);
   auto [fresh, stale] = inspect_schema(schema, missing);
   if (!fresh || !discard.empty()) {
@@ -217,7 +216,6 @@ auto Db::initialize(Schema schema, const std::vector<std::string>& discard,
       exec("DROP TABLE IF EXISTS \"" + table + "\"");
   }
   schema(*this);
-  if (after) after(fresh);
   transaction.commit();
 }
 

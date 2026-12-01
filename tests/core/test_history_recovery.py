@@ -57,9 +57,6 @@ def old_database(state, name, scratch):
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("CREATE TABLE legacy(value TEXT)")
         db.execute("INSERT INTO legacy VALUES ('retained')")
-        if name == "runs.sqlite":
-            db.execute("CREATE TABLE history_files(path TEXT)")
-            db.execute("INSERT INTO history_files VALUES ('payloads/old/log')")
         db.commit()
         for suffix in ("", "-wal", "-shm"):
             shutil.copyfile(scratch / (name + suffix), state / (name + suffix))
@@ -95,8 +92,7 @@ def test_move_only_old_stores(project, tmp_path, document, runs):
         selected += ["document-files/pending", "checkout-ABC123/original/file", "checkout.bin"]
     if runs:
         selected += ["runs/1/logs/output.log", "artifacts/1/tree/result", "last-inputs/a",
-                     "schemas/s", "receipts/r", "logs/legacy", "artifact-invocations/staged",
-                     "payloads/old/log"]
+                     "schemas/s", "receipts/r", "logs/legacy", "artifact-invocations/staged"]
     for name in [*selected, "payloads/old/unrelated", "sessions/conversation"]:
         path = state / name
         path.parent.mkdir(parents=True, exist_ok=True)

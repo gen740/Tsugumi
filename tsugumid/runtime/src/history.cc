@@ -685,30 +685,7 @@ History::History(HistoryPlace place, std::string fault)
   writer_db_->exec("PRAGMA journal_mode=WAL");
   writer_db_->exec("PRAGMA synchronous=NORMAL");
   writer_db_->exec("PRAGMA foreign_keys=ON");
-  writer_db_->initialize(
-      init_schema, {}, sql::Db::MissingTables::Report, [&](bool first) {
-        if (!first) return;
-        // Artifacts may already exist when history is first created. Reserve
-        // their run numbers so a new run cannot overwrite them or remove them
-        // through its cleanup.
-        uint64_t last_run = 0;
-        const auto directory = place_.state / "artifacts";
-        if (std::filesystem::is_directory(
-                std::filesystem::symlink_status(directory)))
-          for (const auto& entry :
-               std::filesystem::directory_iterator(directory)) {
-            const auto name = entry.path().filename().string();
-            if (!crypto::is_run_id(name)) continue;
-            uint64_t number = 0;
-            const auto result =
-                std::from_chars(name.data(), name.data() + name.size(), number);
-            if (result.ec == std::errc{}) last_run = std::max(last_run, number);
-          }
-        if (last_run)
-          writer_db_->prepare("INSERT INTO run_counter VALUES(1,?)")
-              .bind(1, last_run)
-              .run();
-      });
+  writer_db_->initialize(init_schema, {}, sql::Db::MissingTables::Report);
   // After the database was chosen (history_copy::place), so the tails it
   // trims are the ones the database that opens does not list.
   history_files::recover(*writer_db_);
@@ -831,7 +808,7 @@ CREATE TABLE IF NOT EXISTS runs(
   state INTEGER NOT NULL,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   target TEXT NOT NULL, propagate INTEGER NOT NULL,
-  partial_run INTEGER NOT NULL DEFAULT 0, uses_partial_result INTEGER NOT NULL DEFAULT 0);
+  partial_run INTEGER NOT NULL, uses_partial_result INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS run_cards(
   run INTEGER NOT NULL, card INTEGER NOT NULL, path TEXT NOT NULL, definition BLOB,
   PRIMARY KEY(run, card), UNIQUE(run, path)) WITHOUT ROWID;

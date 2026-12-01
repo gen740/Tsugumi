@@ -12,6 +12,7 @@
 #include "store.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
+#include "tsugumi/util/text.hh"
 #include "versions.hh"
 
 namespace tsugumi {
@@ -42,13 +43,11 @@ auto owner(const std::string& name) -> Unit {
   return Unit::independent;
 }
 
-// An older store can still have a readable file index. Only its named
-// payloads belong to history. Project documents, other core/host stores and
-// earlier archives cannot become history through a path in a database.
-auto private_root(std::string name) -> bool {
+// Names a staged archive never holds: project documents, other core/host
+// stores and earlier archives.
+auto private_root(const std::string& original) -> bool {
   // macOS project volumes commonly fold ASCII case.
-  for (char& c : name)
-    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  const auto name = text::lowercase(original);
   return name.starts_with('.') || name.starts_with("old-") ||
          name.starts_with("checkout-") || name.find(".sqlite") != name.npos ||
          name == "project-id" || name == "card-ids" ||
@@ -58,38 +57,11 @@ auto private_root(std::string name) -> bool {
          owner(name) == Unit::document;
 }
 
-auto collect_file_references(sql::Db& db, std::set<f::path>& extra) -> void {
-  for (const auto* table :
-       {"history_files", "pending_file_unlinks", "artifacts", "ivalues",
-        "view_pictures", "last_inputs", "receipts"}) {
-    const std::string column =
-        std::string_view(table) == "artifacts" ? "location" : "path";
-    auto column_exists = db.prepare(
-        "SELECT 1 FROM pragma_table_list t JOIN pragma_table_xinfo(t.name) c "
-        "WHERE t.schema='main' AND t.type='table' AND t.name=? AND c.name=?");
-    if (!column_exists.bind(1, table).bind(2, column).step()) continue;
-    auto files = db.prepare("SELECT DISTINCT " + column + " FROM " + table +
-                            " WHERE " + column + " IS NOT NULL");
-    while (files.step()) {
-      auto name = files.text(0);
-      if (name.starts_with(".tsugumi/")) name.erase(0, 9);
-      if (name.empty()) continue;
-      if (!fs::valid_relative_path(name))
-        throw fs::Error("Invalid saved history path");
-      const f::path path(name);
-      const auto root = path.begin()->string();
-      if (private_root(root))
-        throw fs::Error("History references private state: " + name);
-      if (owner(root) != Unit::runs) extra.insert(path);
-    }
-  }
-}
-
 // immutable=1 prevents even read-only SQLite from creating shared-memory
 // files for a clean WAL-mode database. It ignores journals, so inspect a
 // private snapshot instead when a writer left a journal behind.
-auto inspect(const f::path& path, sql::Db::Schema schema,
-             std::set<f::path>* extra) -> std::vector<std::string> {
+auto inspect(const f::path& path, sql::Db::Schema schema)
+    -> std::vector<std::string> {
   if (!present(path)) return {};
   for (const auto* suffix : kSidecars) {
     const auto status = f::symlink_status(path.string() + suffix);
@@ -98,10 +70,7 @@ auto inspect(const f::path& path, sql::Db::Schema schema,
                       suffix);
   }
   const auto check = [&](sql::Db& db) {
-    auto stale =
-        db.inspect_schema(schema, sql::Db::MissingTables::Report).second;
-    if (!stale.empty() && extra) collect_file_references(db, *extra);
-    return stale;
+    return db.inspect_schema(schema, sql::Db::MissingTables::Report).second;
   };
   if (!present(path.string() + "-wal") &&
       !present(path.string() + "-journal")) {
@@ -181,11 +150,9 @@ auto check_project_stores(const f::path& state, bool move_aside,
     fs::fsync_dir(state);
   }
   std::set<Unit> affected;
-  std::set<f::path> extra;
   std::string diagnostic;
   const auto probe = [&](auto unit, auto file, sql::Db::Schema schema) {
-    auto tables = inspect(state / file, schema,
-                          move_aside && unit == Unit::runs ? &extra : nullptr);
+    auto tables = inspect(state / file, schema);
     if (tables.empty()) return;
     affected.insert(unit);
     if (!diagnostic.empty()) diagnostic += "\n";
@@ -201,21 +168,6 @@ auto check_project_stores(const f::path& state, bool move_aside,
   for (const auto& entry : f::directory_iterator(state)) {
     const auto name = entry.path().filename();
     if (affected.contains(owner(name.string()))) names.insert(name);
-  }
-  for (const auto& path : extra) {
-    auto parent = state;
-    for (const auto& component : path.parent_path()) {
-      parent /= component;
-      if (f::is_symlink(f::symlink_status(parent)))
-        throw fs::Error("Symbolic link in saved history path: " +
-                        path.string());
-    }
-    if (!present(state / path)) continue;
-    bool covered = false;
-    for (auto prefix = path.parent_path(); !prefix.empty();
-         prefix = prefix.parent_path())
-      if (names.contains(prefix)) covered = true;
-    if (!covered) names.insert(path);
   }
   auto now = fault == "old_state_clock" ? std::time_t{} : std::time(nullptr);
   std::tm utc{};

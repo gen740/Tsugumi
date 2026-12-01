@@ -28,29 +28,34 @@ auto sibling(const stdfs::path& database, std::string_view suffix)
   return path;
 }
 
-// The newest mark a database holds; none for a missing or foreign one.
+// Whether the database keeps marks: one in an older format may not, and
+// the schema check reports it when the history opens.
+auto keeps_marks(sql::Db& db) -> bool {
+  return db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND "
+               "name='history_copies'")
+      .step();
+}
+
+// The newest mark a database holds; none for a missing one or one without
+// marks. A database that cannot be read is an error.
 auto newest_mark(const stdfs::path& database) -> std::optional<std::string> {
   if (!stdfs::exists(database)) return std::nullopt;
-  try {
-    sql::Db db(database.string());
-    auto row = db.prepare(
-        "SELECT token FROM history_copies ORDER BY seq DESC LIMIT 1");
-    if (row.step()) return row.blob(0);
-  } catch (const std::exception&) {
-  }
+  sql::Db db(database.string());
+  if (!keeps_marks(db)) return std::nullopt;
+  auto row =
+      db.prepare("SELECT token FROM history_copies ORDER BY seq DESC LIMIT 1");
+  if (row.step()) return row.blob(0);
   return std::nullopt;
 }
 
 auto holds(const stdfs::path& database, const std::string& mark) -> bool {
   if (!stdfs::exists(database)) return false;
-  try {
-    sql::Db db(database.string());
-    return db.prepare("SELECT 1 FROM history_copies WHERE token=?")
-        .bind_blob(1, mark)
-        .step();
-  } catch (const std::exception&) {
-    return false;
-  }
+  sql::Db db(database.string());
+  return keeps_marks(db) &&
+         db.prepare("SELECT 1 FROM history_copies WHERE token=?")
+             .bind_blob(1, mark)
+             .step();
 }
 
 auto sync_file(const stdfs::path& path) -> void {

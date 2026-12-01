@@ -87,8 +87,7 @@ class Db {
   auto inspect_schema(Schema schema, MissingTables missing)
       -> std::pair<bool, std::vector<std::string>>;
   auto initialize(Schema schema, const std::vector<std::string>& discard = {},
-                  MissingTables missing = MissingTables::Create,
-                  const std::function<void(bool fresh)>& after = {}) -> void;
+                  MissingTables missing = MissingTables::Create) -> void;
   Stmt prepare(std::string_view sql) { return Stmt(db_, sql); }
   int changes() const { return sqlite3_changes(db_); }
 
