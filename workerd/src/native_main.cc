@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <expected>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -381,10 +382,8 @@ auto display_loop(Host& host) -> void {
             host.returned_credits.extract(host.returned_credits.begin());
         relay::build_display_credit(b, credit.key(), credit.mapped());
       } else {
-        const auto end = host.views.end();
-        auto next = std::find_if(host.views.upper_bound(previous), end, ready);
-        if (next == end) next = std::find_if(host.views.begin(), end, ready);
-        auto& [session, queue] = *next;
+        auto& [session, queue] =
+            *relay::next_after(host.views, previous, ready);
         previous = session;
         const auto& update = queue.outgoing.front();
         relay::build_display(b, session, update.bytes, update.view_request_id);
@@ -581,18 +580,17 @@ auto control_loop(Host& host) -> void {
   host.view_ready.notify_all();
 }
 
-auto load_card(const std::string& package, std::string& error)
-    -> Main {
+// The Card's entry point, loaded once per process: a failure stays the
+// answer to every later call.
+using Loaded = std::expected<Main, std::string>;
+auto load_card(const std::string& package) -> Loaded {
   const auto file = package + "/lib/card.so";
   // Retain the image for the lifetime of Card threads and the effects table.
   void* image = ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!image) {
-    error = ::dlerror();
-    return nullptr;
-  }
-  auto entry =
-      reinterpret_cast<Main>(::dlsym(image, "tsugumi_main"));
-  if (!entry) error = "card.so does not export tsugumi_main";
+  if (!image) return std::unexpected(std::string(::dlerror()));
+  auto entry = reinterpret_cast<Main>(::dlsym(image, "tsugumi_main"));
+  if (!entry)
+    return std::unexpected(std::string("card.so does not export tsugumi_main"));
   return entry;
 }
 
@@ -691,8 +689,8 @@ auto read_packed_memory(const W::WorkerCall& call) -> PackedCallMemory {
 }
 
 auto execute(const W::WorkerCall& call, Host& host, uint64_t id,
-             const std::string& package, Main& entry,
-             std::string& load_error, flatbuffers::FlatBufferBuilder& reply,
+             const std::string& package, std::optional<Loaded>& loaded,
+             flatbuffers::FlatBufferBuilder& reply,
              PackedCallMemory* memory, bool debug)
     -> std::optional<Failure> {
   const auto stop = [&]() -> std::optional<Failure> {
@@ -751,8 +749,9 @@ auto execute(const W::WorkerCall& call, Host& host, uint64_t id,
   }
 
   if (auto failure = stop()) return failure;
-  if (!entry && load_error.empty()) entry = load_card(package, load_error);
-  if (!entry) return Failure{D::FailureKind::worker_failed, load_error};
+  if (!loaded) loaded = load_card(package);
+  if (!*loaded) return Failure{D::FailureKind::worker_failed, loaded->error()};
+  const Main entry = **loaded;
   if (auto failure = stop()) return failure;
   const tsugumi_call abi{TSUGUMI_ABI_VERSION, inputs.data(), inputs.size(),
                          &host, &kEffects};
@@ -866,8 +865,7 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
   Host host;
   std::thread(control_loop, std::ref(host)).detach();
   std::thread(display_loop, std::ref(host)).detach();
-  Main entry = nullptr;
-  std::string load_error;
+  std::optional<Loaded> loaded;
   uint64_t last_call = 0;
   bool started = false;
   while (auto frame = read_worker_frame()) {
@@ -916,8 +914,8 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
     flatbuffers::FlatBufferBuilder reply;
     const auto failure =
         probe ? execute_probe(package, last_call, reply)
-              : execute(*call, host, last_call, package, entry, load_error,
-                        reply, memory ? &*memory : nullptr, debug);
+              : execute(*call, host, last_call, package, loaded, reply,
+                        memory ? &*memory : nullptr, debug);
     if (failure) {
       reply.Clear();
       failure_frame(reply, last_call, *failure);

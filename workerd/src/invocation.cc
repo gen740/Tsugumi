@@ -31,6 +31,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
+#include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/cache_transfer.hh"
 #include "tsugumi/workerd/card_plan.hh"
@@ -225,7 +226,8 @@ class JobActivityFile {
                 const CacheTransferProgress& progress) -> void {
     std::lock_guard lock(mutex_);
     activity_ = activity;
-    detail_ = format_progress(progress);
+    detail_ = text::progress(progress.done, progress.total,
+                             progress.bytes_done, progress.bytes_total);
     if (!progress.path.empty())
       detail_ = store_name(progress.path) + " (" + detail_ + ")";
     transfer_ = progress;

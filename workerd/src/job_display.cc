@@ -207,9 +207,7 @@ auto JobDisplay::write() -> void {
         write_display_credit(socket_.value, view, credit);
         continue;
       }
-      const auto end = inbound_.end();
-      auto next = std::find_if(inbound_.upper_bound(last), end, can_send);
-      if (next == end) next = std::find_if(inbound_.begin(), end, can_send);
+      const auto next = next_after(inbound_, last, can_send);
       last = next->first;
       auto& route = next->second;
       auto event = std::move(route.pending.front());

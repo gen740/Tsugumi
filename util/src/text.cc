@@ -3,6 +3,8 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <format>
+#include <iterator>
 #include <utility>
 
 namespace tsugumi::text {
@@ -11,6 +13,25 @@ auto lowercase(std::string value) -> std::string {
   for (char& c : value)
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return value;
+}
+
+auto bytes(uint64_t count) -> std::string {
+  static constexpr const char* kUnits[] = {"B", "KB", "MB", "GB", "TB"};
+  double value = static_cast<double>(count);
+  size_t unit = 0;
+  while (value >= 1000 && unit + 1 < std::size(kUnits)) {
+    value /= 1000;
+    ++unit;
+  }
+  if (unit == 0) return std::format("{} B", count);
+  return value < 10 ? std::format("{:.1f} {}", value, kUnits[unit])
+                    : std::format("{:.0f} {}", value, kUnits[unit]);
+}
+
+auto progress(uint64_t done, uint64_t total, uint64_t bytes_done,
+              uint64_t bytes_total) -> std::string {
+  return std::format("{}/{} · {} / {}", done, total, bytes(bytes_done),
+                     bytes(bytes_total));
 }
 
 auto PatchApplier::append(uint64_t offset, uint64_t remove,

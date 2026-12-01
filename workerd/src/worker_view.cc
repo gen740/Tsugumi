@@ -124,11 +124,8 @@ auto WorkerProc::write_display() -> void {
           auto credit = forward_credits_.extract(forward_credits_.begin());
           workerd::build_display_credit(b, credit.key(), credit.mapped());
         } else {
-          const auto end = control_views_.end();
-          auto next =
-              std::find_if(control_views_.upper_bound(previous), end, ready);
-          if (next == end)
-            next = std::find_if(control_views_.begin(), end, ready);
+          const auto next =
+              workerd::next_after(control_views_, previous, ready);
           previous = next->first;
           auto& route = next->second;
           auto [event, done] = std::move(route.pending.front());

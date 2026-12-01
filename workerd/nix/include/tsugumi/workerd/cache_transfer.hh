@@ -6,9 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <functional>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -46,27 +44,5 @@ auto plan_cache_push(nix::Store& source, const std::string& root,
 // given). A path that is nowhere stays missing, for Nix to build.
 auto fetch_closure(nix::Store& store, const std::string& root, nix::Store* own,
                    const CacheTransferReport& report) -> void;
-
-// "1.2 GB": decimal units, one decimal below 10.
-inline auto format_bytes(uint64_t bytes) -> std::string {
-  static constexpr const char* kUnits[] = {"B", "KB", "MB", "GB", "TB"};
-  double value = static_cast<double>(bytes);
-  size_t unit = 0;
-  while (value >= 1000 && unit + 1 < std::size(kUnits)) {
-    value /= 1000;
-    ++unit;
-  }
-  if (unit == 0) return std::format("{} B", bytes);
-  return value < 10 ? std::format("{:.1f} {}", value, kUnits[unit])
-                    : std::format("{:.0f} {}", value, kUnits[unit]);
-}
-
-// "12/340 · 1.2 GB / 4.0 GB": a transfer's progress for activity details.
-inline auto format_progress(const CacheTransferProgress& progress)
-    -> std::string {
-  return std::to_string(progress.done) + "/" + std::to_string(progress.total) +
-         " \u00b7 " + format_bytes(progress.bytes_done) + " / " +
-         format_bytes(progress.bytes_total);
-}
 
 }  // namespace tsugumi

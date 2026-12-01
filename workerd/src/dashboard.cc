@@ -23,6 +23,7 @@
 #include "tsugumi/rpc/password.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/protocol.hh"
 
 extern const unsigned char tsugumi_worker_dashboard_bfbs[];
@@ -167,14 +168,6 @@ auto Page(bool japanese) -> HTTP::Reply {
   auto html = std::string(kDashboardPage);
   if (japanese) html.replace(html.find("lang=\"en\""), 9, "lang=\"ja\"");
   return {200, std::string(HTTP::kHtml), std::move(html), {}};
-}
-auto Utc(Dashboard::Wall::time_point time) -> std::string {
-  const auto seconds = Dashboard::Wall::to_time_t(time);
-  std::tm utc{};
-  ::gmtime_r(&seconds, &utc);
-  char text[32];
-  std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc);
-  return text;
 }
 // Allocated bytes under `directory`, counting each hard-linked file once.
 auto DiskBytes(const std::filesystem::path& directory,
@@ -449,7 +442,8 @@ auto Dashboard::state(const Viewer& viewer) -> std::string {
         std::string_view(file.text).substr(line.begin, line.end - line.begin),
         line.key);
     if (const auto at = seen.find(line.key); at != seen.end())
-      host->last_seen = Utc(at->second);
+      host->last_seen =
+          text::utc(std::chrono::floor<std::chrono::seconds>(at->second));
     result.hosts.push_back(std::move(host));
   }
   return Text<D::State>(result);

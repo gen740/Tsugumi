@@ -8,7 +8,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <format>
@@ -19,6 +18,7 @@
 
 #include "journal.hh"
 #include "tsugumi/util/json.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::workerd {
 namespace {
@@ -132,31 +132,6 @@ auto usage(const stdfs::path& directory) -> Usage {
   return result;
 }
 
-auto lower(std::string_view text) -> std::string {
-  std::string result(text);
-  for (auto& c : result)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return result;
-}
-auto timestamp(std::time_t time) -> std::string {
-  std::tm tm{};
-  ::gmtime_r(&time, &tm);
-  char text[32];
-  std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &tm);
-  return text;
-}
-auto human(uint64_t bytes) -> std::string {
-  constexpr const char* units[]{"B", "KiB", "MiB", "GiB", "TiB"};
-  double value = static_cast<double>(bytes);
-  size_t unit = 0;
-  while (value >= 1024 && unit + 1 < std::size(units)) {
-    value /= 1024;
-    ++unit;
-  }
-  return unit ? std::format("{:.1f} {}", value, units[unit])
-              : std::format("{:.0f} {}", value, units[unit]);
-}
-
 auto reason(const Record& record, bool supervised, bool scratch)
     -> std::string {
   switch (record.state) {
@@ -169,9 +144,10 @@ auto reason(const Record& record, bool supervised, bool scratch)
     case R::JobState::Running:
     case R::JobState::Cancelling:
       if (supervised)
-        return lower(R::EnumNameJobState(record.state)) + " (supervisor pid " +
-               std::to_string(record.pid) + ")";
-      return "recorded as " + lower(R::EnumNameJobState(record.state)) +
+        return text::lowercase(R::EnumNameJobState(record.state)) +
+               " (supervisor pid " + std::to_string(record.pid) + ")";
+      return "recorded as " +
+             text::lowercase(R::EnumNameJobState(record.state)) +
              " but no supervisor runs it; a running listener records it as "
              "interrupted";
     case R::JobState::Succeeded:
@@ -202,7 +178,7 @@ auto list_jobs(const stdfs::path& root, bool all) -> ListJson {
       const auto record = journal->status(job);
       if (record.state == R::JobState::Released && !disk.scratch && !all)
         continue;
-      *row.state = lower(R::EnumNameJobState(record.state));
+      *row.state = text::lowercase(R::EnumNameJobState(record.state));
       *row.core_life_id = record.core_life_id;
       *row.reason = reason(record, supervised, disk.scratch);
     } catch (const std::exception& e) {
@@ -210,7 +186,8 @@ auto list_jobs(const stdfs::path& root, bool all) -> ListJson {
       *row.reason = std::string("journal record is unreadable: ") + e.what();
     }
     *row.bytes = disk.bytes;
-    *row.last_written = timestamp(disk.written);
+    *row.last_written =
+        text::utc(std::chrono::sys_seconds{std::chrono::seconds{disk.written}});
     output.jobs->push_back(std::move(row));
   }
   return output;
@@ -229,7 +206,7 @@ auto print_jobs(const stdfs::path& root, const ListJson& output) -> int {
     const auto core =
         row.core_life_id->empty() ? "-" : row.core_life_id->substr(0, 12);
     std::println(kRow, row.project_scope->substr(0, 12),
-                 row.job_id->substr(0, 12), *row.state, human(*row.bytes),
+                 row.job_id->substr(0, 12), *row.state, text::bytes(*row.bytes),
                  *row.last_written, core, *row.reason);
   }
   return 0;
@@ -286,9 +263,9 @@ auto discard(const Entry& entry, bool active) -> JobRemoval {
     }
     if (previous.state == R::JobState::Released && !disk.scratch)
       return {name, JobRemovalStatus::AlreadyReleased, {}};
-    return {
-        name, JobRemovalStatus::Removed,
-        lower(R::EnumNameJobState(previous.state)) + ", " + human(disk.bytes)};
+    return {name, JobRemovalStatus::Removed,
+            text::lowercase(R::EnumNameJobState(previous.state)) + ", " +
+                text::bytes(disk.bytes)};
   } catch (const std::exception& e) {
     return {name, JobRemovalStatus::Failed, e.what()};
   }

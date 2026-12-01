@@ -5,8 +5,7 @@
 
 #include <flatbuffers/flatbuffers.h>
 
-#include <cstdio>
-#include <ctime>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -14,22 +13,11 @@
 
 #include "tsugumi/protocol/rpc_trace_file_generated.h"
 #include "tsugumi/protocol/trace_codec.hh"
+#include "tsugumi/util/text.hh"
 
 namespace tsugumi::cli {
 namespace {
 namespace T = Tsugumi::Trace;
-
-auto Time(uint64_t unix_micros) -> std::string {
-  const auto seconds = static_cast<std::time_t>(unix_micros / 1'000'000);
-  std::tm utc{};
-  ::gmtime_r(&seconds, &utc);
-  char text[48];
-  const auto length =
-      std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%S", &utc);
-  std::snprintf(text + length, sizeof text - length, ".%06lluZ",
-                static_cast<unsigned long long>(unix_micros % 1'000'000));
-  return text;
-}
 
 auto Omission(T::ContentOmission status) -> std::string_view {
   switch (status) {
@@ -50,16 +38,17 @@ auto Omission(T::ContentOmission status) -> std::string_view {
 
 auto Print(const T::RecordedT& recorded, std::ostream& out) -> void {
   const auto& entry = *recorded.entry;
-  out << '#' << entry.sequence << ' ' << Time(entry.unix_micros) << ' '
-      << recorded.recorder << ' ' << entry.from << " -> " << entry.to << ' '
-      << T::EnumNameDirection(entry.direction) << ' ' << entry.message_type;
+  out << '#' << entry.sequence << ' '
+      << text::utc(std::chrono::sys_time<std::chrono::microseconds>{
+             std::chrono::microseconds{entry.unix_micros}})
+      << ' ' << recorded.recorder << ' ' << entry.from << " -> " << entry.to
+      << ' ' << T::EnumNameDirection(entry.direction) << ' '
+      << entry.message_type;
   if (entry.request_id.has_value()) out << " id " << entry.request_id.value();
   out << ' ' << entry.bytes << " B";
   if (entry.elapsed_micros.has_value()) {
-    char elapsed[32];
-    std::snprintf(elapsed, sizeof elapsed, " %.3f ms",
-                  static_cast<double>(entry.elapsed_micros.value()) / 1000);
-    out << elapsed;
+    out << std::format(
+        " {:.3f} ms", static_cast<double>(entry.elapsed_micros.value()) / 1000);
   }
   if (!entry.failure.empty()) out << " failed: " << entry.failure;
   out << '\n';

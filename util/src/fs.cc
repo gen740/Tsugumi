@@ -297,8 +297,8 @@ Listing list_tree(const stdfs::path& root) {
       if (!rel.contains(".tsugumi-tmp-")) out.files.push_back(rel);
     }
   }
-  std::sort(out.files.begin(), out.files.end());
-  std::sort(out.links.begin(), out.links.end());
+  std::ranges::sort(out.files);
+  std::ranges::sort(out.links);
   return out;
 }
 
@@ -479,10 +479,10 @@ Listing list_beneath(const stdfs::path& root, const stdfs::path& rel,
   Listing out;
   list_fd(open_beneath(root, rel, O_RDONLY | O_DIRECTORY), "", out,
           max_entries);
-  std::sort(out.files.begin(), out.files.end());
-  std::sort(out.links.begin(), out.links.end());
-  std::sort(out.directories.begin(), out.directories.end());
-  std::sort(out.special.begin(), out.special.end());
+  std::ranges::sort(out.files);
+  std::ranges::sort(out.links);
+  std::ranges::sort(out.directories);
+  std::ranges::sort(out.special);
   return out;
 }
 

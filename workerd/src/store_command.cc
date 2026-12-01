@@ -24,6 +24,7 @@
 #include "nix_store.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/text.hh"
 
 extern char** environ;
 
@@ -56,14 +57,6 @@ auto Running(const stdfs::path& root) -> bool {
   return errno == EWOULDBLOCK;
 }
 
-auto Utc() -> std::string {
-  const auto seconds = std::time(nullptr);
-  std::tm utc{};
-  ::gmtime_r(&seconds, &utc);
-  char text[32];
-  std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc);
-  return text;
-}
 auto FreeBytes(const stdfs::path& root) -> uint64_t {
   struct statvfs fs{};
   if (::statvfs(root.c_str(), &fs) != 0) return 0;
@@ -94,7 +87,8 @@ auto Collect(const stdfs::path& root) -> int {
         "a cleanup of this worker's Nix store is already running");
   D::StoreCollectionT record;
   record.state = D::StoreCollectionState::waiting;
-  record.started = Utc();
+  record.started = text::utc(std::chrono::floor<std::chrono::seconds>(
+      std::chrono::system_clock::now()));
   record.free_before = FreeBytes(root);
   Save(root, record);
   try {
@@ -118,7 +112,8 @@ auto Collect(const stdfs::path& root) -> int {
     record.build_directories = collected.build_directories;
     record.freed_bytes = collected.bytes;
     record.free_after = FreeBytes(root);
-    record.finished = Utc();
+    record.finished = text::utc(std::chrono::floor<std::chrono::seconds>(
+        std::chrono::system_clock::now()));
     Save(root, record);
     std::cout << "Deleted " << collected.paths << " store paths and "
               << collected.build_directories
@@ -131,7 +126,8 @@ auto Collect(const stdfs::path& root) -> int {
     record.state = D::StoreCollectionState::failed;
     record.error = error.what();
     record.free_after = FreeBytes(root);
-    record.finished = Utc();
+    record.finished = text::utc(std::chrono::floor<std::chrono::seconds>(
+        std::chrono::system_clock::now()));
     Save(root, record);
     throw;
   }

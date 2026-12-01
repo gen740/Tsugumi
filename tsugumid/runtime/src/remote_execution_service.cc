@@ -701,7 +701,9 @@ auto RemoteExecutionService::publish_local_build(
   if (!client_.enabled()) return {};
   const auto report = [&](const CacheTransferProgress& progress) {
     s.execution_activity = ExecutionActivity::pushing;
-    s.execution_activity_detail = format_progress(progress);
+    s.execution_activity_detail =
+        text::progress(progress.done, progress.total, progress.bytes_done,
+                       progress.bytes_total);
     // /nix/store/<hash>-<name> -> "<name> (progress)"
     if (const auto dash = progress.path.find('-', progress.path.rfind('/') + 1);
         !progress.path.empty() && dash != std::string::npos)
