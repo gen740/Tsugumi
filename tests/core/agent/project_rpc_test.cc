@@ -214,6 +214,8 @@ TEST_F(AgentProjectFixture, AnUnfetchableLockInputIsANixFailureTheModelSees) {
       false,
       std::string(R"({"name":"Locks","nixPath":[{"name":"broken","url":")") +
           kUrl + R"("}],"canvas":{"cards":[],"connections":[]}})");
+  ModelServer model;
+  Configure(model);
   const auto conversation = Conversation("lock-failure");
   // The test evaluator cannot fetch any source, as for a URL that is gone.
   model.Queue(AnthropicTool("lock", "nix_path_lock_update",
