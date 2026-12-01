@@ -199,7 +199,6 @@ table LogoutRequest {}
 table PasswordRequest {
   current_password:string (required);
   new_password:string (required);
-  confirm_password:string (required);
 }
 
 /// Between 1 and 256 jobs by full ID (PROJECT/JOB).

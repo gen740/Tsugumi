@@ -333,14 +333,12 @@ auto Dashboard::login(std::string_view given) -> HTTP::Reply {
 }
 
 auto Dashboard::change_password(const Session& admin, std::string_view current,
-                                std::string_view next,
-                                std::string_view confirmation) -> HTTP::Reply {
+                                std::string_view next) -> HTTP::Reply {
   // Serialize with CLI resets across the read, verification and replacement.
   const auto lock = fs::FileLock::acquire(root_ / "admin-password.lock");
   if (auto error = verify_password(current)) return std::move(*error);
   if (next.size() < 8 || next.size() > 1024)
     return ErrorReply(400, "password_length");
-  if (next != confirmation) return ErrorReply(400, "password_mismatch");
   fs::write_atomic(root_ / "admin-password",
                    tsugumi::password::Hash(next) + "\n", 0600);
   std::erase_if(sessions_,
@@ -550,8 +548,8 @@ auto Dashboard::handle(const HTTP::Request& request) -> HTTP::Reply {
   if (path == "/api/password") {
     const auto given = Read<D::PasswordRequest>(request.body);
     if (!given) return ErrorReply(400, "Enter the current and new passwords");
-    return change_password(*admin, given->current_password, given->new_password,
-                           given->confirm_password);
+    return change_password(*admin, given->current_password,
+                           given->new_password);
   }
   guard.unlock();
 

@@ -2078,8 +2078,7 @@ def test_changes_need_an_administrator_session(worker):
                                        "dashboard_port": 2, "max_jobs": 1, "nix_max_jobs": 0,
                                        "nix_cores": 0, "pull_caches": []}},
         "/api/restart": {"mode": "now"},
-        "/api/password": {"current_password": worker.initial_password, "new_password": ADMIN_PASSWORD,
-                          "confirm_password": ADMIN_PASSWORD},
+        "/api/password": {"current_password": worker.initial_password, "new_password": ADMIN_PASSWORD},
     }
     keys, settings = worker.authorized.read_bytes(), worker.settings_file.read_bytes()
     for path, body in changes.items():
@@ -2117,15 +2116,11 @@ def test_changes_need_an_administrator_session(worker):
 def test_dashboard_changes_the_password_and_ends_other_sessions(worker):
     session, other = worker.login(), worker.login()
     path = "/api/password"
-    body = {"current_password": worker.initial_password, "new_password": ADMIN_PASSWORD,
-            "confirm_password": ADMIN_PASSWORD}
+    body = {"current_password": worker.initial_password, "new_password": ADMIN_PASSWORD}
     assert worker.page(path, body=body, session={**session, "csrf": ""})[0] == 403
     assert worker.page(path, body=body, session=session, headers={"Origin": "https://other.example"})[0] == 403
-    assert worker.page(path, body={**body, "confirm_password": "different"}, session=session) == (
-        400, {"error": "password_mismatch"})
     for short_or_long in ("é" * 3, "é" * 513):
-        assert worker.page(path, body={**body, "new_password": short_or_long,
-                                       "confirm_password": short_or_long}, session=session) == (
+        assert worker.page(path, body={**body, "new_password": short_or_long}, session=session) == (
             400, {"error": "password_length"})
     stored = worker.state / "admin-password"
     salt = stored.read_text().split("$")[4]
@@ -2143,8 +2138,7 @@ def test_dashboard_changes_the_password_and_ends_other_sessions(worker):
 def test_wrong_passwords_lock_both_password_checks(worker, change_attempts):
     session = worker.login()
     login = {"password": "wrong password"}
-    change = {"current_password": "wrong password", "new_password": ADMIN_PASSWORD,
-              "confirm_password": ADMIN_PASSWORD}
+    change = {"current_password": "wrong password", "new_password": ADMIN_PASSWORD}
     for i in range(4):
         if change_attempts and i % 2 == 0:
             status, reply = worker.admin("/api/password", change, session)

@@ -125,7 +125,6 @@ function passwordError({ error, locked_seconds }) {
   switch (error) {
     case 'wrong_password': return L("現在のパスワードが違います。")
     case 'password_length': return L("8〜1024 バイトのパスワードを入力してください。")
-    case 'password_mismatch': return L("新しいパスワードが一致しません。")
     case 'not_configured': return L("管理者パスワードが設定されていません")
   }
 }
@@ -436,10 +435,14 @@ $('logout').addEventListener('click', () => void change('/api/logout', {}, 'head
 $('password-edit-form').addEventListener('submit', event => {
   event.preventDefault()
   if ($('password-edit-submit').disabled) return
+  // Catching a typing mistake is the page's job; the worker keeps only the rules.
+  if ($('new-password').value !== $('confirm-password').value) {
+    report('password-status', L("新しいパスワードが一致しません。"), true)
+    return
+  }
   const body = {
     current_password: $('current-password').value,
     new_password: $('new-password').value,
-    confirm_password: $('confirm-password').value,
   }
   event.currentTarget.reset()
   void change('/api/password', body, 'password-status', () => {

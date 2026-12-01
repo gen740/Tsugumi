@@ -22,7 +22,7 @@ The listener serves its [dashboard](../RemoteExecution.md#the-workers-dashboard)
 | `POST /api/store/gc` | administrator | start `tsugumi-workerd store gc`, the [store cleanup](#nix-store-cleanup) |
 | `POST /api/keys/add`, `/api/keys/remove` | administrator | edit `authorized_keys` |
 | `POST /api/settings` | administrator | check and save `settings.json` |
-| `POST /api/password` (`current_password`, `new_password`, `confirm_password`) | administrator | verify the current password, replace it and end all other sessions |
+| `POST /api/password` (`current_password`, `new_password`) | administrator | verify the current password, replace it and end all other sessions; the page compares the confirmation field itself |
 | `POST /api/restart` (`after_jobs` or `now`) | administrator | restart the listener |
 
 Once the listeners are bound and before publishing readiness, the daemon generates a 20-character password if `STATE/admin-password` is absent, saves its salted hash and prints the initial password once to standard output. Initialization, the CLI reset and the dashboard's verify-and-replace operation serialize on `STATE/admin-password.lock`. The dashboard uses the same session, CSRF and origin checks for a password change as for its other administrator operations. Login and password changes share the listener's password lockout.

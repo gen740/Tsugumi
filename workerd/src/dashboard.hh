@@ -68,8 +68,7 @@ class Dashboard {
   auto verify_password(std::string_view password)
       -> std::optional<dashboard_http::Reply>;
   auto change_password(const Session& admin, std::string_view current,
-                       std::string_view next, std::string_view confirmation)
-      -> dashboard_http::Reply;
+                       std::string_view next) -> dashboard_http::Reply;
   auto locked_seconds() -> uint64_t;
   auto edit_key(std::string_view key, bool add) -> void;
   // The last measured store and job bytes. Walking a large store takes tens
