@@ -2,6 +2,7 @@
 
 #include <set>
 
+#include "agent/lenient_json.hh"
 #include "host/failure.hh"
 #include "host/templates.hh"
 #include "tsugumi/document/readme.hh"
@@ -12,12 +13,11 @@ namespace {
 auto Blank(const std::string& text) -> bool {
   return text.find_first_not_of(" \t\r\n") == std::string::npos;
 }
-auto Object(const std::string& text) -> json::Members {
-  try {
-    return json::Object(text);
-  } catch (const std::exception&) {
-    return {};
-  }
+// A _card.json's type: the model or a person wrote the file, so it may not be
+// JSON yet; the core reports that.
+auto CardType(const std::string& text) -> std::string {
+  const auto card = LenientObject(text);
+  return card ? json::Text(*card, "type") : std::string{};
 }
 // A README's description and body; empty when it cannot be read.
 auto Readme(const std::map<std::string, std::string>& files,
@@ -107,11 +107,10 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
   // A Draft's intent is Agent policy, checked before core permission approvals.
   for (const auto& [path, text] : before) {
     if (!path.ends_with("/_card.json") ||
-        json::Text(Object(text), "type") != "draft")
+        CardType(text) != "draft")
       continue;
     const bool implemented =
-        after.contains(path) &&
-        json::Text(Object(after.at(path)), "type") != "draft";
+        after.contains(path) && CardType(after.at(path)) != "draft";
     if (!implemented) continue;
     const auto readme_path = path.substr(0, path.size() - 10) + "README.md";
     auto old_readme = Readme(before, readme_path);

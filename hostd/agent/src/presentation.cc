@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include "agent/helper_scope.hh"
+#include "agent/lenient_json.hh"
 #include "host/enum_names.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
@@ -15,13 +16,6 @@ namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
 namespace {
 using Rows = std::vector<std::unique_ptr<A::ChatRowT>>;
-auto ObjectOrEmpty(std::string_view text) -> json::Members {
-  try {
-    return json::Object(text);
-  } catch (const std::exception&) {
-    return {};
-  }
-}
 auto Join(const std::vector<std::string>& values) -> std::string {
   std::string out;
   for (const auto& value : values) {
@@ -52,7 +46,7 @@ auto AddLink(A::ChatRowT& row, const std::string& title, const std::string& url)
 }
 auto CardReference(std::string_view raw) -> std::string {
   if (const auto value = json::String(raw); !value.empty()) return value;
-  const auto object = ObjectOrEmpty(raw);
+  const auto object = LenientObject(raw).value_or(json::Members{});
   const auto segments = json::Get(object, "segments", "[]");
   std::string path;
   try {
@@ -94,9 +88,9 @@ auto ShortReason(std::string_view text) -> std::string {
 }
 auto FailureSummary(A::ChatRowT& row) -> void {
   if (row.kind != A::ChatRowKind::tool || row.state != A::ChatRowState::failed) return;
-  const auto envelope = ObjectOrEmpty(row.result);
+  const auto envelope = LenientObject(row.result).value_or(json::Members{});
   const auto failure = json::Text(envelope, "reply") == "Failure"
-                           ? ObjectOrEmpty(json::Get(envelope, "value"))
+                           ? LenientObject(json::Get(envelope, "value")).value_or(json::Members{})
                            : envelope;
   auto kind = json::Text(failure, "kind", json::Text(failure, "code"));
   std::ranges::replace(kind, '_', ' ');
@@ -104,11 +98,11 @@ auto FailureSummary(A::ChatRowT& row) -> void {
       json::Text(failure, "diagnostic",
                  json::Text(failure, "message", json::Text(failure, "error")));
   if (diagnostic.empty() && envelope.empty()) diagnostic = row.result;
-  auto args = ObjectOrEmpty(row.arguments);
+  auto args = LenientObject(row.arguments).value_or(json::Members{});
   // Typed failure arguments can identify a target absent from the call.
   try {
     for (const auto& raw : json::Array(json::Get(failure, "args", "[]"))) {
-      const auto arg = ObjectOrEmpty(raw);
+      const auto arg = LenientObject(raw).value_or(json::Members{});
       args.try_emplace(json::Text(arg, "key"), json::Get(arg, "value"));
     }
   } catch (const std::exception&) {
@@ -138,9 +132,9 @@ auto FailureSummary(A::ChatRowT& row) -> void {
       std::vector<std::string> names;
       try {
         for (const auto& raw : json::Array(json::Get(args, key, "[]"))) {
-          auto item = ObjectOrEmpty(raw);
+          auto item = LenientObject(raw).value_or(json::Members{});
           if (item.contains("value"))
-            item = ObjectOrEmpty(json::Get(item, "value"));
+            item = LenientObject(json::Get(item, "value")).value_or(json::Members{});
           for (const auto* field :
                {"path", "file_path", "card", "id", "to", "name"}) {
             if (auto name = CardReference(json::Get(item, field));
@@ -170,7 +164,7 @@ auto FailureSummary(A::ChatRowT& row) -> void {
 // Why the Agent spoke without a message from the person: a run it started
 // ended after its turn.
 auto NoteRow(std::string_view raw) -> std::unique_ptr<A::ChatRowT> {
-  const auto note = ObjectOrEmpty(raw);
+  const auto note = json::Object(raw);  // RunWakes wrote it
   if (json::Text(note, "kind") != "run_ended") return nullptr;
   const auto run = json::Text(note, "run_id");
   const auto state = json::Text(note, "state");
@@ -217,7 +211,7 @@ auto Links(A::ChatRowT& row, const json::Members& value) -> void {
   if (const auto changes = json::Get(value, "changes"); changes != "null") {
     try {
       for (const auto& change : json::Array(changes))
-        Links(row, ObjectOrEmpty(change));
+        Links(row, LenientObject(change).value_or(json::Members{}));
     } catch (const std::exception&) {
     }
   }
@@ -240,7 +234,7 @@ auto Links(A::ChatRowT& row, const json::Members& value) -> void {
     }
   }
   for (const auto& key : {"value", "result", "run"})
-    if (value.contains(key)) Links(row, ObjectOrEmpty(json::Get(value, key)));
+    if (value.contains(key)) Links(row, LenientObject(json::Get(value, key)).value_or(json::Members{}));
 }
 // Only a later success of the same operation on the same explicit targets is
 // evidence of recovery. Different targets must not hide an earlier failure.
@@ -261,8 +255,8 @@ auto RetryKey(const A::ChatRowT& row) -> std::string {
     bool complete = true;
     try {
       for (const auto& raw : json::Array(json::Get(args, "changes"))) {
-        const auto change = ObjectOrEmpty(raw);
-        const auto value = ObjectOrEmpty(json::Get(change, "value"));
+        const auto change = LenientObject(raw).value_or(json::Members{});
+        const auto value = LenientObject(json::Get(change, "value")).value_or(json::Members{});
         const auto target = json::Get(value, "path", json::Get(value, "card"));
         if (target == "null") {
           complete = false;
@@ -282,7 +276,7 @@ auto RetryKey(const A::ChatRowT& row) -> std::string {
     std::vector<std::string> paths;
     try {
       for (const auto& file : json::Array(json::Get(args, "files")))
-        paths.push_back(json::Get(ObjectOrEmpty(file), "path"));
+        paths.push_back(json::Get(LenientObject(file).value_or(json::Members{}), "path"));
     } catch (const std::exception&) {
     }
     if (!paths.empty()) {
@@ -397,14 +391,17 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
         row->text = (*it)->text;
         break;
       }
-    if (const auto error = json::Text(ObjectOrEmpty(task.result_json), "error");
-        !error.empty()) {
+    // The result Helpers wrote; empty while the helper runs.
+    const auto result = task.result_json.empty()
+                            ? json::Members{}
+                            : json::Object(task.result_json);
+    if (const auto error = json::Text(result, "error"); !error.empty()) {
       row->state = error == "cancelled" ? A::ChatRowState::interrupted : A::ChatRowState::failed;
       row->text = error;
     }
     if (row->text.empty())
       row->text = task.state == A::HelperState::completed
-                      ? json::Text(ObjectOrEmpty(task.result_json), "report")
+                      ? json::Text(result, "report")
                       : "";
     for (const auto& child : row->children) row->failed += child->failed;
     if (row->state == A::ChatRowState::failed && !row->failed) row->failed = 1;
@@ -451,7 +448,7 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
           row.result = json::Text(block, "content");
           row.state =
               json::Bool(json::Get(block, "is_error")) ? A::ChatRowState::failed : A::ChatRowState::completed;
-          Links(row, ObjectOrEmpty(row.result));
+          Links(row, LenientObject(row.result).value_or(json::Members{}));
         }
         continue;
       }
@@ -477,7 +474,7 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
                            : json::Text(block, "input");
       if (type == "web_search") {
         for (const auto& raw : json::Array(json::Get(block, "sources", "[]"))) {
-          const auto source = ObjectOrEmpty(raw);
+          const auto source = LenientObject(raw).value_or(json::Members{});
           if (!row->result.empty()) row->result += '\n';
           const auto title = json::Text(source, "title");
           row->result +=
@@ -489,7 +486,7 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
             !json::Text(block, "error").empty() ? A::ChatRowState::failed : A::ChatRowState::completed;
       } else
         row->state = A::ChatRowState::running;
-      Links(*row, ObjectOrEmpty(row->arguments));
+      Links(*row, LenientObject(row->arguments).value_or(json::Members{}));
       calls[json::Text(block, "id")] = row.get();
       if (rows.empty() || rows.back()->kind != A::ChatRowKind::step ||
           rows.back()->archived != row->archived) {
@@ -528,12 +525,12 @@ auto BuildRows(const std::vector<const A::ModelMessageT*>& messages,
             conversation.helpers,
             [&](const auto& task) { return task->call_id == parent_call; });
         if (calls[call]->name == "delegate") {
-          const auto args = ObjectOrEmpty(calls[call]->arguments);
+          const auto args = LenientObject(calls[call]->arguments).value_or(json::Members{});
           try {
             uint32_t index = 0;
             for (const auto& raw :
                  json::Array(json::Get(args, "tasks", "[]"))) {
-              const auto spec = ObjectOrEmpty(raw);
+              const auto spec = LenientObject(raw).value_or(json::Members{});
               if (!json::Text(spec, "name").empty() &&
                   !json::Text(spec, "instruction").empty()) {
                 auto task = std::make_unique<A::HelperT>();

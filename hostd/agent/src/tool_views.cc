@@ -9,42 +9,17 @@
 #include <optional>
 #include <set>
 
+#include "agent/lenient_json.hh"
 #include "host/save.hh"
 
 namespace tsugumi::agent {
 namespace {
-
-auto ObjectOr(std::string_view raw) -> std::optional<json::Members> {
-  if (raw.empty() || raw.front() != '{') return std::nullopt;
-  try {
-    return json::Object(raw);
-  } catch (const std::exception&) {
-    return std::nullopt;
-  }
-}
-
-auto ArrayOr(std::string_view raw) -> std::vector<std::string> {
-  if (raw.empty() || raw.front() != '[') return {};
-  try {
-    return json::Array(raw);
-  } catch (const std::exception&) {
-    return {};
-  }
-}
-
-auto IsJson(const std::string& raw) -> bool {
-  try {
-    return json::Array("[" + raw + "]").size() == 1;
-  } catch (const std::exception&) {
-    return false;
-  }
-}
+// What these views read is the core's reply: it is read as JSON directly.
 
 auto CardName(const std::string& card) -> std::string {
   std::string out;
-  const auto object = ObjectOr(card);
-  if (!object) return out;
-  for (const auto& segment : ArrayOr(json::Get(*object, "segments", "[]")))
+  for (const auto& segment :
+       json::Array(json::Get(json::Object(card), "segments", "[]")))
     out += (out.empty() ? "" : "/") + json::String(segment);
   return out;
 }
@@ -89,7 +64,8 @@ auto ReadableValue(json::Members value) -> std::string {
     } catch (const std::exception& e) {
       decoded = std::unexpected(e.what());
     }
-    if (decoded && IsJson(*decoded)) {
+    // GenerateText writes nan and inf as they are, which JSON has not.
+    if (decoded && LenientObject(*decoded)) {
       value["value"] = *std::move(decoded);
       value.erase("inline_bytes");
     } else {
@@ -105,27 +81,25 @@ auto ReadableValue(json::Members value) -> std::string {
 }
 
 auto Walk(const std::string& raw) -> std::string {
-  if (raw.empty()) return raw;
-  if (raw.front() == '[') {
-    auto items = ArrayOr(raw);
+  if (raw.starts_with('[')) {
+    auto items = json::Array(raw);
     for (auto& item : items) item = Walk(item);
     return json::Encode(items);
   }
-  auto object = ObjectOr(raw);
-  if (!object) return raw;
-  if (object->contains("schema_bfbs") && object->contains("root_type"))
-    return ReadableValue(std::move(*object));
-  for (auto& [key, value] : *object) value = Walk(value);
-  return json::Encode(*object);
+  if (!raw.starts_with('{')) return raw;
+  auto object = json::Object(raw);
+  if (object.contains("schema_bfbs") && object.contains("root_type"))
+    return ReadableValue(std::move(object));
+  for (auto& [key, value] : object) value = Walk(value);
+  return json::Encode(object);
 }
 
 auto PortList(const std::string& raw) -> std::string {
   std::vector<std::string> out;
-  for (const auto& item : ArrayOr(raw)) {
-    const auto port = ObjectOr(item);
-    if (!port) continue;
-    auto text = json::Text(*port, "name");
-    if (const auto type = json::Text(*port, "root_type"); !type.empty())
+  for (const auto& item : json::Array(raw)) {
+    const auto port = json::Object(item);
+    auto text = json::Text(port, "name");
+    if (const auto type = json::Text(port, "root_type"); !type.empty())
       text += ": " + type;
     out.push_back(json::Quote(text));
   }
@@ -152,8 +126,9 @@ auto CardSummary(const json::Members& resolved,
                  const json::Members* definition) -> std::string {
   json::Members card{{"card", json::Quote(CardName(json::Get(resolved, "card")))}};
   if (definition) {
-    if (const auto settings = ObjectOr(json::Text(*definition, "card_json")))
-      card["type"] = json::Get(*settings, "type", "null");
+    if (definition->contains("card_json"))
+      card["type"] = json::Get(
+          json::Object(json::Text(*definition, "card_json")), "type", "null");
     const auto readme = json::Text(*definition, "readme");
     for (const auto* field : {"title", "description"})
       if (auto text = FrontMatter(readme, field); !text.empty())
@@ -162,33 +137,30 @@ auto CardSummary(const json::Members& resolved,
   card["inputs"] = PortList(json::Get(resolved, "inputs", "[]"));
   card["outputs"] = PortList(json::Get(resolved, "outputs", "[]"));
   json::Members params;
-  for (const auto& item : ArrayOr(json::Get(resolved, "parameters", "[]"))) {
-    const auto param = ObjectOr(item);
-    if (!param) continue;
-    params[json::Text(*param, "name")] = json::Get(*param, "value");
+  for (const auto& item : json::Array(json::Get(resolved, "parameters", "[]"))) {
+    const auto param = json::Object(item);
+    params[json::Text(param, "name")] = json::Get(param, "value");
   }
   if (!params.empty()) card["params"] = json::Encode(params);
   if (const auto diagnostics = json::Get(resolved, "diagnostics", "[]");
-      !ArrayOr(diagnostics).empty())
+      !json::Array(diagnostics).empty())
     card["diagnostics"] = diagnostics;
   return json::Encode(card);
 }
 
 auto WireEnd(const std::string& raw) -> std::string {
-  const auto end = ObjectOr(raw);
-  if (!end) return "?";
-  const auto port = json::Text(*end, "port");
-  return json::Text(*end, "card") + (port.empty() ? "" : "." + port);
+  const auto end = json::Object(raw);
+  const auto port = json::Text(end, "port");
+  return json::Text(end, "card") + (port.empty() ? "" : "." + port);
 }
 
 auto RunSummary(const std::string& raw) -> std::string {
-  const auto run = ObjectOr(raw);
-  if (!run) return raw;
+  const auto run = json::Object(raw);
   json::Members out;
   for (const auto* field : {"run_id", "state", "failure", "commit"})
-    if (const auto value = json::Get(*run, field); value != "null" && value != "\"\"")
+    if (const auto value = json::Get(run, field); value != "null" && value != "\"\"")
       out[field] = value;
-  if (json::Bool(json::Get(*run, "partial_run"))) out["partial_run"] = "true";
+  if (json::Bool(json::Get(run, "partial_run"))) out["partial_run"] = "true";
   return json::Encode(out);
 }
 
@@ -204,28 +176,30 @@ auto InspectSummary(const json::Members& snapshot) -> json::Members {
   for (const auto* field : {"project_id", "rev", "execution_rev"})
     out[field] = json::Get(snapshot, field);
   std::vector<std::string> wires;
-  if (auto project = ObjectOr(json::Text(snapshot, "project_json"))) {
-    if (const auto canvas = ObjectOr(json::Get(*project, "canvas", "{}")))
-      for (const auto& raw : ArrayOr(json::Get(*canvas, "connections", "[]")))
-        if (const auto wire = ObjectOr(raw))
-          wires.push_back(json::Quote(WireEnd(json::Get(*wire, "from")) + " -> " +
-                                      WireEnd(json::Get(*wire, "to"))));
-    project->erase("canvas");
-    out["settings"] = json::Encode(*project);
+  {
+    auto project = json::Object(json::Text(snapshot, "project_json"));
+    const auto canvas = json::Object(json::Get(project, "canvas", "{}"));
+    for (const auto& raw : json::Array(json::Get(canvas, "connections", "[]"))) {
+      const auto wire = json::Object(raw);
+      wires.push_back(json::Quote(WireEnd(json::Get(wire, "from")) + " -> " +
+                                  WireEnd(json::Get(wire, "to"))));
+    }
+    project.erase("canvas");
+    out["settings"] = json::Encode(project);
   }
   std::map<std::string, json::Members> definitions;
-  for (const auto& raw : ArrayOr(json::Get(snapshot, "definitions", "[]")))
-    if (auto definition = ObjectOr(raw))
-      definitions[json::Text(*definition, "id")] = std::move(*definition);
+  for (const auto& raw : json::Array(json::Get(snapshot, "definitions", "[]"))) {
+    auto definition = json::Object(raw);
+    definitions[json::Text(definition, "id")] = std::move(definition);
+  }
   std::vector<std::string> cards;
   std::set<std::string> listed;
-  for (const auto& raw : ArrayOr(json::Get(snapshot, "resolution", "[]"))) {
-    const auto resolved = ObjectOr(raw);
-    if (!resolved) continue;
-    const auto name = CardName(json::Get(*resolved, "card"));
+  for (const auto& raw : json::Array(json::Get(snapshot, "resolution", "[]"))) {
+    const auto resolved = json::Object(raw);
+    const auto name = CardName(json::Get(resolved, "card"));
     const auto found = definitions.find(name);
     cards.push_back(CardSummary(
-        *resolved, found == definitions.end() ? nullptr : &found->second));
+        resolved, found == definitions.end() ? nullptr : &found->second));
     listed.insert(name);
   }
   for (const auto& [id, definition] : definitions)
@@ -238,17 +212,19 @@ auto InspectSummary(const json::Members& snapshot) -> json::Members {
   out["cards"] = json::Encode(cards);
   out["wires"] = json::Encode(wires);
   std::vector<std::string> files;
-  for (const auto& raw : ArrayOr(json::Get(snapshot, "sources", "[]")))
-    if (const auto source = ObjectOr(raw);
-        source && json::Get(*source, "exists", "true") != "false")
-      files.push_back(json::Get(*source, "path"));
+  for (const auto& raw : json::Array(json::Get(snapshot, "sources", "[]")))
+    if (const auto source = json::Object(raw);
+        json::Get(source, "exists", "true") != "false")
+      files.push_back(json::Get(source, "path"));
   out["files"] = json::Encode(files);
   std::vector<std::string> notes;
+  // The layout's bytes: a string when they are text, else base64 in an object.
   const auto layout = json::Get(snapshot, "layout", "\"\"");
-  if (const auto view = ObjectOr(layout.starts_with('"') ? json::String(layout) : layout))
-    for (const auto& raw : ArrayOr(json::Get(*view, "notes", "[]")))
-      if (const auto note = ObjectOr(raw))
-        notes.push_back(json::Get(*note, "text", "\"\""));
+  if (const auto view = layout.starts_with('"') ? json::String(layout) : layout;
+      !view.empty())
+    for (const auto& raw :
+         json::Array(json::Get(json::Object(view), "notes", "[]")))
+      notes.push_back(json::Get(json::Object(raw), "text", "\"\""));
   if (!notes.empty()) out["notes"] = json::Encode(notes);
   out["diagnostics"] = json::Get(snapshot, "diagnostics", "[]");
   out["run"] = RunSummary(json::Get(snapshot, "run", "{}"));
@@ -264,56 +240,55 @@ auto SaveSummary(const json::Members& save) -> json::Members {
   for (const auto& [key, value] : save)
     if (key != "delta" && key != "operation_data") out[key] = value;
   if (json::Get(out, "replayed") != "true") out.erase("replayed");
-  if (ArrayOr(json::Get(out, "comments", "[]")).empty()) out.erase("comments");
-  const auto delta = ObjectOr(json::Get(save, "delta"));
-  if (!delta) {
+  if (json::Array(json::Get(out, "comments", "[]")).empty()) out.erase("comments");
+  const auto raw_delta = json::Get(save, "delta");
+  if (raw_delta == "null") {
     out["changed"] = json::Quote("nothing");
     return out;
   }
-  if (const auto origin = json::Get(*delta, "origin"); origin != "null")
+  const auto delta = json::Object(raw_delta);
+  if (const auto origin = json::Get(delta, "origin"); origin != "null")
     out["origin"] = origin;
   json::Members changed;
   std::set<std::string> touched;
   std::vector<std::string> ids;
-  for (const auto& raw : ArrayOr(json::Get(*delta, "definitions_upsert", "[]")))
-    if (const auto definition = ObjectOr(raw)) {
-      ids.push_back(json::Get(*definition, "id"));
-      touched.insert(json::Text(*definition, "id"));
-    }
+  for (const auto& raw : json::Array(json::Get(delta, "definitions_upsert", "[]"))) {
+    const auto definition = json::Object(raw);
+    ids.push_back(json::Get(definition, "id"));
+    touched.insert(json::Text(definition, "id"));
+  }
   if (!ids.empty()) changed["definitions"] = json::Encode(ids);
   std::vector<std::string> paths;
-  for (const auto& raw : ArrayOr(json::Get(*delta, "sources_upsert", "[]")))
-    if (const auto source = ObjectOr(raw)) {
-      const auto path = json::Text(*source, "path");
-      paths.push_back(json::Quote(path));
-      for (const auto* prefix : {"definitions/", "externals/"})
-        if (path.starts_with(prefix)) {
-          const auto rest = path.substr(std::string_view(prefix).size());
-          touched.insert(rest.substr(0, rest.find('/')));
-        }
-    }
+  for (const auto& raw : json::Array(json::Get(delta, "sources_upsert", "[]"))) {
+    const auto path = json::Text(json::Object(raw), "path");
+    paths.push_back(json::Quote(path));
+    for (const auto* prefix : {"definitions/", "externals/"})
+      if (path.starts_with(prefix)) {
+        const auto rest = path.substr(std::string_view(prefix).size());
+        touched.insert(rest.substr(0, rest.find('/')));
+      }
+  }
   if (!paths.empty()) changed["sources"] = json::Encode(paths);
   for (const auto* field : {"definitions_removed", "sources_removed"})
-    if (const auto removed = json::Get(*delta, field, "[]");
-        !ArrayOr(removed).empty())
+    if (const auto removed = json::Get(delta, field, "[]");
+        !json::Array(removed).empty())
       changed[field] = removed;
-  if (json::Get(*delta, "project_json") != "null")
+  if (json::Get(delta, "project_json") != "null")
     changed["tsugumi.json"] = "true";
-  if (json::Bool(json::Get(*delta, "layout_changed"))) changed["layout"] = "true";
+  if (json::Bool(json::Get(delta, "layout_changed"))) changed["layout"] = "true";
   out["changed"] = changed.empty() ? json::Quote("nothing") : json::Encode(changed);
-  std::vector<std::string> diagnostics = ArrayOr(json::Get(*delta, "diagnostics", "[]"));
+  auto diagnostics = json::Array(json::Get(delta, "diagnostics", "[]"));
   std::vector<std::string> cards;
-  for (const auto& raw : ArrayOr(json::Get(*delta, "resolution", "[]"))) {
-    const auto resolved = ObjectOr(raw);
-    if (!resolved) continue;
-    const auto name = CardName(json::Get(*resolved, "card"));
-    for (const auto& item : ArrayOr(json::Get(*resolved, "diagnostics", "[]")))
-      if (auto diagnostic = ObjectOr(item)) {
-        (*diagnostic)["card"] = json::Quote(name);
-        diagnostics.push_back(json::Encode(*diagnostic));
-      }
+  for (const auto& raw : json::Array(json::Get(delta, "resolution", "[]"))) {
+    const auto resolved = json::Object(raw);
+    const auto name = CardName(json::Get(resolved, "card"));
+    for (const auto& item : json::Array(json::Get(resolved, "diagnostics", "[]"))) {
+      auto diagnostic = json::Object(item);
+      diagnostic["card"] = json::Quote(name);
+      diagnostics.push_back(json::Encode(diagnostic));
+    }
     if (touched.contains(name.substr(0, name.find('/'))))
-      cards.push_back(CardSummary(*resolved, nullptr));
+      cards.push_back(CardSummary(resolved, nullptr));
   }
   out["diagnostics"] = json::Encode(diagnostics);
   if (!cards.empty()) out["cards"] = json::Encode(cards);
@@ -322,71 +297,71 @@ auto SaveSummary(const json::Members& save) -> json::Members {
 
 auto ModelView(std::string_view tool, const json::Members& arguments,
                std::string text, bool can_read_values) -> std::string {
-  auto envelope = ObjectOr(text);
-  if (!envelope || !envelope->contains("reply")) return DecodeRecordedValues(std::move(text));
+  // A tool's text is the core's reply, or prose from the host or a failure.
+  auto envelope = LenientObject(text);
+  if (!envelope) return text;
+  if (!envelope->contains("reply")) return DecodeRecordedValues(std::move(text));
   const auto reply = json::Text(*envelope, "reply");
-  auto value = ObjectOr(json::Get(*envelope, "value", "{}"));
-  if (value) {
-    if (tool == "project_inspect" && reply == "ProjectSnapshot" &&
-        !json::Bool(json::Get(arguments, "detail")))
-      *value = InspectSummary(*value);
-    else if (reply == "SaveResult")
-      *value = SaveSummary(*value);
-    if (const auto save = ObjectOr(json::Get(*value, "save")))
-      (*value)["save"] = json::Encode(SaveSummary(*save));
-    if (reply == "RecordResult" && can_read_values && value->contains("record")) {
-      auto record = json::Object(value->at("record"));
-      const auto summary = json::Object(json::Get(record, "summary", "{}"));
-      for (const auto* field : {"inputs", "outputs"}) {
-        if (!record.contains(field)) continue;
-        auto ports = json::Array(record.at(field));
-        for (auto& raw : ports) {
-          auto port = json::Object(raw);
-          if (json::Get(port, "inline_bytes") != "null" ||
-              json::Get(port, "content_hash") == "null") continue;
-          json::Members query{{"run_id", json::Get(summary, "run_id", json::Get(arguments, "run_id"))},
-                              {"card", json::Get(summary, "card", json::Get(arguments, "card"))},
-                              {"side", json::Quote(std::string_view(field) == "inputs" ? "input" : "output")},
-                              {"port", port.at("name")}};
-          const auto invocation = json::Get(summary, "invocation", json::Get(*value, "selected_invocation"));
-          if (invocation == "null") {
-            port["value_note"] = json::Quote("Use run_invocations to find the invocation number.");
-          } else {
-            query["invocation"] = invocation;
-            port["read"] = json::Encode(json::Members{
-                {"tool", json::Quote("tools")},
-                {"arguments", json::Encode(json::Members{
-                    {"family", json::Quote("runs")}, {"action", json::Quote("value")},
-                    {"arguments", json::Encode(query)}})}});
-          }
-          raw = json::Encode(port);
+  auto value = json::Object(json::Get(*envelope, "value", "{}"));
+  if (tool == "project_inspect" && reply == "ProjectSnapshot" &&
+      !json::Bool(json::Get(arguments, "detail")))
+    value = InspectSummary(value);
+  else if (reply == "SaveResult")
+    value = SaveSummary(value);
+  if (const auto save = json::Get(value, "save"); save != "null")
+    value["save"] = json::Encode(SaveSummary(json::Object(save)));
+  if (reply == "RecordResult" && can_read_values && value.contains("record")) {
+    auto record = json::Object(value.at("record"));
+    const auto summary = json::Object(json::Get(record, "summary", "{}"));
+    for (const auto* field : {"inputs", "outputs"}) {
+      if (!record.contains(field)) continue;
+      auto ports = json::Array(record.at(field));
+      for (auto& raw : ports) {
+        auto port = json::Object(raw);
+        if (json::Get(port, "inline_bytes") != "null" ||
+            json::Get(port, "content_hash") == "null") continue;
+        json::Members query{{"run_id", json::Get(summary, "run_id", json::Get(arguments, "run_id"))},
+                            {"card", json::Get(summary, "card", json::Get(arguments, "card"))},
+                            {"side", json::Quote(std::string_view(field) == "inputs" ? "input" : "output")},
+                            {"port", port.at("name")}};
+        const auto invocation = json::Get(summary, "invocation", json::Get(value, "selected_invocation"));
+        if (invocation == "null") {
+          port["value_note"] = json::Quote("Use run_invocations to find the invocation number.");
+        } else {
+          query["invocation"] = invocation;
+          port["read"] = json::Encode(json::Members{
+              {"tool", json::Quote("tools")},
+              {"arguments", json::Encode(json::Members{
+                  {"family", json::Quote("runs")}, {"action", json::Quote("value")},
+                  {"arguments", json::Encode(query)}})}});
         }
-        record[field] = json::Encode(ports);
+        raw = json::Encode(port);
       }
-      (*value)["record"] = json::Encode(record);
+      record[field] = json::Encode(ports);
     }
-    // A run accepted without a wait still goes on: say so and how to wait.
-    if (tool == "run" && reply == "RunAccepted" &&
-        !envelope->contains("still_running")) {
-      const auto run = ObjectOr(json::Get(*value, "run", "{}"));
-      const auto state = run ? json::Text(*run, "state") : "";
-      if (state == "queued" || state == "preparing" || state == "running" ||
-          state == "cancelling")
-        (*envelope)["still_running"] = "true";
-    }
-    if (json::Get(*envelope, "still_running") == "true") {
-      const auto status =
-          ObjectOr(tool == "run" ? json::Get(*value, "run", "{}")
-                                 : json::Encode(*value));
-      (*envelope)["continue"] = json::Encode(json::Members{
-          {"tool", json::Quote("run_status")},
-          {"arguments",
-           json::Encode(json::Members{
-               {"run_id", json::Get(status ? *status : json::Members{}, "run_id")},
-               {"wait_seconds", "300"}})}});
-    }
-    (*envelope)["value"] = json::Encode(*value);
+    value["record"] = json::Encode(record);
   }
+  // A run accepted without a wait still goes on: say so and how to wait.
+  if (tool == "run" && reply == "RunAccepted" &&
+      !envelope->contains("still_running")) {
+    const auto state =
+        json::Text(json::Object(json::Get(value, "run", "{}")), "state");
+    if (state == "queued" || state == "preparing" || state == "running" ||
+        state == "cancelling")
+      (*envelope)["still_running"] = "true";
+  }
+  if (json::Get(*envelope, "still_running") == "true") {
+    const auto status = tool == "run"
+                            ? json::Object(json::Get(value, "run", "{}"))
+                            : value;
+    (*envelope)["continue"] = json::Encode(json::Members{
+        {"tool", json::Quote("run_status")},
+        {"arguments",
+         json::Encode(json::Members{
+             {"run_id", json::Get(status, "run_id")},
+             {"wait_seconds", "300"}})}});
+  }
+  (*envelope)["value"] = json::Encode(value);
   return DecodeRecordedValues(json::Encode(*envelope));
 }
 

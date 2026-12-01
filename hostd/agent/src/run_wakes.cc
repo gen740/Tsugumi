@@ -17,13 +17,7 @@ namespace {
 constexpr std::string_view kTurnPrefix = "run-wake:";
 constexpr size_t kFailedCards = 5;
 
-auto ObjectOr(std::string_view raw) -> json::Members {
-  try {
-    return json::Object(raw);
-  } catch (const std::exception&) {
-    return {};
-  }
-}
+// The replies read here are the core's: they are read as JSON directly.
 
 auto Ended(std::string_view state) -> bool {
   return state == "succeeded" || state == "failed" || state == "cancelled";
@@ -37,7 +31,11 @@ auto FirstLine(std::string text) -> std::string {
   return text;
 }
 
-auto Failure(const json::Members& failure) -> std::string {
+// The failure of a run or a record; empty when it has none.
+auto Failure(const json::Members& holder) -> std::string {
+  const auto raw = json::Get(holder, "failure");
+  if (raw == "null") return {};
+  const auto failure = json::Object(raw);
   const auto kind = json::Text(failure, "kind");
   const auto line = FirstLine(json::Text(failure, "diagnostic"));
   if (kind.empty()) return line;
@@ -46,13 +44,10 @@ auto Failure(const json::Members& failure) -> std::string {
 
 auto CardName(std::string_view raw) -> std::string {
   std::string out;
-  try {
-    for (const auto& segment :
-         json::Array(json::Get(ObjectOr(raw), "segments", "[]"))) {
-      if (!out.empty()) out += '/';
-      out += json::String(segment);
-    }
-  } catch (const std::exception&) {
+  for (const auto& segment :
+       json::Array(json::Get(json::Object(raw), "segments", "[]"))) {
+    if (!out.empty()) out += '/';
+    out += json::String(segment);
   }
   return out;
 }
@@ -81,11 +76,11 @@ RunWakes::~RunWakes() {
 auto RunWakes::ToolResult(const std::string& conversation,
                           const std::string& project, const std::string& name,
                           const std::string& result) -> void {
-  const auto envelope = ObjectOr(result);
+  const auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") == "Failure") return;
-  const auto value = ObjectOr(json::Get(envelope, "value", "{}"));
+  const auto value = json::Object(json::Get(envelope, "value", "{}"));
   const auto status =
-      name == "run" ? ObjectOr(json::Get(value, "run", "{}")) : value;
+      name == "run" ? json::Object(json::Get(value, "run", "{}")) : value;
   const auto run = json::Text(status, "run_id");
   if (run.empty()) return;
   const Key key{conversation, run};
@@ -123,7 +118,13 @@ auto RunWakes::ToolResult(const std::string& conversation,
   wake.run_id = run;
   wake.turn_rowid = turn;
   wake.watcher = std::make_shared<std::jthread>(
-      [this, key, project](std::stop_token stop) { Watch(key, project, stop); });
+      [this, key, project](std::stop_token stop) {
+        try {
+          Watch(key, project, stop);
+        } catch (const std::exception& error) {
+          log::warn("cannot follow run " + key.second + ": " + error.what());
+        }
+      });
 }
 
 auto RunWakes::Watch(Key key, std::string project, std::stop_token stop)
@@ -150,13 +151,13 @@ auto RunWakes::Watch(Key key, std::string project, std::stop_token stop)
       pause();
       continue;
     }
-    const auto envelope = ObjectOr(out);
+    const auto envelope = json::Object(out);
     if (json::Text(envelope, "reply") == "Failure") {
       if (++failures > 5) return;
       pause();
       continue;
     }
-    status = ObjectOr(json::Get(envelope, "value", "{}"));
+    status = json::Object(json::Get(envelope, "value", "{}"));
     if (Ended(json::Text(status, "state"))) break;
     failures = 0;
   }
@@ -165,35 +166,35 @@ auto RunWakes::Watch(Key key, std::string project, std::stop_token stop)
                      ", which you started in this conversation, ended after "
                      "your reply: " +
                      state;
-  if (const auto failure = Failure(ObjectOr(json::Get(status, "failure")));
-      !failure.empty())
+  if (const auto failure = Failure(status); !failure.empty())
     text += " (" + failure + ")";
   text += ".";
   if (state == "failed") {
     std::vector<std::string> failed;
     size_t more = 0;
+    std::string latest;
     try {
-      const auto latest = ObjectOr(call_(
-          project, "run_latest_invocations",
-          json::Encode(json::Members{{"run_id", json::Quote(run)}}), stop));
+      latest = call_(project, "run_latest_invocations",
+                     json::Encode(json::Members{{"run_id", json::Quote(run)}}),
+                     stop);
+    } catch (const std::exception&) {
+      // The note still says how the run ended.
+    }
+    if (!latest.empty())
       for (const auto& raw : json::Array(json::Get(
-               ObjectOr(json::Get(latest, "value", "{}")), "records", "[]"))) {
-        const auto record = ObjectOr(raw);
+               json::Object(json::Get(json::Object(latest), "value", "{}")),
+               "records", "[]"))) {
+        const auto record = json::Object(raw);
         if (json::Text(record, "state") != "failed") continue;
         if (failed.size() == kFailedCards) {
           ++more;
           continue;
         }
         auto line = CardName(json::Get(record, "card"));
-        if (const auto failure =
-                Failure(ObjectOr(json::Get(record, "failure")));
-            !failure.empty())
+        if (const auto failure = Failure(record); !failure.empty())
           line += " (" + failure + ")";
         failed.push_back(std::move(line));
       }
-    } catch (const std::exception&) {
-      // The note still says how the run ended.
-    }
     if (!failed.empty()) {
       text += " Failed Cards: ";
       for (size_t i = 0; i < failed.size(); ++i)

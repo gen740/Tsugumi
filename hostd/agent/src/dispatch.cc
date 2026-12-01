@@ -7,6 +7,7 @@
 
 #include "agent/context.hh"
 #include "agent/helpers.hh"
+#include "agent/lenient_json.hh"
 #include "agent/tool_images.hh"
 #include "agent/tool_views.hh"
 #include "agent/turns.hh"
@@ -487,11 +488,7 @@ auto ToolDispatch::ForModel(ModelRole role, const ToolCall& requested, ToolResul
     call = catalog.ResolveCall(requested, role);
   } catch (const std::exception&) {
   }
-  json::Members args;
-  try {
-    args = json::Object(call.arguments);
-  } catch (const std::exception&) {
-  }
+  const auto args = LenientObject(call.arguments).value_or(json::Members{});
   result.text = ModelView(call.name, args, std::move(result.text),
                           call.name == "run_record" && catalog.Allows("run_value_read", role));
   return result;
