@@ -37,7 +37,9 @@ def counter_project(client, project, home_record, *, extra=(), blocker=None):
                sources={"scenario.json": json.dumps({"actions": [
                    {"op": "output", "port": "out", "type": "uint64", "value": 0}]})})
     graph.card("merge", {"type": "merge", "maxRuns": 10, "inputs": [{"name": "seed"}, {"name": "feedback"}]})
-    graph.card("work", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "reuseWorker": True,
+    # The host waits for the resident's PID to end, so it shares the host's PID
+    # namespace: inside its own, every resident would be PID 2.
+    graph.card("work", {"type": "code", "sandbox": {**SCRIPTED_WORKER_SANDBOX, "pid": False}, "reuseWorker": True,
                         "maxRuns": 10, "recordIO": "on", "inputs": [{"name": "in"}]},
                outputs=COUNTER, plan=mock_plan([str(project / "definitions/work")]),
                sources={"scenario.json": json.dumps({"actions": [
