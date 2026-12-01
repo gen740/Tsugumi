@@ -18,6 +18,8 @@ import { AGENT, modelOptions, savedComments } from '../../shared/agentShared'
 import { WorkflowTab } from '../model/workspace'
 import { Button, copyText, Empty, MenuButton, Sheet, showMenu, Spinner } from './controls'
 import { Icon } from './icons'
+import { argumentTarget, errorLine, readResult, readShell, shellEnding } from '../model/toolCall'
+import { ToolCallDetail } from './toolCall'
 import { Markdown } from './markdown'
 import { findings } from '../model/evidence'
 import { EvidenceContext, evidenceLink } from './evidence'
@@ -624,7 +626,9 @@ export function toolStep(name: string, args: string, display = (k: CardKey) => k
     : n.includes('status') || n.includes('record') || n.includes('history') ? [L('結果を確認しています'), L('結果を確認')]
     : [L('{0} を実行しています', name), name]
   const t = target ? L('（{0}）', card ? display(card) : target) : ''
-  return { card, running: running + t + '…', done: done + t }
+  // The folded row: the verb, then what it acted on as written.
+  const subject = card ? display(card) : target ?? argumentTarget(v)
+  return { card, running: running + t + '…', done: done + t, verb: { running: running + '…', done }, subject }
 }
 
 function taskState(state: ChatRowState): string {
@@ -655,17 +659,15 @@ function Linked({ text }: { text: string }) {
     (i % 2 ? <a key={i} href={part} target="_blank" rel="noreferrer noopener">{part}</a> : part))}</>
 }
 
-/** A tool call unfolded: its arguments and the result, JSON laid out to read. */
-function toolCallDetail(args: string, result: string): string {
-  const readable = (text: string) => {
-    try {
-      const v = JSON.parse(text)
-      if (v && typeof v === 'object') return JSON.stringify(v, null, 2).split('\\n').join('\n')
-    } catch { /* shown as written */ }
-    return text
-  }
-  const clip = (text: string) => text.split('\n').slice(0, 40).join('\n')
-  return L('引数') + '\n' + clip(readable(args)) + (result ? '\n' + L('結果') + '\n' + clip(readable(result)) : '')
+/** What follows the subject on the folded row: how a shell command ended
+ *  and, for a failure, the line naming the error. */
+function toolTrail(name: string, args: string, result: string, failed: boolean): string {
+  const read = readResult(result, failed)
+  if (read.kind === 'failure') return errorLine(read.diagnostic)
+  const shell = name === 'project_shell' ? readShell(args, read) : undefined
+  if (!shell?.done) return ''
+  const ending = shellEnding(shell, L)
+  return [...ending, ending.length ? errorLine(shell.stderr, false) : ''].filter(Boolean).join(' · ')
 }
 
 /** A folded tool step: one line saying what was done; details on demand. */
@@ -676,6 +678,15 @@ function ToolRow({ item, session, tab }: { item: ChatItem; session: ProjectSessi
   const ok = item.tool?.ok
   // Stopped before its result came back: neither running nor failed.
   const interrupted = item.presentation?.state === ChatRowState.interrupted
+  const failed = ok === false && !interrupted
+  const name = item.tool?.name ?? ''
+  const row = name !== 'web_search' ? item.presentation : undefined
+  // A failure names its error; without one, the host's summary says what failed.
+  const trail = interrupted ? L('止めました')
+    : (row && toolTrail(name, row.arguments, row.result, failed)) || (failed ? title || L('失敗') : '')
+  // A shell command reads as typed at a prompt.
+  const verb = name === 'project_shell' && step.subject ? '$' : ok === undefined && !interrupted ? step.verb.running : step.verb.done
+  const line = [verb, step.subject, trail].filter(Boolean).join(' · ')
   return (
     <div className="chat-tool">
       <div className="row gap6 center">
@@ -683,8 +694,10 @@ function ToolRow({ item, session, tab }: { item: ChatItem; session: ProjectSessi
           {interrupted ? <Icon name="pause.circle" style={{ color: 'var(--secondary)' }} />
             : ok === undefined ? <Spinner small /> : <Icon name={ok ? 'checkmark.circle' : 'xmark.circle.fill'} style={{ color: ok ? 'var(--secondary)' : 'var(--red)' }} />}
         </span>
-        <span className="caption ellipsis" style={{ color: ok === false && !interrupted ? 'var(--red)' : 'var(--secondary)' }}>
-          {title || (interrupted ? step.done + L('：止めました') : ok === undefined ? step.running : step.done + (ok ? '' : L('：失敗')))}
+        <span className="caption tool-line" title={line} onClick={() => setOpen(!open)} style={{ color: failed ? 'var(--red)' : 'var(--secondary)' }}>
+          <span className="tool-verb">{verb}</span>
+          {step.subject && <code className="tool-subject">{step.subject}</code>}
+          {trail && <span className={interrupted ? 'tool-trail' : 'tool-trail bad'}>{'· ' + trail}</span>}
         </span>
         {step.card && tab && session.instance(step.card) && (
           <button type="button" className="link caption" onClick={() => {
@@ -704,8 +717,8 @@ function ToolRow({ item, session, tab }: { item: ChatItem; session: ProjectSessi
           {!!c.cards?.length && L('（変更した Card: {0}）', c.cards.map(k => session.displayPath(path(k))).join('、'))}
         </div>
       ))}
-      {open && (item.tool?.name !== 'web_search' && item.presentation
-        ? <pre className="tool-detail selectable">{toolCallDetail(item.presentation.arguments, item.presentation.result)}</pre>
+      {open && (row
+        ? <ToolCallDetail name={name} args={row.arguments} result={row.result} failed={failed} />
         : <pre className="tool-detail selectable">{item.tool?.name === 'web_search' ? <Linked text={item.text} /> : item.text.split('\n').slice(0, 40).join('\n')}</pre>)}
     </div>
   )
