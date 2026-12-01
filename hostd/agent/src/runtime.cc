@@ -273,8 +273,6 @@ auto ModelTurn(const ProviderConfig& config, std::string_view system,
                const RuntimeHooks& hooks) -> ModelReply {
   for (uint32_t attempt = 0;; ++attempt) {
     CheckCancelled(stop);
-    // Recheck on every retry: a user's revocation can happen during backoff.
-    if (hooks.check_project_trust) hooks.check_project_trust();
     bool streamed = false;
     try {
       auto reply = StreamReply(
@@ -367,7 +365,6 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
   try {
     ValidateHooks(hooks);
     CheckCancelled(stop);
-    if (hooks.check_project_trust) hooks.check_project_trust();
     Reconcile(messages, hooks, stop);
     std::set<std::string> available;
     for (const auto& tool : tools) {
@@ -502,7 +499,6 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
       bool invalid = false;
       for (const auto& call : calls) {
         CheckCancelled(stop);
-        if (hooks.check_project_trust) hooks.check_project_trust();
         Emit(hooks, {A::EventKind::toolStarted, call.arguments, call.id, call.name, true,
                      step, result.usage});
         ToolResult output;
@@ -573,7 +569,6 @@ auto Runtime::Compact(const ProviderConfig& config, std::string_view system,
     -> void {
   ValidateHooks(hooks);
   CheckCancelled(stop);
-  if (hooks.check_project_trust) hooks.check_project_trust();
   if (messages.empty()) return;
   ContextUsage local;
   if (!context) context = &local;
