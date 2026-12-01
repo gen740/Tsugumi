@@ -63,7 +63,7 @@ TEST_F(AgentProjectFixture, MalformedEditReportsTheFieldWithoutWriting) {
 }
 
 TEST_F(AgentProjectFixture,
-       CardReferenceDraftEditPreservesIntentAndRebindsWires) {
+       DraftEditPreservesIntentAndRebindsWires) {
   namespace json = ::tsugumi::json;
   const auto root = directory.path / "project";
   Write(root / "definitions/start/_card.json",
@@ -78,15 +78,15 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"nixPath": [],"canvas":{"cards":[{"id":"start"},{"id":"plan"},{"id":"next"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"plan"}},{"from":{"card":"plan"},"to":{"card":"next"}}]}})");
-  const auto conversation = Conversation("reference-draft-edit");
-  const auto reference = Read(std::filesystem::path(TSUGUMI_DEMOS_DIR) /
-                              "reference/cards.md");
-  const auto fence = reference.find("```json\n");
-  ASSERT_NE(fence, std::string::npos);
-  const auto begin = fence + std::string("```json\n").size();
-  const auto end = reference.find("\n```", begin);
-  ASSERT_NE(end, std::string::npos);
-  const auto args = reference.substr(begin, end - begin);
+  const auto conversation = Conversation("draft-edit");
+  // One edit implements plan: its definition, sources and both wire ends.
+  const std::string args =
+      R"({"edits":[{"file_path":"definitions/plan/_card.json","selector":[],"old_value":{"present":true,"value":{"type":"draft","symbol":"none"}},"new_value":{"present":true,"value":{"type":"code","symbol":"none","inputs":[{"name":"start"}],"maxRuns":1,"reuseWorker":false,"timeoutSeconds":0,"buildTimeoutSeconds":0,"recordLogs":"project","recordIO":"project","sandbox":{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0,"memoryMiB":0}},"grants":{"network":false,"gui":false},"systems":["aarch64-linux"]}}},)"
+      R"({"file_path":"definitions/plan/_outputs.fbs","put":"namespace greeting;\ntable Greeting { value:string; }\ntable Outputs { result:Greeting (required); }\nroot_type Outputs;\n","expect_missing":true},)"
+      R"({"file_path":"definitions/plan/default.nix","put":"{ params, inputs }:\nlet\n  pkgs = import <nixpkgs> { };\n  sdk = import <tsugumi-kit/sdk/python> { inherit pkgs; };\n  common = { inherit params; inputs = ./_inputs.fbs; outputs = ./_outputs.fbs; };\nin { run = sdk.pythonCard (common // { src = ./src; }); api = sdk.pythonApi common; }\n","expect_missing":true},)"
+      R"({"file_path":"definitions/plan/src/main.py","put":"from card import Output\nfrom greeting.Greeting import GreetingT\n\ndef run(input):\n    return Output(result=GreetingT(value=\"hello\"))\n","expect_missing":true},)"
+      R"({"file_path":"tsugumi.json","selector":[{"field":"canvas"},{"field":"connections"},{"match":{"from":{"card":"start","port":"out"},"to":{"card":"plan"}}},{"field":"to"},{"field":"port"}],"old_value":{"present":false},"new_value":{"present":true,"value":"start"}},)"
+      R"({"file_path":"tsugumi.json","selector":[{"field":"canvas"},{"field":"connections"},{"match":{"from":{"card":"plan"},"to":{"card":"next"}}},{"field":"from"},{"field":"port"}],"old_value":{"present":false},"new_value":{"present":true,"value":"result"}}]})";
   const auto reply = Tool(conversation, "project_edit", args, "implement");
   ASSERT_TRUE(reply.Code().empty()) << reply.View();
   ASSERT_FALSE(JsonBool(reply.View(), "/isError")) << reply.View();
