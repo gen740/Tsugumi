@@ -13,7 +13,7 @@ let package = Package(
     .systemLibrary(name: "TsugumiViewHostC", path: "Sources/ViewHostC"),
     .target(
       name: "TsugumiViewPresentation", dependencies: ["TsugumiViewHostC"], path: "Sources/ViewPresentation",
-      swiftSettings: [.swiftLanguageMode(.v5), .treatAllWarnings(as: .error)],
+      swiftSettings: [.swiftLanguageMode(.v5), .treatAllWarnings(as: .error, .when(configuration: .debug))],
       linkerSettings: [
         .unsafeFlags(["-L", hostLib]),
         .linkedFramework("Metal"), .linkedFramework("QuartzCore"), .linkedFramework("IOSurface"),
