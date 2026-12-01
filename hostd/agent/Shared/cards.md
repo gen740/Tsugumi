@@ -6,8 +6,8 @@ Read with `read demo:reference/cards.md`. File fields: `read demo:reference/proj
 ## Implementing a Draft
 
 One project_shell command writes the Card's files under definitions/<id>/ and rebinds its wire ends in tsugumi.json;
-when it exits 0 they are saved as one edit. The command sees tsugumi.json as saved. Programs not on the shell's PATH
-(jq, for example) run through `nix shell nixpkgs#<pkg> -c <cmd>`. README.md stays as the person wrote it.
+when it exits 0 they are saved as one edit. The command sees tsugumi.json as saved. Programs not on the shell's PATH run
+through `nix shell nixpkgs#<pkg> -c <cmd>`. README.md stays as the person wrote it.
 
 A wire end on the implemented Card names its port: an incoming end the input's name in _card.json `inputs`, an
 outgoing end a field of `Outputs` in _outputs.fbs. A trigger's output port is `out`.

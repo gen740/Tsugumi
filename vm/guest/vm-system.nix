@@ -32,6 +32,17 @@
   gnutar,
   gzip,
   python3,
+  jq,
+  git,
+  curl,
+  diffutils,
+  patch,
+  file,
+  which,
+  procps,
+  unzip,
+  zip,
+  xz,
   nix,
   attic-client,
   cachix,
@@ -50,6 +61,17 @@ let
     gnutar
     gzip
     python3
+    jq
+    git
+    curl
+    diffutils
+    patch
+    file
+    which
+    procps
+    unzip
+    zip
+    xz
     nix
     attic-client
     cachix
