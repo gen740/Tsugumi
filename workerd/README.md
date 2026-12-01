@@ -26,8 +26,7 @@ termination after the one-second cancellation grace.
 
 Closing the resident management socket ends the pool and its active leases. A
 workerd failure fails the core's worker requests. `--workerd PATH` selects
-the service executable. By default it lives beside the fallback
-`tsugumi-worker`.
+the service executable. By default it lives beside `tsugumi-worker`.
 
 ## Invocation boundary
 
