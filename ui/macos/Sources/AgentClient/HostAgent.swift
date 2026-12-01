@@ -64,9 +64,9 @@ public struct HostAgent: @unchecked Sendable {
     switch registration.status {
     case .enabled: return
     case .requiresApproval: throw approvalNeeded
-    case .notFound:
-      throw CoreHostFailure(code: .unavailable, message: "The app carries no host service agent \(label)")
     default:
+      // An agent never registered reports notFound as well as notRegistered;
+      // register() then says whether the bundle carries it.
       do { try registration.register() } catch {
         if registration.status == .requiresApproval { throw approvalNeeded }
         throw CoreHostFailure(code: .unavailable, message: "The host service agent could not be registered: \(error.localizedDescription)")

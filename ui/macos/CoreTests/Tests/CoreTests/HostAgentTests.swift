@@ -92,8 +92,17 @@ import TsugumiTestSupport
     #expect(Registration(.requiresApproval).registered == 0)
   }
 
+  /// SMAppService reports an agent never registered as notFound too.
+  @Test func aNeverRegisteredAgentReportedNotFoundIsRegistered() throws {
+    let registration = Registration(.notFound)
+    try agent(registration).prepare()
+    #expect(registration.registered == 1)
+  }
+
   @Test func anAppWithoutTheAgentFileFails() {
-    #expect(throws: CoreHostFailure.self) { try agent(Registration(.notFound)).prepare() }
+    #expect(throws: CoreHostFailure.self) {
+      try agent(Registration(.notFound, afterRegister: .notFound)).prepare()
+    }
   }
 
   @Test func theUpdateUnregistersTheAgent() {
