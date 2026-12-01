@@ -534,12 +534,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
                   "(provider stop reason: " +
                   reply.stop_reason + "; configured output limit: " +
                   std::to_string(config.max_tokens) +
-                  " tokens). The provider ended the tool call with malformed "
-                  "or incomplete JSON; "
-                  "no local argument byte limit was applied. Nothing was "
-                  "executed. "
-                  "Send fewer edits per call and resend a complete JSON "
-                  "object; check string escaping.",
+                  " tokens). Nothing was executed.",
               true,
               {},
               {}};

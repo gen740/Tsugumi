@@ -897,6 +897,8 @@ struct ModelStream {
         throw ProviderError("model closed an unknown content block");
       auto& block = it->second;
       block.closed = true;
+      // A call without arguments streams an empty input: that is {}.
+      if (block.has_arguments && block.arguments.empty()) block.arguments = "{}";
       if (block.has_arguments)
         block.value["input"] =
             ValidToolArguments(block.arguments) ? block.arguments : "{}";

@@ -175,6 +175,28 @@ TEST_F(ToolArguments, MalformedToolArgumentsReportReceivedBytesAndOutputLimit) {
   EXPECT_EQ(messages[1].content[0].input, arguments);
 }
 
+TEST_F(ToolArguments, EmptyStreamedArgumentsCallTheToolWithAnEmptyObject) {
+  model.Queue(AnthropicTool("no-arguments", "project_inspect", ""));
+  model.Queue(AnthropicText("Inspected."));
+  std::vector<std::string> received;
+  hooks.execute_tool = [&](const auto& call, auto) {
+    received.push_back(call.arguments);
+    return agent::ToolResult{};
+  };
+  agent::ContentBlock question;
+  question.text = "Inspect the project.";
+  messages.push_back(
+      {"user", {question}, {}, {}, agent::ProviderAPI::AnthropicMessages});
+  const auto result = agent::Runtime().Run(
+      config, "system", messages,
+      {{"project_inspect", "inspect", R"({"type":"object"})"}}, {}, hooks,
+      &context);
+  EXPECT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
+  ASSERT_EQ(received.size(), 1u);
+  EXPECT_EQ(received.front(), "{}");
+  EXPECT_EQ(messages[1].content[0].input, "{}");
+}
+
 TEST_F(ToolArguments, OutputLimitReportsArgumentsWithoutExecutingAnyCall) {
   config.max_tokens = 2345;
   const std::string arguments = "{\"edits\":[";
