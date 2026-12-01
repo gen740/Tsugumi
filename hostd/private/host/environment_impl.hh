@@ -131,6 +131,9 @@ struct Environments::Impl {
   // environment_start.cc: the launch plan, starting and stopping.
   // A guest reads the folders the project asks for from its running core.
   auto RefreshRequirements(Entry& entry) -> void;
+  // RefreshRequirements of a core that reads as ready; false when the core
+  // turns out to have exited (its exit was reported while it was waited for).
+  auto RefreshRunningRequirements(Entry& entry) -> bool;
   auto WriteBindings(const Entry& entry,
                      const Tsugumi::State::HostPathBindingsT& bindings) -> void;
   auto PrepareControl(const Entry& entry) -> void;

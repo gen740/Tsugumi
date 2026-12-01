@@ -37,6 +37,24 @@ auto Environments::Impl::RefreshRequirements(Entry& entry) -> void {
   if (options.process->Guest())
     entry.requirements = options.process->Requirements(entry.state);
 }
+auto Environments::Impl::RefreshRunningRequirements(Entry& entry) -> bool {
+  using namespace std::chrono_literals;
+  try {
+    RefreshRequirements(entry);
+    return true;
+  } catch (const std::exception&) {
+    // A core that has just died still looks ready until its exit is
+    // reported: in the shared VM the exit reaches this host through the
+    // helper after the core's clients saw their connections close (and come
+    // back to start it again). Wait for that report before giving up.
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (CheckDeath(entry)) return false;
+      std::this_thread::sleep_for(50ms);
+    }
+    throw;
+  }
+}
 auto Environments::Impl::WriteBindings(
     const Entry& entry, const Tsugumi::State::HostPathBindingsT& bindings)
     -> void {
@@ -155,22 +173,23 @@ auto Environments::Impl::Start(Entry& entry,
   CheckDeath(entry);
   if (ReadReady(entry)) {
     const auto previous = CurrentMounts(entry);
-    RefreshRequirements(entry);
-    const auto next = Plan(entry);
-    // The guest keeps the folders of its start: replacing the shares of a
-    // running project leaves it with files it can no longer reach, so a
-    // different plan starts the project again.
-    if (options.process->Guest() && next.mounts != previous) {
-      if (options.process->Busy(entry.state))
-        throw std::runtime_error(
-            "Stop the active run before changing shared host folders");
-      Stop(entry);
-    } else {
-      WriteBindings(entry, next.host_path_bindings);
-      entry.mounted = next.mounts;
-      Authorize(entry);
-      Notify(entry);
-      return;
+    if (RefreshRunningRequirements(entry)) {
+      const auto next = Plan(entry);
+      // The guest keeps the folders of its start: replacing the shares of a
+      // running project leaves it with files it can no longer reach, so a
+      // different plan starts the project again.
+      if (options.process->Guest() && next.mounts != previous) {
+        if (options.process->Busy(entry.state))
+          throw std::runtime_error(
+              "Stop the active run before changing shared host folders");
+        Stop(entry);
+      } else {
+        WriteBindings(entry, next.host_path_bindings);
+        entry.mounted = next.mounts;
+        Authorize(entry);
+        Notify(entry);
+        return;
+      }
     }
   }
   // A previously known process with an unresponsive endpoint still owns the
