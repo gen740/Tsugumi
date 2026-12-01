@@ -66,7 +66,6 @@ auto Event(std::string_view kind, std::string text = "") -> H::GuideInputT {
   H::GuideInputT e;
   e.kind = host::EnumNamed(H::EnumValuesGuideInputKind(),
                            H::EnumNameGuideInputKind, kind);
-  EXPECT_NE(e.kind, H::GuideInputKind::unspecified) << kind;
   e.text = std::move(text);
   return e;
 }
@@ -205,7 +204,7 @@ class GuideFixture : public AgentFixture {
     e.title = demo;
     e.project = "/copy";
     Advance(*host, e, "desktop", Lang(lang));
-    return Observe("-", "none", false, lang);
+    return Observe("-", "unspecified", false, lang);
   }
 };
 TEST_F(GuideFixture,

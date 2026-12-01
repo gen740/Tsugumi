@@ -199,7 +199,8 @@ auto McpOAuth(sql::Db& db, const H::Request& request, uint64_t id)
         .bind(3, Text(p->match_code()));
     if (!row.step()) return Fail(id, FailureCode::invalid_request);
     H::McpAuthorizationT out;
-    // The status column keeps the enum's names (and "code" once redeemed).
+    // A grant found by its handle holds one of the enum's names: the handle
+    // is cleared when it moves on to "code" or "connected".
     out.status = host::EnumNamed(H::EnumValuesMcpAuthorizationStatus(),
                                  H::EnumNameMcpAuthorizationStatus, row.text(1));
     if (out.status != H::McpAuthorizationStatus::pending) {
