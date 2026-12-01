@@ -202,7 +202,14 @@ auto NixRunner::prepared(const std::string& card, const std::string& key,
 NixRunner::~NixRunner() { evaluator_.reset(); }
 
 auto NixRunner::lock_source(const std::string& url) -> NixSource {
-  return evaluator().lock_source(url);
+  try {
+    return evaluator().lock_source(url);
+  } catch (const Failed&) {
+    throw;
+  } catch (const std::exception& e) {
+    throw Failed(FailureKind::nix_failed,
+                 "locking " + url + " failed: " + e.what(), {{"url", url}});
+  }
 }
 
 NixEvaluator& NixRunner::evaluator() {

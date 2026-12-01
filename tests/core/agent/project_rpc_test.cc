@@ -208,6 +208,26 @@ TEST_F(AgentProjectFixture, AgentTemplateWritesRespectExclusions) {
       << hidden.View();
 }
 
+TEST_F(AgentProjectFixture, AnUnfetchableLockInputIsANixFailureTheModelSees) {
+  constexpr auto kUrl = "github:unreachable-owner/missing-404";
+  StartProject(
+      false,
+      std::string(R"({"name":"Locks","nixPath":[{"name":"broken","url":")") +
+          kUrl + R"("}],"canvas":{"cards":[],"connections":[]}})");
+  const auto conversation = Conversation("lock-failure");
+  // The test evaluator cannot fetch any source, as for a URL that is gone.
+  model.Queue(AnthropicTool("lock", "nix_path_lock_update",
+                            R"({"name":"broken"})"));
+  model.Queue(AnthropicText("LOCK_FAILURE_REPORTED"));
+  ASSERT_TRUE(Send(conversation, "Update the lock.").Code().empty());
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("LOCK_FAILURE_REPORTED"));
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[1].contains("nix_failed")) << requests[1];
+  EXPECT_TRUE(requests[1].contains(kUrl)) << requests[1];
+  EXPECT_TRUE(requests[1].contains("cannot fetch sources")) << requests[1];
+}
+
 TEST_F(AgentProjectFixture, MissingCollectSchemaReportsTypedFailureAndPath) {
   Write(
       directory.path / "project/definitions/share/_card.json",
