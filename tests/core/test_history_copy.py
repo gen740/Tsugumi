@@ -71,7 +71,7 @@ def test_a_newer_database_on_the_vm_disk_becomes_the_copy(core_factory, project,
     (live / "runs.sqlite.copied").unlink()
     with closing(sqlite3.connect(live / "runs.sqlite")) as db, db:
         target = db.execute("SELECT target FROM runs").fetchone()[0]
-        db.execute("INSERT INTO runs(run_id, state, target, propagate) VALUES('99', ?, ?, 1)",
+        db.execute("INSERT INTO runs(run_id, state, target, propagate, partial_run, uses_partial_result) VALUES('99', ?, ?, 1, 0, 0)",
                    (RunState.succeeded, target))
     assert "99" not in copied_runs(project)
     client = daemon.start().connect()
