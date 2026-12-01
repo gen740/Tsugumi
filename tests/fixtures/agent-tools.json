@@ -99,7 +99,7 @@
   },
   {
     "name": "run",
-    "description": "Start a run from card at base_rev; propagate (default true) also runs the Cards downstream. wait_seconds waits until the run ends. Returns its state, active and finished Cards and up to five failed Cards with log tails.",
+    "description": "Start a run from card at base_rev: a trigger, or a Card whose inputs an earlier run saved; propagate (default true) also runs the Cards downstream. wait_seconds waits until the run ends. Returns its state, active and finished Cards and up to five failed Cards with log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

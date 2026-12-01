@@ -753,7 +753,8 @@ Catalog::Catalog() {
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "Start a run from card at base_rev; propagate (default "
+                 ? "Start a run from card at base_rev: a trigger, or a Card "
+                   "whose inputs an earlier run saved; propagate (default "
                    "true) also runs the Cards downstream."
                  : "Read a run's state: run_id, or the active run, else the "
                    "latest.") +
