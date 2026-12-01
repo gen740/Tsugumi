@@ -26,12 +26,14 @@ Use `project_copy` to transfer an explicit list of `{from,to}` files from an att
 `attached_folder_read` and Agent `project_file_read` return bounded pages: default 256 KiB, maximum 1 MiB, with total size and continuation offsets. A 200 MB attached file reads only the requested page. The UI can still fetch every page. Model-facing pages may be smaller to preserve valid JSON and correct continuation offsets within the tool-result budget. Use `project_copy` to move large files.
 
 `project_shell` needs no decision: it runs only in the shared VM (other
-environments do not offer it). The command runs with bash as the project's
-non-root user, with the VM's environment for a project. It has no sandbox of
-its own, by design: the Agent is isolated inside the VM, which is the
-isolation boundary between the Agent and the Mac, and within the VM the
-per-project user, file permissions and the nix-daemon's rules protect the
-rest, so a second layer inside the VM is not needed
+environments do not offer it). `tsugumi-vmd` runs the command with bash as
+the project's shell user, a second non-root user of the project that cannot
+open the core's RPC socket, broker capability, run history or run scratch,
+with the VM's environment for a project. It has no sandbox of its own, by
+design: the Agent is isolated inside the VM, which is the isolation boundary
+between the Agent and the Mac, and within the VM the per-project users, file
+permissions and the nix-daemon's rules protect the rest, so a second layer
+inside the VM is not needed
 ([security](security.md#the-agents-permission-boundary)). It runs in a
 staged project-shaped working directory: a copy of the scoped Card files,
 with attached folders linked at `attached/<SHA-256(folder path)[0:16]>/` and
@@ -47,12 +49,12 @@ the VM's nix-daemon and `/nix/store` (`NIX_REMOTE=daemon`) and resolves
 names and reaches the network as the VM does.
 
 A successful, uncancelled command produces one validated save. Revision and
-file hashes detect concurrent changes. The timeout defaults to 10 seconds
-and is capped at 10 minutes (`timeout_ms` 1..600000): a first `nix shell`
-fetches nixpkgs and substitutes or builds the tool, which can take minutes;
-longer work belongs in a Card's run. Each returned stream holds up to
-256 KiB, keeping both ends when truncated. The model receives both ends within a 60,000-byte JSON
-budget. Total sizes and `full_output_path` identify complete
+file hashes detect concurrent changes. A command has no time limit of its
+own: it ends when it exits, or when the person or the turn cancels it
+(its process group gets TERM, then KILL 250 ms later). A command that wants
+a limit runs under `timeout` (coreutils is on PATH). Each returned stream
+holds up to 256 KiB, keeping both ends when truncated. The model receives
+both ends within a 60,000-byte JSON budget. Total sizes and `full_output_path` identify complete
 `.stdout` and `.stderr` files under `.tsugumi/agent-files/`.
 
 See the [RPC contract](Protocol.md#projectshell) and
