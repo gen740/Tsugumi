@@ -367,15 +367,15 @@ public actor Agent {
     return allowed
   }
 
-  private static func event(_ value: [String: Any]) -> AgentEvent? {
+  static func event(_ value: [String: Any]) -> AgentEvent? {
     let text = value["text"] as? String ?? ""
     let name = value["name"] as? String ?? ""
     let id = value["id"] as? String ?? ""
     switch value["kind"] as? Tsugumi_Agent_EventKind {
     case .text: return .text(text)
-    case .toolInput: return .toolInput(index: value["index"] as? Int ?? 0, name: name, delta: value["delta"] as? String ?? text)
-    case .toolStarted: return .toolStarted(id: id, name: name, arguments: value["arguments"] as? String ?? text)
-    case .toolFinished: return .toolFinished(id: id, name: name, ok: value["ok"] as? Bool ?? false, summary: value["summary"] as? String ?? text)
+    case .toolInput: return .toolInput(index: value["index"] as? Int ?? 0, name: name, delta: text)
+    case .toolStarted: return .toolStarted(id: id, name: name, arguments: value["input"] as? String ?? text)
+    case .toolFinished: return .toolFinished(id: id, name: name, ok: value["ok"] as? Bool ?? false, summary: text)
     case .compacting: return .compacting
     case .compacted: return .compacted
     case .retrying: return .retrying(value["message"] as? String ?? text)

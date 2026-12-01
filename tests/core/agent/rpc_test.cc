@@ -291,6 +291,18 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
   model.Queue(AnthropicText("Guide answer"));
   ASSERT_TRUE(Send(guide, "Show the demos.").Code().empty());
   EXPECT_TRUE(WaitUntilIdle(guide).contains("Guide answer"));
+  // The interfaces show the guidance from one toolStarted that carries the
+  // call's arguments as its text.
+  std::vector<std::string> shown;
+  for (const auto& raw :
+       J::Array(J::Get(J::Object(Events(guide).View()), "events"))) {
+    const auto event = J::Object(J::Get(J::Object(raw), "event"));
+    if (J::Text(event, "kind") == "toolStarted" &&
+        J::Text(event, "name") == "guide_show")
+      shown.push_back(J::Text(event, "text"));
+  }
+  ASSERT_EQ(shown.size(), 1u);
+  EXPECT_EQ(J::Text(J::Object(shown[0]), "say"), "Choose a demo.");
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 4u);
   const auto main_tools = names(J::Get(J::Object(requests[0]), "tools"));

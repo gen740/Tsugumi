@@ -206,11 +206,7 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
     if (c.role != A::ConversationRole::guide || helper)
       throw Failure(FailureCode::permission_denied,
                     "Only the guide can show guidance");
-    auto event = wire::Event(A::EventKind::toolStarted);
-    event.id = call.id;
-    event.name = call.name;
-    event.input_json = call.arguments;
-    dependencies.event(conversation, std::move(event));
+    // The interfaces show it from the call's toolStarted event.
     return {"Guidance sent to connected interfaces", false, {}, {}};
   }
   if (call.name == "delegate") {
