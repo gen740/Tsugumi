@@ -86,13 +86,10 @@ struct Turns {
   auto Summarize(const ProviderConfig& config, const std::string& instruction,
                  std::vector<Message> messages) -> std::string;
   auto SkillContent(const std::string& id,
-                    const std::vector<std::string>& names, bool automatic,
-                    std::stop_token stop,
-                    std::string* trusted_project = nullptr) -> ContentBlock;
+                    const std::vector<std::string>& names,
+                    std::stop_token stop) -> ContentBlock;
   auto SkillCatalog(const Conversation& conversation)
       -> std::pair<std::string, Tsugumi::Host::SkillsListT>;
-  auto AutomaticSkills(const std::string& id, std::stop_token stop,
-                       RuntimeHooks& hooks) -> std::string;
   auto ScopedSkillTask(const Tsugumi::Agent::ConversationSendRequest* request,
                        const Conversation& conversation)
       -> std::optional<Tsugumi::Agent::HelperTaskT>;

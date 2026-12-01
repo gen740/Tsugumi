@@ -400,7 +400,7 @@ table ProjectTrust { decision:ProjectTrustDecision; trusted_folder:string; }
 table SkillsListRequest { project_path:string; folders:[string]; conversation_id:string; }
 /// Whether a Skill (or a Skill folder: ready or unreadable) can be used.
 enum SkillStatus:ubyte { unspecified, ready, unreadable, too_large, invalid_scope }
-table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:SkillStatus; scope:[string]; scoped:bool; always:bool; }
+table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:SkillStatus; scope:[string]; scoped:bool; }
 table SkillFolder { path:string (required); status:SkillStatus; }
 table SkillsList { skills:[Skill]; folders:[SkillFolder]; }
 // provider_id keeps the existing per-connection catalogs. Only refresh needs

@@ -40,9 +40,14 @@
 #include "tsugumi/util/locked.hh"
 #include "tsugumi/util/text.hh"
 
-// The host's own reference for project files (Shared/project-files.md).
+// The host's own references (Shared/project-files.md, start.md and
+// helpers-skill.md), read on demand as demo_read reference/<name>.md.
 extern const unsigned char tsugumi_agent_project_files[];
 extern const unsigned long tsugumi_agent_project_files_size;
+extern const unsigned char tsugumi_agent_start[];
+extern const unsigned long tsugumi_agent_start_size;
+extern const unsigned char tsugumi_agent_helpers_skill[];
+extern const unsigned long tsugumi_agent_helpers_skill_size;
 
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
@@ -1198,15 +1203,25 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   auto* boundary = scope.get();
   auto args = request.args;
   const bool guide = request.role == ModelRole::Guide;
-  if (call.name == "demo_read" &&
-      json::Text(args, "path") == "reference/project-files.md")
-    return {ToolResult{std::string(reinterpret_cast<const char*>(
-                                      tsugumi_agent_project_files),
-                                  tsugumi_agent_project_files_size),
-                      false,
-                      {},
-                      {}},
-            "", false, false};
+  if (call.name == "demo_read") {
+    const auto path = json::Text(args, "path");
+    const auto reference = [&](const unsigned char* bytes, unsigned long size) {
+      return ProjectToolOutcome{
+          ToolResult{std::string(reinterpret_cast<const char*>(bytes), size),
+                     false,
+                     {},
+                     {}},
+          "", false, false};
+    };
+    if (path == "reference/project-files.md")
+      return reference(tsugumi_agent_project_files,
+                       tsugumi_agent_project_files_size);
+    if (path == "reference/start.md")
+      return reference(tsugumi_agent_start, tsugumi_agent_start_size);
+    if (path == "reference/helpers.md")
+      return reference(tsugumi_agent_helpers_skill,
+                       tsugumi_agent_helpers_skill_size);
+  }
   if (call.name == "demo_list" || call.name == "demo_read") {
     const auto policy = Exclusions(project, stop);
     return {ToolResult{call.name == "demo_list"

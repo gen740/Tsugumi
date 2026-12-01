@@ -126,7 +126,7 @@ presentation baseline receives a reset with the complete row set.
 
 Conversation reads and event observation never start a turn. The Agent service persists the operation in flight; interrupted conversations expose that operation and wait for an explicit **Resume** request or a new message. Tool receipt reconciliation remains the boundary against replaying an interrupted operation.
 
-A Skill with front matter `scope: [read]`, `scope: [read, run]` or another inline list of `read`, `write`, `run` starts directly as a scoped helper. Choose it from a Card's **Run Skill** menu, or use `$name` in chat with selected Card references. One access prompt shows the Skill source and exact Card sets before the helper starts. No main Agent delegation is involved and this approval grants no project access. `always: true` cannot be combined with `scope`: automatic application has no selected Cards and cannot enforce a helper boundary. The Skill catalog reports this as an invalid declaration with its reason. A missing or invalid declaration cannot start a scoped helper; runtime instructions cannot add access. Run cancellation is limited to this helper's own runs, whose entire execution plan was checked against its run set.
+A Skill with front matter `scope: [read]`, `scope: [read, run]` or another inline list of `read`, `write`, `run` starts directly as a scoped helper. Choose it from a Card's **Run Skill** menu, or use `$name` in chat with selected Card references. One access prompt shows the Skill source and exact Card sets before the helper starts. No main Agent delegation is involved and this approval grants no project access. The Skill catalog reports an invalid declaration with its reason. A missing or invalid declaration cannot start a scoped helper; runtime instructions cannot add access. Run cancellation is limited to this helper's own runs, whose entire execution plan was checked against its run set.
 
 The bundled `$review` reads permissions alongside their apparent uses, sources of nondeterminism, resident-worker state and the build/run boundary. `$rerun-compare` reads and reruns selected Cards under the same conditions, comparing output content by schema, digest or complete inline bytes; incomplete retained data remains unknown. They contain natural-language instructions, with Japanese and English text, rather than language-specific analysers. Findings cite `card:outer/step?file=src%2Fmain.py&lines=12-18`, which opens those source lines, and state whether they were only read or run and observed. Keep individual findings with **Keep finding as comment**; those comments carry `finding: true` and are excluded from generation requests. Nothing rechecks, resolves or deletes them automatically. Each helper's trace remains expandable in the conversation after reconnecting.
 
@@ -148,12 +148,15 @@ The clients draw anchors, position and animate the bird, open panels and perform
 
 [Start a guided tour](../Usage.md#working-with-the-agent).
 
-## Automatic Skills and project trust
+## Skills, references and project trust
 
-The built-in `helpers` Skill applies without `$helpers`. It says to delegate only
-when the person asks, how to scope independent work and what a sub-agent returns.
-A same-name override inherits automatic application. Other Skills can declare
-`always: true` in their front matter to apply without being named.
+A Skill reaches the model only when the person names it with `$name`; no Skill
+is applied automatically. The Agent reads the host's own references on demand
+with `demo_read reference/<name>.md`: `project-files` (Card and project file
+fields, Drafts, comments, runs), `start` (starting from a demo or template) and
+`helpers` (delegation, also the built-in `$helpers` Skill). The system prompt
+lists them in one line each; a helper's instruction says that its final reply
+is all its parent reads.
 
 The first opening on a machine asks “Do you trust this project?” once. The host
 remembers the canonical path and the project folder’s device and inode, shared
@@ -161,7 +164,7 @@ by Mac and Web. Replacing the folder at that path asks again; ordinary saves,
 including atomic replacement of `tsugumi.json`, keep the answer. The project’s
 General settings can change it. Projects created here and copies of
 bundled demos are trusted automatically. An untrusted project still opens for
-reading; its Skills cannot override built-ins or apply automatically, while a
+reading; its Skills cannot override built-ins, while a
 Skill explicitly selected by `$name` remains available with normal Read access.
 Trust concerns Skill instructions; it grants no Card read, write or run access.
 

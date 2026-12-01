@@ -151,7 +151,8 @@ auto Helpers::RunHelper(const std::string& conversation,
           "unscoped. Spawn capability: depth=" +
           std::to_string(task.depth.value_or(0)) +
           "; count=" + std::to_string(task.count.value_or(0)) +
-          " children over your lifetime. The host enforces this capability.";
+          " children over your lifetime. The host enforces this capability." +
+          (direct ? "" : " Your final reply is all your parent reads.");
       ConversationStore::Batch tx(*conversations, conversation);
       if (direct)
         conversations->RememberResource(
@@ -259,9 +260,8 @@ auto Helpers::RunHelper(const std::string& conversation,
   auto tools = this->tools->catalog.ModelSpecs(
       boundary->scoped() ? ModelRole::ScopedHelper : ModelRole::Helper,
       boundary->depth() > 0 && boundary->count() > 0);
-  auto system = Turns::System();
-  if (!direct) system += turns->AutomaticSkills(conversation, stop, hooks);
-  const auto result = Runtime().Run(config, system, messages, tools, stop, hooks);
+  const auto result =
+      Runtime().Run(config, Turns::System(), messages, tools, stop, hooks);
   std::string output;
   {
     std::lock_guard lock(mutex);

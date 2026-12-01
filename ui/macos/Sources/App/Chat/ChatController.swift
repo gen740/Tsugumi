@@ -25,7 +25,6 @@ struct Skill: Identifiable, Hashable {
   let path: String
   let source: String
   let attachmentFolder: String
-  var always = false
   var scoped = false
   var scope: [String] = []
 }
@@ -42,7 +41,7 @@ func availableSkills(project: URL? = nil, folders: [String], conversationID: Str
     if path == "builtin:demo" { return ChatController.demoSkill }
     let folder = s["source_folder"] as? String ?? ""
     let source = path.hasPrefix("builtin:") ? "Tsugumi" : folder == project?.appendingPathComponent("skills").path ? String(localized: "プロジェクト") : URL(fileURLWithPath: folder).lastPathComponent
-    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, attachmentFolder: s["attachment_folder"] as? String ?? "", always: s["always"] as? Bool ?? false, scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
+    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, attachmentFolder: s["attachment_folder"] as? String ?? "", scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
   }
   let missing = (value["folders"] as? [[String: Any]] ?? []).filter { $0["status"] as? Tsugumi_Host_SkillStatus != .ready }.compactMap { $0["path"] as? String }
   return (skills, missing)
@@ -518,7 +517,7 @@ final class ChatController {
       await stopping?.value
       do {
         skills = try await loadSkillMetadata(conversationID: agent.id)
-        guard await attachSkillFolders(skills.filter { $0.always || Set(used.map(\.name)).contains($0.name) }) else {
+        guard await attachSkillFolders(skills.filter { Set(used.map(\.name)).contains($0.name) }) else {
           events(.error(status?.message ?? RPCError.disconnected.localizedDescription))
           return
         }

@@ -193,8 +193,7 @@ auto Turns::SkillCatalog(const Conversation& c)
 
 auto Turns::SkillContent(const std::string& id,
                          const std::vector<std::string>& requested,
-                         bool automatic, std::stop_token stop,
-                         std::string* trusted_project) -> ContentBlock {
+                         std::stop_token stop) -> ContentBlock {
   const auto c = preparation.with(
       [&](auto& state) { return state.conversations.GetConversation(id); });
   const auto [path, catalog] = SkillCatalog(c);
@@ -204,21 +203,14 @@ auto Turns::SkillContent(const std::string& id,
   const auto selected = names;
   ContentBlock result;
   for (const auto& skill : catalog.skills) {
-    if (automatic ? !skill->always : !selected.contains(skill->name)) continue;
+    if (!selected.contains(skill->name)) continue;
     if (!skill->path.starts_with("builtin:") && !c.project.empty() &&
         dependencies.exclusions) {
       if (!exclusions) exclusions = dependencies.exclusions(c.project, stop);
-      if (exclusions->Contains(skill->path)) {
-        if (!automatic)
-          throw Failure(FailureCode::not_found, "Skill not found");
-        continue;
-      }
+      if (exclusions->Contains(skill->path))
+        throw Failure(FailureCode::not_found, "Skill not found");
     }
     names.erase(skill->name);
-    if (automatic && trusted_project &&
-        skill->source_folder ==
-            (std::filesystem::path(path) / "skills").string())
-      *trusted_project = path;
     if (skill->status != H::SkillStatus::ready)
       throw Failure(
           FailureCode::unavailable,
@@ -251,24 +243,9 @@ auto Turns::SkillContent(const std::string& id,
     }
     result.text += "\n[Skill " + skill->name + "]\n" + bytes;
   }
-  if (!automatic && !names.empty())
+  if (!names.empty())
     throw Failure(FailureCode::invalid_request, "Unknown selected Skill");
   return result;
-}
-
-auto Turns::AutomaticSkills(const std::string& id, std::stop_token stop,
-                            RuntimeHooks& hooks) -> std::string {
-  std::string trusted_project;
-  auto text = SkillContent(id, {}, true, stop, &trusted_project).text;
-  if (!trusted_project.empty()) {
-    hooks.check_project_trust = [this, project = std::move(trusted_project)] {
-      std::lock_guard lock(mutex);
-      if (!host_access.project_trusted(project))
-        throw Failure(FailureCode::permission_denied,
-                      "Project Skill trust was revoked; start a new turn");
-    };
-  }
-  return text;
 }
 
 auto Turns::ScopedSkillTask(const A::ConversationSendRequest* p,
@@ -312,7 +289,7 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
   if (p->skill_names() && p->skill_names()->size()) {
     std::vector<std::string> names;
     for (const auto* name : *p->skill_names()) names.push_back(name->str());
-    const auto selected = SkillContent(c.id, names, false, stop);
+    const auto selected = SkillContent(c.id, names, stop);
     text += selected.text;
     resources.insert(resources.end(), selected.resource_ids.begin(),
                      selected.resource_ids.end());
@@ -526,8 +503,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                                           ? A::OperationKind::compact
                                           : A::OperationKind::model);
                   auto hooks = dependencies.hooks(id);
-                  const auto system = System(role == A::ConversationRole::guide) +
-                                      AutomaticSkills(id, stop, hooks);
+                  const auto system = System(role == A::ConversationRole::guide);
                   if (action == A::Action::Compact) {
                     Runtime().Compact(config, system, messages,
                                       dependencies.specs(role == A::ConversationRole::guide), stop,

@@ -1,7 +1,6 @@
 ---
 name: helpers
 description: A helper you can use when a part of the work needs one: what it sees, returns and costs
-always: true
 ---
 You do the work yourself. If a part needs it, you can hand it to a helper: another Agent that delegate starts for
 one task. It begins with only its instruction and the Cards in
@@ -23,6 +22,3 @@ requirements, shared decisions, whether to run), waiting, and reading and checki
   subgraph definitions stay with the parent. Guarded edits apply to current state; a stale whole-document project_save is refused.
   A helper with depth and count (both 0 by default) may start count helpers of its own, each with a smaller depth
   and Card sets within its own; depth 0 cannot start any. The main Agent has no such limit.
-
-As a helper, your final reply is all your parent reads: what changed, the ids you created, what remains, failures
-with their causes, and whether you ran or read the evidence, in a few lines.
