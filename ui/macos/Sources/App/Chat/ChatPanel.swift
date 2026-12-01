@@ -49,6 +49,54 @@ struct ChatHeader: View {
 
 }
 
+extension Notification.Name {
+  /// A UI script's text for the chat input (UIScript `chatdraft`).
+  static let chatDraft = Notification.Name("tsugumi.chat.draft")
+}
+
+/// The chat input's box with "+", the text and send (in this order). On one
+/// line they sit side by side; on several, the text takes the whole width and
+/// "+" (left) and send (right) a row under it. One layout for both keeps the
+/// text editor, and its focus, while the text grows.
+struct ComposerLayout: Layout {
+  var multiline: Bool
+  var spacing: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard subviews.count == 3 else { return .zero }
+    let width = proposal.width ?? 320
+    let attach = subviews[0].sizeThatFits(.unspecified), send = subviews[2].sizeThatFits(.unspecified)
+    let row = max(attach.height, send.height)
+    if multiline {
+      let text = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+      return CGSize(width: width, height: text.height + spacing + row)
+    }
+    let text = subviews[1].sizeThatFits(ProposedViewSize(width: textWidth(width, attach, send), height: nil))
+    return CGSize(width: width, height: max(text.height, row))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 3 else { return }
+    let attach = subviews[0].sizeThatFits(.unspecified), send = subviews[2].sizeThatFits(.unspecified)
+    if multiline {
+      let text = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+      subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: text.height))
+      let row = bounds.minY + text.height + spacing + max(attach.height, send.height) / 2
+      subviews[0].place(at: CGPoint(x: bounds.minX, y: row), anchor: .leading, proposal: .unspecified)
+      subviews[2].place(at: CGPoint(x: bounds.maxX, y: row), anchor: .trailing, proposal: .unspecified)
+    } else {
+      subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+      subviews[1].place(at: CGPoint(x: bounds.minX + attach.width + spacing, y: bounds.midY), anchor: .leading,
+                        proposal: ProposedViewSize(width: textWidth(bounds.width, attach, send), height: nil))
+      subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    }
+  }
+
+  private func textWidth(_ width: CGFloat, _ attach: CGSize, _ send: CGSize) -> CGFloat {
+    max(0, width - attach.width - send.width - 2 * spacing)
+  }
+}
+
 struct DetachedChatPanel: View {
   let session: ProjectSession
   let chat: ChatController
@@ -103,6 +151,8 @@ struct ChatPanel: View {
   @State private var follow = ChatFollow()
   @State private var scrollPosition = ScrollPosition(edge: .bottom)
   @FocusState private var inputFocused: Bool
+  /// The input box's width, for the text's lines.
+  @State private var composerWidth: CGFloat = 320
   @State private var flashing = false
 
   var body: some View {
@@ -315,13 +365,28 @@ struct ChatPanel: View {
         }
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
       }
-      VStack(spacing: 4) {
+      // A pill: "+", the text, send. Text beyond its one line: a rounded box,
+      // the text over a row with "+" and send.
+      let multiline = composerMultiline
+      ComposerLayout(multiline: multiline, spacing: Self.composerSpacing) {
+        Menu {
+          Button("選択した Card を参照に追加") { if let tab { for k in tab.selection.sorted() { chat.addReference(.card(k)) } } }
+            .disabled(tab?.selection.isEmpty ?? true)
+          Button("フォルダを添付…") { chooseFolder() }
+            .disabled(chat.attaching || !session.connected)
+        } label: { Image(systemName: chat.attaching ? "hourglass" : "plus") }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .frame(width: Self.composerButton, height: Self.composerButton)
+          .contentShape(Circle())
+          .help("参照・フォルダを添付")
+          .accessibilityLabel("参照・フォルダを添付")
         // Starts one line high and grows with the text (up to a limit).
         ZStack(alignment: .topLeading) {
           // Gone while typing (and while an input method composes, which the
           // text binding does not see yet).
           if input.isEmpty && !inputFocused {
             Text("メッセージ（\(prefs.sendKey == .returnKey ? "Return" : "⌘Return") で送信）")
+              .lineLimit(1)
               .foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 1)
               .allowsHitTesting(false)
           }
@@ -367,51 +432,60 @@ struct ChatPanel: View {
               return .handled
             }
         }
-        HStack(spacing: 8) {
-          Menu {
-            Button("選択した Card を参照に追加") { if let tab { for k in tab.selection.sorted() { chat.addReference(.card(k)) } } }
-              .disabled(tab?.selection.isEmpty ?? true)
-            Button("フォルダを添付…") { chooseFolder() }
-              .disabled(chat.attaching || !session.connected)
-          } label: { Image(systemName: chat.attaching ? "hourglass" : "paperclip") }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("参照・フォルダを添付")
-          // The model, as quiet text under the input (a menu, not a pop-up box).
-          Button { modelMenu.show() } label: {
-            HStack(spacing: 3) {
-              Text(modelLabel).lineLimit(1)
-              Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
+        .padding(.horizontal, multiline ? Self.composerTextInset : 0)
+        if chat.busy {
+          Button(action: chat.cancel) {
+            Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold))
+              .foregroundStyle(.white)
+              .frame(width: Self.composerButton, height: Self.composerButton)
+              .background(Circle().fill(Color.accentColor))
+              .contentShape(Circle())
           }
           .buttonStyle(.plain)
-          .fixedSize()
-          .background(ModelMenuAnchor(menu: modelMenu))
-          .disabled(!chat.provider.isRemote)
-          .help("モデル（接続先: \(chat.provider.name)）")
-          thoughtsToggle
-          Spacer()
-          Text("\(chat.usage.inputTokens / 1000)k").font(.caption2).foregroundStyle(.tertiary)
-            .help(String(localized: "直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 \(chat.usage.cacheReadTokens)、キャッシュに書いた量 \(chat.usage.cacheWriteTokens)"))
-          if chat.busy {
-            Button(action: chat.cancel) { Image(systemName: "stop.circle.fill").font(.title2) }
-              .buttonStyle(.borderless)
-              .help("回答を停止（Workflow の実行は止まりません）")
-              .accessibilityLabel("回答を停止")
-          } else {
-            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-              .buttonStyle(.borderless)
-              .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.connected || !chat.available || chat.attaching)
-              .help(prefs.sendKey == .returnKey ? "送信（Return）" : "送信（⌘Return）")
-              .accessibilityLabel("送信")
+          .help("回答を停止（Workflow の実行は止まりません）")
+          .accessibilityLabel("回答を停止")
+        } else {
+          Button(action: send) {
+            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+              .foregroundStyle(.white)
+              .frame(width: Self.composerButton, height: Self.composerButton)
+              .background(Circle().fill(canSend ? Color.accentColor : Color.secondary.opacity(0.35)))
+              .contentShape(Circle())
           }
+          .buttonStyle(.plain)
+          .disabled(!canSend)
+          .help(prefs.sendKey == .returnKey ? "送信（Return）" : "送信（⌘Return）")
+          .accessibilityLabel("送信")
         }
       }
-      .padding(.horizontal, 8).padding(.vertical, 6)
-      .background(.background, in: RoundedRectangle(cornerRadius: 12))
-      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(inputFocused ? 0.5 : 0.25)))
+      .padding(.horizontal, Self.composerPadding)
+      .padding(.top, multiline ? 8 : Self.composerPadding).padding(.bottom, Self.composerPadding)
+      .background(.background, in: composerShape(multiline))
+      .overlay(composerShape(multiline).strokeBorder(.secondary.opacity(inputFocused ? 0.5 : 0.25)))
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { composerWidth = $0 }
+      // The conversation's settings, as quiet text under the input (menus, not pop-up boxes).
+      HStack(spacing: 10) {
+        Button { modelMenu.show() } label: {
+          HStack(spacing: 3) {
+            Text(modelLabel).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .background(ModelMenuAnchor(menu: modelMenu))
+        .disabled(!chat.provider.isRemote)
+        .help("モデル（接続先: \(chat.provider.name)）")
+        thoughtsToggle
+        Spacer(minLength: 0)
+        Text("\(chat.usage.inputTokens / 1000)k").font(.caption).foregroundStyle(.tertiary)
+          .fixedSize()
+          .help(String(localized: "直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 \(chat.usage.cacheReadTokens)、キャッシュに書いた量 \(chat.usage.cacheWriteTokens)"))
+      }
+      .padding(.horizontal, 12)
     }
     .padding(10)
     .task {
@@ -434,6 +508,7 @@ struct ChatPanel: View {
       await chat.refreshModelBinding()
     }
     .onChange(of: shown) { if shown { Task { await chat.refreshModelSettings() } } }
+    .onReceive(NotificationCenter.default.publisher(for: .chatDraft)) { input = ($0.object as? String) ?? "" }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
       guard let window = notification.object as? NSWindow, window === modelMenu.anchor?.window else { return }
       Task { await chat.refreshModelSettings() }
@@ -472,10 +547,48 @@ struct ChatPanel: View {
     if panel.runModal() == .OK, !panel.urls.isEmpty { foldersToAttach = panel.urls }
   }
 
-  /// Rough text height for the growing input (17 pt per line).
+  private static let composerButton: CGFloat = 26
+  private static let composerSpacing: CGFloat = 6
+  private static let composerPadding: CGFloat = 4
+  /// The text's inset in the rounded box (none in the pill: "+" and send are beside it).
+  private static let composerTextInset: CGFloat = 5
+  /// The text editor's own margins around its lines.
+  private static let editorMargins: CGFloat = 10
+
+  /// The width the text's lines have: beside "+" and send in the pill, or the box's whole width.
+  private func lineWidth(multiline: Bool) -> CGFloat {
+    let inner = composerWidth - 2 * Self.composerPadding - Self.editorMargins
+    return max(40, multiline ? inner - 2 * Self.composerTextInset : inner - 2 * (Self.composerButton + Self.composerSpacing))
+  }
+
+  private static let inputFont = NSFont.preferredFont(forTextStyle: .body)
+
+  /// The lines the text takes at a width (paragraphs wrapped by their measured width).
+  private func inputLines(width: CGFloat) -> Int {
+    input.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { lines, paragraph in
+      let w = (String(paragraph) as NSString).size(withAttributes: [.font: Self.inputFont]).width
+      return lines + max(1, Int((w / width).rounded(.up)))
+    }
+  }
+
+  /// The text no longer fits on the pill's one line.
+  private var composerMultiline: Bool {
+    input.contains("\n") || inputLines(width: lineWidth(multiline: false)) > 1
+  }
+
+  /// Text height for the growing input (17 pt per line).
   private var inputHeight: CGFloat {
-    let lines = input.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + max(1, ($1.count + 39) / 40) }
-    return CGFloat(lines) * 17 + 4
+    // (a little narrower than measured: lines break between words)
+    CGFloat(inputLines(width: lineWidth(multiline: composerMultiline) - 12)) * 17 + 4
+  }
+
+  private var canSend: Bool {
+    !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.connected && chat.available && !chat.attaching
+  }
+
+  /// A capsule on one line (half its height), a large rounded rectangle on several.
+  private func composerShape(_ multiline: Bool) -> RoundedRectangle {
+    RoundedRectangle(cornerRadius: multiline ? 18 : (Self.composerButton + 2 * Self.composerPadding) / 2, style: .continuous)
   }
 
   @ViewBuilder private func row(_ item: ChatController.Item) -> some View {
@@ -641,11 +754,15 @@ struct ChatPanel: View {
     Button {
       if drawThoughts { drawThoughts = false } else if drawThoughtsAsked { drawThoughts = true } else { askThoughts = true }
     } label: {
-      Image(systemName: drawThoughts ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
-        .font(.caption)
-        .foregroundStyle(drawThoughts ? Color.accentColor : .secondary)
+      HStack(spacing: 3) {
+        Image(systemName: drawThoughts ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
+        Text("思考の過程を描く").lineLimit(1)
+      }
+      .font(.caption)
+      .foregroundStyle(drawThoughts ? Color.accentColor : .secondary)
+      .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(.plain)
     .disabled(ThoughtSummarizer.config() == nil)
     .help(drawThoughts
       ? String(localized: "思考の過程を描く: オン（使った token: 入力 \(chat.thoughts.usage.inputTokens)、出力 \(chat.thoughts.usage.outputTokens)）")
