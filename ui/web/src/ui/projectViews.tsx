@@ -18,6 +18,7 @@ import { L } from '../i18n'
 import { TrustedFoldersSettings } from './trustedFolders'
 import { RevisionEdit, RevisionEditNotice } from './revisionEdit'
 import { CardSecretsSettings } from './cardSecrets'
+import { HostDevicesSettings } from './hostDevices'
 import { HostPathsSettings } from './hostPaths'
 import { newCardItems, TemplatePicker } from './cardTemplates'
 
@@ -156,12 +157,13 @@ export function CardDatabaseView({ session, definition }: { session: ProjectSess
 
 // ---- Project settings --------------------------------------------------------------
 
-export type ProjectSettingsPane = 'general' | 'history' | 'cache' | 'secrets' | 'hostPaths'
+export type ProjectSettingsPane = 'general' | 'history' | 'cache' | 'secrets' | 'hostPaths' | 'hostDevices'
 export const PROJECT_SETTINGS_PANES: { id: ProjectSettingsPane; title: string; icon: string }[] = [
   { id: 'general', title: L('名前と実行環境'), icon: 'folder.badge.gearshape' },
   { id: 'history', title: L('実行履歴'), icon: 'clock.arrow.circlepath' },
   { id: 'cache', title: L('ビルドキャッシュ'), icon: 'shippingbox' },
   { id: 'hostPaths', title: L('ホストパス'), icon: 'folder' },
+  { id: 'hostDevices', title: L('ホストデバイス'), icon: 'cable.connector' },
   { id: 'secrets', title: L('Card シークレット'), icon: 'key' },
 ]
 
@@ -173,6 +175,7 @@ export function ProjectSettingsContent({ pane, session }: { pane: ProjectSetting
     case 'history': return <RunHistorySettings key={session.key} session={session} />
     case 'cache': return <CacheSettings key={session.key} session={session} />
     case 'hostPaths': return <HostPathsSettings key={session.key} session={session} />
+    case 'hostDevices': return <HostDevicesSettings key={session.key} session={session} />
     case 'secrets': return <CardSecretsSettings key={session.key} session={session} />
   }
 }

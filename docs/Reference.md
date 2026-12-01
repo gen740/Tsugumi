@@ -65,7 +65,7 @@ Each `definitions/<card id>/_card.json` uses the fields for its type. **R** mean
 | `pushOutputs` | O | — | — | — | — | — | — | `"project"` |
 | `recordViews` | O | — | — | — | — | — | — | `"project"` |
 | `sandbox` | O | — | — | — | — | — | — | All four restrictions enabled, both limits `0` |
-| `grants` | O | — | — | — | — | — | — | `network` and `gui` are `false`, `hostPaths` is empty |
+| `grants` | O | — | — | — | — | — | — | `network` and `gui` are `false`, `hostPaths` and `devices` are empty |
 | `systems` | O | — | — | — | — | — | — | `["aarch64-linux", "x86_64-linux", "aarch64-darwin"]` |
 | `secrets` | O | — | — | — | — | — | — | `[]` |
 | `notification` | — | — | — | O | — | — | — | `{"title": "", "body": "", "sound": "dekita"}` |
@@ -75,7 +75,7 @@ Each `definitions/<card id>/_card.json` uses the fields for its type. **R** mean
 - `recordLogs`, `recordIO` and `recordViews` use `"project"` to inherit the owning project's value, `"on"` to enable recording, or `"off"` to disable it.
 - `pushOutputs` uses `"project"` to inherit the owning project's value, `"on"` to publish build outputs, or `"off"` to stop future uploads. Already published paths stay in the cache.
 - Omitted members of `sandbox`, `sandbox.limits` and `grants` use the same defaults as when the entire object is omitted. The sandbox's four booleans are `filesystem`, `pid`, `ipc` and `identity`. Its `limits` object declares `cpu` in cores (0 through 256, fractional values allowed) and `memoryMiB` in MiB (0 through 1048576). Zero means no limit for either resource.
-- `grants` contains the booleans `network` and `gui`. An optional `hostPaths` array lists grants. Each entry requires a `name` declared in the containing project and a boolean `write`. Use `false` for read-only access. The optional project `hostPaths` array contains `name` and `description`; host settings store the folder binding.
+- `grants` contains the booleans `network` and `gui`. An optional `hostPaths` array lists grants. Each entry requires a `name` declared in the containing project and a boolean `write`. Use `false` for read-only access. The optional project `hostPaths` array contains `name` and `description`; host settings store the folder binding. An optional `devices` array lists names of devices declared in the containing project. The optional project `devices` array contains `name`, `description` and `kind` (`serial` or `usb`); host settings store the device binding.
 - `systems` lists the Nix systems the Card works on, at least one and without duplicates: `"aarch64-linux"`, `"x86_64-linux"`, `"aarch64-darwin"` or `"x86_64-darwin"`. A worker whose native system is in the list builds and runs the Card natively. Any other worker builds and runs the first entry, which needs a matching emulator. Which worker runs the Card does not depend on this list.
 - `notification` is what a checkpoint tells the person when a run reaches it: `title` (`""` uses the Card's title, at most 256 bytes), `body` (at most 4096 bytes) and `sound` (`""`, a preset name or the project-relative path of a sound file in the project's `sounds/` folder, such as `sounds/bell.wav`). `title` and `body` take `${input}` and `${input.a.b}` ([Checkpoints](design/Workflow.md#checkpoints)).
 - `secrets` lists the names of credentials provided to the process by hostd as environment variables. The project stores the names only.

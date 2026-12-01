@@ -60,6 +60,18 @@ table HostPath {
   description:string (required);
 }
 
+/// serial: a character device of a serial port (/dev/ttyUSB0, /dev/cu.*).
+/// usb: one USB device, chosen by vendor and product id and optionally its
+/// serial number.
+enum DeviceKind:ubyte { serial, usb }
+
+/// A device the user binds on the machine running the project.
+table Device {
+  name:string (required);
+  description:string (required);
+  kind:DeviceKind = null;
+}
+
 table Project {
   name:string (required);
   nixPath:[NixPathEntry] (required);
@@ -84,6 +96,8 @@ table Project {
   boundary:Boundary;
   /// Optional. The project describes each folder; host settings supply it.
   hostPaths:[HostPath];
+  /// Optional. The project declares each device; host settings bind it.
+  devices:[Device];
   /// The root project's worker invocation budget for the entire run. Zero
   /// prevents any worker invocation from starting.
   runWorkerLimit:ulong = null;

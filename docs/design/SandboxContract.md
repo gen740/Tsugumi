@@ -77,6 +77,26 @@ Card. A `write: false` grant makes the mount read-only. On a Mac, use the
 shared Linux VM for this grant. The GUI grant requires a native Linux worker
 with a usable Wayland or X11 socket.
 
+A Card can also grant devices (`grants.devices`): serial ports, and USB
+devices such as measurement instruments and JTAG programmers. The project
+declares each device with a name, a description and a kind (`serial` or
+`usb`); the person binds the name on each machine in host settings (hostd's
+`HostDeviceSetRequest`, kept in `host-device-bindings.bin` of the project's
+control folder). A device grant requires `sandbox.filesystem`. When the Card
+starts, the core resolves the binding to one device node and checks that the
+node exists and that the core's user can read and write it; otherwise the
+Card fails with that fact (`not_found`, `value_conflict` when several USB
+devices match, `permission_denied`). The worker gets `TSUGUMI_DEVICE_<NAME>`.
+
+| Worker | Serial | USB |
+| --- | --- | --- |
+| Native Linux with bubblewrap | The node, `--dev-bind` at `/dev/tsugumi/<name>` | `vvvv:pppp[:serial]` resolved through sysfs to `/dev/bus/usb/BBB/DDD`, bound at that path; the device's sysfs directory read-only, linked from `/sys/bus/usb/devices/<name>` |
+| Native macOS with Seatbelt | `file-read*`, `file-write*` and `file-ioctl` on the node's literal path | Unavailable |
+| Shared Linux VM, remote workers, packed apps | Unavailable | Unavailable |
+
+Native macOS keeps rejecting host-path grants; device grants do not change
+that policy, since Seatbelt can allow exactly one node by its literal path.
+
 Granted I/O is a side effect of the Card. For example, a network grant lets
 the Card retrieve external data. Tsugumi's own run traffic uses the project
 core and worker channels. See [permission approval](security.md#the-agents-permission-boundary)

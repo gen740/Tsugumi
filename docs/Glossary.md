@@ -25,7 +25,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 | **Trial** | The word the [Principles](Philosophy.md#principles) use for a **Run**; the two are the same |
 | **Invocation** | One call of a Card within a Run. A Card in a loop is invoked many times in one run. An invocation is not a run |
 | **Action** | What an invocation does within its run. A pure action closes within the run; random numbers drawn from a seed are part of it ([Principles](Philosophy.md#principles)) |
-| **Side effect** | An operation of an invocation that interacts with the real world: what it takes in (the network, host files in `grants.hostPaths`, the time) and what may leave a trace (the network, host files, the screen). The user manages it ([Principles](Philosophy.md#principles), [Side effects](CardGuide.md#side-effects)) |
+| **Side effect** | An operation of an invocation that interacts with the real world: what it takes in (the network, host files in `grants.hostPaths`, devices in `grants.devices`, the time) and what may leave a trace (the network, host files, the screen). The user manages it ([Principles](Philosophy.md#principles), [Side effects](CardGuide.md#side-effects)) |
 | **Batch** | An ordered set of values sent together on one wire. A run list or a batch input can produce several invocations for one trigger. An ordinary FlatBuffers vector is one value, not a batch |
 | **Implementation label** | The name of one implementation: a run list entry's `label`. Shown in the history and used to pair members when comparing runs |
 | **Stage** | A step within an invocation: schema generation, Nix evaluation, build, run, output validation, saving ([Inspect a stage](RunHistory.md#inspect-an-invocation)) |

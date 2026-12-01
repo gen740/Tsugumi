@@ -63,6 +63,24 @@ auto Environments::Impl::WriteBindings(
       flat::encode<Tsugumi::State::HostPathBindings>(bindings),
       options.process->Guest() ? 0644 : 0600);
 }
+auto Environments::Impl::WriteDeviceBindings(const Entry& entry) -> void {
+  Tsugumi::State::HostDeviceBindingsT bindings;
+  const auto id = fs::read_file(std::filesystem::path(entry.state.project) /
+                                ".tsugumi/project-id");
+  if (options.host_devices && !options.process->Guest() && id &&
+      crypto::is_short_id(*id))
+    for (const auto& binding : options.host_devices(*id).bindings) {
+      auto value = std::make_unique<Tsugumi::State::HostDeviceBindingT>();
+      value->key = binding->scope + binding->name;
+      value->kind = binding->kind;
+      value->device = binding->device;
+      bindings.bindings.push_back(std::move(value));
+    }
+  fs::write_atomic(std::filesystem::path(entry.state.control_dir) /
+                       "host-device-bindings.bin",
+                   flat::encode<Tsugumi::State::HostDeviceBindings>(bindings),
+                   0600);
+}
 auto Environments::Impl::PrepareControl(const Entry& entry) -> void {
   PrivateDirectory(
       std::filesystem::path(entry.state.control_dir).parent_path());
@@ -185,6 +203,7 @@ auto Environments::Impl::Start(Entry& entry,
         Stop(entry);
       } else {
         WriteBindings(entry, next.host_path_bindings);
+        WriteDeviceBindings(entry);
         entry.mounted = next.mounts;
         Authorize(entry);
         Notify(entry);
@@ -274,6 +293,7 @@ auto Environments::Impl::Start(Entry& entry,
     // Recorded before the launch: a launch that fails after the process has
     // started (its reply was lost) leaves a process holding these mounts.
     WriteBindings(entry, launch.host_path_bindings);
+    WriteDeviceBindings(entry);
     entry.mounted = launch.mounts;
     launch.stop = start_stop.get_token();
     if (!launch.stop.stop_requested()) entry.pid = LaunchInSlot(entry, launch);

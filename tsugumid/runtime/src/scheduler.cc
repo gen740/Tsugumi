@@ -2500,8 +2500,11 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     throw Failed(FailureKind::validation_failed, msg,
                  {{"count", std::to_string(errors.size())}});
   }
-  for (const auto& path : plan.build_candidates)
-    svc_.host_path_binds(*doc->resolution->find(path));
+  for (const auto& path : plan.build_candidates) {
+    const auto& node = *doc->resolution->find(path);
+    svc_.host_path_binds(node);
+    svc_.device_binds(node);
+  }
   RunSummaryData s;
   s.status.state = RunState::queued;
   s.status.rev = doc->rev;

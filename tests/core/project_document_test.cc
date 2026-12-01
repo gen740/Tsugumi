@@ -8,6 +8,7 @@
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "permissions.hh"
 #include "worker_selection.hh"
 
 namespace tsugumi {
@@ -235,6 +236,12 @@ TEST(ProjectDocument, RejectsInvalidValuesAndNames) {
               "grants.hostPaths.write"},
           {R"({"type":"code","grants":{"network":false,"gui":false,"hostPaths":[{"name":"data","path":"/data","write":false}]}})",
            "path"},
+          CardCase{
+              R"({"type":"code","grants":{"network":false,"gui":false,"devices":["Jtag"]}})",
+              "grants.devices"},
+          CardCase{
+              R"({"type":"code","grants":{"network":false,"gui":false,"devices":["jtag","jtag"]}})",
+              "duplicate grants.devices"},
       }) {
     SCOPED_TRACE(patch);
     Invalid([&] { parse_card_json("card", test::card_json(patch)); }, error);
@@ -344,6 +351,61 @@ TEST_F(ProjectStructure, EnforcesDefinitionAndExternalOwnershipAtEveryLevel) {
   Invalid(load, "definitions/child/README.md");
   Put("definitions/child/README.md", test::readme(""));
   Invalid(load, "title must be non-empty");
+}
+
+TEST_F(ProjectStructure, DeviceGrantsTakeTheKindTheirProjectDeclares) {
+  const auto project = [&](std::string_view devices) {
+    Put("tsugumi.json",
+        test::project_json(
+            R"({"devices":)" + std::string(devices) +
+            R"(,"canvas":{"cards":[{"id":"fpga"},{"id":"plain"}],"connections":[]}})"));
+  };
+  project(
+      R"([{"name":"jtag","description":"Board cable","kind":"usb"},)"
+      R"({"name":"console","description":"UART","kind":"serial"}])");
+  Define(
+      "", "fpga",
+      R"({"type":"code","grants":{"network":false,"gui":false,"devices":["jtag","console"]}})");
+  Define("", "plain", R"({"type":"code"})");
+  const auto doc = load_from_disk(root);
+  const auto graph = resolve(*doc, [](const std::string&) {
+    return std::optional<std::string>{};
+  });
+  EXPECT_EQ(graph->find({"fpga"})->settings.grants.devices,
+            (std::vector<DeviceGrant>{{"jtag", DeviceKind::usb},
+                                      {"console", DeviceKind::serial}}));
+  EXPECT_TRUE(graph->find({"plain"})->settings.grants.devices.empty());
+  // A new device grant is a widening the person approves.
+  const auto plain = resolve(*doc, [](const std::string&) {
+    return std::optional<std::string>{};
+  });
+  EXPECT_EQ(permissions::widenings(graph.get(), *plain),
+            std::vector<std::string>{});
+  Define("", "plain",
+         R"({"type":"code","grants":{"network":false,"gui":false,"devices":["console"]}})");
+  const auto widened = resolve(*load_from_disk(root), [](const std::string&) {
+    return std::optional<std::string>{};
+  });
+  EXPECT_EQ(permissions::widenings(graph.get(), *widened),
+            std::vector<std::string>{"device plain console"});
+  // The description does not change what a run does; the kind does.
+  const auto fingerprint = execution_fingerprint(*load_from_disk(root));
+  project(
+      R"([{"name":"jtag","description":"Another cable","kind":"usb"},)"
+      R"({"name":"console","description":"UART","kind":"serial"}])");
+  EXPECT_EQ(execution_fingerprint(*load_from_disk(root)), fingerprint);
+  project(
+      R"([{"name":"jtag","description":"Board cable","kind":"serial"},)"
+      R"({"name":"console","description":"UART","kind":"serial"}])");
+  EXPECT_NE(execution_fingerprint(*load_from_disk(root)), fingerprint);
+  project(R"([{"name":"jtag","description":"Board cable"}])");
+  Invalid([&] { load_from_disk(root); }, "devices.kind");
+  project(
+      R"([{"name":"jtag","description":"a","kind":"usb"},)"
+      R"({"name":"jtag","description":"b","kind":"usb"}])");
+  Invalid([&] { load_from_disk(root); }, "duplicate devices name jtag");
+  project(R"([{"name":"jtag","description":"Board cable","kind":"usb"}])");
+  Invalid([&] { load_from_disk(root); }, "unknown device 'console'");
 }
 
 TEST_F(ProjectStructure, ResolvesRecordSettingsAgainstTheCardProject) {

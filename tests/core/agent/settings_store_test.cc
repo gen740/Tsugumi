@@ -505,6 +505,57 @@ TEST_F(HostPolicyTest, HostPathBindingsAreScopedAndSurviveReopening) {
   bind.remove = true;
   EXPECT_TRUE(Call(bind)->value.AsHostPathBindings()->bindings.empty());
 }
+TEST_F(HostPolicyTest, HostDeviceBindingsAreScopedAndCheckedByKind) {
+  using Kind = Tsugumi::Document::DeviceKind;
+  Open();
+  H::HostDeviceListRequestT list;
+  list.project_id = "abcdef";
+  const auto initial = Call(list);
+  ASSERT_NE(initial->value.AsHostDevices(), nullptr);
+  EXPECT_TRUE(initial->value.AsHostDevices()->bindings.empty());
+  H::HostDeviceSetRequestT serial;
+  serial.project_id = list.project_id;
+  serial.name = "console";
+  serial.kind = Kind::serial;
+  // A serial binding names a character device of this host.
+  serial.device = "relative";
+  EXPECT_NE(Call(serial)->value.AsFailure(), nullptr);
+  serial.device = directory.path.string();
+  EXPECT_NE(Call(serial)->value.AsFailure(), nullptr);
+  serial.device = "/dev/null";
+  ASSERT_NE(Call(serial)->value.AsHostDevices(), nullptr);
+  H::HostDeviceSetRequestT usb;
+  usb.project_id = list.project_id;
+  usb.scope = "externals/child/";
+  usb.name = "jtag";
+  usb.kind = Kind::usb;
+  for (const auto* invalid : {"0403", "0403:60100", "0403:6010:", "ABCD:6010",
+                              "0403:6010:has space"}) {
+    usb.device = invalid;
+    EXPECT_NE(Call(usb)->value.AsFailure(), nullptr) << invalid;
+  }
+  // A USB device need not be connected when it is bound.
+  usb.device = "0403:6010:210251A08870";
+  ASSERT_NE(Call(usb)->value.AsHostDevices(), nullptr);
+  Open();
+  const auto stored = Call(list);
+  ASSERT_NE(stored->value.AsHostDevices(), nullptr);
+  const auto& bindings = stored->value.AsHostDevices()->bindings;
+  ASSERT_EQ(bindings.size(), 2u);
+  EXPECT_EQ(bindings[0]->scope, "");
+  EXPECT_EQ(bindings[0]->name, "console");
+  EXPECT_EQ(bindings[0]->kind, Kind::serial);
+  EXPECT_EQ(bindings[0]->device, "/dev/null");
+  EXPECT_EQ(bindings[1]->scope, "externals/child/");
+  EXPECT_EQ(bindings[1]->kind, Kind::usb);
+  EXPECT_EQ(bindings[1]->device, "0403:6010:210251A08870");
+  // What the environment writes for a core carries no available devices.
+  EXPECT_TRUE(service->HostDevices(list.project_id).available.empty());
+  list.project_id = "ghjkmp";
+  EXPECT_TRUE(Call(list)->value.AsHostDevices()->bindings.empty());
+  usb.remove = true;
+  EXPECT_EQ(Call(usb)->value.AsHostDevices()->bindings.size(), 1u);
+}
 TEST_F(HostPolicyTest, KeysAreStoredInHostdAndStatusAgreesWithResolution) {
   Open();
   EXPECT_FALSE(Status().configured);

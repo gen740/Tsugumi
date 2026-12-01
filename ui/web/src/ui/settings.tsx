@@ -51,7 +51,8 @@ function paneStorage(p: ProjectSettingsPane, s: ProjectSession): string {
     case 'general': return L('このプロジェクト（{0}/tsugumi.json）', name)
     case 'history': return L('このプロジェクトの実行環境（{0}/.tsugumi/runs.sqlite）', name)
     case 'cache': return L('このプロジェクトの実行環境（このホスト）')
-    case 'hostPaths': return L('プロジェクトの tsugumi.json とこのホストの hostd')
+    case 'hostPaths':
+    case 'hostDevices': return L('プロジェクトの tsugumi.json とこのホストの hostd')
     case 'secrets': return L('このホストの hostd（このプロジェクト用、値は表示されません）')
   }
 }

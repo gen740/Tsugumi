@@ -689,6 +689,8 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `CardSecretSetRequest` | `project_id: string` (required), `name: string` (required), `value: string`, `remove: bool` |
 | `HostPathListRequest` | `project_id: string` (required) |
 | `HostPathSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `path: string`, `remove: bool` |
+| `HostDeviceListRequest` | `project_id: string` (required) |
+| `HostDeviceSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `kind: Tsugumi.Document.DeviceKind`, `device: string`, `remove: bool` |
 | `RunCategoryDeleteRequest` | `project_id: string` (required), `run_id: string` (required), `category: Tsugumi.RPC.RunRecordCategory`, `op_id: string` (required) |
 | `TemplateListRequest` | `project_id: string` (required) |
 | `HostTemplateAddRequest` | `addition: TemplateAdd` (required) |

@@ -4,6 +4,7 @@
 // file of its control folder. Nothing here is a project document.
 
 include "data.fbs";
+include "project_document.fbs";
 
 namespace Tsugumi.State;
 
@@ -75,6 +76,22 @@ table HostPathBinding {
 /// the shared VM, whose daemon runs as another user.
 table HostPathBindings {
   bindings:[HostPathBinding];
+}
+
+/// The device bound to one device name of the project.
+table HostDeviceBinding {
+  /// The Card folder's project-relative scope followed by the name.
+  key:string;
+  kind:Tsugumi.Document.DeviceKind;
+  /// serial: the device node's path. usb: vvvv:pppp or vvvv:pppp:serial,
+  /// with the vendor and product ids in lowercase hexadecimal.
+  device:string;
+}
+/// control/host-device-bindings.bin: the devices a run may open, written by
+/// hostd and read by the daemon when it starts a Card; mode 0600. hostd
+/// writes no bindings for a daemon in the shared VM.
+table HostDeviceBindings {
+  bindings:[HostDeviceBinding];
 }
 
 // ---- --prepare-cards ----------------------------------------------------------

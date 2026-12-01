@@ -52,6 +52,11 @@ std::vector<std::string> widenings(const Resolution* before,
       else if (f.write && !had->write)
         out.push_back("host_folder_write " + key + " " + f.name);
     }
+    // A declared name opens the device the person bound on this host.
+    for (const auto& device : s.grants.devices)
+      if (!b || !std::ranges::contains(b->settings.grants.devices, device.name,
+                                       &DeviceGrant::name))
+        out.push_back("device " + key + " " + device.name);
     // A declared name receives the value the host keeps for the project.
     for (const auto& name : s.secrets)
       if (!b || !std::ranges::contains(b->settings.secrets, name))

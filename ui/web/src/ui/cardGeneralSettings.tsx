@@ -159,6 +159,7 @@ export function GeneralCategory({ model }: { model: CardEditorModel }) {
             </Row>
           ))}
           <Row><HostFoldersEditor model={model} /></Row>
+          <Row><DevicesEditor model={model} /></Row>
           <Row label={L('Card シークレット')} help={L('シークレット名を 1 行に 1 つ指定します。')}>
             <TextField value={(arr(get(def, 'secrets')) ?? []).map(x => str(x)).join('\n')} multiline rows={3}
               onChange={value => model.setSetting('secrets', value ? value.split('\n') : undefined)} />
@@ -248,6 +249,39 @@ function HostFoldersEditor({ model }: { model: CardEditorModel }) {
         </div>
       })}
       {!available.length && <div className="caption secondary">{L('フォルダ名はプロジェクト設定の「ホストパス」で宣言できます。')}</div>}
+    </div>
+  )
+}
+
+function DevicesEditor({ model }: { model: CardEditorModel }) {
+  const granted = (arr(get(get(model.definition, 'grants'), 'devices')) ?? []).map(x => str(x) ?? '')
+  const scope = model.session.projectPrefix(path(model.cardKey).slice(0, -1))
+  const project = scope ? model.session.external(scope)?.project : model.session.project
+  const available = (arr(get(project, 'devices')) ?? []).flatMap((entry) => {
+    const name = str(get(entry, 'name'))
+    return name && !granted.includes(name) ? [name] : []
+  })
+  const set = (list: string[]) => setGrant(model, 'devices', list.length ? list : undefined)
+  return (
+    <div className="col gap6 fill">
+      <div className="row center">
+        <span>{L('ホストのデバイスへのアクセスを許可する')}</span>
+        <span className="spacer" />
+        <Button disabled={!available.length} onClick={(e) => showMenu(e, available.map(name => ({
+          label: name,
+          action: () => set([...granted, name]),
+        })))}>{L('デバイスを追加…')}</Button>
+      </div>
+      {granted.map((name, i) => (
+        <div key={name} className="row gap6 center host-folder">
+          <div className="col flex1 min0">
+            <span className="callout">{name}</span>
+            <span className="caption secondary">TSUGUMI_DEVICE_{name.toUpperCase()}</span>
+          </div>
+          <Button kind="borderless" iconOnly icon="minus.circle" help={L('削除')} onClick={() => set(granted.filter((_, j) => j !== i))} />
+        </div>
+      ))}
+      {!available.length && <div className="caption secondary">{L('デバイス名はプロジェクト設定の「ホストデバイス」で宣言できます。')}</div>}
     </div>
   )
 }

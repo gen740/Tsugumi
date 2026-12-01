@@ -105,6 +105,7 @@ const BASE: Record<string, string> = {
   tray: 'M2 9.5 3.8 3h8.4L14 9.5v3.8H2zM2 9.5h3.5l.8 1.5h3.4l.8-1.5H14',
   'text.alignleft': 'M2 3.5h12M2 6.5h8M2 9.5h12M2 12.5h8',
   'folder.badge.plus': 'M1.8 3.5h4.4l1.4 1.6h6.6v7.9H1.8zM8 7.4v3.6M6.2 9.2h3.6',
+  'cable.connector': 'M5.5 1.5v3M10.5 1.5v3M3.5 4.5h9v3.2a4.5 4.5 0 0 1-9 0zM8 12.2v2.3',
   'arrow.clockwise': 'M13 8a5 5 0 1 1-1.6-3.7M13.4 2.2v2.8h-2.8',
   'checkmark': 'M3 8.5 6.4 12 13 4.5',
   'exclamationmark.circle': 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM8 4.8v4M8 10.9v.2',

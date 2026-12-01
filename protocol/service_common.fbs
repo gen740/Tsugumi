@@ -117,4 +117,4 @@ table TextResult { text:string; usage:Usage; }
 
 /// What a Card's grants or sandbox options ask for, the first word of a
 /// permission request ("network <card>"). Each UI names and draws them.
-enum PermissionKind:ubyte { unspecified, network, sandbox_off, sandbox_options, gui, host_folder_read, host_folder_write, nix_source, secret }
+enum PermissionKind:ubyte { unspecified, network, sandbox_off, sandbox_options, gui, host_folder_read, host_folder_write, nix_source, secret, device }

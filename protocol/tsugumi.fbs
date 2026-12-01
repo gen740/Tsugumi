@@ -118,6 +118,8 @@ table SandboxCapabilities {
   network:IsolationGuarantee;
   gui:bool;
   host_paths:bool;
+  /// Device grants (serial and, on Linux, USB) on this service.
+  devices:bool;
 }
 
 /// An execution service registered with this project's host.

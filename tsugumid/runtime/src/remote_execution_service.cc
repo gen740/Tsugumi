@@ -757,11 +757,11 @@ auto RemoteExecutionService::prepare(const RemoteTarget& target,
   const auto& settings = node.settings;
   if (!settings.sandbox.filesystem || !settings.sandbox.pid ||
       settings.reuse_worker || settings.grants.gui ||
-      !settings.grants.host_paths.empty())
+      !settings.grants.host_paths.empty() || !settings.grants.devices.empty())
     throw Failed(
         FailureKind::unsupported,
         "remote workers require filesystem and PID isolation and do not "
-        "support worker reuse, GUI or host path grants");
+        "support worker reuse, GUI, host path or device grants");
   if (build.cancel.stop_requested())
     throw Failed(FailureKind::cancelled, "worker selection cancelled");
   auto probe = client_.probe(target.id, target.server_id, build.cancel);

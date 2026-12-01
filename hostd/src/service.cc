@@ -289,6 +289,9 @@ struct Service::State {
     options.environment.host_paths = [this](const std::string& project) {
       return host_settings->HostPaths(project);
     };
+    options.environment.host_devices = [this](const std::string& project) {
+      return host_settings->HostDevices(project);
+    };
     options.environment.reserve_project_identity =
         [this](const std::filesystem::path& root) {
           std::lock_guard lock(mutex);
@@ -1223,14 +1226,27 @@ struct Service::State {
     }
     if (host::Settings::Handles(r->value_type())) {
       Human(human);
-      std::optional<std::filesystem::path> host_path_project;
+      std::optional<std::filesystem::path> host_path_project, device_project;
       if (const auto* binding = r->value_as_HostPathSetRequest())
         host_path_project = registry.Location(binding->project_id()->str());
+      if (const auto* binding = r->value_as_HostDeviceSetRequest())
+        device_project = registry.Location(binding->project_id()->str());
       lock.unlock();
       if (host_path_project && environments)
         return environments->ChangeHostPaths(host_path_project->string(), [&] {
           return host_settings->Handle(*r, request.request_id);
         });
+      if (device_project && environments) {
+        auto reply = host_settings->Handle(*r, request.request_id);
+        const auto* result = H::GetMessage(reply.data())->payload_as_Reply();
+        if (result && result->value_as_HostDevices()) try {
+            environments->ChangeHostDevices(device_project->string());
+          } catch (const std::exception&) {
+            // The binding is saved; a project that is not running reads it
+            // when it starts.
+          }
+        return reply;
+      }
       auto reply = host_settings->Handle(*r, request.request_id);
       if (r->value_type() == H::RequestPayload::SettingsUpdateRequest) {
         const auto* result = H::GetMessage(reply.data())->payload_as_Reply();

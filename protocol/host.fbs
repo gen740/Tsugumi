@@ -136,6 +136,32 @@ table HostPathSetRequest {
   remove:bool;
 }
 table HostPathBindings { bindings:[HostPathBinding]; }
+// A device bound to a declared device name on this machine. `device` is the
+// serial port's path, or vvvv:pppp[:serial] for a USB device.
+table HostDeviceBinding {
+  scope:string;
+  name:string (required);
+  kind:Tsugumi.Document.DeviceKind;
+  device:string (required, trace_secret);
+}
+// A device hostd found on this machine when the list was requested.
+table HostDevice {
+  kind:Tsugumi.Document.DeviceKind;
+  device:string (required, trace_secret);
+  /// What the device reports about itself (USB manufacturer and product,
+  /// the node a serial link resolves to); may be empty.
+  label:string (trace_secret);
+}
+table HostDeviceListRequest { project_id:string (required); }
+table HostDeviceSetRequest {
+  project_id:string (required);
+  scope:string;
+  name:string (required);
+  kind:Tsugumi.Document.DeviceKind;
+  device:string (trace_secret);
+  remove:bool;
+}
+table HostDevices { bindings:[HostDeviceBinding]; available:[HostDevice]; }
 // Availability uses exactly the same key policy as model requests.
 table ProviderStatusRequest { profile:string (required); id:Tsugumi.Service.ProviderId; }
 // Model choices for guide/summary are read from host settings and catalogs.
@@ -820,7 +846,8 @@ union RequestPayload {
   CachePushTargetGetRequest, CachePushTargetPutRequest,
   HostReleaseRequest,
   SavedStateRequest:Tsugumi.Service.SavedStateRequest,
-  McpRegisterRequest, McpAuthorizeRequest, McpPollRequest, McpTokenRequest, McpInspectRequest, McpConnectionsRequest, McpConnectionActionRequest
+  McpRegisterRequest, McpAuthorizeRequest, McpPollRequest, McpTokenRequest, McpInspectRequest, McpConnectionsRequest, McpConnectionActionRequest,
+  HostDeviceListRequest, HostDeviceSetRequest
 }
 table Request { value:RequestPayload; }
 union ReplyPayload {
@@ -840,7 +867,8 @@ union ReplyPayload {
   ViewWindows, ViewActionResult,
   CachePushTarget, LayoutCompleted,
   SavedState:Tsugumi.Service.SavedState,
-  McpRegistration, McpWaiting, McpAuthorization, McpTokens, McpIdentity, McpConnections
+  McpRegistration, McpWaiting, McpAuthorization, McpTokens, McpIdentity, McpConnections,
+  HostDevices
 }
 table Reply { value:ReplyPayload; }
 union Payload { Request, Reply, Event }

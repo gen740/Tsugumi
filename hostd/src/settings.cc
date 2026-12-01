@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <curl/curl.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/param_build.h>
@@ -31,6 +32,7 @@
 #include "host/structured_value.hh"
 #include "tsugumi/util/c_handle.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/devices.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "tsugumi/util/text.hh"
@@ -1063,6 +1065,8 @@ auto Settings::Handles(H::RequestPayload type) -> bool {
     case H::RequestPayload::SignInStatusRequest:
     case H::RequestPayload::HostPathListRequest:
     case H::RequestPayload::HostPathSetRequest:
+    case H::RequestPayload::HostDeviceListRequest:
+    case H::RequestPayload::HostDeviceSetRequest:
     case H::RequestPayload::CardSecretListRequest:
     case H::RequestPayload::CardSecretSetRequest:
       return true;
@@ -1299,6 +1303,61 @@ auto Settings::Handle(const H::Request& request, uint64_t id) -> std::string {
         }
         return agent::wire::HostReply(id, HostPaths(project));
       }
+      case H::RequestPayload::HostDeviceListRequest:
+        lock.unlock();
+        return agent::wire::HostReply(
+            id, HostDevices(
+                    request.value_as_HostDeviceListRequest()->project_id()->str(),
+                    true));
+      case H::RequestPayload::HostDeviceSetRequest: {
+        const auto& p = *request.value_as_HostDeviceSetRequest();
+        const auto project = p.project_id()->str();
+        const auto scope = flatbuffers::GetString(p.scope());
+        const auto name = p.name()->str();
+        if (!crypto::is_short_id(project))
+          throw std::runtime_error("Invalid project id");
+        if (!ValidHostPathScope(scope) || !ValidBindingName(name))
+          throw std::runtime_error("Invalid device scope or name");
+        if (p.remove()) {
+          s.db.prepare(
+                  "DELETE FROM host_device_bindings "
+                  "WHERE project=? AND scope=? AND name=?")
+              .bind(1, project)
+              .bind(2, scope)
+              .bind(3, name)
+              .run();
+        } else {
+          const bool usb = p.kind() == Tsugumi::Document::DeviceKind::usb;
+          auto device = flatbuffers::GetString(p.device());
+          if (usb) {
+            const auto selector = devices::parse_usb_selector(device);
+            if (!selector)
+              throw std::runtime_error(
+                  "A USB device is vvvv:pppp or vvvv:pppp:serial");
+            device = selector->text();
+          } else {
+            struct stat info{};
+            if (device.contains('\0') ||
+                !std::filesystem::path(device).is_absolute())
+              throw std::runtime_error("A serial device is an absolute path");
+            if (::stat(device.c_str(), &info) != 0 || !S_ISCHR(info.st_mode))
+              throw std::runtime_error(device +
+                                       " is not a character device on this host");
+          }
+          s.db.prepare(
+                  "INSERT INTO host_device_bindings VALUES(?,?,?,?,?) "
+                  "ON CONFLICT(project,scope,name) DO UPDATE SET "
+                  "kind=excluded.kind, device=excluded.device")
+              .bind(1, project)
+              .bind(2, scope)
+              .bind(3, name)
+              .bind(4, std::string(usb ? "usb" : "serial"))
+              .bind(5, device)
+              .run();
+        }
+        lock.unlock();
+        return agent::wire::HostReply(id, HostDevices(project, true));
+      }
       case H::RequestPayload::CardSecretSetRequest: {
         const auto& p = *request.value_as_CardSecretSetRequest();
         const auto project = p.project_id()->str(), name = p.name()->str();
@@ -1449,6 +1508,48 @@ auto Settings::HostPaths(const std::string& project) -> H::HostPathBindingsT {
     binding->path = rows.text(2);
     out.bindings.push_back(std::move(binding));
   }
+  return out;
+}
+
+auto Settings::HostDevices(const std::string& project, bool available)
+    -> H::HostDevicesT {
+  if (!crypto::is_short_id(project))
+    throw std::runtime_error("Invalid project id");
+  using Kind = Tsugumi::Document::DeviceKind;
+  H::HostDevicesT out;
+  {
+    auto& s = *state_;
+    std::lock_guard lock(s.mutex);
+    auto rows = s.db.prepare(
+        "SELECT scope,name,kind,device FROM host_device_bindings "
+        "WHERE project=? ORDER BY scope,name");
+    rows.bind(1, project);
+    while (rows.step()) {
+      auto binding = std::make_unique<H::HostDeviceBindingT>();
+      binding->scope = rows.text(0);
+      binding->name = rows.text(1);
+      binding->kind = rows.text(2) == "usb" ? Kind::usb : Kind::serial;
+      binding->device = rows.text(3);
+      out.bindings.push_back(std::move(binding));
+    }
+  }
+  if (!available) return out;
+  for (auto& port : devices::serial_ports()) {
+    auto device = std::make_unique<H::HostDeviceT>();
+    device->kind = Kind::serial;
+    device->device = std::move(port.path);
+    device->label = std::move(port.label);
+    out.available.push_back(std::move(device));
+  }
+#ifdef __linux__
+  for (const auto& usb : devices::usb_devices()) {
+    auto device = std::make_unique<H::HostDeviceT>();
+    device->kind = Kind::usb;
+    device->device = usb.selector().text();
+    device->label = usb.label();
+    out.available.push_back(std::move(device));
+  }
+#endif
   return out;
 }
 

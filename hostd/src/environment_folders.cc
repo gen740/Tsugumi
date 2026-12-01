@@ -142,4 +142,13 @@ auto Environments::ChangeHostPaths(const std::string& project,
   }
   return reply;
 }
+auto Environments::ChangeHostDevices(const std::string& project) -> void {
+  auto operation = impl_->BeginOperation();
+  auto [entry, path] = impl_->EntryFor(project);
+  std::lock_guard lock(entry->mutex);
+  entry->CheckPresent();
+  entry->state.project = std::move(path);
+  impl_->CheckDeath(*entry);
+  if (impl_->ReadReady(*entry)) impl_->WriteDeviceBindings(*entry);
+}
 }  // namespace tsugumi::host
