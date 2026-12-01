@@ -930,13 +930,16 @@ TEST(RunHistory, CardIndexesBelongToTheirRun) {
   History history(folder.path / "runs.sqlite");
   with_definitions(history);
   history.write_sync([&](sql::Db& db) {
-    // The same paths in another order, and a Card that never runs.
+    // A Card's index is its order of first record in the run: the same
+    // paths recorded in another order, and a Card that never runs.
     accept_run(db, "1", {{{"a"}, {}, {"out"}}, {{"b"}, {"in"}, {}}});
     accept_run(db, "2", {{{"b"}, {"in"}, {}},
                          {{"a"}, {}, {"out"}},
                          {{"idle"}, {}, {}}});
     for (const auto* run : {"1", "2"})
-      for (const auto* card : {"a", "b"}) {
+      for (const auto* card : std::string_view(run) == "1"
+                                  ? std::vector<const char*>{"a", "b"}
+                                  : std::vector<const char*>{"b", "a"}) {
         auto record = finished(run, {card}, 1, 1, CardState::succeeded, {});
         History::put_status(db, record.summary);
         history.complete_invocation(db, record);
