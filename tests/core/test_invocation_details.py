@@ -3,6 +3,7 @@
 import json
 import shutil
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import add_worker
 from harness.scenario import Gate, Project, run, wait_run
 from harness.document import set_param
@@ -40,7 +41,7 @@ def test_parameters_are_recorded_for_failed_cancelled_and_never_started_cards(co
     failed_run = run(client, "fails")
     assert wait_run(client, failed_run).state == RunState.failed
     cancelled_run = run(client, "stopped")
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     client.call("RunCancelRequest", runId=cancelled_run)
     assert wait_run(client, cancelled_run).state == RunState.cancelled
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import add_worker, worker_project
 from harness.observations import decode_scalar, read_output, read_pages
 from harness.scenario import FILE_OUTPUT, Gate, Project, run, wait_run
@@ -51,7 +52,7 @@ def test_scratch_is_erased_when_the_invocation_ends(core_factory, project, tmp_p
         gate.action(), last,
     ])
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     working = Path(record.read_text())
     if not working.exists():
         # A Linux sandbox mounts the call's scratch tmp folder as the Card's
@@ -134,7 +135,7 @@ def test_startup_collects_interrupted_artifacts_delete_markers_and_scratch(
     gate = Gate(tmp_path, "running")
     worker_project(client, project, tmp_path, [gate.action()])
     interrupted = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     owner = artifacts / interrupted
     orphan = [
         owner / "outer" / "inner" / "@1" / "0",

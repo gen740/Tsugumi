@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import add_worker, worker_project
 from harness.observations import decode_scalar, read_output
 from harness.scenario import FILE_OUTPUT, Gate, Project, run, wait_run
@@ -61,7 +62,7 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
     ], inputs=[{"name": "ready"}])
     graph.connect("source", "ready", "sink", "ready").save(client)
     run_id = run(client, "source", propagate=True)
-    staged.wait()
+    staged.wait(timeout=TIMEOUT)
     artifact_id = key_file.read_text()
     assert not client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
     assert not client.call("ArtifactListRequest", runId=run_id).artifacts
@@ -70,7 +71,7 @@ def test_transient_artifact_opens_without_a_port_id_then_expires(
         client.call("ArtifactReadRequest", artifactId=artifact_id, member="scratch.txt")
     assert pending.value.kind == "not_found"
     staged.release()
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     [artifact] = client.call("ArtifactListRequest", artifactIds=[artifact_id]).artifacts
     assert text(artifact.artifactId) == artifact_id
     [producing_run] = client.call("RunHistoryRequest", artifactsOnly=True).runs

@@ -24,8 +24,8 @@ class Gate:
         self.entered = directory / (name + ".started")
         self.released = directory / (name + ".release")
 
-    def wait(self):
-        wait_for_file(self.entered)
+    def wait(self, *, timeout):
+        wait_for_file(self.entered, timeout=timeout)
 
     def release(self):
         self.released.touch()

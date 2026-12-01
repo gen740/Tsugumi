@@ -40,7 +40,7 @@ from Tsugumi.Worker.WorkerPayload import WorkerPayload
 from Tsugumi.Worker.WorkerResult import WorkerResultT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness.file_events import wait_for_file  # noqa: E402
+from harness.file_events import TIMEOUT, wait_for_file  # noqa: E402
 
 # Keep the child silent until the accounting test releases it.
 SPIN = "import os, sys\nwhile not os.path.exists(sys.argv[1]): sum(range(10000))"
@@ -175,7 +175,7 @@ class Worker:
             marker = Path(release)
             while not marker.exists():
                 self.check_cancel()
-                if wait_for_file(marker, exited=self.changed.fileno()) is not None:
+                if wait_for_file(marker, timeout=TIMEOUT, exited=self.changed.fileno()) is not None:
                     break
                 self.changed.recv(4096)
         self.check_cancel()

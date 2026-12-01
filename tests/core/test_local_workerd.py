@@ -8,7 +8,7 @@ import pytest
 
 from harness.daemon import WORKERD
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
-from harness.file_events import wait_for_exit
+from harness.file_events import TIMEOUT, wait_for_exit
 from harness.scenario import Gate, Project, run, wait_run
 from test_run_scoped_workers import counter_project, observed
 from tsugumi_client import RpcFailure, path, text
@@ -47,11 +47,11 @@ def test_core_crash_ends_the_service_owning_an_active_worker(core_factory, proje
         sources={"scenario.json": json.dumps({"actions": [gate.action()]})},
     ).save(client)
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     owner = json.loads(service_marker.read_text())
     assert owner["parent_pid"] == daemon.proc.pid
     daemon.stop(crash=True)
-    wait_for_exit(owner["pid"])
+    wait_for_exit(owner["pid"], timeout=TIMEOUT)
     daemon.start()
     status = daemon.connect().call("RunStatusRequest", runId=run_id)
     assert status.state == RunState.failed
@@ -75,7 +75,7 @@ def test_resident_connection_returns_with_its_call_counter(core_factory, project
     owner = json.loads(service_marker.read_text())
     assert owner["parent_pid"] == daemon.proc.pid
     daemon.stop(crash=True)
-    wait_for_exit(owner["pid"])
+    wait_for_exit(owner["pid"], timeout=TIMEOUT)
     daemon.start()
     client = daemon.connect()
     next_run = run(client, "seed", propagate=True)
@@ -97,7 +97,7 @@ def test_running_card_rejects_definition_edit_and_retires_after_save(core_factor
 
     project_with("old").save(client)
     current = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     try:
         with pytest.raises(RpcFailure) as error:
             project_with("new").save(client)
@@ -154,7 +154,7 @@ def test_resident_worker_counts_cpu_time_from_its_call(core_factory, project, tm
     run_id = run(client, "seed", propagate=True)
     busy = active_row(client, run_id, lambda r: r.invocation == 1 and (r.cpuMs or 0) >= 1000)
     assert busy.cpuMs >= 1000
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     try:
         row = active_row(client, run_id, lambda r: r.invocation == 2 and r.cpuMs is not None)
         time.sleep(2.5)
@@ -183,7 +183,7 @@ def test_local_cpu_time_includes_its_build_and_stays_in_history(core_factory, pr
     ).save(client)
     built = run(client)
     try:
-        gate.wait()
+        gate.wait(timeout=TIMEOUT)
         running_cpu = active_row(client, built, lambda r: r.cpuMs is not None).cpuMs
         assert running_cpu >= build_cpu
     finally:

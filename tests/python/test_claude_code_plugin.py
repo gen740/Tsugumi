@@ -24,7 +24,7 @@ import pytest
 
 from harness.control import read_host_ready
 from harness.document import NATIVE_SYSTEM
-from harness.file_events import terminate_process, wait_for_file
+from harness.file_events import TIMEOUT, terminate_process, wait_for_file
 from conftest import BUILD, CLI, HOSTD, TSUGUMID, WEB_ROOT, write_project, write_card
 
 from harness.demos import demos_dir
@@ -77,7 +77,7 @@ def _stop_matching_processes(*arguments: str, socket_directory: str | None = Non
                                          capture_output=True, text=True)
             if f"TSUGUMI_SOCKET_DIR={socket_directory}" not in environment.stdout.split():
                 continue
-        terminate_process(int(pid), grace=None)
+        terminate_process(int(pid), timeout=TIMEOUT, grace=None)
 
 
 def stop_resident_services(root: Path, *, vm_helper: Path | None = None):
@@ -293,6 +293,19 @@ def external_conversation(user: UserAgent) -> str:
     return ids[0]
 
 
+def poll_events(events, what, match, *, timeout):
+    """The conversation events that match, polled until timeout seconds pass."""
+    deadline = time.monotonic() + timeout
+    while True:
+        listed = events()
+        found = [e for e in listed if match(e)]
+        if found:
+            return found
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"no {what} within {timeout}s; events: {[(e['kind'], e.get('id')) for e in listed]}")
+        time.sleep(0.01)
+
+
 @pytest.mark.parametrize(("tool", "cancellation"), [
     ("run_status", "immediate"), ("run_status", "notification"), ("run", "kill"), ("run_status", "stdio_close"),
 ])
@@ -327,12 +340,10 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
             mcp.notify("notifications/cancelled", {"requestId": request_id})
             assert mcp.receive(request_id)["result"]["isError"]
             return
-        wait_for_file(root / "mock/web-wait.started")
-        while True:
-            started = [e.get("id") for e in events() if e["kind"] == "toolStarted" and e.get("id") not in previous]
-            if started:
-                break
-            time.sleep(0.01)
+        wait_for_file(root / "mock/web-wait.started", timeout=TIMEOUT)
+        started = [e.get("id") for e in poll_events(
+            events, "the external call's toolStarted",
+            lambda e: e["kind"] == "toolStarted" and e.get("id") not in previous, timeout=60)]
         assert len(started) == 1
         if cancellation == "notification":
             mcp.notify("notifications/cancelled", {"requestId": request_id, "reason": "test Stop"})
@@ -343,11 +354,8 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
             waiting.p.kill()
             waiting.p.wait(10)
         # No push event is available for an external call ending after disconnect.
-        while True:
-            finished = [e for e in events() if e["kind"] == "toolFinished" and e.get("id") == started[0]]
-            if finished:
-                break
-            time.sleep(0.01)
+        finished = poll_events(events, f"toolFinished of {started[0]}",
+                               lambda e: e["kind"] == "toolFinished" and e.get("id") == started[0], timeout=60)
         assert not finished[0]["ok"]
     finally:
         (root / "mock/web-wait.release").write_text("release")

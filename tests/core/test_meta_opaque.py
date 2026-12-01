@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.document import (
     card_document, card_readme, card_table, comments_table, document_fields, project_table,
 )
@@ -48,7 +49,7 @@ def test_saves_while_busy_keep_the_run_on_its_execution_revision(core_factory, p
     worker_project(client, project, tmp_path, [gate.action(), {"op":"output", "port":"out", "type":"string", "value":"done"}])
     before = client.call("ProjectInspectRequest")
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     try:
         document = document_fields(before.project)
         document["name"] = "Renamed"

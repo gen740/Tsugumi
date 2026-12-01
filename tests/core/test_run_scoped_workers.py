@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.file_events import wait_for_exit
+from harness.file_events import TIMEOUT, wait_for_exit
 from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
 from harness.observations import decode_scalar, read_output
 from harness.scenario import Gate, Project, run, wait_run
@@ -70,7 +70,7 @@ def observed(client, run_id, port):
 
 def assert_gone(home_record):
     home = json.loads(home_record.read_text())
-    wait_for_exit(home["pid"])
+    wait_for_exit(home["pid"], timeout=TIMEOUT)
     assert not Path(home["path"]).exists()
     return home["pid"]
 
@@ -117,7 +117,7 @@ def test_an_interrupted_run_ends_its_idle_resident(core_factory, project, tmp_pa
     gate = Gate(tmp_path, "blocker")
     counter_project(client, project, home, blocker=gate)
     run_id = run(client, "seed", propagate=True)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     wait_invocation(client, run_id, "work", lambda row: row.invocation == 3 and row.state == CardState.succeeded)
     # The core runs one run at a time, so no other run can reach this resident.
     with pytest.raises(RpcFailure) as refused:

@@ -7,7 +7,7 @@ import signal
 
 import pytest
 
-from harness.file_events import wait_for_file
+from harness.file_events import TIMEOUT, wait_for_file
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
 from projects import card, conn, run_and_wait, start_run, wait_invocation, wait_run, write_nix_project as write
@@ -202,11 +202,11 @@ def test_stopped_resident_can_interrupt_a_large_send(core_factory, tmp_path, sto
     gate = Path(log(c, run_id, "resident").strip())
     with gate.open("w"):
         pass
-    wait_for_file(gate.with_name("stopped"))
+    wait_for_file(gate.with_name("stopped"), timeout=TIMEOUT)
     go.touch()
     # The first invocation's child can only see this marker after it has
     # observed the next call on the same resident's socket.
-    wait_for_file(gate.with_name("sending"))
+    wait_for_file(gate.with_name("sending"), timeout=TIMEOUT)
     if stop != "shutdown":
         if stop == "cancel":
             c.call("RunCancelRequest", runId=run_id)

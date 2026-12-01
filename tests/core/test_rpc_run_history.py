@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import add_worker, mock_plan, worker_project
 from harness.host import Host, HostConnection, HostFailure
 from harness.observations import read_output, read_pages
@@ -318,7 +319,7 @@ def test_crash_recovery_marks_the_started_local_invocation_failed(core_factory, 
     gate = Gate(tmp_path, "worker")
     worker_project(client, project, tmp_path, [gate.action()])
     run_id = run(client)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
 
     daemon.stop(crash=True)
     daemon.start()

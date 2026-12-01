@@ -38,7 +38,7 @@ from Tsugumi.RemoteWorker.JobStatus import JobStatus
 from Tsugumi.RemoteWorker.Reply import Reply
 from Tsugumi.RemoteWorker.ViewSendRequest import ViewSendRequestT
 from harness import peer_tls as TLS
-from harness.file_events import process_file, wait_for_exit
+from harness.file_events import TIMEOUT, process_file, wait_for_exit
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
 from Tsugumi.Worker.WorkerPort import WorkerPortT
@@ -93,7 +93,7 @@ class Worker:
         ready = self.state / "worker.ready"
         ready.unlink(missing_ok=True)
         self.process = subprocess.Popen(self.command, env=self.env, stdout=subprocess.PIPE, stderr=self.log)
-        published = process_file(self.process, ready)
+        published = process_file(self.process, ready, timeout=TIMEOUT)
         if published is None:
             raise RuntimeError((self.root / "worker.log").read_text())
         # The notice is flushed before readiness. Keep it in memory.
@@ -147,7 +147,7 @@ class Worker:
                                            R.JobState.Released), record
             return None
 
-        record = process_file(self.process, path, read)
+        record = process_file(self.process, path, read, timeout=TIMEOUT)
         assert record is not None, (self.root / "worker.log").read_text()
         return record
 
@@ -1435,7 +1435,7 @@ def test_cancel_after_listener_restart_stops_child_and_reuses_slot(tmp_path):
         fingerprints[first] = hashlib.sha256(spec).hexdigest()
         accepted = peer.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=first)
         assert accepted.body.state == R.JobState.Queued
-        pid = process_file(peer.process, child_pid, child)
+        pid = process_file(peer.process, child_pid, child, timeout=TIMEOUT)
         assert pid is not None and Path(f"/proc/{pid}").exists()
         # The running job's log arrives in slices bounded by the worker.
         assert log_slice(first, 0, 5) == (0, len(entry), entry[:5])
@@ -1472,7 +1472,7 @@ def test_cancel_after_listener_restart_stops_child_and_reuses_slot(tmp_path):
         acknowledged = peer.call(R.RequestBody.CancelRequest,
                                  R.CancelRequestT(fingerprint=fingerprints[first]), job=first)
         assert acknowledged.body.state in (R.JobState.Cancelling, R.JobState.Cancelled)
-        wait_for_exit(pid)
+        wait_for_exit(pid, timeout=TIMEOUT)
         peer.wait_state(first, R.JobState.Cancelled)
         cancelled = peer.call(R.RequestBody.StatusRequest, R.StatusRequestT(), job=first)
         assert cancelled.body.state == R.JobState.Cancelled
@@ -1494,7 +1494,7 @@ def test_cancel_after_listener_restart_stops_child_and_reuses_slot(tmp_path):
         fingerprints[second] = hashlib.sha256(spec).hexdigest()
         peer.call(R.RequestBody.SubmitRequest, R.SubmitRequestT(spec=spec), job=second)
         peer.wait_state(second, R.JobState.Running)
-        assert process_file(peer.process, child_pid, lambda: child(previous=pid)) is not None
+        assert process_file(peer.process, child_pid, lambda: child(previous=pid), timeout=TIMEOUT) is not None
         peer.call(R.RequestBody.CancelRequest,
                   R.CancelRequestT(fingerprint=fingerprints[second]), job=second)
         peer.wait_state(second, R.JobState.Cancelled)
@@ -1529,7 +1529,7 @@ def test_bounded_frames_and_single_listener(worker):
             published = WorkerReady.GetRootAs(ready.read_bytes())
             return published if published.Pid() == duplicate.pid else None
 
-        started = process_file(duplicate, ready, duplicate_ready)
+        started = process_file(duplicate, ready, duplicate_ready, timeout=TIMEOUT)
         if started:
             duplicate.terminate()
         assert duplicate.wait() != 0 and started is None

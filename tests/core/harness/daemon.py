@@ -14,7 +14,7 @@ from tsugumi_client import Client
 
 from .control import read_ready, read_startup_error
 from .document import project_document
-from .file_events import process_file
+from .file_events import TIMEOUT, process_file
 from .nix_path import declarations, write_lock
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -96,7 +96,7 @@ class Daemon:
                 raise FileNotFoundError(f"build the test targets first: {self.binary}")
             with self.log.open("ab") as log:
                 self.proc = subprocess.Popen(args, env=env, stdout=log, stderr=log)
-            if process_file(self.proc, ready) is not None:
+            if process_file(self.proc, ready, timeout=TIMEOUT) is not None:
                 self.ready = read_ready(ready)
                 return self
             status = self.proc.wait()

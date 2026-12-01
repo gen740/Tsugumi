@@ -26,7 +26,7 @@ import pytest
 from harness import remote_worker as R
 from Tsugumi.RemoteWorker.CacheMethod import CacheMethod
 from Tsugumi.RemoteWorker.WorkerReady import WorkerReady
-from harness.file_events import process_file
+from harness.file_events import TIMEOUT, process_file
 from harness.host import Host
 from harness.real_cards import PYTHON_BINDINGS, log, python_run
 from harness.values import collected_items
@@ -158,7 +158,7 @@ def remote_daemon(tmp_path, request, remote_store_seed):
         with daemon_log.open("ab") as log:
             # Standard output can contain the dashboard's initial password.
             process = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=log)
-        published = process_file(process, ready)
+        published = process_file(process, ready, timeout=TIMEOUT)
         if published is None:
             raise RuntimeError(daemon_log.read_text())
         port = WorkerReady.GetRootAs(published.read_bytes()).Port()

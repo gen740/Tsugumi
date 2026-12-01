@@ -18,7 +18,7 @@ from pathlib import Path
 
 from harness.control import (lock_owner_bytes, host_ready_bytes, read_ensure_reply, read_host_ready,
                              read_lock_owner)
-from harness.file_events import process_file
+from harness.file_events import TIMEOUT, process_file
 
 import pytest
 
@@ -36,7 +36,7 @@ def running_host(args, publication, log_path):
     with log_path.open("w") as log:
         proc = subprocess.Popen([str(HOST), *args], stdout=subprocess.DEVNULL, stderr=log)
     try:
-        assert process_file(proc, publication) is not None, "hostd did not publish startup state"
+        assert process_file(proc, publication, timeout=TIMEOUT) is not None, "hostd did not publish startup state"
         yield proc
     finally:
         if proc.poll() is None:
@@ -168,7 +168,7 @@ def host(tmp_path, request):
                                      "--tsugumid", str(TSUGUMID),
                                      "--demos-dir", str(demos), "--no-websocket"], stdout=log, stderr=log)
         try:
-            published = process_file(proc, state / "host.ready")
+            published = process_file(proc, state / "host.ready", timeout=TIMEOUT)
             assert published is not None, (tmp_path / "host.log").read_text()
             ready = read_host_ready(published)
 

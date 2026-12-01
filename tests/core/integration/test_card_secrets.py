@@ -21,7 +21,7 @@ from harness.daemon import StartupFailure
 from harness.definition_evaluation import local_plans
 from harness.observations import decode_scalar, read_output
 from harness.real_cards import log
-from harness.file_events import wait_for_file
+from harness.file_events import TIMEOUT, wait_for_file
 from test_worker_loading import native_card, pulse_card
 from projects import card, conn, run_and_wait, start_run, wait_invocation, wait_run, write_nix_project as write
 from tsugumi_client import path, text
@@ -164,7 +164,7 @@ def test_secret_values_are_fixed_for_the_run(core_factory, broker, tmp_path):
     run_id = start_run(client, "pulses")
     wait_invocation(client, run_id, "use", lambda row: row.invocation == 1 and row.state == CardState.succeeded)
     home = Path(log(client, run_id, "use").strip())
-    wait_for_file(home / "waiting")
+    wait_for_file(home / "waiting", timeout=TIMEOUT)
     broker[1]["database_password"] = SENTINEL + "-rotated"
     (home / "rotated").touch()
     status = wait_run(client, run_id)

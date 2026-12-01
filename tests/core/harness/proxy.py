@@ -33,9 +33,12 @@ class Gate:
         self._deliver: Callable[[], None] | None = None
         self._error: str | None = None
 
-    def wait(self) -> Gate:
-        """Return this gate once its reply is captured; fail on disconnect."""
-        self._ready.wait()
+    def wait(self, *, timeout: float) -> Gate:
+        """Return this gate once its reply is captured; fail on disconnect.
+
+        Past timeout seconds, raise TimeoutError with the proxy diagnostics."""
+        if not self._ready.wait(timeout):
+            raise TimeoutError(f"reply {self.request_id} was not captured within {timeout}s; " + self._diagnostic())
         with self._lock:
             error = self._error if self.frame is None else None
         if error is not None:

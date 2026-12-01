@@ -27,7 +27,7 @@ import pytest
 from conftest import CLI, HOSTD, WEB_ROOT, BUILD, WORKER, NIX, write_project, write_card
 from test_claude_code_plugin import isolated_environment, stop_resident_services
 from harness.control import read_host_ready
-from harness.file_events import process_file, wait_for_file
+from harness.file_events import TIMEOUT, process_file, wait_for_file
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "cli" / "install.sh"
@@ -692,7 +692,7 @@ def test_a_second_run_shows_the_project_on_the_running_host(tmp_path):
         assert r.returncode == 0, r.stderr
         assert read_host_ready(state / "host.ready")["pid"] == pid
         # No page is attached: hostd opens the Web UI with the system's opener.
-        wait_for_file(opened)
+        wait_for_file(opened, timeout=TIMEOUT)
         shown = urlparse(opened.read_text().strip())
         assert shown.port == port
         assert parse_qs(shown.query)["project"] == [str(project.resolve())]
@@ -726,7 +726,7 @@ def test_in_wsl_the_page_opens_in_the_browser_of_windows(tmp_path):
     try:
         r = subprocess.run([str(CLI), "web"], capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode == 0, r.stderr
-        wait_for_file(opened)
+        wait_for_file(opened, timeout=TIMEOUT)
         handler, url = opened.read_text().splitlines()
         assert handler == "url.dll,FileProtocolHandler"
         shown = urlparse(url)

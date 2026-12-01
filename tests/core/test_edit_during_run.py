@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.document import card_document, card_table, comments_table, document_fields, set_param
 from harness.fixtures import add_worker
 from harness.scenario import Gate, Project, run, wait_run
@@ -51,7 +52,7 @@ def test_an_edit_during_a_run_is_saved_and_used_by_the_next_run(core_factory, pr
     build(project, tmp_path, gate).save(client)
     before = client.call("ProjectInspectRequest")
     active = run(client, "first")
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     before_commit = client.call("RunStatusRequest", runId=active).commit
     assert client.call("RunStatusRequest", runId=active).executionRev == before.executionRev
     try:
@@ -92,7 +93,7 @@ def test_a_definition_the_run_still_reads_stays_until_it_ends(core_factory, proj
     gate = Gate(tmp_path, "first")
     build(project, tmp_path, gate).save(client)
     active = run(client, "first")
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     try:
         with pytest.raises(RpcFailure) as refused:
             set_param(client, "second", "bins", 2)
@@ -119,7 +120,7 @@ def test_description_and_comment_edits_do_not_disturb_a_later_card(core_factory,
     gate = Gate(tmp_path, "first")
     build(project, tmp_path, gate).save(client)
     active = run(client, "first")
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     try:
         snap = client.call("ProjectInspectRequest")
         definition = next(d for d in snap.definitions if text(d.id) == "second")

@@ -8,6 +8,7 @@ import struct
 import flatbuffers
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.fixtures import worker_project
 from harness.scenario import Gate, run, wait_run
 from harness.transport import (
@@ -171,7 +172,7 @@ def test_another_client_can_follow_and_cancel_a_disconnected_run(project, core_f
     worker_project(starter, project, tmp_path, [gate.action(),
                    {"op": "output", "port": "out", "type": "string", "value": "finished"}])
     run_id = run(starter)
-    gate.wait()
+    gate.wait(timeout=TIMEOUT)
     starter.close()
     observer = daemon.connect()
     running = observer.call("RunStatusRequest", runId=run_id)

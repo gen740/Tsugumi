@@ -14,7 +14,7 @@ from Tsugumi.Pack.PackedBuilds import PackedBuildsT
 from harness.daemon import DAEMON, NIX, WORKER, WORKERD
 from harness.document import NATIVE_SYSTEM, card_document, card_readme, project_document
 from harness.fixtures import mock_plan
-from harness.file_events import process_file
+from harness.file_events import TIMEOUT, process_file
 from harness.scenario import STRING_OUTPUT
 
 
@@ -153,7 +153,7 @@ def test_packed_core_reads_native_builds_and_rejects_other_bytes(project, tmp_pa
     (tmp_path / "ok").mkdir()
     process, ready, log = packed_daemon(project, tmp_path / "ok", manifest)
     try:
-        assert process_file(process, ready) is not None, log.read_text(errors="replace")
+        assert process_file(process, ready, timeout=TIMEOUT) is not None, log.read_text(errors="replace")
     finally:
         process.terminate()
         process.wait(timeout=30)

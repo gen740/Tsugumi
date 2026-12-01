@@ -19,7 +19,7 @@ from harness.document import (
 from harness.control import read_startup_error
 from harness.daemon import Daemon
 from harness.demos import copy_demo
-from harness.file_events import wait_for_file
+from harness.file_events import TIMEOUT, wait_for_file
 from projects import SINK, MSG_FBS, MSG_SOURCE_NIX, builtin_project, card, conn, run_and_wait, write, write_nix_project
 from tsugumi_client import RpcFailure, _request_class, change, enum_name, new_id, path, text
 from Tsugumi.Version.CheckoutJournal import CheckoutJournal
@@ -47,7 +47,7 @@ def notes(c, root, commit: str, n: int = 0, *, run_ids=()) -> list:
             return runs
         return None
 
-    return wait_for_file(root / ".git/refs/notes/tsugumi", read)
+    return wait_for_file(root / ".git/refs/notes/tsugumi", read, timeout=TIMEOUT)
 
 
 def set_text(c, value: str):

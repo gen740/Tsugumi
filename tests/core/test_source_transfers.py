@@ -330,7 +330,7 @@ def test_replaced_attached_root_is_not_followed(project, core_factory, tmp_path)
 def test_disconnect_during_streamed_save_discards_all_changes(project, core_factory, tmp_path, shell_changes):
     """Both copy and successful-shell imports use this public cancellable save."""
     from concurrent.futures import ThreadPoolExecutor
-    from harness.file_events import wait_for_file
+    from harness.file_events import TIMEOUT, wait_for_file
     setup(project)
     source = (project / ".tsugumi/agent-files/test/commands/success/data.bin"
               if shell_changes else tmp_path / "attached/data.bin")
@@ -344,7 +344,7 @@ def test_disconnect_during_streamed_save_discards_all_changes(project, core_fact
     with ThreadPoolExecutor(max_workers=1) as threads:
         pending = threads.submit(caller.call, "ProjectSaveRequest", baseRev=0, opId=operation,
                                  origin="agent", changes=[], transfers=[transfer(source)])
-        wait_for_file(project / ".tsugumi/transfer.started")
+        wait_for_file(project / ".tsugumi/transfer.started", timeout=TIMEOUT)
         assert not pending.done(), "save completed before cancellation was observed"
         caller.close()
         with pytest.raises((ConnectionError, OSError)):

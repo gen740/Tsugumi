@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.document import (
     build_buffer, card_document, card_readme, card_table, document_fields, layout_bytes, project_table,
 )
@@ -57,7 +58,7 @@ def test_lost_run_reply_can_be_recovered_without_starting_another_run(builtin_da
         starter = builtin_daemon.connect(unix=proxy.unix)
         lost = proxy.drop_reply(50)
         starter.send("RunRequest", make("RunRequest", **fields), request_id=50)
-        lost.wait()
+        lost.wait(timeout=TIMEOUT)
         starter.close()
 
     recovered = observer.call("OperationGetRequest", opId=operation)
@@ -572,7 +573,7 @@ def test_recording_switch_and_zero_limit_leave_live_output(project, tmp_path, co
     run_id = start_run(client, "work", propagate=False)
     args = dict(runId=run_id, card=path("work"), invocation=1, stream=LogStream.output)
     try:
-        gate.wait()
+        gate.wait(timeout=TIMEOUT)
         client.wait_notification(lambda n: n.valueType == NotificationPayload.LogAvailable and
                                  n.value.live and text(n.value.runId) == run_id and n.value.invocation == 1)
         assert text(client.call("LogRangeRequest", **args, live=True).text).strip() == "output"

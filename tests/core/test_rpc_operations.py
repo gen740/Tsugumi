@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.document import document_fields, layout_bytes, project_table
 from harness.proxy import ReplyProxy
 from tsugumi_client import RpcFailure, change, make, new_id, text
@@ -97,7 +98,7 @@ def test_lost_reply_can_be_recovered_and_replayed_without_another_save(daemon):
         client = daemon.connect(unix=proxy.unix)
         gate = proxy.drop_reply(50)
         request_id = client.send("ProjectSaveRequest", make("ProjectSaveRequest", **request), request_id=50)
-        gate.wait()
+        gate.wait(timeout=TIMEOUT)
         client.call("ProjectInspectRequest")
         assert not client.has_reply(request_id)
 
@@ -120,7 +121,7 @@ def test_held_reply_does_not_block_other_requests_or_clients(daemon):
         client = daemon.connect(unix=proxy.unix)
         gate = proxy.hold_reply(50)
         request_id = client.send("ProjectSaveRequest", make("ProjectSaveRequest", **request), request_id=50)
-        gate.wait()
+        gate.wait(timeout=TIMEOUT)
 
         assert project_name(observer) == (snapshot.rev + 1, "committed-before-delivery")
         # Even this same connection remains usable while one reply is held.
