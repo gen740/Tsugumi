@@ -855,7 +855,7 @@ TEST_F(AgentProjectFixture,
   // checked against the document that view came from.
   const auto renamed = Tool(
       conversation, "project_shell",
-      R"({"command":"sed -i 's/\"name\":\"[^\"]*\"/\"name\":\"renamed\"/' tsugumi.json"})");
+      R"({"command":"sed -i.bak 's/\"name\": \"[^\"]*\"/\"name\": \"renamed\"/' tsugumi.json; rm tsugumi.json.bak"})");
   ASSERT_TRUE(renamed.Code().empty()) << renamed.View();
   EXPECT_NE(Read(directory.path / "project/tsugumi.json").find("\"renamed\""),
             std::string::npos)
