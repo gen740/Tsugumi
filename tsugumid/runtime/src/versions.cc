@@ -181,19 +181,39 @@ auto Versions::init() -> void {
   if (git_repository_open_ext(GitOut(r), root_.c_str(),
                               GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0)
     return;
-  check(git_repository_init(GitOut(r), root_.c_str(), false), "init");
+  const git_error* open_error = git_error_last();
+  const std::string why =
+      open_error && open_error->message ? open_error->message : "unknown error";
+  // Only a folder with no `.git` at all becomes a repository here. A `.git`
+  // that is there but does not open (another owner, a damaged file, a
+  // folder seen through another path) is someone's history: it is never
+  // initialized over, committed into or taken back. Making the directory
+  // ourselves is the exact test: mkdir succeeds for one caller only, and
+  // only when nothing named `.git` (file, link or folder) was there.
+  const auto git_dir = root_ / ".git";
+  std::error_code ec;
+  if (!stdfs::create_directory(git_dir, ec) || ec) {
+    if (ec && ec != std::errc::file_exists)
+      throw Failed(FailureKind::persistence_failed,
+                   "cannot create the project's .git: " + ec.message());
+    throw Failed(FailureKind::persistence_failed,
+                 "the project's .git exists but cannot be opened as a git "
+                 "repository, so it is left as it is: " + why);
+  }
   const bool made_ignore = !stdfs::exists(root_ / ".gitignore");
   // The repository counts as made only once everything is in it: a failure
-  // takes back what this opening made, so the next opening starts again
-  // from the same folder, history file included.
+  // takes back what this opening made (the `.git` it created above and a
+  // `.gitignore` it wrote), so the next opening starts again from the same
+  // folder, history file included.
   try {
+    check(git_repository_init(GitOut(r), root_.c_str(), false), "init");
     if (made_ignore) fs::write_atomic(root_ / ".gitignore", kIgnore, 0644);
     make_versions(r.get());
   } catch (...) {
     // A folder this cannot be taken back from fails with that error instead.
     r.reset();
-    stdfs::remove_all(root_ / ".git");
-    if (made_ignore) stdfs::remove(root_ / ".gitignore");
+    stdfs::remove_all(git_dir, ec);
+    if (made_ignore) stdfs::remove(root_ / ".gitignore", ec);
     throw;
   }
 }

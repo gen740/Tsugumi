@@ -100,6 +100,88 @@ def test_a_folder_that_cannot_become_a_repository_does_not_open(tmp_path):
         daemon.close()
 
 
+def tree_bytes(root):
+    """Every file under `root` with its bytes (links by their target), except
+    the core's own state folder."""
+    out = {}
+    for p in sorted(root.rglob("*")):
+        rel = str(p.relative_to(root))
+        if rel == ".tsugumi" or rel.startswith(".tsugumi/"):
+            continue
+        if p.is_symlink():
+            out[rel] = ("link", str(p.readlink()))
+        elif p.is_file():
+            out[rel] = p.read_bytes()
+        else:
+            out[rel] = "dir"
+    return out
+
+
+def test_opening_a_versioned_project_again_keeps_its_repository(tmp_path):
+    """A project versioned by an earlier opening opens again on the same
+    repository, every time: nothing is initialized or committed over it."""
+    root = tmp_path / "p"
+    builtin_project(root, text="first")
+    first = Daemon(root)
+    try:
+        first.start()
+        c = first.connect()
+        _, st = run_and_wait(c, "start")
+        assert st.state == RunState.succeeded
+    finally:
+        first.close()
+    log = git(root, "log", "--all", "--format=%H %s")
+    head = (root / ".git/HEAD").read_bytes()
+    assert log.strip()
+    for _ in range(2):
+        again = Daemon(root)
+        try:
+            again.start()
+            g = graph(again.connect())
+            assert text(g.head) == git(root, "rev-parse", "HEAD").strip()
+        finally:
+            again.close()
+        assert git(root, "log", "--all", "--format=%H %s") == log
+        assert (root / ".git/HEAD").read_bytes() == head
+
+
+@pytest.mark.parametrize("damage", ["objects", "refs", "file"])
+def test_a_repository_that_does_not_open_is_left_as_it_is(tmp_path, damage):
+    """A `.git` that is there but does not open is someone's history: the
+    opening fails and every byte of it (and of the folder) stays."""
+    root = tmp_path / "p"
+    builtin_project(root, text="first")
+    (root / ".gitignore").write_text("own\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mine")
+    if damage in ("objects", "refs"):
+        # libgit2 takes such a folder for something other than a repository,
+        # as it does one owned by another user. Without objects, initializing
+        # over it again made the first commit against the existing branch
+        # ("current tip is not the first parent") and the cleanup that
+        # followed removed the whole `.git`.
+        (root / ".git" / damage).rename(root / ".git" / f"{damage}.moved")
+    else:
+        # A worktree's `.git` file pointing nowhere.
+        moved = tmp_path / "elsewhere.git"
+        (root / ".git").rename(moved)
+        (root / ".git").write_text(f"gitdir: {tmp_path / 'missing'}\n")
+    before = tree_bytes(root)
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+        startup = read_startup_error(daemon.control / "server.startup-error")
+        assert startup["kind"] == "project_open_failed"
+        assert "cannot be opened" in startup["message"], startup
+    finally:
+        daemon.close()
+    def git_files(files):
+        return {k: v for k, v in files.items() if k.startswith(".git")}
+    assert git_files(tree_bytes(root)) == git_files(before)
+
+
 def test_runs_commit_note_and_branch(tmp_path, core_factory):
     """Runs record their saved version and checkout can start a separate branch."""
     root = tmp_path / "p"
@@ -507,6 +589,19 @@ def test_a_history_that_fails_to_import_is_kept_for_the_next_opening(tmp_path, c
     assert (root / ".tsugumi-history").read_bytes() == broken
     assert not (root / ".git").exists()
     assert not (root / ".gitignore").exists()
+
+    # A `.gitignore` that was there before is not what the opening made.
+    (root / ".gitignore").write_text("own\n")
+    before = tree_bytes(root)
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+    finally:
+        daemon.close()
+    assert not (root / ".git").exists()
+    assert tree_bytes(root) == before
+    (root / ".gitignore").unlink()
 
     write_history("plan")
     c = core_factory(project_root=root).connect()
