@@ -10,7 +10,6 @@
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <nix/store/build-result.hh>
 #include <nix/store/derived-path.hh>
@@ -25,13 +24,13 @@
 #include <nix/util/logging.hh>
 #include <nix/util/terminal.hh>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <thread>
 
 #include "nix_call_scope.hh"
 #include "tsugumi/protocol/nix_evaluator_generated.h"
 #include "tsugumi/protocol/vm_project_generated.h"
+#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/log_limits.hh"
@@ -356,10 +355,7 @@ auto realise_native(const NixCall& c, NixResult r) -> NixResult {
     add_root(*store, r.derivation.output,
              c.root_dir / (c.root_prefix + std::string(out.to_string())));
   }
-  std::ifstream f(r.derivation.output, std::ios::binary);
-  std::stringstream ss;
-  ss << f.rdbuf();
-  r.plan_json = ss.str();
+  r.plan_json = fs::read_file_or_throw(r.derivation.output);
   return r;
 }
 

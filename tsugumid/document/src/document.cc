@@ -207,9 +207,7 @@ auto Document::classify_source_path(const std::string& rel) -> SourcePath {
 auto Document::valid_version_path(const std::string& rel) -> bool {
   if (!fs::valid_relative_path(rel)) return false;
   for (const auto& part : stdfs::path(rel)) {
-    auto name = part.string();
-    for (auto& c : name)
-      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    const auto name = text::lowercase(part.string());
     if (name == ".git" || name == ".tsugumi") return false;
   }
   return true;

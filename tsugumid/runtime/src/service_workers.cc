@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <ranges>
 
 #include "execution_service.hh"
 #include "nix.hh"
@@ -44,8 +45,10 @@ class SelectedExecution final : public PreparedExecution {
   std::function<void()> release_;
 };
 
+// Why the local worker cannot run the Card as configured, if it cannot.
 auto unsupported_local_option(const Settings& settings,
-                              const RemoteTarget& target) -> std::string {
+                              const RemoteTarget& target)
+    -> std::optional<std::string> {
 #ifdef __linux__
   if (!settings.grants.host_paths.empty() && !settings.sandbox.filesystem)
     return "named host paths require sandbox.filesystem";
@@ -82,7 +85,7 @@ auto unsupported_local_option(const Settings& settings,
   if (settings.grants.gui && !target.gui)
     return "grants.gui requires a native Linux worker with an available GUI "
            "socket";
-  return {};
+  return std::nullopt;
 }
 
 auto effective_local_options(const Settings& settings) -> std::string {
@@ -112,12 +115,7 @@ auto effective_local_options(const Settings& settings) -> std::string {
   if (settings.grants.network && settings.sandbox.ipc)
     notes.push_back("Seatbelt IPC isolation blocks the system DNS resolver");
 #endif
-  std::string message;
-  for (const auto note : notes) {
-    if (!message.empty()) message += ", ";
-    message += note;
-  }
-  return message;
+  return notes | std::views::join_with(std::string_view(", ")) | std::ranges::to<std::string>();
 }
 
 auto supports_remote_options(const Settings& settings) -> bool {
@@ -163,7 +161,7 @@ auto local_probe_life() -> std::string {
 auto supports_target(const Settings& settings, const RemoteTarget& target)
     -> bool {
   if (target.id == kLocalExecutionService)
-    return unsupported_local_option(settings, target).empty();
+    return !unsupported_local_option(settings, target);
   return supports_remote_options(settings) &&
          (!settings.sandbox.limits.limited() || target.resource_limits) &&
          settings.sandbox.limits.fits(target.capacity);
@@ -804,9 +802,8 @@ auto Service::execution_diagnostic(const Node& node,
   };
   const auto local_diagnostic =
       [&](const RemoteTarget& target) -> std::optional<Diag> {
-    if (auto message = unsupported_local_option(settings, target);
-        !message.empty())
-      return error(std::move(message));
+    if (auto message = unsupported_local_option(settings, target))
+      return error(std::move(*message));
     if (auto message = effective_local_options(settings); !message.empty())
       return Diag{false,
                   Tsugumi::Data::DiagnosticCode::sandbox_effective_settings,

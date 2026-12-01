@@ -328,7 +328,7 @@ class Builder {
 
   void load_catalog(Node& n) {
     std::string rel = n.def_dir + "_outputs.fbs";
-    if (!doc_.sources.count(rel)) {
+    if (!doc_.sources.contains(rel)) {
       if (n.kind == CardType::Code)
         n.exec_diags.push_back(
             diag(n.path, Code::missing_outputs, rel + " is missing", true, rel));
@@ -417,7 +417,7 @@ class Builder {
       read_settings(n, def);
       switch (n.kind) {
         case CardType::Code:
-          if (!doc_.sources.count(n.def_dir + "default.nix"))
+          if (!doc_.sources.contains(n.def_dir + "default.nix"))
             n.exec_diags.push_back(diag(n.path, Code::missing_nix,
                                         "default.nix is missing", true,
                                         n.def_dir + "default.nix"));
@@ -507,7 +507,7 @@ class Builder {
       }
       path.push_back(ep->card);
       port = ep->port;
-      if (!res_->index.count(path_key(path))) {
+      if (!res_->index.contains(path_key(path))) {
         if (diagnose)
           n.diags.push_back(diag(n.path, Code::unknown_card,
                                  wire + ": boundary " + port +
@@ -571,18 +571,12 @@ class Builder {
           const auto direction = output ? "output" : "input";
           fix = card + " has no " + direction + " port " +
                 json::Quote(port);
-          std::string ports;
-          if (output) {
-            for (const auto& p : node.outputs) {
-              if (!ports.empty()) ports += ", ";
-              ports += json::Quote(p.name);
-            }
-          } else {
-            for (const auto& p : node.inputs) {
-              if (!ports.empty()) ports += ", ";
-              ports += json::Quote(p.name);
-            }
-          }
+          const auto ports =
+              (output ? node.outputs : node.inputs) |
+              std::views::transform(
+                  [](const auto& p) { return json::Quote(p.name); }) |
+              std::views::join_with(std::string_view(", ")) |
+              std::ranges::to<std::string>();
           if (!ports.empty())
             fix += "; write " + std::string(side) + ".port as one of " + ports;
           if (!output && node.kind == CardType::Code &&

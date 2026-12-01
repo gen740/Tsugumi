@@ -20,6 +20,7 @@
 #include <nix/util/finally.hh>
 #include <nlohmann/json.hpp>
 #include <print>
+#include <ranges>
 #include <set>
 #include <tuple>
 
@@ -220,11 +221,9 @@ struct EvaluationState {
         out.mkPath(st.findFile(nix::LookupPath{}, lookup, pos), st.mem);
         return;
       }
-      std::string declared;
-      for (const auto& [entry, _] : entries) {
-        if (!declared.empty()) declared += ", ";
-        declared += entry;
-      }
+      const auto declared = entries | std::views::keys |
+                            std::views::join_with(std::string_view(", ")) |
+                            std::ranges::to<std::string>();
       st.error<nix::ThrownError>("undeclared nixPath name '%s' (declared: %s)",
                                  name, declared.empty() ? "(none)" : declared)
           .atPos(pos)

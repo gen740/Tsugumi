@@ -159,19 +159,20 @@ auto file_at(git_repository* r, git_tree* tree, const char* path)
                      git_blob_rawsize(b.get()));
 }
 
-auto lookup_version(git_repository* repo, const std::string& name, Commit& out)
-    -> void {
+auto lookup_version(git_repository* repo, const std::string& name) -> Commit {
   if (name.size() < 7 || name.size() > GIT_OID_HEXSZ ||
       name.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
     throw Failed(FailureKind::invalid_request,
                  "Use a Git version object ID or unambiguous abbreviation");
   git_oid oid;
   check(git_oid_fromstrn(&oid, name.c_str(), name.size()), "version id");
+  Commit out;
   const auto status =
       git_commit_lookup_prefix(GitOut(out), repo, &oid, name.size());
   if (status == GIT_ENOTFOUND || status == GIT_EAMBIGUOUS)
     throw Failed(FailureKind::not_found, "no unambiguous version " + name);
   check(status, "version lookup");
+  return out;
 }
 
 auto parent_tree(git_commit* commit, Tree& tree) -> void {

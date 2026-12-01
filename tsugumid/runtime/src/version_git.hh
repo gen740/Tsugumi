@@ -82,8 +82,7 @@ auto create_tag(git_repository* r, const git_oid& commit,
 auto file_at(git_repository* r, git_tree* tree, const char* path)
     -> std::optional<std::string>;
 // Version presentation accepts object IDs rather than revspecs.
-auto lookup_version(git_repository* repo, const std::string& name, Commit& out)
-    -> void;
+auto lookup_version(git_repository* repo, const std::string& name) -> Commit;
 // The first parent's tree; none for a root commit.
 auto parent_tree(git_commit* commit, Tree& tree) -> void;
 auto compare_comments(git_repository* repo, git_tree* before, git_tree* after)

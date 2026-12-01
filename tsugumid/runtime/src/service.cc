@@ -489,18 +489,19 @@ std::pair<std::string, bool> Service::hello(const RequestIn& in) {
     return failure(FailureKind::permission_denied,
                    "this endpoint serves a different project");
   FBB b;
-  std::vector<flatbuffers::Offset<flatbuffers::String>> capabilities;
+  std::vector<std::string_view> capabilities;
   for (const auto request : R::EnumValuesRequestPayload()) {
     if (request == R::RequestPayload::NONE ||
         request == R::RequestPayload::CoreTraceRequest)
       continue;
     std::string_view name = R::EnumNameRequestPayload(request);
     name.remove_suffix(std::string_view("Request").size());
-    capabilities.push_back(b.CreateString(name));
+    capabilities.push_back(name);
   }
-  auto r = R::CreateHelloResult(b, b.CreateString(store_->project_id()),
-                                b.CreateString(opts_.server_instance_id),
-                                b.CreateVector(capabilities));
+  auto r = R::CreateHelloResult(
+      b, b.CreateString(store_->project_id()),
+      b.CreateString(opts_.server_instance_id),
+      b.CreateVectorOfStrings(capabilities.begin(), capabilities.end()));
   auto response = wire::reply(b, in.request_id, R::ReplyPayload::HelloResult,
                               r.Union());
   if (h->client() == Tsugumi::Trace::Client::MacOS ||
@@ -1127,14 +1128,11 @@ flatbuffers::Offset<R::DocumentDelta> delta_offset(FBB& b, const Delta& d) {
   for (const auto& id : d.definitions_upsert)
     ups.push_back(wire::definition(b, id, doc.definitions.at(id)));
   auto ups_v = b.CreateVector(ups);
-  std::vector<flatbuffers::Offset<flatbuffers::String>> rem;
-  for (const auto& id : d.definitions_removed)
-    rem.push_back(b.CreateString(id));
-  auto rem_v = b.CreateVector(rem);
+  auto rem_v = b.CreateVectorOfStrings(d.definitions_removed.begin(),
+                                       d.definitions_removed.end());
   auto src_v = manifest(b, doc, &d.sources_upsert);
-  std::vector<flatbuffers::Offset<flatbuffers::String>> srem;
-  for (const auto& p : d.sources_removed) srem.push_back(b.CreateString(p));
-  auto srem_v = b.CreateVector(srem);
+  auto srem_v = b.CreateVectorOfStrings(d.sources_removed.begin(),
+                                        d.sources_removed.end());
   auto res = wire::resolution(b, *doc.resolution);
   auto diags = wire::diagnostics(b, doc.resolution->diags);
   auto op = b.CreateString(d.op_id);
@@ -1736,9 +1734,7 @@ void Service::version_graph(RequestIn& req) {
                             r->include_comments());
   FBB b(1 << 16);
   auto strings = [&](const std::vector<std::string>& v) {
-    std::vector<flatbuffers::Offset<flatbuffers::String>> o;
-    for (const auto& s : v) o.push_back(b.CreateString(s));
-    return b.CreateVector(o);
+    return b.CreateVectorOfStrings(v);
   };
   std::vector<flatbuffers::Offset<R::VersionCommit>> commits;
   for (const auto& c : g.commits) {
@@ -1847,12 +1843,10 @@ void Service::cache_clear(RequestIn& req) {
                            : opts_.gcroots_dir;
     fs::write_atomic(roots / ".name", opts_.root.filename().string(), 0644);
     FBB b;
-    std::vector<flatbuffers::Offset<flatbuffers::String>> del;
-    std::vector<flatbuffers::Offset<flatbuffers::String>> ret;
-    for (const auto& d : result.deleted) del.push_back(b.CreateString(d));
-    for (const auto& d : result.retained) ret.push_back(b.CreateString(d));
     auto cr = R::CreateProjectCacheClearResult(
-        b, b.CreateVector(del), b.CreateVector(ret), result.freed_bytes);
+        b, b.CreateVectorOfStrings(result.deleted.begin(), result.deleted.end()),
+        b.CreateVectorOfStrings(result.retained.begin(), result.retained.end()),
+        result.freed_bytes);
     std::string receipt = finish_receipt(
         b, op_id, R::ReceiptValue::ProjectCacheClearResult, cr.Union());
     history_->write_sync([&](sql::Db& db) {

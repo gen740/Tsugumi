@@ -235,9 +235,7 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
     stages.push_back(sb.Finish());
   }
   auto sv = b.CreateVector(stages);
-  std::vector<Off<flatbuffers::String>> sent;
-  for (const auto& p : s.outputs_sent) sent.push_back(b.CreateString(p));
-  auto ov = b.CreateVector(sent);
+  auto ov = b.CreateVectorOfStrings(s.outputs_sent.begin(), s.outputs_sent.end());
   auto execution = s.execution_service.empty()
                        ? Off<flatbuffers::String>()
                        : b.CreateString(s.execution_service);
@@ -247,12 +245,9 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
                    ? Off<flatbuffers::String>()
                    : b.CreateString(s.implementation_label);
   auto transfer_name = b.CreateString(s.transfer_name);
-  std::vector<Off<flatbuffers::String>> secret_names;
-  for (const auto& name : s.secrets)
-    secret_names.push_back(b.CreateString(name));
   auto secrets = s.secrets.empty()
                      ? Off<flatbuffers::Vector<Off<flatbuffers::String>>>()
-                     : b.CreateVector(secret_names);
+                     : b.CreateVectorOfStrings(s.secrets.begin(), s.secrets.end());
   const auto activity_detail =
       s.execution_activity_detail.empty()
           ? Off<flatbuffers::String>()

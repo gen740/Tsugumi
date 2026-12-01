@@ -106,8 +106,7 @@ auto Versions::note(const std::string& commit) -> VersionNoteData {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   open(r, root_);
-  Commit c;
-  lookup_version(r.get(), commit, c);
+  const auto c = lookup_version(r.get(), commit);
   const auto oid = *git_commit_id(c.get());
   Tree mine, theirs;
   check(git_commit_tree(GitOut(mine), c.get()), "tree");
@@ -229,15 +228,13 @@ auto Versions::diff(const std::string& commit, const std::string& from)
   std::lock_guard lock(mu_);
   Repo repo;
   open(repo, root_);
-  Commit target;
-  lookup_version(repo.get(), commit, target);
+  const auto target = lookup_version(repo.get(), commit);
   Tree mine, theirs;
   check(git_commit_tree(GitOut(mine), target.get()), "tree");
   if (from.empty()) {
     parent_tree(target.get(), theirs);
   } else {
-    Commit base;
-    lookup_version(repo.get(), from, base);
+    const auto base = lookup_version(repo.get(), from);
     check(git_commit_tree(GitOut(theirs), base.get()), "base tree");
   }
   git_diff_options options;
@@ -292,8 +289,7 @@ auto Versions::comment_changes(const std::string& commit)
   std::lock_guard lock(mu_);
   Repo repo;
   open(repo, root_);
-  Commit target;
-  lookup_version(repo.get(), commit, target);
+  const auto target = lookup_version(repo.get(), commit);
   Tree mine, theirs;
   check(git_commit_tree(GitOut(mine), target.get()), "tree");
   parent_tree(target.get(), theirs);

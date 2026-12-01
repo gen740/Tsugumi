@@ -9,6 +9,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <ranges>
 #include <set>
 #include <stop_token>
 #include <utility>
@@ -579,7 +580,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::set<std::string> seeded;
     for (const auto& s : plan_.seeds) seeded.insert(path_key(s));
     for (const auto& s : plan_.starts)
-      if (!seeded.count(path_key(s)))
+      if (!seeded.contains(path_key(s)))
         nodes_[res.index.at(path_key(s))].start = true;
     if (p_.injected_inputs)
       for (const auto& input : *p_.injected_inputs)
@@ -639,11 +640,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     for (const auto& candidate : res.nodes)
       if (!candidate.is_virtual && candidate.kind == CardType::Trigger)
         triggers.insert(path_key(candidate.path));
-    std::string next;
-    for (const auto& trigger : triggers) {
-      if (!next.empty()) next += ", ";
-      next += '`' + trigger + '`';
-    }
+    const auto next =
+        triggers |
+        std::views::transform([](const auto& t) { return '`' + t + '`'; }) |
+        std::views::join_with(std::string_view(", ")) |
+        std::ranges::to<std::string>();
     const auto fix =
         next.empty() ? "run the workflow from its trigger Card once first (it "
                        "saves every Card's inputs)"
@@ -2384,7 +2385,7 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
         stack.pop_back();
         for (const auto* edge : edges.outgoing[i]) {
           const auto to = edge->to;
-          if (!targets.count(to) && res.nodes[to].kind != CardType::Draft) {
+          if (!targets.contains(to) && res.nodes[to].kind != CardType::Draft) {
             targets.insert(to);
             stack.push_back(to);
           }
@@ -2450,9 +2451,9 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
     if (res.nodes[i].kind == CardType::Merge || given.count(i)) continue;
     std::set<std::string> fed, saved;
     for (const auto* edge : edges.incoming[i]) {
-      if (targets.count(edge->from))
+      if (targets.contains(edge->from))
         fed.insert(edge->to_port);
-      else if (!waits.count(edge->from))
+      else if (!waits.contains(edge->from))
         saved.insert(edge->to_port);
     }
     for (const auto& port : fed) saved.erase(port);

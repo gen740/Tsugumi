@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <format>
 #include <functional>
 #include <map>
 #include <nix/util/hash.hh>
@@ -170,9 +171,8 @@ class EvaluationReads : public nix::SourceAccessor {
   }
   static auto stat_text(const std::optional<Stat>& s) -> std::string {
     if (!s) return "missing";
-    return std::to_string(s->type) + ":" +
-           std::to_string(s->fileSize.value_or(0)) + ":" +
-           std::to_string(s->isExecutable);
+    return std::format("{}:{}:{}", static_cast<int>(s->type),
+                       s->fileSize.value_or(0), static_cast<int>(s->isExecutable));
   }
   static auto directory_text(const DirEntries& entries) -> std::string {
     std::string result;
@@ -198,11 +198,9 @@ class EvaluationReads : public nix::SourceAccessor {
     const auto mt = st.st_mtim;
     const auto ct = st.st_ctim;
 #endif
-    const auto stamp =
-        std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" +
-        std::to_string(st.st_mode) + ":" + std::to_string(st.st_size) + ":" +
-        std::to_string(mt.tv_sec) + ":" + std::to_string(mt.tv_nsec) + ":" +
-        std::to_string(ct.tv_sec) + ":" + std::to_string(ct.tv_nsec);
+    const auto stamp = std::format(
+        "{}:{}:{}:{}:{}:{}:{}:{}", st.st_dev, st.st_ino, st.st_mode, st.st_size,
+        mt.tv_sec, mt.tv_nsec, ct.tv_sec, ct.tv_nsec);
     auto& saved = hashes_[p.abs()];
     if (saved.first != stamp) saved = {stamp, digest(next_->readFile(p))};
     return saved.second;

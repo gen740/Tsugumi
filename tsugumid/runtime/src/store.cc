@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <ranges>
 #include <set>
 #include <thread>
 
@@ -178,15 +179,14 @@ auto Store::allocate_card_id(const std::string& stem,
     throw Failed(FailureKind::invalid_path, "project_path leaves the project");
   // Reservations survive reconnects and restarts, including abandoned drafts.
   auto reservations = fs::read_file(state_dir() / "card-ids").value_or("");
-  std::set<std::string> issued;
-  std::istringstream lines(reservations);
-  for (std::string line; std::getline(lines, line);) issued.insert(line);
+  const auto issued = reservations | std::views::split('\n') |
+                      std::ranges::to<std::set<std::string>>();
   auto doc = current();
   std::set<std::string> canvas_ids;
   if (project_path.empty()) {
     for (const auto* card : *doc->project().canvas()->cards())
       canvas_ids.insert(card->id()->str());
-  } else if (doc->sources.count(project_path + "tsugumi.json")) {
+  } else if (doc->sources.contains(project_path + "tsugumi.json")) {
     auto project = parse_external_project(
         project_path + "tsugumi.json",
         read_source(*doc, project_path + "tsugumi.json"));
@@ -208,7 +208,7 @@ auto Store::allocate_card_id(const std::string& stem,
     auto id = base.substr(0, 64 - suffix.size()) + suffix;
     auto key = project_path + id;
     auto dir = project_path + def_dir(id);
-    bool exists = issued.count(key) || canvas_ids.count(id) ||
+    bool exists = issued.contains(key) || canvas_ids.count(id) ||
                   stdfs::exists(opts_.root / dir) ||
                   stdfs::exists(opts_.root / project_path / "externals" / id);
     auto source = doc->sources.lower_bound(dir);
@@ -800,7 +800,7 @@ Store::Staged Store::stage(const std::vector<ChangeIn>& changes,
   for (const auto& [path, _] : doc->sources) {
     if (!path.starts_with("definitions/")) continue;
     auto id = path.substr(12, path.find('/', 12) - 12);
-    if (!doc->definitions.count(id))
+    if (!doc->definitions.contains(id))
       throw Failed(
           FailureKind::invalid_document,
           path + " belongs to definition " + id + " which does not exist",
@@ -891,7 +891,7 @@ Store::Staged Store::stage(const std::vector<ChangeIn>& changes,
     if (changed) st.delta.definitions_upsert.push_back(id);
   }
   for (const auto& [id, d] : base->definitions) {
-    if (doc->definitions.count(id)) continue;
+    if (doc->definitions.contains(id)) continue;
     st.delta.definitions_removed.push_back(id);
     files[def_dir(id) + "_card.json"] = std::nullopt;
     if (d.readme) files[def_dir(id) + "README.md"] = std::nullopt;
@@ -1007,7 +1007,7 @@ Store::Staged Store::stage_reload(const std::string& op_id,
       st.delta.definitions_upsert.push_back(id);
   }
   for (const auto& [id, _] : base->definitions)
-    if (!doc->definitions.count(id)) st.delta.definitions_removed.push_back(id);
+    if (!doc->definitions.contains(id)) st.delta.definitions_removed.push_back(id);
   for (const auto& [path, s] : doc->sources) {
     auto old = base->sources.find(path);
     if (old == base->sources.end() || old->second.hash != s.hash)
