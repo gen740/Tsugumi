@@ -9,7 +9,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   # Typed-schema JSON decoding/encoding for the C++ core (header only).
   inputs.hosq = {
-    url = "github:CLI20-dev/hosq/1eb894224b0feffbb5b81d075d3e2c76160f99a1";
+    url = "github:CLI20-dev/hosq/ff2d7f68763e8c29717818a3383aa900e68329ad";
     flake = false;
   };
 

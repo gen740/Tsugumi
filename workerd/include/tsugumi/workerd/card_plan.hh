@@ -7,9 +7,9 @@ namespace tsugumi::schema {
 
 // Fields in the order Nix's JSON emits them (sorted), which decoding follows.
 struct CardView {
-  t::String<"blob"> blob;
-  t::String<"name"> name;
-  t::String<"type"> type;
+  t::Field<"blob", v::String> blob;
+  t::Field<"name", v::String> name;
+  t::Field<"type", v::String> type;
 };
 
 struct CardPlan {
