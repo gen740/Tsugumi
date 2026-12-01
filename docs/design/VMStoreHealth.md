@@ -18,7 +18,10 @@ turns, host requests, and runs and requests in a project core. Connections
 alone are not a use. Hostd checks every two seconds and ends itself with the
 same orderly shutdown once nobody uses it. A host client that connects after
 the release (a relaunched app, a Web UI page) cancels the pending end; the host
-then stays until stopped or released again. Quit asks no question about work
+then stays until stopped or released again. A host that has begun to stop
+holds `host.starting` until it exits, after the guest's poweroff: a host start
+in that time (a relaunched app, a CLI call) waits for it and then starts the
+next host. Quit asks no question about work
 in flight, since it stops none; unsaved editors are still settled first.
 TERM and INT to the app end it the way Quit does. Closing a project window
 releases only its page and leaves the environment running.
@@ -40,6 +43,22 @@ app, `tsugumi web` starts or reuses the resident host on demand. Ending that
 client only disconnects; the host stays until explicitly stopped (TERM/INT/HUP,
 or the update path). A later client request may start a host again.
 
+## Store integrity
+
+Vmhost waits for the guest to power off; a repeated stop signal forces it off.
+Vmd stops the project cores concurrently, waits until their cgroups are empty,
+stops the Rosetta cache and ends every Nix daemon. Once all writers have
+stopped, it flushes the store disk with `sync -f /persist`, removes
+`/persist/store-health/running` and syncs that removal. A step it cannot
+verify keeps the marker.
+
+Boot writes and syncs the marker before it registers the image's store paths.
+A marker left by the previous boot runs root's
+`nix-store --verify --check-contents --repair` before the supervisor or any
+project starts, and a failed repair stops the boot. The VM console and
+`/persist/store-health/check.log` list repaired paths and failures. No run
+history or artifacts are deleted by the check.
+
 ## Project slots
 
 The shared VM gives each running project environment one of `SharedVM.slotCount`
@@ -60,7 +79,7 @@ The guest boots a release-built Linux kernel and EROFS root filesystem.
 The kernel, root filesystem and identity are bundled in one archive. The
 helper extracts the attachments into its private support folder and reuses
 them when the image identity matches and both files exist. An image change
-keeps the persistent store disk and triggers the store check above.
+keeps the persistent store disk.
 
 Boot overlays the persistent store on the read-only image closure, registers
 the shipped store paths and starts the prebuilt guest supervisor. The Mac
@@ -73,6 +92,8 @@ and [development builds](../INSTALL.md#building-from-source).
 `tests/swift/app_termination_test.swift` covers quit, cancel and active work.
 `tests/core/vm_lifetime_test.cc` covers what keeps a released host (another
 client's run, an Agent's held project, another page, a later host client).
+`tests/python/test_host_projects_rpc.py` covers a host start while the
+previous host waits for the guest's poweroff.
 `tests/static/test_vm_store_health.py` covers boot decisions, failed sync and
 repair, and shutdown with a busy store filesystem. Use the [VM tests](../../tests/README.md)
 to exercise the supplied image and native helper together.

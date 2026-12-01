@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import importlib
 import io
 import re
@@ -81,6 +82,56 @@ def test_ensure_reports_the_live_holder_when_readiness_is_missing(tmp_path):
         with running_host(args, ready, tmp_path / "restarted.log"):
             assert ready.exists()
         assert not ready.exists()
+
+
+def test_ensure_waits_for_a_stopping_host_and_starts_the_next(tmp_path):
+    # Quit and reopen: the released host stops and waits for the guest's
+    # poweroff while the reopened app starts a host. That start waits for the
+    # stopping host to exit and then becomes the next host; it does not report
+    # the state folder as held by the host that is stopping.
+    state = tmp_path / "state"
+    ready = state / "host.ready"
+    support = tmp_path / "support"
+    support.mkdir()
+    with tempfile.TemporaryDirectory(prefix="tsugumi-host-") as short:
+        # The VM helper's socket (vm_process.cc): this test holds the guest's
+        # poweroff by not answering the stopping host's Shutdown request.
+        name = "v-" + hashlib.sha256(str(support.resolve()).encode()).hexdigest()[:24] + ".sock"
+        helper = socket.socket(socket.AF_UNIX)
+        helper.bind(str(Path(short) / name))
+        helper.listen()
+        env = dict(os.environ, TSUGUMI_SOCKET_DIR=short)
+        args = ["--state-dir", str(state), "--unix", short + "/s", "--socket-dir", short + "/b",
+                "--no-websocket", "--vmhost", "/usr/bin/false", "--vm-support", str(support),
+                "--vm-image", str(tmp_path / "image")]
+        with (tmp_path / "old.log").open("w") as log:
+            old = subprocess.Popen([str(HOST), *args], env=env, stdout=subprocess.DEVNULL, stderr=log)
+        ensure = None
+        try:
+            assert process_file(old, ready, timeout=TIMEOUT) is not None, (tmp_path / "old.log").read_text()
+            old.terminate()
+            helper.settimeout(TIMEOUT)
+            stopping, _ = helper.accept()
+            with stopping:
+                assert not ready.exists()
+                with (tmp_path / "new.log").open("w") as log:
+                    ensure = subprocess.Popen([str(HOST), "--ensure", *args], env=env,
+                                              stdout=subprocess.PIPE, stderr=log)
+                with pytest.raises(subprocess.TimeoutExpired):
+                    ensure.wait(timeout=2)
+                assert old.poll() is None
+            # The guest has powered off: the old host exits, the waiting start publishes.
+            assert old.wait(timeout=TIMEOUT) == 0
+            kind, published = read_ensure_reply(ensure.stdout)
+            assert kind == "ready", published
+            assert published["pid"] == ensure.pid
+            assert published == read_host_ready(ready)
+        finally:
+            helper.close()
+            for proc in (old, ensure):
+                if proc and proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=TIMEOUT)
 
 
 def test_ensure_takes_over_a_publication_left_without_a_lock_owner(tmp_path):

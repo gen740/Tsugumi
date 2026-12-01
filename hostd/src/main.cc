@@ -171,7 +171,8 @@ auto RunHost(int argc, char** argv) -> int {
     std::filesystem::create_directories(options.state_dir);
     ::chmod(options.state_dir.c_str(), 0700);
     const StateDirectory state(options.state_dir);
-    // The short-lived startup lock is released both on publication and on exit.
+    // The startup lock is released on publication and held again from the
+    // start of shutdown until exit.
     auto starting = std::optional{
         fs::FileLock::acquire(options.state_dir / "host.starting")};
     std::optional<LockHolder> holder;
@@ -312,6 +313,12 @@ auto RunHost(int argc, char** argv) -> int {
     }
     int signal = 0;
     sigwait(&signals, &signal);
+    // A host start that arrives while this host stops (a relaunched app, a
+    // CLI call) waits on host.starting until this process has exited, which
+    // includes the guest's orderly poweroff, and then starts the next host.
+    // Without it, the start found host.lock held and no host.ready.
+    if (state.IsCurrent())
+      starting.emplace(fs::FileLock::acquire(options.state_dir / "host.starting"));
     state.Remove(ready_file);
     host.Shutdown();
     server.stop();
