@@ -17,7 +17,7 @@
 set -euo pipefail
 [ $# = 3 ] || { sed -n '5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 bundle_id=$1 folder=$2 name=$3
-escape() { local s=${1//&/&amp;}; s=${s//</&lt;}; printf '%s' "${s//>/&gt;}"; }
+escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
