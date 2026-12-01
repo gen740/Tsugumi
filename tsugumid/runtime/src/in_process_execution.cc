@@ -77,9 +77,9 @@ struct DeadlineWatch {
   std::condition_variable changed;
 };
 
-class FastCard {
+class InProcessCard {
  public:
-  FastCard(Service& service, const std::string& library, DeadlineWatch& watch)
+  InProcessCard(Service& service, const std::string& library, DeadlineWatch& watch)
       : service_(service),
         watch_(watch),
         image_(library),
@@ -204,7 +204,7 @@ class FastCard {
 
   class CallbackScope {
    public:
-    CallbackScope(FastCard& card, ActiveCall& active,
+    CallbackScope(InProcessCard& card, ActiveCall& active,
                   const ExecutionRequest& request)
         : card_(card), stop_(request.stop, [&card] {
             {
@@ -236,7 +236,7 @@ class FastCard {
     }
 
    private:
-    FastCard& card_;
+    InProcessCard& card_;
     std::stop_callback<std::function<void()>> stop_;
   };
 
@@ -403,8 +403,8 @@ class FastCard {
     }
   }
 
-  static auto self(void* context) -> FastCard& {
-    return *static_cast<FastCard*>(context);
+  static auto self(void* context) -> InProcessCard& {
+    return *static_cast<InProcessCard*>(context);
   }
 
   static const tsugumi_effects kEffects;
@@ -428,7 +428,7 @@ class FastCard {
   size_t outgoing_bytes_ = 0;
 };
 
-const tsugumi_effects FastCard::kEffects{
+const tsugumi_effects InProcessCard::kEffects{
     .view_open = [](void* context, const char* name,
                     const tsugumi_view_options* options, tsugumi_route* route,
                     tsugumi_view_session* session) -> int {
@@ -512,7 +512,7 @@ const tsugumi_effects FastCard::kEffects{
 
 struct Runtime {
   DeadlineWatch deadlines;
-  std::map<std::string, std::unique_ptr<FastCard>, std::less<>> cards;
+  std::map<std::string, std::unique_ptr<InProcessCard>, std::less<>> cards;
   std::jthread watchdog;
 };
 
@@ -523,9 +523,9 @@ auto runtime() -> Runtime& {
   return *instance;
 }
 
-class PreparedFastExecution final : public PreparedExecution {
+class PreparedInProcessExecution final : public PreparedExecution {
  public:
-  explicit PreparedFastExecution(bool verify) : verify_(verify) {}
+  explicit PreparedInProcessExecution(bool verify) : verify_(verify) {}
 
   auto execute(const ExecutionRequest& request) -> ExecutionResult override {
     const auto library =
@@ -548,7 +548,7 @@ auto load_fast_pack_images(Service& service,
   }
   for (const auto& library : libraries)
     if (!pack.cards.contains(library))
-      pack.cards.emplace(library, std::make_unique<FastCard>(service, library,
+      pack.cards.emplace(library, std::make_unique<InProcessCard>(service, library,
                                                              pack.deadlines));
   pack.watchdog = std::jthread([&pack](std::stop_token stop) {
     std::stop_callback wake(stop, [&pack] {
@@ -581,7 +581,7 @@ auto stop_fast_pack_images(Service&) -> void {
 
 auto prepare_fast_pack_execution(Service& service, const Node&)
     -> std::unique_ptr<PreparedExecution> {
-  return std::make_unique<PreparedFastExecution>(service.packed_debug());
+  return std::make_unique<PreparedInProcessExecution>(service.packed_debug());
 }
 
 }  // namespace tsugumi

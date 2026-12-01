@@ -45,7 +45,7 @@ struct NativeExportPlan {
     let relativeBase = "cards"
     let base = resources.appendingPathComponent(relativeBase, isDirectory: true)
     var seenCards = Set<String>()
-    var fastCards: [(card: String, packages: [URL])] = []
+    var inProcessCards: [(card: String, packages: [URL])] = []
     let plans = try cards.map { card in
       guard seenCards.insert(card.card).inserted, card.system == Self.target else {
         throw PackError("Invalid native build entry for Card \(card.card) (\(card.system))")
@@ -71,20 +71,20 @@ struct NativeExportPlan {
           }
           try validatePackedCardEntry(entry)
           let inprocess = directory.appendingPathComponent(inprocessLibrary)
-          if mode == .fast, fm.fileExists(atPath: inprocess.path) {
+          if mode == .inprocess, fm.fileExists(atPath: inprocess.path) {
             try validatePackedCardEntry(inprocess)
           }
           packages.append(directory)
         }
-        fastCards.append((card.card, packages))
+        inProcessCards.append((card.card, packages))
         return plan
       } catch {
         throw PackError("Card \(card.card): \(error.localizedDescription)")
       }
     }
 
-    if mode == .fast {
-      try checkFastExport(fastCards)
+    if mode == .inprocess {
+      try checkInProcessExport(inProcessCards)
     }
 
     try fm.createDirectory(at: base, withIntermediateDirectories: true)

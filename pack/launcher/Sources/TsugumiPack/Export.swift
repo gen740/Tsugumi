@@ -14,12 +14,12 @@ struct Export {
 
   // TODO: Add an explicit VM export option.
   static let usage = """
-    usage: tsugumi-pack PROJECT --output NAME.app [--fast] [--debug]
+    usage: tsugumi-pack PROJECT --output NAME.app [--in-process] [--debug]
                         [--tsugumid PATH] [--sign IDENTITY]
 
     Builds the Project's native Cards for a standalone macOS 26 app.
 
-      --fast            run Cards in a single process without isolation
+      --in-process      Run all Cards in the app process. Card state can persist across runs, and a Card crash can terminate the app.
       --debug           include the debug endpoint
       --tsugumid PATH   use this export-time core (default: the distributed core)
       --sign IDENTITY   code signing identity (default: $TSUGUMI_CODESIGN_IDENTITY, else ad hoc)
@@ -41,7 +41,7 @@ struct Export {
     while i < arguments.count {
       switch arguments[i] {
       case "--output", "-o": output = try value()
-      case "--fast": mode = .fast
+      case "--in-process": mode = .inprocess
       case "--debug": debug = true
       case "--tsugumid": core = try value()
       case "--sign": sign = try value()

@@ -51,7 +51,7 @@ auto card_root(const stdfs::path& root, const std::string& relative)
 }
 
 auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
-               const stdfs::path& resources, const Node& node, bool fast)
+               const stdfs::path& resources, const Node& node, bool in_process)
     -> CardBuildPlan {
   CardBuildPlan plan;
   plan.common.derivation.output = manifest.string();
@@ -77,8 +77,8 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
   std::set<std::string> closure;
   for (auto& implementation : plan.implementations) {
     const auto package = bundled_path(resources, implementation);
-    // Fast mode loads only the in-process libraries.
-    const auto library = fast ? kInprocessLibrary : kCardLibrary;
+    // In-process mode loads only the in-process libraries.
+    const auto library = in_process ? kInprocessLibrary : kCardLibrary;
     if (!stdfs::is_regular_file(bundled_path(
             resources, implementation + "/" + std::string(library))))
       throw invalid("missing " + std::string(library) + " in " +
@@ -108,7 +108,7 @@ auto PackedBuilds::read(const stdfs::path& manifest,
   if (fields->system != kPackedSystem) throw invalid("unrecognized system");
   PackedBuilds result;
   result.resources = path.parent_path();
-  result.fast = fields->mode == Tsugumi::Pack::Mode::Fast;
+  result.in_process = fields->mode == Tsugumi::Pack::Mode::InProcess;
   result.debug = fields->debug;
   for (auto& name : fields->host_paths) {
     if (name.empty() || name.starts_with('.') || name.contains('/') ||
@@ -124,7 +124,7 @@ auto PackedBuilds::read(const stdfs::path& manifest,
     if (node.kind != CardType::Code || node.is_virtual ||
         !result.cards
              .emplace(card, read_card(*entry, path, result.resources, node,
-                                      result.fast))
+                                      result.in_process))
              .second)
       throw invalid("unexpected Card " + card);
   }

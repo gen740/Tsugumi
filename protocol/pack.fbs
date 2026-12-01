@@ -10,7 +10,7 @@ include "view_type.fbs";
 
 namespace Tsugumi.Pack;
 
-enum Mode:ubyte { Resident, Fast }
+enum Mode:ubyte { Resident, InProcess }
 
 /// One Code Card built for the export target.
 table ExportCard {

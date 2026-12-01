@@ -27,14 +27,14 @@ private func goCard(_ name: String) throws -> URL {
 
 private func refusal(_ cards: [(card: String, packages: [URL])]) -> String? {
   do {
-    try checkFastExport(cards)
+    try checkInProcessExport(cards)
     return nil
   } catch {
     return error.localizedDescription
   }
 }
 
-@Test func fastExportAcceptsCardsThatAllProvideInprocessLibraries() throws {
+@Test func inProcessExportAcceptsCardsThatAllProvideInprocessLibraries() throws {
   let cards = [
     (card: "filter", packages: [try inprocessCard("filter")]),
     (card: "convert", packages: [try inprocessCard("a"), try inprocessCard("b")]),
@@ -42,14 +42,14 @@ private func refusal(_ cards: [(card: String, packages: [URL])]) -> String? {
   #expect(refusal(cards) == nil)
 }
 
-@Test func fastExportRefusesAGoCardByName() throws {
+@Test func inProcessExportRefusesAGoCardByName() throws {
   #expect(refusal([(card: "normalize", packages: [try goCard("normalize")])]) == """
-    Fast mode loads every Card into one process, but these Cards do not provide lib/card.inprocess.so: \
-    normalize. Use the normal export (without --fast).
+    In-process mode loads every Card into one process, but these Cards do not provide lib/card.inprocess.so: \
+    normalize. Use the normal export (without --in-process).
     """)
 }
 
-@Test func fastExportRefusesAMixedProjectNamingEveryCardWithout() throws {
+@Test func inProcessExportRefusesAMixedProjectNamingEveryCardWithout() throws {
   let cards = [
     (card: "cpp", packages: [try inprocessCard("cpp")]),
     (card: "go", packages: [try goCard("go")]),
@@ -58,6 +58,6 @@ private func refusal(_ cards: [(card: String, packages: [URL])]) -> String? {
     (card: "variants", packages: [try inprocessCard("v1"), try goCard("v2")]),
   ]
   let message = refusal(cards)
-  #expect(message?.contains(": go, python, variants. Use the normal export (without --fast).") == true)
+  #expect(message?.contains(": go, python, variants. Use the normal export (without --in-process).") == true)
   #expect(message?.contains("cpp") == false)
 }

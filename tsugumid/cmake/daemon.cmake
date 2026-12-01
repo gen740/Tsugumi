@@ -43,7 +43,7 @@ target_link_libraries(tsugumi_core PUBLIC tsugumi_trace_codec tsugumi_rpc_schema
 target_link_libraries(tsugumi_core PRIVATE tsugumi_worker_runtime)
 if(APPLE)
   # Embed these objects for callers of the installed core archive as well.
-  target_sources(tsugumi_core PRIVATE runtime/src/fast_execution.cc)
+  target_sources(tsugumi_core PRIVATE runtime/src/in_process_execution.cc)
   target_link_libraries(tsugumi_core PRIVATE tsugumi_pack_card)
 endif()
 if(NOT APPLE)

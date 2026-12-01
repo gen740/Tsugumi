@@ -44,7 +44,7 @@ for that Card. tsugumi-kit provides it for C++ and Rust Cards without `tools`
 runtime per process) and not for the interpreter and VM SDKs, whose Cards
 share one runtime and its loaded dependencies
 ([SDK contract](https://github.com/gen740/tsugumi-kit/blob/main/docs/sdk-contract.md#in-process-library)).
-Only tsugumi-pack's fast export loads it, and it refuses a project in which
+Only tsugumi-pack's in-process export loads it, and it refuses a project in which
 any Card lacks one ([pack](../../pack/README.md#execution-modes)). Workers
 load `lib/card.so`.
 

@@ -29,7 +29,7 @@ struct AppRun {
       name = app.name
       project = app.project
       triggers = app.triggers.compactMap { $0 }
-      mode = app.mode == .fast ? "fast" : "default"
+      mode = app.mode == .inprocess ? "in-process" : "default"
       debug = app.debug
     }
   }

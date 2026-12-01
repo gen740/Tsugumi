@@ -52,7 +52,7 @@ class CardResult {
 class CardImage {
  public:
   // The ABI permits background Card threads to use their effects after a
-  // call. A loaded image stays resident for the life of the fast process.
+  // call. A loaded image stays resident for the life of the in-process app.
   explicit CardImage(const std::filesystem::path& library);
   // The invocation's result_alloc effect must allocate from memory.
   auto call(const tsugumi_call& invocation, ResultMemory& memory,

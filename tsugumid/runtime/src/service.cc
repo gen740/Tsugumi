@@ -231,7 +231,7 @@ auto Service::packed_debug() const -> bool {
 }
 
 auto Service::packed_fast() const -> bool {
-  return packed_builds_ && packed_builds_->fast;
+  return packed_builds_ && packed_builds_->in_process;
 }
 
 void Service::open() {
@@ -257,8 +257,8 @@ void Service::open() {
       if (stdfs::canonical(folder) != folder)
         throw std::runtime_error("packed host path points outside its folder: " +
                                  folder.string());
-      // Fast Cards share an address space and the process environment.
-      if (packed_builds_->fast &&
+      // In-process Cards share an address space and the process environment.
+      if (packed_builds_->in_process &&
           ::setenv(grant_environment(name).c_str(), folder.c_str(), 1) != 0)
         throw std::runtime_error("cannot set the packed host path " + name);
     }
@@ -307,7 +307,7 @@ void Service::open() {
   scheduler_->recover_interrupted();
   if (packed_builds_) {
 #ifdef __APPLE__
-    if (packed_builds_->fast) {
+    if (packed_builds_->in_process) {
       const auto libraries = packed_builds_->libraries();
       load_fast_pack_images(*this, libraries);
     }

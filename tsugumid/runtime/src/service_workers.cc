@@ -491,7 +491,7 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
     -> std::unique_ptr<PreparedExecution> {
   if (packed_builds_) {
 #ifdef __APPLE__
-    if (packed_builds_->fast) {
+    if (packed_builds_->in_process) {
       build.target = {WorkerKind::native, native_system()};
       return prepare_fast_pack_execution(*this, node);
     }

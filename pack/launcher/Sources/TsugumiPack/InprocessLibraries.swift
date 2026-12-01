@@ -9,17 +9,17 @@ let cardLibrary = "lib/card.so"
 /// decide.
 let inprocessLibrary = "lib/card.inprocess.so"
 
-/// Fast mode loads every Card into the app's process. It needs an in-process
+/// In-process mode loads every Card into the app's process. It needs an in-process
 /// library from every implementation of every Card, and refuses the export
 /// otherwise, naming the Cards.
-func checkFastExport(_ cards: [(card: String, packages: [URL])]) throws {
+func checkInProcessExport(_ cards: [(card: String, packages: [URL])]) throws {
   let missing = cards.filter { card in
     card.packages.contains { !FileManager.default.fileExists(atPath: $0.appendingPathComponent(inprocessLibrary).path) }
   }.map(\.card)
   guard missing.isEmpty else {
     throw PackError("""
-      Fast mode loads every Card into one process, but these Cards do not provide \(inprocessLibrary): \
-      \(missing.joined(separator: ", ")). Use the normal export (without --fast).
+      In-process mode loads every Card into one process, but these Cards do not provide \(inprocessLibrary): \
+      \(missing.joined(separator: ", ")). Use the normal export (without --in-process).
       """)
   }
 }

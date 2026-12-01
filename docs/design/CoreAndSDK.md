@@ -65,7 +65,7 @@ What a language SDK might otherwise have described lives elsewhere:
 - Highlighting by file extension is UI presentation.
 - hostd formats JSON and Nix, chosen by file extension. For other languages, use the source language’s tools.
 - `InputTypes` describes the connected ports. The generated API files (for example `card.hh`) show the SDK's interface. See [Host presentation services](HostPresentation.md).
-- Nothing records a Card's language. Whether a Card may share a process with other Cards is stated by its build output providing `lib/card.inprocess.so` ([Card ABI](CardABI.md#in-process-library)); only tsugumi-pack's fast export reads it ([pack](../../pack/README.md#execution-modes)).
+- Nothing records a Card's language. Whether a Card may share a process with other Cards is stated by its build output providing `lib/card.inprocess.so` ([Card ABI](CardABI.md#in-process-library)); only tsugumi-pack's in-process export reads it ([pack](../../pack/README.md#execution-modes)).
 
 ### Port schemas
 
