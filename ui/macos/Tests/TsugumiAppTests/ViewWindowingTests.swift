@@ -39,7 +39,10 @@ private func mouseDown(at point: CGPoint, in window: NSWindow?) -> NSEvent {
 @MainActor @Test func anUndecoratedPlacedWindow() throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()
-  let visible = CGRect(x: 0, y: 0, width: 1200, height: 900)
+  // An area on a real screen, as in the app: AppKit moves a window ordered in
+  // off every screen back onto one, and a CI runner's display may be small.
+  let screen = try #require(NSScreen.main?.visibleFrame)
+  let visible = screen.insetBy(dx: 20, dy: 20)
   presentation.visibleArea = { visible }
   let view = windowOpening(flags: CardViewOpening.undecorated | CardViewOpening.place, x: 1, y: 1)
   presentation.open(view, files: .unavailable, send: { _, _ in })
@@ -49,7 +52,8 @@ private func mouseDown(at point: CGPoint, in window: NSWindow?) -> NSEvent {
   #expect(window.styleMask.contains(.fullSizeContentView) && window.styleMask.contains(.resizable))
   #expect(window.titlebarAppearsTransparent && window.titleVisibility == .hidden)
   #expect(window.standardWindowButton(.closeButton)?.isHidden == true)
-  #expect(window.frame.maxX == visible.maxX && window.frame.minY == visible.minY)
+  // 1,1 is flush bottom right of the area, within a pixel.
+  #expect(abs(window.frame.maxX - visible.maxX) <= 1 && abs(window.frame.minY - visible.minY) <= 1)
   window.performClose(nil)
   #expect(presentation.openings.map(\.id) == [view.id])
   #expect(presentation.window(of: view.id) === window)
