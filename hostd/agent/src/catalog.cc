@@ -878,16 +878,26 @@ auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
 auto Catalog::FamilyTool(std::string_view family, std::string_view action,
                          ModelRole role) const -> std::string {
   const auto families = Families();
-  std::string name;
-  if (const auto actions = families.find(std::string(family));
-      actions != families.end())
-    if (const auto tool = actions->second.find(std::string(action));
-        tool != actions->second.end())
-      name = tool->second;
-  if (name.empty() || !Allows(name, role))
+  const auto actions = families.find(std::string(family));
+  if (actions == families.end())
+    throw host::Failure(FailureCode::invalid_request,
+                        "No tool family " + std::string(family));
+  const auto tool = actions->second.find(std::string(action));
+  if (tool == actions->second.end()) {
+    std::string valid;
+    for (const auto& [name, target] : actions->second)
+      if (Allows(target, role)) valid += (valid.empty() ? "" : ", ") + name;
+    throw host::Failure(FailureCode::invalid_request,
+                        "Tool family " + std::string(family) +
+                            " has no action " + std::string(action) +
+                            "; its actions: " + valid);
+  }
+  if (!Allows(tool->second, role))
     throw host::Failure(FailureCode::permission_denied,
-                        "Tool action unavailable for this role");
-  return name;
+                        "Tool action " + std::string(family) + "." +
+                            std::string(action) +
+                            " is unavailable for this role");
+  return tool->second;
 }
 
 auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const

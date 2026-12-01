@@ -145,5 +145,32 @@ TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {
   EXPECT_THROW(catalog.Request("run_status", R"({"extra":1})", 1),
                host::Failure);
 }
+
+TEST(ModelCatalog, UnknownFamilyActionIsAnInvalidRequestListingItsActions) {
+  const Catalog catalog;
+  try {
+    catalog.FamilyTool("files", "unknown", ModelRole::Main);
+    FAIL() << "an unknown action resolved";
+  } catch (const host::Failure& failure) {
+    EXPECT_EQ(failure.code, host::FailureCode::invalid_request);
+    const std::string text = failure.what();
+    EXPECT_TRUE(text.contains("files")) << text;
+    EXPECT_TRUE(text.contains("unknown")) << text;
+    for (const auto& spec : catalog.FamilySpecs("files", ModelRole::Main))
+      EXPECT_TRUE(text.contains(spec.name)) << spec.name << ": " << text;
+  }
+  try {
+    catalog.FamilyTool("nothing", "stat", ModelRole::Main);
+    FAIL() << "an unknown family resolved";
+  } catch (const host::Failure& failure) {
+    EXPECT_EQ(failure.code, host::FailureCode::invalid_request);
+  }
+  try {
+    catalog.FamilyTool("runs", "cancel", ModelRole::Guide);
+    FAIL() << "a refused action resolved";
+  } catch (const host::Failure& failure) {
+    EXPECT_EQ(failure.code, host::FailureCode::permission_denied);
+  }
+}
 }  // namespace
 }  // namespace tsugumi::agent
