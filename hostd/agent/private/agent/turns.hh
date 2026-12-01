@@ -99,7 +99,8 @@ struct Turns {
              const std::string& text,
              Tsugumi::Agent::Action action = Tsugumi::Agent::Action::Resume,
              std::string pending_frame = {}, const std::string& display = {},
-             const std::string& note = {}) -> void;
+             const std::string& note = {},
+             const std::string& focus = {}) -> void;
   // Whether runs the Agent started bring this conversation back (default on).
   auto RunWake(const std::string& id) -> bool;
   auto SetRunWake(const std::string& id, bool on) -> void;

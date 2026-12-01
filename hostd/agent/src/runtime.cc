@@ -525,7 +525,7 @@ auto Summarize(const ProviderConfig& config, std::string_view system,
                std::vector<Message>& messages,
                const std::vector<ToolSpec>& tools, std::stop_token stop,
                const RuntimeHooks& hooks, ContextUsage& context,
-               Trigger trigger) -> bool {
+               Trigger trigger, std::string_view focus = {}) -> bool {
   ValidateHooks(hooks);
   CheckCancelled(stop);
   if (messages.empty()) return false;
@@ -533,9 +533,12 @@ auto Summarize(const ProviderConfig& config, std::string_view system,
   const auto cut = KeepFrom(view);
   if (cut == 0) return false;
   const auto& prompt = Prompt();
+  // A person's /compact focus goes after the format (pi's customInstructions).
   const auto instruction =
       prompt.Section(messages.front().context_summary ? "Update" : "Initial") +
-      "\n\n" + prompt.Section("Format");
+      "\n\n" + prompt.Section("Format") +
+      (focus.empty() ? std::string()
+                     : "\n\nAdditional focus: " + std::string(focus));
   const auto& nudge = prompt.Section("Nudge");
   // The request leaves RESERVE_MIN for the summary, or the whole reply limit
   // when that is less (opencode summaryRoom).
@@ -852,11 +855,11 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
 auto Runtime::Compact(const ProviderConfig& config, std::string_view system,
                       std::vector<Message>& messages,
                       const std::vector<ToolSpec>& tools, std::stop_token stop,
-                      const RuntimeHooks& hooks, ContextUsage* context) const
-    -> bool {
+                      const RuntimeHooks& hooks, ContextUsage* context,
+                      std::string_view focus) const -> bool {
   ContextUsage local;
   return Summarize(config, system, messages, tools, stop, hooks,
-                   context ? *context : local, Trigger::Manual);
+                   context ? *context : local, Trigger::Manual, focus);
 }
 
 }  // namespace tsugumi::agent

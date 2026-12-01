@@ -367,7 +367,8 @@ async function turnAgent(b: any) {
 function conversationAction(action: string) {
   return async (b: any) => {
     const { id } = await turnAgent(b)
-    return core.user.call('ConversationActionRequest', { conversation_id: id, action })
+    const focus = action === 'Compact' && typeof b.focus === 'string' ? b.focus : ''
+    return core.user.call('ConversationActionRequest', { conversation_id: id, action, ...(focus ? { focus } : {}) })
   }
 }
 

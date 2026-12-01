@@ -109,7 +109,8 @@ class Runtime {
                              std::vector<Message>& messages,
                              const std::vector<ToolSpec>& tools,
                              std::stop_token stop, const RuntimeHooks& hooks,
-                             ContextUsage* context = nullptr) const -> bool;
+                             ContextUsage* context = nullptr,
+                             std::string_view focus = {}) const -> bool;
 
  private:
   RuntimeOptions options_;

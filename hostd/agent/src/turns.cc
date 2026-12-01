@@ -401,7 +401,7 @@ auto Turns::PrepareSend(const A::ConversationSendRequest* p,
 auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                   const std::string& text, A::Action action,
                   std::string pending_frame, const std::string& display,
-                  const std::string& note) -> void {
+                  const std::string& note, const std::string& focus) -> void {
   auto c = conversations->GetConversation(id);
   auto digest_frame = pending_frame;
   if (!digest_frame.empty())
@@ -541,8 +541,8 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
            project = c.project, task = std::move(task),
            approval_digest = std::move(approval_digest),
            messages = std::move(messages),
-           pending_frame = std::move(pending_frame), pending_index,
-           action](std::stop_token stop) mutable {
+           pending_frame = std::move(pending_frame), pending_index, action,
+           focus](std::stop_token stop) mutable {
             try {
               std::string final_state = "finished";
               try {
@@ -589,7 +589,7 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                             config, system, messages,
                             dependencies.specs(
                                 role == A::ConversationRole::guide),
-                            stop, hooks, context.get()))
+                            stop, hooks, context.get(), focus))
                       throw std::runtime_error(
                           "No message can be summarized: every message "
                           "belongs to an unanswered tool call");
@@ -727,7 +727,8 @@ auto Turns::Handle(const RequestIn& request, bool human,
         }
         tx.Commit();
       } else
-        Start(human, id, {}, {}, p->action());
+        Start(human, id, {}, {}, p->action(), {}, {}, {},
+              p->focus() ? p->focus()->str() : std::string());
       return wire::AgentReply(request.request_id, S::AcknowledgementT{});
     }
     case A::RequestPayload::ConversationCancelRequest: {

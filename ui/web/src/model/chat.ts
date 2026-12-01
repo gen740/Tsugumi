@@ -510,11 +510,12 @@ export class ChatController extends Observable {
     })
   }
 
-  compact() {
+  /** /compact: focus is what the summary should keep in view. */
+  compact(focus = '') {
     this.begin()
     this.status = COMPACTING
     this.changed()
-    void this.request('/api/chat/compact', { ...this.base, folders: this.folders }).catch((e) => this.fail(e))
+    void this.request('/api/chat/compact', { ...this.base, folders: this.folders, focus }).catch((e) => this.fail(e))
   }
 
   /** Demo mode ($demo, or a demo tour): the bird leads the user about the

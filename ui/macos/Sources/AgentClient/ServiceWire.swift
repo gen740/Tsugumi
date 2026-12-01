@@ -272,6 +272,7 @@ enum ServiceWire {
         let v = Tsugumi_Agent_ConversationActionRequestT()
         v.conversationId = fields["conversation_id"] as? String ?? ""
         v.action = Tsugumi_Agent_Action(rawValue: (fields["action"] as? NSNumber)?.uint8Value ?? (["Resume": UInt8(0), "Retry": UInt8(1), "Continue": UInt8(2), "Compact": UInt8(3), "Reset": UInt8(4)][fields["action"] as? String ?? ""] ?? 0)) ?? .resume
+        v.focus = fields["focus"] as? String
         return (Tsugumi_Agent_RequestPayload.conversationactionrequest.rawValue, v)
       case "ConversationCancelRequest":
         let v = Tsugumi_Agent_ConversationCancelRequestT()

@@ -38,7 +38,12 @@ table ConversationSendRequest {
 }
 // Resume is an explicit user request; restart/reconnect never sends it.
 /// Resume, retry, continue, compact or reset a conversation.
-table ConversationActionRequest { conversation_id:string (required); action:Action; }
+table ConversationActionRequest {
+  conversation_id:string (required);
+  action:Action;
+  /// Compact: what the summary should keep in view.
+  focus:string;
+}
 /// Stop a conversation's running turn.
 table ConversationCancelRequest { conversation_id:string (required); }
 // Whether a run the Agent started in this conversation, ending after the

@@ -747,7 +747,8 @@ final class ChatController {
     }
   }
 
-  func compact() {
+  /// /compact: focus is what the summary should keep in view.
+  func compact(focus: String = "") {
     guard ready, let agent else { return }
     let events = begin()
     status = .info(String(localized: "会話を圧縮しています…"))
@@ -756,7 +757,7 @@ final class ChatController {
       await stopping?.value
       await CorePreferences.shared.reload()
       await agent.setProvider(provider)
-      await agent.compact(events: events)
+      await agent.compact(focus: focus, events: events)
     }
   }
 

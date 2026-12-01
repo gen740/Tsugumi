@@ -597,7 +597,7 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | `ConversationGetRequest` | `conversation_id: string` (required) |
 | `ConversationDeleteRequest` | `conversation_id: string` (required) |
 | `ConversationSendRequest` | `conversation_id: string` (required), `turn_id: string` (required), `text: string` (required), `selected_cards: [string]`, `selected_displays: [string]`, `skill_names: [string]`, `intent: string`, `attached_resources: [string]`, `display: string`, `scoped_skill: string` |
-| `ConversationActionRequest` | `conversation_id: string` (required), `action: Action` |
+| `ConversationActionRequest` | `conversation_id: string` (required), `action: Action`, `focus: string` |
 | `ConversationCancelRequest` | `conversation_id: string` (required) |
 | `EventsRequest` | `conversation_id: string` (required), `after_seq: ulong`, `limit: uint` |
 | `ToolCatalogRequest` | None |
