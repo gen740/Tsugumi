@@ -308,4 +308,18 @@ const long = card('a long name of a Card '.repeat(6))
   const plain = '検証に失敗しました: キャッシュ 🐦'
   assert.equal(plainText(plain), plain)
 }
+{
+  // Zoomed out, everything on the Card shrinks with it: no text is drawn
+  // larger than the zoom (it would run over the Card and its neighbours), and
+  // the port names and status line, too small to read, are left out.
+  const named = { ...card('collatz_py'), inputs: [{ name: 'n' }], outputs: [{ name: 'sequence' }] }
+  const near = renderToStaticMarkup(<CardNodeView data={named} zoom={0.6} />)
+  assert.ok(near.includes('>sequence<') && !/visibility:hidden/.test(near), 'readable at 60 %')
+  const far = renderToStaticMarkup(<CardNodeView data={named} zoom={0.2} />)
+  const sizes = [...far.matchAll(/font-size:([\d.]+)px/g)].map((m) => Number(m[1]))
+  assert.ok(sizes.length && Math.max(...sizes) <= 12 * 0.2 + 1e-9, `fonts at 20 %: ${sizes}`)
+  assert.ok(!far.includes('>sequence<'), 'no port names at 20 %')
+  assert.match(far, /cv-status-line"[^>]*visibility:hidden/)
+  assert.ok(far.includes('stroke-width="0.2"'), 'the outline at 20 %')
+}
 console.log('card face: passed')

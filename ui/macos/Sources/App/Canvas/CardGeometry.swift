@@ -49,6 +49,11 @@ struct CardGeometry {
   static let newPort = ""
   /// Labels narrower than this are hidden (shown on hover instead).
   static let minLabel: CGFloat = 26
+  /// Everything on a Card is drawn at the zoom, text included, so the Card
+  /// looks the same at any zoom, only smaller. Its secondary text (port names,
+  /// the status line) drawn smaller than this many screen points could not be
+  /// read and is left out (it stays on hover); the name always shows.
+  static let minText: CGFloat = 4
   /// Share of a triangle's wide edge taken by its narrow end (its apex).
   static let narrow: CGFloat = 0
   /// Ports this far apart have room for a whole name between them, while there are few.

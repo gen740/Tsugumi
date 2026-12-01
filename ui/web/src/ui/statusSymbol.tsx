@@ -56,7 +56,7 @@ export function stageStatusTextColor(status?: SectionStatus | StageStatus): stri
  *  the diameter. */
 export function StageDot({ status, size, waiting = false }: { status: StageStatus; size: number; waiting?: boolean }) {
   const c = colorVar(STAGE_COLOR[sectionStatus(status, waiting)])
-  const line = Math.max(0.8, size * 0.15)
+  const line = size * 0.15
   const style: CSSProperties = { width: size, height: size }
   if (status === 'running' && waiting) return <span className="cv-dot cv-dot-waiting" style={{ ...style, borderWidth: line * 1.1, borderColor: c }} />
   if (status === 'pending' || status === 'notRun') return <span className="cv-dot" style={{ ...style, borderWidth: line, borderColor: fade('secondary', 0.6) }} />
@@ -79,7 +79,7 @@ export function StageDot({ status, size, waiting = false }: { status: StageStatu
     )
   }
   const k = size * 0.2
-  const mark = Math.max(1, size * 0.15)
+  const mark = size * 0.15
   return (
     <svg className={`cv-dot-mark cv-dot-${status}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
       {status === 'cached'

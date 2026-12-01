@@ -224,6 +224,11 @@ export class CardGeometry {
   static readonly untitledTop = 8
   /** Labels narrower than this are hidden (shown on hover instead). */
   static readonly minLabel = 26
+  /** Everything on a Card is drawn at the zoom, text included, so the Card
+   *  looks the same at any zoom, only smaller. Its secondary text (port names,
+   *  the status line) drawn smaller than this many screen pixels could not be
+   *  read and is left out (it stays on hover); the name always shows. */
+  static readonly minText = 4
   /** Ports this far apart have room for a whole name between them, while there are few. */
   static readonly labelPitch = 60
   /** Port marks are 8 wide: closer than this they would touch. */

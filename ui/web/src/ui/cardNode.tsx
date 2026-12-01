@@ -158,7 +158,7 @@ export function CardNodeView(p: CardNodeProps) {
   const { data } = p
   const z = p.zoom ?? 1
   const s = (v: number) => v * z
-  const font = (size: number) => Math.max(6, size * z)
+  const font = (size: number) => size * z
   const g = new CardGeometry(data)
   const o = g.outlineRect
   const outline = g.outline({ x: o.x * z, y: o.y * z, width: o.width * z, height: o.height * z })
@@ -183,7 +183,7 @@ export function CardNodeView(p: CardNodeProps) {
       {g.shape === 'card' ? <CardBody p={p} g={g} /> : g.shape === 'start' ? <StartBody p={p} g={g} />
         : g.shape === 'checkpoint' ? <CheckpointBody p={p} g={g} /> : <RoutingBody data={data} g={g} z={z} />}
       <svg className="cv-card-stroke" width={w} height={h}>
-        <path d={outline} fill="none" stroke={border} strokeWidth={selected ? 2.4 : 1} strokeDasharray={draft ? `${5 * z} ${3 * z}` : undefined} />
+        <path d={outline} fill="none" stroke={border} strokeWidth={s(selected ? 2.4 : 1)} strokeDasharray={draft ? `${5 * z} ${3 * z}` : undefined} />
       </svg>
       <PortLabels data={data} g={g} z={z} />
       {!!data.openComments && (
@@ -196,7 +196,7 @@ export function CardNodeView(p: CardNodeProps) {
       )}
       {[...data.inputs.map((x) => [x, false] as const), ...data.outputs.map((x) => [x, true] as const)].map(([port, output]) => {
         const pt = g.port(port.name, output)
-        const mark = g.shape === 'card' ? Math.max(6, s(8)) : s(8), hit = g.portHitSize(z)
+        const mark = s(8), hit = g.portHitSize(z)
         return (
           <div key={(output ? 'o:' : 'i:') + port.name} className={`cv-port${p.onPortDown ? ' connectable' : ''}`}
             style={{ left: s(pt.x) - hit / 2, top: s(pt.y) - hit / 2, width: hit, height: hit }}
@@ -208,7 +208,7 @@ export function CardNodeView(p: CardNodeProps) {
             } : undefined}>
             {output ? <span className="cv-port-out" style={{ width: mark, height: mark }} /> : (
               <span className="cv-port-in"
-                style={{ width: mark, height: mark, borderRadius: Math.max(1, s(1.5)) }} />
+                style={{ width: mark, height: mark, borderRadius: s(1.5), borderWidth: s(1.4) }} />
             )}
           </div>
         )
@@ -216,7 +216,7 @@ export function CardNodeView(p: CardNodeProps) {
       {p.onPortDown && [false, true].map((output) => {
         const pt = g.newPort(output)
         if (!pt) return null
-        const hit = Math.max(16, s(18)), mark = Math.max(6, s(8))
+        const hit = Math.max(16, s(18)), mark = s(8)
         return (
           <div key={output ? 'new-o' : 'new-i'} className="cv-port connectable"
             style={{ left: s(pt.x) - hit / 2, top: s(pt.y) - hit / 2, width: hit, height: hit }}
@@ -263,7 +263,7 @@ function CardBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
   const { data } = p
   const z = p.zoom ?? 1
   const s = (v: number) => v * z
-  const font = (size: number) => Math.max(6, size * z)
+  const font = (size: number) => size * z
   const rt = runText(data)
   const edit = g.draftEditing ? p.draftEdit : undefined
   const fields = useDraftFields(edit)
@@ -317,7 +317,7 @@ function CardFace({ p, g, marks }: { p: CardNodeProps; g: CardGeometry; marks: J
   const { data } = p
   const z = p.zoom ?? 1
   const s = (v: number) => v * z
-  const font = (size: number) => Math.max(6, size * z)
+  const font = (size: number) => size * z
   const line = statusLine(data, useNow(data.state === D.CardState.succeeded))
   return (
     <div className="cv-face" style={{ height: s(CardGeometry.face), padding: `0 ${s(9)}px 0 ${s(10)}px`, gap: s(8) }}>
@@ -326,7 +326,9 @@ function CardFace({ p, g, marks }: { p: CardNodeProps; g: CardGeometry; marks: J
           <span className="cv-name" style={{ fontSize: font(12), lineHeight: `${s(15)}px`, maxHeight: s(30) }}>{data.title}</span>
           <span className="cv-face-marks" style={{ gap: s(4), height: s(15) }}>{marks}</span>
         </div>
-        <span className="cv-ellipsis cv-status-line" title={line.hover} style={{ fontSize: font(10), lineHeight: `${s(13)}px`, color: colorVar(line.color) }}>{line.text}</span>
+        <span className="cv-ellipsis cv-status-line" title={line.hover} style={{ fontSize: font(10), lineHeight: `${s(13)}px`, color: colorVar(line.color),
+            // Too small to read, it keeps its room (the name stays where it is).
+            visibility: font(10) < CardGeometry.minText ? 'hidden' : undefined }}>{line.text}</span>
       </div>
       {g.stages ? <StageDots progress={markedStages(data.stage && data.invocation > 0n ? data.stage : notRunStages(true), data.state)} zoom={z} onTap={p.onStageTap} />
         : data.kind === 'subgraph' ? <span className="secondary cv-center"><Icon name={data.symbol ?? 'link'} size={font(10)} /></span> : null}
@@ -339,7 +341,7 @@ function StartBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
   const { data } = p
   const z = p.zoom ?? 1
   const s = (v: number) => v * z
-  const font = (size: number) => Math.max(6, size * z)
+  const font = (size: number) => size * z
   const o = g.outlineRect
   // The last state as one stage circle (not run: an empty ring); the run gear while it is under way.
   const st = data.state ?? D.CardState.not_started
@@ -378,7 +380,7 @@ function CheckpointBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
   const { data } = p
   const z = p.zoom ?? 1
   const s = (v: number) => v * z
-  const font = (size: number) => Math.max(6, size * z)
+  const font = (size: number) => size * z
   const o = g.outlineRect
   const st = data.state ?? D.CardState.not_started
   const underWay = st === D.CardState.waiting || st === D.CardState.ready || st === D.CardState.preparing || st === D.CardState.running
@@ -402,7 +404,7 @@ function RoutingBody({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: n
   const center = g.iconCenter({ x: o.x * z, y: o.y * z, width: o.width * z, height: o.height * z })
   const color = data.state === undefined || data.state === D.CardState.not_started ? 'var(--secondary)' : colorVar(cardState(data.state).color)
   const rt = runText(data)
-  const size = Math.max(6, 10 * z)
+  const size = 10 * z
   return (
     <span className="cv-routing-icon" style={{ left: center.x - size / 2, top: center.y - size / 2, color }}
       title={data.title + ' · ' + KIND_LABEL[data.kind] + (rt ? ' · ' + rt : '')}>
@@ -411,11 +413,13 @@ function RoutingBody({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: n
   )
 }
 
-/** Port names centred on their ports; hidden when there is no room (the whole name and type then show on hover). */
+/** Port names centred on their ports; hidden when there is no room or they would be too small to read (the whole name and type then show on hover). */
 function PortLabels({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: number }) {
   const s = (v: number) => v * z
-  const font = (size: number) => Math.max(6, size * z)
+  const font = (size: number) => size * z
   const out: JSX.Element[] = []
+  // Too small to read, they are left out (the name and type stay on hover).
+  if (font(9.5) < CardGeometry.minText) return <>{out}</>
   for (const [list, output] of [[data.inputs, false], [data.outputs, true]] as const) {
     if (!g.showLabels(!output)) continue
     for (const p of list) {
@@ -595,24 +599,27 @@ export function drive(e: React.PointerEvent | PointerEvent, threshold: number, m
 export function BoundaryBarView({ title, ports, input, zoom, rect, style, cardTitle, onPointerDown }: {
   title: string; ports: BoundaryPort[]; input: boolean; zoom: number; rect: Rect; style: CSSProperties; cardTitle: (card: CardKey) => string; onPointerDown: (e: React.PointerEvent) => void
 }) {
-  const mark = Math.max(6, 8 * zoom)
+  const mark = 8 * zoom
   return (
-    <div className="cv-boundary" style={{ ...style, borderRadius: 8 * zoom }} title={L('ドラッグで移動できます')} onPointerDown={onPointerDown}
+    <div className="cv-boundary" style={{ ...style, borderRadius: 8 * zoom, borderWidth: zoom }} title={L('ドラッグで移動できます')} onPointerDown={onPointerDown}
       aria-label={title + ': ' + ports.map((p) => p.name).join(', ')}>
-      <span className="cv-boundary-title" style={{ fontSize: Math.max(6, 9.5 * zoom), left: 8 * zoom, top: 3 * zoom, gap: 4 * zoom }}>
-        <Icon name={input ? 'arrow.down.to.line' : 'arrow.down.to.line.compact'} size={Math.max(6, 9.5 * zoom)} />{title}
+      <span className="cv-boundary-title" style={{ fontSize: 9.5 * zoom, left: 8 * zoom, top: 3 * zoom, gap: 4 * zoom }}>
+        <Icon name={input ? 'arrow.down.to.line' : 'arrow.down.to.line.compact'} size={9.5 * zoom} />{title}
       </span>
       {ports.map((p, i) => {
         const x = (p.point.x - rect.x) * zoom
         return (
           <span key={i}>
-            <span className="cv-boundary-port" style={{ left: x - 52 * zoom, width: 104 * zoom, top: (rect.height * zoom) / 2 + 5 * zoom }}
+            <span className="cv-boundary-port" style={{ left: x - 52 * zoom, width: 104 * zoom, top: (rect.height * zoom) / 2 + 5 * zoom,
+                // Too small to read, the names are left out (they stay on hover).
+                visibility: 10 * zoom < CardGeometry.minText ? 'hidden' : undefined }}
               title={p.inner ? L('内部の接続先: {0}.{1}', cardTitle(p.inner[0]), p.inner[1]) : L('内部の接続先が未設定です')}>
-              <span style={{ fontSize: Math.max(6, 10 * zoom), fontWeight: 500 }}>{p.name}</span>
-              {p.type && <span className="mono secondary" style={{ fontSize: Math.max(5, 8 * zoom) }}>{p.type}</span>}
+              <span style={{ fontSize: 10 * zoom, fontWeight: 500 }}>{p.name}</span>
+              {p.type && <span className="mono secondary" style={{ fontSize: 8 * zoom }}>{p.type}</span>}
             </span>
             <span className={input ? 'cv-boundary-dot in' : 'cv-boundary-dot out'}
-              style={{ left: x - mark / 2, top: (input ? rect.height * zoom : 0) - mark / 2, width: mark, height: mark }} />
+              style={{ left: x - mark / 2, top: (input ? rect.height * zoom : 0) - mark / 2, width: mark, height: mark,
+                ...(input ? {} : { borderRadius: 1.5 * zoom, borderWidth: 1.4 * zoom }) }} />
           </span>
         )
       })}
